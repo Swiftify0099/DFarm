@@ -81,7 +81,7 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
         }
       } catch (err: any) {
         if (isMounted) {
-          const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5174'
+          const origin = (import.meta as any).env?.VITE_DAIRY_ADMIN_URL || (typeof window !== 'undefined' ? window.location.origin : '')
           const fallbackToken = 'placeholder_df_san_2813_offline_mock_activation_token'
           setInviteLink(`${origin}/activate?token=${fallbackToken}&dairyCode=${dairy.code}`)
           setRawToken(fallbackToken)
