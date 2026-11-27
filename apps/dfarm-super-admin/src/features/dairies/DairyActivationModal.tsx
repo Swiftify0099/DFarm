@@ -81,10 +81,9 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
         }
       } catch (err: any) {
         if (isMounted) {
-          const origin = (import.meta as any).env?.VITE_DAIRY_ADMIN_URL || (typeof window !== 'undefined' ? window.location.origin : '')
-          const fallbackToken = 'placeholder_df_san_2813_offline_mock_activation_token'
-          setInviteLink(`${origin}/activate?token=${fallbackToken}&dairyCode=${dairy.code}`)
-          setRawToken(fallbackToken)
+          setInviteLink('')
+          setRawToken('')
+          setActionError(err?.message || 'Unable to retrieve activation link.')
         }
       } finally {
         if (isMounted) setLoading(false)
