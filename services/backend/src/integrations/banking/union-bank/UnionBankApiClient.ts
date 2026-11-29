@@ -138,12 +138,28 @@ export class UnionBankApiClient {
     customerReference: string,
     _bankReference?: string
   ): Promise<UnionBankReconciliationItemResult> {
-    if (this.config.environment === 'PRODUCTION' && !this.isProductionReady()) {
+    if (this.config.environment === 'PRODUCTION') {
+      if (!this.isProductionReady()) {
+        return {
+          customerReference,
+          amount: 0.00,
+          status: 'UNKNOWN',
+          failureReason: 'Union Bank production inquiry service is awaiting active bank certificate',
+        };
+      }
+      if (!this.config.baseUrl) {
+        return {
+          customerReference,
+          amount: 0.00,
+          status: 'UNKNOWN',
+          failureReason: 'Union Bank Host-to-Host endpoint URL (UNION_BANK_BASE_URL) is pending official bank sanction.',
+        };
+      }
       return {
         customerReference,
         amount: 0.00,
         status: 'UNKNOWN',
-        failureReason: 'Union Bank production inquiry service is awaiting active bank certificate',
+        failureReason: 'Union Bank live Host-to-Host status inquiry endpoint is awaiting bank integration certification.',
       };
     }
 

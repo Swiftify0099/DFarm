@@ -4,7 +4,6 @@ import request from 'supertest';
 import { createApp } from '../dist/app.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
-import { inMemoryDairies } from '../dist/infrastructure/database/InMemoryDairyStore.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -80,28 +79,6 @@ test('DFARM End-to-End Biometric Pipeline & Multi-Tenant Database Isolation Suit
        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, code = EXCLUDED.code;`,
       [dairyBId, dairyBName, dairyBCode]
     );
-
-    inMemoryDairies.set(dairyAId, {
-      id: dairyAId,
-      code: dairyACode,
-      name: dairyAName,
-      status: 'active',
-      primaryAdminMobile: '9834388787',
-      primaryAdminName: 'Admin A',
-      contact: { businessPhone: '9834388787', businessEmail: 'admin.a@dfarm.in' },
-      location: { addressLine1: 'Kavathe Piran', district: 'Sangli', state: 'Maharashtra', pincode: '416417' },
-    });
-
-    inMemoryDairies.set(dairyBId, {
-      id: dairyBId,
-      code: dairyBCode,
-      name: dairyBName,
-      status: 'active',
-      primaryAdminMobile: '9834388788',
-      primaryAdminName: 'Admin B',
-      contact: { businessPhone: '9834388788', businessEmail: 'admin.b@dfarm.in' },
-      location: { addressLine1: 'Kolhapur Road', district: 'Kolhapur', state: 'Maharashtra', pincode: '416001' },
-    });
 
     await tenantDbManager.provisionTenantDatabase({
       dairyId: dairyAId,

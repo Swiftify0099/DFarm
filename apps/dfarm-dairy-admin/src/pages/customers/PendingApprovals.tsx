@@ -122,10 +122,21 @@ export const PendingApprovals: React.FC = () => {
         <div className="flex items-center gap-2">
           <FaceBiometricVisual size={20} />
           <div>
-            <span className="text-xs font-bold text-emerald-800">
-              Score: {row.faceCapture.qualityScore.toFixed(1)}%
-            </span>
-            <p className="text-[10px] text-[#817A75]">Consent Confirmed</p>
+            {row.faceCapture ? (
+              <>
+                <span className="text-xs font-bold text-emerald-800">
+                  {row.faceCapture.qualityScore !== null ? `Score: ${row.faceCapture.qualityScore.toFixed(1)}%` : 'Enrolled'}
+                </span>
+                <p className="text-[10px] text-[#817A75]">
+                  {row.faceCapture.consentAgreed ? 'Consent Confirmed' : 'Consent Unconfirmed'}
+                </p>
+              </>
+            ) : (
+              <>
+                <span className="text-xs font-semibold text-amber-800">Not Enrolled</span>
+                <p className="text-[10px] text-[#817A75]">No Face Template</p>
+              </>
+            )}
           </div>
         </div>
       ),
@@ -283,31 +294,33 @@ export const PendingApprovals: React.FC = () => {
                 <div>
                   <span className="text-[#817A75]">Model Pipeline:</span>
                   <p className="font-mono font-bold text-[#211B18] mt-0.5">
-                    {selectedReq.faceCapture.modelVersion}
+                    {selectedReq.faceCapture?.modelVersion || 'Not Enrolled'}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#817A75]">Template Quality:</span>
                   <p className="font-bold text-emerald-700 mt-0.5">
-                    {selectedReq.faceCapture.qualityScore.toFixed(1)}% (Passed)
+                    {selectedReq.faceCapture?.qualityScore !== null && selectedReq.faceCapture?.qualityScore !== undefined
+                      ? `${selectedReq.faceCapture.qualityScore.toFixed(1)}%`
+                      : 'Unavailable'}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#817A75]">Consent Agreed:</span>
                   <p className="font-bold text-emerald-700 mt-0.5">
-                    {selectedReq.faceCapture.consentAgreed ? 'Yes, Logged' : 'No'}
+                    {selectedReq.faceCapture?.consentAgreed ? 'Yes, Logged' : 'No'}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#817A75]">Capture Device:</span>
                   <p className="font-semibold text-[#211B18] mt-0.5">
-                    {selectedReq.faceCapture.captureDevice}
+                    {selectedReq.faceCapture?.captureDevice || 'Unknown'}
                   </p>
                 </div>
                 <div className="col-span-2">
                   <span className="text-[#817A75]">Consent Timestamp:</span>
                   <p className="font-mono text-[11px] text-[#211B18] mt-0.5">
-                    {selectedReq.faceCapture.consentTimestamp}
+                    {selectedReq.faceCapture?.consentTimestamp || 'Not Recorded'}
                   </p>
                 </div>
               </div>

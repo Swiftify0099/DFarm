@@ -1,6 +1,18 @@
+import { type IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { BillingCycleType, BillingPeriodStatus, type BillingPeriod, type MonthlyBill, type CustomerStatementSummary } from '@dfarm/shared-types';
 import type { AuthContext } from '../../middleware/authenticate.js';
 export declare class BillingService {
+    private static readonly periodOrganizationCache;
+    private static readonly billOrganizationCache;
+    private static rememberPeriodOrganization;
+    private static rememberBillOrganization;
+    /**
+     * Resolves the authoritative database client for a dairy billing operation.
+     * Always routes isolated tenants (and production / REQUIRE_REAL_POSTGRES=1) via
+     * `tenantDbManager.getStrictTenantDb(organizationId)` — never central control-plane pool.
+     */
+    static getBillingDb(organizationId?: string | null): Promise<IDatabaseClient>;
+    private static assertTenantAndCenterAccess;
     /**
      * 1. Create a new billing period for a center.
      */
@@ -54,7 +66,7 @@ export declare class BillingService {
     /**
      * 6. Submit Bill for Review.
      */
-    static submitForReview(billId: string, _notes: string | undefined, _auth: AuthContext): Promise<MonthlyBill>;
+    static submitForReview(billId: string, _notes: string | undefined, auth: AuthContext): Promise<MonthlyBill>;
     /**
      * 7. Approve Bill.
      * Allowed roles: Center Manager, Dairy Owner, Super Admin.
@@ -67,9 +79,15 @@ export declare class BillingService {
      */
     static finalizeBill(billId: string, _notes: string | undefined, auth: AuthContext): Promise<MonthlyBill>;
     /**
+     * Finalize all remaining unfinalized bills in a billing period and then lock the period.
+     */
+    static finalizePeriodWithBills(periodId: string, notes: string | undefined, auth: AuthContext): Promise<BillingPeriod & {
+        billsSummary: any;
+    }>;
+    /**
      * Finalize the entire billing period and create cryptographic audit record.
      */
-    static finalizePeriod(periodId: string, finalizedByUserId: string): Promise<void>;
+    static finalizePeriod(periodId: string, finalizedByUserId: string, organizationId?: string): Promise<void>;
     /**
      * 9. Adjust Bill (Controlled Audited Adjustment).
      * Authorized roles: Accountant, Center Manager, Dairy Owner, Super Admin.
@@ -87,7 +105,7 @@ export declare class BillingService {
     /**
      * Internal helper to build CustomerStatementSummary data structure.
      */
-    static getCustomerStatementSummary(customerId: string, periodId: string): Promise<CustomerStatementSummary>;
+    static getCustomerStatementSummary(customerId: string, periodId: string, organizationId?: string): Promise<CustomerStatementSummary>;
     /**
      * Helper to calculate a customer statement preview without saving to database.
      */

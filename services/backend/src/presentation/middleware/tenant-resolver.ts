@@ -138,7 +138,7 @@ export function requireTenantContext(options: TenantResolverOptions = {}) {
       }
 
       // 5. Obtain bounded tenant database client
-      const tenantDb = await tenantDbManager.getTenantDb(targetDairyId);
+      const tenantDb = await tenantDbManager.getStrictTenantDb(targetDairyId);
 
       // 6. Attach to Express Request
       req.tenantContext = {

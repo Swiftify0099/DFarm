@@ -1,8 +1,8 @@
-import { CustomerNotFoundError, DomainValidationError } from '../../../domain/errors/index.js';
+import { CustomerNotFoundError, DomainError, DomainValidationError } from '../../../domain/errors/index.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 export class GetFaceTemplatesUseCase {
     async execute(params) {
-        const tenantDb = await tenantDbManager.getTenantDb(params.organizationId);
+        const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
         let sql = `
       SELECT 
         fe.id,
@@ -69,33 +69,22 @@ export class UpdateCustomerBiometricsUseCase {
             throw new CustomerNotFoundError(params.customerId);
         }
         const modelVersion = params.modelVersion || 'sface_int8_2021dec';
-        const tenantDb = await tenantDbManager.getTenantDb(customer.organizationId);
-        // Verify model exists in DB
-        const modelRes = await tenantDb.query(`SELECT id, embedding_dimension FROM face_model_versions WHERE model_version = $1 LIMIT 1`, [modelVersion]);
-        let modelId = 'f0000000-0000-0000-0000-000000000001';
-        let expectedDim = 128;
-        if (modelRes.rows.length > 0) {
-            modelId = modelRes.rows[0].id;
-            expectedDim = modelRes.rows[0].embedding_dimension;
+        const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
+        // Resolve active configured model from persisted tenant DB registry (never fabricate or sentinel-fallback)
+        let modelRes;
+        try {
+            modelRes = await tenantDb.query(`SELECT id, embedding_dimension FROM face_model_versions WHERE model_version = $1 AND is_active = TRUE LIMIT 1;`, [modelVersion]);
         }
-        else {
-            const anyRes = await tenantDb.query('SELECT id, embedding_dimension FROM face_model_versions LIMIT 1;');
-            if (anyRes.rows.length > 0) {
-                modelId = anyRes.rows[0].id;
-                expectedDim = anyRes.rows[0].embedding_dimension;
-            }
-            else {
-                const insRes = await tenantDb.query(`
-          INSERT INTO face_model_versions (
-            model_name, model_version, embedding_dimension, similarity_metric,
-            recommended_threshold, is_active
-          ) VALUES (
-            'OpenCV-SFace-INT8', $1, 128, 'COSINE', 0.363, TRUE
-          ) RETURNING id, embedding_dimension;
-        `, [modelVersion]);
-                modelId = insRes.rows[0].id;
-                expectedDim = insRes.rows[0].embedding_dimension;
-            }
+        catch (err) {
+            throw new DomainError(`Biometric model registry query failed: ${err?.message || 'database unavailable'}`, 'BIOMETRIC_MODEL_DB_UNAVAILABLE', 503);
+        }
+        if (modelRes.rows.length === 0) {
+            throw new DomainError(`Configured active biometric model version '${modelVersion}' is not registered in tenant database.`, 'BIOMETRIC_MODEL_NOT_CONFIGURED', 503);
+        }
+        const modelId = modelRes.rows[0].id;
+        const expectedDim = Number(modelRes.rows[0].embedding_dimension);
+        if (!Number.isInteger(expectedDim) || expectedDim <= 0) {
+            throw new DomainError(`Biometric model '${modelVersion}' has invalid embedding dimension metadata.`, 'BIOMETRIC_MODEL_INVALID', 500);
         }
         if (params.embedding.length !== expectedDim) {
             throw new DomainValidationError(`Biometric vector dimension mismatch: expected ${expectedDim} for ${modelVersion}, received ${params.embedding.length}`);

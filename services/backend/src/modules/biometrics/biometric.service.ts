@@ -328,7 +328,7 @@ export class BiometricService {
       ) {
         throw new ForbiddenError(
           'Customers may only view their own biometric enrollment status.',
-          'FORBIDDEN_CUSTOMER_ACCESS'
+          'CUSTOMER_SELF_SERVICE_VIOLATION'
         );
       }
     }
@@ -355,7 +355,7 @@ export class BiometricService {
     if (isCustomer && customer.id !== customerId) {
       throw new ForbiddenError(
         'Customers may only view their own biometric enrollment status.',
-        'FORBIDDEN_CUSTOMER_ACCESS'
+        'CUSTOMER_SELF_SERVICE_VIOLATION'
       );
     }
 
@@ -382,8 +382,8 @@ export class BiometricService {
       customerId,
       hasEnrolledFace: true,
       enrollmentId: enrollment.id,
-      modelName: (enrollment.face_model_versions as any)?.model_name || 'MobileFaceNet-ArcFace',
-      modelVersion: (enrollment.face_model_versions as any)?.model_version || 'v1.0.0',
+      modelName: (enrollment.face_model_versions as any)?.model_name || null,
+      modelVersion: (enrollment.face_model_versions as any)?.model_version || null,
       qualityScore: Number(enrollment.quality_score),
       livenessScore: enrollment.liveness_score ? Number(enrollment.liveness_score) : null,
       status: enrollment.status as FaceEnrollmentStatus,

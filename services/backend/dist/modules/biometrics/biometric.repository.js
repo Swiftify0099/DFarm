@@ -4,7 +4,6 @@
 // ==============================================================================
 import { UserRole } from '@dfarm/shared-types';
 import { AppError, BadRequestError, ForbiddenError } from '../../shared/errors/app-error.js';
-import { FaceModelService } from '../../biometric/model-service.js';
 import { tenantDbManager, TenantDatabaseUnavailableError, } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { ensureAuthorizedSuperAdminInTenantDb } from '../payments/tenant-payment-context.js';
 const TENANT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -112,7 +111,7 @@ export class BiometricRepository {
         const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
         const res = await client.query(`SELECT * FROM face_model_versions WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 1;`);
         if (res.rows.length === 0) {
-            return FaceModelService.CANONICAL_MODEL;
+            return null;
         }
         return mapModelRow(res.rows[0]);
     }
@@ -123,9 +122,6 @@ export class BiometricRepository {
         const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
         const res = await client.query(`SELECT * FROM face_model_versions WHERE id = $1 LIMIT 1;`, [id]);
         if (res.rows.length === 0) {
-            if (id === FaceModelService.CANONICAL_MODEL.id) {
-                return FaceModelService.CANONICAL_MODEL;
-            }
             return null;
         }
         return mapModelRow(res.rows[0]);
@@ -137,11 +133,11 @@ export class BiometricRepository {
         const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
         const res = await client.query(`SELECT * FROM face_model_versions ORDER BY created_at DESC;`);
         if (res.rows.length === 0) {
-            return [FaceModelService.CANONICAL_MODEL];
+            return [];
         }
         return res.rows.map((d) => ({
             ...mapModelRow(d),
-            modelArtifactChecksum: d.model_artifact_checksum || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+            modelArtifactChecksum: d.model_artifact_checksum || null,
         }));
     }
     /**

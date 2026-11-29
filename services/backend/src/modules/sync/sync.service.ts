@@ -5,6 +5,7 @@ import { ValidationError, ForbiddenError } from '../../shared/errors/app-error.j
 import { normalizeE164Phone } from '../../shared/utils/phone.js';
 import { logger } from '../../shared/logger/index.js';
 import { encryptBeneficiaryBankAccount } from '../payments/beneficiary-bank-account.js';
+import { buildLedgerCollectionIdempotencyKey } from '../../shared/utils/idempotency.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CUSTOMER_ROLES = new Set(['FARMER_CUSTOMER', 'GUEST_FARMER', 'CUSTOMER']);
@@ -697,7 +698,7 @@ export class SyncService {
             }
 
             // 7. Double-entry subledger: lock account FOR UPDATE and post deterministic ledger transaction
-            const ledgerIdempotencyKey = `LEDGER-COLL-${authoritativeOrgId}-${idempotencyKey}`;
+            const ledgerIdempotencyKey = buildLedgerCollectionIdempotencyKey(authoritativeOrgId, idempotencyKey);
             let ledgerAccountId: string;
             let currentBalance = 0;
 

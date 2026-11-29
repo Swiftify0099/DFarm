@@ -7,7 +7,7 @@ export interface CustomerMembershipProps {
     farmerCode?: string | null;
     customerName?: string | null;
     membershipStatus: MembershipStatus;
-    dairyName: string;
+    dairyName: string | null;
     dairyCode?: string | null;
     dairyAddress?: string | null;
     centerId?: string | null;
@@ -26,7 +26,7 @@ export declare class CustomerMembership {
     get farmerCode(): string | null | undefined;
     get customerName(): string | null | undefined;
     get membershipStatus(): MembershipStatus;
-    get dairyName(): string;
+    get dairyName(): string | null;
     get dairyCode(): string | null | undefined;
     get dairyAddress(): string | null | undefined;
     get centerId(): string | null | undefined;
@@ -43,7 +43,7 @@ export declare class CustomerMembership {
         customerName: string | null | undefined;
         membershipStatus: MembershipStatus;
         status: MembershipStatus;
-        dairyName: string;
+        dairyName: string | null;
         dairyCode: string | null | undefined;
         dairyAddress: string | null | undefined;
         centerId: string | null | undefined;

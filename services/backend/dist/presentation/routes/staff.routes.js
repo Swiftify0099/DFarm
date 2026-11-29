@@ -277,7 +277,7 @@ router.post('/', authenticate, async (req, res, next) => {
         }
         // Dual-write to isolated physical tenant DB if provisioned
         try {
-            const tenantClient = await tenantDbManager.getTenantDb(targetOrgId);
+            const tenantClient = await tenantDbManager.getStrictTenantDb(targetOrgId);
             if (tenantClient) {
                 await tenantClient.query(`INSERT INTO users (id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW())

@@ -6,7 +6,6 @@
 import type pg from 'pg';
 import { FaceEnrollmentStatus, UserRole } from '@dfarm/shared-types';
 import { AppError, BadRequestError, ForbiddenError } from '../../shared/errors/app-error.js';
-import { FaceModelService } from '../../biometric/model-service.js';
 import {
   tenantDbManager,
   TenantDatabaseUnavailableError,
@@ -214,7 +213,7 @@ export class BiometricRepository {
       `SELECT * FROM face_model_versions WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 1;`
     );
     if (res.rows.length === 0) {
-      return FaceModelService.CANONICAL_MODEL;
+      return null;
     }
     return mapModelRow(res.rows[0]);
   }
@@ -233,9 +232,6 @@ export class BiometricRepository {
       [id]
     );
     if (res.rows.length === 0) {
-      if (id === FaceModelService.CANONICAL_MODEL.id) {
-        return FaceModelService.CANONICAL_MODEL;
-      }
       return null;
     }
     return mapModelRow(res.rows[0]);
@@ -248,12 +244,11 @@ export class BiometricRepository {
     const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
     const res = await client.query(`SELECT * FROM face_model_versions ORDER BY created_at DESC;`);
     if (res.rows.length === 0) {
-      return [FaceModelService.CANONICAL_MODEL];
+      return [];
     }
     return res.rows.map((d: any) => ({
       ...mapModelRow(d),
-      modelArtifactChecksum:
-        d.model_artifact_checksum || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      modelArtifactChecksum: d.model_artifact_checksum || null,
     }));
   }
 

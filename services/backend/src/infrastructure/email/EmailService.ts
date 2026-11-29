@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import { config } from '../../config/env.js';
@@ -398,7 +399,7 @@ DFarm Enterprise Multi-Tenant Dairy System • Automated Security Service
     }
 
     // Standby / Local Preview Mode when SMTP credentials are not yet populated
-    const mockMessageId = `dfarm-sim-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+    const mockMessageId = `dfarm-standby-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
     logger.info(
       {
         recipient: payload.recipientEmail,

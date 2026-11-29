@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app } from '../dist/app.js';
 import { db } from '../dist/infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
 import { hasPermission, ROLE_PERMISSIONS } from '../dist/presentation/middleware/authorize.js';
 
@@ -98,10 +99,33 @@ test('ROADMAP PHASE 02: Authentication & Complete RBAC Verification Suite', asyn
      VALUES ('00000000-0000-0000-0000-000000000093', '00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000011', 'F-P293', 'Suresh Patil', '+919876540093', 'ACTIVE', 'APPROVED', FALSE)
      ON CONFLICT (id) DO NOTHING;`
   );
+  await tenantDbManager.provisionTenantDatabase({
+    dairyId: '00000000-0000-0000-0000-000000000010',
+    dairyCode: 'BARAMATI-10',
+    dairyName: 'Baramati Cooperative Dairy',
+  });
+  const tenantDb10 = await tenantDbManager.getStrictTenantDb('00000000-0000-0000-0000-000000000010');
+  await tenantDb10.query(
+    `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+     VALUES ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000010', 'C-BAR1', 'Baramati Main Center', 'Road 1', 'Baramati', 'Pune', 'Maharashtra', '413102', '+919876543011', 'ACTIVE')
+     ON CONFLICT (id) DO NOTHING;`
+  );
+  await tenantDb10.query(
+    `INSERT INTO customers (id, organization_id, primary_center_id, farmer_code, full_name, normalized_mobile_number, status, registration_status, is_deleted)
+     VALUES ('00000000-0000-0000-0000-000000000093', '00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000011', 'F-P293', 'Suresh Patil', '+919876540093', 'ACTIVE', 'APPROVED', FALSE)
+     ON CONFLICT (id) DO NOTHING;`
+  );
   await db.query(
     `INSERT INTO global_customer_identities (id, normalized_mobile_number, phone_verified_at)
-     VALUES ('00000000-0000-0000-0000-000000000092', '+919876543299', NOW())
+     VALUES
+       ('00000000-0000-0000-0000-000000000092', '+919876543299', NOW()),
+       ('00000000-0000-0000-0000-000000000091', '+919876540093', NOW())
      ON CONFLICT (normalized_mobile_number) DO NOTHING;`
+  );
+  await db.query(
+    `INSERT INTO customer_dairy_memberships (global_customer_id, organization_id, tenant_customer_id, farmer_code, membership_status, center_id)
+     VALUES ('00000000-0000-0000-0000-000000000091', '00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000093', 'F-P293', 'APPROVED', '00000000-0000-0000-0000-000000000011')
+     ON CONFLICT DO NOTHING;`
   );
 
   await suite.test('GROUP 1: Standardized 8 Roles & Granular Permission Matrix Logic', async (t) => {

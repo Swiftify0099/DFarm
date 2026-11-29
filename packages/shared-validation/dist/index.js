@@ -159,7 +159,7 @@ export const EncryptedBiometricTemplateSchema = z.object({
     algorithm: z.literal('AES-256-GCM').default('AES-256-GCM'),
 });
 export const FaceEnrollmentInputSchema = z.object({
-    modelVersionId: z.string().uuid('Valid Model Version UUID is required').optional().default('f0000000-0000-0000-0000-000000000001'),
+    modelVersionId: z.string().uuid('Valid Model Version UUID is required'),
     encryptedTemplate: EncryptedBiometricTemplateSchema,
     qualityScore: z.number().min(0.0).max(1.0),
     livenessScore: z.number().min(0.0).max(1.0).optional().nullable(),

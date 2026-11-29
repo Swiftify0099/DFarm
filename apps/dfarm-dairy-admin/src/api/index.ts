@@ -178,15 +178,18 @@ export const api = {
           bankName: c.bankDetails.bankName || '',
           ifscCode: c.bankDetails.ifscCode || '',
         } : undefined,
-        faceCapture: {
-          templateVersion: c.faceCapture?.templateVersion || 'sface_int8_2021dec',
-          modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-          consentTimestamp: c.faceCapture?.consentTimestamp || c.submittedAt || c.createdAt || new Date().toISOString(),
-          consentAgreed: true,
-          enrollmentStatus: (c.faceEnrollmentStatus === 'ENROLLED' ? 'APPROVED' : (c.faceEnrollmentStatus || 'PENDING_APPROVAL')) as any,
-          qualityScore: Number(c.faceScore || c.faceCapture?.qualityScore || 94.5),
-          captureDevice: c.faceCapture?.captureDevice || 'Customer Mobile App (YuNet)',
-        },
+        faceCapture: c.faceCapture ? {
+          templateVersion: c.faceCapture.templateVersion || null,
+          modelVersion: c.faceCapture.modelVersion || null,
+          consentTimestamp: c.faceCapture.consentTimestamp || null,
+          consentAgreed: Boolean(c.faceCapture.consentAgreed),
+          enrollmentStatus: (c.faceCapture.enrollmentStatus || 'PENDING_APPROVAL') as any,
+          qualityScore:
+            c.faceCapture.qualityScore !== undefined && c.faceCapture.qualityScore !== null
+              ? Number(c.faceCapture.qualityScore)
+              : null,
+          captureDevice: c.faceCapture.captureDevice || null,
+        } : null,
         status: (c.status === 'PENDING' || c.registrationStatus === 'PENDING_APPROVAL') ? 'PENDING' : (c.status || c.registrationStatus || 'PENDING'),
         rejectionReason: c.rejectionReason,
         reviewedBy: c.reviewedBy,
@@ -454,6 +457,8 @@ export const api = {
         minSnf: number
         maxSnf: number
         snfStep: number
+        fatFactor?: number
+        snfFactor?: number
         effectiveDate: string
         changeNotes: string
       },

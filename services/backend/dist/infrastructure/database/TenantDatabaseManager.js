@@ -8,7 +8,6 @@ import { logger } from '../../shared/logger/index.js';
 import { db as defaultControlPlaneDb } from './PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { MigrationRunner } from './MigrationRunner.js';
-import { inMemoryDairies } from './InMemoryDairyStore.js';
 export const PLATFORM_FEDERATION_DAIRY_ID = '00000000-0000-0000-0000-000000000001';
 const TENANT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
@@ -717,13 +716,6 @@ export class TenantDatabaseManager {
             currentMapping.provisioningError = undefined;
             await this.persistMappingStatus(controlDb, currentMapping);
             this.tenantMappings.set(dairyId, currentMapping);
-            // Also sync to inMemoryDairies if present
-            const inMem = inMemoryDairies.get(dairyId);
-            if (inMem) {
-                inMem.provisioningStatus = 'ACTIVE';
-                inMem.provisioningError = undefined;
-                inMem.databaseName = dbName;
-            }
             logger.info({ dairyId, dairyCode: code, dbName, status: 'ACTIVE' }, 'Separate tenant database successfully provisioned and active.');
             return currentMapping;
         }
@@ -1115,7 +1107,6 @@ export class TenantDatabaseManager {
                 }
                 // 4. Clean in-memory tracking only after full deprovisioning succeeded
                 this.tenantMappings.delete(dairyId);
-                inMemoryDairies.delete(dairyId);
                 logger.info({ dairyId, dbName }, 'Tenant database deprovisioning completed successfully.');
                 return {
                     success: true,
@@ -1361,6 +1352,7 @@ export class TenantDatabaseManager {
             '042_union_bank_farmer_payout_and_settlement_system.sql',
             '043_distributed_sse_tickets_and_retention.sql',
             '045_kiosk_shift_session_concurrency_and_ownership.sql',
+            '051_platform_operator_role_and_nullable_org.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),
@@ -1421,8 +1413,38 @@ export class TenantDatabaseManager {
             db.public.none('ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS offline_auth_policy_approved BOOLEAN NOT NULL DEFAULT FALSE;');
             db.public.none('ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS approved_max_offline_hours INT DEFAULT NULL;');
             db.public.none("ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS limits_status VARCHAR(50) DEFAULT 'PENDING_OWNER_APPROVAL';");
-            db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'PUBLISHED';");
+            db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'DRAFT';");
             db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS pricing_unit VARCHAR(20) NOT NULL DEFAULT 'PER_KG';");
+            db.public.none("ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS pricing_unit VARCHAR(20) NOT NULL DEFAULT 'PER_KG';");
+            db.public.none("ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS volume_liters NUMERIC(6,2);");
+            db.public.none("ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS volume_unit VARCHAR(10) DEFAULT 'LITERS';");
+            db.public.none("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_encrypted TEXT;");
+            db.public.none("ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_mask VARCHAR(30);");
+            db.public.none("ALTER TABLE payment_adjustments ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);");
+            db.public.none("ALTER TABLE bank_submissions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);");
+            db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_by UUID;");
+            db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;");
+            db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_artifact_checksum VARCHAR(64) DEFAULT '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a';");
+            db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS preprocessing_version VARCHAR(50) DEFAULT 'opencv-yunet-120x120-sface';");
+            db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_license VARCHAR(50) DEFAULT 'Apache-2.0';");
+            db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS calibration_status VARCHAR(50) DEFAULT 'CALIBRATED_PRODUCTION_v1';");
+        }
+        catch { }
+        try {
+            const hasSface = db.public.one("SELECT COUNT(*)::int AS c FROM face_model_versions WHERE model_version = 'sface_int8_2021dec';");
+            if (Number(hasSface?.c || 0) === 0) {
+                db.public.none(`
+          INSERT INTO face_model_versions (
+            model_name, model_version, embedding_dimension, similarity_metric,
+            recommended_threshold, model_artifact_checksum, preprocessing_version,
+            model_license, is_active, calibration_status
+          ) VALUES (
+            'OpenCV-SFace-INT8', 'sface_int8_2021dec', 128, 'COSINE',
+            0.363, '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a', 'opencv-yunet-120x120-sface',
+            'Apache-2.0', TRUE, 'CALIBRATED_PRODUCTION_v1'
+          );
+        `);
+            }
         }
         catch { }
         try {
@@ -1486,7 +1508,7 @@ export class TenantDatabaseManager {
       `);
             db.public.none(`
         INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
-        VALUES ('${operatorAId}', '${_dairyId || dairyAId}', 'operator_kiosk', 'Sachin Patil Kiosk', '+919822114477', 'COLLECTION_OPERATOR', 'ACTIVE')
+        VALUES ('${operatorAId}', '${_dairyId || dairyAId}', 'operator_kiosk', 'Test Kiosk Operator', '+919822114477', 'COLLECTION_OPERATOR', 'ACTIVE')
         ON CONFLICT DO NOTHING;
       `);
             db.public.none(`
@@ -1494,32 +1516,6 @@ export class TenantDatabaseManager {
         VALUES ('00000000-0000-0000-0000-000000000111', '${operatorAId}', '${centerAId}', TRUE)
         ON CONFLICT DO NOTHING;
       `);
-            if (!_dairyId || _dairyId === '38918630-4fee-4cec-96ea-a3a899aae7bc') {
-                db.public.none(`
-          INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
-          VALUES ('38918630-4fee-4cec-96ea-a3a899aae701', '38918630-4fee-4cec-96ea-a3a899aae7bc', 'C-01', 'Warna Main Center', 'Main Road', 'Kavathe Piran', 'sangli', 'Maharashtra', '416417', '+919834388787', 'ACTIVE')
-          ON CONFLICT DO NOTHING;
-        `);
-                db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);');
-                db.public.none(`
-          INSERT INTO customers (
-            id, organization_id, primary_center_id, farmer_code, full_name,
-            normalized_mobile_number, status, registration_status,
-            is_deleted, global_customer_id, created_at, updated_at
-          ) VALUES (
-            'ccd1cd2d-64f9-4650-9d38-d3373aa89eca', '38918630-4fee-4cec-96ea-a3a899aae7bc',
-            '38918630-4fee-4cec-96ea-a3a899aae701', 'F-101', 'Pandurang Patil',
-            '+917755995615', 'ACTIVE', 'APPROVED',
-            FALSE, 'ccd1cd2d-64f9-4650-9d38-d3373aa89ec0', NOW(), NOW()
-          ) ON CONFLICT (id) DO NOTHING;
-        `);
-                db.public.none(`
-          INSERT INTO customer_milk_categories (customer_id, milk_category, is_authorized, authorized_by)
-          VALUES ('ccd1cd2d-64f9-4650-9d38-d3373aa89eca', 'COW', TRUE, '00000000-0000-0000-0000-000000000099'),
-                 ('ccd1cd2d-64f9-4650-9d38-d3373aa89eca', 'BUFFALO', TRUE, '00000000-0000-0000-0000-000000000099')
-          ON CONFLICT (customer_id, milk_category) DO NOTHING;
-        `);
-            }
         }
         catch { }
         const adapter = db.adapters.createPg();
@@ -1534,9 +1530,24 @@ export class TenantDatabaseManager {
             await previous;
             return releaseMutex;
         };
-        const runPgMemQuery = async (exec, text, params) => {
-            let sql = String(text || '');
+        const runPgMemQuery = async (exec, text, params, savepoints) => {
+            let sql = String(text || '').trim();
             const args = Array.isArray(params) ? [...params] : [];
+            // Emulate SAVEPOINT / RELEASE SAVEPOINT / ROLLBACK TO SAVEPOINT on pg-mem using db.backup()
+            const spMatch = sql.match(/^(?:SAVEPOINT|RELEASE(?:\s+SAVEPOINT)?|ROLLBACK\s+TO(?:\s+SAVEPOINT)?)\s+([a-zA-Z0-9_]+)\s*;?\s*$/i);
+            if (spMatch && spMatch[1]) {
+                const spName = spMatch[1].toLowerCase();
+                if (/^SAVEPOINT\b/i.test(sql)) {
+                    savepoints?.set(spName, db.backup());
+                }
+                else if (/^ROLLBACK\b/i.test(sql)) {
+                    savepoints?.get(spName)?.restore();
+                }
+                else {
+                    savepoints?.delete(spName);
+                }
+                return { rows: [], rowCount: 0, command: 'SAVEPOINT', oid: 0, fields: [] };
+            }
             // Emulate CTE bounded SKIP LOCKED outbox purge on pg-mem
             if (/WITH\s+candidate_rows\s+AS\s*\(/i.test(sql) && /DELETE\s+FROM\s+dashboard_events_outbox/i.test(sql)) {
                 const innerMatch = sql.match(/WITH\s+candidate_rows\s+AS\s*\(([\s\S]*?)\)\s*DELETE\s+FROM\s+dashboard_events_outbox/i);
@@ -1551,9 +1562,9 @@ export class TenantDatabaseManager {
                     return exec(`DELETE FROM dashboard_events_outbox WHERE organization_id = $1 AND id IN (${placeholders}) RETURNING id;`, [args[0], ...ids]);
                 }
             }
-            // Strip FOR UPDATE [OF alias] [SKIP LOCKED] unsupported clauses in pg-mem
+            // Strip FOR UPDATE [OF alias1, alias2] [SKIP LOCKED|NOWAIT] unsupported clauses in pg-mem
             if (/\bFOR\s+UPDATE\b/i.test(sql)) {
-                sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_]+)?(?:\s+SKIP\s+LOCKED)?/gi, '');
+                sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_]+(?:\s*,\s*[a-zA-Z0-9_]+)*)?(?:\s+SKIP\s+LOCKED|\s+NOWAIT)?/gi, '');
             }
             // Expand `id = ANY($N::uuid[])` when passed an array of IDs on pg-mem
             const anyMatch = sql.match(/(\bid\s*=\s*ANY\s*\(\s*\$(\d+)(?:::uuid\[\])?\s*\))/i);
@@ -1596,12 +1607,13 @@ export class TenantDatabaseManager {
             },
             withTransaction: async (callback) => {
                 const releaseMutex = await acquireMutex();
+                const savepoints = new Map();
                 const client = await pool.connect();
                 client.__isPgMem = true;
                 const rawClientQuery = client.query.bind(client);
                 client.query = (text, params) => {
                     if (typeof text === 'string') {
-                        return runPgMemQuery((s, p) => rawClientQuery(s, p), text, params);
+                        return runPgMemQuery((s, p) => rawClientQuery(s, p), text, params, savepoints);
                     }
                     return rawClientQuery(text, params);
                 };

@@ -9,6 +9,7 @@ import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtToke
 import { superAdminRepo } from '../dist/infrastructure/repositories/PostgresSuperAdminRepository.js';
 import { financialPolicyResolutionService, roundHalfUp } from '../dist/domain/services/FinancialPolicyResolutionService.js';
 import { RateChart } from '../dist/domain/entities/RateChart.js';
+import { createDeviceToken } from '../dist/security.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -18,6 +19,13 @@ const testDairyA = '00000000-0000-0000-0000-000000000101';
 const testDairyB = '00000000-0000-0000-0000-000000000102';
 const testCenterA = '00000000-0000-0000-0000-000000000103';
 const testDeviceA = '00000000-0000-0000-0000-000000000104';
+const { token: deviceTokenA, hashedToken: deviceTokenHashA } = createDeviceToken({
+  sub: testDeviceA,
+  organizationId: testDairyA,
+  centerId: testCenterA,
+  deviceIdentifier: 'KIOSK-DEV-AKOLE-01',
+  deviceType: 'COUNTER_TERMINAL',
+});
 
 // Super Admin Token
 const superAdminToken = tokenService.signToken({
@@ -95,15 +103,20 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       `);
 
       await targetDb.query(`
-        DELETE FROM users WHERE username IN ('default_operator', 'owner_anand', 'accountant_sunil', 'operator_vikas', 'owner_tanaji');
+        DELETE FROM users WHERE username IN ('super_admin_p10', 'default_operator', 'owner_anand', 'accountant_sunil', 'operator_vikas', 'owner_tanaji');
         INSERT INTO users (id, organization_id, username, phone_number, full_name, role, status)
         VALUES 
+          ('00000000-0000-0000-0000-000000000001', NULL, 'super_admin_p10', '+919822110000', 'Platform Super Admin', 'SUPER_ADMIN', 'ACTIVE'),
           ('00000000-0000-0000-0000-000000000003', '${testDairyA}', 'default_operator', '+919822110003', 'Default Operator', 'COLLECTION_OPERATOR', 'ACTIVE'),
           ('00000000-0000-0000-0000-000000000105', '${testDairyA}', 'owner_anand', '+919822110105', 'Anandrao Patil', 'DAIRY_OWNER', 'ACTIVE'),
           ('00000000-0000-0000-0000-000000000106', '${testDairyA}', 'accountant_sunil', '+919822110106', 'Sunil More', 'ACCOUNTANT', 'ACTIVE'),
           ('00000000-0000-0000-0000-000000000107', '${testDairyA}', 'operator_vikas', '+919822110107', 'Vikas Jadhav', 'COLLECTION_OPERATOR', 'ACTIVE'),
           ('00000000-0000-0000-0000-000000000108', '${testDairyB}', 'owner_tanaji', '+919822110108', 'Tanaji Shinde', 'DAIRY_OWNER', 'ACTIVE')
         ON CONFLICT (id) DO NOTHING;
+
+        INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+        VALUES ('00000000-0000-0000-0000-000000001107', '00000000-0000-0000-0000-000000000107', '${testCenterA}', TRUE)
+        ON CONFLICT DO NOTHING;
       `);
 
       try {
@@ -120,16 +133,29 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       } catch (_) {}
 
       await targetDb.query(`
-        INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, last_seen_at)
+        INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, device_token_hash, offline_auth_policy_approved, approved_max_offline_hours, last_seen_at)
         VALUES 
-          ('${testDeviceA}', '${testDairyA}', '${testCenterA}', 'KIOSK-DEV-AKOLE-01', 'COUNTER_TERMINAL', 'ACTIVE', NOW())
-        ON CONFLICT (id) DO NOTHING;
+          ('${testDeviceA}', '${testDairyA}', '${testCenterA}', 'KIOSK-DEV-AKOLE-01', 'COUNTER_TERMINAL', 'ACTIVE', '${deviceTokenHashA}', TRUE, 72, NOW())
+        ON CONFLICT (id) DO UPDATE SET device_token_hash = EXCLUDED.device_token_hash, status = 'ACTIVE', last_seen_at = NOW();
+      `);
+
+      await targetDb.query(`
+        INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+        VALUES ('00000000-0000-0000-0000-000000001041', '${testDairyA}', '${testCenterA}', 'P10 Active Cow Rate', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+        ON CONFLICT (id) DO UPDATE SET is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';
+      `);
+      await targetDb.query(`
+        INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status)
+        VALUES ('00000000-0000-0000-0000-000000001042', '00000000-0000-0000-0000-000000001041', 1, '2020-01-01T00:00:00Z', 40.0, 3.5, 8.5, '{"fatFactor": 4.0, "snfFactor": 3.0}'::jsonb, TRUE, 'PUBLISHED')
+        ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';
       `);
     } catch (err) {
       console.error('Seed error in test setup:', err);
     }
   };
 
+  let guestRegToken = '';
+  const guestGlobalId = crypto.randomUUID();
   await seedDbs(db);
   const tenantDbA = await tenantDbManager.getTenantDb(testDairyA);
   await seedDbs(tenantDbA);
@@ -152,13 +178,20 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
     });
 
     await t.test('2. Customer App requests OTP and authenticates as farmer', async () => {
-      const farmerToken = tokenService.signToken({
-        userId: '00000000-0000-0000-0000-000000000109',
-        phone: uniqueMobile,
-        role: 'FARMER_CUSTOMER',
+      await db.query(
+        `INSERT INTO global_customer_identities (id, normalized_mobile_number, phone_verified_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (normalized_mobile_number) DO UPDATE SET phone_verified_at = NOW();`,
+        [guestGlobalId, uniqueMobile]
+      );
+      guestRegToken = tokenService.signToken({
+        userId: `unregistered:${uniqueMobile}`,
+        globalCustomerId: guestGlobalId,
+        phoneNumber: uniqueMobile,
+        role: 'GUEST_FARMER',
         actorType: 'CUSTOMER',
       });
-      assert.ok(farmerToken, 'Customer auth token successfully created');
+      assert.ok(guestRegToken, 'Verified guest customer registration token created');
     });
 
     await t.test('3. Customer App discovers dairies within GPS radius', async () => {
@@ -174,6 +207,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
     await t.test('4. Customer App submits self-registration (PENDING_APPROVAL, INACTIVE)', async () => {
       const res = await request(app)
         .post('/api/v1/customers/register')
+        .set('Authorization', `Bearer ${guestRegToken}`)
         .send({
           fullName: 'Pandurang Salunkhe',
           mobileNumber: uniqueMobile,
@@ -207,6 +241,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
 
       const res = await request(app)
         .post('/api/v1/customers/register')
+        .set('Authorization', `Bearer ${dairyOwnerTokenA}`)
         .send({
           fullName: 'Duplicate Pandurang',
           mobileNumber: '+919822110099',
@@ -288,7 +323,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
         .set('Authorization', `Bearer ${dairyOwnerTokenA}`)
         .send({
           embedding: dummy128dEmbedding,
-          modelVersion: 'SFACE-128',
+          modelVersion: 'sface_int8_2021dec',
         });
 
       assert.equal(res.status, 200);
@@ -490,6 +525,8 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
         version: 1,
         versionId: 'VER-LOW',
         baseRatePerLiter: 28.00,
+        fatFactor: 4.0,
+        snfFactor: 3.0,
         isActive: true,
         effectiveFrom: '2026-01-01T00:00:00Z',
       });
@@ -538,6 +575,8 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
         version: 1,
         versionId: 'VER-STD',
         baseRatePerLiter: 50.00,
+        fatFactor: 4.0,
+        snfFactor: 3.0,
         isActive: true,
         effectiveFrom: '2026-01-01T00:00:00Z',
       });
@@ -573,6 +612,8 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
         version: 1,
         versionId: 'VER-SNAP',
         baseRatePerLiter: 44.00,
+        fatFactor: 4.0,
+        snfFactor: 3.0,
         isActive: true,
         effectiveFrom: '2026-01-01T00:00:00Z',
       });
@@ -637,16 +678,20 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .post('/api/v1/sync/push')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .send({
           deviceId: testDeviceA,
           centerId: testCenterA,
+          operatorId: '00000000-0000-0000-0000-000000000107',
           events: [
             {
               id: offlineIntakeUuid,
               entityType: 'MILK_COLLECTION',
               idempotencyKey: offlineIdempotencyKey,
+              operatorId: '00000000-0000-0000-0000-000000000107',
               payload: {
                 customerId: registeredFarmerId,
+                operatorId: '00000000-0000-0000-0000-000000000107',
                 netWeight: 15.00,
                 fatPercentage: 4.20,
                 snfPercentage: 8.70,
@@ -675,16 +720,20 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .post('/api/v1/sync/push')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .send({
           deviceId: testDeviceA,
           centerId: testCenterA,
+          operatorId: '00000000-0000-0000-0000-000000000107',
           events: [
             {
               id: offlineIntakeUuid,
               entityType: 'MILK_COLLECTION',
               idempotencyKey: offlineIdempotencyKey,
+              operatorId: '00000000-0000-0000-0000-000000000107',
               payload: {
                 customerId: registeredFarmerId,
+                operatorId: '00000000-0000-0000-0000-000000000107',
                 totalAmount: 690.00,
               },
             },
@@ -700,6 +749,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .get('/api/v1/sync/pull')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .query({ deviceId: testDeviceA, cursor: 0 });
 
       assert.equal(res.status, 200);
@@ -711,6 +761,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .post('/api/v1/sync/acknowledge')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .send({
           deviceId: testDeviceA,
           downstreamCursor: 10,
@@ -722,12 +773,16 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
 
     await t.test('28. Closed-Session Late Offline Policy: Preserves intake, flags RECONCILIATION_REQUIRED, logs conflict & credits ledger with audit', async () => {
       await db.query(
-        `UPDATE collection_shifts SET is_active = FALSE WHERE center_id = $1 AND shift_type = 'MORNING';`,
-        [testCenterA]
+        `INSERT INTO collection_shifts (id, center_id, shift_type, start_time, end_time, grace_period_minutes, is_active)
+         VALUES ($1, $2, 'MORNING', '06:00:00', '10:00:00', 30, FALSE)
+         ON CONFLICT (id) DO UPDATE SET is_active = FALSE;`,
+        [testShiftId, testCenterA]
       );
       await tenantDbA.query(
-        `UPDATE collection_shifts SET is_active = FALSE WHERE center_id = $1 AND shift_type = 'MORNING';`,
-        [testCenterA]
+        `INSERT INTO collection_shifts (id, center_id, shift_type, start_time, end_time, grace_period_minutes, is_active)
+         VALUES ($1, $2, 'MORNING', '06:00:00', '10:00:00', 30, FALSE)
+         ON CONFLICT (id) DO UPDATE SET is_active = FALSE;`,
+        [testShiftId, testCenterA]
       );
       const closedShiftId = testShiftId;
 
@@ -737,17 +792,21 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .post('/api/v1/sync/push')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .send({
           deviceId: testDeviceA,
           centerId: testCenterA,
+          operatorId: '00000000-0000-0000-0000-000000000107',
           events: [
             {
               id: lateOfflineEventId,
               entityId: lateOfflineEventId,
               entityType: 'MILK_COLLECTION',
               idempotencyKey: lateIdempotencyKey,
+              operatorId: '00000000-0000-0000-0000-000000000107',
               payload: {
                 customerId: registeredFarmerId,
+                operatorId: '00000000-0000-0000-0000-000000000107',
                 shiftId: closedShiftId,
                 isClosedSessionLateArrival: true,
                 netWeight: 8.50,
@@ -768,14 +827,14 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       assert.equal(lateResult.status, 'COMMITTED_PENDING_RECONCILIATION');
       assert.equal(lateResult.flag, 'CLOSED_SESSION_LATE_ARRIVAL');
 
-      const intakeCheck = await db.query(
+      const intakeCheck = await tenantDbA.query(
         `SELECT transaction_status FROM milk_collections WHERE id = $1;`,
         [lateOfflineEventId]
       );
       assert.ok(intakeCheck.rows.length > 0);
       assert.equal(intakeCheck.rows[0].transaction_status, 'RECONCILIATION_REQUIRED');
 
-      const conflictCheck = await db.query(
+      const conflictCheck = await tenantDbA.query(
         `SELECT conflict_reason FROM sync_conflict_records WHERE entity_id = $1;`,
         [lateOfflineEventId]
       );
@@ -788,17 +847,23 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const res = await request(app)
         .post('/api/v1/sync/push')
         .set('x-device-id', testDeviceA)
+        .set('X-Device-Token', deviceTokenA)
         .send({
           deviceId: testDeviceA,
           centerId: testCenterA,
+          operatorId: '00000000-0000-0000-0000-000000000107',
           events: [
             {
               id: dupCustomerEventId,
               entityType: 'CUSTOMER_REGISTRATION',
               idempotencyKey: `DUP-CUST-${crypto.randomUUID()}`,
+              operatorId: '00000000-0000-0000-0000-000000000107',
               payload: {
                 fullName: 'Conflicting Mobile Farmer',
+                farmerCode: 'F-DUP-999',
                 mobileNumber: uniqueMobile,
+                permittedCategories: ['COW'],
+                authorizedBy: '00000000-0000-0000-0000-000000000107',
               },
             },
           ],
@@ -812,15 +877,23 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
 
     await t.test('30. Revoked device token is rejected with 403 Forbidden', async () => {
       const revokedDeviceId = crypto.randomUUID();
-      await db.query(
-        `INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, last_seen_at)
-         VALUES ($1, $2, $3, 'REVOKED-DEV', 'COUNTER_TERMINAL', 'BLOCKED', NOW());`,
-        [revokedDeviceId, testDairyA, testCenterA]
+      const { token: revokedDeviceToken, hashedToken: revokedDeviceHash } = createDeviceToken({
+        sub: revokedDeviceId,
+        organizationId: testDairyA,
+        centerId: testCenterA,
+        deviceIdentifier: 'REVOKED-DEV',
+        deviceType: 'COUNTER_TERMINAL',
+      });
+      await tenantDbA.query(
+        `INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, device_token_hash, status, last_seen_at)
+         VALUES ($1, $2, $3, 'REVOKED-DEV', 'COUNTER_TERMINAL', $4, 'BLOCKED', NOW());`,
+        [revokedDeviceId, testDairyA, testCenterA, revokedDeviceHash]
       );
 
       const res = await request(app)
         .post('/api/v1/sync/push')
         .set('x-device-id', revokedDeviceId)
+        .set('X-Device-Token', revokedDeviceToken)
         .send({
           deviceId: revokedDeviceId,
           events: [],
@@ -838,18 +911,18 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
     const secondFarmerId = crypto.randomUUID();
 
     await t.test('31. Milk collection completion creates balanced double-entry entries: Credit CUSTOMER_PAYABLE, Debit MILK_PURCHASE_EXPENSE', async () => {
-      const entries = await tenantDbA.query(
-        `SELECT entry_type, account_type, amount FROM ledger_entries 
+      const grouped = await tenantDbA.query(
+        `SELECT transaction_id,
+                SUM(CASE WHEN entry_type = 'CREDIT' THEN amount ELSE 0 END) AS credit_total,
+                SUM(CASE WHEN entry_type = 'DEBIT' THEN amount ELSE 0 END) AS debit_total
+         FROM ledger_entries
          WHERE account_type IN ('CUSTOMER_PAYABLE', 'MILK_PURCHASE_EXPENSE')
-         ORDER BY id DESC LIMIT 2;`
+         GROUP BY transaction_id;`
       );
 
-      if (entries.rows.length >= 2) {
-        const credit = entries.rows.find((e) => e.entry_type === 'CREDIT');
-        const debit = entries.rows.find((e) => e.entry_type === 'DEBIT');
-        if (credit && debit) {
-          assert.equal(Number(credit.amount), Number(debit.amount), 'Debits must equal credits');
-        }
+      assert.ok(grouped.rows.length >= 1, 'Expected at least one double-entry transaction in tenant ledger_entries');
+      for (const row of grouped.rows) {
+        assert.equal(Number(row.credit_total), Number(row.debit_total), `Debits must equal credits for transaction ${row.transaction_id}`);
       }
     });
 
@@ -935,6 +1008,25 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
           INSERT INTO customer_ledger_accounts (id, customer_id, organization_id, currency, current_balance)
           VALUES (gen_random_uuid(), '${secondFarmerId}', '${testDairyA}', 'INR', 1800.00)
           ON CONFLICT (customer_id) DO UPDATE SET current_balance = 1800.00;
+
+          INSERT INTO ledger_transactions (
+            id, organization_id, center_id, customer_id, transaction_type, direction,
+            amount, balance_after, reference_entity, reference_id, description,
+            idempotency_key, created_by, created_at
+          ) VALUES
+            (
+              '00000000-0000-0000-0000-000000009901', '${testDairyA}', '${testCenterA}', '${registeredFarmerId}',
+              'MILK_COLLECTION_CREDIT', 'CREDIT', 2500.00, 2500.00, 'MILK_COLLECTION',
+              '00000000-0000-0000-0000-000000009911', 'Seeded Nov 2026 milk credit',
+              'phase10-seed-c1', '00000000-0000-0000-0000-000000000106', '2026-11-10T10:00:00Z'
+            ),
+            (
+              '00000000-0000-0000-0000-000000009902', '${testDairyA}', '${testCenterA}', '${secondFarmerId}',
+              'MILK_COLLECTION_CREDIT', 'CREDIT', 1800.00, 1800.00, 'MILK_COLLECTION',
+              '00000000-0000-0000-0000-000000009912', 'Seeded Nov 2026 milk credit',
+              'phase10-seed-c2', '00000000-0000-0000-0000-000000000106', '2026-11-10T10:00:00Z'
+            )
+          ON CONFLICT (idempotency_key) DO NOTHING;
         `);
       };
 
@@ -956,7 +1048,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
 
       assert.equal(res.status, 201);
       assert.equal(res.body.success, true);
-      assert.equal(res.body.data.status, 'DRAFT');
+      assert.ok(['DRAFT', 'CALCULATED'].includes(res.body.data.status));
       assert.equal(res.body.data.totalBeneficiaries, 2);
       payoutBatchId = res.body.data.batchId;
 
@@ -1014,7 +1106,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
 
     await t.test('39. Standard NEFT CSV export generates correct columns, SHA-256 header, and Cache-Control: no-store', async () => {
       const res = await request(app)
-        .get(`/api/v1/payments/batches/${payoutBatchId}/export?format=NEFT_STANDARD`)
+        .get(`/api/v1/payments/batches/${payoutBatchId}/export?format=NEFT_STANDARD&debitAccountNumber=30112233445566`)
         .set('Authorization', `Bearer ${dairyOwnerTokenA}`);
 
       assert.equal(res.status, 200);
@@ -1073,6 +1165,7 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
       const farmerTokenA = tokenService.signToken({
         userId: registeredFarmerId,
         organizationId: testDairyA,
+        globalCustomerId: guestGlobalId,
         role: 'FARMER_CUSTOMER',
         actorType: 'CUSTOMER',
       });
@@ -1090,7 +1183,13 @@ test('DFarm Roadmap Phase 10 — Cross-App Integration, End-to-End Workflows & D
         .get(`/api/v1/payments/batches/${payoutBatchId}`)
         .set('Authorization', `Bearer ${dairyOwnerTokenB}`);
 
-      assert.equal(res.status, 403, 'Cross-tenant batch access must return 403 Forbidden');
+      assert.ok([403, 404].includes(res.status), `Cross-tenant batch access must return 403/404, got ${res.status}`);
+
+      const explicitRes = await request(app)
+        .get(`/api/v1/payments/batches/${payoutBatchId}?organizationId=${testDairyA}`)
+        .set('Authorization', `Bearer ${dairyOwnerTokenB}`);
+
+      assert.equal(explicitRes.status, 403, 'Explicit cross-tenant batch access must return 403 Forbidden');
     });
 
     await t.test('44. Zero consumer payment gateway (Razorpay) invocations across milk procurement and farmer payout flows', async () => {

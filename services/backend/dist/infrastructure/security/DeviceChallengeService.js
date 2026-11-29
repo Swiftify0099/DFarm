@@ -86,6 +86,9 @@ export class DeviceChallengeService {
                 db.query(`DELETE FROM device_auth_challenges WHERE expires_at < NOW() - INTERVAL '1 hour';`).catch(() => { });
             }
             catch (err) {
+                if (process.env['NODE_ENV'] === 'production') {
+                    throw err;
+                }
                 logger.warn({ error: err.message }, '[DeviceChallengeService] DB insert failed, falling back to process memory');
             }
             return { challenge, expiresAt };
@@ -211,6 +214,9 @@ export class DeviceChallengeService {
                     }
                     catch { }
                 }
+                if (process.env['NODE_ENV'] === 'production') {
+                    throw err;
+                }
                 logger.warn({ error: err.message }, '[DeviceChallengeService] Transactional DB verification error, falling back to memory/direct');
             }
             finally {
@@ -321,6 +327,9 @@ export class DeviceChallengeService {
             }
         }
         catch (err) {
+            if (process.env['NODE_ENV'] === 'production') {
+                throw err;
+            }
             logger.warn({ error: err.message }, '[DeviceChallengeService] DB consumption error, checking in-memory fallback');
         }
         // 2. In-memory fallback

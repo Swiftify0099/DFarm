@@ -110,8 +110,10 @@ test('RESTART-04 Device Auth, Route Shadowing Removal & Strict Tenant Isolation 
     [crypto.randomUUID(), orgA, centerA1, opA]
   );
   const rcA = crypto.randomUUID();
+  const rcvA = crypto.randomUUID();
   await tenantDbA.query(`INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active) VALUES ($1, $2, $3, 'A Cow', 'COW', 'GRID', TRUE);`, [rcA, orgA, centerA1]);
-  await tenantDbA.query(`INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved) VALUES ($1, $2, 1, NOW() - INTERVAL '1 day', 4.0, 8.5, 40.0, TRUE);`, [crypto.randomUUID(), rcA]);
+  await tenantDbA.query(`INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved, status) VALUES ($1, $2, 1, NOW() - INTERVAL '1 day', 4.0, 8.5, 40.0, TRUE, 'PUBLISHED');`, [rcvA, rcA]);
+  await tenantDbA.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit) VALUES ($1, 4.0, 8.5, 40.0);`, [rcvA]);
 
   await tenantDbB.query(`INSERT INTO organizations (id, name, code, status) VALUES ($1, 'Dairy B', 'R04-B', 'ACTIVE') ON CONFLICT DO NOTHING;`, [orgB]);
   await tenantDbB.query(

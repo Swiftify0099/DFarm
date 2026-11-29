@@ -1,4 +1,5 @@
 import { pool } from '../../db.js';
+import { tenantDbManager, type IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
   BillingCycleType,
   BillingPeriodStatus,
@@ -24,6 +25,7 @@ import type { AuthContext } from '../../middleware/authenticate.js';
 import { PdfStatementGenerator } from './pdf-statement.generator.js';
 import { DurableStatementStorage } from './durable-statement-storage.js';
 import crypto from 'node:crypto';
+import type pg from 'pg';
 
 const round2 = (num: number): number => Math.round((num + Math.sign(num) * Number.EPSILON) * 100) / 100;
 
@@ -46,6 +48,93 @@ const toDateOnly = (value: unknown): string => {
 };
 
 export class BillingService {
+  private static readonly periodOrganizationCache = new Map<string, string>();
+  private static readonly billOrganizationCache = new Map<string, string>();
+
+  private static rememberPeriodOrganization(periodId?: string | null, organizationId?: string | null): void {
+    if (!periodId || !organizationId) return;
+    if (this.periodOrganizationCache.size > 5000) this.periodOrganizationCache.clear();
+    this.periodOrganizationCache.set(periodId, organizationId);
+  }
+
+  private static rememberBillOrganization(billId?: string | null, organizationId?: string | null): void {
+    if (!billId || !organizationId) return;
+    if (this.billOrganizationCache.size > 5000) this.billOrganizationCache.clear();
+    this.billOrganizationCache.set(billId, organizationId);
+  }
+
+  /**
+   * Resolves the authoritative database client for a dairy billing operation.
+   * Always routes isolated tenants (and production / REQUIRE_REAL_POSTGRES=1) via
+   * `tenantDbManager.getStrictTenantDb(organizationId)` — never central control-plane pool.
+   */
+  public static async getBillingDb(organizationId?: string | null): Promise<IDatabaseClient> {
+    const cleanOrg = organizationId?.trim();
+    if (cleanOrg && tenantDbManager.isPlatformFederationDairy(cleanOrg)) {
+      throw new ForbiddenError(
+        'Billing operations are strictly isolated to individual dairy tenant databases',
+        'CONTROL_PLANE_TARGET_FORBIDDEN'
+      );
+    }
+
+    const isStrictRuntime =
+      process.env['NODE_ENV'] === 'production' || process.env['REQUIRE_REAL_POSTGRES'] === '1';
+    const hasTenantMapping = Boolean(cleanOrg && tenantDbManager.getTenantMapping(cleanOrg));
+
+    if (cleanOrg && (hasTenantMapping || isStrictRuntime)) {
+      return tenantDbManager.getStrictTenantDb(cleanOrg, {
+        bypassCache: true,
+        strictOperational: true,
+      });
+    }
+
+    if (isStrictRuntime) {
+      throw new BadRequestError(
+        'Operational dairy organizationId is required for isolated tenant billing',
+        'TENANT_ORGANIZATION_REQUIRED'
+      );
+    }
+
+    return {
+      query: <T extends pg.QueryResultRow = any>(text: string, params?: any[]) => pool.query<T>(text, params),
+      withTransaction: async <T>(callback: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const res = await callback(client);
+          await client.query('COMMIT');
+          return res;
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
+      },
+    };
+  }
+
+  private static assertTenantAndCenterAccess(
+    auth: AuthContext,
+    organizationId: string,
+    centerId?: string | null,
+    enforceCenterList: boolean = true
+  ): void {
+    if (auth.role !== UserRole.SUPER_ADMIN && auth.organizationId !== organizationId) {
+      throw new ForbiddenError('Cross-organization access is strictly prohibited', 'CROSS_TENANT_ACCESS_DENIED');
+    }
+    if (
+      enforceCenterList &&
+      centerId &&
+      auth.actorType !== 'CUSTOMER' &&
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      !auth.centerIds.includes(centerId)
+    ) {
+      throw new ForbiddenError(`Actor does not have access to center '${centerId}'`, 'CENTER_ACCESS_DENIED');
+    }
+  }
+
   /**
    * 1. Create a new billing period for a center.
    */
@@ -71,8 +160,10 @@ export class BillingService {
       }
     }
 
+    const dbConn = await this.getBillingDb(auth.organizationId);
+
     // Verify center
-    const centerRes = await pool.query(
+    const centerRes = await dbConn.query(
       `SELECT dc.id, dc.organization_id, dc.status, cs.billing_cycle_type 
        FROM dairy_centers dc
        LEFT JOIN center_settings cs ON cs.center_id = dc.id
@@ -96,7 +187,7 @@ export class BillingService {
 
     // Insert period
     try {
-      const res = await pool.query(
+      const res = await dbConn.query(
         `INSERT INTO billing_periods (
           organization_id, center_id, period_name, start_date, end_date, cycle_type, status, generated_by
         ) VALUES ($1, $2, $3, $4, $5, $6, 'DRAFT', $7)
@@ -104,6 +195,7 @@ export class BillingService {
         [center.organization_id, data.centerId, data.periodName, data.startDate, data.endDate, cycleType, auth.userId]
       );
 
+      this.rememberPeriodOrganization(res.rows[0]?.id, center.organization_id);
       return this.mapBillingPeriod(res.rows[0]);
     } catch (err: any) {
       if (err.code === '23505') {
@@ -159,8 +251,9 @@ export class BillingService {
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const dbConn = await this.getBillingDb(auth.organizationId);
 
-    const countRes = await pool.query(
+    const countRes = await dbConn.query(
       `SELECT COUNT(*) FROM billing_periods bp ${whereClause};`,
       params
     );
@@ -175,8 +268,11 @@ export class BillingService {
     `;
     params.push(limit, offset);
 
-    const res = await pool.query(queryStr, params);
-    const periods = res.rows.map(r => this.mapBillingPeriod(r));
+    const res = await dbConn.query(queryStr, params);
+    const periods = res.rows.map(r => {
+      this.rememberPeriodOrganization(r.id, r.organization_id);
+      return this.mapBillingPeriod(r);
+    });
 
     return { periods, total, page, limit };
   }
@@ -185,7 +281,8 @@ export class BillingService {
    * 3. Get single billing period by ID.
    */
   public static async getPeriod(periodId: string, auth: AuthContext): Promise<BillingPeriod & { billsSummary: any }> {
-    const res = await pool.query(
+    const dbConn = await this.getBillingDb(auth.organizationId || this.periodOrganizationCache.get(periodId));
+    const res = await dbConn.query(
       `SELECT bp.*, dc.name as center_name, o.name as org_name
        FROM billing_periods bp
        JOIN dairy_centers dc ON dc.id = bp.center_id
@@ -199,21 +296,13 @@ export class BillingService {
     }
 
     const period = res.rows[0];
+    this.rememberPeriodOrganization(period.id, period.organization_id);
 
     // Auth verification
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.organizationId !== period.organization_id) {
-      throw new ForbiddenError('Cross-organization access is strictly prohibited');
-    }
-    if (
-      auth.role !== UserRole.SUPER_ADMIN &&
-      auth.role !== UserRole.DAIRY_OWNER &&
-      !auth.centerIds.includes(period.center_id)
-    ) {
-      throw new ForbiddenError(`Actor does not have access to center '${period.center_id}'`);
-    }
+    this.assertTenantAndCenterAccess(auth, period.organization_id, period.center_id, true);
 
     // Bills count and status summary
-    const summaryRes = await pool.query(
+    const summaryRes = await dbConn.query(
       `SELECT 
          COUNT(*) as total_bills,
          COUNT(*) FILTER (WHERE bill_status = 'DRAFT') as draft_count,
@@ -273,9 +362,10 @@ export class BillingService {
     durationMs: number;
   }> {
     const startTime = Date.now();
+    const billingDb = await this.getBillingDb(auth.organizationId || this.periodOrganizationCache.get(periodId));
 
     // 1. Fetch Period
-    const periodRes = await pool.query(
+    const periodRes = await billingDb.query(
       `SELECT * FROM billing_periods WHERE id = $1 FOR UPDATE;`,
       [periodId]
     );
@@ -285,18 +375,8 @@ export class BillingService {
     }
 
     const period = periodRes.rows[0];
-
-    // Check center access for non-owner/admin
-    if (
-      auth.role !== UserRole.SUPER_ADMIN &&
-      auth.role !== UserRole.DAIRY_OWNER &&
-      !auth.centerIds.includes(period.center_id)
-    ) {
-      throw new ForbiddenError(
-        `Actor does not have access to center '${period.center_id}'`,
-        'CENTER_ACCESS_DENIED'
-      );
-    }
+    this.rememberPeriodOrganization(period.id, period.organization_id);
+    this.assertTenantAndCenterAccess(auth, period.organization_id, period.center_id, true);
 
     // Cannot generate bills if period is already FINALIZED
     if (period.status === 'FINALIZED') {
@@ -325,7 +405,7 @@ export class BillingService {
     }
 
     // Update status to GENERATING
-    await pool.query(
+    await billingDb.query(
       `UPDATE billing_periods SET status = 'GENERATING', updated_at = NOW() WHERE id = $1;`,
       [periodId]
     );
@@ -334,7 +414,7 @@ export class BillingService {
     let targetCustomers: Array<{ id: string; farmer_code: string; full_name: string }> = [];
 
     if (options.customerId) {
-      const custRes = await pool.query(
+      const custRes = await billingDb.query(
         `SELECT id, farmer_code, full_name 
          FROM customers 
          WHERE id = $1 AND primary_center_id = $2 AND is_deleted = FALSE;`,
@@ -348,7 +428,7 @@ export class BillingService {
       targetCustomers = custRes.rows;
     } else {
       // All active customers belonging to this center who either delivered milk, have ledger activity, or have non-zero balance
-      const custRes = await pool.query(
+      const custRes = await billingDb.query(
         `SELECT DISTINCT c.id, c.farmer_code, c.full_name
          FROM customers c
          WHERE c.primary_center_id = $1 
@@ -379,22 +459,19 @@ export class BillingService {
 
     // 3. Process each customer
     for (const cust of targetCustomers) {
-      const client = await pool.connect();
+      let postCommitPayload: Parameters<typeof NotificationService.enqueueNotification>[0] | null = null;
       try {
-        await client.query('BEGIN');
+        const txOutcome = await billingDb.withTransaction(async (client) => {
+          // Check if a FINALIZED bill already exists for this customer in this period
+          const existingBillRes = await client.query(
+            `SELECT id, bill_status, bill_number FROM monthly_bills 
+             WHERE customer_id = $1 AND billing_period_id = $2;`,
+            [cust.id, periodId]
+          );
 
-        // Check if a FINALIZED bill already exists for this customer in this period
-        const existingBillRes = await client.query(
-          `SELECT id, bill_status, bill_number FROM monthly_bills 
-           WHERE customer_id = $1 AND billing_period_id = $2;`,
-          [cust.id, periodId]
-        );
-
-        if (existingBillRes.rows.length > 0 && existingBillRes.rows[0].bill_status === 'FINALIZED') {
-          // Skip customer if already finalized
-          await client.query('ROLLBACK');
-          continue;
-        }
+          if (existingBillRes.rows.length > 0 && existingBillRes.rows[0].bill_status === 'FINALIZED') {
+            return { skipped: true as const };
+          }
         const existingBillId: string | null =
           existingBillRes.rows.length > 0 ? existingBillRes.rows[0].id : null;
         const periodStartDate = toDateOnly(period.start_date);
@@ -821,41 +898,53 @@ export class BillingService {
           );
         }
 
-        await client.query('COMMIT');
+          this.rememberBillOrganization(billId, period.organization_id);
 
-        // Enqueue monthly bill notification after commit
-        NotificationService.enqueueNotification({
-          organizationId: period.organization_id,
-          centerId: period.center_id,
-          customerId: cust.id,
-          eventType: NotificationEventType.MONTHLY_BILL_GENERATED,
-          eventId: `evt_bill_${billId}`,
-          idempotencyKey: `notif_bill_${billId}`,
-          metadata: {
-            billId,
-            billNumber,
-            periodName: period.period_name,
+          return {
+            skipped: false as const,
+            grossMilkPaise,
+            netPayablePaise,
             totalMilkWeight,
-            grossMilkAmount,
-            totalDebits,
-            netPayableAmount,
-          },
-        }).catch((e: any) => logger.error({ error: e.message }, 'Failed to enqueue bill notification'));
+            notification: {
+              organizationId: period.organization_id,
+              centerId: period.center_id,
+              customerId: cust.id,
+              eventType: NotificationEventType.MONTHLY_BILL_GENERATED,
+              eventId: `evt_bill_${billId}`,
+              idempotencyKey: `notif_bill_${billId}`,
+              metadata: {
+                billId,
+                billNumber,
+                periodName: period.period_name,
+                totalMilkWeight,
+                grossMilkAmount,
+                totalDebits,
+                netPayableAmount,
+              },
+            },
+          };
+        });
 
-        billsGenerated++;
-        periodGrossMilkPaise += grossMilkPaise;
-        periodNetPayablePaise += netPayablePaise;
-        periodTotalWeight += totalMilkWeight;
+        if (!txOutcome.skipped) {
+          postCommitPayload = txOutcome.notification;
+          billsGenerated++;
+          periodGrossMilkPaise += txOutcome.grossMilkPaise;
+          periodNetPayablePaise += txOutcome.netPayablePaise;
+          periodTotalWeight += txOutcome.totalMilkWeight;
+        }
       } catch (custErr) {
-        await client.query('ROLLBACK');
         failedCount++;
-      } finally {
-        client.release();
+      }
+
+      if (postCommitPayload) {
+        NotificationService.enqueueNotification(postCommitPayload).catch((e: any) =>
+          logger.error({ error: e.message }, 'Failed to enqueue bill notification')
+        );
       }
     }
 
     // 4. Update Billing Period Totals & Status
-    await pool.query(
+    await billingDb.query(
       `UPDATE billing_periods SET
          total_farmers_billed = (SELECT COUNT(*) FROM monthly_bills WHERE billing_period_id = $1),
          total_milk_weight = (SELECT COALESCE(SUM(total_milk_weight), 0.00) FROM monthly_bills WHERE billing_period_id = $1),
@@ -884,24 +973,28 @@ export class BillingService {
   /**
    * 6. Submit Bill for Review.
    */
-  public static async submitForReview(billId: string, _notes: string | undefined, _auth: AuthContext): Promise<MonthlyBill> {
-    const billRes = await pool.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
+  public static async submitForReview(billId: string, _notes: string | undefined, auth: AuthContext): Promise<MonthlyBill> {
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
 
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, false);
     if (bill.bill_status === 'FINALIZED') {
       throw new ConflictError(`Cannot submit a FINALIZED bill for review`);
     }
 
-    const res = await pool.query(
+    const res = await dbConn.query(
       `UPDATE monthly_bills SET bill_status = 'UNDER_REVIEW', updated_at = NOW() WHERE id = $1 RETURNING *;`,
       [billId]
     );
 
     // Update period status to UNDER_REVIEW if appropriate
-    await pool.query(
+    await dbConn.query(
       `UPDATE billing_periods SET status = 'UNDER_REVIEW', updated_at = NOW() WHERE id = $1 AND status = 'GENERATED';`,
       [bill.billing_period_id]
     );
@@ -922,17 +1015,21 @@ export class BillingService {
       );
     }
 
-    const billRes = await pool.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
 
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, false);
     if (bill.bill_status === 'FINALIZED') {
       throw new ConflictError(`Bill '${billId}' is already FINALIZED`);
     }
 
-    const res = await pool.query(
+    const res = await dbConn.query(
       `UPDATE monthly_bills SET 
          bill_status = 'APPROVED', 
          approved_at = NOW(), 
@@ -960,18 +1057,22 @@ export class BillingService {
       );
     }
 
-    const billRes = await pool.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
 
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, false);
     if (bill.bill_status === 'FINALIZED') {
       throw new ConflictError(`Bill '${billId}' has already been finalized.`);
     }
 
     // Build statement summary for PDF generation
-    const statement = await this.getCustomerStatementSummary(bill.customer_id, bill.billing_period_id);
+    const statement = await this.getCustomerStatementSummary(bill.customer_id, bill.billing_period_id, bill.organization_id);
 
     // Generate real PDF statement & SHA256 hash
     const pdfResult = await PdfStatementGenerator.generate({
@@ -983,7 +1084,7 @@ export class BillingService {
     });
 
     // Update bill to FINALIZED
-    const updateRes = await pool.query(
+    const updateRes = await dbConn.query(
       `UPDATE monthly_bills SET
          bill_status = 'FINALIZED',
          pdf_storage_path = $1,
@@ -997,7 +1098,7 @@ export class BillingService {
     );
 
     // Check if all bills in this period are finalized
-    const unfinalizedRes = await pool.query(
+    const unfinalizedRes = await dbConn.query(
       `SELECT COUNT(*) FROM monthly_bills 
        WHERE billing_period_id = $1 AND bill_status <> 'FINALIZED';`,
       [bill.billing_period_id]
@@ -1005,24 +1106,47 @@ export class BillingService {
 
     if (parseInt(unfinalizedRes.rows[0].count, 10) === 0) {
       // Finalize period & create bill_finalization_records
-      await this.finalizePeriod(bill.billing_period_id, auth.userId);
+      await this.finalizePeriod(bill.billing_period_id, auth.userId, bill.organization_id);
     }
 
     return this.mapMonthlyBill(updateRes.rows[0]);
   }
 
   /**
+   * Finalize all remaining unfinalized bills in a billing period and then lock the period.
+   */
+  public static async finalizePeriodWithBills(
+    periodId: string,
+    notes: string | undefined,
+    auth: AuthContext
+  ): Promise<BillingPeriod & { billsSummary: any }> {
+    const period = await this.getPeriod(periodId, auth);
+    const dbConn = await this.getBillingDb(period.organizationId);
+    const billsRes = await dbConn.query(
+      `SELECT id FROM monthly_bills WHERE billing_period_id = $1 AND bill_status <> 'FINALIZED';`,
+      [periodId]
+    );
+    for (const row of billsRes.rows) {
+      await this.finalizeBill(row.id, notes, auth);
+    }
+    await this.finalizePeriod(periodId, auth.userId, period.organizationId);
+    return this.getPeriod(periodId, auth);
+  }
+
+  /**
    * Finalize the entire billing period and create cryptographic audit record.
    */
-  public static async finalizePeriod(periodId: string, finalizedByUserId: string): Promise<void> {
-    const periodRes = await pool.query(
+  public static async finalizePeriod(periodId: string, finalizedByUserId: string, organizationId?: string): Promise<void> {
+    const dbConn = await this.getBillingDb(organizationId || this.periodOrganizationCache.get(periodId));
+    const periodRes = await dbConn.query(
       `SELECT * FROM billing_periods WHERE id = $1 FOR UPDATE;`,
       [periodId]
     );
     if (periodRes.rows.length === 0) return;
+    this.rememberPeriodOrganization(periodId, periodRes.rows[0].organization_id);
 
     // Compute period snapshot checksum across all bill hashes and bill numbers
-    const billsRes = await pool.query(
+    const billsRes = await dbConn.query(
       `SELECT bill_number, pdf_sha256_hash, closing_balance, net_payable_amount
        FROM monthly_bills
        WHERE billing_period_id = $1
@@ -1036,7 +1160,7 @@ export class BillingService {
     const snapshotChecksum = crypto.createHash('sha256').update(snapshotPayload).digest('hex');
 
     // Insert into bill_finalization_records
-    await pool.query(
+    await dbConn.query(
       `INSERT INTO bill_finalization_records (
          billing_period_id, total_farmers_billed, total_gross_milk_amount, total_net_payout_amount,
          total_feed_deductions, total_advances_deductions, total_other_deductions, total_settled_payouts,
@@ -1058,7 +1182,7 @@ export class BillingService {
     );
 
     // Update billing period status
-    await pool.query(
+    await dbConn.query(
       `UPDATE billing_periods SET
          status = 'FINALIZED',
          finalized_at = NOW(),
@@ -1095,19 +1219,20 @@ export class BillingService {
       );
     }
 
-    const billRes = await pool.query(`SELECT * FROM monthly_bills WHERE id = $1 FOR UPDATE;`, [billId]);
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query(`SELECT * FROM monthly_bills WHERE id = $1 FOR UPDATE;`, [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
 
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, false);
     const adjAmountPaise = toPaise(data.amount);
     const adjAmount = fromPaise(adjAmountPaise);
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return dbConn.withTransaction(async (client) => {
       // 1. Insert into monthly_bill_adjustments
       await client.query(
         `INSERT INTO monthly_bill_adjustments (
@@ -1178,14 +1303,8 @@ export class BillingService {
         ]
       );
 
-      await client.query('COMMIT');
       return this.mapMonthlyBill(updateRes.rows[0]);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -1208,20 +1327,23 @@ export class BillingService {
       }
     }
 
+    const dbConn = await this.getBillingDb(auth.organizationId || (periodId ? this.periodOrganizationCache.get(periodId) : undefined));
+
     // Resolve periodId if omitted (default to latest period for customer's center)
     let resolvedPeriodId = periodId;
     if (!resolvedPeriodId) {
-      const custCenterRes = await pool.query(
-        `SELECT primary_center_id FROM customers WHERE id = $1;`,
+      const custCenterRes = await dbConn.query(
+        `SELECT primary_center_id, organization_id FROM customers WHERE id = $1;`,
         [customerId]
       );
       if (custCenterRes.rows.length === 0) {
         throw new NotFoundError(`Customer '${customerId}' was not found`);
       }
+      this.assertTenantAndCenterAccess(auth, custCenterRes.rows[0].organization_id, undefined, false);
       const centerId = custCenterRes.rows[0].primary_center_id;
 
-      const latestPeriodRes = await pool.query(
-        `SELECT id FROM billing_periods 
+      const latestPeriodRes = await dbConn.query(
+        `SELECT id, organization_id FROM billing_periods 
          WHERE center_id = $1 
          ORDER BY start_date DESC LIMIT 1;`,
         [centerId]
@@ -1230,9 +1352,12 @@ export class BillingService {
         throw new NotFoundError(`No billing periods found for center '${centerId}'`);
       }
       resolvedPeriodId = latestPeriodRes.rows[0].id;
+      this.rememberPeriodOrganization(resolvedPeriodId, latestPeriodRes.rows[0].organization_id);
     }
 
-    return this.getCustomerStatementSummary(customerId, resolvedPeriodId!);
+    const summary = await this.getCustomerStatementSummary(customerId, resolvedPeriodId!, auth.organizationId);
+    this.assertTenantAndCenterAccess(auth, summary.bill.organizationId, undefined, false);
+    return summary;
   }
 
   /**
@@ -1240,17 +1365,21 @@ export class BillingService {
    */
   public static async getCustomerStatementSummary(
     customerId: string,
-    periodId: string
+    periodId: string,
+    organizationId?: string
   ): Promise<CustomerStatementSummary> {
+    const dbConn = await this.getBillingDb(organizationId || this.periodOrganizationCache.get(periodId));
+
     // 1. Fetch Period
-    const periodRes = await pool.query(`SELECT * FROM billing_periods WHERE id = $1;`, [periodId]);
+    const periodRes = await dbConn.query(`SELECT * FROM billing_periods WHERE id = $1;`, [periodId]);
     if (periodRes.rows.length === 0) {
       throw new NotFoundError(`Billing period '${periodId}' was not found`);
     }
     const period = periodRes.rows[0];
+    this.rememberPeriodOrganization(period.id, period.organization_id);
 
     // 2. Fetch Customer & Center & Org
-    const custRes = await pool.query(
+    const custRes = await dbConn.query(
       `SELECT c.*, dc.name as center_name, dc.code as center_code, o.name as org_name
        FROM customers c
        JOIN dairy_centers dc ON dc.id = c.primary_center_id
@@ -1276,23 +1405,24 @@ export class BillingService {
     let items: MonthlyBillItem[] = [];
     let adjustments: MonthlyBillAdjustment[] = [];
 
-    const billRes = await pool.query(
+    const billRes = await dbConn.query(
       `SELECT * FROM monthly_bills WHERE customer_id = $1 AND billing_period_id = $2;`,
       [customerId, periodId]
     );
 
     if (billRes.rows.length > 0) {
       bill = this.mapMonthlyBill(billRes.rows[0]);
+      this.rememberBillOrganization(bill.id, bill.organizationId);
 
       // Items
-      const itemsRes = await pool.query(
+      const itemsRes = await dbConn.query(
         `SELECT * FROM monthly_bill_items WHERE bill_id = $1 ORDER BY item_date ASC, created_at ASC;`,
         [bill.id]
       );
       items = itemsRes.rows.map(r => this.mapMonthlyBillItem(r));
 
       // Adjustments
-      const adjRes = await pool.query(
+      const adjRes = await dbConn.query(
         `SELECT * FROM monthly_bill_adjustments WHERE bill_id = $1 ORDER BY created_at ASC;`,
         [bill.id]
       );
@@ -1307,7 +1437,7 @@ export class BillingService {
       }));
     } else {
       // Real-time preview calculation if not yet persisted in monthly_bills
-      const preview = await this.calculateCustomerStatementPreview(customerId, period);
+      const preview = await this.calculateCustomerStatementPreview(customerId, period, dbConn);
       bill = preview.bill;
       items = preview.items;
     }
@@ -1355,13 +1485,15 @@ export class BillingService {
    */
   private static async calculateCustomerStatementPreview(
     customerId: string,
-    period: any
+    period: any,
+    dbConn?: IDatabaseClient
   ): Promise<{ bill: MonthlyBill; items: MonthlyBillItem[] }> {
+    const conn = dbConn || (await this.getBillingDb(period?.organization_id || this.periodOrganizationCache.get(period?.id)));
     const periodStartDate = toDateOnly(period.start_date);
     const periodEndDate = toDateOnly(period.end_date);
 
     // A. Opening balance
-    const opBalRes = await pool.query(
+    const opBalRes = await conn.query(
       `SELECT balance_after 
        FROM ledger_transactions 
        WHERE customer_id = $1 
@@ -1375,7 +1507,7 @@ export class BillingService {
     const openingBalance = fromPaise(openingBalancePaise);
 
     // B. Milk collections (includes COMPLETED and ADJUSTED; excludes REVERSED and CANCELLED)
-    const milkRes = await pool.query(
+    const milkRes = await conn.query(
       `SELECT id, business_date, shift_type, milk_category, net_weight, measurement_unit,
               fat_percentage, snf_percentage, applied_rate_per_unit, total_amount, created_at
        FROM milk_collections
@@ -1440,7 +1572,7 @@ export class BillingService {
     const grossMilkAmount = fromPaise(grossMilkPaise);
 
     // C. Debits in integer paise
-    const feedRes = await pool.query(
+    const feedRes = await conn.query(
       `SELECT amount FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
          AND created_at::date >= $3::date AND created_at::date <= $4::date
@@ -1450,7 +1582,7 @@ export class BillingService {
     const feedDebitPaise = feedRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
     const feedDebit = fromPaise(feedDebitPaise);
 
-    const advRes = await pool.query(
+    const advRes = await conn.query(
       `SELECT amount FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
          AND created_at::date >= $3::date AND created_at::date <= $4::date
@@ -1460,7 +1592,7 @@ export class BillingService {
     const advancesDebitPaise = advRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
     const advancesDebit = fromPaise(advancesDebitPaise);
 
-    const dedRes = await pool.query(
+    const dedRes = await conn.query(
       `SELECT amount FROM customer_deductions
        WHERE customer_id = $1 AND center_id = $2
          AND (
@@ -1473,7 +1605,7 @@ export class BillingService {
     const deductionsDebit = fromPaise(deductionsDebitPaise);
 
     // Settled Payouts (Unified single source of truth across customer_payments and ledger debits)
-    const payoutRes = await pool.query(
+    const payoutRes = await conn.query(
       `SELECT amount FROM customer_payments
        WHERE customer_id = $1 AND center_id = $2
          AND payment_status IN ('SUCCESSFUL', 'RECONCILED')
@@ -1483,7 +1615,7 @@ export class BillingService {
          );`,
       [customerId, period.center_id, periodStartDate, periodEndDate]
     );
-    const ledgerPayoutRes = await pool.query(
+    const ledgerPayoutRes = await conn.query(
       `SELECT amount
        FROM ledger_transactions
        WHERE customer_id = $1
@@ -1505,7 +1637,7 @@ export class BillingService {
     const settledPayouts = fromPaise(settledPayoutsPaise);
 
     // Non-collection adjustments & customer incentives
-    const adjCreditsRes = await pool.query(
+    const adjCreditsRes = await conn.query(
       `SELECT id, transaction_type, amount, created_at, description
        FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
@@ -1538,7 +1670,7 @@ export class BillingService {
       });
     }
 
-    const adjDebitsRes = await pool.query(
+    const adjDebitsRes = await conn.query(
       `SELECT id, transaction_type, amount, created_at, description
        FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
@@ -1623,12 +1755,16 @@ export class BillingService {
     billId: string,
     auth: AuthContext
   ): Promise<{ buffer: Buffer; filename: string; sha256Hash: string }> {
-    const billRes = await pool.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query(`SELECT * FROM monthly_bills WHERE id = $1;`, [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
 
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, true);
 
     // Customer isolation check
     if (auth.actorType === 'CUSTOMER') {
@@ -1638,15 +1774,6 @@ export class BillingService {
           'Customer accounts may only access their own statement PDFs',
           'CUSTOMER_ISOLATION_VIOLATION'
         );
-      }
-    } else {
-      // Staff center check
-      if (
-        auth.role !== UserRole.SUPER_ADMIN &&
-        auth.role !== UserRole.DAIRY_OWNER &&
-        !auth.centerIds.includes(bill.center_id)
-      ) {
-        throw new ForbiddenError(`Actor does not have access to center '${bill.center_id}'`);
       }
     }
 
@@ -1664,11 +1791,11 @@ export class BillingService {
     }
 
     // Generate on the fly
-    const statement = await this.getCustomerStatementSummary(bill.customer_id, bill.billing_period_id);
+    const statement = await this.getCustomerStatementSummary(bill.customer_id, bill.billing_period_id, bill.organization_id);
     const genResult = await PdfStatementGenerator.generate(statement);
 
     // Save hash and path
-    await pool.query(
+    await dbConn.query(
       `UPDATE monthly_bills SET pdf_storage_path = $1, pdf_sha256_hash = $2 WHERE id = $3;`,
       [genResult.storagePath, genResult.sha256Hash, billId]
     );
@@ -1688,31 +1815,28 @@ export class BillingService {
     auth: AuthContext,
     expiresInSeconds: number = 900
   ): Promise<string | null> {
-    const billRes = await pool.query('SELECT * FROM monthly_bills WHERE id = $1;', [billId]);
+    const dbConn = await this.getBillingDb(auth.organizationId || this.billOrganizationCache.get(billId));
+    const billRes = await dbConn.query('SELECT * FROM monthly_bills WHERE id = $1;', [billId]);
     if (billRes.rows.length === 0) {
       throw new NotFoundError(`Bill '${billId}' not found`);
     }
     const bill = billRes.rows[0];
+    this.rememberBillOrganization(bill.id, bill.organization_id);
+    this.rememberPeriodOrganization(bill.billing_period_id, bill.organization_id);
+    this.assertTenantAndCenterAccess(auth, bill.organization_id, bill.center_id, true);
 
     // Access check
     if (auth.actorType === 'CUSTOMER') {
-      if (bill.customer_id !== auth.userId) {
+      const allowedCustId = auth.customerProfile?.customerId || auth.userId;
+      if (bill.customer_id !== allowedCustId) {
         throw new ForbiddenError('Customer cannot access statements of other customers');
-      }
-    } else {
-      if (
-        auth.role !== UserRole.SUPER_ADMIN &&
-        auth.role !== UserRole.DAIRY_OWNER &&
-        !auth.centerIds.includes(bill.center_id)
-      ) {
-        throw new ForbiddenError(`Actor does not have access to center '${bill.center_id}'`);
       }
     }
 
     if (!bill.pdf_storage_path) {
       // Generate statement first if missing
       await this.getPdfStatement(billId, auth);
-      const reloaded = await pool.query('SELECT pdf_storage_path FROM monthly_bills WHERE id = $1;', [billId]);
+      const reloaded = await dbConn.query('SELECT pdf_storage_path FROM monthly_bills WHERE id = $1;', [billId]);
       bill.pdf_storage_path = reloaded.rows[0]?.pdf_storage_path;
     }
 

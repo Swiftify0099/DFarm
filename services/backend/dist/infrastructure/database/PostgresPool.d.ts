@@ -24,6 +24,8 @@ export declare class PostgresDatabase {
      * STRICTLY prohibited in production server runtime and when REQUIRE_REAL_POSTGRES=1.
      */
     private getOrCreateTestMemDb;
+    private normalizePgMemSql;
+    private wrapPgMemPool;
     query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
     getClient(): Promise<any>;
     withTransaction<T>(callback: (client: pg.PoolClient) => Promise<T>): Promise<T>;

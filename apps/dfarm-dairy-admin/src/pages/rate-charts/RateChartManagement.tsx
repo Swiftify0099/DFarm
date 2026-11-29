@@ -31,13 +31,15 @@ export const RateChartManagement: React.FC = () => {
   // Form State
   const [title, setTitle] = useState('')
   const [milkCategory, setMilkCategory] = useState<'COW' | 'BUFFALO'>('COW')
-  const [baseRate, setBaseRate] = useState('38.5')
-  const [minFat, setMinFat] = useState('3.0')
+  const [baseRate, setBaseRate] = useState('')
+  const [minFat, setMinFat] = useState('3.5')
   const [maxFat, setMaxFat] = useState('5.0')
   const [fatStep, setFatStep] = useState('0.1')
-  const [minSnf, setMinSnf] = useState('8.0')
+  const [minSnf, setMinSnf] = useState('8.5')
   const [maxSnf, setMaxSnf] = useState('9.2')
   const [snfStep, setSnfStep] = useState('0.1')
+  const [fatFactor, setFatFactor] = useState('4.2')
+  const [snfFactor, setSnfFactor] = useState('3.5')
   const [effectiveDate, setEffectiveDate] = useState('2026-12-01')
   const [changeNotes, setChangeNotes] = useState('')
   const [formError, setFormError] = useState('')
@@ -113,7 +115,9 @@ export const RateChartManagement: React.FC = () => {
       key: 'baseRatePerLiter',
       header: 'Base Rate (₹/L)',
       render: (r) => (
-        <span className="font-black text-xs text-[#FF6A00]">₹{r.baseRatePerLiter.toFixed(2)}</span>
+        <span className="font-black text-xs text-[#FF6A00]">
+          {r.baseRatePerLiter != null ? `₹${Number(r.baseRatePerLiter).toFixed(2)}` : '—'}
+        </span>
       ),
     },
     {
@@ -284,14 +288,29 @@ export const RateChartManagement: React.FC = () => {
                     <tr key={fat} className="hover:bg-[#FFF5EE]/40">
                       <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0]">{fat.toFixed(1)}%</td>
                       {[8.0, 8.3, 8.5, 8.8, 9.0].map((snf) => {
-                        const calculatedRate = (
-                          selectedChart.baseRatePerLiter +
-                          (fat - 3.5) * 4.2 +
-                          (snf - 8.5) * 3.5
-                        ).toFixed(2)
+                        const cellMatch = Array.isArray(selectedChart.rateMatrix)
+                          ? selectedChart.rateMatrix.find(
+                              (c) => Math.abs(c.fat - fat) < 0.05 && Math.abs(c.snf - snf) < 0.05
+                            )
+                          : undefined
+                        const hasFormula =
+                          selectedChart.baseRatePerLiter != null &&
+                          selectedChart.baseFat != null &&
+                          selectedChart.baseSnf != null &&
+                          selectedChart.fatFactor != null &&
+                          selectedChart.snfFactor != null
+                        const calculatedRate = cellMatch
+                          ? Number(cellMatch.rate).toFixed(2)
+                          : hasFormula
+                          ? (
+                              Number(selectedChart.baseRatePerLiter) +
+                              (fat - Number(selectedChart.baseFat)) * Number(selectedChart.fatFactor) +
+                              (snf - Number(selectedChart.baseSnf)) * Number(selectedChart.snfFactor)
+                            ).toFixed(2)
+                          : null
                         return (
                           <td key={snf} className="p-2 font-mono font-bold text-[#FF6A00] border border-[#F1E7E0]">
-                            ₹{calculatedRate}
+                            {calculatedRate !== null ? `₹${calculatedRate}` : '—'}
                           </td>
                         )
                       })}
@@ -331,6 +350,8 @@ export const RateChartManagement: React.FC = () => {
               minSnf: parseFloat(minSnf),
               maxSnf: parseFloat(maxSnf),
               snfStep: parseFloat(snfStep),
+              fatFactor: parseFloat(fatFactor),
+              snfFactor: parseFloat(snfFactor),
               effectiveDate,
               changeNotes,
             })
@@ -378,6 +399,11 @@ export const RateChartManagement: React.FC = () => {
             <ClayInput label="Min SNF %" type="number" step="0.1" value={minSnf} onChange={(e) => setMinSnf(e.target.value)} />
             <ClayInput label="Max SNF %" type="number" step="0.1" value={maxSnf} onChange={(e) => setMaxSnf(e.target.value)} />
             <ClayInput label="SNF Step" type="number" step="0.05" value={snfStep} onChange={(e) => setSnfStep(e.target.value)} />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <ClayInput label="Fat Factor (₹ / 1% Fat)" type="number" step="0.1" value={fatFactor} onChange={(e) => setFatFactor(e.target.value)} required />
+            <ClayInput label="SNF Factor (₹ / 1% SNF)" type="number" step="0.1" value={snfFactor} onChange={(e) => setSnfFactor(e.target.value)} required />
           </div>
 
           <ClayInput

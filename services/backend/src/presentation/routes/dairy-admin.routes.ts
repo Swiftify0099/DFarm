@@ -679,8 +679,8 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req: Request, res
       collectedAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       collectionTime: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       farmerCode: row.farmer_code,
-      maskedFarmerName: row.masked_farmer_name || 'Farmer',
-      farmerMaskedName: row.masked_farmer_name || 'Farmer',
+      maskedFarmerName: row.masked_farmer_name || null,
+      farmerMaskedName: row.masked_farmer_name || null,
     }));
 
     res.json({

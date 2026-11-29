@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { pool } from '../../db.js';
 import { PayrollRunStatus, SalaryPaymentMethod, EmployeeAdvanceStatus, UserRole, } from '@dfarm/shared-types';
 import { NotFoundError, ForbiddenError, ConflictError, BadRequestError, } from '../../shared/errors/app-error.js';
@@ -373,7 +374,7 @@ export class PayrollService {
         if (payslip.run_status !== PayrollRunStatus.FINALIZED && payslip.run_status !== PayrollRunStatus.PAID) {
             throw new ConflictError(`Cannot disburse salary for payroll run in status '${payslip.run_status}'. Must be FINALIZED.`, 'PAYROLL_NOT_FINALIZED');
         }
-        const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${Math.floor(Math.random() * 900 + 100)}`;
+        const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 1000)}`;
         const client = await pool.connect();
         try {
             await client.query('BEGIN');

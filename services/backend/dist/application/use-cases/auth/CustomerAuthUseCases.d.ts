@@ -20,7 +20,7 @@ export interface CustomerAuthSessionResult {
         id: string;
         organizationId: string;
         dairyId: string;
-        dairyName: string;
+        dairyName: string | null;
         dairyCode?: string | null;
         dairyAddress?: string | null;
         centerId?: string | null;
@@ -38,8 +38,8 @@ export interface CustomerAuthSessionResult {
         status: 'UNREGISTERED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
         selectedDairyId: string | null;
         customerProfile: {
-            name: string;
-            dairyName: string;
+            name: string | null;
+            dairyName: string | null;
             village?: string;
         } | null;
     };
@@ -47,7 +47,7 @@ export interface CustomerAuthSessionResult {
     customer: {
         id?: string;
         farmerCode?: string;
-        fullName?: string;
+        fullName?: string | null;
         mobileNumber: string;
         registrationStatus: string;
         organizationId?: string;

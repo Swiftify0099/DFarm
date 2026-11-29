@@ -123,7 +123,7 @@ export class SettlementCalculationService {
         FROM ledger_transactions lt
         WHERE lt.organization_id = $1
           AND lt.created_at >= ($2::date)::timestamptz
-          AND lt.created_at <= (($3::date + 1)::timestamptz - interval '1 microsecond')
+          AND lt.created_at < ($3::date + 1)::timestamptz
         GROUP BY lt.customer_id
       ),
       opening_ledger_balance AS (

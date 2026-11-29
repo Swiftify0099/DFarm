@@ -232,7 +232,8 @@ test('Dairy Lifecycle, Coordinates Validation & Encrypted Bank Details', async (
     createdDairyId = res.body.data.id;
     assert.ok(createdDairyId);
     assert.ok(res.body.data.dairy.code.startsWith('DF-'));
-    assert.ok(res.body.data.activationToken);
+    assert.equal('activationToken' in res.body.data, false);
+    assert.ok(res.body.data.invitation?.id);
 
     // Verify bank details were masked and saved
     if (res.body.data.bankDetails) {

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { pool } from '../../db.js';
 import {
   type PayrollRun,
@@ -576,7 +577,7 @@ export class PayrollService {
       );
     }
 
-    const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${Math.floor(Math.random() * 900 + 100)}`;
+    const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 1000)}`;
 
     const client = await pool.connect();
     try {

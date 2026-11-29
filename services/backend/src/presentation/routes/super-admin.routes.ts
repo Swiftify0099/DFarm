@@ -238,7 +238,11 @@ router.post('/hardware/:id/assign', requireSuperAdminRole, async (req: Request, 
     const result = await superAdminRepo.assignHardware(id, dairyId, req.user?.userId, notes);
     res.json({ success: true, data: result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 
@@ -249,7 +253,11 @@ router.post('/hardware/:id/unassign', requireSuperAdminRole, async (req: Request
     const result = await superAdminRepo.unassignHardware(id, req.user?.userId, notes);
     res.json({ success: true, data: result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 
@@ -265,7 +273,11 @@ router.patch('/hardware/:id/status', requireSuperAdminRole, async (req: Request,
     const result = await superAdminRepo.updateHardwareStatus(id, status, req.user?.userId, notes);
     res.json({ success: true, data: result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 
@@ -337,7 +349,11 @@ router.post('/amc/subscriptions', requireSuperAdminRole, async (req: Request, re
 
     res.status(201).json({ success: true, data: sub });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 
@@ -359,7 +375,11 @@ router.post('/amc/subscriptions/:id/verify-payment', requireSuperAdminRole, asyn
 
     res.json({ success: true, data: result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 
@@ -491,7 +511,11 @@ router.put('/dairies/:id/bank-details', requireSuperAdminRole, async (req: Reque
 
     res.json({ success: true, data: saved });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message });
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
   }
 });
 

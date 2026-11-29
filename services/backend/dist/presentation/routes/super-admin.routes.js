@@ -221,7 +221,11 @@ router.post('/hardware/:id/assign', requireSuperAdminRole, async (req, res, _nex
         res.json({ success: true, data: result });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 router.post('/hardware/:id/unassign', requireSuperAdminRole, async (req, res, _next) => {
@@ -232,7 +236,11 @@ router.post('/hardware/:id/unassign', requireSuperAdminRole, async (req, res, _n
         res.json({ success: true, data: result });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 router.patch('/hardware/:id/status', requireSuperAdminRole, async (req, res, _next) => {
@@ -247,7 +255,11 @@ router.patch('/hardware/:id/status', requireSuperAdminRole, async (req, res, _ne
         res.json({ success: true, data: result });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 // ============================================================================
@@ -309,7 +321,11 @@ router.post('/amc/subscriptions', requireSuperAdminRole, async (req, res, _next)
         res.status(201).json({ success: true, data: sub });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 router.post('/amc/subscriptions/:id/verify-payment', requireSuperAdminRole, async (req, res, _next) => {
@@ -324,7 +340,11 @@ router.post('/amc/subscriptions/:id/verify-payment', requireSuperAdminRole, asyn
         res.json({ success: true, data: result });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 // ============================================================================
@@ -440,7 +460,11 @@ router.put('/dairies/:id/bank-details', requireSuperAdminRole, async (req, res, 
         res.json({ success: true, data: saved });
     }
     catch (err) {
-        res.status(400).json({ success: false, error: err.message });
+        res.status(err?.statusCode || 400).json({
+            success: false,
+            code: err?.code,
+            error: err.message,
+        });
     }
 });
 // ============================================================================

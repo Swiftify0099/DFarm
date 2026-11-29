@@ -170,6 +170,8 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
       version: 1,
       versionId: 'rcv-1',
       baseRatePerLiter: 38.0,
+      baseFat: 3.5,
+      baseSnf: 8.5,
       fatFactor: 4.2,
       snfFactor: 3.5,
       cells: [

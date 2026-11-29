@@ -5,7 +5,6 @@
 import { pool } from '../../config/db.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { validateRateMatrix } from '@dfarm/shared-validation';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { roundHalfUp } from '../../domain/services/FinancialPolicyResolutionService.js';
 export class RateService {
@@ -580,13 +579,7 @@ export class RateService {
         const targetDate = businessDate || new Date().toISOString();
         const categories = ['COW', 'BUFFALO'];
         const charts = [];
-        let client;
-        try {
-            client = await tenantDbManager.getTenantDb(organizationId);
-        }
-        catch {
-            client = db;
-        }
+        const client = await tenantDbManager.getStrictTenantDb(organizationId);
         let centerCondition = '(rc.center_id = $3 OR rc.center_id IS NULL)';
         if (scope === 'ORGANIZATION_WIDE') {
             centerCondition = 'rc.center_id IS NULL AND ($3::text IS NULL OR TRUE)';
@@ -670,47 +663,6 @@ export class RateService {
                     throw err;
                 }
             }
-            // If no chart found in tenant DB, check default control plane DB
-            if (chartRes.rows.length === 0) {
-                try {
-                    chartRes = await db.query(chartQuery, [organizationId, category, normalizedCenterId, targetDate]);
-                }
-                catch {
-                    try {
-                        const fallbackChartQuery = `
-              SELECT 
-                rc.id AS chart_id,
-                rc.organization_id,
-                rc.center_id,
-                rc.name,
-                rc.milk_category,
-                rc.pricing_type,
-                CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope,
-                rcv.id AS version_id,
-                rcv.version_number,
-                'APPROVED' as status,
-                rcv.base_rate,
-                rcv.base_fat,
-                rcv.base_snf,
-                rcv.effective_from,
-                rcv.effective_to
-              FROM rate_charts rc
-              JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
-              WHERE rc.organization_id = $1
-                AND rc.milk_category = $2
-                AND rc.is_active = TRUE
-                AND ${centerCondition}
-                AND rcv.is_approved = TRUE
-                AND rcv.effective_from <= $4::timestamptz
-                AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4::timestamptz)
-              ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
-              LIMIT 1;
-            `;
-                        chartRes = await db.query(fallbackChartQuery, [organizationId, category, normalizedCenterId, targetDate]);
-                    }
-                    catch { }
-                }
-            }
             if (chartRes.rows.length > 0) {
                 const row = chartRes.rows[0];
                 // Strict scope assertion: fail closed if chart metadata is ambiguous or contradicts requested scope
@@ -726,25 +678,10 @@ export class RateService {
                 const cells = [];
                 const gridMatrix = {};
                 if (row.pricing_type === 'GRID') {
-                    let cellsRes;
-                    try {
-                        cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, rate_per_unit
-               FROM rate_chart_cells
-               WHERE rate_chart_version_id = $1
-               ORDER BY fat_percentage ASC, snf_percentage ASC;`, [row.version_id]);
-                    }
-                    catch {
-                        // ignore
-                    }
-                    if (!cellsRes || cellsRes.rows.length === 0) {
-                        try {
-                            cellsRes = await db.query(`SELECT fat_percentage, snf_percentage, rate_per_unit
-                 FROM rate_chart_cells
-                 WHERE rate_chart_version_id = $1
-                 ORDER BY fat_percentage ASC, snf_percentage ASC;`, [row.version_id]);
-                        }
-                        catch { }
-                    }
+                    const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, rate_per_unit
+             FROM rate_chart_cells
+             WHERE rate_chart_version_id = $1
+             ORDER BY fat_percentage ASC, snf_percentage ASC;`, [row.version_id]);
                     if (cellsRes && cellsRes.rows) {
                         for (const c of cellsRes.rows) {
                             const fatNum = Number(c.fat_percentage);
@@ -765,6 +702,15 @@ export class RateService {
                     }
                 }
                 const formula = row.formula_definition || {};
+                const parsedBaseRate = row.base_rate !== null && row.base_rate !== undefined && Number.isFinite(Number(row.base_rate))
+                    ? Number(row.base_rate)
+                    : (cells[0]?.ratePerLiter ?? 0);
+                const parsedBaseFat = row.base_fat !== null && row.base_fat !== undefined && Number.isFinite(Number(row.base_fat))
+                    ? Number(row.base_fat)
+                    : (cells[0]?.fat ?? 0);
+                const parsedBaseSnf = row.base_snf !== null && row.base_snf !== undefined && Number.isFinite(Number(row.base_snf))
+                    ? Number(row.base_snf)
+                    : (cells[0]?.snf ?? 0);
                 charts.push({
                     chartId: row.chart_id,
                     versionId: row.version_id,
@@ -776,15 +722,15 @@ export class RateService {
                     centerId: row.center_id,
                     effectiveFrom: row.effective_from instanceof Date ? row.effective_from.toISOString() : String(row.effective_from),
                     effectiveTo: row.effective_to ? (row.effective_to instanceof Date ? row.effective_to.toISOString() : String(row.effective_to)) : null,
-                    baseRate: Number(row.base_rate || (category === 'COW' ? 38.0 : 62.0)),
-                    baseFat: Number(row.base_fat || (category === 'COW' ? 3.5 : 6.0)),
-                    baseSnf: Number(row.base_snf || (category === 'COW' ? 8.5 : 9.0)),
-                    fatFactor: formula.fatFactor ? Number(formula.fatFactor) : (category === 'COW' ? 4.2 : 5.0),
-                    snfFactor: formula.snfFactor ? Number(formula.snfFactor) : (category === 'COW' ? 3.5 : 4.0),
-                    fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : (category === 'COW' ? 2.5 : 5.0),
-                    fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : (category === 'COW' ? 6.0 : 12.0),
-                    snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : (category === 'COW' ? 7.5 : 8.0),
-                    snfMax: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : (category === 'COW' ? 10.0 : 12.0),
+                    baseRate: parsedBaseRate,
+                    baseFat: parsedBaseFat,
+                    baseSnf: parsedBaseSnf,
+                    fatFactor: formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : undefined,
+                    snfFactor: formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : undefined,
+                    fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : undefined,
+                    fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : undefined,
+                    snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : undefined,
+                    snfMax: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : undefined,
                     formulaDefinition: row.formula_definition || null,
                     cells,
                     gridMatrix,
@@ -831,13 +777,7 @@ export class RateService {
                 errorMessage: 'Financial and measurement values must be valid, finite, positive numbers',
             };
         }
-        let client;
-        try {
-            client = await tenantDbManager.getTenantDb(params.organizationId);
-        }
-        catch {
-            client = db;
-        }
+        const client = await tenantDbManager.getStrictTenantDb(params.organizationId);
         // 1. Resolve rate version row
         let versionQuery;
         let versionParams;
@@ -895,13 +835,7 @@ export class RateService {
       `;
             versionParams = [params.organizationId, params.milkCategory, params.centerId || null, params.businessDate];
         }
-        let vRes = await client.query(versionQuery, versionParams);
-        if (vRes.rows.length === 0) {
-            try {
-                vRes = await db.query(versionQuery, versionParams);
-            }
-            catch { }
-        }
+        const vRes = await client.query(versionQuery, versionParams);
         if (vRes.rows.length === 0) {
             return {
                 isValid: false,
@@ -995,13 +929,7 @@ export class RateService {
           AND fat_percentage = $2 
           AND snf_percentage = $3;
       `;
-            let cellRes = await client.query(cellQuery, [version.id, roundedFat, roundedSnf]);
-            if (cellRes.rows.length === 0) {
-                try {
-                    cellRes = await db.query(cellQuery, [version.id, roundedFat, roundedSnf]);
-                }
-                catch { }
-            }
+            const cellRes = await client.query(cellQuery, [version.id, roundedFat, roundedSnf]);
             if (cellRes.rows.length === 0) {
                 return {
                     isValid: false,
@@ -1019,12 +947,16 @@ export class RateService {
             // TWO_AXIS_FORMULA - Strict factor evaluation without arbitrary invented fallbacks
             const formula = version.formula_definition;
             const baseRate = version.base_rate !== null && version.base_rate !== undefined ? Number(version.base_rate) : null;
-            const baseFat = version.base_fat !== null && version.base_fat !== undefined ? Number(version.base_fat) : (params.milkCategory === 'COW' ? 3.5 : 6.0);
-            const baseSnf = version.base_snf !== null && version.base_snf !== undefined ? Number(version.base_snf) : (params.milkCategory === 'COW' ? 8.5 : 9.0);
+            const baseFat = version.base_fat !== null && version.base_fat !== undefined ? Number(version.base_fat) : null;
+            const baseSnf = version.base_snf !== null && version.base_snf !== undefined ? Number(version.base_snf) : null;
             const fatFactor = formula && formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : null;
             const snfFactor = formula && formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : null;
             if (baseRate === null ||
                 !Number.isFinite(baseRate) ||
+                baseFat === null ||
+                !Number.isFinite(baseFat) ||
+                baseSnf === null ||
+                !Number.isFinite(baseSnf) ||
                 fatFactor === null ||
                 !Number.isFinite(fatFactor) ||
                 snfFactor === null ||

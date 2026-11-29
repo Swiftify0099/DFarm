@@ -61,7 +61,7 @@ export declare class BiometricRepository {
         isActive: any;
         calibrationStatus: any;
         createdAt: any;
-    }>;
+    } | null>;
     /**
      * Fetch face model version by ID.
      */

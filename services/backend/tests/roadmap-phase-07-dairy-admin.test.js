@@ -289,6 +289,9 @@ test('DFarm Roadmap Phase 07 — Dairy Admin Operational Management Verification
           baseRatePerLiter: 39.5,
           minFat: 3.5,
           minSnf: 8.5,
+          fatFactor: 4.2,
+          snfFactor: 3.5,
+          effectiveDate: '2026-01-01T00:00:00Z',
         });
 
       assert.equal(goodRes.status, 201);

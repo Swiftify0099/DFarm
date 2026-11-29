@@ -177,7 +177,7 @@ export class BiometricService {
                 !authenticatedCustomerId ||
                 authContext.userId !== customerId ||
                 (authContext.customerProfile?.customerId && authContext.customerProfile.customerId !== customerId)) {
-                throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+                throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'CUSTOMER_SELF_SERVICE_VIOLATION');
             }
         }
         const targetOrganizationId = this.resolveAuthorizedOrganizationId(authContext, selectedOrganizationId);
@@ -190,7 +190,7 @@ export class BiometricService {
             throw new ForbiddenError('Cannot inspect biometric status for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
         if (isCustomer && customer.id !== customerId) {
-            throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+            throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'CUSTOMER_SELF_SERVICE_VIOLATION');
         }
         const consent = await BiometricRepository.getActiveConsent(customerId, undefined, targetOrganizationId);
         const enrollment = await BiometricRepository.getActiveFaceEnrollmentStatus(customerId, undefined, targetOrganizationId);
@@ -205,8 +205,8 @@ export class BiometricService {
             customerId,
             hasEnrolledFace: true,
             enrollmentId: enrollment.id,
-            modelName: enrollment.face_model_versions?.model_name || 'MobileFaceNet-ArcFace',
-            modelVersion: enrollment.face_model_versions?.model_version || 'v1.0.0',
+            modelName: enrollment.face_model_versions?.model_name || null,
+            modelVersion: enrollment.face_model_versions?.model_version || null,
             qualityScore: Number(enrollment.quality_score),
             livenessScore: enrollment.liveness_score ? Number(enrollment.liveness_score) : null,
             status: enrollment.status,

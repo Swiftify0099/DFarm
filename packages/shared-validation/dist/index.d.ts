@@ -511,7 +511,7 @@ export declare const EncryptedBiometricTemplateSchema: z.ZodObject<{
     algorithm?: "AES-256-GCM" | undefined;
 }>;
 export declare const FaceEnrollmentInputSchema: z.ZodObject<{
-    modelVersionId: z.ZodDefault<z.ZodOptional<z.ZodString>>;
+    modelVersionId: z.ZodString;
     encryptedTemplate: z.ZodObject<{
         ciphertextBase64: z.ZodString;
         ivBase64: z.ZodString;
@@ -554,6 +554,7 @@ export declare const FaceEnrollmentInputSchema: z.ZodObject<{
     livenessScore?: number | null | undefined;
 }, {
     qualityScore: number;
+    modelVersionId: string;
     encryptedTemplate: {
         ciphertextBase64: string;
         ivBase64: string;
@@ -562,7 +563,6 @@ export declare const FaceEnrollmentInputSchema: z.ZodObject<{
         algorithm?: "AES-256-GCM" | undefined;
     };
     deviceId?: string | undefined;
-    modelVersionId?: string | undefined;
     livenessScore?: number | null | undefined;
     livenessClassification?: "LIVE" | "SUSPECTED_SPOOF" | "RESTRICTED_PASS" | "FAILED" | undefined;
     samplesCount?: number | undefined;

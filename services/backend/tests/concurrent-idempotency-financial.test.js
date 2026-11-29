@@ -369,6 +369,23 @@ test('DFarm P0: Concurrent Collection Idempotency & Financial Atomicity Integrat
          VALUES ($1, $2, 'INR', 0.00);`,
         [custId, orgId]
       );
+      const rcCowId = crypto.randomUUID();
+      const rcBufId = crypto.randomUUID();
+      await pool.query(
+        `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+         VALUES
+           ($1, $3, $4, 'Test Cow Chart', 'COW', 'TWO_AXIS_FORMULA', TRUE),
+           ($2, $3, $4, 'Test Buffalo Chart', 'BUFFALO', 'TWO_AXIS_FORMULA', TRUE);`,
+        [rcCowId, rcBufId, orgId, centerId]
+      );
+      await pool.query(
+        `INSERT INTO rate_chart_versions (
+           id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status
+         ) VALUES
+           ($1, $3, 1, '2020-01-01T00:00:00Z', 38.0, 3.5, 8.5, '{"fatFactor": 4.2, "snfFactor": 3.5}'::jsonb, TRUE, 'PUBLISHED'),
+           ($2, $4, 1, '2020-01-01T00:00:00Z', 62.0, 6.0, 9.0, '{"fatFactor": 5.0, "snfFactor": 4.0}'::jsonb, TRUE, 'PUBLISHED');`,
+        [crypto.randomUUID(), crypto.randomUUID(), rcCowId, rcBufId]
+      );
     };
 
     await seedFixture(poolAlpha, orgAlpha, centerAlpha, operatorAlpha, customerAlpha, sessionAlpha, 'ALPHA');

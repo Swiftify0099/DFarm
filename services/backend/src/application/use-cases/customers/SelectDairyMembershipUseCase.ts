@@ -21,7 +21,7 @@ export class SelectDairyMembershipUseCase {
     expiresIn: number;
     selectedDairy: {
       dairyId: string;
-      dairyName: string;
+      dairyName: string | null;
       dairyCode?: string | null;
       farmerCode?: string | null;
       tenantCustomerId: string;
@@ -37,7 +37,7 @@ export class SelectDairyMembershipUseCase {
       farmerCode?: string | null;
       customerProfile: {
         name: string;
-        dairyName: string;
+        dairyName: string | null;
         village?: string;
       };
     };
@@ -99,14 +99,12 @@ export class SelectDairyMembershipUseCase {
 
     let resolvedCustomerName = membership.customerName;
     if (!resolvedCustomerName && this.customerRepo) {
-      try {
-        const cust = await this.customerRepo.findById(membership.tenantCustomerId, membership.organizationId);
-        if (cust?.fullName) {
-          resolvedCustomerName = cust.fullName;
-        }
-      } catch {}
+      const cust = await this.customerRepo.findById(membership.tenantCustomerId, membership.organizationId);
+      if (cust?.fullName) {
+        resolvedCustomerName = cust.fullName;
+      }
     }
-    const finalCustomerName = resolvedCustomerName || (membership.farmerCode ? `Farmer ${membership.farmerCode}` : 'Valued Farmer');
+    const finalCustomerName = resolvedCustomerName || membership.farmerCode || '';
 
     return {
       accessToken,

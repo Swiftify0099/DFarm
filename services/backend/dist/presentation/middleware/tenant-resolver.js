@@ -93,7 +93,7 @@ export function requireTenantContext(options = {}) {
                 throw new ForbiddenError(`Dairy database is not active (status: ${mapping.provisioningStatus})`, 'TENANT_DB_INACTIVE');
             }
             // 5. Obtain bounded tenant database client
-            const tenantDb = await tenantDbManager.getTenantDb(targetDairyId);
+            const tenantDb = await tenantDbManager.getStrictTenantDb(targetDairyId);
             // 6. Attach to Express Request
             req.tenantContext = {
                 dairyId: targetDairyId,

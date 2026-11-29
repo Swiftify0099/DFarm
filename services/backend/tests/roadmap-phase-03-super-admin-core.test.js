@@ -51,7 +51,8 @@ test('ROADMAP PHASE 03: Super Admin Core Operations Verification Suite', async (
       assert.ok(res.body.data.id);
       assert.equal(res.body.data.dairy.name, testDairyName);
       assert.ok(res.body.data.dairy.code.startsWith('DF-'));
-      assert.ok(res.body.data.activationToken);
+      assert.equal('activationToken' in res.body.data, false);
+      assert.ok(res.body.data.invitation?.id);
     });
 
     await t.test('1.2. Rejects duplicate Dairy registration with same name/email (409 Conflict)', async () => {
@@ -99,6 +100,11 @@ test('ROADMAP PHASE 03: Super Admin Core Operations Verification Suite', async (
     });
 
     await t.test('2.2. PLATFORM_OPERATOR cannot create other platform users (403 Forbidden)', async () => {
+      await db.query(
+        `INSERT INTO users (id, username, full_name, phone_number, role, status)
+         VALUES ('00000000-0000-0000-0000-000000000098', 'platform_op_test', 'Platform Operator', '+919800000098', 'PLATFORM_OPERATOR', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`
+      );
       const res = await request(app)
         .post('/api/v1/super-admin/users')
         .set('Authorization', `Bearer ${platformOperatorToken}`)

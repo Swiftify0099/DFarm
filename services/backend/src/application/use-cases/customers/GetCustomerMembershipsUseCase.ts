@@ -197,11 +197,11 @@ export class ReconcileCustomerMembershipsUseCase {
           farmerCode: row.farmer_code,
           customerName: row.full_name,
           membershipStatus: status,
-          dairyName: orgMeta.name || 'Cooperative Dairy',
-          dairyCode: orgMeta.code || 'DFARM',
-          dairyAddress: orgMeta.address_line1 || 'Regional Center',
+          dairyName: orgMeta.name || null,
+          dairyCode: orgMeta.code || null,
+          dairyAddress: orgMeta.address_line1 || null,
           centerId: row.primary_center_id,
-          centerName: row.center_name || 'Primary Center',
+          centerName: row.center_name || null,
         });
         await this.membershipRepo.saveMembership(membership);
         action = 'CREATED';

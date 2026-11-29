@@ -5,6 +5,7 @@ import { createApp } from '../dist/app.js';
 import { db } from '../dist/infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
+import { seedLegacyDairyTestFixture } from './fixtures/legacy-dairy-test-fixture.js';
 
 const app = createApp();
 const tokenService = new HmacJwtTokenService();
@@ -26,12 +27,13 @@ test('DFarm Collection Operator Authorization & Complete Lifecycle Suite', async
   const customerPhone = '9876543299';
   const unregisteredPhone = '9111222333';
 
-  // Ensure isolated tenant DB exists for Warna before onboarding & session tests
+  // Ensure isolated tenant DB exists before onboarding & session tests
   await tenantDbManager.provisionTenantDatabase({
     dairyId: warnaDairyId,
     dairyCode: 'DF-SAN-2395',
     dairyName: "Warna Milk's",
   });
+  await seedLegacyDairyTestFixture();
   const warnaTenantDb = await tenantDbManager.getStrictTenantDb(warnaDairyId);
   await warnaTenantDb.query(
     `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)

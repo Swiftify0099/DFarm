@@ -13,6 +13,8 @@ export interface RateChartProps {
     version: number;
     versionId: string;
     baseRatePerLiter: number;
+    baseFat?: number;
+    baseSnf?: number;
     fatFactor?: number;
     snfFactor?: number;
     cells?: RateMatrixCell[];

@@ -129,14 +129,14 @@ export interface CustomerRegistrationRequest {
     ifscCode: string
   }
   faceCapture: {
-    templateVersion: string
-    modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0'
-    consentTimestamp: string
+    templateVersion: string | null
+    modelVersion: string | null
+    consentTimestamp: string | null
     consentAgreed: boolean
-    enrollmentStatus: FaceEnrollmentStatus
-    qualityScore: number // e.g., 94.5%
-    captureDevice: string
-  }
+    enrollmentStatus: FaceEnrollmentStatus | string
+    qualityScore: number | null
+    captureDevice: string | null
+  } | null
   status: 'PENDING' | 'APPROVED' | 'REJECTED'
   rejectionReason?: string
   reviewedBy?: string
@@ -295,7 +295,11 @@ export interface MilkRateChart {
   version: number
   status: 'DRAFT' | 'PENDING_APPROVAL' | 'ACTIVE' | 'ARCHIVED'
   effectiveDate: string
-  baseRatePerLiter: number
+  baseRatePerLiter: number | null
+  baseFat?: number | null
+  baseSnf?: number | null
+  fatFactor?: number | null
+  snfFactor?: number | null
   minFat: number
   maxFat: number
   fatStep: number

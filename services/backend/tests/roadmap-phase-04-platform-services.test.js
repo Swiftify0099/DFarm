@@ -415,6 +415,11 @@ test('ROADMAP PHASE 04: Super Admin Platform Services & Governance Verification 
 
   // Group 6: Platform Operator Least Privilege Enforcement
   await suite.test('GROUP 6: Platform Operator Least Privilege Boundaries', async (t) => {
+    await db.query(
+      `INSERT INTO users (id, username, full_name, phone_number, role, status)
+       VALUES ('00000000-0000-0000-0000-000000000098', 'platform_op_test', 'Platform Operator', '+919800000098', 'PLATFORM_OPERATOR', 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING;`
+    );
     await t.test('6.1. Platform Operator CAN read alerts, hardware list, AMC plans, and policies', async () => {
       const hRes = await request(app)
         .get('/api/v1/super-admin/hardware')

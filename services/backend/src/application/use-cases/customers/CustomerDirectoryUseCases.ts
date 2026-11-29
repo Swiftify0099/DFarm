@@ -8,6 +8,46 @@ import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function recordCustomerStatusHistory(
+  tenantDb: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+  params: {
+    customerId: string;
+    organizationId: string;
+    previousStatus: string;
+    newStatus: string;
+    changeReason: string;
+    actorId?: string;
+  }
+): Promise<void> {
+  let changedBy = params.actorId && UUID_REGEX.test(params.actorId) ? params.actorId.trim() : '';
+  if (changedBy) {
+    const existsRes = await tenantDb.query(`SELECT id FROM users WHERE id = $1 LIMIT 1;`, [changedBy]);
+    if (existsRes.rows.length === 0) {
+      changedBy = '';
+    }
+  }
+  if (!changedBy) {
+    const fallbackStaff = await tenantDb.query(
+      `SELECT id FROM users
+       WHERE organization_id = $1 AND status = 'ACTIVE'
+       ORDER BY (CASE WHEN role IN ('DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER') THEN 0 ELSE 1 END), created_at ASC
+       LIMIT 1;`,
+      [params.organizationId]
+    );
+    changedBy = fallbackStaff.rows[0]?.id || '';
+  }
+  if (!changedBy) {
+    return;
+  }
+  await tenantDb.query(
+    `INSERT INTO customer_status_history (customer_id, previous_status, new_status, change_reason, changed_by)
+     VALUES ($1, $2, $3, $4, $5);`,
+    [params.customerId, params.previousStatus, params.newStatus, params.changeReason, changedBy]
+  );
+}
+
 export class GetCustomersUseCase {
   constructor(private readonly customerRepo: ICustomerRepository) {}
 
@@ -129,26 +169,24 @@ export class RegisterCustomerUseCase {
       await this.customerRepo.save(updatedCustomer);
 
       // Update central membership
-      let dairyName = 'DFarm Cooperative Society';
-      let dairyCode = 'DFARM';
-      let dairyAddress = dto.village || 'Regional Center';
-      try {
-        const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [dto.organizationId]);
-        if (orgRes.rows.length > 0) {
-          dairyName = orgRes.rows[0].name || dairyName;
-          dairyCode = orgRes.rows[0].code || dairyCode;
-          dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
-        }
-      } catch {}
+      let dairyName: string | null = null;
+      let dairyCode: string | null = null;
+      let dairyAddress: string | null = dto.village || null;
+      const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [dto.organizationId]);
+      if (orgRes.rows.length > 0) {
+        dairyName = orgRes.rows[0].name || null;
+        dairyCode = orgRes.rows[0].code || null;
+        dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
+      }
 
-      let centerName = 'Collection Center';
-      try {
+      let centerName: string | null = null;
+      if (updatedCustomer.centerId) {
         const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
         const centerRes = await tenantDb.query(`SELECT name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [updatedCustomer.centerId, dto.organizationId]);
         if (centerRes.rows.length > 0 && centerRes.rows[0].name) {
           centerName = centerRes.rows[0].name;
         }
-      } catch {}
+      }
 
       const mem = new CustomerMembership({
         id: existingMembership?.id || crypto.randomUUID(),
@@ -172,7 +210,7 @@ export class RegisterCustomerUseCase {
     const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
 
     // Resolve authoritative center name from tenant DB
-    let centerName = 'Collection Center';
+    let centerName: string | null = null;
     const centerNameRes = await tenantDb.query(
       `SELECT name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
       [dto.centerId, dto.organizationId]
@@ -182,17 +220,12 @@ export class RegisterCustomerUseCase {
     }
 
     // Auto-generate farmer code based on count in center
-    let farmerCode = `F-${Math.floor(100 + Math.random() * 900)}`;
-    try {
-      const countRes = await tenantDb.query(
-        `SELECT COUNT(id) AS cnt FROM customers WHERE primary_center_id = $1`,
-        [dto.centerId]
-      );
-      const nextNum = Number(countRes.rows[0]?.cnt || 0) + 1;
-      farmerCode = `F-${String(nextNum).padStart(3, '0')}`;
-    } catch {
-      // DB offline; use random unique code
-    }
+    const countRes = await tenantDb.query(
+      `SELECT COUNT(id) AS cnt FROM customers WHERE primary_center_id = $1`,
+      [dto.centerId]
+    );
+    const nextNum = Number(countRes.rows[0]?.cnt || 0) + 1;
+    let farmerCode = `F-${String(nextNum).padStart(3, '0')}`;
 
     const newCustomerId = crypto.randomUUID();
     // ADMINISTRATIVE APPROVAL POLICY: Customer registrations are never approved automatically.
@@ -252,17 +285,15 @@ export class RegisterCustomerUseCase {
     }
 
     // Persist to central multi-dairy membership routing directory
-    let dairyName = 'DFarm Cooperative Society';
-    let dairyCode = 'DFARM';
-    let dairyAddress = dto.village || 'Regional Center';
-    try {
-      const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [dto.organizationId]);
-      if (orgRes.rows.length > 0) {
-        dairyName = orgRes.rows[0].name || dairyName;
-        dairyCode = orgRes.rows[0].code || dairyCode;
-        dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
-      }
-    } catch {}
+    let dairyName: string | null = null;
+    let dairyCode: string | null = null;
+    let dairyAddress: string | null = dto.village || null;
+    const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [dto.organizationId]);
+    if (orgRes.rows.length > 0) {
+      dairyName = orgRes.rows[0].name || null;
+      dairyCode = orgRes.rows[0].code || null;
+      dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
+    }
 
     const membership = new CustomerMembership({
       id: crypto.randomUUID(),
@@ -311,9 +342,87 @@ export class GetPendingCustomerRegistrationsUseCase {
 
   public async execute(organizationId?: string) {
     const list = await this.customerRepo.listPendingRegistrations(organizationId);
+    const faceMap = new Map<
+      string,
+      {
+        templateVersion: string | null;
+        modelVersion: string | null;
+        consentTimestamp: string | null;
+        consentAgreed: boolean;
+        enrollmentStatus: string;
+        qualityScore: number | null;
+        captureDevice: string | null;
+      }
+    >();
+
+    if (organizationId && list.length > 0) {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const customerIds = list.map((c) => c.id);
+      const placeholders = customerIds.map((_, idx) => `$${idx + 1}`).join(', ');
+
+      const faceRes = await tenantDb.query(
+        `SELECT DISTINCT ON (fe.customer_id)
+           fe.customer_id,
+           fe.quality_score,
+           fe.status AS enrollment_status,
+           fe.device_id,
+           fe.enrolled_at,
+           fmv.model_name,
+           fmv.model_version
+         FROM face_enrollments fe
+         LEFT JOIN face_model_versions fmv ON fmv.id = fe.model_version_id
+         WHERE fe.customer_id IN (${placeholders}) AND fe.status = 'ACTIVE'
+         ORDER BY fe.customer_id, fe.enrolled_at DESC;`,
+        customerIds
+      );
+
+      const consentRes = await tenantDb.query(
+        `SELECT DISTINCT ON (customer_id)
+           customer_id,
+           consent_granted,
+           recorded_at
+         FROM customer_consent_records
+         WHERE customer_id IN (${placeholders})
+           AND consent_type = 'BIOMETRIC_FACE_ENROLLMENT'
+           AND revoked_at IS NULL
+         ORDER BY customer_id, recorded_at DESC;`,
+        customerIds
+      );
+
+      const consentByCust = new Map<string, { agreed: boolean; timestamp: string | null }>();
+      for (const cr of consentRes.rows) {
+        consentByCust.set(cr.customer_id, {
+          agreed: Boolean(cr.consent_granted),
+          timestamp: cr.recorded_at ? new Date(cr.recorded_at).toISOString() : null,
+        });
+      }
+
+      for (const fr of faceRes.rows) {
+        const consent = consentByCust.get(fr.customer_id);
+        const rawQ = fr.quality_score !== null && fr.quality_score !== undefined ? Number(fr.quality_score) : null;
+        const pctQuality =
+          rawQ !== null && Number.isFinite(rawQ)
+            ? Number((rawQ <= 1 ? rawQ * 100 : rawQ).toFixed(1))
+            : null;
+        faceMap.set(fr.customer_id, {
+          templateVersion: fr.model_version || null,
+          modelVersion:
+            fr.model_name && fr.model_version
+              ? `${fr.model_name} (${fr.model_version})`
+              : (fr.model_version || fr.model_name || null),
+          consentTimestamp: consent?.timestamp || (fr.enrolled_at ? new Date(fr.enrolled_at).toISOString() : null),
+          consentAgreed: consent ? consent.agreed : Boolean(fr.enrolled_at),
+          enrollmentStatus: fr.enrollment_status || 'ACTIVE',
+          qualityScore: pctQuality,
+          captureDevice: fr.device_id || null,
+        });
+      }
+    }
+
     return list.map((c) => {
       const json = c.toJSON();
-      const createdAt = (json as any).createdAt || new Date().toISOString();
+      const createdAt = (json as any).createdAt || null;
+      const persistedFace = faceMap.get(c.id) || null;
       return {
         id: c.id,
         dairyId: c.organizationId,
@@ -323,24 +432,19 @@ export class GetPendingCustomerRegistrationsUseCase {
         mobileNumber: c.mobileNumber.replace(/\D/g, '').slice(-10),
         submittedAt: createdAt,
         createdAt,
-        address: (json as any).address || c.village || 'Local Area',
-        village: c.village || 'Local Area',
+        address: (json as any).address || c.village || null,
+        village: c.village || null,
         preferredCategory: (c.permittedCategories[0] || 'COW') as MilkCategory,
         permittedCategories: c.permittedCategories,
-        bankDetails: c.bankDetails?.accountNumber ? {
-          accountNumber: c.bankDetails.accountNumber,
-          bankName: c.bankDetails.bankName || 'Bank',
-          ifscCode: c.bankDetails.ifscCode || 'IFSC0001',
-        } : undefined,
-        faceCapture: {
-          templateVersion: 'v1.2',
-          modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0' as const,
-          consentTimestamp: createdAt,
-          consentAgreed: true,
-          enrollmentStatus: 'PENDING_APPROVAL' as const,
-          qualityScore: 95.0,
-          captureDevice: 'Customer App Android / Kiosk',
-        },
+        bankDetails: c.bankDetails?.accountNumber || c.bankDetails?.accountNumberMask
+          ? {
+              accountNumber: c.bankDetails.accountNumber || c.bankDetails.accountNumberMask,
+              accountNumberMask: c.bankDetails.accountNumberMask,
+              bankName: c.bankDetails.bankName || null,
+              ifscCode: c.bankDetails.ifscCode || null,
+            }
+          : undefined,
+        faceCapture: persistedFace,
         status: 'PENDING' as const,
         registrationStatus: 'PENDING_APPROVAL' as const,
         rejectionReason: c.rejectionReason,
@@ -359,7 +463,7 @@ export class ApproveCustomerRegistrationUseCase {
     this.membershipRepo = membershipRepo || new PostgresCustomerMembershipRepository();
   }
 
-  public async execute(customerId: string, operatorName: string, customCode?: string, organizationId?: string) {
+  public async execute(customerId: string, operatorName: string, customCode?: string, organizationId?: string, actorId?: string) {
     const customer = await this.customerRepo.findById(customerId, organizationId);
     if (!customer) {
       throw new CustomerNotFoundError(customerId);
@@ -369,7 +473,7 @@ export class ApproveCustomerRegistrationUseCase {
       throw new DomainValidationError(`Registration for ${customer.fullName} is already approved.`);
     }
 
-    const tenantDb = await tenantDbManager.getTenantDb(customer.organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
 
     // Determine assigned code
     let assignedCode = customCode;
@@ -395,11 +499,14 @@ export class ApproveCustomerRegistrationUseCase {
         `UPDATE face_enrollments SET status = 'ACTIVE' WHERE customer_id = $1;`,
         [customer.id]
       );
-      await tenantDb.query(
-        `INSERT INTO customer_status_history (customer_id, previous_status, new_status, change_reason, changed_by)
-         VALUES ($1, 'PENDING_APPROVAL', 'APPROVED', $2, '00000000-0000-0000-0000-000000000099');`,
-        [customer.id, `Registration approved by ${operatorName}`]
-      ).catch(() => {});
+      await recordCustomerStatusHistory(tenantDb, {
+        customerId: customer.id,
+        organizationId: customer.organizationId,
+        previousStatus: 'PENDING_APPROVAL',
+        newStatus: 'APPROVED',
+        changeReason: `Registration approved by ${operatorName}`,
+        actorId,
+      });
     } catch {
       // Offline fallback
     }
@@ -421,7 +528,7 @@ export class RejectCustomerRegistrationUseCase {
     this.membershipRepo = membershipRepo || new PostgresCustomerMembershipRepository();
   }
 
-  public async execute(customerId: string, reason: string, operatorName: string, organizationId?: string) {
+  public async execute(customerId: string, reason: string, operatorName: string, organizationId?: string, actorId?: string) {
     if (!reason || reason.trim().length < 5) {
       throw new DomainValidationError('A detailed rejection reason is required (minimum 5 characters).');
     }
@@ -435,16 +542,19 @@ export class RejectCustomerRegistrationUseCase {
       throw new DomainValidationError(`Registration for ${customer.fullName} has already been rejected.`);
     }
 
-    const tenantDb = await tenantDbManager.getTenantDb(customer.organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     customer.rejectRegistration(reason.trim());
     await this.customerRepo.save(customer);
 
     try {
-      await tenantDb.query(
-        `INSERT INTO customer_status_history (customer_id, previous_status, new_status, change_reason, changed_by)
-         VALUES ($1, 'PENDING_APPROVAL', 'REJECTED', $2, '00000000-0000-0000-0000-000000000099');`,
-        [customer.id, `Rejected by ${operatorName}: ${reason.trim()}`]
-      ).catch(() => {});
+      await recordCustomerStatusHistory(tenantDb, {
+        customerId: customer.id,
+        organizationId: customer.organizationId,
+        previousStatus: 'PENDING_APPROVAL',
+        newStatus: 'REJECTED',
+        changeReason: `Rejected by ${operatorName}: ${reason.trim()}`,
+        actorId,
+      });
     } catch {
       // Offline fallback
     }
@@ -474,7 +584,7 @@ export class SuspendCustomerUseCase {
     this.membershipRepo = membershipRepo || new PostgresCustomerMembershipRepository();
   }
 
-  public async execute(customerId: string, reason: string, operatorName: string, organizationId?: string) {
+  public async execute(customerId: string, reason: string, operatorName: string, organizationId?: string, actorId?: string) {
     if (!reason || reason.trim().length < 3) {
       throw new DomainValidationError('A suspension reason is required.');
     }
@@ -492,13 +602,16 @@ export class SuspendCustomerUseCase {
     customer.suspend(reason.trim());
     await this.customerRepo.save(customer);
 
-    const tenantDb = await tenantDbManager.getTenantDb(customer.organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     try {
-      await tenantDb.query(
-        `INSERT INTO customer_status_history (customer_id, previous_status, new_status, change_reason, changed_by)
-         VALUES ($1, $2, 'SUSPENDED', $3, '00000000-0000-0000-0000-000000000099');`,
-        [customer.id, prevStatus, `Suspended by ${operatorName}: ${reason.trim()}`]
-      ).catch(() => {});
+      await recordCustomerStatusHistory(tenantDb, {
+        customerId: customer.id,
+        organizationId: customer.organizationId,
+        previousStatus: prevStatus,
+        newStatus: 'SUSPENDED',
+        changeReason: `Suspended by ${operatorName}: ${reason.trim()}`,
+        actorId,
+      });
     } catch {
       // Offline fallback
     }
@@ -520,7 +633,7 @@ export class ReactivateCustomerUseCase {
     this.membershipRepo = membershipRepo || new PostgresCustomerMembershipRepository();
   }
 
-  public async execute(customerId: string, operatorName: string, organizationId?: string) {
+  public async execute(customerId: string, operatorName: string, organizationId?: string, actorId?: string) {
     const customer = await this.customerRepo.findById(customerId, organizationId);
     if (!customer) {
       throw new CustomerNotFoundError(customerId);
@@ -534,13 +647,16 @@ export class ReactivateCustomerUseCase {
     customer.reactivate();
     await this.customerRepo.save(customer);
 
-    const tenantDb = await tenantDbManager.getTenantDb(customer.organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     try {
-      await tenantDb.query(
-        `INSERT INTO customer_status_history (customer_id, previous_status, new_status, change_reason, changed_by)
-         VALUES ($1, $2, 'ACTIVE', $3, '00000000-0000-0000-0000-000000000099');`,
-        [customer.id, prevStatus, `Reactivated by ${operatorName}`]
-      ).catch(() => {});
+      await recordCustomerStatusHistory(tenantDb, {
+        customerId: customer.id,
+        organizationId: customer.organizationId,
+        previousStatus: prevStatus,
+        newStatus: 'ACTIVE',
+        changeReason: `Reactivated by ${operatorName}`,
+        actorId,
+      });
     } catch {
       // Offline fallback
     }

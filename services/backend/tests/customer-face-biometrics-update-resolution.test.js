@@ -257,7 +257,33 @@ test('Customer Face Biometrics Update 404 Resolution Suite', async (suite) => {
         modelVersion: 'sface_int8_2021dec',
         organizationId: dairyId,
       });
-    assert.equal(missingRes.status, 404);
+    assert.equal(missingRes.status, 401);
+
+    // Authorized Dairy Admin attempting biometric update for non-existent tenant customer receives 404 (no auto-provisioning)
+    const adminUserId = '77777777-8888-9999-aaaa-eeeeeeeeeeee';
+    const controlDbRef = tenantDbManager.getControlPlaneDb();
+    await controlDbRef.query(
+      `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+       VALUES ($1, $2, 'admin_404_res', 'Dairy Admin', '+919800007777', 'DAIRY_ADMIN', 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING;`,
+      [adminUserId, dairyId]
+    );
+    const adminToken = tokenService.signToken({
+      userId: adminUserId,
+      organizationId: dairyId,
+      role: 'DAIRY_ADMIN',
+      actorType: 'STAFF',
+    });
+    const adminMissingRes = await request(app)
+      .post(`/api/v1/customers/${missingTenantCustId}/biometrics/update`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('x-organization-id', dairyId)
+      .send({
+        embedding: faceEmbedding,
+        modelVersion: 'sface_int8_2021dec',
+        organizationId: dairyId,
+      });
+    assert.equal(adminMissingRes.status, 404);
   });
 
   await suite.test('5. Verify AES-256-GCM encryption in tenant DB face_enrollments', async () => {

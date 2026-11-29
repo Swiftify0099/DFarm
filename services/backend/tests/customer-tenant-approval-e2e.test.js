@@ -6,7 +6,6 @@ import { createApp } from '../dist/app.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
 import { doveOtpService } from '../dist/infrastructure/otp/DoveOtpService.js';
-import { inMemoryDairies } from '../dist/infrastructure/database/InMemoryDairyStore.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -46,18 +45,6 @@ test('DFARM Customer Registration -> Selected Dairy Tenant DB -> Admin Approval 
       [warnaDairyId, warnaDairyName, warnaDairyCode]
     );
 
-    // Register in inMemoryDairies to reflect directory state
-    inMemoryDairies.set(warnaDairyId, {
-      id: warnaDairyId,
-      code: warnaDairyCode,
-      name: warnaDairyName,
-      status: 'active',
-      primaryAdminMobile: '9834388787',
-      primaryAdminName: 'popat yewale',
-      contact: { businessPhone: '9834388787', businessEmail: 'pankajye5656@gmail.com' },
-      location: { addressLine1: 'Kavathe Piran', district: 'sangli', state: 'Maharashtra', pincode: '416417' },
-    });
-
     // Simulate the exact initial state: DB FAILED
     const failedMapping = {
       id: crypto.randomUUID(),
@@ -71,6 +58,21 @@ test('DFARM Customer Registration -> Selected Dairy Tenant DB -> Admin Approval 
       lastVerifiedAt: new Date().toISOString(),
     };
     tenantDbManager.tenantMappings.set(warnaDairyId, failedMapping);
+    await controlDb.query(
+      `INSERT INTO dairy_database_mappings (
+         id, dairy_id, dairy_code, database_name, resource_type, schema_version,
+         provisioning_status, provisioning_error, last_verified_at
+       ) VALUES ($1, $2, $3, $4, 'PHYSICAL_DATABASE', 'v1.0.0', 'FAILED', $5, NOW())
+       ON CONFLICT (dairy_id) DO UPDATE SET provisioning_status = 'FAILED', provisioning_error = EXCLUDED.provisioning_error;`,
+      [failedMapping.id, warnaDairyId, warnaDairyCode, failedMapping.databaseName, failedMapping.provisioningError]
+    ).catch(() => {});
+
+    await controlDb.query(
+      `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at)
+       VALUES ('37b8de06-0023-4935-b1bb-3d7152065e6e', $1, 'fixture_admin_9834388787', 'Fixture Admin', 'fixture.admin@example.test', $2, $2, $2, 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'ACTIVE', NOW())
+       ON CONFLICT (id) DO UPDATE SET organization_id = EXCLUDED.organization_id, status = 'ACTIVE';`,
+      [warnaDairyId, warnaAdminPhone]
+    );
 
     // Obtain verified GUEST_FARMER registration token via OTP flow (RESTART-02.1)
     doveOtpService.resetCooldown(customerMobileE164);

@@ -21,14 +21,17 @@ export declare class DoveOtpService implements IOtpService {
     private static readonly OTP_TTL_MS;
     private static readonly RESEND_COOLDOWN_MS;
     private static readonly MAX_ATTEMPTS;
-    private readonly memoryStorage;
+    private readonly pendingTestResets;
     constructor(smsService?: Pick<DoveSmsService, 'sendLoginOtpSms'>);
     static isProductionRuntime(): boolean;
     static isStrictTestMode(): boolean;
+    private normalizeCanonicalPhone;
     registerAuthorizedAdminPhone(_phone: string): void;
     unregisterAuthorizedAdminPhone(phone: string): void;
+    /**
+     * Test-only helper to clear durable PostgreSQL cooldown state between automated test cases.
+     */
     resetCooldown(phone: string): void;
-    private getStorageKey;
     private maskPhone;
     private getHmacSecret;
     /**
@@ -37,11 +40,13 @@ export declare class DoveOtpService implements IOtpService {
     isAdminPhoneWhitelisted(_phone: string): boolean;
     /**
      * Authoritatively verifies if a phone belongs to an active administrator in the persisted database.
-     * Fails closed on any database error or inactive/non-admin record.
+     * Fails closed with 503 on database outage and returns false for unauthorized/inactive accounts.
      */
     ensureAdminWhitelisted(phone: string): Promise<boolean>;
     /**
-     * Dispatches a real OTP via Dove SMS Gateway with cryptographic generation and HMAC hashing.
+     * Dispatches a real OTP via Dove SMS Gateway with cryptographic generation,
+     * atomic durable PostgreSQL cooldown + challenge storage prior to dispatch,
+     * and zero in-memory fallback.
      */
     sendOtp(mobileNumber: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN', ipAddress?: string, options?: SendOtpOptions): Promise<{
         success: boolean;
@@ -51,7 +56,8 @@ export declare class DoveOtpService implements IOtpService {
         previewOtp?: string;
     }>;
     /**
-     * Verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes.
+     * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes
+     * against durable PostgreSQL challenge records (safe against cross-instance replay and race conditions).
      */
     verifyOtp(mobileNumber: string, otp: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN'): Promise<boolean>;
 }

@@ -329,11 +329,12 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     assert.equal(ownStatusRes.body.data.embeddingEncrypted, undefined);
     assert.equal(ownStatusRes.body.data.encryptedTemplate, undefined);
 
-    // Customer checks ANOTHER customer's face-status -> 403 FORBIDDEN_CUSTOMER_ACCESS
+    // Customer checks ANOTHER customer's face-status -> 403 CUSTOMER_SELF_SERVICE_VIOLATION
     const otherCustStatusRes = await request(app)
       .get(`/api/v1/customers/${custA2Id}/face-status`)
       .set('Authorization', `Bearer ${custA1Token}`);
     assert.equal(otherCustStatusRes.status, 403);
+    assert.equal(otherCustStatusRes.body?.error?.code, 'CUSTOMER_SELF_SERVICE_VIOLATION');
 
     // Cross-org Officer B cannot inspect or revoke Org A customer:
     // - Without header override, strict tenant DB routing isolates query to Org B (404, zero cross-tenant leak)

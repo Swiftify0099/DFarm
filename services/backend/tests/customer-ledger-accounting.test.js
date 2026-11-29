@@ -1315,8 +1315,8 @@ test('DFarm Phase 12: Customer Financial Accounting & Double-Entry Ledger Suite 
           `INSERT INTO ledger_transactions (
              id, organization_id, center_id, customer_id, transaction_type, direction,
              amount, balance_after, reference_entity, reference_id, description, idempotency_key, created_by, created_at
-           ) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $4, $10, $11, $12::timestamptz);`,
-          [org1Id, center1Id, pgBillCustCombinedId, type, dir, amt, bal, refEntity, refId || crypto.randomUUID(), `PG24-${key}`, adminUserId, ts]
+           ) VALUES (gen_random_uuid(), $1, $2, $3, $4::varchar, $5, $6, $7, $8, $9, $13::text, $10, $11, $12::timestamptz);`,
+          [org1Id, center1Id, pgBillCustCombinedId, type, dir, amt, bal, refEntity, refId || crypto.randomUUID(), `PG24-${key}`, adminUserId, ts, type]
         );
       };
 

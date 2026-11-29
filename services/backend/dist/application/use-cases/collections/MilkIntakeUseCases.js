@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { MilkCollectionTransaction } from '../../../domain/entities/MilkCollectionTransaction.js';
+import { buildBoundedIdempotencyKey } from '../../../shared/utils/idempotency.js';
 import { CustomerNotFoundError, SessionClosedError, DomainValidationError, ForbiddenTenantError, } from '../../../domain/errors/index.js';
 import { FatPercentage, SnfPercentage, MilkWeight } from '../../../domain/value-objects/index.js';
 import { financialPolicyResolutionService } from '../../../domain/services/FinancialPolicyResolutionService.js';
@@ -22,8 +23,8 @@ export class ProcessMilkIntakeUseCase {
         }
         const orgId = dto.organizationId.trim();
         // 1. Idempotency Check with Tenant Scoping
-        const idempotencyKey = dto.idempotencyKey ||
-            `IDEM-${dto.customerId}-${dto.sessionId || dto.sessionCode}-${dto.weightLiters}-${dto.fatPercentage}`;
+        const idempotencyKey = buildBoundedIdempotencyKey(dto.idempotencyKey ||
+            `IDEM-${dto.customerId}-${dto.sessionId || dto.sessionCode}-${dto.weightLiters}-${dto.fatPercentage}`, 'IDEM');
         const existingTxn = await this.transactionRepo.findByIdempotencyKey(idempotencyKey, orgId);
         if (existingTxn) {
             const ledger = await this.ledgerRepo.findByCustomer(existingTxn.customerId, orgId);
@@ -99,7 +100,7 @@ export class ProcessMilkIntakeUseCase {
             weightLiters: dto.weightLiters,
             fatPercentage: dto.fatPercentage,
             snfPercentage: dto.snfPercentage,
-            clrDensity: dto.clrDensity || 28.0,
+            clrDensity: dto.clrDensity ?? null,
             appliedRatePerLiter: appliedRate,
             rateChartVersion: rateChart.version,
             totalAmount,

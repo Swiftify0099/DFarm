@@ -8,6 +8,7 @@ import {
 } from '../../ports/index.js';
 import { MilkCollectionTransaction, IdentificationMethod } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { MilkCategory } from '../../../domain/entities/Customer.js';
+import { buildBoundedIdempotencyKey } from '../../../shared/utils/idempotency.js';
 import {
   CustomerNotFoundError,
   SessionClosedError,
@@ -55,9 +56,11 @@ export class ProcessMilkIntakeUseCase {
     const orgId = dto.organizationId.trim();
 
     // 1. Idempotency Check with Tenant Scoping
-    const idempotencyKey =
+    const idempotencyKey = buildBoundedIdempotencyKey(
       dto.idempotencyKey ||
-      `IDEM-${dto.customerId}-${dto.sessionId || dto.sessionCode}-${dto.weightLiters}-${dto.fatPercentage}`;
+        `IDEM-${dto.customerId}-${dto.sessionId || dto.sessionCode}-${dto.weightLiters}-${dto.fatPercentage}`,
+      'IDEM'
+    );
 
     const existingTxn = await this.transactionRepo.findByIdempotencyKey(idempotencyKey, orgId);
     if (existingTxn) {
@@ -149,7 +152,7 @@ export class ProcessMilkIntakeUseCase {
       weightLiters: dto.weightLiters,
       fatPercentage: dto.fatPercentage,
       snfPercentage: dto.snfPercentage,
-      clrDensity: dto.clrDensity || 28.0,
+      clrDensity: dto.clrDensity ?? null,
       appliedRatePerLiter: appliedRate,
       rateChartVersion: rateChart.version,
       totalAmount,

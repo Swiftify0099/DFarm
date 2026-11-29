@@ -4,7 +4,6 @@ import request from 'supertest';
 import { createApp } from '../dist/app.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
-import { inMemoryDairies } from '../dist/infrastructure/database/InMemoryDairyStore.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -59,17 +58,6 @@ test('DFARM Targeted Fix E2E: Face Biometric Update, Test Face, Collection Recog
        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, code = EXCLUDED.code;`,
       [warnaDairyId, warnaDairyName, warnaDairyCode]
     );
-
-    inMemoryDairies.set(warnaDairyId, {
-      id: warnaDairyId,
-      code: warnaDairyCode,
-      name: warnaDairyName,
-      status: 'active',
-      primaryAdminMobile: '9834388787',
-      primaryAdminName: 'popat yewale',
-      contact: { businessPhone: '9834388787', businessEmail: 'pankajye5656@gmail.com' },
-      location: { addressLine1: 'Kavathe Piran', district: 'sangli', state: 'Maharashtra', pincode: '416417' },
-    });
 
     await tenantDbManager.provisionTenantDatabase({
       dairyId: warnaDairyId,

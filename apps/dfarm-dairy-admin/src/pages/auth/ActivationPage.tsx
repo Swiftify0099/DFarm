@@ -93,7 +93,7 @@ export const ActivationPage: React.FC = () => {
             code: 'INVITATION_REVOKED',
             message: 'This activation invitation has been revoked. A newer invitation may have been dispatched by the Super Admin.',
           })
-        } else if (res.code === 'EXPIRED') {
+        } else if (res.code === 'INVITATION_EXPIRED' || res.code === 'EXPIRED' || res.code === 'TOKEN_EXPIRED') {
           setErrorState({
             code: 'EXPIRED',
             message: 'This activation invitation has expired. Please contact the Super Admin for a fresh invitation.',

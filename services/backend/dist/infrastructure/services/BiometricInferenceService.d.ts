@@ -60,19 +60,12 @@ export declare class BiometricInferenceService {
     isReady(): boolean;
     getLoadError(): string | null;
     /**
-     * Resilient central portrait face detection fallback when ONNX runtime is unavailable in deployment.
-     */
-    private detectFacesFallback;
-    /**
-     * Run YuNet face detection on an image buffer (JPEG/PNG) with automatic resilient fallback.
+     * Run YuNet face detection on an image buffer (JPEG/PNG). Fails closed when ONNX runtime/models are unavailable.
      */
     detectFacesFromBuffer(buffer: Buffer): Promise<DetectedFace[]>;
     /**
-     * Resilient deterministic 128-D L2-normalized feature extraction fallback.
-     */
-    private extractEmbeddingFallback;
-    /**
-     * Extract 128-D L2-normalized SFace embedding from detected face crop
+     * Extract 128-D L2-normalized SFace embedding from detected face crop.
+     * Fails closed if ONNX session or inference fails.
      */
     extractEmbedding(buffer: Buffer, face: DetectedFace): Promise<number[]>;
     /**

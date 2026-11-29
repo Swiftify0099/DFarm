@@ -217,23 +217,24 @@ export declare class GetPendingCustomerRegistrationsUseCase {
         submittedAt: any;
         createdAt: any;
         address: any;
-        village: string;
+        village: string | null;
         preferredCategory: MilkCategory;
         permittedCategories: MilkCategory[];
         bankDetails: {
-            accountNumber: string;
-            bankName: string;
-            ifscCode: string;
+            accountNumber: string | undefined;
+            accountNumberMask: string | undefined;
+            bankName: string | null;
+            ifscCode: string | null;
         } | undefined;
         faceCapture: {
-            templateVersion: string;
-            modelVersion: "YuNet-v1.0 + SFace-INT8-v1.0";
-            consentTimestamp: any;
+            templateVersion: string | null;
+            modelVersion: string | null;
+            consentTimestamp: string | null;
             consentAgreed: boolean;
-            enrollmentStatus: "PENDING_APPROVAL";
-            qualityScore: number;
-            captureDevice: string;
-        };
+            enrollmentStatus: string;
+            qualityScore: number | null;
+            captureDevice: string | null;
+        } | null;
         status: "PENDING";
         registrationStatus: "PENDING_APPROVAL";
         rejectionReason: string | undefined;
@@ -243,7 +244,7 @@ export declare class ApproveCustomerRegistrationUseCase {
     private readonly customerRepo;
     private readonly membershipRepo;
     constructor(customerRepo: ICustomerRepository, membershipRepo?: ICustomerMembershipRepository);
-    execute(customerId: string, operatorName: string, customCode?: string, organizationId?: string): Promise<{
+    execute(customerId: string, operatorName: string, customCode?: string, organizationId?: string, actorId?: string): Promise<{
         customerCode: string;
         isSoftDeleted: boolean;
         faceEnrollmentStatus: string;
@@ -284,7 +285,7 @@ export declare class RejectCustomerRegistrationUseCase {
     private readonly customerRepo;
     private readonly membershipRepo;
     constructor(customerRepo: ICustomerRepository, membershipRepo?: ICustomerMembershipRepository);
-    execute(customerId: string, reason: string, operatorName: string, organizationId?: string): Promise<{
+    execute(customerId: string, reason: string, operatorName: string, organizationId?: string, actorId?: string): Promise<{
         id: string;
         fullName: string;
         status: string;
@@ -298,7 +299,7 @@ export declare class SuspendCustomerUseCase {
     private readonly customerRepo;
     private readonly membershipRepo;
     constructor(customerRepo: ICustomerRepository, membershipRepo?: ICustomerMembershipRepository);
-    execute(customerId: string, reason: string, operatorName: string, organizationId?: string): Promise<{
+    execute(customerId: string, reason: string, operatorName: string, organizationId?: string, actorId?: string): Promise<{
         customerCode: string;
         isSoftDeleted: boolean;
         faceEnrollmentStatus: string;
@@ -339,7 +340,7 @@ export declare class ReactivateCustomerUseCase {
     private readonly customerRepo;
     private readonly membershipRepo;
     constructor(customerRepo: ICustomerRepository, membershipRepo?: ICustomerMembershipRepository);
-    execute(customerId: string, operatorName: string, organizationId?: string): Promise<{
+    execute(customerId: string, operatorName: string, organizationId?: string, actorId?: string): Promise<{
         customerCode: string;
         isSoftDeleted: boolean;
         faceEnrollmentStatus: string;

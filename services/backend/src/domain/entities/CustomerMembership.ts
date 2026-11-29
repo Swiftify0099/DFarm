@@ -13,7 +13,7 @@ export interface CustomerMembershipProps {
   farmerCode?: string | null;
   customerName?: string | null;
   membershipStatus: MembershipStatus;
-  dairyName: string;
+  dairyName: string | null;
   dairyCode?: string | null;
   dairyAddress?: string | null;
   centerId?: string | null;
@@ -31,6 +31,7 @@ export class CustomerMembership {
       ...props,
       farmerCode: props.farmerCode ?? null,
       customerName: props.customerName ?? null,
+      dairyName: props.dairyName ?? null,
       dairyCode: props.dairyCode ?? null,
       dairyAddress: props.dairyAddress ?? null,
       centerId: props.centerId ?? null,
@@ -69,7 +70,7 @@ export class CustomerMembership {
     return this.props.membershipStatus;
   }
 
-  public get dairyName(): string {
+  public get dairyName(): string | null {
     return this.props.dairyName;
   }
 

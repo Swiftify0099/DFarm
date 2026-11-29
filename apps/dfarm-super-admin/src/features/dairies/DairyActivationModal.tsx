@@ -137,11 +137,11 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
       if (!user) throw new Error('Unauthenticated')
       const resendRes = await apiClient.resendInvitation({ adminId }, user)
 
-      if (resendRes?.activationLink || resendRes?.inviteLink) {
-        setInviteLink(resendRes.activationLink || resendRes.inviteLink)
-        setRawToken(resendRes.activationToken || '')
+      if (resendRes?.activationLink || resendRes?.inviteLink || resendRes?.activationPortalUrl) {
+        setInviteLink(resendRes.activationLink || resendRes.inviteLink || resendRes.activationPortalUrl)
+        setRawToken('')
       }
-      setActionSuccess('Fresh single-use cryptographic invitation link dispatched successfully!')
+      setActionSuccess('Fresh single-use cryptographic invitation link emailed to the Primary Dairy Admin!')
       setTimeout(() => setActionSuccess(null), 5000)
     } catch (err: any) {
       setActionError(err.message || 'Failed to resend invitation.')
@@ -152,7 +152,10 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
 
   // Quick In-Modal Super Admin Activation
   const handleRequestOtp = async () => {
-    if (!rawToken && !dairy?.code) return
+    if (!rawToken) {
+      setActionError('Activation tokens are emailed exclusively to the Primary Dairy Admin and cannot be accessed from the platform console.')
+      return
+    }
     setIsRequestingOtp(true)
     setActionError(null)
 
@@ -204,6 +207,10 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
 
   // One-click Root Super Admin Direct Activation
   const handleInstantQuickActivate = async () => {
+    if (!rawToken) {
+      setActionError('Primary Admin activation requires the single-use email token and Mobile OTP held by the Dairy Admin.')
+      return
+    }
     setIsActivating(true)
     setActionError(null)
 

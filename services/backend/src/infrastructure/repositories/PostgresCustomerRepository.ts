@@ -1,6 +1,6 @@
 import { ICustomerRepository } from '../../application/ports/index.js';
 import { Customer, CustomerProps, MilkCategory } from '../../domain/entities/Customer.js';
-import { DomainValidationError, ForbiddenError, ForbiddenTenantError } from '../../domain/errors/index.js';
+import { DomainError, DomainValidationError, ForbiddenError, ForbiddenTenantError } from '../../domain/errors/index.js';
 import { tenantDbManager, IDatabaseClient } from '../database/TenantDatabaseManager.js';
 import {
   encryptBeneficiaryBankAccount,
@@ -600,42 +600,36 @@ export class PostgresCustomerRepository implements ICustomerRepository {
 
     const client = await tenantDbManager.getStrictTenantDb(orgId);
 
-    // Resolve model version UUID
-    let modelVersionId: string = 'f0000000-0000-0000-0000-000000000001';
+    // Resolve active configured model version UUID strictly from tenant DB (no sentinel or auto-insert)
+    let modelRes;
     try {
-      const modelRes = await client.query(
-        'SELECT id FROM face_model_versions WHERE model_version = $1 LIMIT 1;',
+      modelRes = await client.query(
+        'SELECT id FROM face_model_versions WHERE model_version = $1 AND is_active = TRUE LIMIT 1;',
         [modelVersion]
       );
-      if (modelRes.rows.length > 0) {
-        modelVersionId = modelRes.rows[0].id;
-      } else {
-        const anyRes = await client.query('SELECT id FROM face_model_versions LIMIT 1;');
-        if (anyRes.rows.length > 0) {
-          modelVersionId = anyRes.rows[0].id;
-        } else {
-          const insRes = await client.query(`
-            INSERT INTO face_model_versions (
-              model_name, model_version, embedding_dimension, similarity_metric,
-              recommended_threshold, is_active
-            ) VALUES (
-              'OpenCV-SFace-INT8', $1, 128, 'COSINE', 0.363, TRUE
-            ) RETURNING id;
-          `, [modelVersion]);
-          modelVersionId = insRes.rows[0].id;
-        }
-      }
-    } catch {}
+    } catch (err: any) {
+      throw new DomainError(
+        `Biometric model registry query failed: ${err?.message || 'database unavailable'}`,
+        'BIOMETRIC_MODEL_DB_UNAVAILABLE',
+        503
+      );
+    }
+
+    if (modelRes.rows.length === 0) {
+      throw new DomainError(
+        `Configured active biometric model version '${modelVersion}' is not registered in tenant database.`,
+        'BIOMETRIC_MODEL_NOT_CONFIGURED',
+        503
+      );
+    }
+    const modelVersionId: string = modelRes.rows[0].id;
 
     // Resolve authoritative active staff operator in tenant DB scoped strictly to organization_id (never fabricate or cross-query)
-    let enrolledBy: string | null = null;
     const uRes = await client.query(
       `SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
       [orgId]
     );
-    if (uRes.rows.length > 0) {
-      enrolledBy = uRes.rows[0].id;
-    }
+    const enrolledBy: string | null = uRes.rows.length > 0 ? uRes.rows[0].id : null;
     if (!enrolledBy) {
       throw new DomainValidationError(
         `No active staff user found in tenant database '${orgId}' to attribute biometric enrollment.`,
@@ -649,31 +643,43 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     const authTagB64 = payload.authTag || '';
     const keyRef = payload.keyReference || 'PRIMARY_KEY';
 
-    // Mark previous ACTIVE enrollment for this customer and model version as SUPERSEDED (audit preservation)
-    try {
-      await client.query(
+    // Atomically supersede prior active enrollment for this customer & model version and persist new template
+    await client.withTransaction(async (tx) => {
+      await tx.query(
         `UPDATE face_enrollments SET status = 'SUPERSEDED' WHERE customer_id = $1 AND model_version_id = $2 AND status = 'ACTIVE';`,
         [customerId, modelVersionId]
       );
-    } catch {}
 
-    await client.query(`
-      INSERT INTO face_enrollments (
-        id, customer_id, model_version_id,
-        embedding_encrypted, embedding_iv, embedding_auth_tag,
-        encryption_key_reference, quality_score, status, enrolled_at,
-        enrolled_by, device_id
-      ) VALUES (
-        gen_random_uuid(), $1, $2,
-        decode($3, 'base64'), decode($4, 'base64'), decode($5, 'base64'),
-        $6, 0.950, 'ACTIVE', NOW(),
-        $7, 'KIOSK_MAIN_01'
+      await tx.query(`
+        INSERT INTO face_enrollments (
+          id, customer_id, model_version_id,
+          embedding_encrypted, embedding_iv, embedding_auth_tag,
+          encryption_key_reference, quality_score, status, enrolled_at,
+          enrolled_by, device_id
+        ) VALUES (
+          gen_random_uuid(), $1, $2,
+          decode($3, 'base64'), decode($4, 'base64'), decode($5, 'base64'),
+          $6, 0.950, 'ACTIVE', NOW(),
+          $7, 'KIOSK_MAIN_01'
+        );
+      `, [customerId, modelVersionId, encDataB64, ivB64, authTagB64, keyRef, enrolledBy]);
+
+      const activeConsent = await tx.query(
+        `SELECT id FROM customer_consent_records
+         WHERE customer_id = $1 AND consent_type = 'BIOMETRIC_FACE_ENROLLMENT' AND revoked_at IS NULL
+         LIMIT 1;`,
+        [customerId]
       );
-    `, [customerId, modelVersionId, encDataB64, ivB64, authTagB64, keyRef, enrolledBy]);
+      if (activeConsent.rows.length === 0) {
+        await tx.query(
+          `INSERT INTO customer_consent_records (
+             customer_id, consent_type, consent_granted, consent_text_version, consent_language, officer_id
+           ) VALUES ($1, 'BIOMETRIC_FACE_ENROLLMENT', TRUE, 'v1.0.0', 'mr', $2);`,
+          [customerId, enrolledBy]
+        );
+      }
 
-    // Touch customer updated_at timestamp to signify updated profile state
-    try {
-      await client.query('UPDATE customers SET updated_at = NOW() WHERE id = $1;', [customerId]);
-    } catch {}
+      await tx.query('UPDATE customers SET updated_at = NOW() WHERE id = $1 AND organization_id = $2;', [customerId, orgId]);
+    });
   }
 }

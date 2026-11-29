@@ -1,17 +1,20 @@
 import { RateChart } from '../../domain/entities/RateChart.js';
-import { db } from '../database/PostgresPool.js';
+import { DomainError, DomainValidationError } from '../../domain/errors/index.js';
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
 export class PostgresRateChartRepository {
-    async getDb(organizationId) {
-        if (organizationId) {
-            return tenantDbManager.getTenantDb(organizationId);
+    async getStrictDb(organizationId) {
+        const trimmedOrgId = organizationId?.trim() || '';
+        if (!trimmedOrgId || tenantDbManager.isPlatformFederationDairy(trimmedOrgId)) {
+            throw new DomainValidationError('A concrete dairy organizationId is required for rate chart queries.', 'INVALID_TENANT_CONTEXT');
         }
-        return db;
+        return tenantDbManager.getStrictTenantDb(trimmedOrgId);
     }
     async getActiveRateChart(centerId, organizationId, category, businessDate) {
-        const client = await this.getDb(organizationId);
-        // 1. Try to find Center-specific or Organization-wide active chart
-        const query = `
+        const client = await this.getStrictDb(organizationId);
+        const trimmedCenterId = centerId?.trim() || '';
+        const hasCenter = trimmedCenterId.length > 0;
+        const centerClause = hasCenter ? '(rc.center_id = $3 OR rc.center_id IS NULL)' : 'rc.center_id IS NULL';
+        const buildQuery = (withStatusColumn) => `
       SELECT 
         rc.id AS chart_id,
         rc.organization_id,
@@ -31,87 +34,93 @@ export class PostgresRateChartRepository {
       WHERE rc.organization_id = $1
         AND rc.milk_category = $2
         AND rc.is_active = TRUE
-        AND (rc.center_id = $3 OR rc.center_id IS NULL)
-        AND rcv.effective_from <= $4::timestamptz
-        AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4::timestamptz)
+        AND ${centerClause}
+        AND (rcv.is_approved = TRUE OR rcv.status IN ('PUBLISHED', 'APPROVED'))
+        ${withStatusColumn ? "AND (rcv.status IS NULL OR rcv.status NOT IN ('SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : ''}
+        AND rcv.effective_from <= $${hasCenter ? 4 : 3}::timestamptz
+        AND (rcv.effective_to IS NULL OR rcv.effective_to >= $${hasCenter ? 4 : 3}::timestamptz)
       ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
       LIMIT 1;
     `;
+        const queryParams = hasCenter
+            ? [organizationId.trim(), category, trimmedCenterId, businessDate]
+            : [organizationId.trim(), category, businessDate];
+        let result;
         try {
-            const result = await client.query(query, [organizationId, category, centerId, businessDate]);
-            if (result.rows.length > 0) {
-                const row = result.rows[0];
-                // Fetch cells if pricing type is GRID
-                const cellsResult = await client.query(`SELECT fat_percentage, snf_percentage, rate_per_unit 
-           FROM rate_chart_cells 
-           WHERE rate_chart_version_id = $1`, [row.version_id]);
-                const cells = cellsResult.rows.map((c) => ({
-                    fat: Number(c.fat_percentage),
-                    snf: Number(c.snf_percentage),
-                    ratePerLiter: Number(c.rate_per_unit),
-                }));
-                const formula = row.formula_definition || {};
-                const props = {
-                    id: row.chart_id,
-                    organizationId: row.organization_id,
-                    centerId: row.center_id,
-                    name: row.name,
-                    milkCategory: row.milk_category,
-                    pricingType: row.pricing_type === 'GRID' ? 'GRID' : 'FORMULA',
-                    version: row.version_number,
-                    versionId: row.version_id,
-                    baseRatePerLiter: Number(row.base_rate || (category === 'COW' ? 38.0 : 62.0)),
-                    fatFactor: formula.fatFactor ? Number(formula.fatFactor) : undefined,
-                    snfFactor: formula.snfFactor ? Number(formula.snfFactor) : undefined,
-                    cells,
-                    isActive: true,
-                    effectiveFrom: row.effective_from?.toISOString?.() || String(row.effective_from),
-                };
-                return new RateChart(props);
+            try {
+                result = await client.query(buildQuery(true), queryParams);
+            }
+            catch (statusErr) {
+                if (statusErr?.code === '42703' || String(statusErr?.message || '').includes('status')) {
+                    result = await client.query(buildQuery(false), queryParams);
+                }
+                else {
+                    throw statusErr;
+                }
             }
         }
-        catch { }
-        // 2. If no rate chart in DB, lazily initialize a standard approved version in DB
-        const defaultBaseRate = category === 'COW' ? 38.0 : 62.0;
-        const defaultBaseFat = category === 'COW' ? 3.5 : 6.0;
-        const defaultBaseSnf = category === 'COW' ? 8.5 : 9.0;
-        let chartId;
-        let versionId;
+        catch (err) {
+            if (err instanceof DomainError) {
+                throw err;
+            }
+            throw new DomainError(`Authoritative rate chart lookup failed: ${err?.message || 'database unavailable'}`, 'RATE_CHART_DB_UNAVAILABLE', 503);
+        }
+        if (!result || result.rows.length === 0) {
+            throw new DomainError(`No approved effective ${category} rate chart is active for date ${businessDate}. Configure and approve a rate chart before collection or rate preview.`, 'RATE_CHART_UNAVAILABLE', 404);
+        }
+        const row = result.rows[0];
+        let cellsResult;
         try {
-            const existingChart = await client.query(`SELECT id FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 LIMIT 1`, [organizationId, category]);
-            if (existingChart.rows.length > 0) {
-                chartId = existingChart.rows[0].id;
-            }
-            else {
-                const insertedChart = await client.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-           VALUES ($1, $2, $3, $4, 'GRID', TRUE)
-           RETURNING id`, [organizationId, centerId, `Standard ${category} Rate Chart`, category]);
-                chartId = insertedChart.rows[0].id;
-            }
-            const insertedVersion = await client.query(`INSERT INTO rate_chart_versions (
-          rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved
-        ) VALUES ($1, 1, NOW(), $2, $3, $4, TRUE)
-        ON CONFLICT (rate_chart_id, version_number) DO UPDATE SET updated_at = NOW()
-        RETURNING id, version_number`, [chartId, defaultBaseFat, defaultBaseSnf, defaultBaseRate]);
-            versionId = insertedVersion.rows[0].id;
+            cellsResult = await client.query(`SELECT fat_percentage, snf_percentage, rate_per_unit 
+         FROM rate_chart_cells 
+         WHERE rate_chart_version_id = $1`, [row.version_id]);
         }
-        catch {
-            chartId = 'rc-fallback';
-            versionId = 'rcv-fallback';
+        catch (err) {
+            throw new DomainError(`Rate chart matrix cell lookup failed: ${err?.message || 'database unavailable'}`, 'RATE_CHART_DB_UNAVAILABLE', 503);
         }
-        return new RateChart({
-            id: chartId,
-            organizationId,
-            centerId,
-            name: `Standard ${category} Rate Chart`,
-            milkCategory: category,
-            pricingType: 'GRID',
-            version: 1,
-            versionId,
-            baseRatePerLiter: defaultBaseRate,
+        const cells = cellsResult.rows.map((c) => ({
+            fat: Number(c.fat_percentage),
+            snf: Number(c.snf_percentage),
+            ratePerLiter: Number(c.rate_per_unit),
+        }));
+        const formula = row.formula_definition || {};
+        const parsedBaseRate = row.base_rate !== null && row.base_rate !== undefined && Number.isFinite(Number(row.base_rate))
+            ? Number(row.base_rate)
+            : NaN;
+        const parsedBaseFat = row.base_fat !== null && row.base_fat !== undefined && Number.isFinite(Number(row.base_fat))
+            ? Number(row.base_fat)
+            : undefined;
+        const parsedBaseSnf = row.base_snf !== null && row.base_snf !== undefined && Number.isFinite(Number(row.base_snf))
+            ? Number(row.base_snf)
+            : undefined;
+        const parsedFatFactor = formula.fatFactor !== null && formula.fatFactor !== undefined && Number.isFinite(Number(formula.fatFactor))
+            ? Number(formula.fatFactor)
+            : undefined;
+        const parsedSnfFactor = formula.snfFactor !== null && formula.snfFactor !== undefined && Number.isFinite(Number(formula.snfFactor))
+            ? Number(formula.snfFactor)
+            : undefined;
+        if (cells.length === 0 && (!Number.isFinite(parsedBaseRate) || parsedBaseRate <= 0)) {
+            throw new DomainError(`Active ${category} rate chart version v${row.version_number} lacks both rate cells and valid base rate configuration.`, 'RATE_CHART_UNAVAILABLE', 404);
+        }
+        const props = {
+            id: row.chart_id,
+            organizationId: row.organization_id,
+            centerId: row.center_id,
+            name: row.name,
+            milkCategory: row.milk_category,
+            pricingType: row.pricing_type === 'GRID' ? 'GRID' : 'FORMULA',
+            version: row.version_number,
+            versionId: row.version_id,
+            baseRatePerLiter: Number.isFinite(parsedBaseRate) ? parsedBaseRate : 0,
+            baseFat: parsedBaseFat,
+            baseSnf: parsedBaseSnf,
+            fatFactor: parsedFatFactor,
+            snfFactor: parsedSnfFactor,
+            cells,
             isActive: true,
-            effectiveFrom: new Date().toISOString(),
-        });
+            effectiveFrom: row.effective_from?.toISOString?.() || String(row.effective_from),
+        };
+        return new RateChart(props);
     }
 }
 //# sourceMappingURL=PostgresRateChartRepository.js.map

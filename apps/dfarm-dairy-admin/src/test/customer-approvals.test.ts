@@ -6,9 +6,10 @@ describe('Customer Registration Approval & Face Biometrics Workflow', () => {
     const pending = await MockDairyBackend.getPendingRegistrations()
     expect(pending.length).toBeGreaterThan(0)
     const first = pending[0]
-    expect(first.faceCapture.modelVersion).toBe('YuNet-v1.0 + SFace-INT8-v1.0')
-    expect(first.faceCapture.consentAgreed).toBe(true)
-    expect(first.faceCapture.qualityScore).toBeGreaterThan(80)
+    expect(first.faceCapture).not.toBeNull()
+    expect(first.faceCapture!.modelVersion).toBe('YuNet-v1.0 + SFace-INT8-v1.0')
+    expect(first.faceCapture!.consentAgreed).toBe(true)
+    expect(first.faceCapture!.qualityScore).toBeGreaterThan(80)
   })
 
   it('rejects approval without proper request ID', async () => {

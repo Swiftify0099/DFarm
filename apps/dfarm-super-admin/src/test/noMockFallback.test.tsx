@@ -68,7 +68,7 @@ describe('Super Admin No-Mock & Fail-Closed Production Behavior', () => {
       },
     }
 
-    vi.spyOn(apiClient, 'getActivationLink').mockRejectedValue(
+    const linkSpy = vi.spyOn(apiClient, 'getActivationLink').mockRejectedValueOnce(
       new Error('Existing activation tokens are hashed at rest and cannot be retrieved.')
     )
     const reqOtpSpy = vi.spyOn(apiClient, 'requestActivationOtp').mockResolvedValue({
@@ -79,7 +79,7 @@ describe('Super Admin No-Mock & Fail-Closed Production Behavior', () => {
       .spyOn(apiClient, 'activatePrimaryAdmin')
       .mockRejectedValue(new Error('Invalid or expired activation OTP'))
 
-    renderUi(
+    const { unmount } = renderUi(
       <DairyActivationModal isOpen={true} onClose={vi.fn()} dairy={onboardingDairy} primaryAdmin={null} />
     )
 
@@ -88,10 +88,34 @@ describe('Super Admin No-Mock & Fail-Closed Production Behavior', () => {
     })
     expect(screen.queryByText('7507495615')).not.toBeInTheDocument()
 
+    // Without held rawToken, Super Admin modal fails closed locally and never bypasses activation
+    fireEvent.click(screen.getByRole('button', { name: /Instant 1-Click Activate/i }))
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Primary Admin activation requires the single-use email token and Mobile OTP/i)
+      ).toBeInTheDocument()
+    })
+    expect(reqOtpSpy).not.toHaveBeenCalled()
+    expect(activateSpy).not.toHaveBeenCalled()
+    unmount()
+
+    // With a held rawToken, missing previewOtp stops at manual OTP entry and rejects static 123456
+    linkSpy.mockResolvedValueOnce({
+      inviteLink: 'https://dairy.dfarm.in/activate?token=live_token_123',
+      rawToken: 'live_token_123',
+    })
+    renderUi(
+      <DairyActivationModal isOpen={true} onClose={vi.fn()} dairy={onboardingDairy} primaryAdmin={null} />
+    )
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('https://dairy.dfarm.in/activate?token=live_token_123')).toBeInTheDocument()
+    })
+
     fireEvent.click(screen.getByRole('button', { name: /Instant 1-Click Activate/i }))
 
     await waitFor(() => {
       expect(reqOtpSpy).toHaveBeenCalledTimes(1)
+      expect(reqOtpSpy).toHaveBeenCalledWith('live_token_123', 'DF-NEW-0001')
       expect(screen.getByText(/Enter the OTP code to complete activation/i)).toBeInTheDocument()
     })
     expect(activateSpy).not.toHaveBeenCalled()

@@ -559,7 +559,7 @@ export class BulkCollectionSyncUseCase {
           weightLiters: rawWeight,
           fatPercentage: rawFat,
           snfPercentage: rawSnf,
-          clrDensity: item.clrDensity || 28.0,
+          clrDensity: item.clrDensity ?? null,
           appliedRatePerLiter: rateValidation.authoritativeRate,
           rateChartVersion: rateValidation.versionNumber,
           totalAmount: rateValidation.authoritativeTotal,

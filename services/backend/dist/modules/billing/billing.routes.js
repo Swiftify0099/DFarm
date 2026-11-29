@@ -1,14 +1,30 @@
 import { Router } from 'express';
-import { pool } from '../../db.js';
 import { BillingService } from './billing.service.js';
 import { BillingScheduler } from './billing.scheduler.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole, requireCustomerOwnership } from '../../middleware/authorize.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { UserRole } from '@dfarm/shared-types';
 import { CreateBillingPeriodSchema, GenerateBillsSchema, AdjustBillSchema, SubmitReviewSchema, ApproveBillSchema, FinalizeBillSchema, ListBillingPeriodsQuerySchema, BillingSchedulerRunSchema, } from '@dfarm/shared-validation';
 export const billingRouter = Router();
 billingRouter.use(authenticate);
+function resolveScopedAuth(req) {
+    const auth = req.auth;
+    if (auth.role === UserRole.SUPER_ADMIN) {
+        const explicitOrg = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
+            req.query['organizationId'] ||
+            req.body?.organizationId;
+        if (explicitOrg && explicitOrg.trim()) {
+            return { ...auth, organizationId: explicitOrg.trim() };
+        }
+        if (auth.organizationId && tenantDbManager.isPlatformFederationDairy(auth.organizationId)) {
+            return { ...auth, organizationId: '' };
+        }
+    }
+    return auth;
+}
 /**
  * 1. GET /api/v1/billing/periods
  * List billing periods.
@@ -16,7 +32,7 @@ billingRouter.use(authenticate);
 billingRouter.get('/periods', async (req, res, next) => {
     try {
         const validatedQuery = ListBillingPeriodsQuerySchema.parse(req.query);
-        const result = await BillingService.listPeriods(validatedQuery, req.auth);
+        const result = await BillingService.listPeriods(validatedQuery, resolveScopedAuth(req));
         ApiResponse.success(res, result.periods, 200, {
             total: result.total,
             page: result.page,
@@ -34,7 +50,7 @@ billingRouter.get('/periods', async (req, res, next) => {
 billingRouter.post('/periods', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER, UserRole.ACCOUNTANT]), async (req, res, next) => {
     try {
         const validatedBody = CreateBillingPeriodSchema.parse(req.body);
-        const period = await BillingService.createPeriod(validatedBody, req.auth);
+        const period = await BillingService.createPeriod(validatedBody, resolveScopedAuth(req));
         ApiResponse.success(res, period, 201);
     }
     catch (err) {
@@ -48,7 +64,7 @@ billingRouter.post('/periods', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY
 billingRouter.get('/periods/:periodId', async (req, res, next) => {
     try {
         const periodId = req.params['periodId'];
-        const period = await BillingService.getPeriod(periodId, req.auth);
+        const period = await BillingService.getPeriod(periodId, resolveScopedAuth(req));
         ApiResponse.success(res, period);
     }
     catch (err) {
@@ -63,7 +79,7 @@ billingRouter.post('/periods/:periodId/generate', requireRole([UserRole.SUPER_AD
     try {
         const periodId = req.params['periodId'];
         const validatedBody = GenerateBillsSchema.parse(req.body || {});
-        const result = await BillingService.generateBills(periodId, validatedBody, req.auth);
+        const result = await BillingService.generateBills(periodId, validatedBody, resolveScopedAuth(req));
         ApiResponse.success(res, result, 200);
     }
     catch (err) {
@@ -77,12 +93,7 @@ billingRouter.post('/periods/:periodId/generate', requireRole([UserRole.SUPER_AD
 billingRouter.post('/periods/:periodId/finalize', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER]), async (req, res, next) => {
     try {
         const periodId = req.params['periodId'];
-        const billsRes = await pool.query(`SELECT id FROM monthly_bills WHERE billing_period_id = $1 AND bill_status <> 'FINALIZED';`, [periodId]);
-        for (const row of billsRes.rows) {
-            await BillingService.finalizeBill(row.id, req.body?.notes, req.auth);
-        }
-        await BillingService.finalizePeriod(periodId, req.auth.userId);
-        const updatedPeriod = await BillingService.getPeriod(periodId, req.auth);
+        const updatedPeriod = await BillingService.finalizePeriodWithBills(periodId, req.body?.notes, resolveScopedAuth(req));
         ApiResponse.success(res, updatedPeriod);
     }
     catch (err) {
@@ -96,7 +107,7 @@ billingRouter.post('/periods/:periodId/finalize', requireRole([UserRole.SUPER_AD
 billingRouter.get('/periods/:periodId/progress', async (req, res, next) => {
     try {
         const periodId = req.params['periodId'];
-        const progress = await BillingService.getPeriodProgress(periodId, req.auth);
+        const progress = await BillingService.getPeriodProgress(periodId, resolveScopedAuth(req));
         ApiResponse.success(res, progress);
     }
     catch (err) {
@@ -111,7 +122,7 @@ billingRouter.get('/customers/:customerId/statement', requireCustomerOwnership(r
     try {
         const customerId = req.params['customerId'];
         const periodId = req.query['periodId'];
-        const statement = await BillingService.getCustomerStatement(customerId, periodId, req.auth);
+        const statement = await BillingService.getCustomerStatement(customerId, periodId, resolveScopedAuth(req));
         ApiResponse.success(res, statement);
     }
     catch (err) {
@@ -130,7 +141,7 @@ billingRouter.post('/scheduler/run', requireRole([UserRole.SUPER_ADMIN, UserRole
             targetDate: validated.targetDate,
             triggerType: 'MANUAL',
             dryRun: validated.dryRun,
-            callerAuth: req.auth,
+            callerAuth: resolveScopedAuth(req),
         });
         ApiResponse.success(res, results);
     }
@@ -146,7 +157,7 @@ billingRouter.post('/:billId/submit-review', requireRole([UserRole.SUPER_ADMIN, 
     try {
         const billId = req.params['billId'];
         const validated = SubmitReviewSchema.parse(req.body || {});
-        const bill = await BillingService.submitForReview(billId, validated.notes || undefined, req.auth);
+        const bill = await BillingService.submitForReview(billId, validated.notes || undefined, resolveScopedAuth(req));
         ApiResponse.success(res, bill);
     }
     catch (err) {
@@ -161,7 +172,7 @@ billingRouter.post('/:billId/approve', requireRole([UserRole.SUPER_ADMIN, UserRo
     try {
         const billId = req.params['billId'];
         const validated = ApproveBillSchema.parse(req.body || {});
-        const bill = await BillingService.approveBill(billId, validated.notes || undefined, req.auth);
+        const bill = await BillingService.approveBill(billId, validated.notes || undefined, resolveScopedAuth(req));
         ApiResponse.success(res, bill);
     }
     catch (err) {
@@ -176,7 +187,7 @@ billingRouter.post('/:billId/finalize', requireRole([UserRole.SUPER_ADMIN, UserR
     try {
         const billId = req.params['billId'];
         const validated = FinalizeBillSchema.parse(req.body || {});
-        const bill = await BillingService.finalizeBill(billId, validated.notes || undefined, req.auth);
+        const bill = await BillingService.finalizeBill(billId, validated.notes || undefined, resolveScopedAuth(req));
         ApiResponse.success(res, bill);
     }
     catch (err) {
@@ -191,7 +202,7 @@ billingRouter.post('/:billId/adjust', requireRole([UserRole.SUPER_ADMIN, UserRol
     try {
         const billId = req.params['billId'];
         const validated = AdjustBillSchema.parse(req.body);
-        const bill = await BillingService.adjustBill(billId, validated, req.auth);
+        const bill = await BillingService.adjustBill(billId, validated, resolveScopedAuth(req));
         ApiResponse.success(res, bill);
     }
     catch (err) {
@@ -205,7 +216,7 @@ billingRouter.post('/:billId/adjust', requireRole([UserRole.SUPER_ADMIN, UserRol
 billingRouter.get('/:billId/pdf', async (req, res, next) => {
     try {
         const billId = req.params['billId'];
-        const { buffer, filename, sha256Hash } = await BillingService.getPdfStatement(billId, req.auth);
+        const { buffer, filename, sha256Hash } = await BillingService.getPdfStatement(billId, resolveScopedAuth(req));
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         res.setHeader('X-Statement-Checksum', sha256Hash);

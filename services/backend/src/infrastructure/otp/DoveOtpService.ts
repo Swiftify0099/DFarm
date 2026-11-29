@@ -39,8 +39,8 @@ export class DoveOtpService implements IOtpService {
   private static readonly RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds cooldown
   private static readonly MAX_ATTEMPTS = 5; // Max 5 wrong attempts before invalidation
 
-  // In-memory fail-safe storage fallback
-  private readonly memoryStorage = new Map<string, OtpChallengeRecord>();
+  // Tracks pending test-only async DB cleanup triggered by synchronous resetCooldown() calls
+  private readonly pendingTestResets = new Map<string, Promise<void>>();
 
   constructor(
     private readonly smsService: Pick<DoveSmsService, 'sendLoginOtpSms'> = doveSmsService
@@ -54,29 +54,42 @@ export class DoveOtpService implements IOtpService {
     return !DoveOtpService.isProductionRuntime() && process.env['NODE_ENV'] === 'test';
   }
 
+  private normalizeCanonicalPhone(mobileNumber: string): string {
+    const cleanDigits = (mobileNumber || '').replace(/\D/g, '');
+    if (cleanDigits.length < 10) {
+      throw new DomainValidationError('Invalid mobile number format. Must contain at least 10 digits.');
+    }
+    if (cleanDigits.length === 10 || (cleanDigits.length === 12 && cleanDigits.startsWith('91'))) {
+      return `+91${cleanDigits.slice(-10)}`;
+    }
+    return `+${cleanDigits}`;
+  }
+
   public registerAuthorizedAdminPhone(_phone: string): void {
     // Deprecated no-op: Administrator authorization is strictly resolved via persisted database records.
   }
 
   public unregisterAuthorizedAdminPhone(phone: string): void {
-    const cleanDigits = phone.replace(/\D/g, '').slice(-10);
-    this.memoryStorage.delete(`ADMIN_LOGIN:+91${cleanDigits}`);
-    this.memoryStorage.delete(`ADMIN_LOGIN:${cleanDigits}`);
-    this.memoryStorage.delete(`OPERATOR_LOGIN:+91${cleanDigits}`);
-    this.memoryStorage.delete(`CUSTOMER_AUTH:+91${cleanDigits}`);
+    if (!DoveOtpService.isStrictTestMode()) return;
+    this.resetCooldown(phone);
   }
 
+  /**
+   * Test-only helper to clear durable PostgreSQL cooldown state between automated test cases.
+   */
   public resetCooldown(phone: string): void {
-    const cleanDigits = phone.replace(/\D/g, '').slice(-10);
-    this.memoryStorage.delete(`ADMIN_LOGIN:+91${cleanDigits}`);
-    this.memoryStorage.delete(`ADMIN_LOGIN:${cleanDigits}`);
-    this.memoryStorage.delete(`OPERATOR_LOGIN:+91${cleanDigits}`);
-    this.memoryStorage.delete(`CUSTOMER_AUTH:+91${cleanDigits}`);
-    this.memoryStorage.delete(`CUSTOMER_AUTH:${cleanDigits}`);
-  }
-
-  private getStorageKey(phone: string, purpose: string): string {
-    return `${purpose}:${phone}`;
+    if (!DoveOtpService.isStrictTestMode()) {
+      return;
+    }
+    const cleanDigits = (phone || '').replace(/\D/g, '').slice(-10);
+    if (cleanDigits.length < 10) return;
+    const e164 = `+91${cleanDigits}`;
+    const p = Promise.all([
+      db.query(`DELETE FROM otp_rate_limits WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => {}),
+      db.query(`DELETE FROM admin_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => {}),
+      db.query(`DELETE FROM customer_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => {}),
+    ]).then(() => {});
+    this.pendingTestResets.set(e164, p);
   }
 
   private maskPhone(phone: string): string {
@@ -113,15 +126,16 @@ export class DoveOtpService implements IOtpService {
 
   /**
    * Authoritatively verifies if a phone belongs to an active administrator in the persisted database.
-   * Fails closed on any database error or inactive/non-admin record.
+   * Fails closed with 503 on database outage and returns false for unauthorized/inactive accounts.
    */
   public async ensureAdminWhitelisted(phone: string): Promise<boolean> {
-    const cleanDigits = phone.replace(/\D/g, '').slice(-10);
+    const cleanDigits = (phone || '').replace(/\D/g, '').slice(-10);
     if (!cleanDigits || cleanDigits.length < 10) return false;
     const e164 = `+91${cleanDigits}`;
 
+    let res: any;
     try {
-      const res = await db.query(
+      res = await db.query(
         `SELECT
            u.id,
            u.organization_id,
@@ -147,40 +161,46 @@ export class DoveOtpService implements IOtpService {
          LIMIT 1;`,
         [e164, `%${cleanDigits}`]
       );
-
-      if (res.rows.length === 0) {
-        return false;
-      }
-
-      const row = res.rows[0];
-      if (String(row.user_status || '').toUpperCase() !== 'ACTIVE') {
-        return false;
-      }
-
-      const candidates = [row.secondary_role, row.base_role]
-        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-        .map((r) => r.trim().toUpperCase());
-
-      const resolvedRole = candidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
-      if (!resolvedRole) {
-        return false;
-      }
-
-      if (!PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
-        if (!row.organization_id || String(row.org_status || '').toUpperCase() !== 'ACTIVE') {
-          return false;
-        }
-      }
-
-      return true;
     } catch (err: any) {
       logger.error({ mobile: this.maskPhone(phone), error: err?.message }, 'Admin DB authorization lookup failed');
+      throw new DomainError(
+        'Authentication service is temporarily unavailable due to a database error.',
+        'DATABASE_UNAVAILABLE',
+        503
+      );
+    }
+
+    if (res.rows.length === 0) {
       return false;
     }
+
+    const row = res.rows[0];
+    if (String(row.user_status || '').toUpperCase() !== 'ACTIVE') {
+      return false;
+    }
+
+    const candidates = [row.secondary_role, row.base_role]
+      .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+      .map((r) => r.trim().toUpperCase());
+
+    const resolvedRole = candidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
+    if (!resolvedRole) {
+      return false;
+    }
+
+    if (!PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+      if (!row.organization_id || String(row.org_status || '').toUpperCase() !== 'ACTIVE') {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**
-   * Dispatches a real OTP via Dove SMS Gateway with cryptographic generation and HMAC hashing.
+   * Dispatches a real OTP via Dove SMS Gateway with cryptographic generation,
+   * atomic durable PostgreSQL cooldown + challenge storage prior to dispatch,
+   * and zero in-memory fallback.
    */
   public async sendOtp(
     mobileNumber: string,
@@ -188,104 +208,105 @@ export class DoveOtpService implements IOtpService {
     ipAddress?: string,
     options?: SendOtpOptions
   ): Promise<{ success: boolean; message: string; cooldownSeconds?: number; expiresAt?: string; previewOtp?: string }> {
-    const cleanDigits = mobileNumber.replace(/\D/g, '');
-    if (cleanDigits.length < 10) {
-      throw new DomainValidationError('Invalid mobile number format. Must contain at least 10 digits.');
+    const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
+    const maskedPhone = this.maskPhone(canonicalPhone);
+
+    if (DoveOtpService.isStrictTestMode()) {
+      const pending = this.pendingTestResets.get(canonicalPhone);
+      if (pending) {
+        this.pendingTestResets.delete(canonicalPhone);
+        await pending;
+      }
     }
 
-    const maskedPhone = this.maskPhone(mobileNumber);
-
     // 1. Admin authorization check strictly against persisted records
-    if (purpose === 'ADMIN_LOGIN') {
-      let isAllowed = false;
-      if (options?.verifiedInvitationId) {
-        isAllowed = true;
-      } else {
-        isAllowed = await this.ensureAdminWhitelisted(mobileNumber);
-      }
+    if (purpose === 'ADMIN_LOGIN' && !options?.verifiedInvitationId) {
+      const isAllowed = await this.ensureAdminWhitelisted(canonicalPhone);
       if (!isAllowed) {
         logger.warn({ mobile: maskedPhone }, 'Unauthorized attempt to request Admin OTP');
         throw new UnauthorizedError('This mobile number is not authorized for Admin access.');
       }
     }
 
-    const key = this.getStorageKey(mobileNumber, purpose);
-    const now = Date.now();
-
-    // 2. Distributed Atomic Cooldown & Rate Limiting Check (60 seconds across all backend instances)
-    try {
-      const cooldownRes = await db.query(
-        `SELECT last_requested_at, 
-                EXTRACT(EPOCH FROM (NOW() - last_requested_at))::integer AS elapsed_seconds
-         FROM otp_rate_limits
-         WHERE phone = $1;`,
-        [mobileNumber]
-      );
-      if (cooldownRes.rows.length > 0) {
-        const elapsed = cooldownRes.rows[0].elapsed_seconds;
-        if (typeof elapsed === 'number' && elapsed < 60) {
-          const waitSeconds = 60 - elapsed;
-          throw new DomainValidationError(`Please wait ${waitSeconds} seconds before requesting a new OTP.`);
-        }
-      }
-
-      // Atomically reserve / update cooldown timestamp in PostgreSQL
-      await db.query(
-        `INSERT INTO otp_rate_limits (phone, purpose, last_requested_at, request_count, ip_address)
-         VALUES ($1, $2, NOW(), 1, $3)
-         ON CONFLICT (phone) DO UPDATE
-         SET last_requested_at = NOW(),
-             purpose = EXCLUDED.purpose,
-             request_count = otp_rate_limits.request_count + 1,
-             ip_address = EXCLUDED.ip_address;`,
-        [mobileNumber, purpose, ipAddress || null]
-      );
-    } catch (err: any) {
-      if (err instanceof DomainValidationError) throw err;
-      // In-memory fallback if database table is unmigrated or in offline unit test mode
-      const existing = this.memoryStorage.get(key);
-      if (existing && !existing.isUsed && now - existing.lastRequestedAt < DoveOtpService.RESEND_COOLDOWN_MS) {
-        const waitSeconds = Math.ceil((DoveOtpService.RESEND_COOLDOWN_MS - (now - existing.lastRequestedAt)) / 1000);
-        throw new DomainValidationError(`Please wait ${waitSeconds} seconds before requesting a new OTP.`);
-      }
-    }
-
-    // 3. Cryptographically secure 6-digit numeric OTP
+    // 2. Cryptographically secure 6-digit numeric OTP & HMAC digest
     const rawOtp = generateCryptographicOtp();
     const secret = this.getHmacSecret(purpose);
     const otpHash = hashOtp(rawOtp, secret);
-    const expiresAt = now + DoveOtpService.OTP_TTL_MS;
+    const expiresAt = new Date(Date.now() + DoveOtpService.OTP_TTL_MS).toISOString();
     const challengeId = crypto.randomUUID();
-
-    const record: OtpChallengeRecord = {
-      id: challengeId,
-      phone: mobileNumber,
-      otpHash,
-      expiresAt,
-      attempts: 0,
-      isUsed: false,
-      purpose,
-      lastRequestedAt: now,
-      ipAddress,
-    };
-
-    // 4. Primary storage: Try database persistence (admin_otp_challenges / customer_otp_challenges)
     const tableName = purpose === 'ADMIN_LOGIN' ? 'admin_otp_challenges' : 'customer_otp_challenges';
+
+    // 3. Atomic Distributed Cooldown Reservation & Durable Challenge Persistence BEFORE SMS Dispatch
     try {
-      await db.query(
-        `INSERT INTO ${tableName} (id, phone, otp_hash, expires_at, attempts, is_used, ip_address, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
-         ON CONFLICT (id) DO NOTHING;`,
-        [challengeId, mobileNumber, otpHash, new Date(expiresAt).toISOString(), 0, false, ipAddress || null]
+      await db.withTransaction(async (client) => {
+        const rateRes = await client.query(
+          `SELECT last_requested_at
+           FROM otp_rate_limits
+           WHERE phone = $1 AND purpose = $2
+           FOR UPDATE;`,
+          [canonicalPhone, purpose]
+        );
+
+        if (rateRes.rows.length > 0) {
+          const lastReqMs = new Date(rateRes.rows[0].last_requested_at).getTime();
+          const elapsedMs = Date.now() - lastReqMs;
+          if (elapsedMs < DoveOtpService.RESEND_COOLDOWN_MS) {
+            const waitSeconds = Math.max(1, Math.ceil((DoveOtpService.RESEND_COOLDOWN_MS - elapsedMs) / 1000));
+            throw new DomainValidationError(`Please wait ${waitSeconds} seconds before requesting a new OTP.`);
+          }
+
+          await client.query(
+            `UPDATE otp_rate_limits
+             SET last_requested_at = NOW(),
+                 request_count = request_count + 1,
+                 ip_address = $3
+             WHERE phone = $1 AND purpose = $2;`,
+            [canonicalPhone, purpose, ipAddress || null]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO otp_rate_limits (phone, purpose, last_requested_at, request_count, ip_address)
+             VALUES ($1, $2, NOW(), 1, $3);`,
+            [canonicalPhone, purpose, ipAddress || null]
+          );
+        }
+
+        // Invalidate older unconsumed challenges for this phone+purpose before issuing the fresh challenge
+        await client.query(
+          `UPDATE ${tableName}
+           SET is_used = TRUE
+           WHERE phone = $1 AND purpose = $2 AND is_used = FALSE;`,
+          [canonicalPhone, purpose]
+        );
+
+        await client.query(
+          `INSERT INTO ${tableName} (
+             id, phone, purpose, otp_hash, expires_at, attempts, max_attempts,
+             is_used, ip_address, verified_invitation_id, created_at
+           ) VALUES ($1, $2, $3, $4, $5::timestamptz, 0, $6, FALSE, $7, $8, NOW());`,
+          [
+            challengeId,
+            canonicalPhone,
+            purpose,
+            otpHash,
+            expiresAt,
+            DoveOtpService.MAX_ATTEMPTS,
+            ipAddress || null,
+            options?.verifiedInvitationId || null,
+          ]
+        );
+      });
+    } catch (err: any) {
+      if (err instanceof DomainError) throw err;
+      logger.error({ mobile: maskedPhone, purpose, error: err?.message }, 'Durable OTP persistence failed before SMS dispatch');
+      throw new DomainError(
+        'OTP service is temporarily unavailable due to a database error.',
+        'DATABASE_UNAVAILABLE',
+        503
       );
-    } catch {
-      // Database connection down or table unmigrated; fail-safe memory storage is active
     }
 
-    // 5. Always keep in in-memory Map for high-speed & fail-safe verification
-    this.memoryStorage.set(key, record);
-
-    // 6. Real SMS Dispatch via Dove SMS Gateway (skipped only in isolated NODE_ENV === 'test' when using default gateway)
+    // 4. Real SMS Dispatch via Dove SMS Gateway (skipped only in isolated NODE_ENV === 'test' with default gateway)
     const isProduction = DoveOtpService.isProductionRuntime();
     const isStrictTest = DoveOtpService.isStrictTestMode();
 
@@ -295,19 +316,19 @@ export class DoveOtpService implements IOtpService {
 
     const shouldDispatchSms = isProduction || !isStrictTest || this.smsService !== doveSmsService;
     if (shouldDispatchSms) {
-      const smsResult = await this.smsService.sendLoginOtpSms(mobileNumber, rawOtp);
+      const smsResult = await this.smsService.sendLoginOtpSms(canonicalPhone, rawOtp);
       if (!smsResult.success) {
-        // Do not leave a live challenge or cooldown lock when SMS delivery failed
-        this.memoryStorage.delete(key);
+        // Roll back challenge and cooldown reservation when gateway delivery failed
         try {
-          await db.query(`DELETE FROM ${tableName} WHERE id = $1;`, [challengeId]);
-        } catch {
-          // ignore cleanup failure
-        }
-        try {
-          await db.query(`DELETE FROM otp_rate_limits WHERE phone = $1;`, [mobileNumber]);
-        } catch {
-          // ignore cleanup failure
+          await db.withTransaction(async (client) => {
+            await client.query(`DELETE FROM ${tableName} WHERE id = $1;`, [challengeId]);
+            await client.query(
+              `DELETE FROM otp_rate_limits WHERE phone = $1 AND purpose = $2;`,
+              [canonicalPhone, purpose]
+            );
+          });
+        } catch (cleanupErr: any) {
+          logger.error({ mobile: maskedPhone, error: cleanupErr?.message }, 'Failed cleaning up challenge after SMS gateway error');
         }
 
         logger.error({ mobile: maskedPhone }, 'Dove SMS gateway returned failure during OTP dispatch');
@@ -319,7 +340,7 @@ export class DoveOtpService implements IOtpService {
       }
     }
 
-    // 7. Preview OTP: Strictly isolated to NODE_ENV === 'test' (never returned in production or development)
+    // 5. Preview OTP: Strictly isolated to NODE_ENV === 'test' (never returned in production or development)
     const response: {
       success: boolean;
       message: string;
@@ -330,7 +351,7 @@ export class DoveOtpService implements IOtpService {
       success: true,
       message: `Verification code sent successfully to ${maskedPhone}`,
       cooldownSeconds: 60,
-      expiresAt: new Date(expiresAt).toISOString(),
+      expiresAt,
     };
 
     if (isStrictTest) {
@@ -341,95 +362,82 @@ export class DoveOtpService implements IOtpService {
   }
 
   /**
-   * Verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes.
+   * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes
+   * against durable PostgreSQL challenge records (safe against cross-instance replay and race conditions).
    */
   public async verifyOtp(
     mobileNumber: string,
     otp: string,
     purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN'
   ): Promise<boolean> {
-    if (!otp || typeof otp !== 'string' || otp.trim().length !== 6) {
+    if (!otp || typeof otp !== 'string' || !/^\d{6}$/.test(otp.trim())) {
       return false;
     }
 
-    const key = this.getStorageKey(mobileNumber, purpose);
-    let record = this.memoryStorage.get(key);
-    const now = Date.now();
+    const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
     const tableName = purpose === 'ADMIN_LOGIN' ? 'admin_otp_challenges' : 'customer_otp_challenges';
-
-    // If not found in memory, attempt DB fetch if available
-    if (!record) {
-      try {
-        const res = await db.query(
-          `SELECT id, phone, otp_hash, expires_at, attempts, is_used, ip_address
-           FROM ${tableName}
-           WHERE phone = $1 AND is_used = FALSE AND expires_at > NOW()
-           ORDER BY created_at DESC LIMIT 1;`,
-          [mobileNumber]
-        );
-        if (res.rows.length > 0) {
-          const row = res.rows[0];
-          record = {
-            id: row.id,
-            phone: row.phone,
-            otpHash: row.otp_hash,
-            expiresAt: new Date(row.expires_at).getTime(),
-            attempts: Number(row.attempts || 0),
-            isUsed: Boolean(row.is_used),
-            purpose,
-            lastRequestedAt: now,
-            ipAddress: row.ip_address,
-          };
-          this.memoryStorage.set(key, record);
-        }
-      } catch {
-        // DB fallback ignored
-      }
-    }
-
-    if (!record || record.isUsed) {
-      return false;
-    }
-
-    // Expiry check (5 minutes)
-    if (now > record.expiresAt) {
-      this.memoryStorage.delete(key);
-      return false;
-    }
-
-    // Max attempts check (5 attempts)
-    if (record.attempts >= DoveOtpService.MAX_ATTEMPTS) {
-      this.memoryStorage.delete(key);
-      throw new DomainValidationError('Maximum OTP verification attempts exceeded. Please request a new OTP.');
-    }
-
-    record.attempts++;
-
-    // Timing-Safe HMAC-SHA256 comparison
     const secret = this.getHmacSecret(purpose);
-    const isValid = timingSafeOtpEqual(otp.trim(), record.otpHash, secret);
-
-    if (isValid) {
-      record.isUsed = true;
-      this.memoryStorage.delete(key);
-
-      // Mark used in DB if possible
-      try {
-        await db.query(`UPDATE ${tableName} SET is_used = TRUE WHERE id = $1;`, [record.id]);
-      } catch {
-        // DB offline fallback
-      }
-
-      return true;
-    }
 
     try {
-      await db.query(`UPDATE ${tableName} SET attempts = attempts + 1 WHERE id = $1;`, [record.id]);
-    } catch {
-      // DB offline fallback
-    }
+      return await db.withTransaction(async (client) => {
+        const res = await client.query(
+          `SELECT id, otp_hash, expires_at, attempts, max_attempts, is_used
+           FROM ${tableName}
+           WHERE phone = $1 AND purpose = $2 AND is_used = FALSE
+           ORDER BY created_at DESC
+           LIMIT 1
+           FOR UPDATE;`,
+          [canonicalPhone, purpose]
+        );
 
-    return false;
+        if (res.rows.length === 0) {
+          return false;
+        }
+
+        const row = res.rows[0];
+        const expiresAtMs = new Date(row.expires_at).getTime();
+        if (!Number.isFinite(expiresAtMs) || Date.now() > expiresAtMs) {
+          await client.query(`UPDATE ${tableName} SET is_used = TRUE WHERE id = $1;`, [row.id]);
+          return false;
+        }
+
+        const currentAttempts = Number(row.attempts || 0);
+        const maxAttempts = Number(row.max_attempts || DoveOtpService.MAX_ATTEMPTS);
+        if (currentAttempts >= maxAttempts) {
+          await client.query(`UPDATE ${tableName} SET is_used = TRUE WHERE id = $1;`, [row.id]);
+          throw new DomainValidationError('Maximum OTP verification attempts exceeded. Please request a new OTP.');
+        }
+
+        const isValid = timingSafeOtpEqual(otp.trim(), row.otp_hash, secret);
+
+        if (isValid) {
+          const consumeRes = await client.query(
+            `UPDATE ${tableName}
+             SET is_used = TRUE, used_at = NOW(), attempts = attempts + 1
+             WHERE id = $1 AND is_used = FALSE AND attempts < $2 AND expires_at > NOW()
+             RETURNING id;`,
+            [row.id, maxAttempts]
+          );
+          return consumeRes.rows.length > 0;
+        }
+
+        await client.query(
+          `UPDATE ${tableName}
+           SET attempts = attempts + 1
+           WHERE id = $1 AND is_used = FALSE;`,
+          [row.id]
+        );
+        return false;
+      });
+    } catch (err: any) {
+      if (err instanceof DomainError) throw err;
+      logger.error({ mobile: this.maskPhone(canonicalPhone), purpose, error: err?.message }, 'OTP verification DB error');
+      throw new DomainError(
+        'OTP verification service is temporarily unavailable due to a database error.',
+        'DATABASE_UNAVAILABLE',
+        503
+      );
+    }
   }
 }
 

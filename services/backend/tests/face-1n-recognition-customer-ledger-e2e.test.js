@@ -4,7 +4,6 @@ import request from 'supertest';
 import { createApp } from '../dist/app.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
-import { inMemoryDairies } from '../dist/infrastructure/database/InMemoryDairyStore.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -83,22 +82,6 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
       [dairyBId, dairyBName, dairyBCode]
     );
 
-    inMemoryDairies.set(dairyAId, {
-      id: dairyAId,
-      code: dairyACode,
-      name: dairyAName,
-      dbName: 'dfarm_tenant_a11111111111',
-      status: 'ACTIVE',
-    });
-
-    inMemoryDairies.set(dairyBId, {
-      id: dairyBId,
-      code: dairyBCode,
-      name: dairyBName,
-      dbName: 'dfarm_tenant_b22222222222',
-      status: 'ACTIVE',
-    });
-
     await tenantDbManager.provisionTenantDatabase({
       dairyId: dairyAId,
       dairyCode: dairyACode,
@@ -118,17 +101,66 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
        ON CONFLICT (id) DO NOTHING;`,
       [centerAId, dairyAId]
     );
+    await tenantADb.query(
+      `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+       VALUES ('00000000-0000-0000-0000-000000005041', $1, NULL, 'FACE1N Cow Rate', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+       ON CONFLICT (id) DO UPDATE SET center_id = NULL, is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';`,
+      [dairyAId]
+    );
+    await tenantADb.query(
+      `INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status)
+       VALUES ('00000000-0000-0000-0000-000000005042', '00000000-0000-0000-0000-000000005041', 1, '2020-01-01T00:00:00Z', 40.0, 3.5, 8.5, '{"fatFactor": 4.0, "snfFactor": 3.0}'::jsonb, TRUE, 'PUBLISHED')
+       ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';`,
+      []
+    );
+    await controlDb.query(
+      `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+       VALUES ($1, $2, 'C-01', 'Main Collection Center', 'Center Road', 'Local', 'Sangli', 'Maharashtra', '416416', '+919876543210', 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING;`,
+      [centerAId, dairyAId]
+    );
+
+    const seedDairyAStaff = async (targetDb) => {
+      await targetDb.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES
+           ('00000000-0000-0000-0000-000000005010', $1, 'admin_a_e2e', 'Dairy Admin A', '+919800005010', 'DAIRY_ADMIN', 'ACTIVE'),
+           ('00000000-0000-0000-0000-000000005011', $1, 'oper_a_e2e', 'Operator A', '+919800005011', 'COLLECTION_OPERATOR', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [dairyAId]
+      );
+    };
+    const seedDairyBStaff = async (targetDb) => {
+      await targetDb.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES ('00000000-0000-0000-0000-000000005020', $1, 'oper_b_e2e', 'Operator B', '+919800005020', 'COLLECTION_OPERATOR', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [dairyBId]
+      );
+    };
+    await seedDairyAStaff(controlDb);
+    await seedDairyBStaff(controlDb);
+    await seedDairyAStaff(tenantADb);
+    const tenantBDb = await tenantDbManager.getTenantDb(dairyBId);
+    await seedDairyBStaff(tenantBDb);
+
+    await controlDb.query(
+      `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+       VALUES ('00000000-0000-0000-0000-000000005011', '00000000-0000-0000-0000-000000005011', $1, TRUE)
+       ON CONFLICT DO NOTHING;`,
+      [centerAId]
+    );
 
     // Generate tokens
     dairyAdminAToken = tokenService.signToken({
-      userId: '00000000-0000-0000-0000-000000000010',
+      userId: '00000000-0000-0000-0000-000000005010',
       role: 'DAIRY_ADMIN',
       organizationId: dairyAId,
       actorType: 'STAFF',
     });
 
     operatorAToken = tokenService.signToken({
-      userId: '00000000-0000-0000-0000-000000000011',
+      userId: '00000000-0000-0000-0000-000000005011',
       role: 'COLLECTION_OPERATOR',
       organizationId: dairyAId,
       centerId: centerAId,
@@ -140,9 +172,10 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
   });
 
   await suite.test('2. Customer Registration in Dairy A & Approval by Dairy Admin', async () => {
-    // Register customer in Dairy A
+    // Register customer in Dairy A via authorized Dairy Admin
     const regRes = await request(app)
       .post('/api/v1/customers/register')
+      .set('Authorization', `Bearer ${dairyAdminAToken}`)
       .send({
         fullName: 'Prakash Patil',
         mobileNumber: '9822334455',
@@ -177,10 +210,11 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
 
     // Customer App Auth Token
     customerAToken = tokenService.signToken({
-      userId: customerAGlobalId,
+      userId: customerAId,
+      globalCustomerId: customerAGlobalId,
       role: 'FARMER_CUSTOMER',
       organizationId: dairyAId,
-      actorType: 'FARMER',
+      actorType: 'CUSTOMER',
     });
     assert.ok(customerAToken);
   });
@@ -241,10 +275,22 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
     assert.strictEqual(testUnmatchRes.body.rejectionReason, 'NO_MATCH_BELOW_THRESHOLD');
     assert.ok(testUnmatchRes.body.similarity < 0.363);
 
-    // 4c. Test query for a non-enrolled customer ID
-    const notEnrolledRes = await request(app)
+    // 4c. Customer cannot probe another customer's ID (403); Operator query for non-enrolled ID returns ENROLLMENT_NOT_FOUND
+    const crossCustRes = await request(app)
       .post('/api/v1/identity/face/match')
       .set('Authorization', `Bearer ${customerAToken}`)
+      .send({
+        embedding: matchProbe,
+        customerId: '00000000-0000-0000-0000-000000000999',
+        organizationId: dairyAId,
+      });
+
+    assert.strictEqual(crossCustRes.status, 403);
+
+    const notEnrolledRes = await request(app)
+      .post('/api/v1/identity/face/match')
+      .set('Authorization', `Bearer ${operatorAToken}`)
+      .set('X-Dairy-Id', dairyAId)
       .send({
         embedding: matchProbe,
         customerId: '00000000-0000-0000-0000-000000000999',
@@ -407,7 +453,7 @@ test('DFARM Complete Face 1:N Recognition, Customer Diagnostics & Ledger Integri
     // Dairy B operator cannot match Dairy A customer via face
     const probe = customerAFiveSamples[0];
     const operatorBToken = tokenService.signToken({
-      userId: '00000000-0000-0000-0000-000000000020',
+      userId: '00000000-0000-0000-0000-000000005020',
       role: 'COLLECTION_OPERATOR',
       organizationId: dairyBId,
       actorType: 'STAFF',

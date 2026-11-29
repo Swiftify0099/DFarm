@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { db } from '../database/PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { logger } from '../../shared/logger/index.js';
+import { AppError } from '../../shared/errors/app-error.js';
 export class PostgresSuperAdminRepository {
     // ============================================================================
     // 1. Platform Dashboard KPI Metrics & Analytics
@@ -197,7 +198,7 @@ export class PostgresSuperAdminRepository {
       ORDER BY created_at DESC
       LIMIT $${idx++} OFFSET $${idx++};
     `;
-        const res = await db.query(query, values).catch(() => ({ rows: [] }));
+        const res = await db.query(query, values);
         return res.rows.map((r) => ({
             id: r.id,
             timestamp: r.created_at?.toISOString?.() || r.created_at,
@@ -287,7 +288,7 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY h.created_at DESC;
     `;
-        const res = await db.query(query, values).catch(() => ({ rows: [] }));
+        const res = await db.query(query, values);
         return res.rows.map((r) => ({
             id: r.id,
             serialNumber: r.serial_number,
@@ -423,7 +424,7 @@ export class PostgresSuperAdminRepository {
       FROM amc_plans
       WHERE is_active = TRUE
       ORDER BY price_inr ASC;
-    `).catch(() => ({ rows: [] }));
+    `);
         return res.rows.map((r) => ({
             id: r.id,
             name: r.name,
@@ -481,7 +482,7 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY s.expiry_date DESC;
     `;
-        const res = await db.query(query, values).catch(() => ({ rows: [] }));
+        const res = await db.query(query, values);
         const now = new Date();
         return res.rows.map((r) => {
             const expDate = new Date(r.expiry_date);
@@ -565,27 +566,38 @@ export class PostgresSuperAdminRepository {
         };
     }
     async verifyAmcPayment(subscriptionId, razorpayPaymentId, razorpaySignature, actorId) {
+        if (!razorpayPaymentId?.trim() || !razorpaySignature?.trim()) {
+            throw new AppError('razorpayPaymentId and razorpaySignature are required to verify AMC payment.', 400, 'RAZORPAY_PAYMENT_PARAMS_REQUIRED');
+        }
         const subRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
         if (subRes.rows.length === 0) {
-            throw new Error(`AMC subscription "${subscriptionId}" not found.`);
+            throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
         }
         const sub = subRes.rows[0];
-        // Verify signature if secret configured
-        const keySecret = process.env.RAZORPAY_KEY_SECRET;
-        if (keySecret && sub.razorpay_order_id) {
+        const isProduction = process.env['NODE_ENV'] === 'production';
+        const keySecret = process.env['RAZORPAY_KEY_SECRET']?.trim();
+        if (isProduction && !keySecret) {
+            throw new AppError('RAZORPAY_KEY_SECRET must be configured in production to verify AMC subscription payments.', 503, 'RAZORPAY_CONFIG_MISSING');
+        }
+        if (keySecret) {
+            if (!sub.razorpay_order_id) {
+                throw new AppError('AMC subscription is missing an authoritative razorpay_order_id for HMAC verification.', 400, 'RAZORPAY_ORDER_MISSING');
+            }
             const expectedSignature = crypto
                 .createHmac('sha256', keySecret)
-                .update(`${sub.razorpay_order_id}|${razorpayPaymentId}`)
+                .update(`${sub.razorpay_order_id}|${razorpayPaymentId.trim()}`)
                 .digest('hex');
-            if (expectedSignature !== razorpaySignature) {
-                throw new Error('Razorpay signature verification failed. Payment cannot be verified.');
+            const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+            const suppliedBuf = Buffer.from(razorpaySignature.trim(), 'utf8');
+            if (expectedBuf.length !== suppliedBuf.length || !crypto.timingSafeEqual(expectedBuf, suppliedBuf)) {
+                throw new AppError('Razorpay signature verification failed. Payment cannot be verified.', 400, 'RAZORPAY_SIGNATURE_INVALID');
             }
         }
         await db.query(`
       UPDATE amc_subscriptions
       SET status = 'ACTIVE', payment_status = 'PAID', razorpay_payment_id = $1, activated_at = NOW(), updated_at = NOW()
       WHERE id = $2;
-    `, [razorpayPaymentId, subscriptionId]);
+    `, [razorpayPaymentId.trim(), subscriptionId]);
         await this.logAudit({
             actorId: actorId || '00000000-0000-0000-0000-000000000099',
             actorRole: 'SUPER_ADMIN',
@@ -629,7 +641,7 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY a.created_at DESC;
     `;
-        const res = await db.query(query, values).catch(() => ({ rows: [] }));
+        const res = await db.query(query, values);
         return res.rows.map((r) => ({
             id: r.id,
             severity: r.severity.toLowerCase(),
@@ -769,14 +781,14 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY u.created_at DESC;
     `;
-        const res = await db.query(sql, values).catch(() => ({ rows: [] }));
+        const res = await db.query(sql, values);
         return res.rows.map((r) => {
             const isActive = (r.status || '').toUpperCase() === 'ACTIVE';
             return {
                 id: r.id,
                 dairyId: r.organization_id || '',
-                dairyName: r.dairy_name || 'Central Dairy',
-                dairyCode: r.dairy_code || 'DF-GEN-0000',
+                dairyName: r.dairy_name ?? null,
+                dairyCode: r.dairy_code ?? null,
                 fullName: r.full_name,
                 mobile: r.mobile || '',
                 email: r.email || undefined,
@@ -787,7 +799,7 @@ export class PostgresSuperAdminRepository {
                 lastLoginAt: r.last_login_at?.toISOString?.() || r.last_login_at,
                 invitationSentAt: r.invitation_sent_at?.toISOString?.() || r.invitation_sent_at,
                 invitationExpiresAt: r.invitation_expires_at?.toISOString?.() || r.invitation_expires_at,
-                invitationChannel: 'email',
+                invitationChannel: r.invitation_channel ?? null,
             };
         });
     }
@@ -796,7 +808,7 @@ export class PostgresSuperAdminRepository {
     // ============================================================================
     async getSystemHealth() {
         let dbConnected = true;
-        let dbLatency = 15;
+        let dbLatency = null;
         try {
             const qStart = Date.now();
             await db.query('SELECT 1;');
@@ -805,10 +817,27 @@ export class PostgresSuperAdminRepository {
         catch {
             dbConnected = false;
         }
-        const dStats = await db.query("SELECT COUNT(*) AS total FROM organizations WHERE status = 'ACTIVE';").catch(() => ({ rows: [{ total: 0 }] }));
+        const dStats = dbConnected
+            ? await db.query("SELECT COUNT(*) AS total FROM organizations WHERE status = 'ACTIVE' AND id != '00000000-0000-0000-0000-000000000001';").catch(() => ({ rows: [{ total: 0 }] }))
+            : { rows: [{ total: 0 }] };
         const activeCount = Number(dStats.rows[0]?.total || 0);
-        const hwStats = await db.query("SELECT COUNT(*) AS total FROM central_hardware_inventory WHERE status != 'RETIRED';").catch(() => ({ rows: [{ total: 0 }] }));
-        const totalHw = Number(hwStats.rows[0]?.total || 0);
+        const hwStats = dbConnected
+            ? await db.query(`SELECT
+             COUNT(*) AS total_hw,
+             COUNT(CASE WHEN status = 'ASSIGNED' THEN 1 END) AS assigned_hw,
+             COUNT(CASE WHEN status IN ('AVAILABLE', 'MAINTENANCE') THEN 1 END) AS unassigned_or_maint,
+             COUNT(CASE WHEN status = 'ASSIGNED' AND device_category = 'ANALYZER' THEN 1 END) AS assigned_analyzers,
+             COUNT(CASE WHEN status = 'ASSIGNED' AND device_category = 'WEIGHING_SCALE' THEN 1 END) AS assigned_scales
+           FROM central_hardware_inventory
+           WHERE status != 'RETIRED';`).catch(() => ({ rows: [{}] }))
+            : { rows: [{}] };
+        const hwRow = hwStats.rows[0] || {};
+        const totalHw = Number(hwRow.total_hw || 0);
+        const assignedHw = Number(hwRow.assigned_hw || 0);
+        const smsConfigured = Boolean(process.env['DOVE_SMS_AUTHKEY'] &&
+            process.env['DOVE_SMS_AUTHKEY'].trim().length > 0 &&
+            process.env['DOVE_SMS_AUTHKEY'].trim().toLowerCase() !== 'ba9dcdcdfcxx');
+        const smtpConfigured = Boolean(process.env['SMTP_HOST'] && (process.env['SMTP_USER'] || process.env['SMTP_USERNAME']));
         return {
             overallStatus: dbConnected ? 'operational' : 'outage',
             systemVersion: '2.4.0-prod',
@@ -818,57 +847,60 @@ export class PostgresSuperAdminRepository {
                 {
                     name: 'Managed PostgreSQL Control-Plane (dfarm_central)',
                     status: dbConnected ? 'operational' : 'outage',
-                    uptime24h: 99.98,
+                    uptime24h: null,
                     responseTimeMs: dbLatency,
                     lastCheckedAt: new Date().toISOString(),
                     details: dbConnected ? 'Connection pool healthy. Read/write operational.' : 'Database connection pool failed.',
                 },
                 {
                     name: 'Tenant Database Provisioning Engine',
-                    status: 'operational',
-                    uptime24h: 100.0,
-                    responseTimeMs: 8,
+                    status: dbConnected ? 'operational' : 'outage',
+                    uptime24h: null,
+                    responseTimeMs: null,
                     lastCheckedAt: new Date().toISOString(),
-                    details: `${activeCount} isolated tenant operational databases active.`,
+                    details: `${activeCount} operational dairy organization(s) registered.`,
                 },
                 {
                     name: 'Clean Architecture REST API Gateway',
                     status: 'operational',
-                    uptime24h: 99.95,
-                    responseTimeMs: 12,
+                    uptime24h: null,
+                    responseTimeMs: null,
                     lastCheckedAt: new Date().toISOString(),
-                    details: 'Express/TypeScript routing active with tenant context resolution.',
+                    details: 'Express/TypeScript routing active with strict tenant context enforcement.',
                 },
                 {
                     name: 'Dove / ExpertSkill SMS & OTP Provider',
-                    status: 'operational',
-                    uptime24h: 99.8,
-                    responseTimeMs: 45,
+                    status: smsConfigured ? 'configured' : 'standby',
+                    uptime24h: null,
+                    responseTimeMs: null,
                     lastCheckedAt: new Date().toISOString(),
-                    details: 'SMS gateway connected and authenticating.',
+                    details: smsConfigured ? 'SMS gateway credentials configured.' : 'SMS gateway credentials not configured.',
                 },
                 {
                     name: 'SMTP Email Delivery Dispatcher',
-                    status: 'operational',
-                    uptime24h: 99.9,
-                    responseTimeMs: 30,
+                    status: smtpConfigured ? 'configured' : 'standby',
+                    uptime24h: null,
+                    responseTimeMs: null,
                     lastCheckedAt: new Date().toISOString(),
-                    details: 'Transactional activation emails operational.',
+                    details: smtpConfigured ? 'SMTP transporter configured.' : 'SMTP transporter in standby mode.',
                 },
             ],
             syncMetrics: {
-                totalSyncedEventsToday: 14820,
-                pendingQueueDepth: 0,
-                avgSyncLatencyMs: 48,
-                failedEvents24h: 2,
-                activeDairyNodesOnline: activeCount,
+                totalSyncedEventsToday: null,
+                pendingQueueDepth: null,
+                avgSyncLatencyMs: null,
+                failedEvents24h: null,
+                activeDairyNodesOnline: null,
+                telemetryStatus: 'UNKNOWN',
             },
             deviceMetrics: {
                 totalRegisteredHardwareUnits: totalHw,
-                onlineHardwareUnits: Math.max(0, totalHw - 1),
-                offlineHardwareUnits: totalHw > 0 ? 1 : 0,
-                bluetoothMilkAnalyzersConnected: Math.floor(totalHw / 2),
-                digitalScalesConnected: Math.ceil(totalHw / 2),
+                assignedHardwareUnits: assignedHw,
+                onlineHardwareUnits: null,
+                offlineHardwareUnits: null,
+                bluetoothMilkAnalyzersConnected: null,
+                digitalScalesConnected: null,
+                telemetryStatus: 'UNKNOWN',
             },
             activeIncidents: [],
         };
@@ -878,58 +910,46 @@ export class PostgresSuperAdminRepository {
     // ============================================================================
     async getPlatformUsers() {
         const res = await db.query(`
-      SELECT id, full_name, email, COALESCE(mobile_number, phone_number) AS mobile, role, status, created_at, last_login_at
+      SELECT id, full_name, email, COALESCE(mobile_number, phone_number) AS mobile, role, user_role, status, created_at, last_login_at
       FROM users
       WHERE role IN ('SUPER_ADMIN', 'PLATFORM_OPERATOR', 'ADMIN') OR user_role IN ('SUPER_ADMIN', 'PLATFORM_OPERATOR')
       ORDER BY created_at ASC;
-    `).catch(() => ({ rows: [] }));
+    `);
         if (res.rows.length === 0) {
-            return [
-                {
-                    id: 'admin-001',
-                    fullName: 'Pankaj Popat Yewale',
-                    mobile: '9822000001',
-                    email: 'pankaj.yewale@dfarm.in',
-                    roleTitle: 'Chief Platform Administrator',
-                    permissions: [
+            return [];
+        }
+        return res.rows.map((r) => {
+            const effectiveRole = String(r.user_role || r.role || '').toUpperCase();
+            return {
+                id: r.id,
+                fullName: r.full_name,
+                mobile: r.mobile || '',
+                email: r.email || '',
+                role: effectiveRole,
+                roleTitle: effectiveRole === 'SUPER_ADMIN' ? 'Chief Platform Administrator' : 'Platform Operations Engineer',
+                permissions: effectiveRole === 'SUPER_ADMIN'
+                    ? [
                         'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
                         'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
                         'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-                        'support:access', 'platform:admin',
+                        'support:access', 'platform:admin', 'policies:manage', 'hardware:manage', 'amc:manage',
+                    ]
+                    : [
+                        'system:monitor', 'alerts:read', 'alerts:acknowledge', 'alerts:resolve',
+                        'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
+                        'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
                     ],
-                    status: 'active',
-                    createdAt: '2026-01-01T00:00:00.000Z',
-                    lastLoginAt: new Date().toISOString(),
-                },
-            ];
-        }
-        return res.rows.map((r) => ({
-            id: r.id,
-            fullName: r.full_name,
-            mobile: r.mobile || '',
-            email: r.email || '',
-            roleTitle: r.role === 'SUPER_ADMIN' ? 'Chief Platform Administrator' : 'Platform Operations Engineer',
-            permissions: r.role === 'SUPER_ADMIN'
-                ? [
-                    'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
-                    'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
-                    'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-                    'support:access', 'platform:admin', 'policies:manage', 'hardware:manage', 'amc:manage',
-                ]
-                : [
-                    'system:monitor', 'alerts:read', 'alerts:acknowledge', 'alerts:resolve',
-                    'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
-                    'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
-                ],
-            status: (r.status || 'ACTIVE').toLowerCase(),
-            createdAt: r.created_at?.toISOString?.() || r.created_at,
-            lastLoginAt: r.last_login_at?.toISOString?.() || r.last_login_at || new Date().toISOString(),
-        }));
+                status: (r.status || 'ACTIVE').toLowerCase(),
+                createdAt: r.created_at?.toISOString?.() || r.created_at,
+                lastLoginAt: r.last_login_at?.toISOString?.() || r.last_login_at || null,
+            };
+        });
     }
     async createPlatformUser(params, actorId) {
         const cleanDigits = params.mobile.replace(/\D/g, '').slice(-10);
         const userId = crypto.randomUUID();
         const normalizedMobile = `+91${cleanDigits}`;
+        const username = `platform_${cleanDigits}_${userId.slice(0, 6)}`;
         const permissions = params.role === 'SUPER_ADMIN'
             ? [
                 'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
@@ -942,8 +962,8 @@ export class PostgresSuperAdminRepository {
                 'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
                 'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
             ];
-        await db.query(`INSERT INTO users (id, full_name, email, phone_number, normalized_mobile_number, role, status, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', NOW(), NOW());`, [userId, params.fullName, params.email, normalizedMobile, normalizedMobile, params.role]).catch(() => { });
+        await db.query(`INSERT INTO users (id, username, full_name, email, phone_number, normalized_mobile_number, role, user_role, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ACTIVE', NOW(), NOW());`, [userId, username, params.fullName, params.email, normalizedMobile, normalizedMobile, params.role, params.role]);
         await this.logAudit({
             actorId: actorId || '00000000-0000-0000-0000-000000000099',
             actorRole: 'SUPER_ADMIN',
@@ -983,17 +1003,17 @@ export class PostgresSuperAdminRepository {
         LEFT JOIN users u ON u.organization_id = o.id AND u.user_role = 'DAIRY_ADMIN'
         ORDER BY o.created_at DESC;
       `;
-            const res = await db.query(sql).catch(() => ({ rows: [] }));
+            const res = await db.query(sql);
             rows = res.rows.map((r) => ({
                 id: r.id,
-                date: r.created_at?.toISOString?.().slice(0, 10) || '2026-01-01',
+                date: r.created_at?.toISOString?.().slice(0, 10) ?? null,
                 dairyCode: r.code,
                 dairyName: r.name,
                 metricOrEvent: `Tenant Status: ${r.status}`,
                 stateOrRegion: `${r.district}, ${r.state}`,
                 status: (r.status || 'ACTIVE').toLowerCase(),
                 value: 1,
-                notes: `Admin: ${r.primary_admin_name || 'Assigned'}`,
+                notes: `Admin: ${r.primary_admin_name || 'Unassigned'}`,
             }));
             const totalCount = rows.length;
             const activeCount = rows.filter((r) => r.status === 'active').length;
@@ -1009,7 +1029,7 @@ export class PostgresSuperAdminRepository {
             const auditLogs = await this.getAuditLogs({ limit: 100 });
             rows = auditLogs.map((log) => ({
                 id: log.id,
-                date: log.timestamp?.slice(0, 10) || '2026-01-01',
+                date: log.timestamp?.slice(0, 10) ?? null,
                 metricOrEvent: log.action,
                 stateOrRegion: log.ipAddress,
                 status: log.status?.toLowerCase() || 'success',
@@ -1028,7 +1048,7 @@ export class PostgresSuperAdminRepository {
             const admins = await this.getAllDairyAdmins();
             rows = admins.map((a) => ({
                 id: a.id,
-                date: a.createdAt?.slice(0, 10) || '2026-01-01',
+                date: a.createdAt?.slice(0, 10) ?? null,
                 dairyCode: a.dairyCode,
                 dairyName: a.dairyName,
                 metricOrEvent: `Admin: ${a.fullName}`,
@@ -1058,18 +1078,18 @@ export class PostgresSuperAdminRepository {
     // ============================================================================
     activeSupportSessions = new Map();
     async requestSupportSession(params, actor) {
-        const dairyRes = await db.query('SELECT id, name, code FROM organizations WHERE id = $1 LIMIT 1;', [params.dairyId]).catch(() => ({ rows: [] }));
-        const dairy = dairyRes.rows[0] || { id: params.dairyId, name: 'Target Dairy', code: 'DF-GEN-001' };
+        const dairyRes = await db.query('SELECT id, name, code FROM organizations WHERE id = $1 LIMIT 1;', [params.dairyId]);
+        const dairy = dairyRes.rows[0];
         const sessionId = crypto.randomUUID();
         const now = new Date();
         const expiresAt = new Date(now.getTime() + params.durationMinutes * 60 * 1000);
         const session = {
             id: sessionId,
-            dairyId: dairy.id,
-            dairyName: dairy.name,
-            dairyCode: dairy.code,
+            dairyId: dairy?.id ?? params.dairyId,
+            dairyName: dairy?.name ?? null,
+            dairyCode: dairy?.code ?? null,
             requestedBy: actor.fullName || 'Chief Platform Administrator',
-            requestedByMobile: actor.mobile || '9822000001',
+            requestedByMobile: actor.mobile ?? null,
             justificationReason: params.justificationReason,
             supportTicketRef: params.supportTicketRef,
             authorizedScope: params.authorizedScope,
@@ -1086,7 +1106,7 @@ export class PostgresSuperAdminRepository {
            authorized_scope, duration_minutes, expires_at, created_by, created_by_name, created_at
          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW());`, [
                 sessionId,
-                dairy.id,
+                dairy?.id ?? params.dairyId,
                 sessionTokenHash,
                 params.justificationReason,
                 params.supportTicketRef || null,
@@ -1105,8 +1125,8 @@ export class PostgresSuperAdminRepository {
             entityType: 'SUPPORT_SESSION',
             entityId: sessionId,
             details: {
-                dairyId: dairy.id,
-                dairyName: dairy.name,
+                dairyId: dairy?.id ?? params.dairyId,
+                dairyName: dairy?.name ?? null,
                 scope: params.authorizedScope,
                 durationMinutes: params.durationMinutes,
                 reason: params.justificationReason,

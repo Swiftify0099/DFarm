@@ -1,3 +1,4 @@
+import { DomainError } from '../errors/index.js';
 import { Money } from '../value-objects/index.js';
 
 export interface RateMatrixCell {
@@ -16,6 +17,8 @@ export interface RateChartProps {
   version: number;
   versionId: string;
   baseRatePerLiter: number;
+  baseFat?: number;
+  baseSnf?: number;
   fatFactor?: number;
   snfFactor?: number;
   cells?: RateMatrixCell[];
@@ -29,8 +32,8 @@ export class RateChart {
   constructor(props: RateChartProps) {
     this.props = {
       ...props,
-      fatFactor: props.fatFactor ?? (props.milkCategory === 'COW' ? 4.2 : 5.0),
-      snfFactor: props.snfFactor ?? (props.milkCategory === 'COW' ? 3.5 : 4.0),
+      fatFactor: props.fatFactor,
+      snfFactor: props.snfFactor,
       cells: props.cells || [],
     };
   }
@@ -65,19 +68,47 @@ export class RateChart {
       };
     }
 
-    // 2. If pricingType is GRID and no cells exist, or cell missing, use Two-Axis Formula Fallback
-    const baseFat = this.props.milkCategory === 'COW' ? 3.5 : 6.0;
-    const baseSnf = this.props.milkCategory === 'COW' ? 8.5 : 9.0;
+    // 2. Only evaluate two-axis formula when explicitly configured on the rate chart entity
+    if (
+      !Number.isFinite(this.props.baseRatePerLiter) ||
+      this.props.baseRatePerLiter <= 0 ||
+      this.props.fatFactor === undefined ||
+      this.props.snfFactor === undefined ||
+      !Number.isFinite(this.props.fatFactor) ||
+      !Number.isFinite(this.props.snfFactor)
+    ) {
+      throw new DomainError(
+        `No approved rate cell or configured formula exists on ${this.props.milkCategory} rate chart v${this.props.version} for Fat=${roundedFat}%, SNF=${roundedSnf}%.`,
+        'RATE_CELL_NOT_FOUND',
+        404
+      );
+    }
+
+    const baseFat =
+      this.props.baseFat !== undefined && Number.isFinite(this.props.baseFat)
+        ? this.props.baseFat
+        : (this.props.milkCategory === 'COW' ? 3.5 : 6.0);
+    const baseSnf =
+      this.props.baseSnf !== undefined && Number.isFinite(this.props.baseSnf)
+        ? this.props.baseSnf
+        : (this.props.milkCategory === 'COW' ? 8.5 : 9.0);
+
     const fatDiff = roundedFat - baseFat;
     const snfDiff = roundedSnf - baseSnf;
 
     const calculated =
       this.props.baseRatePerLiter +
-      fatDiff * (this.props.fatFactor || 4.2) +
-      snfDiff * (this.props.snfFactor || 3.5);
+      fatDiff * this.props.fatFactor +
+      snfDiff * this.props.snfFactor;
 
-    // Biological floor rate to protect farmer
-    const rate = Math.max(15.0, new Money(calculated).value);
+    const rate = new Money(calculated).value;
+    if (!Number.isFinite(rate) || rate <= 0) {
+      throw new DomainError(
+        `Calculated milk rate (${rate}) is non-positive for Fat=${roundedFat}%, SNF=${roundedSnf}%.`,
+        'INVALID_RATE_CALCULATION',
+        422
+      );
+    }
 
     return {
       ratePerLiter: rate,

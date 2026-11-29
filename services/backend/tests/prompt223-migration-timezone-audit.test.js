@@ -104,6 +104,18 @@ test('PROMPT 2.2.3: Final Database Migration Integrity & Authoritative Timezone 
           INSERT INTO customer_ledger_accounts (customer_id, organization_id, currency, current_balance)
           VALUES ('${custId}', '${orgId}', 'INR', 0.00)
           ON CONFLICT (customer_id) DO NOTHING;
+
+          INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+          VALUES ('${orgId === orgAlpha ? '00000000-0000-0000-0000-000000000901' : '00000000-0000-0000-0000-000000000902'}', '${orgId}', '${centerId}', 'Test ${prefix} Cow Chart', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+          ON CONFLICT (id) DO UPDATE SET is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';
+
+          INSERT INTO rate_chart_versions (
+            id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status
+          ) VALUES (
+            '${orgId === orgAlpha ? '00000000-0000-0000-0000-000000000911' : '00000000-0000-0000-0000-000000000912'}',
+            '${orgId === orgAlpha ? '00000000-0000-0000-0000-000000000901' : '00000000-0000-0000-0000-000000000902'}',
+            1, '2020-01-01T00:00:00Z', 38.0, 3.5, 8.5, '{"fatFactor": 4.2, "snfFactor": 3.5}'::jsonb, TRUE, 'PUBLISHED'
+          ) ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';
         `);
       }
     }

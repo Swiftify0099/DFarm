@@ -65,11 +65,33 @@ async function runEndToEndIntegrationSuite() {
   // PHASE 1: Super Admin Provisions Test Dairy A & Dairy B
   // -------------------------------------------------------------------------
   console.log('[PHASE 1] Multi-Database Tenant Provisioning Audit');
-  const dairyAId = '00000000-0000-0000-0000-000000000001'; // Gokul Primary Cooperative
-  const dairyBId = '00000000-0000-0000-0000-000000000004'; // Warna Sahakari Dudh
+  const dairyAId = '11111111-1111-1111-1111-111111111001';
+  const dairyBId = '22222222-2222-2222-2222-222222222004';
+  const centerAId = '00000000-0000-0000-0000-000000000002';
+  const operatorAId = '00000000-0000-0000-0000-000000000003';
 
-  const mappingA = tenantDbManager.getMapping(dairyAId);
-  const mappingB = tenantDbManager.getMapping(dairyBId);
+  await controlPlaneDb.query(
+    `INSERT INTO organizations (id, name, code, status, business_phone, business_email)
+     VALUES
+       ($1, 'Gokul Primary Cooperative Test', 'DF-E2E-01', 'ACTIVE', '9822001001', 'e2e.a@dfarm.test'),
+       ($2, 'Warna Sahakari Dudh Test', 'DF-E2E-02', 'ACTIVE', '9822001002', 'e2e.b@dfarm.test')
+     ON CONFLICT (id) DO NOTHING;`,
+    [dairyAId, dairyBId]
+  );
+
+  await tenantDbManager.provisionTenantDatabase({
+    dairyId: dairyAId,
+    dairyCode: 'DF-E2E-01',
+    dairyName: 'Gokul Primary Cooperative Test',
+  });
+  await tenantDbManager.provisionTenantDatabase({
+    dairyId: dairyBId,
+    dairyCode: 'DF-E2E-02',
+    dairyName: 'Warna Sahakari Dudh Test',
+  });
+
+  const mappingA = await tenantDbManager.resolveTenantMapping(dairyAId);
+  const mappingB = await tenantDbManager.resolveTenantMapping(dairyBId);
 
   console.log(`✓ Dairy A (${mappingA?.dairyCode}): Database = ${mappingA?.databaseName}, Resource = ${mappingA?.resourceType}`);
   console.log(`✓ Dairy B (${mappingB?.dairyCode}): Database = ${mappingB?.databaseName}, Resource = ${mappingB?.resourceType}`);
@@ -83,6 +105,32 @@ async function runEndToEndIntegrationSuite() {
 
   const dbA = await tenantDbManager.getTenantDb(dairyAId);
   const dbB = await tenantDbManager.getTenantDb(dairyBId);
+
+  await dbA.query(
+    `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+     VALUES ($1, $2, 'E2E-C1', 'Shiroli Center', 'Main Road', 'Shiroli', 'Kolhapur', 'Maharashtra', '416122', '+919822001001', 'ACTIVE')
+     ON CONFLICT (id) DO NOTHING;`,
+    [centerAId, dairyAId]
+  );
+  await dbA.query(
+    `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+     VALUES ($1, $2, 'e2e_oper_santosh', 'Operator Santosh', '+919822001003', 'COLLECTION_OPERATOR', 'ACTIVE')
+     ON CONFLICT (id) DO NOTHING;`,
+    [operatorAId, dairyAId]
+  );
+  const chartId = crypto.randomUUID();
+  const verId = crypto.randomUUID();
+  await dbA.query(
+    `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+     VALUES ($1, $2, $3, 'E2E Cow Chart', 'COW', 'TWO_AXIS_FORMULA', TRUE) ON CONFLICT (id) DO NOTHING;`,
+    [chartId, dairyAId, centerAId]
+  );
+  await dbA.query(
+    `INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, status, is_approved, approved_by, pricing_unit)
+     VALUES ($1, $2, 1, '2026-01-01T00:00:00Z', 42.00, 3.5, 8.5, '{"fatFactor":1.5,"snfFactor":1.0}'::jsonb, 'PUBLISHED', TRUE, $3, 'PER_LITER')
+     ON CONFLICT (id) DO NOTHING;`,
+    [verId, chartId, operatorAId]
+  );
 
   // -------------------------------------------------------------------------
   // PHASE 2: Customer App Registration Flow with YuNet + SFace Biometrics
@@ -195,12 +243,15 @@ async function runEndToEndIntegrationSuite() {
   console.log(`✓ Isolation confirmed: Dairy B collection kiosk received 0 templates from Dairy A.`);
 
   // Decrypt template using secure decryptor
+  if (!enrolledTemplate.modelVersionId) {
+    throw new Error('FAILED: Enrolled face template missing authoritative modelVersionId.');
+  }
   const decryptedVector = encryptor.decrypt128DimEmbedding(
     enrolledTemplate.encryptedPayload.encryptedData,
     enrolledTemplate.encryptedPayload.iv,
     enrolledTemplate.encryptedPayload.authTag,
     registeredCustomerId,
-    enrolledTemplate.modelVersionId || 'f0000000-0000-0000-0000-000000000001'
+    enrolledTemplate.modelVersionId
   );
   if (decryptedVector.length !== 128) {
     throw new Error(`FAILED: Decrypted vector dimension mismatch: ${decryptedVector.length} != 128`);
@@ -252,6 +303,7 @@ async function runEndToEndIntegrationSuite() {
   const intakeResult = await processMilkIntakeUseCase.execute({
     sessionId: shiftSession.id,
     sessionCode: shiftSession.sessionCode,
+    organizationId: dairyAId,
     customerId: registeredCustomerId,
     milkCategory: 'COW',
     weightLiters,
@@ -283,6 +335,7 @@ async function runEndToEndIntegrationSuite() {
   const replayResult = await processMilkIntakeUseCase.execute({
     sessionId: shiftSession.id,
     sessionCode: shiftSession.sessionCode,
+    organizationId: dairyAId,
     customerId: registeredCustomerId,
     milkCategory: 'COW',
     weightLiters,

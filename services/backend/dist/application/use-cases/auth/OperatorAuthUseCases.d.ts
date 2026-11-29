@@ -24,8 +24,8 @@ export declare class VerifyOperatorOtpUseCase {
             mobileNumber: string;
             role: string;
             dairyId: string;
-            dairyName?: string;
-            dairyCode?: string;
+            dairyName?: string | null;
+            dairyCode?: string | null;
             centerId: string;
             centerName?: string;
             centerCode?: string;

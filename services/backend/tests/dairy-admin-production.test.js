@@ -84,6 +84,17 @@ test('DFarm Dairy Admin Production Readiness & Operational Verification Suite', 
   await seedDbs(db);
   const tenantDbA = await tenantDbManager.getTenantDb(testDairyA);
   await seedDbs(tenantDbA);
+  await tenantDbA.query(`
+    INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+    VALUES ('00000000-0000-0000-0000-000000000041', '${testDairyA}', '${testCenterA}', 'Test Cow Chart', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+    ON CONFLICT (id) DO UPDATE SET is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';
+    INSERT INTO rate_chart_versions (
+      id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status
+    ) VALUES (
+      '00000000-0000-0000-0000-000000000042', '00000000-0000-0000-0000-000000000041', 1, '2020-01-01T00:00:00Z',
+      38.0, 3.5, 8.5, '{"fatFactor": 4.2, "snfFactor": 3.5}'::jsonb, TRUE, 'PUBLISHED'
+    ) ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';
+  `);
   const tenantDbB = await tenantDbManager.getTenantDb(testDairyB);
   await seedDbs(tenantDbB);
 
@@ -428,6 +439,8 @@ test('DFarm Dairy Admin Production Readiness & Operational Verification Suite', 
           maxFat: 5.0,
           minSnf: 8.2,
           maxSnf: 9.2,
+          fatFactor: 4.2,
+          snfFactor: 3.5,
           effectiveDate: '2026-12-01',
           changeNotes: 'Seasonal incentive (+1.00/L)',
         });

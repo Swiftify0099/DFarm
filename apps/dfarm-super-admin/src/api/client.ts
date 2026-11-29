@@ -321,7 +321,7 @@ export const apiClient = {
     return {
       dairy: body.data.dairy,
       admin: body.data.admin,
-      inviteLink: body.data.activationLink || body.data.inviteLink || '',
+      inviteLink: body.data.activationLink || body.data.inviteLink || body.data.activationPortalUrl || '',
     }
   },
 

@@ -34,17 +34,27 @@ const getDashboardData = async (req, res, next) => {
             return;
         }
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
-        // 0. Dairy profile from control-plane DB
+        // 0. Dairy profile & active AMC subscription from control-plane DB
         const controlDb = tenantDbManager.getControlPlaneDb();
-        let dairyName = req.user?.dairyName || 'Dairy Cooperative';
-        let dairyCode = req.user?.dairyCode || 'DAIRY';
-        const orgRes = await controlDb.query(`SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
-        if (orgRes.rows.length > 0) {
-            if (orgRes.rows[0].name)
-                dairyName = orgRes.rows[0].name;
-            if (orgRes.rows[0].code)
-                dairyCode = orgRes.rows[0].code;
+        const orgRes = await controlDb.query(`SELECT id, name, code FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
+        if (orgRes.rows.length === 0) {
+            res.status(404).json({ success: false, error: 'Dairy organization not found.' });
+            return;
         }
+        const dairyName = orgRes.rows[0].name;
+        const dairyCode = orgRes.rows[0].code;
+        const subRes = await controlDb.query(`SELECT s.status, s.expiry_date, p.name AS plan_name
+       FROM amc_subscriptions s
+       LEFT JOIN amc_plans p ON p.id = s.plan_id
+       WHERE s.dairy_id = $1
+       ORDER BY s.expiry_date DESC, s.created_at DESC
+       LIMIT 1;`, [organizationId]);
+        const subRow = subRes.rows[0] || null;
+        const subscriptionName = subRow ? (subRow.plan_name || subRow.status || null) : null;
+        const subscriptionStatus = subRow?.status || 'NONE';
+        const subscriptionExpiryDate = subRow?.expiry_date
+            ? (subRow.expiry_date instanceof Date ? subRow.expiry_date.toISOString().split('T')[0] : String(subRow.expiry_date))
+            : null;
         // 1. Customer metrics from tenant DB
         const custRes = await tenantDb.query(`SELECT 
         COUNT(*) AS total_customers,
@@ -113,7 +123,9 @@ const getDashboardData = async (req, res, next) => {
                 dairyProfile: {
                     name: dairyName,
                     code: dairyCode,
-                    subscription: 'ENTERPRISE',
+                    subscription: subscriptionName,
+                    subscriptionStatus,
+                    subscriptionExpiryDate,
                 },
                 todayCollection: {
                     totalLiters,

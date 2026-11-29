@@ -73,9 +73,9 @@ router.get('/', authenticate, authorizePermission('customers:read', 'rfid:manage
             customerName: row.full_name || undefined,
             status: row.status,
             issuedAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
-            issuedBy: 'Dairy Admin Desk',
+            issuedBy: null,
             lastScannedAt: row.updated_at ? new Date(row.updated_at).toISOString() : undefined,
-            lastScannedDevice: 'KIOSK_MAIN',
+            lastScannedDevice: null,
             notes: row.card_type || 'MIFARE_CLASSIC_1K',
         }));
         res.json({ success: true, count: cards.length, data: cards });

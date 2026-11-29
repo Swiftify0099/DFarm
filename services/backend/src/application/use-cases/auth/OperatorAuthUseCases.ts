@@ -112,8 +112,8 @@ export class VerifyOperatorOtpUseCase {
       mobileNumber: string;
       role: string;
       dairyId: string;
-      dairyName?: string;
-      dairyCode?: string;
+      dairyName?: string | null;
+      dairyCode?: string | null;
       centerId: string;
       centerName?: string;
       centerCode?: string;
@@ -360,8 +360,8 @@ export class VerifyOperatorOtpUseCase {
         mobileNumber: row.mobile_number || phone.e164,
         role: effectiveRole,
         dairyId: row.organization_id,
-        dairyName: row.dairy_name || 'Dairy Cooperative',
-        dairyCode: row.dairy_code || 'DAIRY',
+        dairyName: row.dairy_name || null,
+        dairyCode: row.dairy_code || null,
         centerId: centerId,
         centerName: centerName,
         centerCode: centerCode,

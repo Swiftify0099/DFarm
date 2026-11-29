@@ -1496,11 +1496,13 @@ export const MockDairyBackend = {
         accountNumber: req.bankDetails.accountNumber,
         ifscCode: req.bankDetails.ifscCode,
       } : undefined,
-      biometric: {
+      biometric: req.faceCapture ? {
         faceEnrollmentStatus: 'APPROVED',
-        faceEnrolledAt: req.faceCapture.consentTimestamp,
-        faceModelVersion: req.faceCapture.modelVersion,
+        faceEnrolledAt: req.faceCapture.consentTimestamp || undefined,
+        faceModelVersion: req.faceCapture.modelVersion || undefined,
         consentEvidenceHash: `sha256:${Math.random().toString(36).substring(2)}`,
+      } : {
+        faceEnrollmentStatus: 'NOT_ENROLLED',
       },
       summary: {
         totalLitersDelivered: 0,
@@ -1513,31 +1515,33 @@ export const MockDairyBackend = {
 
     customers.push(newCustomer)
 
-    // Also register FaceEnrollmentRecord
-    faceEnrollments.push({
-      id: `face-rec-${Date.now()}`,
-      customerId: newCustomer.id,
-      customerCode: newCustomer.customerCode,
-      customerName: newCustomer.fullName,
-      dairyId: CURRENT_DAIRY_ID,
-      status: 'APPROVED',
-      modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-      templateVersion: 1,
-      consentGiven: true,
-      consentTimestamp: req.faceCapture.consentTimestamp,
-      qualityScore: req.faceCapture.qualityScore,
-      enrolledAt: req.submittedAt,
-      approvedAt: new Date().toISOString(),
-      approvedBy: operatorName,
-      auditLogs: [
-        {
-          timestamp: new Date().toISOString(),
-          action: 'ENROLLMENT_APPROVED',
-          operator: operatorName,
-          note: 'Customer registration approved from mobile onboarding request',
-        },
-      ],
-    })
+    // Also register FaceEnrollmentRecord when face capture metadata is present
+    if (req.faceCapture) {
+      faceEnrollments.push({
+        id: `face-rec-${Date.now()}`,
+        customerId: newCustomer.id,
+        customerCode: newCustomer.customerCode,
+        customerName: newCustomer.fullName,
+        dairyId: CURRENT_DAIRY_ID,
+        status: 'APPROVED',
+        modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
+        templateVersion: 1,
+        consentGiven: req.faceCapture.consentAgreed,
+        consentTimestamp: req.faceCapture.consentTimestamp || req.submittedAt,
+        qualityScore: req.faceCapture.qualityScore ?? 0,
+        enrolledAt: req.submittedAt,
+        approvedAt: new Date().toISOString(),
+        approvedBy: operatorName,
+        auditLogs: [
+          {
+            timestamp: new Date().toISOString(),
+            action: 'ENROLLMENT_APPROVED',
+            operator: operatorName,
+            note: 'Customer registration approved from mobile onboarding request',
+          },
+        ],
+      })
+    }
 
     // Update request state
     req.status = 'APPROVED'

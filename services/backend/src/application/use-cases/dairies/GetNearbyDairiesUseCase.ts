@@ -1,6 +1,7 @@
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { logger } from '../../../shared/logger/index.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
+import { DomainError } from '../../../domain/errors/index.js';
 
 export interface NearbyDairyResult {
   id: string;
@@ -9,13 +10,13 @@ export interface NearbyDairyResult {
   dairyName: string;
   code: string;
   registrationNumber: string;
-  village: string;
+  village: string | null;
   district: string;
-  state: string;
-  contactPhone: string;
-  associatedPerson: string;
-  adminName: string;
-  associatedPersonPhone: string;
+  state: string | null;
+  contactPhone: string | null;
+  associatedPerson: string | null;
+  adminName: string | null;
+  associatedPersonPhone: string | null;
   centerId: string | null;
   centerCode: string | null;
   centerName: string | null;
@@ -85,11 +86,6 @@ export class GetNearbyDairiesUseCase {
               o.district,
               o.state,
               o.business_phone,
-              u.full_name AS admin_name,
-              COALESCE(u.mobile_number, u.phone_number) AS admin_mobile,
-              dc.id   AS center_id,
-              dc.code AS center_code,
-              dc.name AS center_name,
               -- Haversine great-circle distance in km
               (
                 6371.0 * acos(
@@ -119,28 +115,10 @@ export class GetNearbyDairiesUseCase {
                 )
               ) AS distance_km
             FROM organizations o
-            LEFT JOIN (
-              SELECT DISTINCT ON (organization_id)
-                organization_id,
-                full_name,
-                mobile_number,
-                phone_number
-              FROM users
-              WHERE (user_role = 'DAIRY_ADMIN' OR role IN ('DAIRY_ADMIN', 'SUPER_ADMIN'))
-              ORDER BY organization_id, created_at DESC
-            ) u ON u.organization_id = o.id
-            LEFT JOIN (
-              SELECT DISTINCT ON (organization_id)
-                organization_id,
-                id,
-                code,
-                name
-              FROM dairy_centers
-              WHERE status = 'ACTIVE'
-              ORDER BY organization_id, created_at ASC
-            ) dc ON dc.organization_id = o.id
             WHERE
-              o.latitude  IS NOT NULL
+              o.id <> '00000000-0000-0000-0000-000000000001'
+              AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+              AND o.latitude  IS NOT NULL
               AND o.longitude IS NOT NULL
               AND o.latitude  <> 0
               AND o.longitude <> 0
@@ -182,35 +160,12 @@ export class GetNearbyDairiesUseCase {
             o.district,
             o.state,
             o.business_phone,
-            u.full_name AS admin_name,
-            COALESCE(u.mobile_number, u.phone_number) AS admin_mobile,
-            dc.id   AS center_id,
-            dc.code AS center_code,
-            dc.name AS center_name,
             NULL::double precision AS distance_km
           FROM organizations o
-          LEFT JOIN (
-            SELECT DISTINCT ON (organization_id)
-              organization_id,
-              full_name,
-              mobile_number,
-              phone_number
-            FROM users
-            WHERE (user_role = 'DAIRY_ADMIN' OR role IN ('DAIRY_ADMIN', 'SUPER_ADMIN'))
-            ORDER BY organization_id, created_at DESC
-          ) u ON u.organization_id = o.id
-          LEFT JOIN (
-            SELECT DISTINCT ON (organization_id)
-              organization_id,
-              id,
-              code,
-              name
-            FROM dairy_centers
-            WHERE status = 'ACTIVE'
-            ORDER BY organization_id, created_at ASC
-          ) dc ON dc.organization_id = o.id
           WHERE
-            UPPER(o.status) NOT IN ('SUSPENDED', 'DELETED', 'DISABLED')
+            o.id <> '00000000-0000-0000-0000-000000000001'
+            AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+            AND UPPER(o.status) NOT IN ('SUSPENDED', 'DELETED', 'DISABLED')
             AND (
               $1::text IS NULL OR $1 = ''
               OR LOWER(o.name)             LIKE LOWER('%' || $1 || '%')
@@ -243,11 +198,6 @@ export class GetNearbyDairiesUseCase {
               o.district,
               o.state,
               o.business_phone,
-              u.full_name AS admin_name,
-              COALESCE(u.mobile_number, u.phone_number) AS admin_mobile,
-              dc.id   AS center_id,
-              dc.code AS center_code,
-              dc.name AS center_name,
               (
                 6371.0 * acos(
                   CASE 
@@ -276,28 +226,10 @@ export class GetNearbyDairiesUseCase {
                 )
               ) AS distance_km
             FROM organizations o
-            LEFT JOIN (
-              SELECT DISTINCT ON (organization_id)
-                organization_id,
-                full_name,
-                mobile_number,
-                phone_number
-              FROM users
-              WHERE (user_role = 'DAIRY_ADMIN' OR role IN ('DAIRY_ADMIN', 'SUPER_ADMIN'))
-              ORDER BY organization_id, created_at DESC
-            ) u ON u.organization_id = o.id
-            LEFT JOIN (
-              SELECT DISTINCT ON (organization_id)
-                organization_id,
-                id,
-                code,
-                name
-              FROM dairy_centers
-              WHERE status = 'ACTIVE'
-              ORDER BY organization_id, created_at ASC
-            ) dc ON dc.organization_id = o.id
             WHERE
-              o.latitude IS NOT NULL
+              o.id <> '00000000-0000-0000-0000-000000000001'
+              AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+              AND o.latitude IS NOT NULL
               AND o.longitude IS NOT NULL
               AND o.latitude <> 0
               AND o.longitude <> 0
@@ -320,6 +252,61 @@ export class GetNearbyDairiesUseCase {
         result = await db.query(fallbackSql, [lat, lng, searchQuery || null]);
       }
 
+      const dairyIds = result.rows.map((r: any) => String(r.id)).filter(Boolean);
+      const mappingStatusByDairyId = new Map<string, string>();
+      const adminByDairyId = new Map<string, { fullName: string | null; mobile: string | null }>();
+      const centerByDairyId = new Map<string, { id: string; code: string; name: string }>();
+
+      if (dairyIds.length > 0) {
+        const placeholders = dairyIds.map((_, idx) => `$${idx + 1}`).join(', ');
+        const [mapRes, adminRes, centerRes] = await Promise.all([
+          db.query(
+            `SELECT dairy_id, provisioning_status FROM dairy_database_mappings WHERE dairy_id::text IN (${placeholders});`,
+            dairyIds
+          ),
+          db.query(
+            `SELECT organization_id, full_name, COALESCE(mobile_number, phone_number) AS admin_mobile
+             FROM users
+             WHERE organization_id::text IN (${placeholders})
+               AND (user_role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN') OR role IN ('DAIRY_ADMIN', 'SUPER_ADMIN'))
+             ORDER BY created_at DESC;`,
+            dairyIds
+          ),
+          db.query(
+            `SELECT id, organization_id, code, name
+             FROM dairy_centers
+             WHERE organization_id::text IN (${placeholders}) AND status = 'ACTIVE'
+             ORDER BY created_at ASC;`,
+            dairyIds
+          ),
+        ]);
+
+        for (const mRow of mapRes.rows) {
+          if (mRow.dairy_id && mRow.provisioning_status) {
+            mappingStatusByDairyId.set(String(mRow.dairy_id).toLowerCase(), String(mRow.provisioning_status).toUpperCase());
+          }
+        }
+        for (const uRow of adminRes.rows) {
+          const key = String(uRow.organization_id || '').toLowerCase();
+          if (key && !adminByDairyId.has(key)) {
+            adminByDairyId.set(key, {
+              fullName: uRow.full_name || null,
+              mobile: uRow.admin_mobile || null,
+            });
+          }
+        }
+        for (const cRow of centerRes.rows) {
+          const key = String(cRow.organization_id || '').toLowerCase();
+          if (key && !centerByDairyId.has(key)) {
+            centerByDairyId.set(key, {
+              id: cRow.id,
+              code: cRow.code,
+              name: cRow.name,
+            });
+          }
+        }
+      }
+
       return result.rows.map((row: any) => {
         const distKm = row.distance_km !== null && row.distance_km !== undefined
           ? parseFloat(Number(row.distance_km).toFixed(2))
@@ -334,14 +321,21 @@ export class GetNearbyDairiesUseCase {
         }
 
         const status = (row.status || '').toUpperCase();
-        const isActive = !['SUSPENDED', 'DELETED', 'DISABLED'].includes(status);
+        const isActive = !['SUSPENDED', 'DELETED', 'DISABLED', 'INACTIVE'].includes(status);
         const tenantMapping = tenantDbManager.getTenantMapping(row.id);
-        const provisioningStatus = tenantMapping?.provisioningStatus || (isActive ? 'ACTIVE' : 'PENDING');
-        const isRegistrationEligible = isActive && (provisioningStatus === 'ACTIVE' || (provisioningStatus as string) === 'READY');
+        const dairyKey = String(row.id || '').toLowerCase();
+        const persistedProv = mappingStatusByDairyId.get(dairyKey);
+        const adminInfo = adminByDairyId.get(dairyKey);
+        const centerInfo = centerByDairyId.get(dairyKey);
+        const provisioningStatus = persistedProv || tenantMapping?.provisioningStatus || 'PENDING';
+        const isProvisionedActive = provisioningStatus === 'ACTIVE' || provisioningStatus === 'READY';
+        const isRegistrationEligible = isActive && status === 'ACTIVE' && isProvisionedActive;
         const registrationBlockReason = !isRegistrationEligible
           ? (provisioningStatus === 'FAILED'
               ? 'Dairy database setup failed. Please contact dairy support.'
-              : 'Dairy database is currently initializing. Not ready for new registrations.')
+              : !isProvisionedActive
+              ? 'Dairy database is currently initializing. Not ready for new registrations.'
+              : `Dairy status is ${status || 'INACTIVE'}.`)
           : undefined;
 
         return {
@@ -351,16 +345,16 @@ export class GetNearbyDairiesUseCase {
           dairyName: row.name,
           code: row.code,
           registrationNumber: row.code,
-          village: row.village_locality || row.city || row.district || 'Local Area',
+          village: row.village_locality || row.city || row.district || null,
           district: row.district || '',
-          state: row.state || 'Maharashtra',
-          contactPhone: row.business_phone || row.admin_mobile || '+91 00000 00000',
-          associatedPerson: row.admin_name || 'Dairy Administrator',
-          adminName: row.admin_name || 'Dairy Administrator',
-          associatedPersonPhone: row.admin_mobile || row.business_phone || '',
-          centerId: row.center_id || null,
-          centerCode: row.center_code || null,
-          centerName: row.center_name || null,
+          state: row.state || null,
+          contactPhone: row.business_phone || adminInfo?.mobile || null,
+          associatedPerson: adminInfo?.fullName || null,
+          adminName: adminInfo?.fullName || null,
+          associatedPersonPhone: adminInfo?.mobile || row.business_phone || null,
+          centerId: centerInfo?.id || null,
+          centerCode: centerInfo?.code || null,
+          centerName: centerInfo?.name || null,
           latitude: row.latitude !== null ? Number(row.latitude) : null,
           longitude: row.longitude !== null ? Number(row.longitude) : null,
           formattedAddress: row.formatted_address || null,
@@ -368,7 +362,7 @@ export class GetNearbyDairiesUseCase {
           distanceMeters: distMeters,
           distanceLabel,
           isActive,
-          discoveryStatus: status,
+          discoveryStatus: provisioningStatus === 'FAILED' ? 'PROVISIONING_FAILED' : status,
           provisioningStatus,
           isRegistrationEligible,
           registrationBlockReason,
@@ -376,9 +370,12 @@ export class GetNearbyDairiesUseCase {
         };
       });
     } catch (err: any) {
-      logger.error({ error: err.message, stack: err.stack }, 'GetNearbyDairiesUseCase DB query error; falling back to in-memory');
-      // If DB is unavailable, return empty array — the route will merge in-memory dairies
-      return [];
+      logger.error({ error: err.message }, 'GetNearbyDairiesUseCase DB query failed; failing closed with 503');
+      throw new DomainError(
+        'Nearby dairy directory service is temporarily unavailable due to a database error.',
+        'DATABASE_UNAVAILABLE',
+        503
+      );
     }
   }
 }

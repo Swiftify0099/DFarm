@@ -4,7 +4,6 @@ import request from 'supertest';
 import { createApp } from '../dist/app.js';
 import { tenantDbManager } from '../dist/infrastructure/database/TenantDatabaseManager.js';
 import { HmacJwtTokenService } from '../dist/infrastructure/security/HmacJwtTokenService.js';
-import { inMemoryDairies } from '../dist/infrastructure/database/InMemoryDairyStore.js';
 
 const tokenService = new HmacJwtTokenService();
 const app = createApp();
@@ -65,22 +64,6 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
       [dairyBId, dairyBName, dairyBCode]
     );
 
-    inMemoryDairies.set(dairyAId, {
-      id: dairyAId,
-      code: dairyACode,
-      name: dairyAName,
-      dbName: 'dfarm_tenant_a4444444444',
-      status: 'ACTIVE',
-    });
-
-    inMemoryDairies.set(dairyBId, {
-      id: dairyBId,
-      code: dairyBCode,
-      name: dairyBName,
-      dbName: 'dfarm_tenant_b5555555555',
-      status: 'ACTIVE',
-    });
-
     await tenantDbManager.provisionTenantDatabase({
       dairyId: dairyAId,
       dairyCode: dairyACode,
@@ -100,25 +83,92 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
        ON CONFLICT (id) DO NOTHING;`,
       [centerAId, dairyAId]
     );
+    const rateChartAId = '00000000-0000-0000-0000-000000004041';
+    const rateVerAId = '00000000-0000-0000-0000-000000004042';
+    await tenantADb.query(
+      `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+       VALUES ($1, $2, NULL, 'FACE404 Cow Rate', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+       ON CONFLICT (id) DO UPDATE SET center_id = NULL, is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';`,
+      [rateChartAId, dairyAId]
+    );
+    await tenantADb.query(
+      `INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status)
+       VALUES ($1, $2, 1, '2020-01-01T00:00:00Z', 40.0, 3.5, 8.5, '{"fatFactor": 4.0, "snfFactor": 3.0}'::jsonb, TRUE, 'PUBLISHED')
+       ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';`,
+      [rateVerAId, rateChartAId]
+    );
+
+    const dairyAdminAId = '00000000-0000-0000-0000-000000004010';
+    const operatorAId = '00000000-0000-0000-0000-000000004011';
+    const dairyAdminBId = '00000000-0000-0000-0000-000000004020';
+    const centerBId = 'c0000000-0000-0000-0000-000000000002';
+
+    await controlDb.query(
+      `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+       VALUES
+         ($1, $2, 'C-01', 'Main Collection Center', 'Center Road', 'Local', 'Sangli', 'Maharashtra', '416416', '+919876543210', 'ACTIVE'),
+         ($3, $4, 'C-02', 'Krishna Collection Center', 'Center Road', 'Local', 'Satara', 'Maharashtra', '415001', '+919876543211', 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING;`,
+      [centerAId, dairyAId, centerBId, dairyBId]
+    );
+
+    const tenantBDb = await tenantDbManager.getTenantDb(dairyBId);
+    await tenantBDb.query(
+      `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+       VALUES ($1, $2, 'C-02', 'Krishna Collection Center', 'Center Road', 'Local', 'Satara', 'Maharashtra', '415001', '+919876543211', 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING;`,
+      [centerBId, dairyBId]
+    );
+
+    const seedDairyAStaff = async (targetDb) => {
+      await targetDb.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES
+           ($1, $2, 'admin_a_404', 'Dairy Admin A', '+919800004010', 'DAIRY_ADMIN', 'ACTIVE'),
+           ($3, $2, 'oper_a_404', 'Operator A', '+919800004011', 'COLLECTION_OPERATOR', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [dairyAdminAId, dairyAId, operatorAId]
+      );
+    };
+    const seedDairyBStaff = async (targetDb) => {
+      await targetDb.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES ($1, $2, 'admin_b_404', 'Dairy Admin B', '+919800004020', 'DAIRY_ADMIN', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [dairyAdminBId, dairyBId]
+      );
+    };
+    await seedDairyAStaff(controlDb);
+    await seedDairyBStaff(controlDb);
+    await seedDairyAStaff(tenantADb);
+    await seedDairyBStaff(tenantBDb);
+
+    await controlDb.query(
+      `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+       VALUES ('00000000-0000-0000-0000-000000004011', $1, $2, TRUE)
+       ON CONFLICT DO NOTHING;`,
+      [operatorAId, centerAId]
+    );
 
     dairyAdminAToken = tokenService.signToken({
-      userId: '00000000-0000-0000-0000-000000000010',
+      userId: dairyAdminAId,
       organizationId: dairyAId,
       role: 'DAIRY_ADMIN',
       actorType: 'STAFF',
     });
 
     operatorAToken = tokenService.signToken({
-      userId: '00000000-0000-0000-0000-000000000011',
+      userId: operatorAId,
       organizationId: dairyAId,
       centerId: centerAId,
       role: 'COLLECTION_OPERATOR',
       actorType: 'STAFF',
     });
 
-    // 1. Register Customer A in Dairy A
+    // 1. Register Customer A in Dairy A (authorized staff assisted registration)
     const regResA = await request(app)
       .post('/api/v1/customers/register')
+      .set('Authorization', `Bearer ${dairyAdminAToken}`)
       .send({
         dairyId: dairyAId,
         fullName: 'Pandurang Mahadev Patil',
@@ -133,7 +183,7 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
         },
       });
 
-    assert.equal(regResA.status, 201, 'Customer A registration failed');
+    assert.equal(regResA.status, 201, `Customer A registration failed: ${JSON.stringify(regResA.body)}`);
     customerAId = regResA.body.data.id;
     customerAGlobalId = regResA.body.data.globalCustomerId || customerAId;
 
@@ -152,9 +202,17 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
       actorType: 'CUSTOMER',
     });
 
+    const dairyAdminBToken = tokenService.signToken({
+      userId: dairyAdminBId,
+      organizationId: dairyBId,
+      role: 'DAIRY_ADMIN',
+      actorType: 'STAFF',
+    });
+
     // 2. Register Customer B in Dairy B
     const regResB = await request(app)
       .post('/api/v1/customers/register')
+      .set('Authorization', `Bearer ${dairyAdminBToken}`)
       .send({
         dairyId: dairyBId,
         fullName: 'Balasaheb Shinde',
@@ -165,17 +223,10 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
     assert.equal(regResB.status, 201);
     customerBId = regResB.body.data.id;
 
-    const dairyAdminBToken = tokenService.signToken({
-      userId: 'admin-krishna-01',
-      organizationId: dairyBId,
-      role: 'DAIRY_ADMIN',
-      actorType: 'STAFF',
-    });
-
     await request(app)
       .post(`/api/v1/customers/${customerBId}/approve`)
       .set('Authorization', `Bearer ${dairyAdminBToken}`)
-      .send({ farmerCode: 'F-5501', milkTypes: ['BUFFALO'] });
+      .send({ farmerCode: 'F-5501', primaryCenterId: centerBId, milkTypes: ['BUFFALO'] });
 
     customerBToken = tokenService.signToken({
       userId: customerBId,
@@ -512,9 +563,19 @@ test('DFARM Customer Face Biometric Update 404 & Test Face Network Error Verific
     assert.ok(res.body.error.includes('128-dimensional'));
   });
 
-  await suite.test('24. POST /api/v1/identity/face/match accepts X-Organization-Id header for tenant scoping', async () => {
+  await suite.test('24. POST /api/v1/identity/face/match accepts X-Organization-Id header for tenant scoping and rejects unauthenticated requests', async () => {
+    const unauthRes = await request(app)
+      .post('/api/v1/identity/face/match')
+      .set('X-Organization-Id', dairyAId)
+      .send({
+        embedding: faceVectorA,
+        customerId: customerAId,
+      });
+    assert.equal(unauthRes.status, 401);
+
     const res = await request(app)
       .post('/api/v1/identity/face/match')
+      .set('Authorization', `Bearer ${operatorAToken}`)
       .set('X-Organization-Id', dairyAId)
       .send({
         embedding: faceVectorA,

@@ -514,27 +514,31 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             </div>
           )}
 
-          {/* Invitation Link Box */}
-          <div className="p-3 bg-[#FAF6F3] rounded-2xl border border-[#F1E7E0] text-left">
-            <span className="text-[11px] font-bold text-[#817A75] block mb-1">
-              Genuine Activation Link:
+          {/* Invitation Security Notice / Portal Box */}
+          <div className="p-3 bg-[#FAF6F3] rounded-2xl border border-[#F1E7E0] text-left space-y-2">
+            <span className="text-[11px] font-bold text-[#817A75] block">
+              {createdResult.inviteLink?.includes('token=')
+                ? 'Genuine Activation Link:'
+                : 'Activation Portal (Single-Use Cryptographic Link Sent Exclusively by Email):'}
             </span>
-            <div className="flex items-center gap-2">
-              <input
-                readOnly
-                value={createdResult.inviteLink}
-                className="w-full text-xs font-mono bg-white p-2 rounded-lg border border-[#F1E7E0] text-[#211B18]"
-              />
-              <ClayButton
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={handleCopyLink}
-                leftIcon={<Copy className="w-3.5 h-3.5" />}
-              >
-                {copiedLink ? 'Copied!' : 'Copy'}
-              </ClayButton>
-            </div>
+            {createdResult.inviteLink && (
+              <div className="flex items-center gap-2">
+                <input
+                  readOnly
+                  value={createdResult.inviteLink}
+                  className="w-full text-xs font-mono bg-white p-2 rounded-lg border border-[#F1E7E0] text-[#211B18]"
+                />
+                <ClayButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleCopyLink}
+                  leftIcon={<Copy className="w-3.5 h-3.5" />}
+                >
+                  {copiedLink ? 'Copied!' : 'Copy'}
+                </ClayButton>
+              </div>
+            )}
           </div>
 
           <ClayButton

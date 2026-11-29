@@ -19,7 +19,7 @@ export interface MilkCollectionTransactionProps {
   weightLiters: number;
   fatPercentage: number;
   snfPercentage: number;
-  clrDensity: number;
+  clrDensity?: number | null;
   appliedRatePerLiter: number;
   rateChartVersion: number;
   totalAmount: number;

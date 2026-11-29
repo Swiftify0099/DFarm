@@ -68,6 +68,8 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '047', filename: '047_advance_response_contract_balanceAfter.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Fix post_customer_advance response contract: add balanceAfter alias to new-execution return for consistency with idempotent-replay path (RESTART-03.5 Fix F)' },
   { version: '048', filename: '048_union_bank_reconciliation_idempotency_hardening.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Allow REVERSED batch items, harden fail/reverse payout idempotency & conflict safety, and enforce tenant session RLS across reconciliation tables (DF-022 / RESTART-10)' },
   { version: '049', filename: '049_customer_beneficiary_bank_encryption_and_mask.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Widen customers.bank_account_number to TEXT for AES-256-GCM ciphertext, add customers.bank_account_mask with safe legacy backfill, and update create_customer_payout to use v_customer.bank_account_mask (RESTART-10.4)' },
+  { version: '050', filename: '050_durable_otp_challenges_and_rate_limits.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Durable admin_otp_challenges and customer_otp_challenges tables with purpose-scoped otp_rate_limits primary key' },
+  { version: '051', filename: '051_platform_operator_role_and_nullable_org.sql', target: MigrationTarget.SHARED, description: 'Allow PLATFORM_OPERATOR in chk_user_role and make platform user organization_id nullable' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

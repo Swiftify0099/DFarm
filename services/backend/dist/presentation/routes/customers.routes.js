@@ -2,7 +2,6 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { GetCustomersUseCase, GetCustomerByIdUseCase, RegisterCustomerUseCase, GetCustomerStatusUseCase, GetPendingCustomerRegistrationsUseCase, ApproveCustomerRegistrationUseCase, RejectCustomerRegistrationUseCase, UpdateCustomerBiometricsUseCase, SuspendCustomerUseCase, ReactivateCustomerUseCase, UpdateCustomerProfileUseCase, GetCustomerMembershipsUseCase, SelectDairyMembershipUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, Aes256GcmBiometricEncryptor, HmacJwtTokenService, } from '../../infrastructure/index.js';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, optionalAuthenticate } from '../middleware/authenticate.js';
 import { authorizePermission, hasPermission } from '../middleware/authorize.js';
@@ -118,18 +117,15 @@ router.get('/me', authenticate, async (req, res, next) => {
             version: 'sface_int8_2021dec',
         };
         if (maskedData.organizationId) {
-            try {
-                const controlDb = tenantDbManager.getControlPlaneDb();
-                const orgRes = await controlDb.query('SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;', [maskedData.organizationId]);
-                if (orgRes.rows.length > 0) {
-                    maskedData.dairyName = orgRes.rows[0].name || maskedData.dairyName;
-                    maskedData.dairyCode = orgRes.rows[0].code || maskedData.dairyCode;
-                }
+            const controlDb = tenantDbManager.getControlPlaneDb();
+            const orgRes = await controlDb.query('SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;', [maskedData.organizationId]);
+            if (orgRes.rows.length > 0) {
+                maskedData.dairyName = orgRes.rows[0].name || maskedData.dairyName || null;
+                maskedData.dairyCode = orgRes.rows[0].code || maskedData.dairyCode || null;
             }
-            catch { }
         }
-        maskedData.dairyName = maskedData.dairyName || 'DFarm Cooperative Society';
-        maskedData.dairyCode = maskedData.dairyCode || 'DFARM';
+        maskedData.dairyName = maskedData.dairyName || null;
+        maskedData.dairyCode = maskedData.dairyCode || null;
         maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
         res.json({ success: true, data: maskedData, ...maskedData });
     }
@@ -557,9 +553,20 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
             }
             centerId = centerRes.rows[0].id;
         }
+        const resolvedFullName = typeof (body.fullName ?? body.name) === 'string'
+            ? String(body.fullName ?? body.name).trim()
+            : '';
+        if (!resolvedFullName) {
+            res.status(400).json({
+                success: false,
+                code: 'MISSING_FULL_NAME',
+                error: 'Customer full name is required for registration.',
+            });
+            return;
+        }
         const categories = body.categories || (body.milkSupplyType ? (body.milkSupplyType === 'BOTH' ? ['COW', 'BUFFALO'] : [body.milkSupplyType]) : (body.category ? [body.category] : ['COW']));
         const data = await registerCustomerUseCase.execute({
-            fullName: body.fullName || body.name || 'Registered Producer',
+            fullName: resolvedFullName,
             mobileNumber: phoneE164,
             organizationId: targetOrgId,
             centerId,
@@ -679,16 +686,12 @@ router.get('/:id/status', authenticate, async (req, res, next) => {
                 req.user?.organizationId)
             : req.user?.organizationId;
         const data = await getCustomerStatusUseCase.execute(customerId, orgId);
-        let assignedDairyName = 'DFarm Dairy Cooperative';
+        let assignedDairyName = null;
         if (data.organizationId) {
-            try {
-                const orgRes = await db.query(`SELECT name FROM organizations WHERE id = $1 LIMIT 1;`, [data.organizationId]);
-                if (orgRes.rows.length > 0 && orgRes.rows[0].name) {
-                    assignedDairyName = orgRes.rows[0].name;
-                }
-            }
-            catch {
-                // ignore
+            const controlDb = tenantDbManager.getControlPlaneDb();
+            const orgRes = await controlDb.query(`SELECT name FROM organizations WHERE id = $1 LIMIT 1;`, [data.organizationId]);
+            if (orgRes.rows.length > 0 && orgRes.rows[0].name) {
+                assignedDairyName = orgRes.rows[0].name;
             }
         }
         res.json({
@@ -715,7 +718,7 @@ const handleApprove = async (req, res, next) => {
         const operatorName = req.body?.operatorName || req.user?.fullName || 'Dairy Administrator';
         const customCode = req.body?.customerCode || req.body?.farmerCode;
         const organizationId = req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'];
-        const data = await approveRegistrationUseCase.execute(customerId, operatorName, customCode, organizationId);
+        const data = await approveRegistrationUseCase.execute(customerId, operatorName, customCode, organizationId, req.user?.userId);
         res.json({
             success: true,
             status: data.status,
@@ -745,7 +748,7 @@ const handleReject = async (req, res, next) => {
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'])
             : req.user?.organizationId;
-        const data = await rejectRegistrationUseCase.execute(customerId, reason, operatorName, organizationId);
+        const data = await rejectRegistrationUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
         res.json({
             success: true,
             message: 'Registration request successfully rejected with audit reason.',
@@ -772,7 +775,7 @@ router.post('/:id/suspend', authenticate, authorizePermission('customers:update'
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'])
             : req.user?.organizationId;
-        const data = await suspendCustomerUseCase.execute(customerId, reason, operatorName, organizationId);
+        const data = await suspendCustomerUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
         res.json({
             success: true,
             message: `Customer ${data.fullName} (${data.farmerCode}) suspended successfully.`,
@@ -796,7 +799,7 @@ router.post('/:id/reactivate', authenticate, authorizePermission('customers:upda
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'])
             : req.user?.organizationId;
-        const data = await reactivateCustomerUseCase.execute(customerId, operatorName, organizationId);
+        const data = await reactivateCustomerUseCase.execute(customerId, operatorName, organizationId, req.user?.userId);
         res.json({
             success: true,
             message: `Customer ${data.fullName} (${data.farmerCode}) reactivated successfully.`,
@@ -894,15 +897,20 @@ router.post('/:id/restore', authenticate, authorizePermission('customers:update'
 const handleBiometricsUpdate = async (req, res, next) => {
     try {
         const rawId = req.params.id;
-        const isExplicitId = Boolean(rawId && rawId !== 'me' && rawId !== 'null' && rawId !== 'undefined');
+        const explicitParamId = Boolean(rawId && rawId !== 'me' && rawId !== 'null' && rawId !== 'undefined');
+        const bodyOrQueryCustomerId = (req.body?.customerId || req.query?.['customerId'] || '').trim();
+        const explicitBodyOrQueryId = Boolean(bodyOrQueryCustomerId &&
+            bodyOrQueryCustomerId !== 'me' &&
+            bodyOrQueryCustomerId !== 'null' &&
+            bodyOrQueryCustomerId !== 'undefined');
+        const isExplicitId = explicitParamId || explicitBodyOrQueryId;
         let customerId = (Array.isArray(rawId) ? rawId[0] : rawId) || '';
         if (!customerId ||
             customerId === 'me' ||
             customerId === 'null' ||
             customerId === 'undefined') {
             customerId =
-                req.body?.customerId ||
-                    req.query?.['customerId'] ||
+                bodyOrQueryCustomerId ||
                     req.user?.userId ||
                     req.user?.globalCustomerId ||
                     '';
@@ -937,24 +945,34 @@ const handleBiometricsUpdate = async (req, res, next) => {
             req.query?.['organizationId'] ||
             headerOrgId;
         const orgId = req.user?.organizationId || requestedOrgId;
+        if (isExplicitId &&
+            req.user?.role === 'FARMER_CUSTOMER' &&
+            customerId !== req.user.userId &&
+            (!req.user.globalCustomerId || customerId !== req.user.globalCustomerId)) {
+            res.status(403).json({
+                success: false,
+                error: 'Cross-customer modification blocked: customer can only update their own biometrics.',
+            });
+            return;
+        }
         // Resolve canonical customer record strictly in tenant DB context
         let customer = await customerRepo.findById(customerId, orgId);
-        // Fallback: Lookup by globalCustomerId within orgId
-        if (!customer && req.user?.globalCustomerId && req.user.globalCustomerId !== customerId) {
-            customer = await customerRepo.findById(req.user.globalCustomerId, orgId);
-        }
-        // Fallback: Lookup by userId within orgId
-        if (!customer && req.user?.userId && req.user.userId !== customerId && !req.user.userId.startsWith('unregistered:')) {
-            customer = await customerRepo.findById(req.user.userId, orgId);
-        }
-        // Fallback: Lookup by verified phone within orgId
-        const cleanPhone = req.user?.mobileNumber ||
-            req.user?.phoneNumber ||
-            (req.user?.userId?.startsWith('unregistered:') ? req.user.userId.replace('unregistered:', '') : null) ||
-            req.body?.phone ||
-            req.body?.mobileNumber;
-        if (!customer && cleanPhone && orgId) {
-            customer = await customerRepo.findByPhone(cleanPhone, orgId);
+        // Fallback lookup only allowed when caller did not target an explicit customer ID
+        if (!isExplicitId) {
+            if (!customer && req.user?.globalCustomerId && req.user.globalCustomerId !== customerId) {
+                customer = await customerRepo.findById(req.user.globalCustomerId, orgId);
+            }
+            if (!customer && req.user?.userId && req.user.userId !== customerId && !req.user.userId.startsWith('unregistered:')) {
+                customer = await customerRepo.findById(req.user.userId, orgId);
+            }
+            const cleanPhone = req.user?.mobileNumber ||
+                req.user?.phoneNumber ||
+                (req.user?.userId?.startsWith('unregistered:') ? req.user.userId.replace('unregistered:', '') : null) ||
+                req.body?.phone ||
+                req.body?.mobileNumber;
+            if (!customer && cleanPhone && orgId) {
+                customer = await customerRepo.findByPhone(cleanPhone, orgId);
+            }
         }
         if (!customer) {
             // If customer was explicitly requested but not in this orgId, check central registry to distinguish 403 vs 404
@@ -1135,18 +1153,15 @@ router.get('/:id', authenticate, async (req, res, next) => {
             version: 'sface_int8_2021dec',
         };
         if (maskedData.organizationId) {
-            try {
-                const controlDb = tenantDbManager.getControlPlaneDb();
-                const orgRes = await controlDb.query('SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;', [maskedData.organizationId]);
-                if (orgRes.rows.length > 0) {
-                    maskedData.dairyName = orgRes.rows[0].name || maskedData.dairyName;
-                    maskedData.dairyCode = orgRes.rows[0].code || maskedData.dairyCode;
-                }
+            const controlDb = tenantDbManager.getControlPlaneDb();
+            const orgRes = await controlDb.query('SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;', [maskedData.organizationId]);
+            if (orgRes.rows.length > 0) {
+                maskedData.dairyName = orgRes.rows[0].name || maskedData.dairyName || null;
+                maskedData.dairyCode = orgRes.rows[0].code || maskedData.dairyCode || null;
             }
-            catch { }
         }
-        maskedData.dairyName = maskedData.dairyName || 'DFarm Cooperative Society';
-        maskedData.dairyCode = maskedData.dairyCode || 'DFARM';
+        maskedData.dairyName = maskedData.dairyName || null;
+        maskedData.dairyCode = maskedData.dairyCode || null;
         maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
         res.json({ success: true, data: maskedData, ...maskedData });
     }

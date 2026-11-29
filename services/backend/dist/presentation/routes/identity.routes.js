@@ -6,6 +6,7 @@ import { Aes256GcmBiometricEncryptor } from '../../infrastructure/security/Aes25
 import { PostgresCustomerRepository } from '../../infrastructure/repositories/PostgresCustomerRepository.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { biometricInferenceService } from '../../infrastructure/services/BiometricInferenceService.js';
+import { DomainError } from '../../domain/errors/index.js';
 import { logger } from '../../shared/logger/index.js';
 const router = Router();
 const getFaceTemplates = new GetFaceTemplatesUseCase();
@@ -54,11 +55,16 @@ router.get('/face/templates', authenticate, authorizePermission('customers:read'
         // Decrypt embeddings for authorized terminal local matching cache
         const formatted = templates.map((t) => {
             let embedding = null;
-            try {
-                embedding = encryptor.decrypt128DimEmbedding(t.encryptedPayload.encryptedData, t.encryptedPayload.iv, t.encryptedPayload.authTag, t.customerId, t.modelVersionId || 'f0000000-0000-0000-0000-000000000001');
+            if (!t.modelVersionId) {
+                logger.warn({ customerId: t.customerId }, '[identity.routes] Skipping template lacking authoritative modelVersionId.');
             }
-            catch (decErr) {
-                console.warn(`[identity.routes] Template decryption notice for customer ${t.customerId}:`, decErr?.message);
+            else {
+                try {
+                    embedding = encryptor.decrypt128DimEmbedding(t.encryptedPayload.encryptedData, t.encryptedPayload.iv, t.encryptedPayload.authTag, t.customerId, t.modelVersionId);
+                }
+                catch (decErr) {
+                    logger.warn({ customerId: t.customerId, err: decErr?.message }, '[identity.routes] Template decryption failed.');
+                }
             }
             return {
                 templateId: t.templateId,
@@ -147,6 +153,10 @@ router.post('/face/detect-and-embed', authenticate, async (req, res, _next) => {
     }
     catch (err) {
         logger.error({ err }, '[identity.routes] /face/detect-and-embed error');
+        if (err instanceof DomainError) {
+            _next(err);
+            return;
+        }
         res.status(400).json({
             success: false,
             faceCount: 0,
@@ -201,10 +211,11 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
             }
             embedding = infRes.embedding;
         }
-        if (!Array.isArray(embedding) || embedding.length !== 128) {
+        if (!Array.isArray(embedding) || embedding.length !== 128 || !embedding.every((v) => typeof v === 'number' && Number.isFinite(v))) {
             res.status(400).json({
                 success: false,
-                error: 'A valid 128-dimensional Float32 embedding vector is required for OpenCV SFace matching.',
+                code: 'INVALID_BIOMETRIC_EMBEDDING',
+                error: 'A valid 128-dimensional Float32 embedding vector or imageBase64 is required for OpenCV SFace matching.',
             });
             return;
         }
@@ -230,13 +241,30 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
         // Milk collection kiosks accept any approved farmer of the dairy.
         const centerId = req.body.centerId || req.query['centerId'];
         const templates = await getFaceTemplates.execute({ organizationId, centerId });
-        const threshold = 0.363; // Production SFace INT8 calibrated threshold
+        // Resolve authoritative recognition threshold from tenant DB model registry (no hardcoded magic number)
+        let threshold = Number(templates[0]?.threshold);
+        if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1) {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+            const modelRes = await tenantDb.query(`SELECT recommended_threshold FROM face_model_versions WHERE model_version = 'sface_int8_2021dec' AND is_active = TRUE LIMIT 1;`);
+            if (modelRes.rows.length === 0) {
+                res.status(503).json({
+                    success: false,
+                    code: 'BIOMETRIC_MODEL_NOT_CONFIGURED',
+                    error: 'No active SFace biometric model threshold is configured in tenant database.',
+                });
+                return;
+            }
+            threshold = Number(modelRes.rows[0].recommended_threshold);
+        }
         // Resolve target customer if provided (e.g. from Customer App "Test Face" diagnostics)
         let resolvedTargetCustomerId = null;
         let resolvedTargetCustomer = null;
         let effectiveTargetId = targetCustomerId;
         if (req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER') {
-            if (targetCustomerId && targetCustomerId !== req.user.userId && targetCustomerId !== req.user.globalCustomerId) {
+            if (targetCustomerId &&
+                targetCustomerId !== 'me' &&
+                targetCustomerId !== req.user.userId &&
+                targetCustomerId !== req.user.globalCustomerId) {
                 res.status(403).json({ success: false, error: 'Cross-customer face verification blocked.' });
                 return;
             }
@@ -275,12 +303,14 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
             }
             // Decrypt and compare strictly against target customer's template (1:1 Verification)
             let sim = -1;
-            try {
-                const decrypted = encryptor.decrypt128DimEmbedding(targetTemplate.encryptedPayload.encryptedData, targetTemplate.encryptedPayload.iv, targetTemplate.encryptedPayload.authTag, targetTemplate.customerId, targetTemplate.modelVersionId || 'f0000000-0000-0000-0000-000000000001');
-                sim = computeCosineSimilarity(embedding, decrypted);
-            }
-            catch (err) {
-                console.warn(`[identity.routes] Decryption error for target template:`, err?.message);
+            if (targetTemplate.modelVersionId) {
+                try {
+                    const decrypted = encryptor.decrypt128DimEmbedding(targetTemplate.encryptedPayload.encryptedData, targetTemplate.encryptedPayload.iv, targetTemplate.encryptedPayload.authTag, targetTemplate.customerId, targetTemplate.modelVersionId);
+                    sim = computeCosineSimilarity(embedding, decrypted);
+                }
+                catch (err) {
+                    logger.warn({ customerId: targetTemplate.customerId, err: err?.message }, '[identity.routes] Decryption error for target template.');
+                }
             }
             const isMatch = sim >= threshold;
             const confidenceScore = isMatch
@@ -329,8 +359,10 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
         let secondBestScore = -1;
         let secondBestCustomerId = null;
         for (const t of templates) {
+            if (!t.modelVersionId)
+                continue;
             try {
-                const decrypted = encryptor.decrypt128DimEmbedding(t.encryptedPayload.encryptedData, t.encryptedPayload.iv, t.encryptedPayload.authTag, t.customerId, t.modelVersionId || 'f0000000-0000-0000-0000-000000000001');
+                const decrypted = encryptor.decrypt128DimEmbedding(t.encryptedPayload.encryptedData, t.encryptedPayload.iv, t.encryptedPayload.authTag, t.customerId, t.modelVersionId);
                 const sim = computeCosineSimilarity(embedding, decrypted);
                 if (sim > bestScore) {
                     secondBestScore = bestScore;
@@ -439,20 +471,45 @@ router.get('/face/enrollments', authenticate, authorizePermission('customers:rea
         fe.quality_score,
         fe.status,
         fe.enrolled_at,
+        fe.enrolled_by,
+        fe.device_id,
         fe.erased_at,
         fe.erasure_reason,
         c.farmer_code,
         c.full_name,
         c.organization_id,
         fmv.model_name,
-        fmv.model_version
+        fmv.model_version,
+        u.full_name AS enrolled_by_name
       FROM face_enrollments fe
       JOIN customers c ON c.id = fe.customer_id
       LEFT JOIN face_model_versions fmv ON fmv.id = fe.model_version_id
+      LEFT JOIN users u ON u.id = fe.enrolled_by
       WHERE c.organization_id = $1
       ORDER BY fe.enrolled_at DESC;
     `;
         const result = await client.query(query, [organizationId]);
+        const consentByCustomer = new Map();
+        if (result.rows.length > 0) {
+            const custIds = Array.from(new Set(result.rows.map((r) => r.customer_id)));
+            const placeholders = custIds.map((_, idx) => `$${idx + 1}`).join(', ');
+            const consentRes = await client.query(`SELECT DISTINCT ON (customer_id)
+           customer_id,
+           consent_granted,
+           recorded_at,
+           revoked_at
+         FROM customer_consent_records
+         WHERE customer_id IN (${placeholders})
+           AND consent_type = 'BIOMETRIC_FACE_ENROLLMENT'
+         ORDER BY customer_id, recorded_at DESC;`, custIds);
+            for (const cr of consentRes.rows) {
+                const isActiveConsent = Boolean(cr.consent_granted) && !cr.revoked_at;
+                consentByCustomer.set(cr.customer_id, {
+                    agreed: isActiveConsent,
+                    timestamp: cr.recorded_at ? new Date(cr.recorded_at).toISOString() : null,
+                });
+            }
+        }
         // Note: ZERO raw vectors (Float32/INT8 embeddings) are included here
         const records = result.rows.map((row) => {
             let uiStatus = 'APPROVED';
@@ -462,32 +519,45 @@ router.get('/face/enrollments', authenticate, authorizePermission('customers:rea
             else if (row.status === 'SUPERSEDED') {
                 uiStatus = 'RE_ENROLL_REQUESTED';
             }
-            const quality = Math.round(Number(row.quality_score || 0.95) * 100);
+            const rawQuality = row.quality_score !== null && row.quality_score !== undefined ? Number(row.quality_score) : null;
+            const quality = rawQuality !== null && Number.isFinite(rawQuality)
+                ? Math.min(100, Math.round(rawQuality <= 1 ? rawQuality * 100 : rawQuality))
+                : null;
+            const enrolledAtIso = row.enrolled_at ? new Date(row.enrolled_at).toISOString() : null;
+            const modelLabel = row.model_name && row.model_version
+                ? `${row.model_name} (${row.model_version})`
+                : (row.model_version || row.model_name || null);
+            const operatorLabel = row.enrolled_by_name || row.enrolled_by || null;
+            const consentInfo = consentByCustomer.get(row.customer_id);
             return {
                 id: row.id,
                 customerId: row.customer_id,
-                customerCode: row.farmer_code || 'C-100',
-                customerName: row.full_name || 'Farmer',
+                customerCode: row.farmer_code || null,
+                customerName: row.full_name || null,
                 dairyId: row.organization_id,
                 status: uiStatus,
-                modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-                templateVersion: 1,
-                consentGiven: true,
-                consentTimestamp: row.enrolled_at ? new Date(row.enrolled_at).toISOString() : new Date().toISOString(),
-                qualityScore: quality > 100 ? 95 : quality,
-                enrolledAt: row.enrolled_at ? new Date(row.enrolled_at).toISOString() : new Date().toISOString(),
-                approvedAt: row.enrolled_at ? new Date(row.enrolled_at).toISOString() : new Date().toISOString(),
-                approvedBy: 'System Auto-Verified (YuNet+SFace)',
+                modelName: row.model_name || null,
+                modelVersion: modelLabel,
+                templateVersion: row.model_version || null,
+                consentGiven: consentInfo ? consentInfo.agreed : false,
+                consentTimestamp: consentInfo?.timestamp || enrolledAtIso,
+                qualityScore: quality,
+                deviceId: row.device_id || null,
+                enrolledAt: enrolledAtIso,
+                approvedAt: enrolledAtIso,
+                approvedBy: operatorLabel,
                 revokedAt: row.erased_at ? new Date(row.erased_at).toISOString() : undefined,
-                revocationReason: row.erasure_reason,
-                auditLogs: [
-                    {
-                        timestamp: row.enrolled_at ? new Date(row.enrolled_at).toISOString() : new Date().toISOString(),
-                        action: 'ENROLLMENT_VERIFIED',
-                        operator: 'SFace INT8 Pipeline',
-                        note: `Quality score ${quality}%, encrypted with AES-256-GCM`,
-                    },
-                ],
+                revocationReason: row.erasure_reason || undefined,
+                auditLogs: enrolledAtIso
+                    ? [
+                        {
+                            timestamp: enrolledAtIso,
+                            action: uiStatus === 'REVOKED' ? 'ENROLLMENT_REVOKED' : 'ENROLLMENT_RECORDED',
+                            operator: operatorLabel,
+                            note: quality !== null ? `Quality score ${quality}%, encrypted with AES-256-GCM` : 'Encrypted with AES-256-GCM',
+                        },
+                    ]
+                    : [],
             };
         });
         res.json({ success: true, count: records.length, data: records });

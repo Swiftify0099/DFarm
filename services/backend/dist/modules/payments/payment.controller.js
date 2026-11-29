@@ -392,7 +392,8 @@ export class PaymentController {
             if (!req.auth)
                 throw new UnauthorizedError();
             const { batchId } = req.params;
-            const result = await batchService.getBatchById(batchId, req.auth);
+            const targetOrganizationId = extractTargetOrganizationId(req);
+            const result = await batchService.getBatchById(batchId, req.auth, targetOrganizationId);
             return ApiResponse.success(res, result, 200);
         }
         catch (err) {
@@ -404,7 +405,8 @@ export class PaymentController {
             if (!req.auth)
                 throw new UnauthorizedError();
             const { batchId } = req.params;
-            const result = await batchService.approveBatch(batchId, req.auth);
+            const targetOrganizationId = extractTargetOrganizationId(req);
+            const result = await batchService.approveBatch(batchId, req.auth, targetOrganizationId);
             return ApiResponse.success(res, result, 200);
         }
         catch (err) {
@@ -416,7 +418,8 @@ export class PaymentController {
             if (!req.auth)
                 throw new UnauthorizedError();
             const { batchId } = req.params;
-            const result = await batchService.submitBatch(batchId, req.auth);
+            const targetOrganizationId = extractTargetOrganizationId(req);
+            const result = await batchService.submitBatch(batchId, req.auth, targetOrganizationId);
             return ApiResponse.success(res, result, 200);
         }
         catch (err) {
@@ -429,7 +432,8 @@ export class PaymentController {
                 throw new UnauthorizedError();
             const { batchId } = req.params;
             const { results } = req.body;
-            const result = await batchService.reconcileBatch(batchId, results, req.auth);
+            const targetOrganizationId = extractTargetOrganizationId(req);
+            const result = await batchService.reconcileBatch(batchId, results, req.auth, targetOrganizationId);
             return ApiResponse.success(res, result, 200);
         }
         catch (err) {

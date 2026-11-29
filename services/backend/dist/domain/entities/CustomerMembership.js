@@ -5,6 +5,7 @@ export class CustomerMembership {
             ...props,
             farmerCode: props.farmerCode ?? null,
             customerName: props.customerName ?? null,
+            dairyName: props.dairyName ?? null,
             dairyCode: props.dairyCode ?? null,
             dairyAddress: props.dairyAddress ?? null,
             centerId: props.centerId ?? null,

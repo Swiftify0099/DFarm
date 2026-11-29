@@ -16,7 +16,7 @@ export declare class SelectDairyMembershipUseCase {
         expiresIn: number;
         selectedDairy: {
             dairyId: string;
-            dairyName: string;
+            dairyName: string | null;
             dairyCode?: string | null;
             farmerCode?: string | null;
             tenantCustomerId: string;
@@ -32,7 +32,7 @@ export declare class SelectDairyMembershipUseCase {
             farmerCode?: string | null;
             customerProfile: {
                 name: string;
-                dairyName: string;
+                dairyName: string | null;
                 village?: string;
             };
         };

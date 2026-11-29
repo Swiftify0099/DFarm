@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { MilkCollectionTransaction } from '../../domain/entities/MilkCollectionTransaction.js';
 import { DomainValidationError, ForbiddenError, ForbiddenTenantError, } from '../../domain/errors/index.js';
 import { setTenantTransactionContext, tenantDbManager, TenantDatabaseUnavailableError, } from '../database/TenantDatabaseManager.js';
+import { buildLedgerCollectionIdempotencyKey } from '../../shared/utils/idempotency.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class PostgresCollectionTransactionRepository {
     mapRowToTransaction(row) {
@@ -23,7 +24,7 @@ export class PostgresCollectionTransactionRepository {
             weightLiters: Number(row.net_weight),
             fatPercentage: Number(row.fat_percentage),
             snfPercentage: Number(row.snf_percentage),
-            clrDensity: row.clr_density ? Number(row.clr_density) : 28.0,
+            clrDensity: row.clr_density != null ? Number(row.clr_density) : null,
             appliedRatePerLiter: Number(row.applied_rate_per_unit),
             rateChartVersion: row.rate_chart_version || 1,
             totalAmount: Number(row.total_amount),
@@ -488,8 +489,8 @@ export class PostgresCollectionTransactionRepository {
                 idempotencyKey,
             ]);
             const wasInserted = Boolean(insertRes && insertRes.rows.length > 0 && insertRes.rows[0]?.id === t.id);
-            const ledgerKey = `LEDGER-COLL-${orgId}-${idempotencyKey}`;
-            const existingLedger = await this.queryTenant(client, orgId, `SELECT id FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2 LIMIT 1;`, [ledgerKey, orgId]);
+            const ledgerIdempotencyKey = buildLedgerCollectionIdempotencyKey(orgId, idempotencyKey);
+            const existingLedger = await this.queryTenant(client, orgId, `SELECT id FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2 LIMIT 1;`, [ledgerIdempotencyKey, orgId]);
             if (!wasInserted || existingLedger.rows.length > 0) {
                 return await this.resolveExistingReplay(client, idempotencyKey, orgId, t);
             }
@@ -518,7 +519,6 @@ export class PostgresCollectionTransactionRepository {
             const newBalance = Math.round((currentBalance + t.totalAmount + Number.EPSILON) * 100) / 100;
             // 8. WINNER DETERMINATION: Insert deterministic ledger_transactions row
             const ledgerEntryId = crypto.randomUUID();
-            const ledgerIdempotencyKey = `LEDGER-COLL-${orgId}-${idempotencyKey}`;
             const ledgerTxnRes = await this.queryTenant(client, orgId, `INSERT INTO ledger_transactions (
           id, organization_id, center_id, customer_id, transaction_type,
           direction, amount, balance_after, reference_entity, reference_id,

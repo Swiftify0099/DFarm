@@ -129,7 +129,7 @@ router.post('/heartbeat', authenticate, async (req: Request, res: Response, next
       return;
     }
 
-    const tenantDb = await tenantDbManager.getTenantDb(organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
 
     // 1. Resolve registered station from trusted server records
     const devRes = await tenantDb.query(
@@ -448,7 +448,7 @@ async function verifyDeviceAccess(params: {
     throw err;
   }
 
-  const tenantDb = await tenantDbManager.getTenantDb(organizationId);
+  const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
   const devRes = await tenantDb.query(
     `SELECT id, organization_id, center_id, device_identifier, name, status, is_blocked,
             public_key, device_token_hash, revoked_at, revocation_reason

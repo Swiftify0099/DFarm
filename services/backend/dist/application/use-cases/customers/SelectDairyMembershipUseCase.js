@@ -58,15 +58,12 @@ export class SelectDairyMembershipUseCase {
         }, 30 * 86400);
         let resolvedCustomerName = membership.customerName;
         if (!resolvedCustomerName && this.customerRepo) {
-            try {
-                const cust = await this.customerRepo.findById(membership.tenantCustomerId, membership.organizationId);
-                if (cust?.fullName) {
-                    resolvedCustomerName = cust.fullName;
-                }
+            const cust = await this.customerRepo.findById(membership.tenantCustomerId, membership.organizationId);
+            if (cust?.fullName) {
+                resolvedCustomerName = cust.fullName;
             }
-            catch { }
         }
-        const finalCustomerName = resolvedCustomerName || (membership.farmerCode ? `Farmer ${membership.farmerCode}` : 'Valued Farmer');
+        const finalCustomerName = resolvedCustomerName || membership.farmerCode || '';
         return {
             accessToken,
             refreshToken,

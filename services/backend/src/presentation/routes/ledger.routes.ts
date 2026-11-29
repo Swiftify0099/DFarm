@@ -126,8 +126,8 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
     const entries = result.rows.map((r: any) => ({
       id: r.id,
       customerId: r.customer_id,
-      customerCode: r.farmer_code || 'C-100',
-      customerName: r.full_name || 'Farmer',
+      customerCode: r.farmer_code || null,
+      customerName: r.full_name || null,
       type: r.entry_type,
       direction: r.entry_type,
       transactionType: r.transaction_type,

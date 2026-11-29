@@ -329,6 +329,8 @@ export class PostgresDatabase {
       '043_distributed_sse_tickets_and_retention.sql',
       '044_revoked_tokens_durable_revocation.sql',
       '045_kiosk_shift_session_concurrency_and_ownership.sql',
+      '050_durable_otp_challenges_and_rate_limits.sql',
+      '051_platform_operator_role_and_nullable_org.sql',
     ];
 
     const possibleDirs = [
@@ -389,20 +391,128 @@ export class PostgresDatabase {
     const centerAId = '00000000-0000-0000-0000-000000000002';
     const operatorAId = '00000000-0000-0000-0000-000000000011';
 
+    const alterStmts = [
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS global_customer_id text;',
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_account_mask VARCHAR(30);',
+      'ALTER TABLE customers ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS normalized_mobile_number VARCHAR(20);',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS user_role VARCHAR(30);',
+      'ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ;',
+      'ALTER TABLE devices ADD COLUMN IF NOT EXISTS offline_auth_policy_approved BOOLEAN NOT NULL DEFAULT FALSE;',
+      'ALTER TABLE devices ADD COLUMN IF NOT EXISTS approved_max_offline_hours INT DEFAULT NULL;',
+      'ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS offline_auth_policy_approved BOOLEAN NOT NULL DEFAULT FALSE;',
+      'ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS approved_max_offline_hours INT DEFAULT NULL;',
+      "ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS limits_status VARCHAR(50) DEFAULT 'PENDING_OWNER_APPROVAL';",
+      "ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'DRAFT';",
+      "ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS pricing_unit VARCHAR(20) NOT NULL DEFAULT 'PER_KG';",
+      "ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS pricing_unit VARCHAR(20) NOT NULL DEFAULT 'PER_KG';",
+      "ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS volume_liters NUMERIC(6,2);",
+      "ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS volume_unit VARCHAR(10) DEFAULT 'LITERS';",
+      "ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_by UUID;",
+      "ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;",
+      "ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_artifact_checksum VARCHAR(64) DEFAULT '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a';",
+      "ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS preprocessing_version VARCHAR(50) DEFAULT 'opencv-yunet-120x120-sface';",
+      "ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_license VARCHAR(50) DEFAULT 'Apache-2.0';",
+      "ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS calibration_status VARCHAR(50) DEFAULT 'CALIBRATED_PRODUCTION_v1';",
+      'ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_encrypted TEXT;',
+      'ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_mask VARCHAR(30);',
+      'ALTER TABLE payment_adjustments ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);',
+      'ALTER TABLE bank_submissions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);',
+    ];
+    for (const stmt of alterStmts) {
+      try {
+        db.public.none(stmt);
+      } catch {}
+    }
+
     try {
-      db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS global_customer_id text;');
-      db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_account_mask VARCHAR(30);');
-      db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);');
-      db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS normalized_mobile_number VARCHAR(20);');
-      db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS user_role VARCHAR(30);');
-      db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ;');
-      db.public.none('ALTER TABLE devices ADD COLUMN IF NOT EXISTS offline_auth_policy_approved BOOLEAN NOT NULL DEFAULT FALSE;');
-      db.public.none('ALTER TABLE devices ADD COLUMN IF NOT EXISTS approved_max_offline_hours INT DEFAULT NULL;');
-      db.public.none('ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS offline_auth_policy_approved BOOLEAN NOT NULL DEFAULT FALSE;');
-      db.public.none('ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS approved_max_offline_hours INT DEFAULT NULL;');
-      db.public.none("ALTER TABLE center_settings ADD COLUMN IF NOT EXISTS limits_status VARCHAR(50) DEFAULT 'PENDING_OWNER_APPROVAL';");
-      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'PUBLISHED';");
-      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS pricing_unit VARCHAR(20) NOT NULL DEFAULT 'PER_KG';");
+      const hasSface = db.public.one("SELECT COUNT(*)::int AS c FROM face_model_versions WHERE model_version = 'sface_int8_2021dec';");
+      if (Number(hasSface?.c || 0) === 0) {
+        db.public.none(`
+          INSERT INTO face_model_versions (
+            model_name, model_version, embedding_dimension, similarity_metric,
+            recommended_threshold, model_artifact_checksum, preprocessing_version,
+            model_license, is_active, calibration_status
+          ) VALUES (
+            'OpenCV-SFace-INT8', 'sface_int8_2021dec', 128, 'COSINE',
+            0.363, '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a', 'opencv-yunet-120x120-sface',
+            'Apache-2.0', TRUE, 'CALIBRATED_PRODUCTION_v1'
+          );
+        `);
+      }
+    } catch {}
+
+    try {
+      db.public.none('DROP TABLE IF EXISTS otp_rate_limits CASCADE;');
+    } catch {}
+    try {
+      db.public.none('DROP INDEX IF EXISTS otp_rate_limits_pkey;');
+    } catch {}
+    try {
+      db.public.none('DROP INDEX IF EXISTS idx_otp_rate_limits_last_req;');
+    } catch {}
+    try {
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS otp_rate_limits (
+          phone VARCHAR(30) NOT NULL,
+          purpose VARCHAR(50) NOT NULL,
+          last_requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          request_count INTEGER NOT NULL DEFAULT 1,
+          ip_address VARCHAR(50),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT pk_otp_rate_limits_composite PRIMARY KEY (phone, purpose)
+        );
+      `);
+    } catch {}
+
+    try {
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS admin_otp_challenges (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          phone VARCHAR(30) NOT NULL,
+          purpose VARCHAR(50) NOT NULL DEFAULT 'ADMIN_LOGIN',
+          otp_hash VARCHAR(128) NOT NULL,
+          expires_at TIMESTAMPTZ NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 5,
+          is_used BOOLEAN NOT NULL DEFAULT FALSE,
+          used_at TIMESTAMPTZ,
+          ip_address VARCHAR(50),
+          verified_invitation_id UUID,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    } catch {}
+
+    try {
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS customer_otp_challenges (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          phone VARCHAR(30) NOT NULL,
+          purpose VARCHAR(50) NOT NULL DEFAULT 'CUSTOMER_AUTH',
+          otp_hash VARCHAR(128) NOT NULL,
+          expires_at TIMESTAMPTZ NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          max_attempts INTEGER NOT NULL DEFAULT 5,
+          is_used BOOLEAN NOT NULL DEFAULT FALSE,
+          used_at TIMESTAMPTZ,
+          ip_address VARCHAR(50),
+          verified_invitation_id UUID,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    } catch {}
+
+    try {
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS customer_tenant_lookup (
+          customer_id UUID PRIMARY KEY,
+          organization_id UUID NOT NULL,
+          normalized_mobile_number VARCHAR(30),
+          registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
     } catch {}
 
     try {
@@ -453,76 +563,6 @@ export class PostgresDatabase {
         VALUES ('${dairyAId}', 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
         ON CONFLICT DO NOTHING;
       `);
-      db.public.none(`
-        INSERT INTO organizations (id, name, code, status, business_phone, business_email, address_line1, district, state, postal_code)
-        VALUES ('38918630-4fee-4cec-96ea-a3a899aae7bc', 'Warna Milk''s', 'DF-SAN-2395', 'ACTIVE', '9834388787', 'pankajye5656@gmail.com', 'Kavathe Piran', 'sangli', 'Maharashtra', '416417')
-        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, code = EXCLUDED.code;
-      `);
-      db.public.none(`
-        INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
-        VALUES ('38918630-4fee-4cec-96ea-a3a899aae701', '38918630-4fee-4cec-96ea-a3a899aae7bc', 'C-01', 'Warna Main Center', 'Main Road', 'Kavathe Piran', 'sangli', 'Maharashtra', '416417', '+919834388787', 'ACTIVE')
-        ON CONFLICT DO NOTHING;
-      `);
-      db.public.none(`
-        INSERT INTO users (id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at)
-        VALUES ('37b8de06-0023-4935-b1bb-3d7152065e6e', '38918630-4fee-4cec-96ea-a3a899aae7bc', 'admin_9834388787', 'popat yewale', 'pankajye5656@gmail.com', '+919834388787', '+919834388787', '+919834388787', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'ACTIVE', NOW())
-        ON CONFLICT (id) DO UPDATE SET organization_id = EXCLUDED.organization_id, status = 'ACTIVE';
-      `);
-      db.public.none(`
-        INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-        VALUES ('38918630-4fee-4cec-96ea-a3a899aae702', '37b8de06-0023-4935-b1bb-3d7152065e6e', '38918630-4fee-4cec-96ea-a3a899aae701', TRUE)
-        ON CONFLICT DO NOTHING;
-      `);
-      db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);');
-      db.public.none(`
-        INSERT INTO global_customer_identities (id, normalized_mobile_number, phone_verified_at, created_at, updated_at)
-        VALUES ('ccd1cd2d-64f9-4650-9d38-d3373aa89ec0', '+917755995615', NOW(), NOW(), NOW())
-        ON CONFLICT (id) DO NOTHING;
-      `);
-      db.public.none(`
-        INSERT INTO customer_dairy_memberships (
-          id, global_customer_id, organization_id, tenant_customer_id, farmer_code,
-          membership_status, dairy_name, dairy_code, dairy_address, center_id, center_name,
-          created_at, updated_at
-        ) VALUES (
-          'ccd1cd2d-64f9-4650-9d38-d3373aa89ec1', 'ccd1cd2d-64f9-4650-9d38-d3373aa89ec0',
-          '38918630-4fee-4cec-96ea-a3a899aae7bc', 'ccd1cd2d-64f9-4650-9d38-d3373aa89eca',
-          'F-101', 'APPROVED', 'Warna Milk''s', 'DF-SAN-2395', 'Kavathe Piran',
-          '38918630-4fee-4cec-96ea-a3a899aae701', 'Warna Main Center', NOW(), NOW()
-        ) ON CONFLICT (id) DO NOTHING;
-      `);
-      db.public.none(`
-        CREATE TABLE IF NOT EXISTS customer_tenant_lookup (
-          customer_id UUID PRIMARY KEY,
-          organization_id UUID NOT NULL,
-          normalized_mobile_number VARCHAR(30),
-          registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-      `);
-      db.public.none(`
-        INSERT INTO customer_tenant_lookup (customer_id, organization_id, normalized_mobile_number)
-        VALUES (
-          'ccd1cd2d-64f9-4650-9d38-d3373aa89eca', '38918630-4fee-4cec-96ea-a3a899aae7bc', '+917755995615'
-        ) ON CONFLICT (customer_id) DO NOTHING;
-      `);
-      db.public.none(`
-        INSERT INTO customers (
-          id, organization_id, primary_center_id, farmer_code, full_name,
-          normalized_mobile_number, status, registration_status,
-          is_deleted, global_customer_id, created_at, updated_at
-        ) VALUES (
-          'ccd1cd2d-64f9-4650-9d38-d3373aa89eca', '38918630-4fee-4cec-96ea-a3a899aae7bc',
-          '38918630-4fee-4cec-96ea-a3a899aae701', 'F-101', 'Pandurang Patil',
-          '+917755995615', 'ACTIVE', 'APPROVED',
-          FALSE, 'ccd1cd2d-64f9-4650-9d38-d3373aa89ec0', NOW(), NOW()
-        ) ON CONFLICT (id) DO NOTHING;
-      `);
-      db.public.none(`
-        INSERT INTO customer_milk_categories (customer_id, milk_category, is_authorized, authorized_by)
-        VALUES ('ccd1cd2d-64f9-4650-9d38-d3373aa89eca', 'COW', TRUE, '00000000-0000-0000-0000-000000000099'),
-               ('ccd1cd2d-64f9-4650-9d38-d3373aa89eca', 'BUFFALO', TRUE, '00000000-0000-0000-0000-000000000099')
-        ON CONFLICT (customer_id, milk_category) DO NOTHING;
-      `);
     } catch {}
 
     try {
@@ -536,7 +576,7 @@ export class PostgresDatabase {
     try {
       db.public.none(`
         INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
-        VALUES ('${operatorAId}', '${dairyAId}', 'operator_kiosk', 'Sachin Patil Kiosk', '+919822114477', 'COLLECTION_OPERATOR', 'ACTIVE')
+        VALUES ('${operatorAId}', '${dairyAId}', 'operator_kiosk', 'Test Kiosk Operator', '+919822114477', 'COLLECTION_OPERATOR', 'ACTIVE')
         ON CONFLICT DO NOTHING;
       `);
       db.public.none(`
@@ -549,7 +589,7 @@ export class PostgresDatabase {
     try {
       db.public.none(`
         INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
-        VALUES ('00000000-0000-0000-0000-000000000099', '${dairyAId}', 'pankaj.yewale', 'Pankaj Popat Yewale', '+917755995615', 'SUPER_ADMIN', 'ACTIVE')
+        VALUES ('00000000-0000-0000-0000-000000000099', '${dairyAId}', 'test.superadmin', 'Platform Test Super Admin', '+919000000099', 'SUPER_ADMIN', 'ACTIVE')
         ON CONFLICT DO NOTHING;
       `);
       db.public.none(`
@@ -561,6 +601,37 @@ export class PostgresDatabase {
 
     this.memDbAdapter = db.adapters.createPg();
     return this.memDbAdapter;
+  }
+
+  private normalizePgMemSql(text: string): string {
+    if (/\bFOR\s+UPDATE\b/i.test(text)) {
+      return text.replace(/\s+FOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_]+)?(?:\s+SKIP\s+LOCKED)?/gi, '');
+    }
+    return text;
+  }
+
+  private wrapPgMemPool(adapter: any): any {
+    const memPool = new adapter.Pool();
+    const rawQuery = memPool.query.bind(memPool);
+    memPool.query = (text: any, params?: any[]) => {
+      if (typeof text === 'string') {
+        return rawQuery(this.normalizePgMemSql(text), params);
+      }
+      return rawQuery(text, params);
+    };
+    const rawConnect = memPool.connect.bind(memPool);
+    memPool.connect = async () => {
+      const client = await rawConnect();
+      const rawClientQuery = client.query.bind(client);
+      client.query = (text: any, params?: any[]) => {
+        if (typeof text === 'string') {
+          return rawClientQuery(this.normalizePgMemSql(text), params);
+        }
+        return rawClientQuery(text, params);
+      };
+      return client;
+    };
+    return memPool;
   }
 
   public async query<T extends pg.QueryResultRow = any>(
@@ -599,7 +670,7 @@ export class PostgresDatabase {
           }
           logger.warn({ error: err.message }, 'Physical PostgreSQL disconnected. Using in-memory database fallback for development.');
           const adapter = this.getOrCreateTestMemDb();
-          const pool = new adapter.Pool();
+          const pool = this.wrapPgMemPool(adapter);
           return await pool.query(text, params);
         }
 
@@ -610,7 +681,7 @@ export class PostgresDatabase {
     // 2. Fallback to isolated test double in unit test mode or development
     if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
       const adapter = this.getOrCreateTestMemDb();
-      const pool = new adapter.Pool();
+      const pool = this.wrapPgMemPool(adapter);
       return await pool.query(text, params);
     }
 
@@ -656,7 +727,7 @@ export class PostgresDatabase {
 
     if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
       const adapter = this.getOrCreateTestMemDb();
-      const memPool = new adapter.Pool();
+      const memPool = this.wrapPgMemPool(adapter);
       const memClient = await memPool.connect();
       (memClient as any).__isPgMem = true;
       return memClient;
@@ -703,7 +774,7 @@ export class PostgresDatabase {
 
     if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
       const adapter = this.getOrCreateTestMemDb();
-      const pool = new adapter.Pool();
+      const pool = this.wrapPgMemPool(adapter);
       const client = await pool.connect();
       (client as any).__isPgMem = true;
       try {

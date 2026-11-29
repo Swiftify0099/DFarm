@@ -661,6 +661,20 @@ test('RESTART-03: Multi-Tenant Database Isolation, Shift Session Integrity, Cust
   // GROUP 6C: COLLECTION & SYNC TENANT CONTEXT PROPAGATION (DF-007 PARTIAL)
   // ============================================================================
   await suite.test('6C. Collection & Offline Sync Tenant Context Propagation', async (t) => {
+    await tenantDbA.query(
+      `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+       VALUES ($1, $2, $3, 'R03 Approved Cow Chart', 'COW', 'TWO_AXIS_FORMULA', TRUE)
+       ON CONFLICT (id) DO UPDATE SET is_active = TRUE, pricing_type = 'TWO_AXIS_FORMULA';`,
+      ['00000000-0000-0000-0000-000000000091', orgA, centerA]
+    );
+    await tenantDbA.query(
+      `INSERT INTO rate_chart_versions (
+         id, rate_chart_id, version_number, effective_from, base_rate, base_fat, base_snf, formula_definition, is_approved, status
+       ) VALUES (
+         $1, $2, 1, '2020-01-01T00:00:00Z', 38.0, 3.5, 8.5, '{"fatFactor": 4.2, "snfFactor": 3.5}'::jsonb, TRUE, 'PUBLISHED'
+       ) ON CONFLICT (id) DO UPDATE SET is_approved = TRUE, status = 'PUBLISHED';`,
+      ['00000000-0000-0000-0000-000000000092', '00000000-0000-0000-0000-000000000091']
+    );
     // Register & approve farmer in Dairy A and Dairy B cleanly
     const { token: tokFarmerA } = await (async () => {
       doveOtpService.resetCooldown('+919820002001');

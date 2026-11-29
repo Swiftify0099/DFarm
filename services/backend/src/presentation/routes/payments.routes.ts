@@ -83,8 +83,8 @@ router.get('/', authenticate, authorizePermission('billing:read', 'billing:manag
     const payments = result.rows.map((p: any) => ({
       id: p.id,
       customerId: p.customer_id,
-      customerCode: p.farmer_code || 'C-100',
-      customerName: p.full_name || 'Farmer',
+      customerCode: p.farmer_code ?? null,
+      customerName: p.full_name ?? null,
       amount: Number(p.amount),
       paymentMethod: 'BANK_TRANSFER',
       transactionReference: `PAY-${p.id.slice(0, 8)}`,

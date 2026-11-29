@@ -4,6 +4,7 @@ import { DomainValidationError, UnauthorizedError } from '../../../domain/errors
 import { PhoneNumber } from '../../../domain/value-objects/index.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { tokenRevocationService } from '../../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../../infrastructure/security/AccountAuthorityService.js';
 export class RequestCustomerOtpUseCase {
@@ -44,18 +45,23 @@ export class VerifyCustomerOtpUseCase {
         if (memberships.length === 0) {
             const legacyCustomer = await this.customerRepository.findByPhone(phone.e164);
             if (legacyCustomer) {
-                let dairyName = 'DFarm Cooperative Society';
-                let dairyCode = 'DFARM';
-                let dairyAddress = 'Regional Center';
-                try {
-                    const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [legacyCustomer.organizationId]);
-                    if (orgRes.rows.length > 0) {
-                        dairyName = orgRes.rows[0].name || dairyName;
-                        dairyCode = orgRes.rows[0].code || dairyCode;
-                        dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
+                let dairyName = null;
+                let dairyCode = null;
+                let dairyAddress = null;
+                let centerName = null;
+                const orgRes = await db.query(`SELECT name, code, address_line1 FROM organizations WHERE id = $1 LIMIT 1;`, [legacyCustomer.organizationId]);
+                if (orgRes.rows.length > 0) {
+                    dairyName = orgRes.rows[0].name || null;
+                    dairyCode = orgRes.rows[0].code || null;
+                    dairyAddress = orgRes.rows[0].address_line1 || null;
+                }
+                if (legacyCustomer.centerId) {
+                    const tenantDb = await tenantDbManager.getStrictTenantDb(legacyCustomer.organizationId);
+                    const centerRes = await tenantDb.query(`SELECT name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [legacyCustomer.centerId, legacyCustomer.organizationId]);
+                    if (centerRes.rows.length > 0 && centerRes.rows[0].name) {
+                        centerName = centerRes.rows[0].name;
                     }
                 }
-                catch { }
                 const mappedMembership = new CustomerMembership({
                     id: crypto.randomUUID(),
                     globalCustomerId: globalIdentity.id,
@@ -68,7 +74,7 @@ export class VerifyCustomerOtpUseCase {
                     dairyCode,
                     dairyAddress,
                     centerId: legacyCustomer.centerId,
-                    centerName: 'Main Collection Center',
+                    centerName,
                 });
                 await this.membershipRepo.saveMembership(mappedMembership);
                 memberships = [mappedMembership];
@@ -111,15 +117,12 @@ export class VerifyCustomerOtpUseCase {
         const activeMembership = memberships.find((m) => m.isApproved) || memberships[0];
         let resolvedCustomerName = activeMembership.customerName;
         if (!resolvedCustomerName && this.customerRepository) {
-            try {
-                const cust = await this.customerRepository.findById(activeMembership.tenantCustomerId, activeMembership.organizationId);
-                if (cust?.fullName) {
-                    resolvedCustomerName = cust.fullName;
-                }
+            const cust = await this.customerRepository.findById(activeMembership.tenantCustomerId, activeMembership.organizationId);
+            if (cust?.fullName) {
+                resolvedCustomerName = cust.fullName;
             }
-            catch { }
         }
-        const finalCustomerName = resolvedCustomerName || (activeMembership.farmerCode ? `Farmer ${activeMembership.farmerCode}` : 'Valued Farmer');
+        const finalCustomerName = resolvedCustomerName || activeMembership.farmerCode || null;
         const token = this.tokenService.signToken({
             userId: activeMembership.tenantCustomerId,
             organizationId: activeMembership.organizationId,
