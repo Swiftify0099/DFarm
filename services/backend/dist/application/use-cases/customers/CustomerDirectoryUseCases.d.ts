@@ -37,6 +37,7 @@ export declare class GetCustomersUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -76,6 +77,7 @@ export declare class GetCustomerByIdUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -115,6 +117,7 @@ export declare class LookupRfidCustomerUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -169,6 +172,7 @@ export declare class RegisterCustomerUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -193,6 +197,7 @@ export declare class GetCustomerStatusUseCase {
         bankDetails: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         } | undefined;
@@ -264,6 +269,7 @@ export declare class ApproveCustomerRegistrationUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -318,6 +324,7 @@ export declare class SuspendCustomerUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -358,6 +365,7 @@ export declare class ReactivateCustomerUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };
@@ -402,6 +410,7 @@ export declare class UpdateCustomerProfileUseCase {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };

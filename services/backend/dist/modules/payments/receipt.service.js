@@ -1,6 +1,6 @@
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError, AppError, } from '../../shared/errors/app-error.js';
 import { formatPaymentReceipt } from './payment-receipt-formatter.js';
-import { getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
 export class ReceiptService {
     async createReceipt(params, auth, targetOrganizationId) {
         if (auth.actorType === 'CUSTOMER' && auth.customerProfile?.customerId !== params.customerId) {
@@ -10,6 +10,7 @@ export class ReceiptService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         try {
             return await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 try {
                     const res = await client.query(`SELECT public.create_customer_receipt(
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
@@ -64,6 +65,7 @@ export class ReceiptService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         try {
             return await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 const lockRes = await client.query(`SELECT organization_id FROM customer_receipts WHERE id = $1 FOR UPDATE;`, [receiptId]);
                 if (lockRes.rows.length === 0) {
                     throw new NotFoundError(`Receipt '${receiptId}' not found`, 'RECEIPT_NOT_FOUND');

@@ -421,6 +421,13 @@ test('DFarm Roadmap Phase 07 — Dairy Admin Operational Management Verification
   // GROUP E: Operational Devices & Kiosk Management
   // ============================================================================
   await suite.test('GROUP E: Operational Devices & Kiosk Management', async (t) => {
+    await tenantDbA.query(
+      `INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, last_seen_at)
+       VALUES ('00000000-0000-0000-0000-000000000095', $1, $2, 'KIOSK_MAIN_01', 'COUNTER_TERMINAL', 'ACTIVE', NOW())
+       ON CONFLICT (id) DO NOTHING;`,
+      [testDairyA, testCenterA]
+    );
+
     await t.test('18. Device listing returns operational devices for dairy', async () => {
       const res = await request(app)
         .get('/api/v1/devices')

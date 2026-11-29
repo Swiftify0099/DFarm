@@ -4,7 +4,6 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { Aes256GcmBiometricEncryptor } from '../../infrastructure/security/Aes256GcmBiometricEncryptor.js';
 import { PostgresCustomerRepository } from '../../infrastructure/repositories/PostgresCustomerRepository.js';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { biometricInferenceService } from '../../infrastructure/services/BiometricInferenceService.js';
 import { logger } from '../../shared/logger/index.js';
@@ -507,7 +506,7 @@ router.get(
         return;
       }
 
-    const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+      const client = await tenantDbManager.getStrictTenantDb(organizationId);
 
     const query = `
       SELECT 
@@ -592,7 +591,7 @@ router.post(
         res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
         return;
       }
-      const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+      const client = await tenantDbManager.getStrictTenantDb(organizationId);
 
       const updRes = await client.query(
         `UPDATE face_enrollments
@@ -629,7 +628,7 @@ router.post(
         res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
         return;
       }
-      const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+      const client = await tenantDbManager.getStrictTenantDb(organizationId);
 
       const revRes = await client.query(
         `UPDATE face_enrollments

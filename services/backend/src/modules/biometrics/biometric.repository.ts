@@ -192,7 +192,7 @@ export class BiometricRepository {
       preprocessingVersion: d.preprocessing_version || 'insightface-112x112-v1',
       modelLicense: d.model_license || 'Apache-2.0',
       isActive: d.is_active,
-      calibrationStatus: d.calibration_status || 'CALIBRATED_STAGING_v1',
+      calibrationStatus: d.calibration_status || 'NOT_CALIBRATED',
       createdAt: d.created_at,
     }));
   }

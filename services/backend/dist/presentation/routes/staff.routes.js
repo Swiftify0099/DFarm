@@ -90,7 +90,7 @@ router.get('/', authenticate, authorizePermission('dairy:read_staff', 'dairy:man
       LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
       LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
       WHERE u.organization_id = $1
-        AND u.role NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER')
+        AND u.role NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
       ORDER BY u.full_name ASC;
     `;
         const result = await db.query(query, [organizationId]);
@@ -357,7 +357,7 @@ router.post('/', authenticate, async (req, res, next) => {
 // ============================================================================
 // 4. PATCH /api/v1/staff/:id/status - Toggle staff member status (ACTIVE/SUSPENDED)
 // ============================================================================
-router.patch('/:id/status', authenticate, async (req, res, next) => {
+router.patch('/:id/status', authenticate, authorizePermission('dairy:manage_staff'), async (req, res, next) => {
     try {
         const caller = req.user;
         if (!caller) {
@@ -369,23 +369,33 @@ router.patch('/:id/status', authenticate, async (req, res, next) => {
             res.status(400).json({ success: false, error: "Status must be 'ACTIVE' or 'SUSPENDED'" });
             return;
         }
-        const staffId = req.params.id;
-        const targetOrgId = caller.organizationId;
-        const resUpdate = await db.query(`UPDATE users SET status = $1, updated_at = NOW() 
-       WHERE id = $2 AND organization_id = $3
-       RETURNING id, full_name, status;`, [status, staffId, targetOrgId]);
+        const staffId = String(req.params.id || '');
+        const requestedOrg = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
+            req.body?.organizationId;
+        if (requestedOrg && caller.organizationId && requestedOrg !== caller.organizationId && caller.role !== 'SUPER_ADMIN') {
+            res.status(403).json({ success: false, error: 'Cross-dairy staff update blocked.' });
+            return;
+        }
+        const targetOrgId = caller.role === 'SUPER_ADMIN'
+            ? (requestedOrg || caller.organizationId)
+            : caller.organizationId;
+        if (!targetOrgId) {
+            res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+            return;
+        }
+        const resUpdate = await db.query(`UPDATE users SET status = $1, updated_at = NOW()
+         WHERE id = $2 AND organization_id = $3
+         RETURNING id, full_name, status;`, [status, staffId, targetOrgId]);
         if (resUpdate.rows.length === 0) {
             res.status(404).json({ success: false, error: 'Staff member not found in this Dairy' });
             return;
         }
-        // Tenant DB sync
-        try {
-            const tenantClient = await tenantDbManager.getTenantDb(targetOrgId);
-            if (tenantClient) {
-                await tenantClient.query(`UPDATE users SET status = $1, updated_at = NOW() WHERE id = $2;`, [status, staffId]);
-            }
+        // Sync to strict tenant DB when not platform federation
+        if (!tenantDbManager.isPlatformFederationDairy(targetOrgId)) {
+            const tenantClient = await tenantDbManager.getStrictTenantDb(targetOrgId);
+            await tenantClient.query(`UPDATE users SET status = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3;`, [status, staffId, targetOrgId]);
         }
-        catch { }
         res.json({
             success: true,
             message: `Staff member status updated to ${status}.`,

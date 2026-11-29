@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../../shared/errors/app-error.js';
 import { createLegacyPlaintextTracker, decryptStoredBankAccountFailClosed, } from '../beneficiary-bank-account.js';
 import { UnionBankValidator } from '../../../integrations/banking/union-bank/UnionBankValidator.js';
-import { getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from '../tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from '../tenant-payment-context.js';
 import { StandardNeftSerializer } from './StandardNeftSerializer.js';
 import { SbiCmpBankAdapter } from './SbiCmpBankAdapter.js';
 import { UnionBankBulkNeftSerializer, UnionBankCapsSerializer } from './UnionBankFileSerializer.js';
@@ -30,6 +30,7 @@ export class BankFileService {
         const organizationId = resolveOperationalOrganizationId(auth, options?.targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const txData = await tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             // 1. Lock & fetch Payment Batch inside tenant DB
             const batchRes = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (batchRes.rows.length === 0) {

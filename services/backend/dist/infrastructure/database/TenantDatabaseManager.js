@@ -1360,6 +1360,9 @@ export class TenantDatabaseManager {
                     continue;
                 const raw = fs.readFileSync(filePath, 'utf-8');
                 let clean = raw.replace(/--.*$/gm, '');
+                if (file === '004_customer_identity.sql') {
+                    clean = clean.replace(/bank_account_number\s+VARCHAR\s*\(\s*50\s*\)/gi, 'bank_account_number TEXT');
+                }
                 clean = clean.replace(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION[\s\S]*?\$\$(?:[\s\S]*?LANGUAGE\s+[a-zA-Z0-9_]+)?\s*;/gi, '');
                 clean = clean.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');
                 if (file.includes('028') || file.includes('location')) {

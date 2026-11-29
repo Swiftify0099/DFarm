@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { GetActiveShiftSessionUseCase, OpenShiftSessionUseCase, CloseShiftSessionUseCase, ReopenShiftSessionUseCase, ProcessMilkIntakeUseCase, BulkCollectionSyncUseCase, GetCustomerCollectionHistoryUseCase, GetMonthlyMilkSummaryUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, PostgresShiftSessionRepository, PostgresCollectionTransactionRepository, PostgresRateChartRepository, PostgresLedgerRepository, } from '../../infrastructure/index.js';
@@ -6,6 +7,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { offlineSessionAuthService } from '../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
 const membershipRepo = new PostgresCustomerMembershipRepository();
@@ -670,51 +672,168 @@ router.post('/transactions/:id/adjust', authenticate, authorizePermission('colle
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
-        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-        const txnRes = await tenantDb.query(`SELECT mc.*, c.organization_id AS cust_org_id
-         FROM milk_collections mc
-         JOIN customers c ON c.id = mc.customer_id
-         WHERE mc.id = $1 AND c.organization_id = $2`, [id, organizationId]);
-        if (txnRes.rows.length === 0) {
-            res.status(404).json({ success: false, error: 'Collection transaction not found' });
-            return;
-        }
-        const txn = txnRes.rows[0];
-        if (organizationId && txn.cust_org_id !== organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy transaction adjustment blocked.' });
-            return;
-        }
-        const oldWeight = Number(txn.net_weight);
-        const rate = Number(txn.applied_rate_per_unit);
-        const newAmount = Number((parsedWeight * rate).toFixed(2));
-        const diffAmount = newAmount - Number(txn.total_amount);
-        await tenantDb.query(`UPDATE milk_collections 
-         SET net_weight = $1, total_amount = $2, transaction_status = 'ADJUSTED'
-         WHERE id = $3;`, [parsedWeight, newAmount, id]);
-        // If amount changed, post adjustment to customer ledger
-        if (diffAmount !== 0) {
-            const entryType = diffAmount > 0 ? 'CREDIT' : 'DEBIT';
-            const absDiff = Math.abs(diffAmount);
-            await ledgerRepo.appendEntry({
-                organizationId,
-                customerId: txn.customer_id,
-                operatorId: req.user.userId,
-                entryType,
-                amount: absDiff,
-                balanceAfter: 0,
-                referenceId: typeof id === 'string' ? id : String(id),
-                sourceModule: 'COLLECTION_ADJUSTMENT',
-                description: `Weight adjusted from ${oldWeight}L to ${parsedWeight}L by ${operatorName || req.user?.fullName || 'Admin'}: ${reason || 'Correction'}`,
-            });
-        }
-        res.json({
-            success: true,
-            message: `Transaction ${id} adjusted to ${parsedWeight}L (₹${newAmount}) successfully.`,
-            data: {
-                id,
+        const tenantDb = await getStrictPaymentTenantDb(organizationId);
+        const collectionId = typeof id === 'string' ? id : String(id);
+        const callerIdempotencyKey = typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim().length > 0
+            ? req.body.idempotencyKey.trim()
+            : null;
+        const effectiveIdempotencyKey = callerIdempotencyKey || `COLL-ADJ-${collectionId}-${crypto.randomUUID()}`;
+        const adjustmentReason = typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : 'Correction';
+        const outcome = await tenantDb.withTransaction(async (tx) => {
+            await ensureAuthorizedSuperAdminInTenantDb(tx, organizationId, req.user);
+            if (callerIdempotencyKey) {
+                const existingAdj = await tx.query(`SELECT lt.id AS ledger_transaction_id, lt.balance_after, mc.net_weight, mc.total_amount, mc.transaction_status
+             FROM ledger_transactions lt
+             JOIN milk_collections mc ON mc.id = lt.reference_id
+             WHERE lt.idempotency_key = $1
+               AND lt.organization_id = $2
+               AND lt.reference_id = $3
+             LIMIT 1;`, [callerIdempotencyKey, organizationId, collectionId]);
+                if (existingAdj.rows.length > 0) {
+                    const existing = existingAdj.rows[0];
+                    return {
+                        ok: true,
+                        isReplay: true,
+                        weightLiters: Number(existing.net_weight),
+                        totalAmount: Number(existing.total_amount),
+                        status: existing.transaction_status,
+                        ledgerTransactionId: existing.ledger_transaction_id,
+                        balanceAfter: Number(existing.balance_after),
+                    };
+                }
+            }
+            const txnRes = await tx.query(`SELECT mc.*, c.organization_id AS cust_org_id, c.primary_center_id
+           FROM milk_collections mc
+           JOIN customers c ON c.id = mc.customer_id
+           WHERE mc.id = $1 AND c.organization_id = $2
+           FOR UPDATE OF mc;`, [collectionId, organizationId]);
+            if (txnRes.rows.length === 0) {
+                return { ok: false, errorStatus: 404, error: 'Collection transaction not found' };
+            }
+            const txn = txnRes.rows[0];
+            if (txn.cust_org_id !== organizationId) {
+                return { ok: false, errorStatus: 403, error: 'Cross-dairy transaction adjustment blocked.' };
+            }
+            if (txn.transaction_status === 'REVERSED' || txn.transaction_status === 'CANCELLED') {
+                return {
+                    ok: false,
+                    errorStatus: 400,
+                    error: `Cannot adjust collection in terminal status '${txn.transaction_status}'.`,
+                };
+            }
+            const oldWeight = Number(txn.net_weight);
+            const rate = Number(txn.applied_rate_per_unit);
+            const oldAmountPaise = Math.round((Number(txn.total_amount) + Number.EPSILON) * 100);
+            const newAmountPaise = Math.round((parsedWeight * rate + Number.EPSILON) * 100);
+            const newAmount = newAmountPaise / 100;
+            const diffPaise = newAmountPaise - oldAmountPaise;
+            const diffAmount = diffPaise / 100;
+            await tx.query(`UPDATE milk_collections
+           SET net_weight = $1, total_amount = $2, transaction_status = 'ADJUSTED'
+           WHERE id = $3;`, [parsedWeight, newAmount, collectionId]);
+            await tx.query(`INSERT INTO collection_adjustments (
+             collection_id, original_weight, new_weight, original_fat, new_fat,
+             original_snf, new_snf, original_amount, new_amount,
+             adjustment_difference, reason, adjusted_by
+           ) VALUES (
+             $1, $2, $3, $4, $4,
+             $5, $5, $6, $7,
+             $8, $9, $10
+           );`, [
+                collectionId,
+                oldWeight,
+                parsedWeight,
+                Number(txn.fat_percentage),
+                Number(txn.snf_percentage),
+                oldAmountPaise / 100,
+                newAmount,
+                diffAmount,
+                adjustmentReason,
+                req.user.userId,
+            ]);
+            let ledgerTransactionId = null;
+            let balanceAfter = null;
+            if (diffPaise !== 0) {
+                const isCredit = diffPaise > 0;
+                const absDiff = Math.abs(diffPaise) / 100;
+                const effectiveCenterId = (txn.center_id || txn.primary_center_id || req.user?.centerId);
+                let accRes = await tx.query(`SELECT id, current_balance
+             FROM customer_ledger_accounts
+             WHERE customer_id = $1 AND organization_id = $2
+             FOR UPDATE;`, [txn.customer_id, organizationId]);
+                if (accRes.rows.length === 0) {
+                    accRes = await tx.query(`INSERT INTO customer_ledger_accounts (id, customer_id, organization_id, current_balance)
+               VALUES (gen_random_uuid(), $1, $2, 0.00)
+               ON CONFLICT (customer_id) DO UPDATE SET updated_at = NOW()
+               RETURNING id, current_balance;`, [txn.customer_id, organizationId]);
+                }
+                const accountId = accRes.rows[0].id;
+                const oldBalancePaise = Math.round((Number(accRes.rows[0].current_balance || 0) + Number.EPSILON) * 100);
+                balanceAfter = (oldBalancePaise + diffPaise) / 100;
+                ledgerTransactionId = crypto.randomUUID();
+                await tx.query(`INSERT INTO ledger_transactions (
+               id, organization_id, center_id, customer_id, transaction_type,
+               direction, amount, balance_after, reference_entity, reference_id,
+               description, idempotency_key, created_by
+             ) VALUES (
+               $1, $2, $3, $4, $5,
+               $6, $7, $8, 'MILK_COLLECTION', $9,
+               $10, $11, $12
+             );`, [
+                    ledgerTransactionId,
+                    organizationId,
+                    effectiveCenterId,
+                    txn.customer_id,
+                    isCredit ? 'LEDGER_ADJUSTMENT_CREDIT' : 'LEDGER_ADJUSTMENT_DEBIT',
+                    isCredit ? 'CREDIT' : 'DEBIT',
+                    absDiff,
+                    balanceAfter,
+                    collectionId,
+                    `Weight adjusted from ${oldWeight}L to ${parsedWeight}L by ${operatorName || req.user?.fullName || 'Admin'}: ${adjustmentReason}`,
+                    effectiveIdempotencyKey,
+                    req.user.userId,
+                ]);
+                await tx.query(`INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+             VALUES ($1, $2, 'CUSTOMER_PAYABLE', $3, $5),
+                    ($1, $4, 'MILK_PURCHASE_EXPENSE', $6, $5);`, [
+                    ledgerTransactionId,
+                    accountId,
+                    isCredit ? 'CREDIT' : 'DEBIT',
+                    effectiveCenterId,
+                    absDiff,
+                    isCredit ? 'DEBIT' : 'CREDIT',
+                ]);
+                await tx.query(`UPDATE customer_ledger_accounts
+             SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+             WHERE id = $2 AND organization_id = $3;`, [balanceAfter, accountId, organizationId]);
+            }
+            return {
+                ok: true,
+                isReplay: false,
                 weightLiters: parsedWeight,
                 totalAmount: newAmount,
                 status: 'ADJUSTED',
+                ledgerTransactionId,
+                balanceAfter,
+            };
+        });
+        if (!outcome.ok) {
+            res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
+            return;
+        }
+        res.json({
+            success: true,
+            message: outcome.isReplay
+                ? `Transaction ${collectionId} adjustment already applied (idempotent replay).`
+                : `Transaction ${collectionId} adjusted to ${outcome.weightLiters}L (₹${outcome.totalAmount}) successfully.`,
+            data: {
+                id: collectionId,
+                weightLiters: outcome.weightLiters,
+                totalAmount: outcome.totalAmount,
+                status: outcome.status,
+                ledgerTransactionId: outcome.ledgerTransactionId,
+                balanceAfter: outcome.balanceAfter,
+                isIdempotentReplay: outcome.isReplay,
             },
         });
     }

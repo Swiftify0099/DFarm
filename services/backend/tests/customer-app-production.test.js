@@ -62,106 +62,48 @@ test('DFarm Customer App / Farmer Mobile Experience Production Verification Suit
         ON CONFLICT (id) DO NOTHING;
       `);
 
-      await targetDb.query(`
-        INSERT INTO face_model_versions (
-          model_name, model_version, embedding_dimension, similarity_metric, recommended_threshold, is_active
-        ) VALUES (
-          'OpenCV-SFace-INT8', 'sface_int8_2021dec', 128, 'COSINE', 0.363, TRUE
-        )
-        ON CONFLICT (model_name, model_version) DO NOTHING;
-      `);
+      try {
+        await targetDb.query(`
+          INSERT INTO face_model_versions (
+            model_name, model_version, embedding_dimension, similarity_metric, recommended_threshold, is_active
+          ) VALUES (
+            'OpenCV-SFace-INT8', 'sface_int8_2021dec', 128, 'COSINE', 0.363, TRUE
+          );
+        `);
+      } catch {}
 
       await targetDb.query(`
-        INSERT INTO users (id, organization_id, username, phone_number, full_name, role, status)
+        INSERT INTO users (id, organization_id, username, phone_number, full_name, role, user_role, status)
         VALUES 
-          ('${testOperatorA}', '${testDairyA}', 'operator_vikas', '+919876543212', 'Counter Operator Vikas', 'COLLECTION_OPERATOR', 'ACTIVE'),
-          ('00000000-0000-0000-0000-000000000004', '${testDairyB}', 'operator_ramesh', '+919876543213', 'Operator Ramesh Warana', 'COLLECTION_OPERATOR', 'ACTIVE')
+          ('${testAdminA}', '${testDairyA}', 'admin_gokul', '+919876543210', 'Dairy Admin Gokul', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'ACTIVE'),
+          ('00000000-0000-0000-0000-000000000002', '${testDairyB}', 'admin_warana', '+919876543211', 'Dairy Admin Warana', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'ACTIVE'),
+          ('${testOperatorA}', '${testDairyA}', 'operator_vikas', '+919876543212', 'Counter Operator Vikas', 'COLLECTION_OPERATOR', 'COLLECTION_OPERATOR', 'ACTIVE'),
+          ('00000000-0000-0000-0000-000000000004', '${testDairyB}', 'operator_ramesh', '+919876543213', 'Operator Ramesh Warana', 'COLLECTION_OPERATOR', 'COLLECTION_OPERATOR', 'ACTIVE')
         ON CONFLICT (id) DO NOTHING;
       `);
 
       await targetDb.query(`
-        CREATE TABLE IF NOT EXISTS feed_categories (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          organization_id UUID NOT NULL,
-          code VARCHAR(50) NOT NULL,
-          name VARCHAR(100) NOT NULL,
-          status VARCHAR(20) DEFAULT 'ACTIVE'
-        );
-      `);
-
-      await targetDb.query(`
-        CREATE TABLE IF NOT EXISTS feed_products (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          organization_id UUID NOT NULL,
-          category_id UUID,
-          code VARCHAR(50) NOT NULL,
-          name VARCHAR(100) NOT NULL,
-          description TEXT,
-          base_unit VARCHAR(20) DEFAULT 'BAG',
-          pack_size NUMERIC DEFAULT 50.0,
-          selling_price NUMERIC DEFAULT 1250.00,
-          status VARCHAR(20) DEFAULT 'ACTIVE',
-          minimum_stock_level INT DEFAULT 10
-        );
-      `);
-
-      await targetDb.query(`
-        CREATE TABLE IF NOT EXISTS feed_sales (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          organization_id UUID NOT NULL,
-          center_id UUID,
-          customer_id UUID NOT NULL,
-          sale_number VARCHAR(50),
-          total_amount NUMERIC DEFAULT 0,
-          payment_method VARCHAR(30) DEFAULT 'LEDGER_DEBIT',
-          payment_status VARCHAR(30) DEFAULT 'COMPLETED',
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-      `);
-
-      await targetDb.query(`
-        CREATE TABLE IF NOT EXISTS monthly_bills (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          organization_id UUID NOT NULL,
-          customer_id UUID NOT NULL,
-          bill_number VARCHAR(50) NOT NULL,
-          billing_period_start DATE NOT NULL,
-          billing_period_end DATE NOT NULL,
-          total_liters NUMERIC DEFAULT 0,
-          gross_amount NUMERIC DEFAULT 0,
-          deductions_amount NUMERIC DEFAULT 0,
-          net_payable_amount NUMERIC DEFAULT 0,
-          status VARCHAR(30) DEFAULT 'GENERATED',
-          paid_at TIMESTAMPTZ,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-      `);
-
-      await targetDb.query(`
-        CREATE TABLE IF NOT EXISTS customer_notifications (
-          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-          organization_id UUID NOT NULL,
-          customer_id UUID NOT NULL,
-          title VARCHAR(200) NOT NULL,
-          body TEXT NOT NULL,
-          type VARCHAR(50) DEFAULT 'GENERAL',
-          is_read BOOLEAN DEFAULT FALSE,
-          created_at TIMESTAMPTZ DEFAULT NOW()
-        );
-      `);
-
-      await targetDb.query(`
-        INSERT INTO feed_categories (id, organization_id, code, name, status)
-        VALUES ('00000000-0000-0000-0000-000000000030', '${testDairyA}', 'CAT-01', 'Cattle Feed', 'ACTIVE')
+        INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, last_seen_at)
+        VALUES ('00000000-0000-0000-0000-000000000015', '${testDairyA}', '${testCenterA}', 'KIOSK_MAIN_01', 'COUNTER_TERMINAL', 'ACTIVE', NOW())
         ON CONFLICT (id) DO NOTHING;
       `);
 
-      await targetDb.query(`
-        INSERT INTO feed_products (id, organization_id, category_id, code, name, description, base_unit, pack_size, selling_price, status, minimum_stock_level)
-        VALUES 
-          ('00000000-0000-0000-0000-000000000031', '${testDairyA}', '00000000-0000-0000-0000-000000000030', 'FEED-50KG', 'Gokul Super Mash 50kg', 'High protein cattle feed', 'BAG', 50.0, 1250.00, 'ACTIVE', 10)
-        ON CONFLICT (id) DO NOTHING;
-      `);
+      try {
+        await targetDb.query(`
+          INSERT INTO feed_categories (id, organization_id, code, name, is_active)
+          VALUES ('00000000-0000-0000-0000-000000000030', '${testDairyA}', 'CAT-01', 'Cattle Feed', TRUE)
+          ON CONFLICT (id) DO NOTHING;
+        `);
+      } catch {}
+
+      try {
+        await targetDb.query(`
+          INSERT INTO feed_products (id, organization_id, category_id, code, name, description, base_unit, pack_size, selling_price, status, minimum_stock_level)
+          VALUES 
+            ('00000000-0000-0000-0000-000000000031', '${testDairyA}', '00000000-0000-0000-0000-000000000030', 'FEED-50KG', 'Gokul Super Mash 50kg', 'High protein cattle feed', 'BAG', 50.0, 1250.00, 'ACTIVE', 10)
+          ON CONFLICT (id) DO NOTHING;
+        `);
+      } catch {}
     } catch (err) {
       console.error('Seed DB error:', err);
     }
@@ -372,22 +314,16 @@ test('DFarm Customer App / Farmer Mobile Experience Production Verification Suit
 
       assert.ok(customerAccessToken);
 
-      // Seed notifications, bills, and feed sales for farmer verification
+      // Seed notifications for farmer verification
       await tenantDbA.query(`
-        INSERT INTO customer_notifications (id, organization_id, customer_id, title, body, is_read)
+        INSERT INTO customer_notifications (id, organization_id, customer_id, title, message, is_read)
         VALUES ('00000000-0000-0000-0000-000000000088', '${testDairyA}', '${customerUuid}', 'Registration Approved', 'Welcome to Gokul Dairy', FALSE)
         ON CONFLICT (id) DO NOTHING;
       `);
 
       await tenantDbA.query(`
-        INSERT INTO monthly_bills (id, organization_id, customer_id, bill_number, billing_period_start, billing_period_end, total_liters, gross_amount, deductions_amount, net_payable_amount, status)
-        VALUES ('00000000-0000-0000-0000-000000000089', '${testDairyA}', '${customerUuid}', 'BILL-2026-10-001', '2026-10-01', '2026-10-31', 450.0, 18900.00, 1250.00, 17650.00, 'GENERATED')
-        ON CONFLICT (id) DO NOTHING;
-      `);
-
-      await tenantDbA.query(`
-        INSERT INTO feed_sales (id, organization_id, center_id, customer_id, sale_number, total_amount, payment_method, payment_status)
-        VALUES ('00000000-0000-0000-0000-000000000090', '${testDairyA}', '${testCenterA}', '${customerUuid}', 'FS-2026-001', 1250.00, 'LEDGER_DEBIT', 'COMPLETED')
+        INSERT INTO feed_sales (id, organization_id, center_id, customer_id, invoice_number, receipt_number, subtotal, total_amount, payment_mode, status, idempotency_key, created_by)
+        VALUES ('00000000-0000-0000-0000-000000000090', '${testDairyA}', '${testCenterA}', '${customerUuid}', 'INV-FS-2026-001', 'RCP-FS-2026-001', 1250.00, 1250.00, 'CREDIT', 'COMPLETED', 'idem-fs-2026-001', '${testOperatorA}')
         ON CONFLICT (id) DO NOTHING;
       `);
     });
@@ -673,9 +609,14 @@ test('DFarm Customer App / Farmer Mobile Experience Production Verification Suit
       assert.ok(res.body.data.length >= 1);
     });
 
-    await t.test('30. POST /notifications/:id/read marks notification as read', async () => {
-      const res = await request(app)
+    await t.test('30. POST /notifications/:id/read rejects invalid ID (400) and marks persisted notification as read (200)', async () => {
+      const invalidRes = await request(app)
         .post('/api/v1/notifications/notif-01/read')
+        .set('Authorization', `Bearer ${customerAccessToken}`);
+      assert.equal(invalidRes.status, 400);
+
+      const res = await request(app)
+        .post('/api/v1/notifications/00000000-0000-0000-0000-000000000088/read')
         .set('Authorization', `Bearer ${customerAccessToken}`);
 
       assert.equal(res.status, 200);

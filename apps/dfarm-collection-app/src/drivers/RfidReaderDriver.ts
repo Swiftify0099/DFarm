@@ -80,6 +80,10 @@ export class RfidReaderDriver {
     return typeof navigator !== 'undefined' && 'serial' in navigator
   }
 
+  public isConnected(): boolean {
+    return Boolean((this.serialPort && this.isSerialReading) || this.isListeningKeyboard)
+  }
+
   public async connectSerial(baudRate = 9600): Promise<boolean> {
     if (!this.isWebSerialSupported()) {
       return false

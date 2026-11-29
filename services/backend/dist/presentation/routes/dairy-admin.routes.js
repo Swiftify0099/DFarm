@@ -198,14 +198,6 @@ dairyAdminRoutes.post('/events/ticket', authenticate, async (req, res) => {
     });
 });
 dairyAdminRoutes.get('/events', authenticateSseStream, async (req, res) => {
-    const tenant = await resolveStrictTenantContext(req, res);
-    if (!tenant)
-        return;
-    const { organizationId, tenantDb } = tenant;
-    const requestedCenter = req.query['centerId'];
-    const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
-    if (centerId === false)
-        return;
     const requestOrigin = req.headers.origin;
     if (requestOrigin && !isOriginAllowed(requestOrigin)) {
         res.status(403).json({
@@ -215,6 +207,14 @@ dairyAdminRoutes.get('/events', authenticateSseStream, async (req, res) => {
         });
         return;
     }
+    const tenant = await resolveStrictTenantContext(req, res);
+    if (!tenant)
+        return;
+    const { organizationId, tenantDb } = tenant;
+    const requestedCenter = req.query['centerId'];
+    const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
+    if (centerId === false)
+        return;
     // Set mandatory SSE headers
     const sseHeaders = {
         'Content-Type': 'text/event-stream',

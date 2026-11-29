@@ -1,6 +1,7 @@
 import { Customer } from '../../domain/entities/Customer.js';
 import { DomainValidationError, ForbiddenError, ForbiddenTenantError } from '../../domain/errors/index.js';
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
+import { encryptBeneficiaryBankAccount, isEncryptedBankAccountEnvelope, resolveBeneficiaryBankMask, } from '../../modules/payments/beneficiary-bank-account.js';
 export class PostgresCustomerRepository {
     mapRowToCustomer(row, categories, faceEnrolled) {
         const defaultCats = Array.isArray(categories) && categories.length > 0
@@ -25,9 +26,14 @@ export class PostgresCustomerRepository {
             balanceDue: Number(row.balance_due || 0),
             isDeleted: Boolean(row.is_deleted),
             deletionReason: row.deletion_reason || undefined,
-            bankDetails: row.bank_account_number ? {
+            bankDetails: row.bank_account_number || row.bank_account_mask ? {
                 bankName: row.bank_name,
                 accountNumber: row.bank_account_number,
+                accountNumberMask: resolveBeneficiaryBankMask({
+                    storedMask: row.bank_account_mask,
+                    storedAccount: row.bank_account_number,
+                    allowDecryptFallback: false,
+                }) || undefined,
                 ifscCode: row.bank_ifsc_code,
                 accountHolderName: row.bank_account_holder_name || row.full_name,
             } : undefined,
@@ -52,6 +58,7 @@ export class PostgresCustomerRepository {
         c.is_deleted,
         c.bank_name,
         c.bank_account_number,
+        c.bank_account_mask,
         c.bank_ifsc_code,
         c.bank_account_holder_name,
         c.deletion_reason,
@@ -288,13 +295,33 @@ export class PostgresCustomerRepository {
             if (String(centerCheck.rows[0].status || '').toUpperCase() !== 'ACTIVE') {
                 throw new DomainValidationError(`Collection center '${customer.centerId}' is inactive.`, 'INACTIVE_CENTER');
             }
+            let storedBankAccount = null;
+            let storedBankMask = customer.bankDetails?.accountNumberMask || null;
+            const rawBankAccount = customer.bankDetails?.accountNumber?.trim();
+            if (rawBankAccount) {
+                if (isEncryptedBankAccountEnvelope(rawBankAccount)) {
+                    storedBankAccount = rawBankAccount;
+                    storedBankMask =
+                        storedBankMask ||
+                            resolveBeneficiaryBankMask({
+                                storedMask: customer.bankDetails?.accountNumberMask,
+                                storedAccount: rawBankAccount,
+                                allowDecryptFallback: true,
+                            });
+                }
+                else {
+                    const encrypted = encryptBeneficiaryBankAccount(rawBankAccount, customer.fullName);
+                    storedBankAccount = encrypted.encryptedAccount;
+                    storedBankMask = encrypted.mask;
+                }
+            }
             const upsertCustomerSql = `
         INSERT INTO customers (
           id, organization_id, primary_center_id, farmer_code, full_name,
           normalized_mobile_number, status, registration_status,
-          bank_name, bank_account_number, bank_ifsc_code, bank_account_holder_name,
+          bank_name, bank_account_number, bank_account_mask, bank_ifsc_code, bank_account_holder_name,
           deletion_reason, global_customer_id, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW())
         ON CONFLICT (id) DO UPDATE SET
           primary_center_id = EXCLUDED.primary_center_id,
           farmer_code = EXCLUDED.farmer_code,
@@ -304,6 +331,7 @@ export class PostgresCustomerRepository {
           registration_status = EXCLUDED.registration_status,
           bank_name = EXCLUDED.bank_name,
           bank_account_number = EXCLUDED.bank_account_number,
+          bank_account_mask = EXCLUDED.bank_account_mask,
           bank_ifsc_code = EXCLUDED.bank_ifsc_code,
           bank_account_holder_name = EXCLUDED.bank_account_holder_name,
           deletion_reason = EXCLUDED.deletion_reason,
@@ -320,7 +348,8 @@ export class PostgresCustomerRepository {
                 customer.status,
                 customer.registrationStatus,
                 customer.bankDetails?.bankName || null,
-                customer.bankDetails?.accountNumber || null,
+                storedBankAccount,
+                storedBankMask,
                 customer.bankDetails?.ifscCode || null,
                 customer.bankDetails?.accountHolderName || customer.fullName,
                 customer.rejectionReason || null,

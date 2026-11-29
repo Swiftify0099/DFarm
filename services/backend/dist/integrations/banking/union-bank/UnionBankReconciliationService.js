@@ -27,7 +27,7 @@
 // ==============================================================================
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../../shared/errors/app-error.js';
 import { logger } from '../../../shared/logger/index.js';
-import { flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from '../../../modules/payments/tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from '../../../modules/payments/tenant-payment-context.js';
 import { payoutService } from '../../../modules/payments/payout.service.js';
 import { UnionBankResponseParser } from './UnionBankResponseParser.js';
 import { NotificationEventType } from '@dfarm/shared-types';
@@ -105,6 +105,7 @@ export class UnionBankReconciliationService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const deferredNotifications = [];
         const txResult = await tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             // 1. Lock the payment batch first inside the tenant transaction
             const batchRes = await client.query(`SELECT id, organization_id, center_id, batch_number, bank_batch_reference, status
          FROM payment_batches

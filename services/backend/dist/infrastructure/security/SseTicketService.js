@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { UnauthorizedError, ForbiddenError } from '../../domain/errors/index.js';
 import { db } from '../database/PostgresPool.js';
+import { validateKeyEntropyAndByteLength } from '../../config/env.js';
 export class SseTicketService {
     static instance;
     secret;
@@ -13,10 +14,16 @@ export class SseTicketService {
     isPurgingTickets = false;
     inFlightBackgroundWork = new Set();
     constructor(secret) {
-        this.secret =
-            secret ||
-                process.env['JWT_SECRET'] ||
-                'super-secret-jwt-token-with-at-least-32-characters-long';
+        const resolved = secret ||
+            process.env['JWT_SECRET'] ||
+            'super-secret-jwt-token-with-at-least-32-characters-long';
+        if (process.env['NODE_ENV'] === 'production' && !secret) {
+            if (!process.env['JWT_SECRET'] || resolved === 'super-secret-jwt-token-with-at-least-32-characters-long') {
+                throw new Error('CRITICAL: Production JWT_SECRET must be explicitly configured for SSE ticket signing.');
+            }
+            validateKeyEntropyAndByteLength(resolved, 'JWT_SECRET');
+        }
+        this.secret = resolved;
         // Ensure redemptions table exists in database
         this.ensureRedemptionTable().catch(() => { });
         // Periodically purge expired tickets from replay cache and database (every 60 seconds)
@@ -51,14 +58,27 @@ export class SseTicketService {
             return;
         const work = (async () => {
             try {
+                try {
+                    await db.query(`SELECT 1 FROM sse_ticket_redemptions LIMIT 0;`);
+                    this.tableInitialized = true;
+                    return;
+                }
+                catch {
+                    // Table not yet provisioned; bootstrap individually
+                }
                 await db.query(`
           CREATE TABLE IF NOT EXISTS sse_ticket_redemptions (
-            jti VARCHAR(64) PRIMARY KEY,
+            jti VARCHAR(64) NOT NULL,
             user_id UUID,
             organization_id UUID,
             expires_at TIMESTAMPTZ NOT NULL,
             redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
+        `);
+                await db.query(`
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_sse_ticket_redemptions_pk ON sse_ticket_redemptions (jti);
+        `);
+                await db.query(`
           CREATE INDEX IF NOT EXISTS idx_sse_ticket_redemptions_exp ON sse_ticket_redemptions (expires_at);
         `);
                 this.tableInitialized = true;

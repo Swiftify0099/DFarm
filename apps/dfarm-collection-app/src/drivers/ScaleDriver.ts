@@ -29,6 +29,10 @@ export class ScaleDriver {
     return typeof navigator !== 'undefined' && 'serial' in navigator
   }
 
+  public isConnected(): boolean {
+    return Boolean(this.serialPort && this.isReading)
+  }
+
   public getLastReading(): ScaleReading | null {
     return this.lastReading
   }

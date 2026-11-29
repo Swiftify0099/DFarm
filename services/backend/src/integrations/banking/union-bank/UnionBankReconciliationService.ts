@@ -37,6 +37,7 @@ import {
 import { logger } from '../../../shared/logger/index.js';
 import type { AuthContext } from '../../../middleware/authenticate.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   flushDeferredNotifications,
   getStrictPaymentTenantDb,
   recomputeBatchAggregatesInTransaction,
@@ -200,6 +201,8 @@ export class UnionBankReconciliationService {
     const deferredNotifications: DeferredNotification[] = [];
 
     const txResult = await tenantDb.withTransaction<ReconciliationResult>(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       // 1. Lock the payment batch first inside the tenant transaction
       const batchRes = await client.query<{
         id: string;

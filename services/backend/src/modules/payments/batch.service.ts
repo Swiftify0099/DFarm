@@ -29,6 +29,7 @@ import {
   resolveBeneficiaryBankMask,
 } from './beneficiary-bank-account.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   flushDeferredNotifications,
   getStrictPaymentTenantDb,
   recomputeBatchAggregatesInTransaction,
@@ -93,6 +94,8 @@ export class BatchService {
 
     try {
       return await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         // 1. Idempotency Check inside tenant DB
         const existing = await client.query<any>(
           `SELECT * FROM payment_batches WHERE idempotency_key = $1 AND organization_id = $2;`,
@@ -429,6 +432,8 @@ export class BatchService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const res = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',
         [batchId]
@@ -488,6 +493,8 @@ export class BatchService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const res = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',
         [batchId]
@@ -568,6 +575,8 @@ export class BatchService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const res = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',
         [batchId]
@@ -720,6 +729,8 @@ export class BatchService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const custRes = await client.query<any>(
         'SELECT * FROM customers WHERE id = $1 FOR UPDATE;',
         [customerId]
@@ -809,6 +820,8 @@ export class BatchService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const res = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',
         [batchId]
@@ -870,6 +883,8 @@ export class BatchService {
     const deferredNotifications: DeferredNotification[] = [];
 
     const outcome = await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const batchRes = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',
         [batchId]

@@ -9,6 +9,7 @@ import {
 import type { AuthContext } from '../../middleware/authenticate.js';
 import { formatPaymentReceipt } from './payment-receipt-formatter.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
   resolveOperationalOrganizationId,
 } from './tenant-payment-context.js';
@@ -48,6 +49,8 @@ export class ReceiptService {
 
     try {
       return await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         try {
           const res = await client.query(
             `SELECT public.create_customer_receipt(
@@ -112,6 +115,8 @@ export class ReceiptService {
 
     try {
       return await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         const lockRes = await client.query<{ organization_id: string }>(
           `SELECT organization_id FROM customer_receipts WHERE id = $1 FOR UPDATE;`,
           [receiptId]

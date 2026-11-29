@@ -28,6 +28,7 @@ export interface CustomerProps {
   bankDetails?: {
     bankName?: string;
     accountNumber?: string;
+    accountNumberMask?: string;
     ifscCode?: string;
     accountHolderName?: string;
   };

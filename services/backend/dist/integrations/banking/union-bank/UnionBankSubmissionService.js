@@ -25,7 +25,7 @@ import crypto from 'node:crypto';
 import { AppError, BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../../shared/errors/app-error.js';
 import { logger } from '../../../shared/logger/index.js';
 import { createLegacyPlaintextTracker, decryptStoredBankAccountFailClosed, } from '../../../modules/payments/beneficiary-bank-account.js';
-import { getStrictPaymentTenantDb, maskAccountNumber, resolveOperationalOrganizationId, } from '../../../modules/payments/tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, maskAccountNumber, resolveOperationalOrganizationId, } from '../../../modules/payments/tenant-payment-context.js';
 import { UnionBankFileGenerator } from './UnionBankFileGenerator.js';
 import { UnionBankApiClient } from './UnionBankApiClient.js';
 import { UnionBankValidator } from './UnionBankValidator.js';
@@ -80,6 +80,7 @@ export class UnionBankSubmissionService {
         // PHASE 1 TX: Validate, Lock, Check Idempotency & Persist Submission Intent
         // =========================================================================
         const phase1 = await tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             // 1. Lock payment batch row inside tenant DB
             const batchRes = await client.query(`SELECT *
          FROM payment_batches

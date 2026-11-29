@@ -4,6 +4,7 @@ import { tenantDbManager, IDatabaseClient } from '../../infrastructure/database/
 import { ValidationError, ForbiddenError } from '../../shared/errors/app-error.js';
 import { normalizeE164Phone } from '../../shared/utils/phone.js';
 import { logger } from '../../shared/logger/index.js';
+import { encryptBeneficiaryBankAccount } from '../payments/beneficiary-bank-account.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CUSTOMER_ROLES = new Set(['FARMER_CUSTOMER', 'GUEST_FARMER', 'CUSTOMER']);
@@ -328,14 +329,25 @@ export class SyncService {
               continue;
             }
 
-            // 4. Insert Customer
+            // 4. Insert Customer (encrypt bank account FAIL-CLOSED if supplied)
+            let syncedBankAccountNumber: string | null = null;
+            let syncedBankAccountMask: string | null = null;
+            if (payload.bankAccountNumber && String(payload.bankAccountNumber).trim()) {
+              const encryptedBank = encryptBeneficiaryBankAccount(
+                String(payload.bankAccountNumber),
+                fullName
+              );
+              syncedBankAccountNumber = encryptedBank.encryptedAccount;
+              syncedBankAccountMask = encryptedBank.mask;
+            }
+
             await client.query(
               `INSERT INTO customers (
                  id, organization_id, primary_center_id, farmer_code, full_name,
                  normalized_mobile_number, status, registration_status,
-                 bank_name, bank_account_number, bank_ifsc_code, bank_account_holder_name,
+                 bank_name, bank_account_number, bank_account_mask, bank_ifsc_code, bank_account_holder_name,
                  created_at, updated_at
-               ) VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', 'COMPLETED', $7, $8, $9, $10, NOW(), NOW());`,
+               ) VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE', 'COMPLETED', $7, $8, $9, $10, $11, NOW(), NOW());`,
               [
                 entityId,
                 authoritativeOrgId,
@@ -344,7 +356,8 @@ export class SyncService {
                 fullName,
                 normMobile,
                 payload.bankName || null,
-                payload.bankAccountNumber || null,
+                syncedBankAccountNumber,
+                syncedBankAccountMask,
                 payload.bankIfscCode || null,
                 payload.bankAccountHolderName || null,
               ]

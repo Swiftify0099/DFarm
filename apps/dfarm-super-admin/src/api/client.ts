@@ -1,4 +1,3 @@
-import { mockBackend } from '@/services/mockBackend'
 import type {
   DairyTenant,
   CreateDairyPayload,
@@ -54,11 +53,13 @@ export const getApiBaseUrl = (): string => {
 
 const getApiRoot = getApiBaseUrl
 
+const SUPER_ADMIN_SESSION_KEY = 'dfarm_super_admin_session'
+
 // Authenticated headers helper
 const getAuthHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   try {
-    const stored = localStorage.getItem('dfarm_super_admin_session')
+    const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
     if (stored) {
       const session = JSON.parse(stored)
       if (session?.token) {
@@ -72,7 +73,7 @@ const getAuthHeaders = (): Record<string, string> => {
 // Resilient fast fetch with environment-aware timeouts (fast abort in tests, generous in production)
 const globalProc = (globalThis as any).process
 const isTestEnv = typeof globalProc !== 'undefined' && (globalProc?.env?.NODE_ENV === 'test' || Boolean(globalProc?.env?.VITEST))
-const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isTestEnv ? 400 : 8000): Promise<Response> => {
+const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isTestEnv ? 400 : 10000): Promise<Response> => {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
@@ -85,13 +86,33 @@ const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isT
   }
 }
 
+async function fetchJsonOrThrow(url: string, options: RequestInit = {}, fallbackError = 'Request failed'): Promise<any> {
+  const res = await safeFetch(url, options)
+  const body = await res.json().catch(() => null)
+  if (!res.ok) {
+    const msg =
+      body?.error?.message ||
+      (typeof body?.error === 'string' ? body.error : undefined) ||
+      body?.message ||
+      `${fallbackError} (${res.status})`
+    const err: any = new Error(msg)
+    if (body?.data) {
+      err.data = body.data
+      if (body.data.existingDairyId) err.existingDairyId = body.data.existingDairyId
+      if (body.data.existingDairyCode) err.existingDairyCode = body.data.existingDairyCode
+    }
+    throw err
+  }
+  return body
+}
+
 export const apiClient = {
   // ============================================================================
   // 1. Authentication & Session
   // ============================================================================
   async requestOtp(payload: RequestOtpPayload): Promise<RequestOtpResponse> {
     const apiRoot = getApiRoot()
-    const res = await fetch(`${apiRoot}/auth/admin/otp/request`, {
+    const res = await safeFetch(`${apiRoot}/auth/admin/otp/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mobileNumber: payload.mobile }),
@@ -103,15 +124,15 @@ export const apiClient = {
     return {
       success: true,
       message: data.message || `OTP dispatched to +91 ${payload.mobile}`,
-      requestId: 'real-' + Date.now(),
-      expiresInSeconds: 300,
+      requestId: data.requestId || 'otp-' + Date.now(),
+      expiresInSeconds: Number(data.expiresInSeconds || 300),
       devOtpHint: data.previewOtp,
     }
   },
 
   async verifyOtp(payload: VerifyOtpPayload): Promise<SuperAdminSession> {
     const apiRoot = getApiRoot()
-    const res = await fetch(`${apiRoot}/auth/admin/otp/verify`, {
+    const res = await safeFetch(`${apiRoot}/auth/admin/otp/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mobileNumber: payload.mobile, otp: payload.otp }),
@@ -120,144 +141,134 @@ export const apiClient = {
     if (!res.ok) {
       throw new Error(data.message || data.error || 'Invalid or expired OTP')
     }
+    if (!data?.token || !data?.user?.id) {
+      throw new Error('Authentication server returned an incomplete Super Admin session payload.')
+    }
 
     const session: SuperAdminSession = {
-      token: data.token || 'jwt-session-token',
+      token: data.token,
       user: {
-        id: data.user?.id || 'admin-001',
-        fullName: data.user?.fullName || data.user?.name || 'Pankaj Popat Yewale',
-        mobile: payload.mobile,
-        email: data.user?.email || 'pankaj.yewale@dfarm.in',
-        roleTitle: 'Chief Platform Administrator',
-        permissions: [
-          'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
-          'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
-          'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-          'support:access', 'platform:admin',
-        ],
-        status: 'active',
-        createdAt: data.user?.createdAt || new Date().toISOString(),
+        id: data.user.id,
+        fullName: data.user.fullName || data.user.name || '',
+        mobile: data.user.mobile || payload.mobile,
+        email: data.user.email || '',
+        roleTitle: data.user.roleTitle || 'Platform Administrator',
+        permissions: Array.isArray(data.user.permissions)
+          ? data.user.permissions
+          : [
+              'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
+              'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
+              'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
+              'support:access', 'platform:admin',
+            ],
+        status: data.user.status || 'active',
+        createdAt: data.user.createdAt || new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       },
-      expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      expiresAt: data.expiresAt || new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
     }
 
     try {
-      localStorage.setItem('dfarm_super_admin_session', JSON.stringify(session))
+      localStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(session))
     } catch {}
     return session
   },
 
   async getActiveSession(): Promise<SuperAdminSession | null> {
     try {
-      const stored = localStorage.getItem('dfarm_super_admin_session')
+      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
       if (stored) {
         const session = JSON.parse(stored) as SuperAdminSession
-        if (new Date(session.expiresAt) > new Date()) {
+        if (session?.token && session?.expiresAt && new Date(session.expiresAt) > new Date()) {
           return session
         }
+        localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
       }
     } catch {}
-    return mockBackend.getActiveSession()
+    return null
   },
 
   async logout(): Promise<void> {
+    const authHeaders = getAuthHeaders()
     try {
-      localStorage.removeItem('dfarm_super_admin_session')
+      localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
     } catch {}
-    mockBackend.logout()
+    if (authHeaders['Authorization']) {
+      try {
+        await safeFetch(`${getApiRoot()}/auth/logout`, {
+          method: 'POST',
+          headers: authHeaders,
+        })
+      } catch {}
+    }
   },
 
   async getPlatformUsers(): Promise<SuperAdminUser[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/users`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getPlatformUsers()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/users`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform administrators'
+    )
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid platform users response from backend')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 2. Dashboard KPI Metrics & Analytics
   // ============================================================================
   async getDashboardMetrics(): Promise<DashboardMetrics> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/dashboard/metrics`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getDashboardMetrics()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/dashboard/metrics`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform dashboard metrics'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Invalid dashboard metrics response from backend')
+    }
+    return body.data
   },
 
   async getGlobalAnalytics(): Promise<GlobalAnalytics> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/dashboard/analytics`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getGlobalAnalytics()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/dashboard/analytics`,
+      { headers: getAuthHeaders() },
+      'Failed to load global analytics'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Invalid global analytics response from backend')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 3. Dairy Tenants Management & Provisioning
   // ============================================================================
   async getDairies(params?: DairyListQuery): Promise<DairyTenant[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (params?.search) query.set('search', params.search)
-      if (params?.status) query.set('status', params.status)
-      if (params?.state) query.set('state', params.state)
+    const query = new URLSearchParams()
+    if (params?.search) query.set('search', params.search)
+    if (params?.status) query.set('status', params.status)
+    if (params?.state) query.set('state', params.state)
 
-      const url = `${apiRoot}/dairies${query.toString() ? '?' + query.toString() : ''}`
-      const res = await safeFetch(url, { headers: getAuthHeaders() })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          mockBackend.syncDairiesFromBackend(body.data)
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getDairies(params)
+    const url = `${getApiRoot()}/dairies${query.toString() ? '?' + query.toString() : ''}`
+    const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch dairy tenants')
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid dairy tenants response from backend')
+    }
+    return body.data
   },
 
   async getDairyById(id: string): Promise<DairyTenant> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(id)}`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    const dairy = mockBackend.getDairyById(id)
-    if (!dairy) throw new Error(`Dairy tenant with ID "${id}" was not found.`)
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(id)}`,
+      { headers: getAuthHeaders() },
+      `Failed to fetch dairy tenant "${id}"`
+    )
+    const dairy = body?.data || body?.dairy
+    if (!body?.success || !dairy) {
+      throw new Error(body?.error || `Dairy tenant with ID "${id}" was not found.`)
+    }
     return dairy
   },
 
@@ -273,476 +284,382 @@ export const apiClient = {
       pincode?: string
       villageLocality?: string
     },
-    actor?: SuperAdminUser
+    _actor?: SuperAdminUser
   ): Promise<DairyTenant> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(dairyId)}/location`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/location`,
+      {
         method: 'PATCH',
         headers: getAuthHeaders(),
         body: JSON.stringify(locationData),
-      })
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}))
-        if (errData.error) throw new Error(errData.error)
-      } else {
-        const body = await res.json()
-        if (body.success && body.dairy) {
-          return body.dairy
-        }
-      }
-    } catch (err: any) {
-      if (err.message && !err.message.includes('fetch') && !err.message.includes('network')) {
-        throw err
-      }
+      },
+      'Failed to update dairy location'
+    )
+    const updated = body?.dairy || body?.data
+    if (!body?.success || !updated) {
+      throw new Error(body?.error || 'Backend did not return updated dairy location')
     }
-    return mockBackend.updateDairyLocation(dairyId, locationData, actor)
+    return updated
   },
 
   async createDairy(
     payload: CreateDairyPayload & { bankDetails?: { bankName: string; accountNumber: string; ifscCode: string; accountHolderName: string } },
-    actor: SuperAdminUser
+    _actor: SuperAdminUser
   ): Promise<{ dairy: DairyTenant; admin: DairyAdminAccount; inviteLink: string }> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          const mockResult = await mockBackend.createDairy(payload, actor)
-          mockResult.inviteLink = body.data.activationLink || body.data.inviteLink || mockResult.inviteLink
-          if (body.data.id || body.data.dairy?.id) {
-            mockResult.dairy.id = body.data.id || body.data.dairy?.id
-          }
-          if (body.data.dairy?.code || body.data.code) {
-            mockResult.dairy.code = body.data.dairy?.code || body.data.code
-            mockResult.admin.dairyCode = body.data.dairy?.code || body.data.code
-          }
-          if (body.data.admin?.id) {
-            mockResult.admin.id = body.data.admin.id
-            mockResult.admin.dairyId = mockResult.dairy.id
-            mockResult.dairy.primaryAdminId = body.data.admin.id
-          }
-
-          mockBackend.syncDairiesFromBackend([mockResult.dairy])
-          return mockResult
-        }
-      } else {
-        const errData = await res.json().catch(() => ({}))
-        if (errData.error) {
-          const err: any = new Error(errData.error)
-          if (errData.data) {
-            err.data = errData.data
-            err.existingDairyId = errData.data.existingDairyId
-            err.existingDairyCode = errData.data.existingDairyCode
-          }
-          throw err
-        }
-      }
-    } catch (err: any) {
-      if (err.message && !err.message.includes('fetch') && !err.message.includes('network')) {
-        throw err
-      }
+      },
+      'Failed to create dairy tenant'
+    )
+    if (!body?.success || !body.data?.dairy || !body.data?.admin) {
+      throw new Error(body?.error || 'Backend returned incomplete dairy creation response')
     }
-    return mockBackend.createDairy(payload, actor)
+    return {
+      dairy: body.data.dairy,
+      admin: body.data.admin,
+      inviteLink: body.data.activationLink || body.data.inviteLink || '',
+    }
   },
 
   async retryTenantProvisioning(dairyId: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(dairyId)}/retry-provisioning`, {
+    return fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/retry-provisioning`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
-      })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        throw new Error(body.error || 'Failed to retry tenant database provisioning.')
-      }
-      return body
-    } catch (err: any) {
-      throw err
-    }
+      },
+      'Failed to retry tenant database provisioning.'
+    )
   },
 
   async suspendDairy(payload: SuspendDairyPayload, actor: SuperAdminUser): Promise<DairyTenant> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(payload.dairyId)}/suspend`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/suspend`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ reason: payload.reason, actorId: actor.id }),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          const updated = mockBackend.suspendDairy(payload, actor)
-          return updated
-        }
-      }
-    } catch {}
-    return mockBackend.suspendDairy(payload, actor)
+      },
+      'Failed to suspend dairy tenant'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm dairy suspension')
+    }
+    return body.data
   },
 
   async reactivateDairy(payload: ReactivateDairyPayload, actor: SuperAdminUser): Promise<DairyTenant> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(payload.dairyId)}/reactivate`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/reactivate`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ reason: payload.reason, actorId: actor.id }),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          const updated = mockBackend.reactivateDairy(payload, actor)
-          return updated
-        }
-      }
-    } catch {}
-    return mockBackend.reactivateDairy(payload, actor)
+      },
+      'Failed to reactivate dairy tenant'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm dairy reactivation')
+    }
+    return body.data
   },
 
-  async updateDairyConfig(payload: UpdateDairyConfigPayload, actor: SuperAdminUser): Promise<DairyTenant> {
-    return mockBackend.updateDairyConfig(payload, actor)
+  async updateDairyConfig(_payload: UpdateDairyConfigPayload, _actor: SuperAdminUser): Promise<DairyTenant> {
+    throw new Error('Dairy configuration persistence endpoint is not enabled on the backend.')
   },
 
   async deprovisionDairy(
     payload: { dairyId: string; confirmDairyCode: string; reason: string },
     actor: SuperAdminUser
   ): Promise<{ success: boolean; message: string }> {
-    const apiRoot = getApiRoot()
-    const res = await fetch(`${apiRoot}/dairies/${encodeURIComponent(payload.dairyId)}/deprovision`, {
-      method: 'DELETE',
-      headers: {
-        ...getAuthHeaders(),
-        'Content-Type': 'application/json',
+    return fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/deprovision`,
+      {
+        method: 'DELETE',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          confirmDairyCode: payload.confirmDairyCode,
+          reason: payload.reason,
+          actorId: actor.id,
+        }),
       },
-      body: JSON.stringify({
-        confirmDairyCode: payload.confirmDairyCode,
-        reason: payload.reason,
-        actorId: actor.id,
-      }),
-    })
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}))
-      throw new Error(errBody.error || `Failed to deprovision dairy (${res.status})`)
-    }
-    return await res.json()
+      'Failed to deprovision dairy'
+    )
   },
 
   // ============================================================================
   // 4. Primary Dairy Admin Accounts
   // ============================================================================
   async getAdmins(params?: AdminListQuery): Promise<DairyAdminAccount[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (params?.search) query.set('search', params.search)
-      if (params?.dairyId) query.set('dairyId', params.dairyId)
-      if (params?.status) query.set('status', params.status)
+    const query = new URLSearchParams()
+    if (params?.search) query.set('search', params.search)
+    if (params?.dairyId) query.set('dairyId', params.dairyId)
+    if (params?.status) query.set('status', params.status)
 
-      const url = `${apiRoot}/super-admin/admins${query.toString() ? '?' + query.toString() : ''}`
-      const res = await fetch(url, { headers: getAuthHeaders() })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getAdmins(params)
+    const url = `${getApiRoot()}/super-admin/admins${query.toString() ? '?' + query.toString() : ''}`
+    const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to load dairy administrators')
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid dairy administrators response from backend')
+    }
+    return body.data
   },
 
-  async resendInvitation(payload: ResendInvitationPayload, actor: SuperAdminUser): Promise<DairyAdminAccount> {
-    try {
-      const apiRoot = getApiRoot()
-      await fetch(`${apiRoot}/dairies/invitations/resend`, {
+  async resendInvitation(payload: ResendInvitationPayload, _actor: SuperAdminUser): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/invitations/resend`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ adminId: payload.adminId }),
-      })
-    } catch {}
-    return mockBackend.resendInvitation(payload, actor)
+      },
+      'Failed to resend invitation'
+    )
+    return body?.data || body
   },
 
-  async transferPrimaryAdmin(payload: TransferAdminPayload, actor: SuperAdminUser): Promise<{ dairy: DairyTenant; newAdmin: DairyAdminAccount }> {
-    return mockBackend.transferPrimaryAdmin(payload, actor)
+  async transferPrimaryAdmin(_payload: TransferAdminPayload, _actor: SuperAdminUser): Promise<{ dairy: DairyTenant; newAdmin: DairyAdminAccount }> {
+    throw new Error('Primary administrator transfer endpoint is not enabled on the backend.')
   },
 
   // ============================================================================
   // 5. Activation Workflow
   // ============================================================================
-  async getActivationLink(dairyId: string, adminId?: string) {
-    return mockBackend.getActivationLink(dairyId, adminId)
+  async getActivationLink(_dairyId: string, _adminId?: string): Promise<{ inviteLink: string; rawToken: string }> {
+    throw new Error('Existing activation tokens are hashed at rest and cannot be retrieved. Use Resend Invitation to generate a fresh single-use link.')
   },
 
   async validateActivationToken(token?: string, dairyCode?: string) {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (token) query.set('token', token)
-      if (dairyCode) query.set('dairyCode', dairyCode)
-      const res = await safeFetch(`${apiRoot}/dairies/invitations/validate?${query.toString()}`)
-      const body = await res.json().catch(() => null)
-      if (res.ok && body && (body.code === 'VALID' || body.data)) {
-        return body
-      }
-      if (res.status === 400 && body && (body.code === 'ALREADY_CONSUMED' || body.code === 'INVITATION_REVOKED' || body.code === 'INVITATION_EXPIRED')) {
-        return body
-      }
-    } catch {}
-    return mockBackend.validateActivationToken(token, dairyCode)
+    const query = new URLSearchParams()
+    if (token) query.set('token', token)
+    if (dairyCode) query.set('dairyCode', dairyCode)
+    const res = await safeFetch(`${getApiRoot()}/dairies/invitations/validate?${query.toString()}`)
+    const body = await res.json().catch(() => null)
+    if (res.ok && body && (body.code === 'VALID' || body.data)) {
+      return body
+    }
+    if (res.status === 400 && body && (body.code === 'ALREADY_CONSUMED' || body.code === 'INVITATION_REVOKED' || body.code === 'INVITATION_EXPIRED' || body.code === 'TOKEN_EXPIRED' || body.code === 'TOKEN_INVALID')) {
+      return body
+    }
+    throw new Error(body?.error || body?.message || `Failed to validate activation token (${res.status})`)
   },
 
   async requestActivationOtp(token?: string, dairyCode?: string) {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/dairies/invitations/otp/request`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/invitations/otp/request`,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, dairyCode }),
-      })
-      const body = await res.json().catch(() => null)
-      if (res.ok && body?.success) {
-        return body
-      }
-    } catch {}
-    return mockBackend.requestActivationOtp(token, dairyCode)
+      },
+      'Failed to request activation OTP'
+    )
+    if (!body?.success) {
+      throw new Error(body?.error || body?.message || 'Activation OTP dispatch failed')
+    }
+    return body
   },
 
   async activatePrimaryAdmin(token?: string, otp?: string, dairyCode?: string) {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/dairies/invitations/activate`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/invitations/activate`,
+      {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, otp, dairyCode }),
-      })
-      const body = await res.json().catch(() => null)
-      if (res.ok && (body?.success || body?.data)) {
-        await mockBackend.activatePrimaryAdmin(token, otp, dairyCode).catch(() => {})
-        return {
-          success: true,
-          ...(body?.data || {}),
-          dairyCode: body?.data?.dairyCode || dairyCode,
-        }
-      }
-    } catch {}
-    return mockBackend.activatePrimaryAdmin(token, otp, dairyCode)
+      },
+      'Failed to activate Primary Dairy Admin account'
+    )
+    if (!body?.success && !body?.data) {
+      throw new Error(body?.error || body?.message || 'Activation failed')
+    }
+    return {
+      success: true,
+      ...(body?.data || {}),
+      dairyCode: body?.data?.dairyCode || dairyCode,
+    }
   },
 
   // ============================================================================
   // 6. Monitoring & Health
   // ============================================================================
   async getPlatformHealth(): Promise<PlatformHealthSummary> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/health`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getPlatformHealth()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/health`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform health'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Invalid platform health response from backend')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 7. Platform Alerts
   // ============================================================================
   async getAlerts(params?: { severity?: string; status?: string }): Promise<PlatformAlert[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (params?.severity) query.set('severity', params.severity)
-      if (params?.status) query.set('status', params.status)
+    const query = new URLSearchParams()
+    if (params?.severity) query.set('severity', params.severity)
+    if (params?.status) query.set('status', params.status)
 
-      const url = `${apiRoot}/super-admin/alerts${query.toString() ? '?' + query.toString() : ''}`
-      const res = await fetch(url, { headers: getAuthHeaders() })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getAlerts(params)
+    const url = `${getApiRoot()}/super-admin/alerts${query.toString() ? '?' + query.toString() : ''}`
+    const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch platform alerts')
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid platform alerts response from backend')
+    }
+    return body.data
   },
 
-  async acknowledgeAlert(payload: AcknowledgeAlertPayload, actor: SuperAdminUser): Promise<PlatformAlert> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/alerts/${payload.alertId}/acknowledge`, {
+  async acknowledgeAlert(payload: AcknowledgeAlertPayload, _actor: SuperAdminUser): Promise<PlatformAlert> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/alerts/${encodeURIComponent(payload.alertId)}/acknowledge`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success) {
-          return mockBackend.acknowledgeAlert(payload, actor)
-        }
-      }
-    } catch {}
-    return mockBackend.acknowledgeAlert(payload, actor)
+      },
+      'Failed to acknowledge alert'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm alert acknowledgment')
+    }
+    return body.data
   },
 
-  async resolveAlert(payload: ResolveAlertPayload, actor: SuperAdminUser): Promise<PlatformAlert> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/alerts/${payload.alertId}/resolve`, {
+  async resolveAlert(payload: ResolveAlertPayload, _actor: SuperAdminUser): Promise<PlatformAlert> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/alerts/${encodeURIComponent(payload.alertId)}/resolve`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success) {
-          return mockBackend.resolveAlert(payload, actor)
-        }
-      }
-    } catch {}
-    return mockBackend.resolveAlert(payload, actor)
+      },
+      'Failed to resolve alert'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm alert resolution')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 8. Immutable Audit Trail Ledger
   // ============================================================================
   async getAuditLogs(filter?: AuditLogFilter): Promise<AuditLogEntry[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (filter?.action) query.set('action', filter.action)
-      if (filter?.targetType) query.set('entityType', filter.targetType)
-      if (filter?.dairyId) query.set('dairyId', filter.dairyId)
+    const query = new URLSearchParams()
+    if (filter?.action) query.set('action', filter.action)
+    if (filter?.targetType) query.set('entityType', filter.targetType)
+    if (filter?.dairyId) query.set('dairyId', filter.dairyId)
 
-      const url = `${apiRoot}/super-admin/audit${query.toString() ? '?' + query.toString() : ''}`
-      const res = await fetch(url, { headers: getAuthHeaders() })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getAuditLogs(filter)
+    const url = `${getApiRoot()}/super-admin/audit${query.toString() ? '?' + query.toString() : ''}`
+    const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch audit logs')
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid audit logs response from backend')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 9. Controlled Diagnostic Support Access
   // ============================================================================
   async getActiveSupportSession(): Promise<SupportSession | null> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/support/active`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getActiveSupportSession()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support/active`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch active support session'
+    )
+    if (!body?.success) {
+      throw new Error(body?.error || 'Invalid active support session response')
+    }
+    return body.data ?? null
   },
 
   async getAllSupportSessions(): Promise<SupportSession[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/support/sessions`, {
-        headers: getAuthHeaders(),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && Array.isArray(body.data)) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.getAllSupportSessions()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support/sessions`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch support sessions'
+    )
+    if (!body?.success || !Array.isArray(body.data)) {
+      throw new Error(body?.error || 'Invalid support sessions response')
+    }
+    return body.data
   },
 
-  async requestSupportSession(payload: RequestSupportSessionPayload, actor: SuperAdminUser): Promise<SupportSession> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/support/sessions`, {
+  async requestSupportSession(payload: RequestSupportSessionPayload, _actor: SuperAdminUser): Promise<SupportSession> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support/sessions`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.requestSupportSession(payload, actor)
+      },
+      'Failed to request diagnostic support session'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not return created support session')
+    }
+    return body.data
   },
 
-  async revokeSupportSession(payload: RevokeSupportSessionPayload, actor: SuperAdminUser): Promise<SupportSession> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/support/sessions/${payload.sessionId}/revoke`, {
+  async revokeSupportSession(payload: RevokeSupportSessionPayload, _actor: SuperAdminUser): Promise<SupportSession> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support/sessions/${encodeURIComponent(payload.sessionId)}/revoke`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ reason: payload.reason }),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.revokeSupportSession(payload, actor)
+      },
+      'Failed to revoke diagnostic support session'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm support session revocation')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 10. Platform Aggregate Reports
   // ============================================================================
-  async generateReport(filter: ReportFilter, actor: SuperAdminUser): Promise<PlatformReportResult> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await fetch(`${apiRoot}/super-admin/reports/generate`, {
+  async generateReport(filter: ReportFilter, _actor: SuperAdminUser): Promise<PlatformReportResult> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/reports/generate`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(filter),
-      })
-      if (res.ok) {
-        const body = await res.json()
-        if (body.success && body.data) {
-          return body.data
-        }
-      }
-    } catch {}
-    return mockBackend.generateReport(filter, actor)
+      },
+      'Failed to generate platform report'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not return report results')
+    }
+    return body.data
   },
 
   // ============================================================================
   // 11. Central Hardware Inventory
   // ============================================================================
   async getHardware(params?: { status?: string; category?: string; dairyId?: string }): Promise<any[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = new URLSearchParams()
-      if (params?.status) query.set('status', params.status)
-      if (params?.category) query.set('category', params.category)
-      if (params?.dairyId) query.set('dairyId', params.dairyId)
+    const query = new URLSearchParams()
+    if (params?.status) query.set('status', params.status)
+    if (params?.category) query.set('category', params.category)
+    if (params?.dairyId) query.set('dairyId', params.dairyId)
 
-      const res = await safeFetch(`${apiRoot}/super-admin/hardware${query.toString() ? '?' + query.toString() : ''}`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getHardware(params)
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/hardware${query.toString() ? '?' + query.toString() : ''}`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch hardware inventory'
+    )
+    if (!Array.isArray(body?.data)) {
+      throw new Error(body?.error || 'Invalid hardware inventory response')
+    }
+    return body.data
   },
 
   async registerHardware(payload: {
@@ -753,129 +670,125 @@ export const apiClient = {
     warrantyUntil?: string
     notes?: string
   }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/hardware`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/hardware`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.registerHardware(payload)
+      },
+      'Failed to register hardware unit'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return registered device')
+    return body.data
   },
 
   async assignHardware(deviceId: string, dairyId: string, notes?: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/hardware/${encodeURIComponent(deviceId)}/assign`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/hardware/${encodeURIComponent(deviceId)}/assign`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ dairyId, notes }),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.assignHardware(deviceId, dairyId, notes)
+      },
+      'Failed to assign hardware unit'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm hardware assignment')
+    return body.data
   },
 
   async unassignHardware(deviceId: string, notes?: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/hardware/${encodeURIComponent(deviceId)}/unassign`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/hardware/${encodeURIComponent(deviceId)}/unassign`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ notes }),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.unassignHardware(deviceId, notes)
+      },
+      'Failed to unassign hardware unit'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm hardware unassignment')
+    return body.data
   },
 
   async updateHardwareStatus(deviceId: string, status: string, notes?: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/hardware/${encodeURIComponent(deviceId)}/status`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/hardware/${encodeURIComponent(deviceId)}/status`,
+      {
         method: 'PATCH',
         headers: getAuthHeaders(),
         body: JSON.stringify({ status, notes }),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.updateHardwareStatus(deviceId, status, notes)
+      },
+      'Failed to update hardware status'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm hardware status update')
+    return body.data
   },
 
   // ============================================================================
   // 12. Central AMC Plans & Subscriptions (Razorpay Verified)
   // ============================================================================
   async getAmcPlans(): Promise<any[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/amc/plans`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getAmcPlans()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/plans`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch AMC plans'
+    )
+    if (!Array.isArray(body?.data)) throw new Error(body?.error || 'Invalid AMC plans response')
+    return body.data
   },
 
   async createAmcPlan(payload: { name: string; durationMonths: number; priceInr: number; description?: string }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/amc/plans`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/plans`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createAmcPlan(payload)
+      },
+      'Failed to create AMC plan'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created AMC plan')
+    return body.data
   },
 
   async getAmcSubscriptions(dairyId?: string): Promise<any[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const query = dairyId ? `?dairyId=${encodeURIComponent(dairyId)}` : ''
-      const res = await safeFetch(`${apiRoot}/super-admin/amc/subscriptions${query}`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getAmcSubscriptions(dairyId)
+    const query = dairyId ? `?dairyId=${encodeURIComponent(dairyId)}` : ''
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions${query}`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch AMC subscriptions'
+    )
+    if (!Array.isArray(body?.data)) throw new Error(body?.error || 'Invalid AMC subscriptions response')
+    return body.data
   },
 
   async createAmcSubscription(payload: { dairyId: string; planId: string; startDate?: string }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/amc/subscriptions`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createAmcSubscription(payload)
+      },
+      'Failed to create AMC subscription'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created AMC subscription')
+    return body.data
   },
 
   async verifyAmcPayment(subscriptionId: string, razorpayPaymentId: string, razorpaySignature?: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/verify-payment`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/verify-payment`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify({ razorpayPaymentId, razorpaySignature }),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.verifyAmcPayment(subscriptionId, razorpayPaymentId, razorpaySignature)
+      },
+      'Failed to verify AMC payment'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm AMC payment verification')
+    return body.data
   },
 
   // ============================================================================
@@ -886,30 +799,29 @@ export const apiClient = {
     purgedDairies: string[]
     purgedInvitations: string[]
   }> {
-    try {
-      const apiRoot = getApiRoot()
-      const clean = targetPhoneOrMobile.replace(/\D/g, '').slice(-10)
-      await fetch(`${apiRoot}/dairies/purge/phone/${clean}`, {
+    const clean = targetPhoneOrMobile.replace(/\D/g, '').slice(-10)
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/purge/phone/${clean}`,
+      {
         method: 'DELETE',
         headers: getAuthHeaders(),
-      }).catch(() => {})
-    } catch {}
-    return mockBackend.purgeAdminAndRelatedRecords(targetPhoneOrMobile)
+      },
+      'Failed to purge administrator records'
+    )
+    return body?.data || body
   },
 
   // ============================================================================
   // 14. Global Rate Policy Management
   // ============================================================================
   async getGlobalRatePolicies(): Promise<any[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/rate`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getGlobalRatePolicies()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/rate`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch global rate policies'
+    )
+    if (!Array.isArray(body?.data)) throw new Error(body?.error || 'Invalid global rate policies response')
+    return body.data
   },
 
   async createGlobalRatePolicy(payload: {
@@ -918,17 +830,17 @@ export const apiClient = {
     description?: string
     policyType?: string
   }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/rate`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/rate`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createGlobalRatePolicy(payload)
+      },
+      'Failed to create global rate policy'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created rate policy')
+    return body.data
   },
 
   async createGlobalRatePolicyVersion(
@@ -940,45 +852,43 @@ export const apiClient = {
       changeSummary?: string
     }
   ): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/rate/${encodeURIComponent(policyId)}/versions`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/rate/${encodeURIComponent(policyId)}/versions`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createGlobalRatePolicyVersion(policyId, payload)
+      },
+      'Failed to create global rate policy version'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created rate policy version')
+    return body.data
   },
 
   async publishGlobalRatePolicyVersion(policyId: string, versionId: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/rate/${encodeURIComponent(policyId)}/versions/${encodeURIComponent(versionId)}/publish`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/rate/${encodeURIComponent(policyId)}/versions/${encodeURIComponent(versionId)}/publish`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.publishGlobalRatePolicyVersion(policyId, versionId)
+      },
+      'Failed to publish global rate policy version'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm rate policy publish')
+    return body.data
   },
 
   // ============================================================================
   // 15. Global FAT/SNF Adjustment Policy Management
   // ============================================================================
   async getGlobalFatSnfPolicies(): Promise<any[]> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/fat-snf`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getGlobalFatSnfPolicies()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/fat-snf`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch global FAT/SNF policies'
+    )
+    if (!Array.isArray(body?.data)) throw new Error(body?.error || 'Invalid global FAT/SNF policies response')
+    return body.data
   },
 
   async createGlobalFatSnfPolicy(payload: {
@@ -986,17 +896,17 @@ export const apiClient = {
     name: string
     description?: string
   }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/fat-snf`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/fat-snf`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createGlobalFatSnfPolicy(payload)
+      },
+      'Failed to create global FAT/SNF policy'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created FAT/SNF policy')
+    return body.data
   },
 
   async createGlobalFatSnfPolicyVersion(
@@ -1011,30 +921,30 @@ export const apiClient = {
       changeSummary?: string
     }
   ): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/fat-snf/${encodeURIComponent(policyId)}/versions`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/fat-snf/${encodeURIComponent(policyId)}/versions`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createGlobalFatSnfPolicyVersion(policyId, payload)
+      },
+      'Failed to create global FAT/SNF policy version'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created FAT/SNF policy version')
+    return body.data
   },
 
   async publishGlobalFatSnfPolicyVersion(policyId: string, versionId: string): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/policies/fat-snf/${encodeURIComponent(policyId)}/versions/${encodeURIComponent(versionId)}/publish`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/policies/fat-snf/${encodeURIComponent(policyId)}/versions/${encodeURIComponent(versionId)}/publish`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.publishGlobalFatSnfPolicyVersion(policyId, versionId)
+      },
+      'Failed to publish global FAT/SNF policy version'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm FAT/SNF policy publish')
+    return body.data
   },
 
   // ============================================================================
@@ -1046,32 +956,30 @@ export const apiClient = {
     mobile: string
     role: 'SUPER_ADMIN' | 'PLATFORM_OPERATOR'
   }): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/users`, {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/users`,
+      {
         method: 'POST',
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.createPlatformUser ? mockBackend.createPlatformUser(payload) : payload
+      },
+      'Failed to create platform user'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return created platform user')
+    return body.data
   },
 
   // ============================================================================
   // 17. Platform Settings
   // ============================================================================
   async getPlatformSettings(): Promise<any> {
-    try {
-      const apiRoot = getApiRoot()
-      const res = await safeFetch(`${apiRoot}/super-admin/settings`, {
-        headers: getAuthHeaders(),
-      })
-      const body = await res.json()
-      if (res.ok && body.data) return body.data
-    } catch {}
-    return mockBackend.getPlatformSettings()
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/settings`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform settings'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not return platform settings')
+    return body.data
   },
 
   // ============================================================================

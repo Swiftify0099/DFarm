@@ -24,6 +24,7 @@ export interface CustomerProps {
     bankDetails?: {
         bankName?: string;
         accountNumber?: string;
+        accountNumberMask?: string;
         ifscCode?: string;
         accountHolderName?: string;
     };
@@ -63,6 +64,7 @@ export declare class Customer {
     get bankDetails(): {
         bankName?: string;
         accountNumber?: string;
+        accountNumberMask?: string;
         ifscCode?: string;
         accountHolderName?: string;
     } | undefined;
@@ -103,6 +105,7 @@ export declare class Customer {
         bankDetails?: {
             bankName?: string;
             accountNumber?: string;
+            accountNumberMask?: string;
             ifscCode?: string;
             accountHolderName?: string;
         };

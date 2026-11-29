@@ -135,13 +135,11 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
     try {
       const adminId = primaryAdmin?.id || dairy?.primaryAdminId || ''
       if (!user) throw new Error('Unauthenticated')
-      await apiClient.resendInvitation({ adminId }, user)
+      const resendRes = await apiClient.resendInvitation({ adminId }, user)
 
-      // Refresh link
-      if (dairy) {
-        const res = await apiClient.getActivationLink(dairy.id, adminId)
-        setInviteLink(res.inviteLink)
-        setRawToken(res.rawToken)
+      if (resendRes?.activationLink || resendRes?.inviteLink) {
+        setInviteLink(resendRes.activationLink || resendRes.inviteLink)
+        setRawToken(resendRes.activationToken || '')
       }
       setActionSuccess('Fresh single-use cryptographic invitation link dispatched successfully!')
       setTimeout(() => setActionSuccess(null), 5000)

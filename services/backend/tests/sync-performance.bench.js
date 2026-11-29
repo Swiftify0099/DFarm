@@ -17,9 +17,14 @@ async function runPerformanceBenchmarks() {
   const centerRes = await query('SELECT id FROM dairy_centers WHERE organization_id = $1 LIMIT 1;', [orgId]);
   const centerId = centerRes.rows[0].id;
 
+  const userRes = await query(
+    "SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' AND user_role IN ('DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER') LIMIT 1;",
+    [orgId]
+  );
+  const benchUserId = userRes.rows[0]?.id || crypto.randomUUID();
   const adminToken = signJwt({
-    sub: crypto.randomUUID(),
-    userId: crypto.randomUUID(),
+    sub: benchUserId,
+    userId: benchUserId,
     role: UserRole.DAIRY_OWNER,
     organizationId: orgId,
   });
@@ -68,6 +73,7 @@ async function runPerformanceBenchmarks() {
         fullName: `Benchmark Farmer ${i}`,
         mobileNumber: `+9197${Math.floor(10000000 + Math.random() * 90000000)}`,
         permittedCategories: ['COW', 'BUFFALO'],
+        authorizedBy: benchUserId,
       },
     });
   }

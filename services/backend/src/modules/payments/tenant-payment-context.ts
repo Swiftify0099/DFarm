@@ -61,6 +61,85 @@ export function maskAccountNumber(account: string | null | undefined): string {
 }
 
 /**
+ * Ensures an authorized platform SUPER_ADMIN actor exists in the target dairy's
+ * operational `users` table before inserting foreign-keyed audit/ledger/settlement
+ * actor references (`created_by`, `approved_by`, `resolved_by`, `adjusted_by`, etc.).
+ *
+ * Platform super admins live only in the control-plane database (`030`); projecting
+ * the verified active control-plane SUPER_ADMIN preserves strict `REFERENCES users(id)
+ * ON DELETE RESTRICT` constraints without weakening DB integrity or spoofing non-platform
+ * identities. Non-SUPER_ADMIN actors must already exist in the tenant database.
+ */
+export async function ensureAuthorizedSuperAdminInTenantDb(
+  client: pg.PoolClient,
+  organizationId: string,
+  auth?: Pick<AuthContext, 'userId' | 'role'> | null
+): Promise<void> {
+  if (!auth?.userId || auth.role !== 'SUPER_ADMIN') {
+    return;
+  }
+
+  const localUserRes = await client.query<{ id: string }>(
+    'SELECT id FROM users WHERE id = $1 LIMIT 1;',
+    [auth.userId]
+  );
+  if (localUserRes.rows.length > 0) {
+    return;
+  }
+
+  const controlDb = tenantDbManager.getControlPlaneDb();
+  const cpUserRes = await controlDb.query<{
+    id: string;
+    full_name: string | null;
+    email: string | null;
+    phone_number: string | null;
+    role: string;
+    status: string;
+  }>(
+    `SELECT id, full_name, email, phone_number, role, status
+     FROM users
+     WHERE id = $1
+     LIMIT 1;`,
+    [auth.userId]
+  );
+
+  const cpUser = cpUserRes.rows[0];
+  if (!cpUser || cpUser.role !== 'SUPER_ADMIN' || cpUser.status !== 'ACTIVE') {
+    throw new ForbiddenError(
+      'Authorized active SUPER_ADMIN identity is required in control plane',
+      'SUPER_ADMIN_AUTHORITY_INVALID'
+    );
+  }
+
+  const safeUsername = `sa_${cpUser.id.replace(/-/g, '').slice(0, 16)}`;
+  const safeFullName =
+    cpUser.full_name && cpUser.full_name.trim().length > 0
+      ? cpUser.full_name.trim()
+      : 'Platform Super Admin';
+  const safePhone =
+    cpUser.phone_number && cpUser.phone_number.trim().length > 0
+      ? cpUser.phone_number.trim()
+      : '+910000000000';
+
+  await client.query(
+    `INSERT INTO users (
+       id, organization_id, username, full_name, email, phone_number, role, status
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6, 'SUPER_ADMIN', 'ACTIVE'
+     )
+     ON CONFLICT (id) DO NOTHING;`,
+    [
+      cpUser.id,
+      organizationId,
+      safeUsername,
+      safeFullName,
+      cpUser.email || null,
+      safePhone,
+    ]
+  );
+}
+
+/**
  * Resolves the authoritative operational dairy organization ID for payments,
  * Union Bank submissions, status inquiries, and reconciliation.
  *

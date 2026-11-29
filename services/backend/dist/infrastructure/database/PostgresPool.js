@@ -326,6 +326,9 @@ export class PostgresDatabase {
                     continue;
                 const raw = fs.readFileSync(filePath, 'utf-8');
                 let clean = raw.replace(/--.*$/gm, '');
+                if (file === '004_customer_identity.sql') {
+                    clean = clean.replace(/bank_account_number\s+VARCHAR\s*\(\s*50\s*\)/gi, 'bank_account_number TEXT');
+                }
                 clean = clean.replace(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION[\s\S]*?\$\$(?:[\s\S]*?LANGUAGE\s+[a-zA-Z0-9_]+)?\s*;/gi, '');
                 clean = clean.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');
                 if (file.includes('028') || file.includes('location')) {
@@ -357,6 +360,7 @@ export class PostgresDatabase {
         const operatorAId = '00000000-0000-0000-0000-000000000011';
         try {
             db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS global_customer_id text;');
+            db.public.none('ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_account_mask VARCHAR(30);');
             db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS mobile_number VARCHAR(20);');
             db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS normalized_mobile_number VARCHAR(20);');
             db.public.none('ALTER TABLE users ADD COLUMN IF NOT EXISTS user_role VARCHAR(30);');

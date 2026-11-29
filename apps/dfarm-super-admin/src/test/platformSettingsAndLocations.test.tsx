@@ -112,6 +112,7 @@ describe('Platform Settings & Dairy Locations Directory', () => {
   })
 
   it('renders PlatformSettingsPage with system health cards and security guardrails', async () => {
+    vi.spyOn(apiClient, 'getPlatformSettings').mockImplementation(async () => mockBackend.getPlatformSettings())
     renderWithProviders(<PlatformSettingsPage />)
 
     expect(screen.getByRole('heading', { level: 1, name: /Platform Configuration/i })).toBeInTheDocument()

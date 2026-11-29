@@ -13,7 +13,7 @@ import { UnionBankReconciliationService } from '../../integrations/banking/union
 import { UnionBankStatusInquiryService } from '../../integrations/banking/union-bank/UnionBankStatusInquiryService.js';
 import { UnionBankValidator } from '../../integrations/banking/union-bank/UnionBankValidator.js';
 import { createLegacyPlaintextTracker, decryptStoredBankAccountFailClosed, encryptBeneficiaryBankAccount, hasEncryptedEnvelopeMarker, resolveBeneficiaryBankMask, } from './beneficiary-bank-account.js';
-import { flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
 function formatDateOnly(d) {
     if (!d)
         return null;
@@ -45,6 +45,7 @@ export class BatchService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         try {
             return await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 // 1. Idempotency Check inside tenant DB
                 const existing = await client.query(`SELECT * FROM payment_batches WHERE idempotency_key = $1 AND organization_id = $2;`, [params.idempotencyKey, organizationId]);
                 if (existing.rows.length > 0) {
@@ -323,6 +324,7 @@ export class BatchService {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const res = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (res.rows.length === 0)
                 throw new NotFoundError('Batch not found', 'BATCH_NOT_FOUND');
@@ -363,6 +365,7 @@ export class BatchService {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const res = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (res.rows.length === 0) {
                 throw new NotFoundError(`Batch '${batchId}' not found`, 'BATCH_NOT_FOUND');
@@ -410,6 +413,7 @@ export class BatchService {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const res = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (res.rows.length === 0)
                 throw new NotFoundError('Batch not found', 'BATCH_NOT_FOUND');
@@ -495,6 +499,7 @@ export class BatchService {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const custRes = await client.query('SELECT * FROM customers WHERE id = $1 FOR UPDATE;', [customerId]);
             if (custRes.rows.length === 0)
                 throw new NotFoundError('Customer not found', 'CUSTOMER_NOT_FOUND');
@@ -564,6 +569,7 @@ export class BatchService {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const res = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (res.rows.length === 0) {
                 throw new NotFoundError(`Batch '${batchId}' not found`, 'BATCH_NOT_FOUND');
@@ -597,6 +603,7 @@ export class BatchService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const deferredNotifications = [];
         const outcome = await tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const batchRes = await client.query('SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;', [batchId]);
             if (batchRes.rows.length === 0) {
                 throw new NotFoundError(`Batch '${batchId}' not found`, 'BATCH_NOT_FOUND');

@@ -2,13 +2,22 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { LookupRfidCustomerUseCase } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository } from '../../infrastructure/index.js';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
 const lookupRfid = new LookupRfidCustomerUseCase(customerRepo);
+async function getStrictRfidTenantDb(organizationId, res) {
+    if (tenantDbManager.isPlatformFederationDairy(organizationId)) {
+        res.status(403).json({
+            success: false,
+            error: 'Operational RFID registry requires a concrete dairy organization context.',
+        });
+        return null;
+    }
+    return tenantDbManager.getStrictTenantDb(organizationId);
+}
 const rfidLookupLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 120,
@@ -34,7 +43,9 @@ router.get('/', authenticate, authorizePermission('customers:read', 'rfid:manage
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
-        const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+        const client = await getStrictRfidTenantDb(organizationId, res);
+        if (!client)
+            return;
         const query = `
       SELECT 
         rc.id,
@@ -91,7 +102,9 @@ router.post('/assign', authenticate, authorizePermission('rfid:manage', 'custome
             res.status(400).json({ success: false, error: 'cardUid, customerId, and dairy context are required' });
             return;
         }
-        const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+        const client = await getStrictRfidTenantDb(organizationId, res);
+        if (!client)
+            return;
         // Verify customer exists and belongs to this dairy
         const customer = await customerRepo.findById(customerId, organizationId);
         if (!customer || customer.organizationId !== organizationId) {
@@ -176,7 +189,9 @@ router.post('/mark-lost', authenticate, authorizePermission('rfid:manage', 'cust
             res.status(400).json({ success: false, error: 'cardUid and dairy context are required' });
             return;
         }
-        const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+        const client = await getStrictRfidTenantDb(organizationId, res);
+        if (!client)
+            return;
         const cardRes = await client.query(`UPDATE rfid_cards SET status = 'LOST', updated_at = NOW()
        WHERE card_uid = $1 AND organization_id = $2
        RETURNING id;`, [cardUid, organizationId]);
@@ -208,7 +223,9 @@ router.post('/unassign', authenticate, authorizePermission('rfid:manage', 'custo
             res.status(400).json({ success: false, error: 'cardUid or customerId, and dairy context are required' });
             return;
         }
-        const client = await tenantDbManager.getTenantDb(organizationId).catch(() => db);
+        const client = await getStrictRfidTenantDb(organizationId, res);
+        if (!client)
+            return;
         if (cardUid) {
             await client.query(`UPDATE rfid_cards SET status = 'ACTIVE', updated_at = NOW()
          WHERE card_uid = $1 AND organization_id = $2;`, [cardUid, organizationId]);

@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 
@@ -30,78 +30,98 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
       res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
       return;
     }
-
-    let tenantDb;
-    try {
-      tenantDb = await tenantDbManager.getTenantDb(organizationId);
-    } catch {
-      tenantDb = db;
+    if (tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      res.status(403).json({
+        success: false,
+        error: 'Operational dairy dashboard requires an active dairy organization.',
+      });
+      return;
     }
 
-    // 0. Dairy profile from central DB
+    const tenantDb = await getStrictPaymentTenantDb(organizationId);
+
+    // 0. Dairy profile from control-plane DB
     const controlDb = tenantDbManager.getControlPlaneDb();
     let dairyName = (req.user as any)?.dairyName || 'Dairy Cooperative';
     let dairyCode = (req.user as any)?.dairyCode || 'DAIRY';
-    try {
-      const orgRes = await controlDb.query(`SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
-      if (orgRes.rows.length > 0) {
-        if (orgRes.rows[0].name) dairyName = orgRes.rows[0].name;
-        if (orgRes.rows[0].code) dairyCode = orgRes.rows[0].code;
-      }
-    } catch {
-      // ignore
+    const orgRes = await controlDb.query(`SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
+    if (orgRes.rows.length > 0) {
+      if (orgRes.rows[0].name) dairyName = orgRes.rows[0].name;
+      if (orgRes.rows[0].code) dairyCode = orgRes.rows[0].code;
     }
 
     // 1. Customer metrics from tenant DB
-    let cStats: any = {};
-    try {
-      const custRes = await tenantDb.query(
-        `SELECT 
-          COUNT(*) AS total_customers,
-          COUNT(CASE WHEN status = 'ACTIVE' AND is_deleted = FALSE THEN 1 END) AS active_customers,
-          COUNT(CASE WHEN registration_status = 'PENDING_APPROVAL' THEN 1 END) AS pending_approvals
-         FROM customers
-         WHERE organization_id = $1;`,
-        [organizationId]
-      );
-      cStats = custRes.rows[0] || {};
-    } catch {
-      // Fallback
-    }
+    const custRes = await tenantDb.query(
+      `SELECT 
+        COUNT(*) AS total_customers,
+        COUNT(CASE WHEN status = 'ACTIVE' AND is_deleted = FALSE THEN 1 END) AS active_customers,
+        COUNT(CASE WHEN registration_status = 'PENDING_APPROVAL' THEN 1 END) AS pending_approvals
+       FROM customers
+       WHERE organization_id = $1;`,
+      [organizationId]
+    );
+    const cStats: any = custRes.rows[0] || {};
 
     // 2. Today's collections metrics from tenant DB
-    let mStats: any = {};
-    try {
-      const todayRes = await tenantDb.query(
-        `SELECT 
-          COALESCE(SUM(mc.net_weight), 0) AS total_liters,
-          COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' THEN mc.net_weight ELSE 0 END), 0) AS cow_liters,
-          COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_liters,
-          COUNT(*) AS transaction_count,
-          COALESCE(SUM(mc.total_amount), 0) AS total_amount
-         FROM milk_collections mc
-         JOIN customers c ON c.id = mc.customer_id
-         WHERE c.organization_id = $1 AND mc.business_date = CURRENT_DATE;`,
-        [organizationId]
-      );
-      mStats = todayRes.rows[0] || {};
-    } catch {
-      // Fallback
-    }
+    const todayRes = await tenantDb.query(
+      `SELECT 
+        COALESCE(SUM(mc.net_weight), 0) AS total_liters,
+        COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' THEN mc.net_weight ELSE 0 END), 0) AS cow_liters,
+        COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_liters,
+        COUNT(*) AS transaction_count,
+        COALESCE(SUM(mc.total_amount), 0) AS total_amount
+       FROM milk_collections mc
+       JOIN customers c ON c.id = mc.customer_id
+       WHERE c.organization_id = $1
+         AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+         AND mc.business_date = CURRENT_DATE;`,
+      [organizationId]
+    );
+    const mStats: any = todayRes.rows[0] || {};
 
-    // 3. Feed stock alerts from tenant DB
-    let feedProductCount = 0;
-    let feedAlertCount = 0;
-    try {
-      const feedRes = await tenantDb.query(
-        `SELECT COUNT(*) AS count, COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_count FROM feed_products WHERE organization_id = $1;`,
-        [organizationId]
-      );
-      feedProductCount = Number(feedRes.rows[0]?.count || 0);
-      feedAlertCount = Number(feedRes.rows[0]?.active_count || 0);
-    } catch {
-      // Table may be empty
-    }
+    // 3. Feed stock & low-stock alerts from tenant DB
+    const feedRes = await tenantDb.query(
+      `SELECT
+         COUNT(DISTINCT fp.id) AS count,
+         COUNT(DISTINCT CASE WHEN COALESCE(inv.total_stock, 0) <= fp.minimum_stock_level AND fp.status = 'ACTIVE' THEN fp.id END) AS low_stock_count
+       FROM feed_products fp
+       LEFT JOIN (
+         SELECT product_id, SUM(current_stock) AS total_stock
+         FROM center_product_inventory
+         WHERE organization_id = $1
+         GROUP BY product_id
+       ) inv ON inv.product_id = fp.id
+       WHERE fp.organization_id = $1;`,
+      [organizationId]
+    );
+    const feedProductCount = Number(feedRes.rows[0]?.count || 0);
+    const feedAlertCount = Number(feedRes.rows[0]?.low_stock_count || 0);
+
+    // 4. Genuine device status counts from tenant DB
+    const devRes = await tenantDb.query(
+      `SELECT
+         COUNT(CASE WHEN status = 'ACTIVE' AND last_seen_at IS NOT NULL AND last_seen_at >= NOW() - INTERVAL '15 minutes' THEN 1 END) AS online_count,
+         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_count,
+         COUNT(CASE WHEN status = 'INACTIVE' OR (status = 'ACTIVE' AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '15 minutes')) THEN 1 END) AS inactive_count,
+         COUNT(CASE WHEN status IN ('BLOCKED', 'REVOKED') THEN 1 END) AS blocked_count
+       FROM devices
+       WHERE organization_id = $1;`,
+      [organizationId]
+    );
+    const devStats: any = devRes.rows[0] || {};
+    const connectedDevicesCount = Number(devStats.online_count || 0);
+    const activeDevicesCount = Number(devStats.active_count || 0);
+    const inactiveDevicesCount = Number(devStats.inactive_count || 0);
+    const blockedDevicesCount = Number(devStats.blocked_count || 0);
+
+    // 5. Genuine total customer payable balance from tenant ledger accounts
+    const payableRes = await tenantDb.query(
+      `SELECT COALESCE(SUM(GREATEST(current_balance, 0)), 0) AS total_payables
+       FROM customer_ledger_accounts
+       WHERE organization_id = $1;`,
+      [organizationId]
+    );
+    const totalPayables = Number(payableRes.rows[0]?.total_payables || 0);
 
     const totalLiters = Number(mStats.total_liters) || 0;
     const cowLiters = Number(mStats.cow_liters) || 0;
@@ -134,11 +154,11 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
           totalCustomers,
         },
         systemStatus: {
-          connectedDevicesCount: 1,
-          offlineDevicesCount: 0,
+          connectedDevicesCount,
+          offlineDevicesCount: inactiveDevicesCount + blockedDevicesCount,
         },
         finance: {
-          pendingCustomerBalances: totalAmount,
+          pendingCustomerBalances: totalPayables,
         },
         inventory: {
           totalProducts: feedProductCount,
@@ -154,11 +174,12 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
         todayTotalMilkValue: totalAmount,
         pendingCustomerRegistrations: pendingApprovals,
         deviceStatus: {
-          active: 1,
-          inactive: 0,
-          blocked: 0,
+          active: activeDevicesCount,
+          online: connectedDevicesCount,
+          inactive: inactiveDevicesCount,
+          blocked: blockedDevicesCount,
         },
-        totalCustomerPayables: totalAmount,
+        totalCustomerPayables: totalPayables,
         feedStockAlerts: feedAlertCount,
       },
     });

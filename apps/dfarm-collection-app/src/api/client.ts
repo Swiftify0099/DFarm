@@ -96,7 +96,7 @@ export const setStoredOperatorAuth = (
     localStorage.setItem(STORAGE_KEYS.TOKEN, obj.token || '')
     localStorage.setItem(STORAGE_KEYS.DAIRY_ID, obj.dairyId || '')
     const op = obj.operator || {
-      id: obj.operatorId || 'op-01',
+      id: obj.operatorId || '',
       fullName: obj.operatorName || 'Operator',
       role: obj.operatorRole || 'OPERATOR',
       dairyId: obj.dairyId,

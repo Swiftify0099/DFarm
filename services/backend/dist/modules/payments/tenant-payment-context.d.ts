@@ -32,6 +32,17 @@ export interface BatchAggregateStats {
  */
 export declare function maskAccountNumber(account: string | null | undefined): string;
 /**
+ * Ensures an authorized platform SUPER_ADMIN actor exists in the target dairy's
+ * operational `users` table before inserting foreign-keyed audit/ledger/settlement
+ * actor references (`created_by`, `approved_by`, `resolved_by`, `adjusted_by`, etc.).
+ *
+ * Platform super admins live only in the control-plane database (`030`); projecting
+ * the verified active control-plane SUPER_ADMIN preserves strict `REFERENCES users(id)
+ * ON DELETE RESTRICT` constraints without weakening DB integrity or spoofing non-platform
+ * identities. Non-SUPER_ADMIN actors must already exist in the tenant database.
+ */
+export declare function ensureAuthorizedSuperAdminInTenantDb(client: pg.PoolClient, organizationId: string, auth?: Pick<AuthContext, 'userId' | 'role'> | null): Promise<void>;
+/**
  * Resolves the authoritative operational dairy organization ID for payments,
  * Union Bank submissions, status inquiries, and reconciliation.
  *

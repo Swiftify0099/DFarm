@@ -56,7 +56,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
 
   const { dairyId: authDairyId } = useAuth()
   const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
-  const activeDairyId = authDairyId || storedDairyId || '00000000-0000-0000-0000-000000000001'
+  const activeDairyId = authDairyId || storedDairyId || undefined
   const activeCenterId = storedCenterId || undefined
 
   // Dynamic refresh of customers & face templates when dairy context is established
@@ -99,7 +99,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
     retryCamera,
     resetMatch: resetCameraMatch,
   } = useCamera({
-    activeDairyId,
+    activeDairyId: activeDairyId || null,
     enrolledTemplates,
     customersMap,
     onCustomerMatched: handleCustomerMatchedCamera,

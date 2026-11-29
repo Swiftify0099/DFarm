@@ -3,13 +3,14 @@ import { BadRequestError, NotFoundError, ForbiddenError, ConflictError, AppError
 import { formatPaymentReceipt } from './payment-receipt-formatter.js';
 import { PaymentProviderFactory } from './providers/provider.factory.js';
 import { UserRole, NotificationEventType } from '@dfarm/shared-types';
-import { flushDeferredNotifications, getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, flushDeferredNotifications, getStrictPaymentTenantDb, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
 export class PayoutService {
     async createPayout(params, auth, targetOrganizationId) {
         const organizationId = resolveOperationalOrganizationId(auth, targetOrganizationId ?? params.targetOrganizationId);
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         try {
             return await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 try {
                     const res = await client.query(`SELECT public.create_customer_payout(
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
@@ -71,6 +72,7 @@ export class PayoutService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         try {
             return await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 const payoutRes = await client.query(`SELECT * FROM customer_payouts WHERE id = $1 FOR UPDATE;`, [payoutId]);
                 if (payoutRes.rows.length === 0) {
                     throw new NotFoundError(`Payout '${payoutId}' not found`, 'PAYOUT_NOT_FOUND');
@@ -126,6 +128,7 @@ export class PayoutService {
         try {
             // Phase 1 TX: Persist submission status inside tenant DB
             const result = await tenantDb.withTransaction(async (client) => {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
                 const pRes = await client.query(`SELECT * FROM customer_payouts WHERE id = $1 FOR UPDATE;`, [payoutId]);
                 if (pRes.rows.length === 0) {
                     throw new NotFoundError(`Payout '${payoutId}' not found`, 'PAYOUT_NOT_FOUND');
@@ -314,6 +317,7 @@ export class PayoutService {
             throw new BadRequestError('Genuine bank payment reference is mandatory for confirmed settlement', 'MISSING_PAYMENT_REFERENCE');
         }
         const trimmedRef = paymentReference.trim();
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
         // Lock the payout row
         const lockRes = await client.query(`SELECT id, status, organization_id, customer_id, center_id, amount, currency, batch_id,
               payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
@@ -508,6 +512,7 @@ export class PayoutService {
             throw new BadRequestError('Failure reason must be documented', 'MISSING_FAILURE_REASON');
         }
         const trimmedReason = failureReason.trim();
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
         // Lock the payout row
         const lockRes = await client.query(`SELECT id, status, organization_id, customer_id, center_id, amount, currency,
               reference_number, batch_id, failure_reason, failed_at
@@ -604,6 +609,7 @@ export class PayoutService {
         }
         const trimmedReason = reason.trim();
         const trimmedKey = reversalIdempotencyKey.trim();
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
         // Lock payout and verify status
         const lockRes = await client.query(`SELECT id, status, organization_id, customer_id, center_id, amount, batch_id, updated_at
        FROM customer_payouts

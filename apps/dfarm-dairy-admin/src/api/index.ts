@@ -1,5 +1,5 @@
 // DFarm Dairy Admin Web — API Bridge
-// Provides typed asynchronous API services with backend contracts and local in-memory fallback.
+// Provides typed asynchronous API services backed strictly by backend contracts.
 
 import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, getApiBaseUrl } from './client'
 import type {
@@ -120,70 +120,37 @@ export const api = {
   dashboard: {
     getSummary: async () => {
       const { user } = getStoredAuth()
-      try {
-        const json = await apiRequest<{ success: boolean; data: any }>('/dashboard/summary')
-        const m = json.data || json
-        return {
-          dairyProfile: {
-            name: m.dairyProfile?.name || user?.dairyName || 'Dairy Cooperative',
-            code: m.dairyProfile?.code || user?.dairyCode || 'DAIRY',
-            subscription: m.dairyProfile?.subscription || 'ENTERPRISE',
-          },
-          todayCollection: {
-            totalLiters: Number(m.todayCollection?.totalLiters ?? m.todayTotalMilkQtyKg) || 0,
-            cowLiters: Number(m.todayCollection?.cowLiters ?? m.todayCowMilkQtyKg) || 0,
-            buffaloLiters: Number(m.todayCollection?.buffaloLiters ?? m.todayBuffaloMilkQtyKg) || 0,
-            transactionCount: Number(m.todayCollection?.transactionCount ?? m.todayTotalCollections) || 0,
-            totalAmount: Number(m.todayCollection?.totalAmount ?? m.todayTotalMilkValue) || 0,
-          },
-          customers: {
-            pendingApprovals: Number(m.customers?.pendingApprovals ?? m.pendingCustomerRegistrations) || 0,
-            activeCustomers: Number(m.customers?.activeCustomers ?? m.activeCustomers) || 0,
-            totalCustomers: Number(m.customers?.totalCustomers ?? m.totalCustomers) || 0,
-          },
-          systemStatus: {
-            connectedDevicesCount: Number(m.systemStatus?.connectedDevicesCount ?? m.deviceStatus?.active) || 0,
-            offlineDevicesCount: Number(m.systemStatus?.offlineDevicesCount ?? ((Number(m.deviceStatus?.blocked) || 0) + (Number(m.deviceStatus?.inactive) || 0))) || 0,
-          },
-          finance: {
-            pendingCustomerBalances: Number(m.finance?.pendingCustomerBalances ?? m.totalCustomerPayables) || 0,
-          },
-          inventory: {
-            totalProducts: Number(m.inventory?.totalProducts) || 0,
-            lowStockItemCount: Number(m.inventory?.lowStockItemCount ?? m.feedStockAlerts) || 0,
-          },
-        }
-      } catch {
-        return {
-          dairyProfile: {
-            name: user?.dairyName || 'Dairy Cooperative',
-            code: user?.dairyCode || 'DAIRY',
-            subscription: 'ENTERPRISE',
-          },
-          todayCollection: {
-            totalLiters: 0,
-            cowLiters: 0,
-            buffaloLiters: 0,
-            transactionCount: 0,
-            totalAmount: 0,
-          },
-          customers: {
-            pendingApprovals: 0,
-            activeCustomers: 0,
-            totalCustomers: 0,
-          },
-          systemStatus: {
-            connectedDevicesCount: 0,
-            offlineDevicesCount: 0,
-          },
-          finance: {
-            pendingCustomerBalances: 0,
-          },
-          inventory: {
-            totalProducts: 0,
-            lowStockItemCount: 0,
-          },
-        }
+      const json = await apiRequest<{ success: boolean; data: any }>('/dashboard/summary')
+      const m = json.data || json
+      return {
+        dairyProfile: {
+          name: m.dairyProfile?.name || user?.dairyName || 'Dairy Cooperative',
+          code: m.dairyProfile?.code || user?.dairyCode || 'DAIRY',
+          subscription: m.dairyProfile?.subscription || 'ENTERPRISE',
+        },
+        todayCollection: {
+          totalLiters: Number(m.todayCollection?.totalLiters ?? m.todayTotalMilkQtyKg) || 0,
+          cowLiters: Number(m.todayCollection?.cowLiters ?? m.todayCowMilkQtyKg) || 0,
+          buffaloLiters: Number(m.todayCollection?.buffaloLiters ?? m.todayBuffaloMilkQtyKg) || 0,
+          transactionCount: Number(m.todayCollection?.transactionCount ?? m.todayTotalCollections) || 0,
+          totalAmount: Number(m.todayCollection?.totalAmount ?? m.todayTotalMilkValue) || 0,
+        },
+        customers: {
+          pendingApprovals: Number(m.customers?.pendingApprovals ?? m.pendingCustomerRegistrations) || 0,
+          activeCustomers: Number(m.customers?.activeCustomers ?? m.activeCustomers) || 0,
+          totalCustomers: Number(m.customers?.totalCustomers ?? m.totalCustomers) || 0,
+        },
+        systemStatus: {
+          connectedDevicesCount: Number(m.systemStatus?.connectedDevicesCount ?? m.deviceStatus?.active) || 0,
+          offlineDevicesCount: Number(m.systemStatus?.offlineDevicesCount ?? ((Number(m.deviceStatus?.blocked) || 0) + (Number(m.deviceStatus?.inactive) || 0))) || 0,
+        },
+        finance: {
+          pendingCustomerBalances: Number(m.finance?.pendingCustomerBalances ?? m.totalCustomerPayables) || 0,
+        },
+        inventory: {
+          totalProducts: Number(m.inventory?.totalProducts) || 0,
+          lowStockItemCount: Number(m.inventory?.lowStockItemCount ?? m.feedStockAlerts) || 0,
+        },
       }
     },
   },
@@ -191,42 +158,40 @@ export const api = {
   // Customer Management & Approvals
   customers: {
     getPending: async (): Promise<CustomerRegistrationRequest[]> => {
-      try {
-        const { dairyId } = getStoredAuth()
-        const queryStr = dairyId ? `?organizationId=${encodeURIComponent(dairyId)}` : ''
-        const json = await apiRequest<{ success: boolean; data: any[] }>(`/customers/pending${queryStr}`)
-        if (Array.isArray(json.data)) {
-          return json.data.map((c: any) => ({
-            id: c.id,
-            dairyId: c.organizationId || c.dairyId || dairyId || '',
-            candidateName: c.fullName || c.candidateName || 'Applicant',
-            mobileNumber: c.mobileNumber || '',
-            submittedAt: c.submittedAt || c.createdAt || new Date().toISOString(),
-            address: c.address || c.village || 'Local Area',
-            village: c.village || 'Local Area',
-            preferredCategory: (c.permittedCategories?.[0] || c.preferredCategory || 'COW') as any,
-            bankDetails: c.bankDetails ? {
-              accountNumber: c.bankDetails.accountNumber || '',
-              bankName: c.bankDetails.bankName || '',
-              ifscCode: c.bankDetails.ifscCode || '',
-            } : undefined,
-            faceCapture: {
-              templateVersion: c.faceCapture?.templateVersion || 'sface_int8_2021dec',
-              modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-              consentTimestamp: c.faceCapture?.consentTimestamp || c.submittedAt || c.createdAt || new Date().toISOString(),
-              consentAgreed: true,
-              enrollmentStatus: (c.faceEnrollmentStatus === 'ENROLLED' ? 'APPROVED' : (c.faceEnrollmentStatus || 'PENDING_APPROVAL')) as any,
-              qualityScore: Number(c.faceScore || c.faceCapture?.qualityScore || 94.5),
-              captureDevice: c.faceCapture?.captureDevice || 'Customer Mobile App (YuNet)',
-            },
-            status: (c.status === 'PENDING' || c.registrationStatus === 'PENDING_APPROVAL') ? 'PENDING' : (c.status || c.registrationStatus || 'PENDING'),
-            rejectionReason: c.rejectionReason,
-            reviewedBy: c.reviewedBy,
-            reviewedAt: c.reviewedAt,
-          }))
-        }
-      } catch {}
-      return []
+      const { dairyId } = getStoredAuth()
+      const queryStr = dairyId ? `?organizationId=${encodeURIComponent(dairyId)}` : ''
+      const json = await apiRequest<{ success: boolean; data: any[] }>(`/customers/pending${queryStr}`)
+      if (!Array.isArray(json.data)) {
+        return []
+      }
+      return json.data.map((c: any) => ({
+        id: c.id,
+        dairyId: c.organizationId || c.dairyId || dairyId || '',
+        candidateName: c.fullName || c.candidateName || 'Applicant',
+        mobileNumber: c.mobileNumber || '',
+        submittedAt: c.submittedAt || c.createdAt || new Date().toISOString(),
+        address: c.address || c.village || 'Local Area',
+        village: c.village || 'Local Area',
+        preferredCategory: (c.permittedCategories?.[0] || c.preferredCategory || 'COW') as any,
+        bankDetails: c.bankDetails ? {
+          accountNumber: c.bankDetails.accountNumber || '',
+          bankName: c.bankDetails.bankName || '',
+          ifscCode: c.bankDetails.ifscCode || '',
+        } : undefined,
+        faceCapture: {
+          templateVersion: c.faceCapture?.templateVersion || 'sface_int8_2021dec',
+          modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
+          consentTimestamp: c.faceCapture?.consentTimestamp || c.submittedAt || c.createdAt || new Date().toISOString(),
+          consentAgreed: true,
+          enrollmentStatus: (c.faceEnrollmentStatus === 'ENROLLED' ? 'APPROVED' : (c.faceEnrollmentStatus || 'PENDING_APPROVAL')) as any,
+          qualityScore: Number(c.faceScore || c.faceCapture?.qualityScore || 94.5),
+          captureDevice: c.faceCapture?.captureDevice || 'Customer Mobile App (YuNet)',
+        },
+        status: (c.status === 'PENDING' || c.registrationStatus === 'PENDING_APPROVAL') ? 'PENDING' : (c.status || c.registrationStatus || 'PENDING'),
+        rejectionReason: c.rejectionReason,
+        reviewedBy: c.reviewedBy,
+        reviewedAt: c.reviewedAt,
+      }))
     },
     approve: async (requestId: string, operatorName: string): Promise<Customer> => {
       const res = await apiRequest<any>(`/customers/${encodeURIComponent(requestId)}/approve`, {
@@ -276,48 +241,46 @@ export const api = {
       })
     },
     getAll: async (includeSoftDeleted = false): Promise<Customer[]> => {
-      try {
-        const { dairyId } = getStoredAuth()
-        const queryStr = `?includeSoftDeleted=${includeSoftDeleted}${dairyId ? `&organizationId=${encodeURIComponent(dairyId)}` : ''}`
-        const json = await apiRequest<{ success: boolean; data: any[] }>(`/customers${queryStr}`)
-        if (Array.isArray(json.data)) {
-          return json.data.map((c: any) => ({
-            id: c.id,
-            dairyId: c.organizationId || dairyId || '',
-            customerCode: c.farmerCode || c.customerCode || 'C-101',
-            fullName: c.fullName,
-            mobileNumber: c.mobileNumber,
-            fatherOrHusbandName: c.fatherOrHusbandName || '',
-            status: c.status || 'ACTIVE',
-            preferredCategory: (c.permittedCategories?.[0] || 'COW') as any,
-            registrationDate: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
-            village: c.village || '',
-            bankDetails: c.bankDetails,
-            biometric: {
-              faceEnrollmentStatus: c.faceEnrollmentStatus === 'ENROLLED' ? 'APPROVED' : (c.faceEnrollmentStatus || 'NOT_ENROLLED'),
-              faceEnrolledAt: c.faceEnrolledAt || c.createdAt,
-              faceModelVersion: c.faceModelVersion || 'OpenCV SFace INT8',
-              consentEvidenceHash: c.consentEvidenceHash,
-            },
-            rfidCard: c.rfidCardUid ? {
-              cardUid: c.rfidCardUid,
-              assignedAt: c.rfidAssignedAt || c.createdAt,
-              status: 'ACTIVE',
-            } : undefined,
-            summary: {
-              totalLitersDelivered: Number(c.accumulatedMilkLiters) || 0,
-              pendingBalance: Number(c.creditBalance) || 0,
-              totalFeedPurchased: Number(c.totalFeedPurchased) || 0,
-              lastDeliveryDate: c.lastDeliveryDate,
-            },
-            isSoftDeleted: Boolean(c.isDeleted || c.isSoftDeleted),
-            deletedAt: c.deletedAt,
-            deletedReason: c.deletedReason,
-            auditCount: Number(c.auditCount) || 1,
-          }))
-        }
-      } catch {}
-      return []
+      const { dairyId } = getStoredAuth()
+      const queryStr = `?includeSoftDeleted=${includeSoftDeleted}${dairyId ? `&organizationId=${encodeURIComponent(dairyId)}` : ''}`
+      const json = await apiRequest<{ success: boolean; data: any[] }>(`/customers${queryStr}`)
+      if (!Array.isArray(json.data)) {
+        return []
+      }
+      return json.data.map((c: any) => ({
+        id: c.id,
+        dairyId: c.organizationId || dairyId || '',
+        customerCode: c.farmerCode || c.customerCode || 'C-101',
+        fullName: c.fullName,
+        mobileNumber: c.mobileNumber,
+        fatherOrHusbandName: c.fatherOrHusbandName || '',
+        status: c.status || 'ACTIVE',
+        preferredCategory: (c.permittedCategories?.[0] || 'COW') as any,
+        registrationDate: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
+        village: c.village || '',
+        bankDetails: c.bankDetails,
+        biometric: {
+          faceEnrollmentStatus: c.faceEnrollmentStatus === 'ENROLLED' ? 'APPROVED' : (c.faceEnrollmentStatus || 'NOT_ENROLLED'),
+          faceEnrolledAt: c.faceEnrolledAt || c.createdAt,
+          faceModelVersion: c.faceModelVersion || 'OpenCV SFace INT8',
+          consentEvidenceHash: c.consentEvidenceHash,
+        },
+        rfidCard: c.rfidCardUid ? {
+          cardUid: c.rfidCardUid,
+          assignedAt: c.rfidAssignedAt || c.createdAt,
+          status: 'ACTIVE',
+        } : undefined,
+        summary: {
+          totalLitersDelivered: Number(c.accumulatedMilkLiters) || 0,
+          pendingBalance: Number(c.creditBalance) || 0,
+          totalFeedPurchased: Number(c.totalFeedPurchased) || 0,
+          lastDeliveryDate: c.lastDeliveryDate,
+        },
+        isSoftDeleted: Boolean(c.isDeleted || c.isSoftDeleted),
+        deletedAt: c.deletedAt,
+        deletedReason: c.deletedReason,
+        auditCount: Number(c.auditCount) || 1,
+      }))
     },
     getById: async (id: string): Promise<Customer> => {
       const json = await apiRequest<{ success: boolean; data: any }>(`/customers/${encodeURIComponent(id)}`)
@@ -393,12 +356,8 @@ export const api = {
   // Biometric Face Enrollment (YuNet + SFace)
   faceEnrollment: {
     getAll: async (): Promise<FaceEnrollmentRecord[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: FaceEnrollmentRecord[] }>('/identity/face/enrollments')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: FaceEnrollmentRecord[] }>('/identity/face/enrollments')
+      return Array.isArray(res.data) ? res.data : []
     },
     requestReEnrollment: async (recordId: string, note: string, operatorName: string) => {
       return apiRequest(`/identity/face/enrollments/${encodeURIComponent(recordId)}/re-enroll`, {
@@ -417,12 +376,8 @@ export const api = {
   // RFID
   rfid: {
     getAll: async (): Promise<RfidCardRecord[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: RfidCardRecord[] }>('/rfid')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: RfidCardRecord[] }>('/rfid')
+      return Array.isArray(res.data) ? res.data : []
     },
     assign: async (cardUid: string, customerId: string, operatorName: string) => {
       return apiRequest('/rfid/assign', {
@@ -447,12 +402,8 @@ export const api = {
   // Collection Sessions & Records
   collections: {
     getSessions: async (): Promise<CollectionSession[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: CollectionSession[] }>('/collections/sessions')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: CollectionSession[] }>('/collections/sessions')
+      return Array.isArray(res.data) ? res.data : []
     },
     closeSession: async (sessionId: string, operatorName: string): Promise<{ sessionId: string; totals: any }> => {
       const res = await apiRequest<any>(`/collections/sessions/${encodeURIComponent(sessionId)}/close`, {
@@ -462,16 +413,12 @@ export const api = {
       return { sessionId, totals: res?.data?.totals || { totalLiters: 0, totalAmount: 0 } }
     },
     getTransactions: async (params?: { customerId?: string; date?: string }): Promise<MilkCollectionTransaction[]> => {
-      try {
-        const q = new URLSearchParams()
-        if (params?.customerId) q.set('customerId', params.customerId)
-        if (params?.date) q.set('date', params.date)
-        const qStr = q.toString() ? `?${q.toString()}` : ''
-        const res = await apiRequest<{ success: boolean; data: MilkCollectionTransaction[] }>(`/collections/transactions${qStr}`)
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const q = new URLSearchParams()
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.date) q.set('date', params.date)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: MilkCollectionTransaction[] }>(`/collections/transactions${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
     },
     adjustTransaction: async (txnId: string, newWeight: number, reason: string, operatorName: string): Promise<{ transactionId: string }> => {
       await apiRequest(`/collections/transactions/${encodeURIComponent(txnId)}/adjust`, {
@@ -485,24 +432,16 @@ export const api = {
   // Quality
   quality: {
     getReadings: async (): Promise<MilkQualityReading[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: MilkQualityReading[] }>('/collections/quality/readings')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: MilkQualityReading[] }>('/collections/quality/readings')
+      return Array.isArray(res.data) ? res.data : []
     },
   },
 
   // Rate Charts
   rateCharts: {
     getAll: async (): Promise<MilkRateChart[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: MilkRateChart[] }>('/rate-charts')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: MilkRateChart[] }>('/rate-charts')
+      return Array.isArray(res.data) ? res.data : []
     },
     createDraftVersion: async (
       params: {
@@ -542,13 +481,9 @@ export const api = {
   // Ledger
   ledger: {
     getEntries: async (customerId?: string): Promise<CustomerLedgerEntry[]> => {
-      try {
-        const qStr = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
-        const res = await apiRequest<{ success: boolean; data: CustomerLedgerEntry[] }>(`/ledger/entries${qStr}`)
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const qStr = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: CustomerLedgerEntry[] }>(`/ledger/entries${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
     },
     performAdjustment: async (
       params: {
@@ -570,12 +505,8 @@ export const api = {
   // Billing
   billing: {
     getBills: async (): Promise<DairyBill[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: DairyBill[] }>('/bills')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: DairyBill[] }>('/bills')
+      return Array.isArray(res.data) ? res.data : []
     },
     generateBill: async (
       customerId: string,
@@ -594,44 +525,26 @@ export const api = {
   // Feed & Inventory
   feed: {
     getProducts: async (): Promise<FeedProduct[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: FeedProduct[] }>('/feed/products')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: FeedProduct[] }>('/feed/products')
+      return Array.isArray(res.data) ? res.data : []
     },
     getMovements: async (): Promise<FeedStockMovement[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: FeedStockMovement[] }>('/feed/movements')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: FeedStockMovement[] }>('/feed/movements')
+      return Array.isArray(res.data) ? res.data : []
     },
     getSales: async (): Promise<CustomerFeedSale[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: CustomerFeedSale[] }>('/feed/sales')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: CustomerFeedSale[] }>('/feed/sales')
+      return Array.isArray(res.data) ? res.data : []
     },
     addStock: async (productId: string, quantity: number, reason: string, operatorName: string): Promise<FeedProduct> => {
       const res = await apiRequest<any>('/feed/stock', {
         method: 'POST',
         body: JSON.stringify({ productId, quantity, reason, operatorName }),
       })
-      return res?.data || {
-        id: productId,
-        name: 'Cattle Feed',
-        category: 'CATTLE_FEED',
-        availableStock: quantity,
-        unit: 'BAG',
-        reorderThreshold: 10,
-        unitPrice: 1200,
-        lastRestockedAt: new Date().toISOString(),
+      if (!res?.data) {
+        throw new Error(res?.error || 'Backend did not return updated feed product after restock.')
       }
+      return res.data
     },
     recordSale: async (
       params: {
@@ -647,48 +560,29 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ ...params, operatorName }),
       })
-      return res?.data || {
-        id: 'sale-' + Date.now(),
-        saleNumber: 'FS-' + Date.now().toString().slice(-6),
-        customerId: params.customerId,
-        customerName: 'Farmer',
-        customerCode: 'C-101',
-        productId: params.productId,
-        productName: 'Cattle Feed',
-        quantity: params.quantity,
-        unitPrice: 1200,
-        totalAmount: params.quantity * 1200,
-        paymentMode: params.paymentMode,
-        recordedAt: new Date().toISOString(),
-        recordedBy: operatorName,
+      if (!res?.data) {
+        throw new Error(res?.error || 'Backend did not return recorded feed sale.')
       }
+      return res.data
     },
   },
 
   // Payments & Settlements (Prompt 7)
   payments: {
     getAll: async (): Promise<PaymentRecord[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: PaymentRecord[] }>('/payments')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
+      const res = await apiRequest<{ success: boolean; data: PaymentRecord[] }>('/payments')
+      if (!Array.isArray(res.data)) {
+        throw new Error('Backend returned invalid payment history payload.')
       }
+      return res.data
     },
     getOverview: async (centerId?: string): Promise<PaymentOverviewMetrics> => {
       const q = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
       const res = await apiRequest<{ success: boolean; data: PaymentOverviewMetrics }>(`/payments/overview${q}`)
-      return res.data || {
-        totalPayableAmount: 0,
-        totalPaidAmount: 0,
-        paidCount: 0,
-        pendingAmount: 0,
-        pendingCount: 0,
-        failedAmount: 0,
-        failedCount: 0,
-        unreconciledAmount: 0,
-        unreconciledCount: 0,
+      if (!res?.data) {
+        throw new Error('Backend did not return payment overview metrics.')
       }
+      return res.data
     },
     getSettlementPreview: async (
       periodStart: string,
@@ -799,30 +693,18 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ ...params, operatorName }),
       })
-      return res?.data || {
-        id: 'pmt-' + Date.now(),
-        receiptNumber: 'PAY-' + Date.now().toString().slice(-6),
-        customerId: params.customerId,
-        customerCode: 'C-101',
-        customerName: 'Farmer',
-        amount: params.amount,
-        paymentMethod: params.paymentMethod,
-        transactionReference: params.transactionReference,
-        recordedAt: new Date().toISOString(),
-        recordedBy: operatorName,
+      if (!res?.data) {
+        throw new Error(res?.error || 'Backend did not return recorded payment.')
       }
+      return res.data
     },
   },
 
   // Devices & Sync
   devices: {
     getAll: async (): Promise<CollectionDevice[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: CollectionDevice[] }>('/devices')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: CollectionDevice[] }>('/devices')
+      return Array.isArray(res.data) ? res.data : []
     },
     sync: async (deviceId: string, operatorName: string) => {
       return apiRequest(`/devices/${encodeURIComponent(deviceId)}/sync`, {
@@ -835,32 +717,20 @@ export const api = {
   // Centers
   centers: {
     getAll: async (): Promise<{ id: string; code: string; name: string }[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/staff/centers')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/staff/centers')
+      return Array.isArray(res.data) ? res.data : []
     },
   },
 
   // Staff
   staff: {
     getAll: async (): Promise<StaffMember[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: StaffMember[] }>('/staff')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: StaffMember[] }>('/staff')
+      return Array.isArray(res.data) ? res.data : []
     },
     getCenters: async (): Promise<{ id: string; code: string; name: string }[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/staff/centers')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/staff/centers')
+      return Array.isArray(res.data) ? res.data : []
     },
     create: async (data: {
       fullName: string
@@ -886,24 +756,16 @@ export const api = {
   // Audit Logs
   audit: {
     getAll: async (): Promise<AuditLogEntry[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: AuditLogEntry[] }>('/audit')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: AuditLogEntry[] }>('/audit')
+      return Array.isArray(res.data) ? res.data : []
     },
   },
 
   // Notifications
   notifications: {
     getAll: async (): Promise<DairyNotification[]> => {
-      try {
-        const res = await apiRequest<{ success: boolean; data: DairyNotification[] }>('/notifications')
-        return Array.isArray(res.data) ? res.data : []
-      } catch {
-        return []
-      }
+      const res = await apiRequest<{ success: boolean; data: DairyNotification[] }>('/notifications')
+      return Array.isArray(res.data) ? res.data : []
     },
     markRead: async (notifId: string) => {
       return apiRequest(`/notifications/${encodeURIComponent(notifId)}/read`, {

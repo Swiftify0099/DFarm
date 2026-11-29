@@ -11,9 +11,18 @@ export class DeviceChallengeService {
         if (DeviceChallengeService.tableEnsured)
             return;
         try {
+            // Fast existence probe: avoids pg-mem AST warnings when migration 040 has already provisioned the table
+            await db.query(`SELECT 1 FROM device_auth_challenges LIMIT 0;`);
+            DeviceChallengeService.tableEnsured = true;
+            return;
+        }
+        catch {
+            // Table not yet provisioned; attempt schema bootstrap below
+        }
+        try {
             await db.query(`
         CREATE TABLE IF NOT EXISTS device_auth_challenges (
-          challenge VARCHAR(64) PRIMARY KEY,
+          challenge VARCHAR(64) NOT NULL,
           device_identifier VARCHAR(100) NOT NULL,
           organization_id UUID NOT NULL,
           purpose VARCHAR(30) NOT NULL DEFAULT 'OPERATOR_LOGIN',
@@ -22,8 +31,14 @@ export class DeviceChallengeService {
           expires_at TIMESTAMPTZ NOT NULL,
           consumed_at TIMESTAMPTZ
         );
-        ALTER TABLE device_auth_challenges ADD COLUMN IF NOT EXISTS failed_attempts INT NOT NULL DEFAULT 0;
+      `);
+            await db.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_device_challenges_pk ON device_auth_challenges (challenge);
+      `);
+            await db.query(`
         CREATE INDEX IF NOT EXISTS idx_device_challenges_dev_org ON device_auth_challenges (device_identifier, organization_id);
+      `);
+            await db.query(`
         CREATE INDEX IF NOT EXISTS idx_device_challenges_expiry ON device_auth_challenges (expires_at);
       `);
             DeviceChallengeService.tableEnsured = true;

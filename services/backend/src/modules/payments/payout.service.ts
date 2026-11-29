@@ -12,6 +12,7 @@ import { formatPaymentReceipt } from './payment-receipt-formatter.js';
 import { PaymentProviderFactory } from './providers/provider.factory.js';
 import { UserRole, NotificationEventType } from '@dfarm/shared-types';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   flushDeferredNotifications,
   getStrictPaymentTenantDb,
   resolveOperationalOrganizationId,
@@ -43,6 +44,8 @@ export class PayoutService {
 
     try {
       return await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         try {
           const res = await client.query(
             `SELECT public.create_customer_payout(
@@ -114,6 +117,8 @@ export class PayoutService {
 
     try {
       return await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         const payoutRes = await client.query(
           `SELECT * FROM customer_payouts WHERE id = $1 FOR UPDATE;`,
           [payoutId]
@@ -193,6 +198,8 @@ export class PayoutService {
     try {
       // Phase 1 TX: Persist submission status inside tenant DB
       const result = await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
         const pRes = await client.query(
           `SELECT * FROM customer_payouts WHERE id = $1 FOR UPDATE;`,
           [payoutId]
@@ -442,6 +449,8 @@ export class PayoutService {
     }
 
     const trimmedRef = paymentReference.trim();
+
+    await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
 
     // Lock the payout row
     const lockRes = await client.query(
@@ -720,6 +729,8 @@ export class PayoutService {
 
     const trimmedReason = failureReason.trim();
 
+    await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
     // Lock the payout row
     const lockRes = await client.query(
       `SELECT id, status, organization_id, customer_id, center_id, amount, currency,
@@ -852,6 +863,8 @@ export class PayoutService {
 
     const trimmedReason = reason.trim();
     const trimmedKey = reversalIdempotencyKey.trim();
+
+    await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
 
     // Lock payout and verify status
     const lockRes = await client.query(

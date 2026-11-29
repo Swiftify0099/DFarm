@@ -32,6 +32,10 @@ export class MilkAnalyzerDriver {
     return typeof navigator !== 'undefined' && 'serial' in navigator
   }
 
+  public isConnected(): boolean {
+    return Boolean(this.serialPort && this.isReading)
+  }
+
   public getLastReading(): AnalyzerReading | null {
     return this.lastReading
   }

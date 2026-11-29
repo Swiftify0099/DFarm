@@ -28,6 +28,10 @@ import { attendanceRouter } from '../../modules/employees/attendance.routes.js';
 import { payrollRouter } from '../../modules/employees/payroll.routes.js';
 import { dairyAdminRoutes } from './dairy-admin.routes.js';
 import { whatsappWebhookRouter } from '../../modules/notifications/routes/whatsapp-webhook.routes.js';
+import {
+  customerBiometricRouter,
+  identityBiometricRouter,
+} from '../../modules/biometrics/biometric.routes.js';
 
 export const cleanApiRouter = Router();
 
@@ -36,8 +40,10 @@ cleanApiRouter.use('/dairy-admin', dairyAdminRoutes);
 cleanApiRouter.use('/collections', collectionRoutes);
 cleanApiRouter.use('/collection', collectionRoutes); // Aliased for Customer App contract (/api/v1/collection/history)
 cleanApiRouter.use('/customers', customerRoutes);
+cleanApiRouter.use('/customers', customerBiometricRouter);
 cleanApiRouter.use('/rfid', rfidRoutes);
 cleanApiRouter.use('/identity', identityRoutes);
+cleanApiRouter.use('/identity', identityBiometricRouter);
 cleanApiRouter.use('/ledger', ledgerRoutes);
 cleanApiRouter.use('/bills', billsRoutes);
 cleanApiRouter.use('/billing', billingRouter);

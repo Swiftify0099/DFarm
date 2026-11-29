@@ -93,9 +93,19 @@ export class BiometricService {
      * STRICT PRIVACY INVARIANT: NEVER returns encrypted biometric template or vectors!
      */
     static async getCustomerFaceStatus(customerId, authContext) {
+        if (authContext.actorType === 'CUSTOMER' &&
+            authContext.userId !== customerId &&
+            authContext.customerProfile?.customerId !== customerId) {
+            throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+        }
         const customer = await CustomerRepository.getCustomerById(customerId, authContext.userSupabaseClient);
         if (!customer) {
             throw new NotFoundError(`Customer with ID ${customerId} not found`, 'CUSTOMER_NOT_FOUND');
+        }
+        if (authContext.role !== 'SUPER_ADMIN' &&
+            authContext.organizationId &&
+            customer.organizationId !== authContext.organizationId) {
+            throw new ForbiddenError('Cannot inspect biometric status for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
         const consent = await BiometricRepository.getActiveConsent(customerId, authContext.userSupabaseClient);
         const enrollment = await BiometricRepository.getActiveFaceEnrollmentStatus(customerId, authContext.userSupabaseClient);
@@ -127,6 +137,11 @@ export class BiometricService {
         const customer = await CustomerRepository.getCustomerById(customerId, authContext.userSupabaseClient);
         if (!customer) {
             throw new NotFoundError(`Customer with ID ${customerId} not found`, 'CUSTOMER_NOT_FOUND');
+        }
+        if (authContext.role !== 'SUPER_ADMIN' &&
+            authContext.organizationId &&
+            customer.organizationId !== authContext.organizationId) {
+            throw new ForbiddenError('Cannot revoke biometric template for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
         return BiometricRepository.revokeFaceEnrollment({
             customerId,

@@ -191,7 +191,7 @@ export declare class LedgerService {
         transactionId: any;
         balanceAfter: number;
         isIdempotentReplay: boolean;
-        customerId?: undefined;
+        readonly customerId?: undefined;
         totalDebitAmount?: undefined;
         previousBalance?: undefined;
         newBalance?: undefined;
@@ -204,7 +204,7 @@ export declare class LedgerService {
         newBalance: number;
         invoiceNumber: string;
         isIdempotentReplay: boolean;
-        balanceAfter?: undefined;
+        readonly balanceAfter?: undefined;
     }>;
 }
 //# sourceMappingURL=ledger.service.d.ts.map

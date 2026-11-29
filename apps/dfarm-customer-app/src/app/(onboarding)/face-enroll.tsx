@@ -219,8 +219,13 @@ export default function FaceEnrollScreen() {
             }
           : undefined;
 
+      const selectedDairyId = typeof params.dairyId === 'string' ? params.dairyId.trim() : '';
+      if (!selectedDairyId) {
+        throw new Error('Dairy selection is required before biometric enrollment can complete.');
+      }
+
       const registrationResult = await register({
-        selectedDairyId: params.dairyId || '00000000-0000-0000-0000-000000000001',
+        selectedDairyId,
         fullName: params.fullName || 'Registered Farmer',
         village: params.village || 'Local Village',
         mobileNumber: params.mobileNumber,

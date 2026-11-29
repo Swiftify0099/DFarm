@@ -1,5 +1,4 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { db } from '../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { PostgresRateChartRepository } from '../../infrastructure/repositories/PostgresRateChartRepository.js';
 import { handleRateSync } from '../../modules/rates/rate.routes.js';
@@ -9,15 +8,11 @@ import { authorizePermission } from '../middleware/authorize.js';
 const router = Router();
 const rateChartRepo = new PostgresRateChartRepository();
 
-const getTenantDb = async (organizationId?: string) => {
-  if (organizationId) {
-    try {
-      return await tenantDbManager.getTenantDb(organizationId);
-    } catch {
-      return db;
-    }
+const getStrictRateTenantDb = async (organizationId: string) => {
+  if (tenantDbManager.isPlatformFederationDairy(organizationId)) {
+    throw new Error('Operational rate charts require a concrete dairy organization context');
   }
-  return db;
+  return tenantDbManager.getStrictTenantDb(organizationId);
 };
 
 // 1. List Rate Charts for Dairy
@@ -60,13 +55,8 @@ router.get(
       ORDER BY rc.milk_category ASC, rcv.version_number DESC;
     `;
 
-    const client = await getTenantDb(organizationId);
-    let result;
-    try {
-      result = await client.query(query, [organizationId]);
-    } catch {
-      result = await db.query(query, [organizationId]);
-    }
+    const client = await getStrictRateTenantDb(organizationId);
+    const result = await client.query(query, [organizationId]);
 
     const charts = result.rows.map((row: any) => ({
       id: row.chart_id,
@@ -145,7 +135,7 @@ router.post('/draft', authenticate, authorizePermission('rate_charts:manage'), a
       return;
     }
 
-    const client = await getTenantDb(organizationId);
+    const client = await getStrictRateTenantDb(organizationId);
 
     // Check or insert master rate chart
     let chartId: string;
@@ -203,7 +193,11 @@ router.post('/:id/activate', authenticate, authorizePermission('rate_charts:mana
     const organizationId = req.user?.role === 'SUPER_ADMIN'
       ? (requestedOrgId || req.user?.organizationId)
       : req.user?.organizationId;
-    const client = await getTenantDb(organizationId);
+    if (!organizationId) {
+      res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+      return;
+    }
+    const client = await getStrictRateTenantDb(organizationId);
 
     // Look up chart category
     const chartRes = await client.query(

@@ -10,7 +10,7 @@ import { CustomerNotFoundError } from '../../domain/errors/index.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
 import { logger } from '../../shared/logger/index.js';
-import { resolveBeneficiaryBankMask } from '../../modules/payments/beneficiary-bank-account.js';
+import { encryptBeneficiaryBankAccount, resolveBeneficiaryBankMask } from '../../modules/payments/beneficiary-bank-account.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const registrationLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -674,11 +674,10 @@ router.get('/:id/status', authenticate, async (req, res, next) => {
         const orgId = req.user?.role === 'SUPER_ADMIN'
             ? (req.query['organizationId'] ||
                 req.query['dairyId'] ||
+                req.headers['x-dairy-tenant-id'] ||
                 req.headers['x-dairy-id'] ||
                 req.user?.organizationId)
             : req.user?.organizationId;
-        req.headers['x-dairy-tenant-id'] ||
-            undefined;
         const data = await getCustomerStatusUseCase.execute(customerId, orgId);
         let assignedDairyName = 'DFarm Dairy Cooperative';
         if (data.organizationId) {
@@ -1222,20 +1221,21 @@ router.put('/:id/bank-details', authenticate, async (req, res, next) => {
         }
         const client = await tenantDbManager.getStrictTenantDb(orgId);
         const holder = accountHolderName || customer.fullName;
+        const encryptedAcc = encryptBeneficiaryBankAccount(cleanAcc, holder);
         await client.query(`UPDATE customers 
        SET bank_name = $1, 
            bank_account_number = $2, 
-           bank_ifsc_code = $3, 
-           bank_account_holder_name = $4,
+           bank_account_mask = $3,
+           bank_ifsc_code = $4, 
+           bank_account_holder_name = $5,
            updated_at = NOW()
-       WHERE id = $5 AND organization_id = $6;`, [bankName, cleanAcc, cleanIfsc, holder, customerId, orgId]);
-        const mask = cleanAcc.length >= 4 ? `XXXX-XXXX-${cleanAcc.slice(-4)}` : 'XXXX';
+       WHERE id = $6 AND organization_id = $7;`, [bankName, encryptedAcc.encryptedAccount, encryptedAcc.mask, cleanIfsc, holder, customerId, orgId]);
         res.json({
             success: true,
             message: 'Bank beneficiary details updated successfully.',
             data: {
                 bankName,
-                accountNumberMask: mask,
+                accountNumberMask: encryptedAcc.mask,
                 ifscCode: cleanIfsc,
                 accountHolderName: holder,
             },

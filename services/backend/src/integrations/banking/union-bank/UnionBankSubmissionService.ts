@@ -38,6 +38,7 @@ import {
   decryptStoredBankAccountFailClosed,
 } from '../../../modules/payments/beneficiary-bank-account.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
   maskAccountNumber,
   resolveOperationalOrganizationId,
@@ -165,6 +166,8 @@ export class UnionBankSubmissionService {
     // PHASE 1 TX: Validate, Lock, Check Idempotency & Persist Submission Intent
     // =========================================================================
     const phase1 = await tenantDb.withTransaction(async (client) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       // 1. Lock payment batch row inside tenant DB
       const batchRes = await client.query<any>(
         `SELECT *

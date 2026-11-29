@@ -199,16 +199,21 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [faceState.matchedCustomer, rfidState.matchedCustomer])
 
   const refreshDevices = useCallback(async () => {
-    // In genuine operation, devices telemetry is managed via hardware drivers & API
+    const scaleConnected = scaleDriver.isConnected()
+    const analyzerConnected =
+      Boolean((milkAnalyzerDriver as any).isConnected?.() || measurements.analyzerConnected)
+    const rfidConnected = rfidReaderDriver.isConnected()
+    const nowIso = new Date().toISOString()
+
     setDevices([
       {
         id: 'DF-KIOSK-001',
         name: 'Intake Weighing Station',
         category: 'DIGITAL_SCALE',
         connectionType: 'WEB_SERIAL',
-        status: 'CONNECTED',
-        portOrEndpoint: 'COM3',
-        lastPing: new Date().toISOString(),
+        status: scaleConnected ? 'CONNECTED' : 'DISCONNECTED',
+        portOrEndpoint: scaleConnected ? 'Web Serial Active' : 'Not Connected',
+        lastPing: scaleConnected ? nowIso : '',
         errorMessage: null,
       },
       {
@@ -216,13 +221,33 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         name: 'Optical Milk Analyzer (Fat/SNF)',
         category: 'MILK_ANALYZER',
         connectionType: 'WEB_SERIAL',
-        status: 'CONNECTED',
-        portOrEndpoint: 'COM4',
-        lastPing: new Date().toISOString(),
+        status: analyzerConnected ? 'CONNECTED' : 'DISCONNECTED',
+        portOrEndpoint: analyzerConnected ? 'Web Serial Active' : 'Not Connected',
+        lastPing: analyzerConnected ? nowIso : '',
+        errorMessage: null,
+      },
+      {
+        id: 'DF-RFID-001',
+        name: 'RFID Card Reader',
+        category: 'RFID_READER',
+        connectionType: 'WEB_HID',
+        status: rfidConnected ? 'CONNECTED' : 'DISCONNECTED',
+        portOrEndpoint: rfidConnected ? 'HID / Serial Active' : 'Not Connected',
+        lastPing: rfidConnected ? nowIso : '',
+        errorMessage: null,
+      },
+      {
+        id: 'DF-CLOUD-001',
+        name: 'Cloud Relay',
+        category: 'CLOUD_NETWORK',
+        connectionType: 'NETWORK_HTTPS',
+        status: typeof navigator !== 'undefined' && navigator.onLine ? 'CONNECTED' : 'DISCONNECTED',
+        portOrEndpoint: typeof navigator !== 'undefined' && navigator.onLine ? 'Online' : 'Offline',
+        lastPing: typeof navigator !== 'undefined' && navigator.onLine ? nowIso : '',
         errorMessage: null,
       },
     ])
-  }, [])
+  }, [measurements.analyzerConnected])
 
   const checkStorageQuota = useCallback(async (): Promise<StorageQuotaStatus> => {
     const estimate = await storagePersistence.getStorageEstimate()

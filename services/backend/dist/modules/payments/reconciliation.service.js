@@ -19,7 +19,7 @@ import { payoutService } from './payout.service.js';
 import { PaymentProviderFactory } from './providers/provider.factory.js';
 import { NotificationEventType } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
-import { flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
+import { ensureAuthorizedSuperAdminInTenantDb, flushDeferredNotifications, getStrictPaymentTenantDb, recomputeBatchAggregatesInTransaction, resolveOperationalOrganizationId, } from './tenant-payment-context.js';
 function amountsMatchExactly(expected, reported) {
     if (!Number.isFinite(expected) || !Number.isFinite(reported)) {
         return false;
@@ -35,6 +35,7 @@ export class ReconciliationService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const statementImportId = crypto.randomUUID();
         return tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             let matchedCount = 0;
             let unmatchedCount = 0;
             let mismatchCount = 0;
@@ -249,6 +250,9 @@ export class ReconciliationService {
         }
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         return tenantDb.withTransaction(async (client) => {
+            if (authContext) {
+                await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, authContext);
+            }
             // Confirm organization row exists inside resolved tenant database
             const orgCheck = await client.query(`SELECT id FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
             if (orgCheck.rows.length === 0) {
@@ -358,6 +362,7 @@ export class ReconciliationService {
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const deferredNotifications = [];
         const outcome = await tenantDb.withTransaction(async (client) => {
+            await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
             const res = await client.query(`SELECT *
          FROM payment_reconciliation_records
          WHERE id = $1

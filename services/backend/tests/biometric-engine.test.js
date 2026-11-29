@@ -15,6 +15,7 @@ import {
 } from '../dist/biometric/index.js';
 import { CustomerRepository } from '../dist/modules/customers/customer.repository.js';
 import { BiometricRepository } from '../dist/modules/biometrics/biometric.repository.js';
+import { accountAuthorityService } from '../dist/infrastructure/security/AccountAuthorityService.js';
 
 // Generate normalized mock 512D unit vector
 function generateMockEmbedding(dim = 512, seed = 1) {
@@ -64,6 +65,22 @@ test('DFarm Phase 07: Biometric Face Engine & Verification Suite (20 Scenarios)'
   // In-memory test store for customer biometrics
   const enrollmentDb = new Map();
   let enrollmentStatusMap = new Map();
+
+  // Stub live staff authority for synthetic unit-test officer ID while keeping unmapped identities fail-closed
+  accountAuthorityService.verifyStaff = async ({ userId }) => {
+    if (userId === officerUserId) {
+      return {
+        found: true,
+        actorType: 'STAFF',
+        userId: officerUserId,
+        organizationId: testOrgId,
+        role: 'REGISTRATION_OFFICER',
+        centerIds: [testCenterId],
+        primaryCenterId: testCenterId,
+      };
+    }
+    return null;
+  };
 
   // Mock repository methods
   CustomerRepository.getCustomerById = async (id) => {

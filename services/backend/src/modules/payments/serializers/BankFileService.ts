@@ -8,6 +8,7 @@ import {
 } from '../beneficiary-bank-account.js';
 import { UnionBankValidator } from '../../../integrations/banking/union-bank/UnionBankValidator.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
   resolveOperationalOrganizationId,
 } from '../tenant-payment-context.js';
@@ -73,6 +74,8 @@ export class BankFileService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     const txData = await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       // 1. Lock & fetch Payment Batch inside tenant DB
       const batchRes = await client.query<any>(
         'SELECT * FROM payment_batches WHERE id = $1 FOR UPDATE;',

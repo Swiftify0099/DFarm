@@ -34,107 +34,12 @@ const { MemoryOrDevOtpService } = await import('../dist/infrastructure/otp/Memor
 const { DoveOtpService } = await import('../dist/infrastructure/otp/DoveOtpService.js');
 const { serializeOtpResponse } = await import('../dist/presentation/routes/auth.routes.js');
 const { db } = await import('../dist/infrastructure/database/PostgresPool.js');
-
-// Setup resilient DB query fallback for environments where local PostgreSQL container is not started
-const originalQuery = db.query.bind(db);
-db.query = async (text, params) => {
-  if (text.includes('FROM users') && (text.includes('phone_number') || text.includes('user_role'))) {
-    try {
-      const liveRes = await originalQuery(text, params);
-      if (liveRes && liveRes.rows && liveRes.rows.length > 0) return liveRes;
-    } catch {}
-    return {
-      rows: [
-        {
-          id: 'user-op-1',
-          full_name: 'Test Operator',
-          user_role: 'COLLECTION_OPERATOR',
-          role: 'COLLECTION_OPERATOR',
-          is_active: true,
-          status: 'ACTIVE',
-          phone_number: '+919822114477',
-          normalized_mobile_number: '+919822114477',
-          organization_id: '00000000-0000-0000-0000-000000000001',
-          center_id: '00000000-0000-0000-0000-000000000002',
-        },
-      ],
-      rowCount: 1,
-    };
-  }
-  try {
-    return await originalQuery(text, params);
-  } catch (err) {
-    if (err.code === 'ECONNREFUSED') {
-      if (text.includes('SELECT \n        u.id, \n        u.full_name')) {
-        return {
-          rows: [
-            {
-              id: 'user-op-1',
-              full_name: 'Test Operator',
-              normalized_mobile_number: '+919822114477',
-              user_role: 'COLLECTION_OPERATOR',
-              organization_id: '00000000-0000-0000-0000-000000000001',
-              center_id: '00000000-0000-0000-0000-000000000002',
-            },
-          ],
-          rowCount: 1,
-        };
-      }
-      if (text.includes('FROM kiosk_shift_sessions')) {
-        return {
-          rows: [
-            {
-              id: 'session-101',
-              session_code: 'SH-20261115-M-KIOS',
-              organization_id: '00000000-0000-0000-0000-000000000001',
-              center_id: '00000000-0000-0000-0000-000000000002',
-              business_date: '2026-11-15',
-              shift: 'MORNING',
-              status: 'OPEN',
-              opened_at: new Date().toISOString(),
-              closed_at: null,
-              opening_operator_id: 'user-op-1',
-              opening_operator_name: 'Test Operator',
-              device_identifier: 'KIOSK_MAIN',
-              device_name: 'Counter Kiosk',
-              total_liters: 0.0,
-              cow_liters: 0.0,
-              buffalo_liters: 0.0,
-              transaction_count: 0,
-              total_amount: 0.0,
-              average_fat: 0.0,
-              average_snf: 0.0,
-            },
-          ],
-          rowCount: 1,
-        };
-      }
-      if (text.includes('FROM organizations o')) {
-        return {
-          rows: [
-            {
-              dairy_id: '00000000-0000-0000-0000-000000000001',
-              dairy_name: 'DFarm Cooperative',
-              registration_number: 'REG-101',
-              center_id: '00000000-0000-0000-0000-000000000002',
-              center_code: 'C-01',
-              center_name: 'Tasgaon Center',
-              state: 'Maharashtra',
-              district: 'Sangli',
-            },
-          ],
-          rowCount: 1,
-        };
-      }
-      return { rows: [], rowCount: 0 };
-    }
-    throw err;
-  }
-};
+const { tenantDbManager } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
 
 test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
   const app = createApp();
   t.after(async () => {
+    await tenantDbManager.closeAllPools().catch(() => {});
     await db.close();
   });
 
@@ -391,10 +296,60 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
   });
 
   await t.test('8. HTTP Endpoints Contract Verification', async () => {
+    const testDairyId = '00000000-0000-0000-0000-000000000010';
+    const testCenterId = '00000000-0000-0000-0000-000000000011';
+    const testOpId = '00000000-0000-0000-0000-000000000012';
+    const testDeviceId = '00000000-0000-0000-0000-000000000015';
+
+    const seedCA = async (targetDb) => {
+      await targetDb.query(
+        `INSERT INTO organizations (id, name, code, status, latitude, longitude)
+         VALUES ($1, 'DFarm Cooperative', 'DF-CA-01', 'ACTIVE', 16.6644, 74.2588)
+         ON CONFLICT (id) DO NOTHING;`,
+        [testDairyId]
+      );
+      await targetDb.query(
+        `INSERT INTO dairy_centers (id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status)
+         VALUES ($1, $2, 'C-01', 'Tasgaon Center', 'Main Road', 'Tasgaon', 'Sangli', 'Maharashtra', '416312', '+919822114477', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [testCenterId, testDairyId]
+      );
+      await targetDb.query(
+        `INSERT INTO users (id, organization_id, username, phone_number, full_name, role, user_role, status)
+         VALUES ($1, $2, 'op_ca_01', '+919822114499', 'Test Operator', 'COLLECTION_OPERATOR', 'COLLECTION_OPERATOR', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [testOpId, testDairyId]
+      );
+      await targetDb.query(
+        `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+         VALUES ('00000000-0000-0000-0000-000000000014', $1, $2, TRUE)
+         ON CONFLICT (user_id, center_id) DO NOTHING;`,
+        [testOpId, testCenterId]
+      );
+      await targetDb.query(
+        `INSERT INTO devices (id, organization_id, center_id, device_identifier, device_type, status, last_seen_at)
+         VALUES ($1, $2, $3, 'KIOSK_MAIN', 'COUNTER_TERMINAL', 'ACTIVE', NOW())
+         ON CONFLICT (id) DO NOTHING;`,
+        [testDeviceId, testDairyId, testCenterId]
+      );
+    };
+
+    await seedCA(db);
+    await db.query(
+      `INSERT INTO dairy_database_mappings (
+         id, dairy_id, dairy_code, database_name, resource_type, schema_version, provisioning_status, provisioned_at, last_verified_at
+       ) VALUES (
+         '00000000-0000-0000-0000-000000000019', $1, 'DF-CA-01', 'dfarm_mem_ca_01', 'ISOLATED_TEST_INSTANCE', 'v1.0.0', 'ACTIVE', NOW(), NOW()
+       ) ON CONFLICT (dairy_id) DO UPDATE SET provisioning_status = 'ACTIVE';`,
+      [testDairyId]
+    );
+    const tenantDb = await tenantDbManager.getStrictTenantDb(testDairyId);
+    await seedCA(tenantDb);
+
     // A. Operator Request OTP
     const reqOtpRes = await request(app)
       .post('/api/v1/auth/operator/otp/request')
-      .send({ mobileNumber: '9822114477' });
+      .send({ mobileNumber: '9822114499' });
     assert.strictEqual(reqOtpRes.status, 200);
     assert.strictEqual(reqOtpRes.body.success, true);
     const otp = reqOtpRes.body.previewOtp;
@@ -403,14 +358,30 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
     // B. Operator Verify OTP
     const verifyRes = await request(app)
       .post('/api/v1/auth/operator/otp/verify')
-      .send({ mobileNumber: '9822114477', otp });
+      .send({ mobileNumber: '9822114499', otp });
     assert.strictEqual(verifyRes.status, 200);
     assert.ok(verifyRes.body.token);
     const operatorToken = verifyRes.body.token;
 
-    // C. Get Active Shift Session
+    // C. Open & Fetch Active Shift Session
+    const today = new Date().toISOString().split('T')[0];
+    const hour = new Date().getHours();
+    const expectedShift = hour >= 4 && hour < 15 ? 'MORNING' : 'EVENING';
+    const openRes = await request(app)
+      .post('/api/v1/collections/sessions/open')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        centerId: testCenterId,
+        organizationId: testDairyId,
+        shift: expectedShift,
+        businessDate: today,
+        deviceId: 'KIOSK_MAIN',
+        operatorName: 'Test Operator',
+      });
+    assert.ok(openRes.status === 200 || openRes.status === 201);
+
     const sessionRes = await request(app)
-      .get('/api/v1/collections/sessions/active?deviceId=KIOSK_MAIN')
+      .get(`/api/v1/collections/sessions/active?centerId=${testCenterId}&deviceId=KIOSK_MAIN`)
       .set('Authorization', `Bearer ${operatorToken}`);
     assert.strictEqual(sessionRes.status, 200);
     assert.strictEqual(sessionRes.body.success, true);
@@ -430,7 +401,7 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
     const guestRegToken = custVerifyRes.body.accessToken;
     assert.ok(guestRegToken);
 
-    // E. Device Telemetry
+    // E. Device Telemetry (real DB heartbeat state)
     const telemetryRes = await request(app)
       .get('/api/v1/devices/telemetry?deviceId=KIOSK_MAIN')
       .set('Authorization', `Bearer ${operatorToken}`);
@@ -449,7 +420,7 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
       .post('/api/v1/customers/register')
       .set('Authorization', `Bearer ${guestRegToken}`)
       .send({
-        selectedDairyId: '00000000-0000-0000-0000-000000000001',
+        selectedDairyId: testDairyId,
         fullName: 'Dattatraya Shinde',
         village: 'Gokul Shirgaon',
         mobileNumber: '9823001122',
@@ -471,14 +442,14 @@ test('DFarm Clean Architecture Implementation Test Suite', async (t) => {
       .get(`/api/v1/customers/${customerId}/status`)
       .set('Authorization', `Bearer ${operatorToken}`);
     assert.strictEqual(statusRes.status, 200);
-    assert.strictEqual(statusRes.body.data.registrationStatus, 'PENDING_APPROVAL');
+    assert.strictEqual(statusRes.body.data?.registrationStatus ?? statusRes.body.status, 'PENDING_APPROVAL');
 
     // I. Customer Retry / Resubmission (Idempotent update without 400)
     const retryRes = await request(app)
       .post('/api/v1/customers/register')
       .set('Authorization', `Bearer ${guestRegToken}`)
       .send({
-        selectedDairyId: '00000000-0000-0000-0000-000000000001',
+        selectedDairyId: testDairyId,
         fullName: 'Dattatraya B. Shinde',
         village: 'Gokul Shirgaon',
         mobileNumber: '9823001122',

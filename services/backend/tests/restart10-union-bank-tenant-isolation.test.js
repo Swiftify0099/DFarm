@@ -474,8 +474,17 @@ test('RESTART-10 PG17 Gate: Union Bank Reverse MIS Reconciliation Two-Tenant Fin
     `INSERT INTO organizations (id, name, code, status)
      VALUES ($1, 'Dairy Alpha', $2, 'ACTIVE'),
             ($3, 'Dairy Beta', $4, 'ACTIVE'),
-            ($5, 'Dairy Disabled', $6, 'SUSPENDED');`,
-    [orgA, `DA_${suffix}`, orgB, `DB_${suffix}`, orgDisabled, `DD_${suffix}`]
+            ($5, 'Dairy Disabled', $6, 'SUSPENDED'),
+            ($7, 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
+     ON CONFLICT (id) DO NOTHING;`,
+    [orgA, `DA_${suffix}`, orgB, `DB_${suffix}`, orgDisabled, `DD_${suffix}`, PLATFORM_FEDERATION_DAIRY_ID]
+  );
+
+  await poolCtrl.query(
+    `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, role, status)
+     VALUES ($1, $2, $3, 'Platform Super Admin', 'superadmin@dfarm.test', '+919900009999', 'SUPER_ADMIN', 'ACTIVE')
+     ON CONFLICT (id) DO NOTHING;`,
+    [superAdminId, PLATFORM_FEDERATION_DAIRY_ID, `sa_ctrl_${suffix}`]
   );
 
   await poolCtrl.query(
@@ -1266,8 +1275,12 @@ test('RESTART-10 PG17 Gate: Union Bank Reverse MIS Reconciliation Two-Tenant Fin
     assert.equal(csvRes.summary.unmatchedCount, 1);
     const manualRecId = csvRes.records[0].recordId;
 
-    const reconInCtrl = await poolCtrl.query(`SELECT COUNT(*)::int AS cnt FROM payment_reconciliation_records WHERE id = $1;`, [manualRecId]);
-    assert.equal(reconInCtrl.rows[0].cnt, 0, 'Control plane DB must never receive reconciliation rows');
+    const reconTblInCtrl = await poolCtrl.query(`SELECT to_regclass('public.payment_reconciliation_records') AS reg;`);
+    assert.equal(reconTblInCtrl.rows[0].reg, null, 'Control plane DB must never host operational reconciliation table');
+    const reconInA = await poolA.query(`SELECT COUNT(*)::int AS cnt FROM payment_reconciliation_records WHERE id = $1;`, [manualRecId]);
+    const reconInB = await poolB.query(`SELECT COUNT(*)::int AS cnt FROM payment_reconciliation_records WHERE id = $1;`, [manualRecId]);
+    assert.equal(reconInA.rows[0].cnt, 1, 'Tenant A DB must store its reconciliation record');
+    assert.equal(reconInB.rows[0].cnt, 0, 'Tenant B DB must never receive Tenant A reconciliation rows');
 
     // Create & approve payout in Tenant A via PayoutService (strict tenant DB)
     const manPayout = await payoutSvc.createPayout({

@@ -232,14 +232,6 @@ dairyAdminRoutes.post('/events/ticket', authenticate, async (req: Request, res: 
 });
 
 dairyAdminRoutes.get('/events', authenticateSseStream, async (req: Request, res: Response): Promise<void> => {
-  const tenant = await resolveStrictTenantContext(req, res);
-  if (!tenant) return;
-
-  const { organizationId, tenantDb } = tenant;
-  const requestedCenter = req.query['centerId'] as string;
-  const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
-  if (centerId === false) return;
-
   const requestOrigin = req.headers.origin;
   if (requestOrigin && !isOriginAllowed(requestOrigin)) {
     res.status(403).json({
@@ -249,6 +241,14 @@ dairyAdminRoutes.get('/events', authenticateSseStream, async (req: Request, res:
     });
     return;
   }
+
+  const tenant = await resolveStrictTenantContext(req, res);
+  if (!tenant) return;
+
+  const { organizationId, tenantDb } = tenant;
+  const requestedCenter = req.query['centerId'] as string;
+  const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
+  if (centerId === false) return;
 
   // Set mandatory SSE headers
   const sseHeaders: Record<string, string> = {

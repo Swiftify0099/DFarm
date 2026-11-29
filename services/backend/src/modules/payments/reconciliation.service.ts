@@ -28,6 +28,7 @@ import { PaymentProviderFactory } from './providers/provider.factory.js';
 import { NotificationEventType } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
+  ensureAuthorizedSuperAdminInTenantDb,
   flushDeferredNotifications,
   getStrictPaymentTenantDb,
   recomputeBatchAggregatesInTransaction,
@@ -74,6 +75,8 @@ export class ReconciliationService {
     const statementImportId = crypto.randomUUID();
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       let matchedCount = 0;
       let unmatchedCount = 0;
       let mismatchCount = 0;
@@ -356,6 +359,10 @@ export class ReconciliationService {
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     return tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      if (authContext) {
+        await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, authContext);
+      }
+
       // Confirm organization row exists inside resolved tenant database
       const orgCheck = await client.query<{ id: string }>(
         `SELECT id FROM organizations WHERE id = $1 LIMIT 1;`,
@@ -509,6 +516,8 @@ export class ReconciliationService {
     const deferredNotifications: DeferredNotification[] = [];
 
     const outcome = await tenantDb.withTransaction(async (client: pg.PoolClient) => {
+      await ensureAuthorizedSuperAdminInTenantDb(client, organizationId, auth);
+
       const res = await client.query<any>(
         `SELECT *
          FROM payment_reconciliation_records

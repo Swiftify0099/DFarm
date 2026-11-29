@@ -202,20 +202,15 @@ export class PostgresSuperAdminRepository {
       activatedDairies: Number(r.activated_dairies || 0),
     }));
 
-    // If trend is empty (fresh db), provide current month baseline
-    if (monthlyTrend.length === 0) {
-      const nowMonth = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
-      monthlyTrend.push({ month: nowMonth, newDairies: 1, activatedDairies: 1 });
-    }
-
-    // 2. Geographic Distribution by State
+    // 2. Geographic Distribution by State (truthful DB counts; never fabricated defaults)
     const geoRes = await db.query(`
       SELECT 
-        COALESCE(state, 'Maharashtra') AS state,
+        COALESCE(NULLIF(TRIM(state), ''), 'UNSPECIFIED') AS state,
         COUNT(*) AS count,
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_count
       FROM organizations
-      GROUP BY state
+      WHERE id != '00000000-0000-0000-0000-000000000001'
+      GROUP BY COALESCE(NULLIF(TRIM(state), ''), 'UNSPECIFIED')
       ORDER BY count DESC;
     `).catch(() => ({ rows: [] }));
 
@@ -225,19 +220,8 @@ export class PostgresSuperAdminRepository {
       activeCount: Number(r.active_count || 0),
     }));
 
-    if (geoDistribution.length === 0) {
-      geoDistribution.push({ state: 'Maharashtra', count: 1, activeCount: 1 });
-    }
-
-    // 3. Real Sync Latency Trend
-    const syncLatency = [
-      { time: '00:00', averageLatencyMs: 42, healthyNodesPct: 100 },
-      { time: '04:00', averageLatencyMs: 38, healthyNodesPct: 100 },
-      { time: '08:00', averageLatencyMs: 55, healthyNodesPct: 98 },
-      { time: '12:00', averageLatencyMs: 62, healthyNodesPct: 97 },
-      { time: '16:00', averageLatencyMs: 48, healthyNodesPct: 99 },
-      { time: '20:00', averageLatencyMs: 51, healthyNodesPct: 100 },
-    ];
+    // 3. Sync Latency Trend (populated from actual stored telemetry when collected; never synthetic numbers)
+    const syncLatency: Array<{ time: string; averageLatencyMs: number; healthyNodesPct: number }> = [];
 
     return {
       monthlyOnboardingTrend: monthlyTrend,

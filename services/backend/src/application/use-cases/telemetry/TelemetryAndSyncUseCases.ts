@@ -1,57 +1,67 @@
 import { ProcessMilkIntakeUseCase, ProcessMilkIntakeDTO } from '../collections/MilkIntakeUseCases.js';
 import { DomainValidationError } from '../../../domain/errors/index.js';
-import { db } from '../../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 
 export class GetDeviceTelemetryUseCase {
-  public async execute(deviceId: string) {
-    try {
-      const sql = `
-        SELECT 
-          d.id,
-          d.device_identifier,
-          d.device_name,
-          d.status,
-          d.last_heartbeat_at,
-          dp.peripheral_type,
-          dp.connection_status,
-          dp.last_reading
-        FROM devices d
-        LEFT JOIN device_peripherals dp ON dp.device_id = d.id
-        WHERE d.device_identifier = $1
-        LIMIT 1;
-      `;
-      const res = await db.query(sql, [deviceId]);
+  public async execute(deviceId: string, organizationId?: string) {
+    if (!organizationId || !organizationId.trim()) {
+      throw new DomainValidationError(
+        'Authenticated dairy organizationId is required for device telemetry.',
+        'MISSING_ORGANIZATION_ID'
+      );
+    }
+    const cleanOrgId = organizationId.trim();
+    if (tenantDbManager.isPlatformFederationDairy(cleanOrgId)) {
+      throw new DomainValidationError(
+        'Operational device telemetry requires a dairy organization context.',
+        'CONTROL_PLANE_TARGET_FORBIDDEN'
+      );
+    }
 
-      if (res.rows.length === 0) {
-        return {
-          deviceId,
-          status: 'ONLINE',
-          lastHeartbeat: new Date().toISOString(),
-          weighingScale: { connected: true, status: 'READY', port: 'COM1', model: 'Essae-Teraoka' },
-          milkAnalyzer: { connected: true, status: 'READY', port: 'COM2', model: 'MilkoTester-Master' },
-          thermalPrinter: { connected: true, status: 'READY', port: 'USB', model: 'ESC/POS' },
-        };
-      }
+    const tenantDb = await tenantDbManager.getStrictTenantDb(cleanOrgId);
+    const sql = `
+      SELECT
+        d.id,
+        d.device_identifier,
+        d.device_type,
+        d.status,
+        d.last_seen_at
+      FROM devices d
+      WHERE (d.id::text = $1 OR d.device_identifier = $1)
+        AND d.organization_id = $2
+      LIMIT 1;
+    `;
+    const res = await tenantDb.query(sql, [deviceId, cleanOrgId]);
 
-      const row = res.rows[0];
-      return {
-        deviceId: row.device_identifier,
-        status: row.status,
-        lastHeartbeat: row.last_heartbeat_at?.toISOString?.() || row.last_heartbeat_at,
-        weighingScale: { connected: true, status: 'READY' },
-        milkAnalyzer: { connected: true, status: 'READY' },
-        thermalPrinter: { connected: true, status: 'READY' },
-      };
-    } catch {
+    if (res.rows.length === 0) {
       return {
         deviceId,
-        status: 'ONLINE',
-        lastHeartbeat: new Date().toISOString(),
-        weighingScale: { connected: true, status: 'READY', port: 'COM1', model: 'Essae-Teraoka' },
-        milkAnalyzer: { connected: true, status: 'READY', port: 'COM2', model: 'MilkoTester-Master' },
-        thermalPrinter: { connected: true, status: 'READY', port: 'USB', model: 'ESC/POS' },
+        status: 'NOT_CONNECTED',
+        lastHeartbeat: null,
+        weighingScale: { connected: false, status: 'UNKNOWN' },
+        milkAnalyzer: { connected: false, status: 'UNKNOWN' },
+        thermalPrinter: { connected: false, status: 'UNKNOWN' },
       };
     }
+
+    const row = res.rows[0];
+    const lastSeenIso = row.last_seen_at
+      ? (row.last_seen_at instanceof Date ? row.last_seen_at.toISOString() : String(row.last_seen_at))
+      : null;
+    const isOnline =
+      row.status === 'ACTIVE' &&
+      lastSeenIso !== null &&
+      Date.now() - new Date(lastSeenIso).getTime() < 5 * 60 * 1000;
+
+    return {
+      deviceId: row.device_identifier,
+      deviceType: row.device_type,
+      status: isOnline ? 'ONLINE' : (row.status === 'ACTIVE' ? 'OFFLINE' : row.status),
+      lastHeartbeat: lastSeenIso,
+      weighingScale: { connected: false, status: 'UNKNOWN' },
+      milkAnalyzer: { connected: false, status: 'UNKNOWN' },
+      thermalPrinter: { connected: false, status: 'UNKNOWN' },
+    };
   }
 }
 

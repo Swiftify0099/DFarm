@@ -1,48 +1,38 @@
 import { ProcessMilkIntakeUseCase } from '../collections/MilkIntakeUseCases.js';
 export declare class GetDeviceTelemetryUseCase {
-    execute(deviceId: string): Promise<{
+    execute(deviceId: string, organizationId?: string): Promise<{
         deviceId: string;
         status: string;
-        lastHeartbeat: string;
+        lastHeartbeat: null;
         weighingScale: {
             connected: boolean;
             status: string;
-            port: string;
-            model: string;
         };
         milkAnalyzer: {
             connected: boolean;
             status: string;
-            port: string;
-            model: string;
         };
         thermalPrinter: {
             connected: boolean;
             status: string;
-            port: string;
-            model: string;
         };
+        deviceType?: undefined;
     } | {
         deviceId: any;
+        deviceType: any;
         status: any;
         lastHeartbeat: any;
         weighingScale: {
             connected: boolean;
             status: string;
-            port?: undefined;
-            model?: undefined;
         };
         milkAnalyzer: {
             connected: boolean;
             status: string;
-            port?: undefined;
-            model?: undefined;
         };
         thermalPrinter: {
             connected: boolean;
             status: string;
-            port?: undefined;
-            model?: undefined;
         };
     }>;
 }

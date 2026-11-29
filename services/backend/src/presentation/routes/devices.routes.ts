@@ -338,22 +338,20 @@ router.get(
     }
 
     let tenantDevices: any[] = [];
-    try {
-      const tenantDb = await tenantDbManager.getTenantDb(organizationId);
+    if (!tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
       const devRes = await tenantDb.query(
-        `SELECT id, device_identifier, device_type, status, last_seen_at
+        `SELECT id, center_id, device_identifier, name, device_type, status, is_blocked, revoked_at, last_seen_at
          FROM devices
          WHERE organization_id = $1;`,
         [organizationId]
       );
       tenantDevices = devRes.rows;
-    } catch {
-      // Tenant devices table check
     }
 
-    const devices = [];
+    const devices: any[] = [];
 
-    // Map central hardware assigned to this dairy
+    // Map central hardware allocated to this dairy (truthful status only — never fabricate IPs/MACs/ports)
     for (const hw of centralHardware) {
       devices.push({
         id: hw.id,
@@ -362,74 +360,63 @@ router.get(
         deviceType: hw.device_category,
         dairyId: organizationId,
         serialNumber: hw.serial_number,
-        locationAssigned: 'Main Collection Center - Counter 1',
-        ipAddress: '192.168.1.120',
-        macAddress: 'B8:27:EB:14:8A:22',
-        firmwareVersion: 'v2.4.1-arm64',
-        faceModelCacheVersion: 'v1.2 (SFace-INT8)',
-        status: hw.status === 'AVAILABLE' || hw.status === 'ASSIGNED' ? 'ONLINE' : hw.status,
-        lastHeartbeatAt: new Date().toISOString(),
-        lastSyncAt: new Date().toISOString(),
+        locationAssigned: null,
+        ipAddress: null,
+        macAddress: null,
+        firmwareVersion: null,
+        faceModelCacheVersion: null,
+        status: hw.status === 'ACTIVE' ? 'REGISTERED' : (hw.status || 'UNKNOWN'),
+        lastHeartbeatAt: null,
+        lastSyncAt: null,
         pendingOfflineSyncEvents: 0,
         peripherals: {
-          rfidReader: { connected: hw.device_category === 'RFID_READER' || true, port: 'USB0', model: 'RC522-HF-13.56MHz' },
-          weightScale: { connected: hw.device_category === 'WEIGHING_SCALE' || true, port: 'COM1', model: 'Essae Teraoka DS-215' },
-          analyzer: { connected: hw.device_category === 'ANALYZER' || true, port: 'COM2', model: 'Lactoscan SA-60' },
+          rfidReader: { connected: false, status: 'UNKNOWN' },
+          weightScale: { connected: false, status: 'UNKNOWN' },
+          analyzer: { connected: false, status: 'UNKNOWN' },
         },
       });
     }
 
-    // Map any edge counter devices in tenant DB
+    // Map registered operational devices in tenant DB using persisted heartbeat & status
     for (const td of tenantDevices) {
       if (!devices.some((d) => d.deviceId === td.device_identifier)) {
+        const lastSeenIso = td.last_seen_at ? new Date(td.last_seen_at).toISOString() : null;
+        const isOnline =
+          td.status === 'ACTIVE' &&
+          td.is_blocked !== true &&
+          td.revoked_at === null &&
+          lastSeenIso !== null &&
+          Date.now() - new Date(lastSeenIso).getTime() < 5 * 60 * 1000;
+        const resolvedStatus =
+          td.revoked_at !== null || td.status === 'REVOKED'
+            ? 'REVOKED'
+            : (td.is_blocked === true || td.status === 'BLOCKED'
+                ? 'BLOCKED'
+                : (isOnline ? 'ONLINE' : (td.status === 'ACTIVE' ? 'OFFLINE' : td.status)));
+
         devices.push({
           id: td.id,
           deviceId: td.device_identifier,
-          deviceName: `Counter Station (${td.device_identifier})`,
+          deviceName: td.name || `Counter Station (${td.device_identifier})`,
           deviceType: td.device_type,
           dairyId: organizationId,
-          locationAssigned: 'Main Collection Center',
-          ipAddress: '192.168.1.121',
-          macAddress: 'B8:27:EB:14:8A:23',
-          firmwareVersion: 'v2.4.1-arm64',
-          faceModelCacheVersion: 'v1.2 (SFace-INT8)',
-          status: td.status === 'ACTIVE' ? 'ONLINE' : td.status,
-          lastHeartbeatAt: td.last_seen_at ? new Date(td.last_seen_at).toISOString() : new Date().toISOString(),
-          lastSyncAt: new Date().toISOString(),
+          centerId: td.center_id || null,
+          locationAssigned: null,
+          ipAddress: null,
+          macAddress: null,
+          firmwareVersion: null,
+          faceModelCacheVersion: null,
+          status: resolvedStatus,
+          lastHeartbeatAt: lastSeenIso,
+          lastSyncAt: null,
           pendingOfflineSyncEvents: 0,
           peripherals: {
-            rfidReader: { connected: true, port: 'USB0', model: 'RC522-HF-13.56MHz' },
-            weightScale: { connected: true, port: 'COM1', model: 'Essae Teraoka DS-215' },
-            analyzer: { connected: true, port: 'COM2', model: 'Lactoscan SA-60' },
+            rfidReader: { connected: false, status: 'UNKNOWN' },
+            weightScale: { connected: false, status: 'UNKNOWN' },
+            analyzer: { connected: false, status: 'UNKNOWN' },
           },
         });
       }
-    }
-
-    // Default primary kiosk if no specific hardware records mapped yet
-    if (devices.length === 0) {
-      devices.push({
-        id: 'dev-kiosk-01',
-        deviceId: 'KIOSK_MAIN',
-        deviceName: 'Primary Collection Kiosk',
-        deviceType: 'COLLECTION_KIOSK',
-        dairyId: organizationId,
-        serialNumber: 'DF-KIOSK-001',
-        locationAssigned: 'Main Collection Center - Station 1',
-        ipAddress: '192.168.1.120',
-        macAddress: 'B8:27:EB:14:8A:22',
-        firmwareVersion: 'v2.4.1-arm64',
-        faceModelCacheVersion: 'v1.2 (SFace-INT8)',
-        status: 'ONLINE',
-        lastHeartbeatAt: new Date().toISOString(),
-        lastSyncAt: new Date().toISOString(),
-        pendingOfflineSyncEvents: 0,
-        peripherals: {
-          rfidReader: { connected: true, port: 'USB0', model: 'RC522-HF-13.56MHz' },
-          weightScale: { connected: true, port: 'COM1', model: 'Essae Teraoka DS-215' },
-          analyzer: { connected: true, port: 'COM2', model: 'Lactoscan SA-60' },
-        },
-      });
     }
 
     res.json({ success: true, count: devices.length, data: devices });
@@ -568,32 +555,51 @@ router.post(
         return;
       }
 
-    await verifyDeviceAccess({
+    const verifiedDev = await verifyDeviceAccess({
       deviceId: id,
       organizationId,
       tokenDeviceId: req.user?.deviceId,
     });
 
-    const tenantDb = await tenantDbManager.getTenantDb(organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    let effectiveCenterId = typeof centerId === 'string' && centerId.trim().length > 0 ? centerId.trim() : null;
+    if (effectiveCenterId) {
+      const centerRes = await tenantDb.query(
+        `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [effectiveCenterId, organizationId]
+      );
+      if (centerRes.rows.length === 0) {
+        res.status(400).json({ success: false, error: 'Target center does not belong to this dairy organization.' });
+        return;
+      }
+    } else {
+      const defaultCenterRes = await tenantDb.query(
+        `SELECT id FROM dairy_centers WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1;`,
+        [organizationId]
+      );
+      effectiveCenterId = defaultCenterRes.rows[0]?.id || null;
+    }
+    if (!effectiveCenterId) {
+      res.status(400).json({ success: false, error: 'Valid dairy centerId is required for device mapping.' });
+      return;
+    }
 
-    // Ensure device is tracked in tenant devices table
     await tenantDb.query(
-      `INSERT INTO devices (organization_id, center_id, device_identifier, device_type, status, last_seen_at)
-       VALUES ($1, $2, $3, 'COLLECTION_KIOSK', 'ACTIVE', NOW())
-       ON CONFLICT (organization_id, device_identifier)
-       DO UPDATE SET center_id = EXCLUDED.center_id, last_seen_at = NOW();`,
-      [organizationId, centerId || '00000000-0000-0000-0000-000000000002', id]
-    ).catch(() => {});
+      `UPDATE devices
+       SET center_id = $1, last_seen_at = NOW()
+       WHERE id = $2 AND organization_id = $3;`,
+      [effectiveCenterId, verifiedDev.id, organizationId]
+    );
 
     res.json({
       success: true,
-      message: `Operational device '${id}' mapped to center successfully.`,
+      message: `Operational device '${verifiedDev.device_identifier}' mapped to center successfully.`,
       data: {
-        deviceId: id,
+        deviceId: verifiedDev.device_identifier,
         dairyId: organizationId,
-        centerId: centerId || '00000000-0000-0000-0000-000000000002',
-        counterLabel: counterLabel || locationAssigned || 'Counter 1',
-        status: 'ACTIVE',
+        centerId: effectiveCenterId,
+        counterLabel: counterLabel || locationAssigned || null,
+        status: verifiedDev.status,
         updatedAt: new Date().toISOString(),
       },
     });
@@ -629,39 +635,48 @@ router.post(
         return;
       }
 
-    await verifyDeviceAccess({
+    const verifiedDev = await verifyDeviceAccess({
       deviceId: id,
       organizationId,
       tokenDeviceId: req.user?.deviceId,
     });
 
-    const tenantDb = await tenantDbManager.getTenantDb(organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const recordDate = calibrationDate || new Date().toISOString().split('T')[0];
+    const recordActor = calibratedBy || req.user?.fullName || null;
+    const recordPayload = {
+      deviceId: verifiedDev.device_identifier,
+      dairyId: organizationId,
+      calibrationDate: recordDate,
+      calibratedBy: recordActor,
+      verificationStatus,
+      serviceProvider: serviceProvider || null,
+      nextReviewDate: nextReviewDate || null,
+      notes: notes || null,
+    };
 
-    // Persist to sync_audit_logs or device calibration table
-    await tenantDb.query(
-      `INSERT INTO sync_audit_logs (organization_id, device_identifier, sync_batch_id, sync_status, payload_size_bytes)
-       VALUES ($1, $2, $3, $4, 0);`,
+    const auditInsert = await tenantDb.query(
+      `INSERT INTO audit_logs (
+         organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+       ) VALUES (
+         $1, $2, $3, $4, 'DEVICE_CALIBRATION', $5, $6
+       ) RETURNING id, created_at;`,
       [
         organizationId,
-        id,
-        `CALIB-${Date.now().toString().slice(-6)}`,
-        `CALIBRATION_${verificationStatus}`,
+        verifiedDev.center_id || null,
+        req.user?.userId || null,
+        `CALIBRATION_${String(verificationStatus).toUpperCase()}`,
+        verifiedDev.id,
+        JSON.stringify(recordPayload),
       ]
-    ).catch(() => {});
+    );
 
     res.status(201).json({
       success: true,
-      message: `Calibration record saved for device '${id}'.`,
+      message: `Calibration record saved for device '${verifiedDev.device_identifier}'.`,
       data: {
-        id: `calib-${Date.now()}`,
-        deviceId: id,
-        dairyId: organizationId,
-        calibrationDate: calibrationDate || new Date().toISOString().split('T')[0],
-        calibratedBy: calibratedBy || req.user?.fullName || 'Quality Officer',
-        verificationStatus,
-        serviceProvider: serviceProvider || 'Authorized Scale Service Agency',
-        nextReviewDate: nextReviewDate || new Date(Date.now() + 90 * 24 * 3600 * 1000).toISOString().split('T')[0],
-        notes: notes || 'Periodic weighing scale and FAT analyzer calibration verified.',
+        id: auditInsert.rows[0].id,
+        ...recordPayload,
       },
     });
   } catch (err: any) {
@@ -695,27 +710,44 @@ router.get(
         return;
       }
 
-    await verifyDeviceAccess({
+    const verifiedDev = await verifyDeviceAccess({
       deviceId: id,
       organizationId,
       tokenDeviceId: req.user?.deviceId,
     });
 
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const historyRes = await tenantDb.query(
+      `SELECT id, action, new_values, created_at
+       FROM audit_logs
+       WHERE organization_id = $1
+         AND entity_type = 'DEVICE_CALIBRATION'
+         AND entity_id = $2
+       ORDER BY created_at DESC
+       LIMIT 50;`,
+      [organizationId, verifiedDev.id]
+    );
+
+    const records = historyRes.rows.map((r: any) => {
+      const meta = r.new_values && typeof r.new_values === 'object' ? r.new_values : {};
+      return {
+        id: r.id,
+        deviceId: meta.deviceId || verifiedDev.device_identifier,
+        dairyId: organizationId,
+        calibrationDate: meta.calibrationDate || (r.created_at ? new Date(r.created_at).toISOString().split('T')[0] : null),
+        calibratedBy: meta.calibratedBy || null,
+        verificationStatus: meta.verificationStatus || String(r.action || '').replace(/^CALIBRATION_/, '') || 'UNKNOWN',
+        serviceProvider: meta.serviceProvider || null,
+        nextReviewDate: meta.nextReviewDate || null,
+        notes: meta.notes || null,
+        recordedAt: r.created_at ? new Date(r.created_at).toISOString() : null,
+      };
+    });
+
     res.json({
       success: true,
-      data: [
-        {
-          id: `calib-${id}-01`,
-          deviceId: id,
-          dairyId: organizationId,
-          calibrationDate: new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().split('T')[0],
-          calibratedBy: 'State Metrology Department',
-          verificationStatus: 'VERIFIED',
-          serviceProvider: 'National Metrology Board',
-          nextReviewDate: new Date(Date.now() + 60 * 24 * 3600 * 1000).toISOString().split('T')[0],
-          notes: 'Standard 20kg test weight calibration passed with zero drift.',
-        },
-      ],
+      count: records.length,
+      data: records,
     });
   } catch (err: any) {
     if (err.statusCode) {
@@ -732,8 +764,24 @@ router.get(
   authorizePermission('devices:manage', 'hardware:read', 'hardware:kiosk_read'),
   async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const deviceId = (req.query['deviceId'] as string) || 'KIOSK_MAIN';
-    const data = await getTelemetryUseCase.execute(deviceId);
+    const requestedOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string);
+    if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ success: false, error: 'Cross-dairy device telemetry query blocked.' });
+      return;
+    }
+    const organizationId = req.user?.role === 'SUPER_ADMIN'
+      ? (requestedOrg || req.user?.organizationId)
+      : req.user?.organizationId;
+    if (!organizationId) {
+      res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+      return;
+    }
+    const deviceId = String(req.user?.deviceId || req.query['deviceId'] || '');
+    if (!deviceId) {
+      res.status(400).json({ success: false, error: 'deviceId is required' });
+      return;
+    }
+    const data = await getTelemetryUseCase.execute(deviceId, organizationId);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

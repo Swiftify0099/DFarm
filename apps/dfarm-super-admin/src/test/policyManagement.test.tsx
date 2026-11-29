@@ -1,8 +1,9 @@
 import React from 'react'
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
+import { apiClient } from '@/api/client'
 import { mockBackend } from '@/services/mockBackend'
 import { storage } from '@/services/storage'
 import { GlobalRatePoliciesPage } from '@/features/rate-policies/GlobalRatePoliciesPage'
@@ -28,6 +29,7 @@ function renderWithProviders(ui: React.ReactElement) {
 describe('Policy Management - Rate & FAT/SNF Engine', () => {
   beforeEach(() => {
     storage.clear()
+    vi.restoreAllMocks()
   })
 
   it('lists existing global rate policies with versions', () => {
@@ -127,6 +129,7 @@ describe('Policy Management - Rate & FAT/SNF Engine', () => {
   })
 
   it('renders GlobalRatePoliciesPage component with policy list and controls', async () => {
+    vi.spyOn(apiClient, 'getGlobalRatePolicies').mockImplementation(async () => mockBackend.getGlobalRatePolicies())
     renderWithProviders(<GlobalRatePoliciesPage />)
 
     expect(screen.getByText('Global Rate Policy Management')).toBeInTheDocument()
@@ -141,6 +144,7 @@ describe('Policy Management - Rate & FAT/SNF Engine', () => {
   })
 
   it('renders GlobalFatSnfPoliciesPage component with quality rules and tables', async () => {
+    vi.spyOn(apiClient, 'getGlobalFatSnfPolicies').mockImplementation(async () => mockBackend.getGlobalFatSnfPolicies())
     renderWithProviders(<GlobalFatSnfPoliciesPage />)
 
     expect(screen.getByText('Global FAT/SNF Adjustment Policy')).toBeInTheDocument()

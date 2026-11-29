@@ -1,8 +1,9 @@
 import React from 'react'
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
+import { apiClient } from '@/api/client'
 import { mockBackend } from '@/services/mockBackend'
 import { storage } from '@/services/storage'
 import { HardwareInventoryPage } from '@/features/hardware/HardwareInventoryPage'
@@ -28,6 +29,7 @@ function renderWithProviders(ui: React.ReactElement) {
 describe('Hardware Inventory & AMC Management', () => {
   beforeEach(() => {
     storage.clear()
+    vi.restoreAllMocks()
   })
 
   it('lists existing central hardware inventory units', () => {
@@ -119,6 +121,8 @@ describe('Hardware Inventory & AMC Management', () => {
   })
 
   it('renders HardwareInventoryPage component with filters and action buttons', async () => {
+    vi.spyOn(apiClient, 'getHardware').mockImplementation(async (p) => mockBackend.getHardware(p))
+    vi.spyOn(apiClient, 'getDairies').mockImplementation(async () => mockBackend.getDairies())
     renderWithProviders(<HardwareInventoryPage />)
 
     expect(screen.getByText('Central Hardware Inventory & Allocation')).toBeInTheDocument()
@@ -131,6 +135,9 @@ describe('Hardware Inventory & AMC Management', () => {
   })
 
   it('renders AmcManagementPage component with plans and active contracts', async () => {
+    vi.spyOn(apiClient, 'getAmcPlans').mockImplementation(async () => mockBackend.getAmcPlans())
+    vi.spyOn(apiClient, 'getAmcSubscriptions').mockImplementation(async (d) => mockBackend.getAmcSubscriptions(d))
+    vi.spyOn(apiClient, 'getDairies').mockImplementation(async () => mockBackend.getDairies())
     renderWithProviders(<AmcManagementPage />)
 
     expect(screen.getByText('AMC & Service Management')).toBeInTheDocument()
