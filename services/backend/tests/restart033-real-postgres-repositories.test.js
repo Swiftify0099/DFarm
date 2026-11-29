@@ -836,6 +836,298 @@ test('RESTART-03.3 Real PostgreSQL 17 Actual Repositories Integration, Concurren
       assert.equal(afterUpdateB?.membershipStatus, 'APPROVED');
       assert.equal(afterUpdateB?.farmerCode, 'FB-SHARED');
     });
+
+    await suite.test('6. BiometricRepository, CustomerRepository, BiometricController & BiometricService strict PG17 two-tenant isolation', async () => {
+      const { BiometricRepository } = await import('../dist/modules/biometrics/biometric.repository.js');
+      const { BiometricService } = await import('../dist/modules/biometrics/biometric.service.js');
+      const { BiometricController } = await import('../dist/modules/biometrics/biometric.controller.js');
+      const { CustomerRepository } = await import('../dist/modules/customers/customer.repository.js');
+      const {
+        PLATFORM_FEDERATION_DAIRY_ID,
+        TenantDatabaseUnavailableError,
+      } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
+      const { LivenessClassification, UserRole } = await import('@dfarm/shared-types');
+
+      const superAdminId = crypto.randomUUID();
+      const platformOpId = crypto.randomUUID();
+      const unmappedOrg = crypto.randomUUID();
+
+      await poolCtrl.query(
+        `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, role, status) VALUES
+           ($1, $3, $4, 'PG17 Super Admin', $5, '+919800009001', 'SUPER_ADMIN', 'ACTIVE'),
+           ($2, $3, $6, 'PG17 Platform Op', $7, '+919800009002', 'CENTER_MANAGER', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [
+          superAdminId,
+          platformOpId,
+          PLATFORM_FEDERATION_DAIRY_ID,
+          `pg17_sa_${suffix}`,
+          `pg17sa_${suffix}@dfarm.test`,
+          `pg17_po_${suffix}`,
+          `pg17po_${suffix}@dfarm.test`,
+        ]
+      );
+
+      // Give Dairy Admin users in poolA / poolB for FK attribution
+      const daAId = crypto.randomUUID();
+      const daBId = crypto.randomUUID();
+      await poolA.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES ($1, $2, $3, 'PG17 Dairy Admin A', '+919800009011', 'DAIRY_ADMIN', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [daAId, orgA, `pg17_da_a_${suffix}`]
+      );
+      await poolB.query(
+        `INSERT INTO users (id, organization_id, username, full_name, phone_number, role, status)
+         VALUES ($1, $2, 'pg17_da_b_' || $3, 'PG17 Dairy Admin B', '+919800009012', 'DAIRY_ADMIN', 'ACTIVE')
+         ON CONFLICT (id) DO NOTHING;`,
+        [daBId, orgB, suffix]
+      );
+
+      const modelResA = await poolA.query(
+        `INSERT INTO face_model_versions (
+           id, model_name, model_version, embedding_dimension, similarity_metric, recommended_threshold, is_active
+         ) VALUES ($1, 'MobileFaceNet-ArcFace', 'pg17-v1', 512, 'COSINE', 0.720, TRUE)
+         ON CONFLICT (model_name, model_version) DO UPDATE SET is_active = TRUE
+         RETURNING id;`,
+        [crypto.randomUUID()]
+      );
+      const modelIdA = modelResA.rows[0].id;
+
+      // Spy central DB queries to prove zero central fallback on biometric/customer queries
+      let centralBioCustQueries = 0;
+      const origDbQuery = db.query.bind(db);
+      db.query = async (sql, params) => {
+        if (
+          typeof sql === 'string' &&
+          /\b(customer_consent_records|face_enrollments|face_model_versions|biometric_retention_records|customers)\b/i.test(sql)
+        ) {
+          centralBioCustQueries += 1;
+        }
+        return origDbQuery(sql, params);
+      };
+
+      const makeEnvelope = (keyReference = 'pg17-kms-v1') => ({
+        ciphertextBase64: crypto.randomBytes(512 * 4).toString('base64'),
+        ivBase64: crypto.randomBytes(12).toString('base64'),
+        authTagBase64: crypto.randomBytes(16).toString('base64'),
+        keyReference,
+      });
+
+      try {
+        // 6a. Fail-closed checks on empty/platform/unmapped orgs + untrusted client override
+        await assert.rejects(
+          () => BiometricRepository.getActiveConsent(custA, undefined, ''),
+          (e) => e.code === 'TENANT_CONTEXT_REQUIRED'
+        );
+        await assert.rejects(
+          () => BiometricRepository.getModelVersionById('00000000-0000-4000-8000-000000000010', undefined, ''),
+          (e) => e.code === 'TENANT_CONTEXT_REQUIRED'
+        );
+        await assert.rejects(
+          () => BiometricRepository.getActiveFaceEnrollmentStatus(custA, undefined, PLATFORM_FEDERATION_DAIRY_ID),
+          (e) => e.code === 'CONTROL_PLANE_TARGET_FORBIDDEN'
+        );
+        await assert.rejects(
+          () => BiometricRepository.listModelVersions(undefined, unmappedOrg),
+          (e) => e instanceof TenantDatabaseUnavailableError && e.code === 'TENANT_MAPPING_MISSING'
+        );
+        await assert.rejects(
+          () => CustomerRepository.getCustomerById(custA, { query: () => ({ rows: [] }) }, orgA),
+          (e) => e.code === 'UNVERIFIED_TENANT_CLIENT'
+        );
+        await assert.rejects(
+          () => CustomerRepository.findById(custA, PLATFORM_FEDERATION_DAIRY_ID),
+          (e) => e.code === 'CONTROL_PLANE_TARGET_FORBIDDEN'
+        );
+
+        // 6b. CustomerRepository.findById returns legitimate empty address/categories, and propagates real DB errors
+        const foundCustA = await CustomerRepository.findById(custA, orgA);
+        assert.ok(foundCustA);
+        assert.equal(foundCustA.address, null);
+        assert.deepEqual(foundCustA.permittedCategories, []);
+
+        const realTenantDbA = await tenantDbManager.getStrictTenantDb(orgA, { bypassCache: true, strictOperational: true });
+        const origGetStrict = tenantDbManager.getStrictTenantDb.bind(tenantDbManager);
+        tenantDbManager.getStrictTenantDb = async (oid, opts) => {
+          const handle = await origGetStrict(oid, opts);
+          return {
+            query: async (sql, params) => {
+              if (typeof sql === 'string' && /FROM\s+customer_addresses\b/i.test(sql)) {
+                throw new Error('pg17 simulated customer_addresses failure');
+              }
+              return handle.query(sql, params);
+            },
+            withTransaction: (fn) => handle.withTransaction(fn),
+          };
+        };
+        try {
+          await assert.rejects(
+            () => CustomerRepository.findById(custA, orgA),
+            /pg17 simulated customer_addresses failure/
+          );
+        } finally {
+          tenantDbManager.getStrictTenantDb = origGetStrict;
+        }
+        assert.ok(realTenantDbA);
+
+        // 6c. DAIRY_ADMIN enrollment + status + cross-tenant denial on real PG17
+        const daAAuth = {
+          userId: daAId,
+          organizationId: orgA,
+          centerIds: [centerA],
+          role: UserRole.DAIRY_ADMIN,
+          actorType: 'STAFF',
+        };
+        const daBAuth = {
+          userId: daBId,
+          organizationId: orgB,
+          centerIds: [centerB],
+          role: UserRole.DAIRY_ADMIN,
+          actorType: 'STAFF',
+        };
+        const custAAuth = {
+          userId: custA,
+          organizationId: orgA,
+          centerIds: [centerA],
+          role: UserRole.FARMER_CUSTOMER,
+          actorType: 'CUSTOMER',
+        };
+
+        const enrolledByDa = await BiometricService.enrollCustomerFace(
+          custA,
+          {
+            modelVersionId: modelIdA,
+            encryptedTemplate: makeEnvelope('pg17-da-kms-v1'),
+            qualityScore: 0.94,
+            livenessScore: 0.96,
+            livenessClassification: LivenessClassification.RESTRICTED_PASS,
+            officerConsentConfirmation: true,
+            deviceId: 'PG17-KIOSK-A',
+          },
+          daAAuth
+        );
+        assert.equal(enrolledByDa.status, 'ACTIVE');
+
+        const statusA = await BiometricService.getCustomerFaceStatus(custA, custAAuth);
+        assert.equal(statusA.hasEnrolledFace, true);
+
+        // Tenant B must have 0 rows for custA
+        const poolBConsent = await poolB.query(`SELECT COUNT(*)::int AS cnt FROM customer_consent_records WHERE customer_id = $1;`, [custA]);
+        const poolBEnroll = await poolB.query(`SELECT COUNT(*)::int AS cnt FROM face_enrollments WHERE customer_id = $1;`, [custA]);
+        assert.equal(poolBConsent.rows[0].cnt, 0);
+        assert.equal(poolBEnroll.rows[0].cnt, 0);
+
+        // Cross-org and self-service denials
+        await assert.rejects(
+          () => BiometricService.getCustomerFaceStatus(custA, daBAuth),
+          (e) => e.statusCode === 404 || e.statusCode === 403
+        );
+        await assert.rejects(
+          () => BiometricService.getCustomerFaceStatus(sharedCustUuid, custAAuth),
+          (e) => e.statusCode === 403 && e.code === 'CUSTOMER_SELF_SERVICE_VIOLATION'
+        );
+        await assert.rejects(
+          () =>
+            BiometricService.getCustomerFaceStatus(custA, {
+              userId: platformOpId,
+              organizationId: '',
+              centerIds: [],
+              role: 'PLATFORM_OPERATOR',
+              actorType: 'STAFF',
+            }),
+          (e) => e.statusCode === 403
+        );
+
+        // 6d. BiometricController header forwarding + SUPER_ADMIN control-plane projection on PG17
+        const saAuth = {
+          userId: superAdminId,
+          organizationId: PLATFORM_FEDERATION_DAIRY_ID,
+          centerIds: [],
+          role: UserRole.SUPER_ADMIN,
+          actorType: 'STAFF',
+        };
+        const invokeCtrl = async (fn, reqObj) => {
+          let payload = null;
+          let status = 200;
+          const resObj = {
+            status(code) {
+              status = code;
+              return this;
+            },
+            json(body) {
+              payload = body;
+              return this;
+            },
+          };
+          let caught = null;
+          await fn(reqObj, resObj, (err) => {
+            caught = err;
+          });
+          if (caught) throw caught;
+          return { status, payload };
+        };
+
+        await assert.rejects(
+          () =>
+            invokeCtrl(BiometricController.getFaceStatus, {
+              params: { id: custA },
+              headers: {},
+              body: {},
+              query: {},
+              auth: saAuth,
+            }),
+          (e) => e.statusCode === 400 && e.code === 'SUPER_ADMIN_TARGET_ORG_REQUIRED'
+        );
+
+        await assert.rejects(
+          () =>
+            invokeCtrl(BiometricController.getFaceStatus, {
+              params: { id: custA },
+              headers: { 'x-dairy-tenant-id': PLATFORM_FEDERATION_DAIRY_ID },
+              body: {},
+              query: {},
+              auth: saAuth,
+            }),
+          (e) => e.statusCode === 403 && e.code === 'CONTROL_PLANE_TARGET_FORBIDDEN'
+        );
+
+        const saEnrollResp = await invokeCtrl(BiometricController.enrollFace, {
+          params: { id: custA },
+          headers: { 'x-dairy-tenant-id': orgA },
+          body: {
+            modelVersionId: modelIdA,
+            encryptedTemplate: makeEnvelope('pg17-sa-kms-v1'),
+            qualityScore: 0.95,
+            livenessScore: 0.97,
+            livenessClassification: LivenessClassification.RESTRICTED_PASS,
+            officerConsentConfirmation: true,
+            deviceId: 'PG17-KIOSK-SA',
+          },
+          query: {},
+          auth: saAuth,
+        });
+        assert.equal(saEnrollResp.status, 201);
+
+        const projectedSa = await poolA.query(`SELECT id, role FROM users WHERE id = $1;`, [superAdminId]);
+        assert.equal(projectedSa.rows.length, 1);
+        assert.equal(projectedSa.rows[0].role, 'SUPER_ADMIN');
+
+        const saRevokeResp = await invokeCtrl(BiometricController.revokeFace, {
+          params: { id: custA },
+          headers: { 'x-organization-id': orgA },
+          body: { reason: 'PG17 Super Admin erasure verification', permanentErasure: true },
+          query: {},
+          auth: saAuth,
+        });
+        assert.equal(saRevokeResp.status, 200);
+        assert.equal(saRevokeResp.payload.data.status, 'PERMANENTLY_ERASED');
+
+        assert.equal(centralBioCustQueries, 0, 'Central DB must receive zero biometric/customer queries');
+      } finally {
+        db.query = origDbQuery;
+      }
+    });
   } catch (err) {
     primaryError = err;
     throw err;

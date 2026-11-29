@@ -183,8 +183,8 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
            COALESCE(SUM(CASE WHEN transaction_type = 'FEED_PURCHASE_DEBIT' THEN amount ELSE 0 END), 0) AS feed_debits,
            COALESCE(SUM(CASE WHEN transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT') THEN amount ELSE 0 END), 0) AS advance_debits,
            COALESCE(SUM(CASE WHEN transaction_type IN ('DEDUCTION_DEBIT', 'AUTHORIZED_DEDUCTION_DEBIT') THEN amount ELSE 0 END), 0) AS deduction_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT') THEN amount ELSE 0 END), 0) AS other_debits,
-           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT') THEN amount ELSE 0 END), 0) AS other_credits,
+           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT') AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION' THEN amount ELSE 0 END), 0) AS other_debits,
+           COALESCE(SUM(CASE WHEN transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT') AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION' THEN amount ELSE 0 END), 0) AS other_credits,
            COALESCE(SUM(CASE WHEN transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT') THEN amount ELSE 0 END), 0) AS settled_payouts
          FROM ledger_transactions
          WHERE customer_id = $1

@@ -137,4 +137,26 @@ describe('DFarm Hardware Peripheral Drivers Suite', () => {
       expect(text).toContain('*** DUPLICATE REPRINT ***')
     })
   })
+
+  describe('Disconnected Hardware & Realistic Telemetry State', () => {
+    it('reports scale, analyzer, and RFID reader as disconnected when Web Serial / HID is absent', async () => {
+      expect(scaleDriver.isConnected()).toBe(false)
+      expect(scaleDriver.getLastReading()).toBeNull()
+      expect(milkAnalyzerDriver.isConnected()).toBe(false)
+      expect(milkAnalyzerDriver.getLastReading()).toBeNull()
+      expect(rfidReaderDriver.isConnected()).toBe(false)
+
+      // Attempting connect in an environment without Web Serial fails honestly and stays disconnected
+      const scaleConnected = await scaleDriver.connect()
+      const analyzerConnected = await milkAnalyzerDriver.connect()
+      const rfidConnected = await rfidReaderDriver.connectSerial()
+
+      expect(scaleConnected).toBe(false)
+      expect(analyzerConnected).toBe(false)
+      expect(rfidConnected).toBe(false)
+      expect(scaleDriver.isConnected()).toBe(false)
+      expect(milkAnalyzerDriver.isConnected()).toBe(false)
+      expect(rfidReaderDriver.isConnected()).toBe(false)
+    })
+  })
 })

@@ -1,5 +1,12 @@
 import type { Request, Response, NextFunction } from 'express';
+import type { AuthContext } from '../../middleware/authenticate.js';
 export declare class BiometricController {
+    /**
+     * Validates and resolves explicit tenant selection headers (`X-Dairy-Tenant-Id`,
+     * `X-Dairy-Id`, `X-Organization-Id`) with strict consistency checks and platform
+     * authorization verification before forwarding to BiometricService.
+     */
+    static resolveValidatedTenantOrganizationId(req: Request, authContext: AuthContext): Promise<string | undefined>;
     /**
      * POST /api/v1/customers/:customerId/face-enroll
      */

@@ -210,7 +210,12 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
     try {
       // Step 1: Request OTP
       const otpRes = await apiClient.requestActivationOtp(rawToken, dairy?.code)
-      const code = otpRes.devOtpHint || otpRes.previewOtp || '123456'
+      const code = otpRes.devOtpHint || otpRes.previewOtp
+      if (!code) {
+        setOtpStep('otp_dispatched')
+        setActionError('OTP sent to the primary admin mobile. Enter the OTP code to complete activation.')
+        return
+      }
 
       // Step 2: Confirm with OTP
       await apiClient.activatePrimaryAdmin(rawToken, code, dairy?.code)
@@ -309,7 +314,7 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
               <Phone className="w-3 h-3 text-[#817A75]" /> Mobile:
             </span>
             <span className="font-mono text-[#544E49]">
-              {primaryAdmin?.mobile || dairy?.primaryAdminMobile || '7507495615'}
+              {primaryAdmin?.mobile || dairy?.primaryAdminMobile || '—'}
             </span>
           </div>
         </div>

@@ -5,7 +5,7 @@
 import { Router } from 'express';
 import { BiometricController } from './biometric.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
-import { requireRole } from '../../middleware/authorize.js';
+import { requireOrganizationAccess, requireRole } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
 import { FaceEnrollmentInputSchema, FaceRevocationInputSchema, } from '@dfarm/shared-validation';
@@ -16,10 +16,16 @@ const CustomerIdParamSchema = z.object({
 // Router for customer-specific biometric actions (/api/v1/customers/:customerId/...)
 export const customerBiometricRouter = Router({ mergeParams: true });
 customerBiometricRouter.use(authenticate);
+customerBiometricRouter.use(requireOrganizationAccess((req) => req.headers['x-dairy-tenant-id'] ||
+    req.headers['x-dairy-id'] ||
+    req.headers['x-organization-id'] ||
+    req.body?.organizationId ||
+    req.query?.['organizationId']));
 // 1. Face Enrollment
 customerBiometricRouter.post('/:customerId/face-enroll', requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
     UserRole.REGISTRATION_OFFICER,
 ]), validateRequest({
@@ -34,6 +40,7 @@ customerBiometricRouter.get('/:customerId/face-status', validateRequest({
 customerBiometricRouter.post('/:customerId/face-revoke', requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
     UserRole.REGISTRATION_OFFICER,
 ]), validateRequest({

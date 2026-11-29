@@ -1,4 +1,3 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { FaceEnrollmentStatus } from '@dfarm/shared-types';
 export interface RawConsentRecord {
     id: string;
@@ -14,6 +13,7 @@ export interface RawConsentRecord {
 }
 export interface SaveEnrollmentParams {
     customerId: string;
+    organizationId?: string;
     modelVersionId: string;
     embeddingEncrypted: Buffer;
     embeddingIv: Buffer;
@@ -22,28 +22,33 @@ export interface SaveEnrollmentParams {
     qualityScore: number;
     livenessScore?: number | null;
     enrolledBy: string;
+    actorRole?: string;
     deviceId: string;
 }
 export interface RevokeEnrollmentParams {
     customerId: string;
+    organizationId?: string;
     erasedBy: string;
+    actorRole?: string;
     reason: string;
     permanentErasure: boolean;
 }
 export declare class BiometricRepository {
-    private static getClient;
+    private static validateOrganizationId;
+    private static getTenantDb;
+    private static resolveTenantExecutor;
     /**
      * Verify if active biometric consent is on file for customer.
      */
-    static getActiveConsent(customerId: string, overrideClient?: SupabaseClient): Promise<RawConsentRecord | null>;
+    static getActiveConsent(customerId: string, overrideClient?: unknown, organizationId?: string): Promise<RawConsentRecord | null>;
     /**
      * Record new customer biometric consent.
      */
-    static recordConsent(customerId: string, officerId: string, consentTextVersion?: string, consentLanguage?: string, overrideClient?: SupabaseClient): Promise<RawConsentRecord>;
+    static recordConsent(customerId: string, officerId: string, consentTextVersion?: string, consentLanguage?: string, overrideClient?: unknown, organizationId?: string, actorRole?: string): Promise<RawConsentRecord>;
     /**
      * Fetch active face model version.
      */
-    static getActiveModelVersion(overrideClient?: SupabaseClient): Promise<import("../../biometric/model-service.js").ExtendedFaceModelMetadata | {
+    static getActiveModelVersion(overrideClient?: unknown, organizationId?: string): Promise<{
         id: any;
         modelName: any;
         modelVersion: any;
@@ -60,7 +65,7 @@ export declare class BiometricRepository {
     /**
      * Fetch face model version by ID.
      */
-    static getModelVersionById(id: string, overrideClient?: SupabaseClient): Promise<import("../../biometric/model-service.js").ExtendedFaceModelMetadata | {
+    static getModelVersionById(id: string, overrideClient?: unknown, organizationId?: string): Promise<{
         id: any;
         modelName: any;
         modelVersion: any;
@@ -77,14 +82,14 @@ export declare class BiometricRepository {
     /**
      * List all face model versions.
      */
-    static listModelVersions(overrideClient?: SupabaseClient): Promise<{
+    static listModelVersions(overrideClient?: unknown, organizationId?: string): Promise<{
+        modelArtifactChecksum: any;
         id: any;
         modelName: any;
         modelVersion: any;
         embeddingDimension: any;
         similarityMetric: any;
         recommendedThreshold: number;
-        modelArtifactChecksum: any;
         preprocessingVersion: any;
         modelLicense: any;
         isActive: any;
@@ -95,40 +100,25 @@ export declare class BiometricRepository {
      * Get active face enrollment status for a customer.
      * STRICT SECURITY INVARIANT: DOES NOT RETURN ENCRYPTED BIOMETRIC VECTOR OR EMBEDDING!
      */
-    static getActiveFaceEnrollmentStatus(customerId: string, overrideClient?: SupabaseClient): Promise<{
-        id: any;
-        customer_id: any;
-        model_version_id: any;
-        quality_score: any;
-        liveness_score: any;
-        status: any;
-        enrolled_at: any;
-        enrolled_by: any;
-        device_id: any;
-        encryption_key_reference: any;
-        face_model_versions: {
-            model_name: any;
-            model_version: any;
-        }[];
-    } | null>;
+    static getActiveFaceEnrollmentStatus(customerId: string, overrideClient?: unknown, organizationId?: string): Promise<any>;
     /**
      * Save face enrollment template atomically.
      */
-    static saveFaceEnrollment(params: SaveEnrollmentParams, overrideClient?: SupabaseClient): Promise<{
+    static saveFaceEnrollment(params: SaveEnrollmentParams, overrideClient?: unknown): Promise<{
         enrollmentId: any;
         customerId: string;
         modelVersionId: string;
         qualityScore: number;
-        livenessScore: number | null | undefined;
+        livenessScore: number | null;
         status: FaceEnrollmentStatus;
         enrolledAt: any;
     }>;
     /**
      * Revoke face enrollment.
      */
-    static revokeFaceEnrollment(params: RevokeEnrollmentParams, overrideClient?: SupabaseClient): Promise<{
+    static revokeFaceEnrollment(params: RevokeEnrollmentParams, overrideClient?: unknown): Promise<{
         customerId: string;
-        status: any;
+        status: string;
         revokedAt: any;
         permanentErasure: boolean;
     }>;

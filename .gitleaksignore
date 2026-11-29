@@ -1,8 +1,9 @@
 # ==============================================================================
 # DFarm Gitleaks Historical Baseline (.gitleaksignore)
 # ==============================================================================
-# Scope: ONLY the 25 verified, non-active historical synthetic test fixtures
-# and truncated documentation placeholders that were ALREADY remediated in HEAD.
+# Scope: ONLY the 27 verified, non-active historical synthetic test fixtures,
+# truncated documentation placeholders, and superseded RESTART-10 CI stubs
+# that were ALREADY remediated in HEAD / the active worktree.
 #
 # Explicitly NOT ignored (16 genuine/sensitive historical exposures remain active
 # and fail CI until operator credential rotation & approved history rewrite):
@@ -61,3 +62,7 @@ e638850f196b758736237b9119a40ee977586a39:services/backend/tests/super-admin-prod
 
 # Finding #54: Dummy ASCII base64 authTag ("0123456789012345") in phase11-rate-and-integration.test.js (replaced in HEAD with Buffer.from)
 577775934ee7762f9a44eba9beff1a47f5dfaee6:services/backend/tests/phase11-rate-and-integration.test.js:generic-api-key:276
+
+# RESTART-10 CI synthetic sequential hex (0123456789abcdef x4) test encryption values (replaced in working tree with per-run openssl rand -hex 32)
+2a57b0de2225ea080eba005cc74fe7c8c8d40609:.github/workflows/dfarm-restart10-postgres17.yml:generic-api-key:55
+2a57b0de2225ea080eba005cc74fe7c8c8d40609:.github/workflows/dfarm-restart10-postgres17.yml:generic-api-key:56

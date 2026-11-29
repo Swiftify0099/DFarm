@@ -96,6 +96,7 @@ export class TenantDatabaseManager {
    * and cleared on rejection so a failed shutdown can be retried.
    */
   private readonly poolShutdownPromises = new WeakMap<pg.Pool, Promise<void>>();
+  private readonly verifiedTenantTxClients = new WeakMap<object, string>();
   private readonly closingTenantPools = new Map<string, Promise<void>>();
   private readonly deprovisioningTenants = new Map<string, Promise<any>>();
   private readonly inFlightAcquisitionsByDairy = new Map<string, Set<Promise<void>>>();
@@ -382,6 +383,18 @@ export class TenantDatabaseManager {
       normalized === 'df-platform' ||
       normalized === 'platform' ||
       normalized === 'default'
+    );
+  }
+
+  public isVerifiedTenantTransactionClient(client: unknown, organizationId: string): client is pg.PoolClient {
+    if (!client || typeof client !== 'object' || !organizationId || !organizationId.trim()) {
+      return false;
+    }
+    const boundOrgId = this.verifiedTenantTxClients.get(client);
+    return Boolean(
+      boundOrgId &&
+      !this.isPlatformFederationDairy(boundOrgId) &&
+      boundOrgId.toLowerCase() === organizationId.trim().toLowerCase()
     );
   }
 
@@ -1514,10 +1527,12 @@ export class TenantDatabaseManager {
       query: (text: string, params?: any[]) => pool.query(text, params),
       withTransaction: async <T>(callback: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
         const client = await pool.connect();
+        const isConcreteTenant = Boolean(dairyId && !this.isPlatformFederationDairy(dairyId));
         try {
           await client.query('BEGIN');
-          if (dairyId && !this.isPlatformFederationDairy(dairyId)) {
+          if (isConcreteTenant && dairyId) {
             await setTenantTransactionContext(client, dairyId);
+            this.verifiedTenantTxClients.set(client, dairyId);
           }
           const result = await callback(client);
           await client.query('COMMIT');
@@ -1526,6 +1541,9 @@ export class TenantDatabaseManager {
           await client.query('ROLLBACK');
           throw err;
         } finally {
+          if (isConcreteTenant) {
+            this.verifiedTenantTxClients.delete(client);
+          }
           client.release();
         }
       },
@@ -1639,6 +1657,13 @@ export class TenantDatabaseManager {
         if (format === 'YYYYMMDD') return d.toISOString().substring(0, 10).replace(/-/g, '');
         return d.toISOString();
       },
+    });
+
+    db.public.registerFunction({
+      name: 'pgmem_hex_to_bytea',
+      args: [db.public.getType('text' as any)],
+      returns: db.public.getType('bytea' as any),
+      implementation: (hex: string) => Buffer.from(hex || '', 'hex'),
     });
 
     db.registerExtension('pgcrypto', (schema) => {
@@ -1895,9 +1920,9 @@ export class TenantDatabaseManager {
         }
       }
 
-      // Strip FOR UPDATE SKIP LOCKED / FOR UPDATE unsupported clauses in pg-mem
+      // Strip FOR UPDATE [OF alias] [SKIP LOCKED] unsupported clauses in pg-mem
       if (/\bFOR\s+UPDATE\b/i.test(sql)) {
-        sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+SKIP\s+LOCKED)?/gi, '');
+        sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_]+)?(?:\s+SKIP\s+LOCKED)?/gi, '');
       }
 
       // Expand `id = ANY($N::uuid[])` when passed an array of IDs on pg-mem
@@ -1913,6 +1938,17 @@ export class TenantDatabaseManager {
             const extraPlaceholders = arr.map((_, idx) => `$${args.length + idx + 1}`).join(', ');
             args.push(...arr);
             sql = sql.replace(matchedExpr, `id IN (${extraPlaceholders})`);
+          }
+        }
+      }
+
+      // Avoid pg-mem's lossy Buffer.toString('utf-8') + E'...' lexer crashes on random BYTEA binary params
+      for (let i = 0; i < args.length; i++) {
+        if (Buffer.isBuffer(args[i])) {
+          const placeholderRe = new RegExp(`\\$${i + 1}(?!\\d)`, 'g');
+          if (placeholderRe.test(sql)) {
+            args[i] = (args[i] as Buffer).toString('hex');
+            sql = sql.replace(placeholderRe, `pgmem_hex_to_bytea($${i + 1})`);
           }
         }
       }
@@ -1943,8 +1979,12 @@ export class TenantDatabaseManager {
         };
 
         const backup = db.backup();
+        const isConcreteTenant = Boolean(_dairyId && !this.isPlatformFederationDairy(_dairyId));
         try {
           await rawClientQuery('BEGIN');
+          if (isConcreteTenant && _dairyId) {
+            this.verifiedTenantTxClients.set(client, _dairyId);
+          }
           const result = await callback(client);
           await rawClientQuery('COMMIT');
           return result;
@@ -1953,6 +1993,9 @@ export class TenantDatabaseManager {
           backup.restore();
           throw err;
         } finally {
+          if (isConcreteTenant) {
+            this.verifiedTenantTxClients.delete(client);
+          }
           client.release();
           releaseMutex();
         }

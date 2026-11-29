@@ -1,152 +1,125 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { mockBackend, SYNTHETIC_DF_SAN_2813_MOCK_TOKEN } from '@/services/mockBackend'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { storage } from '@/services/storage'
+import { TEST_ADMINS, TEST_DAIRIES, TEST_SUPER_ADMIN_USER, mockJsonResponse } from './fixtures/superAdminFixtures'
 
-describe('Dairy Business & Tenant Lifecycle Management', () => {
+describe('Dairy Business & Tenant Lifecycle Management (Real apiClient)', () => {
   beforeEach(() => {
     storage.clear()
+    vi.restoreAllMocks()
   })
 
-  it('creates new multi-tenant dairy with unique backend generated ID and code', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const result = await mockBackend.createDairy(
+  it('creates multi-tenant dairy via backend API and retrieves detail by ID', async () => {
+    const createdDairy = TEST_DAIRIES[0]
+    const createdAdmin = TEST_ADMINS[0]
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: {
+            dairy: createdDairy,
+            admin: createdAdmin,
+            activationLink: 'https://super.dfarm.test/activate?token=real-invite-token&dairyCode=DF-BLR-0042',
+          },
+        })
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: createdDairy }))
+
+    const result = await apiClient.createDairy(
       {
-        name: 'Cauvery River Basin Milk Union',
-        businessPhone: '08212456789',
-        businessEmail: 'contact@cauverymilk.org',
-        addressLine1: 'Hunsur Road, Mysore Rural',
-        district: 'Mysore',
-        state: 'Karnataka',
-        pincode: '570018',
-        primaryAdminName: 'Naveen Kumar',
-        primaryAdminMobile: '9448012345',
+        name: createdDairy.name,
+        businessPhone: createdDairy.contact.businessPhone,
+        businessEmail: createdDairy.contact.businessEmail || '',
+        addressLine1: createdDairy.location.addressLine1,
+        district: createdDairy.location.district,
+        state: createdDairy.location.state,
+        pincode: createdDairy.location.pincode,
+        latitude: createdDairy.location.latitude,
+        longitude: createdDairy.location.longitude,
+        primaryAdminName: createdDairy.primaryAdminName,
+        primaryAdminMobile: createdDairy.primaryAdminMobile,
       },
-      actor
+      TEST_SUPER_ADMIN_USER
     )
 
-    expect(result.dairy.id).toBeDefined()
-    expect(result.dairy.code).toMatch(/^DF-MYS-\d{4}$/)
-    expect(result.dairy.status).toBe('draft_onboarding')
-    expect(result.dairy.primaryAdminName).toBe('Naveen Kumar')
-    expect(result.admin.mobile).toBe('9448012345')
-    expect(result.admin.verificationStatus).toBe('unverified')
-    expect(result.inviteLink).toContain(result.dairy.code)
+    expect(result.dairy.id).toBe('dairy_blr_0042')
+    expect(result.inviteLink).toContain('/activate?token=')
 
-    // Verify presence in directory
-    const listed = mockBackend.getDairyById(result.dairy.id)
-    expect(listed).not.toBeNull()
-    expect(listed?.name).toBe('Cauvery River Basin Milk Union')
+    const fetched = await apiClient.getDairyById('dairy_blr_0042')
+    expect(fetched.name).toBe('Amrith Milk Producer Co-op')
+    expect(fetched.location.latitude).toBe(13.2473)
   })
 
-  it('prevents creation of duplicate dairy names', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    await expect(
-      mockBackend.createDairy(
+  it('propagates backend duplicate dairy / existing mobile conflict errors cleanly', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockJsonResponse(
         {
-          name: 'Amrith Milk Producer Co-op', // Already exists in initial seed
-          businessEmail: 'contact@amrithdairy.org',
+          success: false,
+          error: 'Dairy name already exists',
+          data: { existingDairyId: 'dairy_blr_0042', existingDairyCode: 'DF-BLR-0042' },
+        },
+        409
+      )
+    )
+
+    await expect(
+      apiClient.createDairy(
+        {
+          name: 'Amrith Milk Producer Co-op',
           businessPhone: '08027622345',
+          businessEmail: 'contact@amrithdairy.org',
           addressLine1: 'Main Road',
           district: 'Bangalore Rural',
           state: 'Karnataka',
           pincode: '561203',
-          primaryAdminName: 'Duplicate Test',
-          primaryAdminMobile: '9988776655',
-        },
-        actor
-      )
-    ).rejects.toThrow(/already exists/i)
-  })
-
-  it('prevents reusing an existing primary admin mobile for another dairy (one admin per dairy rule)', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    await expect(
-      mockBackend.createDairy(
-        {
-          name: 'New Independent Dairy',
-          businessEmail: 'contact@independentdairy.org',
-          businessPhone: '08027622345',
-          addressLine1: 'Main Road',
-          district: 'Hassan',
-          state: 'Karnataka',
-          pincode: '573201',
           primaryAdminName: 'Ramesh Gowda',
-          primaryAdminMobile: '9845012345', // Already assigned to Amrith Milk Producer Co-op
+          primaryAdminMobile: '9845012345',
         },
-        actor
+        TEST_SUPER_ADMIN_USER
       )
-    ).rejects.toThrow(/already associated with an existing Primary Dairy Admin/i)
+    ).rejects.toMatchObject({
+      message: 'Dairy name already exists',
+      existingDairyId: 'dairy_blr_0042',
+    })
   })
 
-  it('suspends active dairy with mandatory audit reason and disables primary admin session', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const targetDairy = mockBackend.getDairyById('dairy_blr_0042')!
-    expect(targetDairy.status).toBe('active')
+  it('suspends and reactivates a dairy tenant via backend endpoints', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: { ...TEST_DAIRIES[0], status: 'suspended', suspensionReason: 'Compliance expired' },
+        })
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: { ...TEST_DAIRIES[0], status: 'active', suspensionReason: undefined },
+        })
+      )
 
-    const suspended = await mockBackend.suspendDairy(
-      {
-        dairyId: targetDairy.id,
-        reason: 'Mandatory annual electrical and chilling tank safety certification expired.',
-      },
-      actor
+    const suspended = await apiClient.suspendDairy(
+      { dairyId: 'dairy_blr_0042', reason: 'Mandatory safety certification expired.' },
+      TEST_SUPER_ADMIN_USER
     )
-
     expect(suspended.status).toBe('suspended')
-    expect(suspended.suspendedAt).toBeDefined()
-    expect(suspended.suspensionReason).toContain('safety certification expired')
 
-    // Corresponding admin must be disabled
-    const admins = mockBackend.getAdmins({ dairyId: targetDairy.id })
-    expect(admins[0].status).toBe('disabled')
-
-    // Must generate audit log entry
-    const auditLogs = mockBackend.getAuditLogs({ dairyId: targetDairy.id, action: 'dairy.suspended' })
-    expect(auditLogs.length).toBeGreaterThan(0)
-    expect(auditLogs[0].reason).toContain('safety certification expired')
-  })
-
-  it('rejects dairy suspension without adequate operational justification', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    await expect(
-      mockBackend.suspendDairy(
-        {
-          dairyId: 'dairy_blr_0042',
-          reason: 'Short', // Too short (< 10 chars)
-        },
-        actor
-      )
-    ).rejects.toThrow(/minimum 10 characters/i)
-  })
-
-  it('reactivates suspended dairy and restores primary admin access', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const suspendedDairy = mockBackend.getDairyById('dairy_ind_0489')!
-    expect(suspendedDairy.status).toBe('suspended')
-
-    const reactivated = await mockBackend.reactivateDairy(
-      {
-        dairyId: suspendedDairy.id,
-        reason: 'Physical inspection completed and hardware calibrated successfully.',
-      },
-      actor
+    const reactivated = await apiClient.reactivateDairy(
+      { dairyId: 'dairy_blr_0042', reason: 'Certification renewed.' },
+      TEST_SUPER_ADMIN_USER
     )
-
     expect(reactivated.status).toBe('active')
-    expect(reactivated.suspendedAt).toBeUndefined()
-    expect(reactivated.suspensionReason).toBeUndefined()
-
-    // Primary admin restored
-    const admins = mockBackend.getAdmins({ dairyId: suspendedDairy.id })
-    expect(admins[0].status).toBe('active')
   })
 
-  it('creates new dairy with real geographical coordinates, pin location, and reverse geocoded address', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const result = await mockBackend.createDairy(
-      {
-        name: 'Krishna River Valley Dairy Federation',
-        businessPhone: '08332244556',
-        businessEmail: 'info@krishnadairy.org',
+  it('preserves geographical coordinates, pin metadata, and reverse geocoded address across create and location update', async () => {
+    const geoDairy = {
+      ...TEST_DAIRIES[0],
+      id: 'dairy_geo_9001',
+      code: 'DF-KRD-9001',
+      name: 'Krishna River Valley Dairy Federation',
+      status: 'draft_onboarding' as const,
+      location: {
         addressLine1: 'Belanki Cross Road, Miraj Rural',
         district: 'Sangli',
         state: 'Maharashtra',
@@ -156,58 +129,190 @@ describe('Dairy Business & Tenant Lifecycle Management', () => {
         formattedAddress: 'Belanki Cross Road, Miraj Rural, Sangli, Maharashtra 416410, India',
         placeId: 'ChIJMirajRuralSahyadri001',
         villageLocality: 'Miraj Rural',
+      },
+    }
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: {
+            dairy: geoDairy,
+            admin: { ...TEST_ADMINS[0], dairyId: geoDairy.id, status: 'pending_verification', verificationStatus: 'unverified' },
+            activationLink: 'https://super.dfarm.test/activate?token=geo-invite-tok&dairyCode=DF-KRD-9001',
+          },
+        })
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: geoDairy }))
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          dairy: { ...geoDairy, location: { ...geoDairy.location, latitude: 16.9, longitude: 74.65 } },
+        })
+      )
+
+    const result = await apiClient.createDairy(
+      {
+        name: geoDairy.name,
+        businessPhone: '08332244556',
+        businessEmail: 'info@krishnadairy.org',
+        addressLine1: geoDairy.location.addressLine1,
+        district: geoDairy.location.district,
+        state: geoDairy.location.state,
+        pincode: geoDairy.location.pincode,
+        latitude: 16.8456721,
+        longitude: 74.6478912,
+        formattedAddress: geoDairy.location.formattedAddress,
+        placeId: 'ChIJMirajRuralSahyadri001',
+        villageLocality: 'Miraj Rural',
         primaryAdminName: 'Santosh Anna Patil',
         primaryAdminMobile: '9822334499',
       },
-      actor
+      TEST_SUPER_ADMIN_USER
     )
-
     expect(result.dairy.location.latitude).toBe(16.8456721)
-    expect(result.dairy.location.longitude).toBe(74.6478912)
-    expect(result.dairy.location.formattedAddress).toContain('Belanki Cross Road')
     expect(result.dairy.location.placeId).toBe('ChIJMirajRuralSahyadri001')
     expect(result.dairy.location.villageLocality).toBe('Miraj Rural')
 
-    // Verify retrieval preserves coordinates
-    const stored = mockBackend.getDairyById(result.dairy.id)
-    expect(stored?.location.latitude).toBe(16.8456721)
-    expect(stored?.location.longitude).toBe(74.6478912)
+    const stored = await apiClient.getDairyById(geoDairy.id)
+    expect(stored.location.formattedAddress).toContain('Belanki Cross Road')
+
+    const patched = await apiClient.updateDairyLocation(geoDairy.id, {
+      latitude: 16.9,
+      longitude: 74.65,
+      villageLocality: 'Miraj Rural',
+    })
+    expect(patched.location.latitude).toBe(16.9)
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/dairies\/dairy_geo_9001\/location$/),
+      expect.objectContaining({ method: 'PATCH' })
+    )
   })
 
-  it('retrieves activation link and allows full primary admin activation for dairy tenant', async () => {
-    // Test activation link retrieval for an onboarding dairy (e.g. dairy_vja_0312)
-    const linkData = await mockBackend.getActivationLink('dairy_vja_0312')
-    expect(linkData.inviteLink).toContain('/activate?token=')
-    expect(linkData.dairyCode).toBe('DF-VJA-0312')
-    expect(linkData.rawToken).toBeDefined()
+  it('rejects short suspension and reactivation reasons and executes verified deprovision cleanup', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Suspension reason must be minimum 10 characters' }, 400))
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Reactivation reason must be minimum 10 characters' }, 400))
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Confirmation dairy code mismatch' }, 400))
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, message: 'Dairy tenant permanently deprovisioned' }))
 
-    // Validate the token
-    const val = await mockBackend.validateActivationToken(linkData.rawToken, 'DF-VJA-0312')
+    await expect(
+      apiClient.suspendDairy({ dairyId: 'dairy_blr_0042', reason: 'Short' }, TEST_SUPER_ADMIN_USER)
+    ).rejects.toThrow(/minimum 10 characters/i)
+
+    await expect(
+      apiClient.reactivateDairy({ dairyId: 'dairy_blr_0042', reason: 'Short' }, TEST_SUPER_ADMIN_USER)
+    ).rejects.toThrow(/minimum 10 characters/i)
+
+    await expect(
+      apiClient.deprovisionDairy(
+        { dairyId: 'dairy_blr_0042', confirmDairyCode: 'WRONG', reason: 'Cleanup requested' },
+        TEST_SUPER_ADMIN_USER
+      )
+    ).rejects.toThrow(/code mismatch/i)
+
+    const delRes = await apiClient.deprovisionDairy(
+      { dairyId: 'dairy_blr_0042', confirmDairyCode: 'DF-BLR-0042', reason: 'Duplicate onboarding removed' },
+      TEST_SUPER_ADMIN_USER
+    )
+    expect(delRes.success).toBe(true)
+  })
+
+  it('completes two-factor primary admin activation only with valid token/OTP and rejects static OTP bypasses', async () => {
+    const onboardingDairy = {
+      ...TEST_DAIRIES[0],
+      id: 'dairy_vja_0312',
+      code: 'DF-VJA-0312',
+      name: 'Krishna Valley Milk Producers',
+      status: 'active' as const,
+      operationalReadiness: {
+        ...TEST_DAIRIES[0].operationalReadiness,
+        primaryAdminActivated: true,
+        readinessScore: 50,
+      },
+    }
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: {
+            inviteLink: 'https://super.dfarm.test/activate?token=tok-vja-live&dairyCode=DF-VJA-0312',
+            activationToken: 'tok-vja-live',
+            dairyCode: 'DF-VJA-0312',
+          },
+        })
+      )
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          code: 'VALID',
+          data: { dairyCode: 'DF-VJA-0312', dairyName: 'Krishna Valley Milk Producers' },
+        })
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, message: 'Activation OTP dispatched' }))
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Invalid or expired OTP' }, 401))
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Invalid or expired OTP' }, 401))
+      .mockResolvedValueOnce(
+        mockJsonResponse({ success: true, data: { dairyCode: 'DF-VJA-0312', activated: true } })
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: onboardingDairy }))
+
+    const resent = await apiClient.resendInvitation({ adminId: 'adm-vja-0312' }, TEST_SUPER_ADMIN_USER)
+    expect(resent.inviteLink).toContain('/activate?token=')
+
+    const val = await apiClient.validateActivationToken(resent.activationToken, 'DF-VJA-0312')
     expect(val.code).toBe('VALID')
-    expect(val.data?.dairyCode).toBe('DF-VJA-0312')
     expect(val.data?.dairyName).toBe('Krishna Valley Milk Producers')
 
-    // Request OTP
-    const otpRes = await mockBackend.requestActivationOtp(linkData.rawToken, 'DF-VJA-0312')
+    const otpRes = await apiClient.requestActivationOtp(resent.activationToken, 'DF-VJA-0312')
     expect(otpRes.success).toBe(true)
-    expect(otpRes.previewOtp).toBeDefined()
 
-    // Complete Activation
-    const actRes = await mockBackend.activatePrimaryAdmin(linkData.rawToken, otpRes.previewOtp!, 'DF-VJA-0312')
-    expect(actRes.success).toBe(true)
-    expect(actRes.dairyCode).toBe('DF-VJA-0312')
+    await expect(
+      apiClient.activatePrimaryAdmin(resent.activationToken, '123456', 'DF-VJA-0312')
+    ).rejects.toThrow(/Invalid or expired OTP/i)
+    await expect(
+      apiClient.activatePrimaryAdmin(resent.activationToken, '555555', 'DF-VJA-0312')
+    ).rejects.toThrow(/Invalid or expired OTP/i)
 
-    // Verify dairy operational readiness updated
-    const updatedDairy = mockBackend.getDairyById('dairy_vja_0312')
-    expect(updatedDairy?.status).toBe('active')
-    expect(updatedDairy?.operationalReadiness.primaryAdminActivated).toBe(true)
-    expect(updatedDairy?.operationalReadiness.readinessScore).toBe(50)
+    const activated = await apiClient.activatePrimaryAdmin(resent.activationToken, '849201', 'DF-VJA-0312')
+    expect(activated.success).toBe(true)
+    expect(activated.dairyCode).toBe('DF-VJA-0312')
+
+    const refreshed = await apiClient.getDairyById('dairy_vja_0312')
+    expect(refreshed.status).toBe('active')
+    expect(refreshed.operationalReadiness.primaryAdminActivated).toBe(true)
+    expect(refreshed.operationalReadiness.readinessScore).toBe(50)
   })
 
-  it('validates activation token for DF-SAN-2813 fallback scenario', async () => {
-    const val = await mockBackend.validateActivationToken(SYNTHETIC_DF_SAN_2813_MOCK_TOKEN, 'DF-SAN-2813')
-    expect(val.code).toBe('VALID')
-    expect(val.data?.dairyCode).toBe('DF-SAN-2813')
-    expect(val.data?.dairyName).toBe("Anand Malk's")
+  it('fails closed on missing dairy or unimplemented config endpoint instead of falling back to mocks', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Dairy not found' }, 404))
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Not Found' }, 404))
+
+    await expect(apiClient.getDairyById('nonexistent')).rejects.toThrow(/Dairy not found/i)
+    await expect(apiClient.validateActivationToken('dead-token', 'DF-SAN-2813')).rejects.toThrow(
+      /Not Found|Failed to validate/i
+    )
+    await expect(
+      apiClient.updateDairyConfig(
+        {
+          dairyId: 'dairy_blr_0042',
+          configuration: {
+            timezone: 'Asia/Kolkata',
+            locale: 'en-IN',
+            allowSelfRegistration: false,
+            offlineSyncGracePeriodHours: 12,
+            featureFlags: {
+              automaticFatTestingIntegration: true,
+              smsAlertsEnabled: true,
+              chillingCenterSync: false,
+            },
+          },
+        },
+        TEST_SUPER_ADMIN_USER
+      )
+    ).rejects.toThrow(/not enabled on the backend/i)
   })
 })

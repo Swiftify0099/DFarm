@@ -52,6 +52,7 @@ export declare class TenantDatabaseManager {
      * and cleared on rejection so a failed shutdown can be retried.
      */
     private readonly poolShutdownPromises;
+    private readonly verifiedTenantTxClients;
     private readonly closingTenantPools;
     private readonly deprovisioningTenants;
     private readonly inFlightAcquisitionsByDairy;
@@ -73,6 +74,7 @@ export declare class TenantDatabaseManager {
     setControlPlaneDb(db: IDatabaseClient): void;
     initialize(controlPlaneDb?: IDatabaseClient): Promise<void>;
     isPlatformFederationDairy(dairyId?: string): boolean;
+    isVerifiedTenantTransactionClient(client: unknown, organizationId: string): client is pg.PoolClient;
     getPlatformFederationMapping(): TenantDatabaseMapping;
     getTenantMapping(dairyId: string): TenantDatabaseMapping | null;
     /**

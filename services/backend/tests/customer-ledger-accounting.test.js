@@ -1254,6 +1254,159 @@ test('DFarm Phase 12: Customer Financial Accounting & Double-Entry Ledger Suite 
         tenantDbManager.getStrictTenantDb = origGetStrict;
       }
     });
+
+    await t.test('24. Real PG17 BillingService double-count prevention, collection adjustments, incentives, replay & ledger parity', async () => {
+      const { BillingService } = await import('../dist/modules/billing/billing.service.js');
+
+      const pgBillCustCombinedId = crypto.randomUUID();
+      const pgBillShiftRes = await poolOrg1.query(
+        `INSERT INTO collection_shifts (id, center_id, shift_type, start_time, end_time, grace_period_minutes, is_active)
+         VALUES ($1, $2, 'MORNING', '05:00:00', '11:00:00', 30, TRUE)
+         ON CONFLICT (center_id, shift_type) DO UPDATE SET is_active = TRUE
+         RETURNING id;`,
+        [crypto.randomUUID(), center1Id]
+      );
+      const pgBillShiftId = pgBillShiftRes.rows[0].id;
+      const pgRateChartId = crypto.randomUUID();
+      const pgRateVerId = crypto.randomUUID();
+      await poolOrg1.query(
+        `INSERT INTO rate_charts (id, organization_id, center_id, name, milk_category, pricing_type, is_active)
+         VALUES ($1, $2, $3, 'PG17 Bill Chart', 'COW', 'GRID', TRUE);`,
+        [pgRateChartId, org1Id, center1Id]
+      );
+      await poolOrg1.query(
+        `INSERT INTO rate_chart_versions (id, rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved)
+         VALUES ($1, $2, 1, '2026-01-01T00:00:00Z', 3.5, 8.5, 50.00, TRUE);`,
+        [pgRateVerId, pgRateChartId]
+      );
+      await poolOrg1.query(
+        `INSERT INTO customers (
+           id, organization_id, primary_center_id, farmer_code, full_name, normalized_mobile_number,
+           status, registration_status, is_deleted
+         ) VALUES ($1, $2, $3, 'PG-BILL-1', 'PG17 Billing Customer', '+9198' || $4 || '7', 'ACTIVE', 'APPROVED', FALSE);`,
+        [pgBillCustCombinedId, org1Id, center1Id, suffix]
+      );
+      await poolOrg1.query(
+        `INSERT INTO customer_ledger_accounts (id, customer_id, organization_id, current_balance)
+         VALUES (gen_random_uuid(), $1, $2, 901.10);`,
+        [pgBillCustCombinedId, org1Id]
+      );
+
+      const addCol = async (id, category, wt, amt, status) => {
+        const sId = crypto.randomUUID();
+        await poolOrg1.query(
+          `INSERT INTO collection_sessions (
+             id, center_id, customer_id, business_date, shift_id, shift_type, selected_milk_category,
+             identification_method, session_state, intake_sequence_uuid, operator_id, device_id
+           ) VALUES ($1, $2, $3, '2028-05-10', $4, 'MORNING', $5, 'RFID', 'COMPLETED', gen_random_uuid(), $6, 'PG17-K1');`,
+          [sId, center1Id, pgBillCustCombinedId, pgBillShiftId, category, operatorUserId]
+        );
+        await poolOrg1.query(
+          `INSERT INTO milk_collections (
+             id, organization_id, session_id, center_id, customer_id, business_date, shift_type, milk_category,
+             net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+             total_amount, transaction_status, client_intake_uuid, idempotency_key, created_at
+           ) VALUES ($1, $2, $3, $4, $5, '2028-05-10', 'MORNING', $6, $7, 4.5, 8.5, $8, 50.00, $9, $10, gen_random_uuid(), $11, '2028-05-10T07:00:00Z');`,
+          [id, org1Id, sId, center1Id, pgBillCustCombinedId, category, wt, pgRateVerId, amt, status, `PG-COL-${id}`]
+        );
+      };
+      const addLed = async (type, dir, amt, bal, refEntity, refId, ts, key) => {
+        await poolOrg1.query(
+          `INSERT INTO ledger_transactions (
+             id, organization_id, center_id, customer_id, transaction_type, direction,
+             amount, balance_after, reference_entity, reference_id, description, idempotency_key, created_by, created_at
+           ) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $4, $10, $11, $12::timestamptz);`,
+          [org1Id, center1Id, pgBillCustCombinedId, type, dir, amt, bal, refEntity, refId || crypto.randomUUID(), `PG24-${key}`, adminUserId, ts]
+        );
+      };
+
+      const colReg = crypto.randomUUID();
+      const colRev = crypto.randomUUID();
+      const colAdjD = crypto.randomUUID();
+      const colAdjC = crypto.randomUUID();
+      await addLed('MILK_COLLECTION_CREDIT', 'CREDIT', 100.0, 100.0, 'MILK_COLLECTION', null, '2028-04-28T10:00:00Z', '0');
+      await addCol(colReg, 'COW', 8.0, 400.0, 'COMPLETED');
+      await addCol(colRev, 'BUFFALO', 5.0, 250.0, 'REVERSED');
+      await addCol(colAdjD, 'COW', 6.0, 274.85, 'ADJUSTED');
+      await addCol(colAdjC, 'BUFFALO', 4.0, 219.85, 'ADJUSTED');
+      await addLed('MILK_COLLECTION_CREDIT', 'CREDIT', 400.0, 500.0, 'MILK_COLLECTION', colReg, '2028-05-10T07:05:00Z', '1');
+      await addLed('MILK_COLLECTION_CREDIT', 'CREDIT', 250.0, 750.0, 'MILK_COLLECTION', colRev, '2028-05-10T07:10:00Z', '2');
+      await addLed('COLLECTION_REVERSAL_DEBIT', 'DEBIT', 250.0, 500.0, 'MILK_COLLECTION', colRev, '2028-05-10T07:15:00Z', '3');
+      await addLed('MILK_COLLECTION_CREDIT', 'CREDIT', 300.0, 800.0, 'MILK_COLLECTION', colAdjD, '2028-05-10T07:20:00Z', '4');
+      await addLed('LEDGER_ADJUSTMENT_DEBIT', 'DEBIT', 25.15, 774.85, 'MILK_COLLECTION', colAdjD, '2028-05-10T07:25:00Z', '5');
+      await addLed('MILK_COLLECTION_CREDIT', 'CREDIT', 200.0, 974.85, 'MILK_COLLECTION', colAdjC, '2028-05-10T07:30:00Z', '6');
+      await addLed('LEDGER_ADJUSTMENT_CREDIT', 'CREDIT', 19.85, 994.7, 'MILK_COLLECTION', colAdjC, '2028-05-10T07:35:00Z', '7');
+      await addLed('APPROVED_ADJUSTMENT_DEBIT', 'DEBIT', 14.1, 980.6, 'MANUAL_ADJUSTMENT', null, '2028-05-11T10:00:00Z', '8');
+      await addLed('APPROVED_ADJUSTMENT_CREDIT', 'CREDIT', 35.4, 1016.0, 'MANUAL_ADJUSTMENT', null, '2028-05-11T10:05:00Z', '9');
+      await addLed('CUSTOMER_INCENTIVE_CREDIT', 'CREDIT', 15.3, 1031.3, 'MANUAL_ADJUSTMENT', null, '2028-05-11T10:10:00Z', '10');
+
+      const dedId = crypto.randomUUID();
+      await poolOrg1.query(
+        `INSERT INTO customer_deductions (
+           id, customer_id, center_id, deduction_category, amount, description, is_applied_to_bill, approved_by, created_at
+         ) VALUES ($1, $2, $3, 'VETERINARY_MEDICINE', 10.00, 'PG17 Vet fee', FALSE, $4, '2028-05-12T10:00:00Z');`,
+        [dedId, pgBillCustCombinedId, center1Id, adminUserId]
+      );
+      await addLed('DEDUCTION_DEBIT', 'DEBIT', 10.0, 1021.3, 'CUSTOMER_DEDUCTION', dedId, '2028-05-12T10:00:00Z', '11');
+
+      const payId = crypto.randomUUID();
+      await poolOrg1.query(
+        `INSERT INTO customer_payments (
+           id, center_id, customer_id, payment_number, payment_mode, amount,
+           payment_status, transaction_reference, paid_at, disbursed_by, created_at
+         ) VALUES ($1, $2, $3, 'PG17-PAY-1', 'BANK_TRANSFER', 120.20, 'SUCCESSFUL', 'UTR-PG17-1', '2028-05-20T12:00:00Z', $4, '2028-05-20T12:00:00Z');`,
+        [payId, center1Id, pgBillCustCombinedId, adminUserId]
+      );
+      await addLed('PAYMENT_PAYOUT_DEBIT', 'DEBIT', 120.2, 901.1, 'CUSTOMER_PAYMENT', payId, '2028-05-20T12:00:00Z', '12');
+
+      const origDbQuery = db.query.bind(db);
+      const origDbGetClient = db.getClient.bind(db);
+      db.query = (sql, params) => poolOrg1.query(sql, params);
+      db.getClient = () => poolOrg1.connect();
+      try {
+        const billAuth = {
+          userId: adminUserId,
+          organizationId: org1Id,
+          centerIds: [center1Id],
+          role: 'DAIRY_OWNER',
+          actorType: 'STAFF',
+        };
+        const period = await BillingService.createPeriod(
+          {
+            centerId: center1Id,
+            periodName: `PG17 May 2028 ${suffix}`,
+            startDate: '2028-05-01',
+            endDate: '2028-05-31',
+          },
+          billAuth
+        );
+        const preview = await BillingService.getCustomerStatementSummary(pgBillCustCombinedId, period.id);
+        assert.equal(preview.bill.closingBalance, 901.1);
+
+        const r1 = await BillingService.generateBills(period.id, { customerId: pgBillCustCombinedId }, billAuth);
+        assert.equal(r1.billsGenerated, 1);
+        const r2 = await BillingService.generateBills(period.id, { customerId: pgBillCustCombinedId }, billAuth);
+        assert.equal(r2.billsGenerated, 1);
+
+        const billRow = (await poolOrg1.query(
+          `SELECT * FROM monthly_bills WHERE billing_period_id = $1 AND customer_id = $2;`,
+          [period.id, pgBillCustCombinedId]
+        )).rows[0];
+        const ledgerClosing = Number((await poolOrg1.query(
+          `SELECT balance_after FROM ledger_transactions WHERE customer_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1;`,
+          [pgBillCustCombinedId]
+        )).rows[0].balance_after);
+
+        assert.equal(Number(billRow.gross_milk_amount), 894.7);
+        assert.equal(Number(billRow.other_credits_amount), 50.7);
+        assert.equal(Number(billRow.other_debits_amount), 14.1);
+        assert.equal(Number(billRow.closing_balance), 901.1);
+        assert.equal(Number(billRow.closing_balance), ledgerClosing);
+      } finally {
+        db.query = origDbQuery;
+        db.getClient = origDbGetClient;
+      }
+    });
   } catch (err) {
     primaryError = err;
     throw err;

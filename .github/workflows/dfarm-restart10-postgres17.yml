@@ -52,8 +52,6 @@ jobs:
       TENANT_POOL_CONNECTION_TIMEOUT_MS: "5000"
       JWT_SECRET: restart10_ci_jwt_secret_minimum_64_chars_long_verified_for_tests_012345
       PAYMENT_WEBHOOK_SECRET: restart10_ci_webhook_secret_minimum_64_chars_verified_for_tests_01234
-      TENANT_DB_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      CREDENTIAL_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 
     steps:
       - name: Checkout repository
@@ -72,6 +70,17 @@ jobs:
           node -e "const major = Number(process.versions.node.split('.')[0]); if (major < 22) throw new Error('Expected Node >= 22, got ' + process.version);"
           npm_major=$(npm -v | cut -d. -f1)
           if [ "$npm_major" -lt 10 ]; then echo "Expected npm >= 10, got $(npm -v)"; exit 1; fi
+
+      - name: Generate ephemeral per-run test encryption keys
+        run: |
+          tenant_key="$(openssl rand -hex 32)"
+          cred_key="$(openssl rand -hex 32)"
+          echo "::add-mask::${tenant_key}"
+          echo "::add-mask::${cred_key}"
+          {
+            echo "TENANT_DB_ENCRYPTION_KEY=${tenant_key}"
+            echo "CREDENTIAL_ENCRYPTION_KEY=${cred_key}"
+          } >> "$GITHUB_ENV"
 
       - name: Verify PostgreSQL 17 connectivity & server version
         run: |

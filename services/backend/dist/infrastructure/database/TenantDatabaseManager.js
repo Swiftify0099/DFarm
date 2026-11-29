@@ -53,6 +53,7 @@ export class TenantDatabaseManager {
      * and cleared on rejection so a failed shutdown can be retried.
      */
     poolShutdownPromises = new WeakMap();
+    verifiedTenantTxClients = new WeakMap();
     closingTenantPools = new Map();
     deprovisioningTenants = new Map();
     inFlightAcquisitionsByDairy = new Map();
@@ -285,6 +286,15 @@ export class TenantDatabaseManager {
             normalized === 'df-platform' ||
             normalized === 'platform' ||
             normalized === 'default');
+    }
+    isVerifiedTenantTransactionClient(client, organizationId) {
+        if (!client || typeof client !== 'object' || !organizationId || !organizationId.trim()) {
+            return false;
+        }
+        const boundOrgId = this.verifiedTenantTxClients.get(client);
+        return Boolean(boundOrgId &&
+            !this.isPlatformFederationDairy(boundOrgId) &&
+            boundOrgId.toLowerCase() === organizationId.trim().toLowerCase());
     }
     getPlatformFederationMapping() {
         return {
@@ -1169,10 +1179,12 @@ export class TenantDatabaseManager {
             query: (text, params) => pool.query(text, params),
             withTransaction: async (callback) => {
                 const client = await pool.connect();
+                const isConcreteTenant = Boolean(dairyId && !this.isPlatformFederationDairy(dairyId));
                 try {
                     await client.query('BEGIN');
-                    if (dairyId && !this.isPlatformFederationDairy(dairyId)) {
+                    if (isConcreteTenant && dairyId) {
                         await setTenantTransactionContext(client, dairyId);
+                        this.verifiedTenantTxClients.set(client, dairyId);
                     }
                     const result = await callback(client);
                     await client.query('COMMIT');
@@ -1183,6 +1195,9 @@ export class TenantDatabaseManager {
                     throw err;
                 }
                 finally {
+                    if (isConcreteTenant) {
+                        this.verifiedTenantTxClients.delete(client);
+                    }
                     client.release();
                 }
             },
@@ -1295,6 +1310,12 @@ export class TenantDatabaseManager {
                     return d.toISOString().substring(0, 10).replace(/-/g, '');
                 return d.toISOString();
             },
+        });
+        db.public.registerFunction({
+            name: 'pgmem_hex_to_bytea',
+            args: [db.public.getType('text')],
+            returns: db.public.getType('bytea'),
+            implementation: (hex) => Buffer.from(hex || '', 'hex'),
         });
         db.registerExtension('pgcrypto', (schema) => {
             schema.registerFunction({
@@ -1530,9 +1551,9 @@ export class TenantDatabaseManager {
                     return exec(`DELETE FROM dashboard_events_outbox WHERE organization_id = $1 AND id IN (${placeholders}) RETURNING id;`, [args[0], ...ids]);
                 }
             }
-            // Strip FOR UPDATE SKIP LOCKED / FOR UPDATE unsupported clauses in pg-mem
+            // Strip FOR UPDATE [OF alias] [SKIP LOCKED] unsupported clauses in pg-mem
             if (/\bFOR\s+UPDATE\b/i.test(sql)) {
-                sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+SKIP\s+LOCKED)?/gi, '');
+                sql = sql.replace(/\s+FOR\s+UPDATE(?:\s+OF\s+[a-zA-Z0-9_]+)?(?:\s+SKIP\s+LOCKED)?/gi, '');
             }
             // Expand `id = ANY($N::uuid[])` when passed an array of IDs on pg-mem
             const anyMatch = sql.match(/(\bid\s*=\s*ANY\s*\(\s*\$(\d+)(?:::uuid\[\])?\s*\))/i);
@@ -1548,6 +1569,16 @@ export class TenantDatabaseManager {
                         const extraPlaceholders = arr.map((_, idx) => `$${args.length + idx + 1}`).join(', ');
                         args.push(...arr);
                         sql = sql.replace(matchedExpr, `id IN (${extraPlaceholders})`);
+                    }
+                }
+            }
+            // Avoid pg-mem's lossy Buffer.toString('utf-8') + E'...' lexer crashes on random BYTEA binary params
+            for (let i = 0; i < args.length; i++) {
+                if (Buffer.isBuffer(args[i])) {
+                    const placeholderRe = new RegExp(`\\$${i + 1}(?!\\d)`, 'g');
+                    if (placeholderRe.test(sql)) {
+                        args[i] = args[i].toString('hex');
+                        sql = sql.replace(placeholderRe, `pgmem_hex_to_bytea($${i + 1})`);
                     }
                 }
             }
@@ -1575,8 +1606,12 @@ export class TenantDatabaseManager {
                     return rawClientQuery(text, params);
                 };
                 const backup = db.backup();
+                const isConcreteTenant = Boolean(_dairyId && !this.isPlatformFederationDairy(_dairyId));
                 try {
                     await rawClientQuery('BEGIN');
+                    if (isConcreteTenant && _dairyId) {
+                        this.verifiedTenantTxClients.set(client, _dairyId);
+                    }
                     const result = await callback(client);
                     await rawClientQuery('COMMIT');
                     return result;
@@ -1587,6 +1622,9 @@ export class TenantDatabaseManager {
                     throw err;
                 }
                 finally {
+                    if (isConcreteTenant) {
+                        this.verifiedTenantTxClients.delete(client);
+                    }
                     client.release();
                     releaseMutex();
                 }

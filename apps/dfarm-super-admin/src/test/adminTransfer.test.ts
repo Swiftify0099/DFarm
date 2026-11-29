@@ -1,84 +1,119 @@
-import { describe, it, expect, beforeEach } from 'vitest'
-import { mockBackend } from '@/services/mockBackend'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { apiClient } from '@/api/client'
 import { storage } from '@/services/storage'
+import { TEST_ADMINS, TEST_SUPER_ADMIN_USER, mockJsonResponse } from './fixtures/superAdminFixtures'
 
-describe('Primary Dairy Admin Ownership Transfer', () => {
+describe('Primary Dairy Admin Management & Fail-Closed Guardrails (Real apiClient)', () => {
   beforeEach(() => {
     storage.clear()
+    vi.restoreAllMocks()
   })
 
-  it('transfers primary administration to a new verified candidate with token authorization', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const dairy = mockBackend.getDairyById('dairy_kop_0118')!
-    const previousAdminId = dairy.primaryAdminId
+  it('lists primary dairy administrators from backend with optional dairyId, search, and status filters', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: TEST_ADMINS }))
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: TEST_ADMINS }))
 
-    const result = await mockBackend.transferPrimaryAdmin(
-      {
-        dairyId: dairy.id,
-        currentAdminId: previousAdminId,
-        newAdminName: 'Anil Deshmukh',
-        newAdminMobile: '9765012345',
-        newAdminEmail: 'anil.deshmukh@sahyadrimilk.com',
-        transferReason: 'Managing committee resolution approved transition of primary dairy operator.',
-        confirmationText: 'CONFIRM TRANSFER',
-      },
-      actor
+    const admins = await apiClient.getAdmins({ dairyId: 'dairy_blr_0042' })
+    expect(admins).toHaveLength(1)
+    expect(admins[0].dairyId).toBe('dairy_blr_0042')
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\/super-admin\/admins\?dairyId=dairy_blr_0042$/),
+      expect.any(Object)
     )
 
-    expect(result.dairy.primaryAdminName).toBe('Anil Deshmukh')
-    expect(result.dairy.primaryAdminMobile).toBe('9765012345')
-    expect(result.newAdmin.fullName).toBe('Anil Deshmukh')
-    expect(result.newAdmin.status).toBe('pending_verification')
-
-    // Old admin account must be disabled
-    const allAdmins = mockBackend.getAdmins({ dairyId: dairy.id })
-    const oldAdmin = allAdmins.find((a) => a.id === previousAdminId)
-    expect(oldAdmin?.status).toBe('disabled')
-
-    // Audit trail must record the transfer
-    const transferLogs = mockBackend.getAuditLogs({
-      dairyId: dairy.id,
-      action: 'admin.transferred',
-    })
-    expect(transferLogs.length).toBeGreaterThan(0)
-    expect(transferLogs[0].actionDescription).toContain('Transferred primary administration')
+    const filtered = await apiClient.getAdmins({ search: 'Ramesh', status: 'active' })
+    expect(filtered[0].status).toBe('active')
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/super-admin\/admins\?search=Ramesh&status=active$/),
+      expect.any(Object)
+    )
   })
 
-  it('rejects transfer when confirmation token does not match', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const dairy = mockBackend.getDairyById('dairy_kop_0118')!
+  it('resends single-use invitation link via backend API and propagates backend errors', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        mockJsonResponse({
+          success: true,
+          data: {
+            inviteLink: 'https://super.dfarm.test/activate?token=fresh-single-use-token',
+            dairyCode: 'DF-BLR-0042',
+          },
+        })
+      )
+      .mockResolvedValueOnce(mockJsonResponse({ error: 'Administrator account not found' }, 404))
+
+    const res = await apiClient.resendInvitation({ adminId: 'adm-blr-0042' }, TEST_SUPER_ADMIN_USER)
+    expect(res.inviteLink).toContain('/activate?token=')
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/\/dairies\/invitations\/resend$/),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ adminId: 'adm-blr-0042' }),
+      })
+    )
 
     await expect(
-      mockBackend.transferPrimaryAdmin(
+      apiClient.resendInvitation({ adminId: 'missing-admin' }, TEST_SUPER_ADMIN_USER)
+    ).rejects.toThrow(/Administrator account not found/i)
+  })
+
+  it('fails closed on primary admin transfer attempts without mutating admins or sending partial requests', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    await expect(
+      apiClient.transferPrimaryAdmin(
         {
-          dairyId: dairy.id,
-          currentAdminId: dairy.primaryAdminId,
+          dairyId: 'dairy_blr_0042',
+          currentAdminId: 'adm-blr-0042',
           newAdminName: 'Anil Deshmukh',
           newAdminMobile: '9765012345',
-          transferReason: 'Valid reason here with more than 10 characters',
-          confirmationText: 'WRONG_CONFIRM',
-        },
-        actor
-      )
-    ).rejects.toThrow(/Confirmation token mismatch/i)
-  })
-
-  it('rejects transfer when new mobile is already an active primary admin of another dairy', async () => {
-    const actor = mockBackend.getSuperAdminUser()
-    const dairy = mockBackend.getDairyById('dairy_kop_0118')!
-
-    await expect(
-      mockBackend.transferPrimaryAdmin(
-        {
-          dairyId: dairy.id,
-          currentAdminId: dairy.primaryAdminId,
-          newAdminName: 'Ramesh Gowda',
-          newAdminMobile: '9845012345', // Already primary admin of Amrith Milk Producer Co-op
-          transferReason: 'Valid reason here with more than 10 characters',
+          newAdminEmail: 'anil.deshmukh@amrithdairy.org',
+          transferReason: 'Committee approved primary admin transition.',
           confirmationText: 'CONFIRM TRANSFER',
         },
-        actor
+        TEST_SUPER_ADMIN_USER
       )
-    ).rejects.toThrow(/already assigned as primary admin/i)
+    ).rejects.toThrow(/transfer endpoint is not enabled/i)
+
+    await expect(
+      apiClient.transferPrimaryAdmin(
+        {
+          dairyId: 'dairy_blr_0042',
+          currentAdminId: 'adm-blr-0042',
+          newAdminName: 'Anil Deshmukh',
+          newAdminMobile: '9765012345',
+          transferReason: 'Invalid confirmation test reason.',
+          confirmationText: 'WRONG_CONFIRM',
+        },
+        TEST_SUPER_ADMIN_USER
+      )
+    ).rejects.toThrow(/transfer endpoint is not enabled/i)
+
+    await expect(
+      apiClient.transferPrimaryAdmin(
+        {
+          dairyId: 'dairy_bmt_0001',
+          currentAdminId: 'adm-bmt-0001',
+          newAdminName: 'Ramesh Gowda',
+          newAdminMobile: '9845012345',
+          transferReason: 'Conflict mobile test reason.',
+          confirmationText: 'CONFIRM TRANSFER',
+        },
+        TEST_SUPER_ADMIN_USER
+      )
+    ).rejects.toThrow(/transfer endpoint is not enabled/i)
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('never retrieves stored raw activation tokens (hashes are irreversible at rest)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    await expect(apiClient.getActivationLink('dairy_blr_0042')).rejects.toThrow(
+      /hashed at rest and cannot be retrieved/i
+    )
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

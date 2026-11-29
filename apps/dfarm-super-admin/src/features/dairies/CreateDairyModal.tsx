@@ -157,8 +157,6 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
       setApiError(msg)
       if (anyErr?.existingDairyId || anyErr?.data?.existingDairyId) {
         setDuplicateExistingId(anyErr.existingDairyId || anyErr.data.existingDairyId)
-      } else if (msg.toLowerCase().includes('warna')) {
-        setDuplicateExistingId('65190859-c8e2-4a06-b862-5ed7ad8628cb')
       }
     },
   })
@@ -193,6 +191,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
     setStep(1)
     setCreatedResult(null)
     setApiError(null)
+    setDuplicateExistingId(null)
     setCopiedLink(false)
     setCopyError(null)
     onClose()
@@ -262,12 +261,12 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="font-medium leading-relaxed">{apiError}</span>
           </div>
-          {(duplicateExistingId || apiError.toLowerCase().includes('already exists')) && (
+          {duplicateExistingId && (
             <div className="pl-6 pt-1">
               <button
                 type="button"
                 onClick={() => {
-                  const targetId = duplicateExistingId || '65190859-c8e2-4a06-b862-5ed7ad8628cb'
+                  const targetId = duplicateExistingId
                   handleClose()
                   navigate(`/dairies/${targetId}`)
                 }}

@@ -1,13 +1,24 @@
 // ==============================================================================
 // DFARM - SMART DAIRY MANAGEMENT SYSTEM
-// BIOMETRICS DATA REPOSITORY (POSTGRESQL & SUPABASE INTEGRATION)
+// BIOMETRICS DATA REPOSITORY (STRICT TENANT POSTGRESQL ISOLATION)
 // ==============================================================================
 
-import type { SupabaseClient } from '@supabase/supabase-js';
-import { getAdminSupabaseClient } from '../../config/supabase.js';
-import { FaceEnrollmentStatus } from '@dfarm/shared-types';
-import { AppError } from '../../shared/errors/app-error.js';
+import type pg from 'pg';
+import { FaceEnrollmentStatus, UserRole } from '@dfarm/shared-types';
+import { AppError, BadRequestError, ForbiddenError } from '../../shared/errors/app-error.js';
 import { FaceModelService } from '../../biometric/model-service.js';
+import {
+  tenantDbManager,
+  TenantDatabaseUnavailableError,
+  IDatabaseClient,
+} from '../../infrastructure/database/TenantDatabaseManager.js';
+import { ensureAuthorizedSuperAdminInTenantDb } from '../payments/tenant-payment-context.js';
+
+const TENANT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type TenantQueryable = {
+  query<T extends pg.QueryResultRow = any>(text: string, params?: any[]): Promise<pg.QueryResult<T>>;
+};
 
 export interface RawConsentRecord {
   id: string;
@@ -24,6 +35,7 @@ export interface RawConsentRecord {
 
 export interface SaveEnrollmentParams {
   customerId: string;
+  organizationId?: string;
   modelVersionId: string;
   embeddingEncrypted: Buffer;
   embeddingIv: Buffer;
@@ -32,19 +44,105 @@ export interface SaveEnrollmentParams {
   qualityScore: number;
   livenessScore?: number | null;
   enrolledBy: string;
+  actorRole?: string;
   deviceId: string;
 }
 
 export interface RevokeEnrollmentParams {
   customerId: string;
+  organizationId?: string;
   erasedBy: string;
+  actorRole?: string;
   reason: string;
   permanentErasure: boolean;
 }
 
+function mapModelRow(data: any) {
+  return {
+    id: data.id,
+    modelName: data.model_name,
+    modelVersion: data.model_version,
+    embeddingDimension: data.embedding_dimension,
+    similarityMetric: data.similarity_metric,
+    recommendedThreshold: Number(data.recommended_threshold),
+    modelArtifactChecksum: data.model_artifact_checksum || 'INVALID_EMPTY_HASH',
+    preprocessingVersion: data.preprocessing_version || 'insightface-112x112-v1',
+    modelLicense: data.model_license || 'Apache-2.0',
+    isActive: data.is_active,
+    calibrationStatus: data.calibration_status || 'NOT_CALIBRATED',
+    createdAt: data.created_at,
+  };
+}
+
 export class BiometricRepository {
-  private static getClient(overrideClient?: SupabaseClient): SupabaseClient {
-    return overrideClient ?? getAdminSupabaseClient();
+  private static validateOrganizationId(organizationId?: string): string {
+    const cleanOrgId = typeof organizationId === 'string' ? organizationId.trim() : '';
+    if (!cleanOrgId) {
+      throw new BadRequestError(
+        'Concrete tenant organization ID is strictly required for biometric operations',
+        'TENANT_CONTEXT_REQUIRED'
+      );
+    }
+    if (tenantDbManager.isPlatformFederationDairy(cleanOrgId)) {
+      throw new ForbiddenError(
+        'Platform federation organization cannot be used for tenant-operational biometric access',
+        'CONTROL_PLANE_TARGET_FORBIDDEN'
+      );
+    }
+    if (!TENANT_UUID_REGEX.test(cleanOrgId)) {
+      throw new BadRequestError(
+        'Invalid tenant organization ID format for biometric operation',
+        'INVALID_ORGANIZATION_ID'
+      );
+    }
+    return cleanOrgId;
+  }
+
+  private static async getTenantDb(organizationId?: string): Promise<IDatabaseClient> {
+    const cleanOrgId = this.validateOrganizationId(organizationId);
+    const tenantDb = await tenantDbManager.getStrictTenantDb(cleanOrgId, {
+      bypassCache: true,
+      strictOperational: true,
+    });
+    if (!tenantDb || typeof tenantDb.query !== 'function' || typeof tenantDb.withTransaction !== 'function') {
+      throw new TenantDatabaseUnavailableError(
+        cleanOrgId,
+        'UNAVAILABLE',
+        'Strict tenant database client is unavailable'
+      );
+    }
+    return tenantDb;
+  }
+
+  private static async resolveTenantExecutor(
+    organizationId?: string,
+    overrideClient?: unknown
+  ): Promise<{
+    organizationId: string;
+    client: TenantQueryable;
+    runInTx: <T>(fn: (tx: pg.PoolClient) => Promise<T>) => Promise<T>;
+  }> {
+    const cleanOrgId = this.validateOrganizationId(organizationId);
+    if (overrideClient !== undefined && overrideClient !== null) {
+      if (!tenantDbManager.isVerifiedTenantTransactionClient(overrideClient, cleanOrgId)) {
+        throw new ForbiddenError(
+          'Unverified override client rejected: biometric operations only accept verified tenant transaction clients',
+          'UNVERIFIED_TENANT_CLIENT'
+        );
+      }
+      return {
+        organizationId: cleanOrgId,
+        client: overrideClient,
+        runInTx: (fn) => fn(overrideClient),
+      };
+    }
+
+    const tenantDb = await this.getTenantDb(cleanOrgId);
+    return {
+      organizationId: cleanOrgId,
+      client: tenantDb,
+      runInTx: (fn) => tenantDb.withTransaction(fn),
+    };
   }
 
   /**
@@ -52,24 +150,22 @@ export class BiometricRepository {
    */
   public static async getActiveConsent(
     customerId: string,
-    overrideClient?: SupabaseClient
+    overrideClient?: unknown,
+    organizationId?: string
   ): Promise<RawConsentRecord | null> {
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('customer_consent_records')
-      .select('*')
-      .eq('customer_id', customerId)
-      .eq('consent_type', 'BIOMETRIC_FACE_ENROLLMENT')
-      .eq('consent_granted', true)
-      .is('revoked_at', null)
-      .order('recorded_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) {
-      throw new AppError(error.message, 500, 'DATABASE_QUERY_ERROR');
-    }
-    return data;
+    const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
+    const res = await client.query(
+      `SELECT *
+       FROM customer_consent_records
+       WHERE customer_id = $1
+         AND consent_type = 'BIOMETRIC_FACE_ENROLLMENT'
+         AND consent_granted = TRUE
+         AND revoked_at IS NULL
+       ORDER BY recorded_at DESC
+       LIMIT 1;`,
+      [customerId]
+    );
+    return (res.rows[0] as RawConsentRecord) || null;
   }
 
   /**
@@ -80,120 +176,84 @@ export class BiometricRepository {
     officerId: string,
     consentTextVersion = 'v1.0.0',
     consentLanguage = 'mr',
-    overrideClient?: SupabaseClient
+    overrideClient?: unknown,
+    organizationId?: string,
+    actorRole?: string
   ): Promise<RawConsentRecord> {
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('customer_consent_records')
-      .insert({
-        customer_id: customerId,
-        consent_type: 'BIOMETRIC_FACE_ENROLLMENT',
-        consent_granted: true,
-        consent_text_version: consentTextVersion,
-        consent_language: consentLanguage,
-        officer_id: officerId,
-      })
-      .select('*')
-      .single();
-
-    if (error) {
-      throw new AppError(error.message, 500, 'DATABASE_INSERT_ERROR');
-    }
-    return data;
+    const { organizationId: cleanOrgId, runInTx } = await this.resolveTenantExecutor(
+      organizationId,
+      overrideClient
+    );
+    return runInTx(async (tx) => {
+      if (actorRole === UserRole.SUPER_ADMIN) {
+        await ensureAuthorizedSuperAdminInTenantDb(tx, cleanOrgId, {
+          userId: officerId,
+          role: UserRole.SUPER_ADMIN,
+        });
+      }
+      const res = await tx.query(
+        `INSERT INTO customer_consent_records (
+           customer_id, consent_type, consent_granted, consent_text_version, consent_language, officer_id
+         ) VALUES ($1, 'BIOMETRIC_FACE_ENROLLMENT', TRUE, $2, $3, $4)
+         RETURNING *;`,
+        [customerId, consentTextVersion, consentLanguage, officerId]
+      );
+      if (res.rows.length === 0) {
+        throw new AppError('Failed to record biometric consent', 500, 'DATABASE_INSERT_ERROR');
+      }
+      return res.rows[0] as RawConsentRecord;
+    });
   }
 
   /**
    * Fetch active face model version.
    */
-  public static async getActiveModelVersion(overrideClient?: SupabaseClient) {
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('face_model_versions')
-      .select('*')
-      .eq('is_active', true)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error || !data) {
+  public static async getActiveModelVersion(overrideClient?: unknown, organizationId?: string) {
+    const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
+    const res = await client.query(
+      `SELECT * FROM face_model_versions WHERE is_active = TRUE ORDER BY created_at DESC LIMIT 1;`
+    );
+    if (res.rows.length === 0) {
       return FaceModelService.CANONICAL_MODEL;
     }
-
-    return {
-      id: data.id,
-      modelName: data.model_name,
-      modelVersion: data.model_version,
-      embeddingDimension: data.embedding_dimension,
-      similarityMetric: data.similarity_metric,
-      recommendedThreshold: Number(data.recommended_threshold),
-      modelArtifactChecksum: data.model_artifact_checksum || 'INVALID_EMPTY_HASH',
-      preprocessingVersion: data.preprocessing_version || 'insightface-112x112-v1',
-      modelLicense: data.model_license || 'Apache-2.0',
-      isActive: data.is_active,
-      calibrationStatus: data.calibration_status || 'NOT_CALIBRATED',
-      createdAt: data.created_at,
-    };
+    return mapModelRow(res.rows[0]);
   }
 
   /**
    * Fetch face model version by ID.
    */
-  public static async getModelVersionById(id: string, overrideClient?: SupabaseClient) {
-    if (id === FaceModelService.CANONICAL_MODEL.id) {
-      return FaceModelService.CANONICAL_MODEL;
+  public static async getModelVersionById(
+    id: string,
+    overrideClient?: unknown,
+    organizationId?: string
+  ) {
+    const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
+    const res = await client.query(
+      `SELECT * FROM face_model_versions WHERE id = $1 LIMIT 1;`,
+      [id]
+    );
+    if (res.rows.length === 0) {
+      if (id === FaceModelService.CANONICAL_MODEL.id) {
+        return FaceModelService.CANONICAL_MODEL;
+      }
+      return null;
     }
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('face_model_versions')
-      .select('*')
-      .eq('id', id)
-      .maybeSingle();
-
-    if (error || !data) return null;
-
-    return {
-      id: data.id,
-      modelName: data.model_name,
-      modelVersion: data.model_version,
-      embeddingDimension: data.embedding_dimension,
-      similarityMetric: data.similarity_metric,
-      recommendedThreshold: Number(data.recommended_threshold),
-      modelArtifactChecksum: data.model_artifact_checksum || 'INVALID_EMPTY_HASH',
-      preprocessingVersion: data.preprocessing_version || 'insightface-112x112-v1',
-      modelLicense: data.model_license || 'Apache-2.0',
-      isActive: data.is_active,
-      calibrationStatus: data.calibration_status || 'NOT_CALIBRATED',
-      createdAt: data.created_at,
-    };
+    return mapModelRow(res.rows[0]);
   }
 
   /**
    * List all face model versions.
    */
-  public static async listModelVersions(overrideClient?: SupabaseClient) {
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('face_model_versions')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error || !data || data.length === 0) {
+  public static async listModelVersions(overrideClient?: unknown, organizationId?: string) {
+    const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
+    const res = await client.query(`SELECT * FROM face_model_versions ORDER BY created_at DESC;`);
+    if (res.rows.length === 0) {
       return [FaceModelService.CANONICAL_MODEL];
     }
-
-    return data.map((d: any) => ({
-      id: d.id,
-      modelName: d.model_name,
-      modelVersion: d.model_version,
-      embeddingDimension: d.embedding_dimension,
-      similarityMetric: d.similarity_metric,
-      recommendedThreshold: Number(d.recommended_threshold),
-      modelArtifactChecksum: d.model_artifact_checksum || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      preprocessingVersion: d.preprocessing_version || 'insightface-112x112-v1',
-      modelLicense: d.model_license || 'Apache-2.0',
-      isActive: d.is_active,
-      calibrationStatus: d.calibration_status || 'NOT_CALIBRATED',
-      createdAt: d.created_at,
+    return res.rows.map((d: any) => ({
+      ...mapModelRow(d),
+      modelArtifactChecksum:
+        d.model_artifact_checksum || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     }));
   }
 
@@ -203,35 +263,40 @@ export class BiometricRepository {
    */
   public static async getActiveFaceEnrollmentStatus(
     customerId: string,
-    overrideClient?: SupabaseClient
+    overrideClient?: unknown,
+    organizationId?: string
   ) {
-    const client = this.getClient(overrideClient);
-    const { data, error } = await client
-      .from('face_enrollments')
-      .select(`
-        id,
-        customer_id,
-        model_version_id,
-        quality_score,
-        liveness_score,
-        status,
-        enrolled_at,
-        enrolled_by,
-        device_id,
-        encryption_key_reference,
-        face_model_versions:model_version_id (
-          model_name,
-          model_version
-        )
-      `)
-      .eq('customer_id', customerId)
-      .eq('status', 'ACTIVE')
-      .maybeSingle();
-
-    if (error) {
-      throw new AppError(error.message, 500, 'DATABASE_QUERY_ERROR');
-    }
-    return data;
+    const { client } = await this.resolveTenantExecutor(organizationId, overrideClient);
+    const res = await client.query(
+      `SELECT
+         fe.id,
+         fe.customer_id,
+         fe.model_version_id,
+         fe.quality_score,
+         fe.liveness_score,
+         fe.status,
+         fe.enrolled_at,
+         fe.enrolled_by,
+         fe.device_id,
+         fe.encryption_key_reference,
+         fmv.model_name,
+         fmv.model_version
+       FROM face_enrollments fe
+       LEFT JOIN face_model_versions fmv ON fmv.id = fe.model_version_id
+       WHERE fe.customer_id = $1
+         AND fe.status = 'ACTIVE'
+       LIMIT 1;`,
+      [customerId]
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0];
+    return {
+      ...row,
+      face_model_versions: {
+        model_name: row.model_name,
+        model_version: row.model_version,
+      },
+    };
   }
 
   /**
@@ -239,101 +304,102 @@ export class BiometricRepository {
    */
   public static async saveFaceEnrollment(
     params: SaveEnrollmentParams,
-    overrideClient?: SupabaseClient
+    overrideClient?: unknown
   ) {
-    const client = this.getClient(overrideClient);
-
-    // 1. Supersede any existing active template for this model version
-    await client
-      .from('face_enrollments')
-      .update({ status: 'SUPERSEDED' })
-      .eq('customer_id', params.customerId)
-      .eq('model_version_id', params.modelVersionId)
-      .eq('status', 'ACTIVE');
-
-    // 2. Insert new enrollment record
-    const { data: enrollment, error: insertErr } = await client
-      .from('face_enrollments')
-      .insert({
-        customer_id: params.customerId,
-        model_version_id: params.modelVersionId,
-        embedding_encrypted: params.embeddingEncrypted,
-        embedding_iv: params.embeddingIv,
-        embedding_auth_tag: params.embeddingAuthTag,
-        encryption_key_reference: params.encryptionKeyReference,
-        quality_score: params.qualityScore,
-        liveness_score: params.livenessScore ?? null,
-        status: 'ACTIVE',
-        enrolled_by: params.enrolledBy,
-        device_id: params.deviceId,
-      })
-      .select('*')
-      .single();
-
-    if (insertErr) {
-      throw new AppError(insertErr.message, 500, 'FACE_ENROLLMENT_INSERT_FAILED');
-    }
-
-    // 3. Create retention policy record
-    await client
-      .from('biometric_retention_records')
-      .insert({
-        customer_id: params.customerId,
-        face_enrollment_id: enrollment.id,
-        retention_policy_name: 'POLICY_SUBJECT_TO_CONSENT',
-        retention_status: 'ACTIVE',
-      });
-
-    // 4. Update customer status
-    const { data: customer } = await client
-      .from('customers')
-      .select('status, organization_id, primary_center_id, farmer_code')
-      .eq('id', params.customerId)
-      .single();
-
-    if (customer && (customer.status === 'PENDING_FACE_ENROLLMENT' || customer.status === 'DRAFT')) {
-      const { data: rfidData } = await client
-        .from('rfid_card_assignments')
-        .select('id')
-        .eq('customer_id', params.customerId)
-        .eq('is_active', true)
-        .maybeSingle();
-
-      const nextStatus = rfidData ? 'ACTIVE' : 'PENDING_RFID_ASSIGNMENT';
-      const regStatus = rfidData ? 'COMPLETED' : 'IN_PROGRESS';
-
-      await client
-        .from('customers')
-        .update({
-          status: nextStatus,
-          registration_status: regStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', params.customerId);
-
-      // Audit status history
-      await client
-        .from('customer_status_history')
-        .insert({
-          customer_id: params.customerId,
-          previous_status: customer.status,
-          new_status: nextStatus,
-          change_reason: rfidData
-            ? 'Registration completed: Both Face and RFID are enrolled.'
-            : 'Face biometric template successfully enrolled and encrypted. Awaiting RFID assignment.',
-          changed_by: params.enrolledBy,
+    const { organizationId: cleanOrgId, runInTx } = await this.resolveTenantExecutor(
+      params.organizationId,
+      overrideClient
+    );
+    return runInTx(async (tx) => {
+      if (params.actorRole === UserRole.SUPER_ADMIN) {
+        await ensureAuthorizedSuperAdminInTenantDb(tx, cleanOrgId, {
+          userId: params.enrolledBy,
+          role: UserRole.SUPER_ADMIN,
         });
-    }
+      }
 
-    return {
-      enrollmentId: enrollment.id,
-      customerId: params.customerId,
-      modelVersionId: params.modelVersionId,
-      qualityScore: params.qualityScore,
-      livenessScore: params.livenessScore,
-      status: 'ACTIVE' as FaceEnrollmentStatus,
-      enrolledAt: enrollment.enrolled_at,
-    };
+      await tx.query(
+        `UPDATE face_enrollments
+         SET status = 'SUPERSEDED'
+         WHERE customer_id = $1 AND model_version_id = $2 AND status = 'ACTIVE';`,
+        [params.customerId, params.modelVersionId]
+      );
+
+      const insRes = await tx.query(
+        `INSERT INTO face_enrollments (
+           customer_id, model_version_id, embedding_encrypted, embedding_iv,
+           embedding_auth_tag, encryption_key_reference, quality_score, liveness_score,
+           status, enrolled_by, device_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ACTIVE', $9, $10)
+         RETURNING *;`,
+        [
+          params.customerId,
+          params.modelVersionId,
+          params.embeddingEncrypted,
+          params.embeddingIv,
+          params.embeddingAuthTag,
+          params.encryptionKeyReference,
+          params.qualityScore,
+          params.livenessScore ?? null,
+          params.enrolledBy,
+          params.deviceId,
+        ]
+      );
+      const enrollment = insRes.rows[0];
+
+      await tx.query(
+        `INSERT INTO biometric_retention_records (
+           customer_id, face_enrollment_id, retention_policy_name, retention_status
+         ) VALUES ($1, $2, 'POLICY_SUBJECT_TO_CONSENT', 'ACTIVE');`,
+        [params.customerId, enrollment.id]
+      );
+
+      const custRes = await tx.query(
+        `SELECT status, organization_id, primary_center_id, farmer_code
+         FROM customers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [params.customerId, cleanOrgId]
+      );
+      const customer = custRes.rows[0];
+      if (customer && (customer.status === 'PENDING_FACE_ENROLLMENT' || customer.status === 'DRAFT')) {
+        const rfidRes = await tx.query(
+          `SELECT id FROM rfid_card_assignments WHERE customer_id = $1 AND is_active = TRUE LIMIT 1;`,
+          [params.customerId]
+        );
+        const hasRfid = rfidRes.rows.length > 0;
+        const nextStatus = hasRfid ? 'ACTIVE' : 'PENDING_RFID_ASSIGNMENT';
+        const regStatus = hasRfid ? 'COMPLETED' : 'IN_PROGRESS';
+
+        await tx.query(
+          `UPDATE customers SET status = $1, registration_status = $2, updated_at = NOW() WHERE id = $3 AND organization_id = $4;`,
+          [nextStatus, regStatus, params.customerId, cleanOrgId]
+        );
+
+        await tx.query(
+          `INSERT INTO customer_status_history (
+             customer_id, previous_status, new_status, change_reason, changed_by
+           ) VALUES ($1, $2, $3, $4, $5);`,
+          [
+            params.customerId,
+            customer.status,
+            nextStatus,
+            hasRfid
+              ? 'Registration completed: Both Face and RFID are enrolled.'
+              : 'Face biometric template successfully enrolled and encrypted. Awaiting RFID assignment.',
+            params.enrolledBy,
+          ]
+        );
+      }
+
+      return {
+        enrollmentId: enrollment.id,
+        customerId: params.customerId,
+        modelVersionId: params.modelVersionId,
+        qualityScore: params.qualityScore,
+        livenessScore: params.livenessScore ?? null,
+        status: 'ACTIVE' as FaceEnrollmentStatus,
+        enrolledAt: enrollment.enrolled_at,
+      };
+    });
   }
 
   /**
@@ -341,60 +407,62 @@ export class BiometricRepository {
    */
   public static async revokeFaceEnrollment(
     params: RevokeEnrollmentParams,
-    overrideClient?: SupabaseClient
+    overrideClient?: unknown
   ) {
-    const client = this.getClient(overrideClient);
+    const nextStatus = params.permanentErasure ? 'PERMANENTLY_ERASED' : 'REVOKED';
+    const { organizationId: cleanOrgId, runInTx } = await this.resolveTenantExecutor(
+      params.organizationId,
+      overrideClient
+    );
+    return runInTx(async (tx) => {
+      if (params.actorRole === UserRole.SUPER_ADMIN) {
+        await ensureAuthorizedSuperAdminInTenantDb(tx, cleanOrgId, {
+          userId: params.erasedBy,
+          role: UserRole.SUPER_ADMIN,
+        });
+      }
 
-    const updatePayload: any = {
-      status: params.permanentErasure ? 'PERMANENTLY_ERASED' : 'REVOKED',
-      erased_at: new Date().toISOString(),
-      erased_by: params.erasedBy,
-      erasure_reason: params.reason,
-    };
+      const erasedAt = new Date().toISOString();
+      const revRes = params.permanentErasure
+        ? await tx.query(
+            `UPDATE face_enrollments
+             SET status = $1, erased_at = NOW(), erased_by = $2, erasure_reason = $3,
+                 embedding_encrypted = $4, embedding_iv = $5, embedding_auth_tag = $6
+             WHERE customer_id = $7 AND status = 'ACTIVE'
+             RETURNING id, erased_at;`,
+            [nextStatus, params.erasedBy, params.reason, Buffer.alloc(0), Buffer.alloc(0), Buffer.alloc(0), params.customerId]
+          )
+        : await tx.query(
+            `UPDATE face_enrollments
+             SET status = $1, erased_at = NOW(), erased_by = $2, erasure_reason = $3
+             WHERE customer_id = $4 AND status = 'ACTIVE'
+             RETURNING id, erased_at;`,
+            [nextStatus, params.erasedBy, params.reason, params.customerId]
+          );
 
-    if (params.permanentErasure) {
-      updatePayload.embedding_encrypted = Buffer.alloc(0);
-      updatePayload.embedding_iv = Buffer.alloc(0);
-      updatePayload.embedding_auth_tag = Buffer.alloc(0);
-    }
+      await tx.query(
+        `UPDATE customer_consent_records
+         SET revoked_at = NOW(), revocation_reason = $1
+         WHERE customer_id = $2 AND revoked_at IS NULL;`,
+        [params.reason, params.customerId]
+      );
 
-    const { data: enrollment, error } = await client
-      .from('face_enrollments')
-      .update(updatePayload)
-      .eq('customer_id', params.customerId)
-      .eq('status', 'ACTIVE')
-      .select('id')
-      .maybeSingle();
+      const enrollmentId = revRes.rows[0]?.id;
+      if (enrollmentId) {
+        await tx.query(
+          `UPDATE biometric_retention_records
+           SET retention_status = 'ERASED'
+           WHERE face_enrollment_id = $1;`,
+          [enrollmentId]
+        );
+      }
 
-    if (error) {
-      throw new AppError(error.message, 500, 'FACE_REVOCATION_FAILED');
-    }
-
-    // Revoke biometric consent record
-    await client
-      .from('customer_consent_records')
-      .update({
-        revoked_at: new Date().toISOString(),
-        revocation_reason: params.reason,
-      })
-      .eq('customer_id', params.customerId)
-      .is('revoked_at', null);
-
-    // Update retention record
-    if (enrollment) {
-      await client
-        .from('biometric_retention_records')
-        .update({
-          retention_status: 'ERASED',
-        })
-        .eq('face_enrollment_id', enrollment.id);
-    }
-
-    return {
-      customerId: params.customerId,
-      status: updatePayload.status,
-      revokedAt: updatePayload.erased_at,
-      permanentErasure: params.permanentErasure,
-    };
+      return {
+        customerId: params.customerId,
+        status: nextStatus,
+        revokedAt: revRes.rows[0]?.erased_at || erasedAt,
+        permanentErasure: params.permanentErasure,
+      };
+    });
   }
 }

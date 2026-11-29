@@ -2,19 +2,96 @@
 // DFARM - SMART DAIRY MANAGEMENT SYSTEM
 // BIOMETRICS BUSINESS SERVICE (ENROLLMENT, REVOCATION, QUALITY & STATUS)
 // ==============================================================================
+import { UserRole, } from '@dfarm/shared-types';
 import { BiometricRepository } from './biometric.repository.js';
 import { CustomerRepository } from '../customers/customer.repository.js';
-import { BadRequestError, NotFoundError, ForbiddenError, } from '../../shared/errors/app-error.js';
+import { BadRequestError, NotFoundError, ForbiddenError, UnauthorizedError, } from '../../shared/errors/app-error.js';
 import { FaceQualityEngine } from '../../biometric/quality.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { hasPermission } from '../../presentation/middleware/authorize.js';
+const STAFF_BIOMETRIC_MUTATION_ROLES = new Set([
+    UserRole.SUPER_ADMIN,
+    UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
+    'PRIMARY_DAIRY_ADMIN',
+    UserRole.CENTER_MANAGER,
+    UserRole.REGISTRATION_OFFICER,
+]);
 export class BiometricService {
+    static normalizeOrgId(value) {
+        return typeof value === 'string' ? value.trim() : '';
+    }
+    static resolveAuthorizedOrganizationId(authContext, selectedOrganizationId) {
+        if (!authContext || !authContext.userId) {
+            throw new UnauthorizedError('Authentication required', 'UNAUTHORIZED');
+        }
+        const authOrgId = this.normalizeOrgId(authContext.organizationId);
+        const selectedOrgId = this.normalizeOrgId(selectedOrganizationId);
+        const role = String(authContext.role || '').trim().toUpperCase();
+        if (authContext.actorType === 'CUSTOMER' || role === UserRole.FARMER_CUSTOMER || role === 'GUEST_FARMER') {
+            if (!authOrgId) {
+                throw new ForbiddenError('Customer actor is missing authorized dairy organization context.', 'MISSING_TENANT_MEMBERSHIP');
+            }
+            if (tenantDbManager.isPlatformFederationDairy(authOrgId)) {
+                throw new ForbiddenError('Platform federation context cannot be used for customer biometric operations.', 'CONTROL_PLANE_TARGET_FORBIDDEN');
+            }
+            if (selectedOrgId && selectedOrgId.toLowerCase() !== authOrgId.toLowerCase()) {
+                throw new ForbiddenError('Cross-organization biometric access is prohibited.', 'ORGANIZATION_MISMATCH');
+            }
+            return authOrgId;
+        }
+        if (role === 'PLATFORM_OPERATOR') {
+            throw new ForbiddenError('PLATFORM_OPERATOR lacks tenant biometric operational authority.', 'FORBIDDEN_PLATFORM_ROLE');
+        }
+        if (role === UserRole.SUPER_ADMIN) {
+            if (authContext.actorType !== 'STAFF' || !hasPermission(role, 'biometrics:manage')) {
+                throw new ForbiddenError('Explicit platform SUPER_ADMIN authorization is required for tenant biometric access.', 'FORBIDDEN_PLATFORM_ROLE');
+            }
+            if (selectedOrgId) {
+                if (tenantDbManager.isPlatformFederationDairy(selectedOrgId)) {
+                    throw new ForbiddenError('Platform federation organization cannot be targeted for biometric operations.', 'CONTROL_PLANE_TARGET_FORBIDDEN');
+                }
+                return selectedOrgId;
+            }
+            if (!authOrgId || tenantDbManager.isPlatformFederationDairy(authOrgId)) {
+                throw new BadRequestError('SUPER_ADMIN must explicitly select a concrete dairy organization.', 'SUPER_ADMIN_TARGET_ORG_REQUIRED');
+            }
+            return authOrgId;
+        }
+        if (authContext.actorType !== 'STAFF') {
+            throw new ForbiddenError('Invalid actor type for biometric operation.', 'FORBIDDEN');
+        }
+        if (!authOrgId) {
+            throw new ForbiddenError('Staff actor is missing authorized dairy organization context.', 'MISSING_TENANT_AUTHORITY');
+        }
+        if (tenantDbManager.isPlatformFederationDairy(authOrgId)) {
+            throw new ForbiddenError('Platform federation organization cannot be targeted for staff biometric operations.', 'CONTROL_PLANE_TARGET_FORBIDDEN');
+        }
+        if (selectedOrgId && selectedOrgId.toLowerCase() !== authOrgId.toLowerCase()) {
+            throw new ForbiddenError('Cannot access biometric records for another organization.', 'ORGANIZATION_MISMATCH');
+        }
+        return authOrgId;
+    }
     /**
      * Enroll customer face biometric template.
      */
-    static async enrollCustomerFace(customerId, payload, authContext) {
-        // 1. Verify Customer Existence
-        const customer = await CustomerRepository.getCustomerById(customerId, authContext.userSupabaseClient);
+    static async enrollCustomerFace(customerId, payload, authContext, selectedOrganizationId) {
+        const role = String(authContext?.role || '').trim().toUpperCase();
+        if (authContext?.actorType === 'CUSTOMER' || role === UserRole.FARMER_CUSTOMER || role === 'GUEST_FARMER') {
+            throw new ForbiddenError('Customers are not permitted to invoke staff face enrollment endpoint directly.', 'FORBIDDEN_CUSTOMER_OPERATION');
+        }
+        const targetOrganizationId = this.resolveAuthorizedOrganizationId(authContext, selectedOrganizationId);
+        if (!STAFF_BIOMETRIC_MUTATION_ROLES.has(role)) {
+            throw new ForbiddenError(`Role '${authContext.role}' is not permitted to enroll customer biometric templates.`, 'FORBIDDEN');
+        }
+        // 1. Verify Customer Existence strictly inside authorized tenant DB
+        const customer = await CustomerRepository.getCustomerById(customerId, undefined, targetOrganizationId);
         if (!customer) {
             throw new NotFoundError(`Customer with ID ${customerId} not found`, 'CUSTOMER_NOT_FOUND');
+        }
+        const customerOrgId = this.normalizeOrgId(customer.organizationId);
+        if (!customerOrgId || customerOrgId.toLowerCase() !== targetOrganizationId.toLowerCase()) {
+            throw new ForbiddenError('Cannot enroll biometric template for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
         if (customer.isDeleted) {
             throw new BadRequestError('Cannot enroll biometric face template for a soft-deleted customer. Customer must be restored first.', 'CUSTOMER_SOFT_DELETED');
@@ -23,22 +100,19 @@ export class BiometricService {
         if (!validEnrollmentStatuses.includes(customer.status)) {
             throw new BadRequestError(`Cannot enroll biometric face template for customer with status '${customer.status}'. Customer must be DRAFT, PENDING_FACE_ENROLLMENT, or ACTIVE.`, 'CUSTOMER_INVALID_STATUS_FOR_ENROLLMENT');
         }
-        if (authContext.organizationId && customer.organizationId !== authContext.organizationId) {
-            throw new ForbiddenError('Cannot enroll biometric template for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
-        }
         // 2. Explicit Biometric Consent Verification
-        const activeConsent = await BiometricRepository.getActiveConsent(customerId, authContext.userSupabaseClient);
+        const activeConsent = await BiometricRepository.getActiveConsent(customerId, undefined, targetOrganizationId);
         if (!activeConsent) {
             if (payload.officerConsentConfirmation) {
                 // Record consent synchronously with Registration Officer's attestation
-                await BiometricRepository.recordConsent(customerId, authContext.userId, 'v1.0.0', 'mr', authContext.userSupabaseClient);
+                await BiometricRepository.recordConsent(customerId, authContext.userId, 'v1.0.0', 'mr', undefined, targetOrganizationId, role);
             }
             else {
                 throw new ForbiddenError('Customer has not granted active biometric consent, or consent has been revoked. Enrollment prohibited by law.', 'BIOMETRIC_CONSENT_MISSING');
             }
         }
         // 3. Model Version Validation
-        const model = await BiometricRepository.getModelVersionById(payload.modelVersionId, authContext.userSupabaseClient);
+        const model = await BiometricRepository.getModelVersionById(payload.modelVersionId, undefined, targetOrganizationId);
         if (!model) {
             throw new NotFoundError(`Face model version ${payload.modelVersionId} does not exist in registry.`, 'MODEL_VERSION_NOT_FOUND');
         }
@@ -67,6 +141,7 @@ export class BiometricService {
         // 6. Persist to Database atomically
         const saved = await BiometricRepository.saveFaceEnrollment({
             customerId,
+            organizationId: targetOrganizationId,
             modelVersionId: payload.modelVersionId,
             embeddingEncrypted: ciphertext,
             embeddingIv: iv,
@@ -75,8 +150,9 @@ export class BiometricService {
             qualityScore: payload.qualityScore,
             livenessScore: payload.livenessScore ?? null,
             enrolledBy: authContext.userId,
+            actorRole: role,
             deviceId: payload.deviceId,
-        }, authContext.userSupabaseClient);
+        });
         return {
             enrollmentId: saved.enrollmentId,
             customerId: saved.customerId,
@@ -92,23 +168,32 @@ export class BiometricService {
      * Get customer face status metadata.
      * STRICT PRIVACY INVARIANT: NEVER returns encrypted biometric template or vectors!
      */
-    static async getCustomerFaceStatus(customerId, authContext) {
-        if (authContext.actorType === 'CUSTOMER' &&
-            authContext.userId !== customerId &&
-            authContext.customerProfile?.customerId !== customerId) {
-            throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+    static async getCustomerFaceStatus(customerId, authContext, selectedOrganizationId) {
+        const role = String(authContext?.role || '').trim().toUpperCase();
+        const isCustomer = authContext?.actorType === 'CUSTOMER' || role === UserRole.FARMER_CUSTOMER || role === 'GUEST_FARMER';
+        if (isCustomer) {
+            const authenticatedCustomerId = this.normalizeOrgId(authContext.customerProfile?.customerId) || this.normalizeOrgId(authContext.userId);
+            if (!customerId ||
+                !authenticatedCustomerId ||
+                authContext.userId !== customerId ||
+                (authContext.customerProfile?.customerId && authContext.customerProfile.customerId !== customerId)) {
+                throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+            }
         }
-        const customer = await CustomerRepository.getCustomerById(customerId, authContext.userSupabaseClient);
+        const targetOrganizationId = this.resolveAuthorizedOrganizationId(authContext, selectedOrganizationId);
+        const customer = await CustomerRepository.getCustomerById(customerId, undefined, targetOrganizationId);
         if (!customer) {
             throw new NotFoundError(`Customer with ID ${customerId} not found`, 'CUSTOMER_NOT_FOUND');
         }
-        if (authContext.role !== 'SUPER_ADMIN' &&
-            authContext.organizationId &&
-            customer.organizationId !== authContext.organizationId) {
+        const customerOrgId = this.normalizeOrgId(customer.organizationId);
+        if (!customerOrgId || customerOrgId.toLowerCase() !== targetOrganizationId.toLowerCase()) {
             throw new ForbiddenError('Cannot inspect biometric status for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
-        const consent = await BiometricRepository.getActiveConsent(customerId, authContext.userSupabaseClient);
-        const enrollment = await BiometricRepository.getActiveFaceEnrollmentStatus(customerId, authContext.userSupabaseClient);
+        if (isCustomer && customer.id !== customerId) {
+            throw new ForbiddenError('Customers may only view their own biometric enrollment status.', 'FORBIDDEN_CUSTOMER_ACCESS');
+        }
+        const consent = await BiometricRepository.getActiveConsent(customerId, undefined, targetOrganizationId);
+        const enrollment = await BiometricRepository.getActiveFaceEnrollmentStatus(customerId, undefined, targetOrganizationId);
         if (!enrollment) {
             return {
                 customerId,
@@ -133,28 +218,38 @@ export class BiometricService {
     /**
      * Revoke face enrollment for customer.
      */
-    static async revokeCustomerFace(customerId, payload, authContext) {
-        const customer = await CustomerRepository.getCustomerById(customerId, authContext.userSupabaseClient);
+    static async revokeCustomerFace(customerId, payload, authContext, selectedOrganizationId) {
+        const role = String(authContext?.role || '').trim().toUpperCase();
+        if (authContext?.actorType === 'CUSTOMER' || role === UserRole.FARMER_CUSTOMER || role === 'GUEST_FARMER') {
+            throw new ForbiddenError('Customers are not permitted to invoke staff face revocation endpoint directly.', 'FORBIDDEN_CUSTOMER_OPERATION');
+        }
+        const targetOrganizationId = this.resolveAuthorizedOrganizationId(authContext, selectedOrganizationId);
+        if (!STAFF_BIOMETRIC_MUTATION_ROLES.has(role)) {
+            throw new ForbiddenError(`Role '${authContext.role}' is not permitted to revoke customer biometric templates.`, 'FORBIDDEN');
+        }
+        const customer = await CustomerRepository.getCustomerById(customerId, undefined, targetOrganizationId);
         if (!customer) {
             throw new NotFoundError(`Customer with ID ${customerId} not found`, 'CUSTOMER_NOT_FOUND');
         }
-        if (authContext.role !== 'SUPER_ADMIN' &&
-            authContext.organizationId &&
-            customer.organizationId !== authContext.organizationId) {
+        const customerOrgId = this.normalizeOrgId(customer.organizationId);
+        if (!customerOrgId || customerOrgId.toLowerCase() !== targetOrganizationId.toLowerCase()) {
             throw new ForbiddenError('Cannot revoke biometric template for customer belonging to another organization.', 'ORGANIZATION_MISMATCH');
         }
         return BiometricRepository.revokeFaceEnrollment({
             customerId,
+            organizationId: targetOrganizationId,
             erasedBy: authContext.userId,
+            actorRole: role,
             reason: payload.reason,
             permanentErasure: payload.permanentErasure ?? false,
-        }, authContext.userSupabaseClient);
+        });
     }
     /**
      * List all registered face model versions.
      */
-    static async listModels(authContext) {
-        return BiometricRepository.listModelVersions(authContext?.userSupabaseClient);
+    static async listModels(authContext, selectedOrganizationId) {
+        const targetOrganizationId = this.resolveAuthorizedOrganizationId(authContext, selectedOrganizationId);
+        return BiometricRepository.listModelVersions(undefined, targetOrganizationId);
     }
 }
 //# sourceMappingURL=biometric.service.js.map

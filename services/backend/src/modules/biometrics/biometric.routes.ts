@@ -6,7 +6,7 @@
 import { Router } from 'express';
 import { BiometricController } from './biometric.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
-import { requireRole } from '../../middleware/authorize.js';
+import { requireOrganizationAccess, requireRole } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
 import {
@@ -23,6 +23,16 @@ const CustomerIdParamSchema = z.object({
 export const customerBiometricRouter = Router({ mergeParams: true });
 
 customerBiometricRouter.use(authenticate);
+customerBiometricRouter.use(
+  requireOrganizationAccess(
+    (req) =>
+      (req.headers['x-dairy-tenant-id'] as string) ||
+      (req.headers['x-dairy-id'] as string) ||
+      (req.headers['x-organization-id'] as string) ||
+      (req.body?.organizationId as string) ||
+      (req.query?.['organizationId'] as string)
+  )
+);
 
 // 1. Face Enrollment
 customerBiometricRouter.post(
@@ -30,6 +40,7 @@ customerBiometricRouter.post(
   requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
     UserRole.REGISTRATION_OFFICER,
   ]),
@@ -55,6 +66,7 @@ customerBiometricRouter.post(
   requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
     UserRole.REGISTRATION_OFFICER,
   ]),

@@ -254,8 +254,7 @@ test('RESTART-10 PG17 Gate: Union Bank Reverse MIS Reconciliation Two-Tenant Fin
   process.env['TENANT_POOL_CONNECTION_TIMEOUT_MS'] = '5000';
   process.env['JWT_SECRET'] = process.env['JWT_SECRET'] || 'restart10_pg17_jwt_secret_minimum_32_characters';
   process.env['CREDENTIAL_ENCRYPTION_KEY'] =
-    process.env['CREDENTIAL_ENCRYPTION_KEY'] ||
-    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    process.env['CREDENTIAL_ENCRYPTION_KEY'] || crypto.randomBytes(32).toString('hex');
 
   const { db } = await import('../dist/infrastructure/database/PostgresPool.js');
   attachPoolErrorGuard(db.pool, 'globalDbPool');

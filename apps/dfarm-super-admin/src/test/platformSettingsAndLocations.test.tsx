@@ -3,14 +3,18 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
-import { mockBackend } from '@/services/mockBackend'
 import { storage } from '@/services/storage'
 import { apiClient } from '@/api/client'
 import { AuthContext } from '@/context/AuthContext'
 import { PlatformSettingsPage } from '@/features/settings/PlatformSettingsPage'
 import { DairyLocationsPage } from '@/features/locations/DairyLocationsPage'
+import {
+  TEST_DAIRIES,
+  TEST_PLATFORM_SETTINGS,
+  TEST_SUPER_ADMIN_USER,
+  mockJsonResponse,
+} from './fixtures/superAdminFixtures'
 
-// Mock @googlemaps/js-api-loader for location components
 vi.mock('@googlemaps/js-api-loader', () => ({
   setOptions: vi.fn(),
   importLibrary: vi.fn(async (lib: string) => {
@@ -52,11 +56,8 @@ vi.mock('@googlemaps/js-api-loader', () => ({
 
 const mockAuthValue: any = {
   user: {
-    id: 'user-001',
-    mobile: '9876543210',
-    fullName: 'Chief Super Admin',
+    ...TEST_SUPER_ADMIN_USER,
     role: 'SUPER_ADMIN',
-    permissions: ['*'],
   },
   session: {
     token: 'test_token',
@@ -90,29 +91,37 @@ function renderWithProviders(ui: React.ReactElement) {
   )
 }
 
-describe('Platform Settings & Dairy Locations Directory', () => {
+describe('Platform Settings & Dairy Locations Directory (Real apiClient)', () => {
   beforeEach(() => {
     storage.clear()
-    vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
-  it('retrieves platform infrastructure configuration with masked secrets and boundaries', () => {
-    const settings = mockBackend.getPlatformSettings()
-    expect(settings.environment).toBeDefined()
-    expect(settings.centralDatabase.status).toBe('CONNECTED')
-    expect(settings.centralDatabase.isolationMode).toBe('DATABASE_PER_TENANT')
+  it('retrieves platform infrastructure configuration from backend API', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockJsonResponse({ success: true, data: TEST_PLATFORM_SETTINGS })
+    )
 
-    // Verify SMS Gateway (Dove SMS)
+    const settings = await apiClient.getPlatformSettings()
+    expect(settings.platformName).toBe('DFarm Federation')
+    expect(settings.databaseCluster.status).toBe('CONNECTED')
+    expect(settings.databaseCluster.isolationModel).toBe('DATABASE_PER_TENANT')
     expect(settings.smsGateway.provider).toContain('Dove SMS')
-    expect(settings.smsGateway.configured).toBe(true)
-
-    // Verify Razorpay SaaS scope boundary
+    expect(settings.smsGateway.status).toBe('OPERATIONAL')
     expect(settings.razorpaySaaS.scope).toContain('SaaS')
-    expect(settings.razorpaySaaS.milkSettlementProhibited).toBe(true)
+    expect(settings.razorpaySaaS.farmerPayoutBoundary).toContain('strictly prohibited')
+    expect(settings.securityPolicies.credentialStorage).toContain('AES-256-GCM')
   })
 
-  it('renders PlatformSettingsPage with system health cards and security guardrails', async () => {
-    vi.spyOn(apiClient, 'getPlatformSettings').mockImplementation(async () => mockBackend.getPlatformSettings())
+  it('fails closed when platform settings endpoint returns backend error', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      mockJsonResponse({ success: false, error: 'Platform settings store unavailable' }, 503)
+    )
+    await expect(apiClient.getPlatformSettings()).rejects.toThrow(/Platform settings store unavailable/i)
+  })
+
+  it('renders PlatformSettingsPage with backend system configuration and guardrails', async () => {
+    vi.spyOn(apiClient, 'getPlatformSettings').mockResolvedValue(TEST_PLATFORM_SETTINGS)
     renderWithProviders(<PlatformSettingsPage />)
 
     expect(screen.getByRole('heading', { level: 1, name: /Platform Configuration/i })).toBeInTheDocument()
@@ -124,11 +133,10 @@ describe('Platform Settings & Dairy Locations Directory', () => {
     expect(screen.getByText('SMS & OTP Dispatch Provider')).toBeInTheDocument()
     expect(screen.getByText('Razorpay Payment Gateway Scope')).toBeInTheDocument()
     expect(screen.getByText(/Platform SaaS Subscriptions & AMC Invoicing Only/i)).toBeInTheDocument()
-  })
+  }, 15000)
 
-  it('renders DairyLocationsPage with geo-coordinates and state filters', async () => {
-    vi.spyOn(apiClient, 'getDairies').mockImplementation(async () => mockBackend.getDairies())
-
+  it('renders DairyLocationsPage with geo-coordinates and discovery status from API', async () => {
+    vi.spyOn(apiClient, 'getDairies').mockResolvedValue(TEST_DAIRIES)
     renderWithProviders(<DairyLocationsPage />)
 
     expect(screen.getByText('Dairy Locations & Discovery Directory')).toBeInTheDocument()
@@ -138,5 +146,5 @@ describe('Platform Settings & Dairy Locations Directory', () => {
     })
 
     expect(screen.getAllByText(/DF-BLR-0042/i).length).toBeGreaterThan(0)
-  })
+  }, 15000)
 })

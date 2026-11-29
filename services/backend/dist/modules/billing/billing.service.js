@@ -6,7 +6,22 @@ import { NotFoundError, ForbiddenError, ConflictError, BadRequestError, } from '
 import { PdfStatementGenerator } from './pdf-statement.generator.js';
 import { DurableStatementStorage } from './durable-statement-storage.js';
 import crypto from 'node:crypto';
-const round2 = (num) => Math.round((num + Number.EPSILON) * 100) / 100;
+const round2 = (num) => Math.round((num + Math.sign(num) * Number.EPSILON) * 100) / 100;
+const toPaise = (value) => {
+    const num = Number(value ?? 0);
+    if (!Number.isFinite(num)) {
+        return 0;
+    }
+    return Math.round((num + Math.sign(num) * Number.EPSILON) * 100);
+};
+const fromPaise = (paise) => Math.trunc(paise) / 100;
+const toDateOnly = (value) => {
+    if (value instanceof Date) {
+        return value.toISOString().slice(0, 10);
+    }
+    const raw = String(value ?? '').trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : raw;
+};
 export class BillingService {
     /**
      * 1. Create a new billing period for a center.
@@ -224,8 +239,8 @@ export class BillingService {
         }
         let billsGenerated = 0;
         let failedCount = 0;
-        let periodGrossMilk = 0;
-        let periodNetPayable = 0;
+        let periodGrossMilkPaise = 0;
+        let periodNetPayablePaise = 0;
         let periodTotalWeight = 0;
         // 3. Process each customer
         for (const cust of targetCustomers) {
@@ -240,15 +255,19 @@ export class BillingService {
                     await client.query('ROLLBACK');
                     continue;
                 }
+                const existingBillId = existingBillRes.rows.length > 0 ? existingBillRes.rows[0].id : null;
+                const periodStartDate = toDateOnly(period.start_date);
+                const periodEndDate = toDateOnly(period.end_date);
                 // A. Opening balance immediately before start_date
                 const opBalRes = await client.query(`SELECT balance_after 
            FROM ledger_transactions 
            WHERE customer_id = $1 
-             AND created_at < $2::date
+             AND created_at::date < $2::date
            ORDER BY created_at DESC, id DESC 
-           LIMIT 1;`, [cust.id, period.start_date]);
-                const openingBalance = opBalRes.rows.length > 0 ? Number(opBalRes.rows[0].balance_after) : 0.00;
-                // B. Milk Collections during period
+           LIMIT 1;`, [cust.id, periodStartDate]);
+                const openingBalancePaise = opBalRes.rows.length > 0 ? toPaise(opBalRes.rows[0].balance_after) : 0;
+                const openingBalance = fromPaise(openingBalancePaise);
+                // B. Milk Collections during period (includes COMPLETED and ADJUSTED; excludes REVERSED and CANCELLED)
                 const milkRes = await client.query(`SELECT id, business_date, shift_type, milk_category, net_weight, measurement_unit,
                   fat_percentage, snf_percentage, applied_rate_per_unit, total_amount, created_at
            FROM milk_collections
@@ -256,110 +275,136 @@ export class BillingService {
              AND center_id = $2
              AND business_date >= $3::date 
              AND business_date <= $4::date
-             AND transaction_status = 'COMPLETED'
-           ORDER BY business_date ASC, shift_type ASC, created_at ASC;`, [cust.id, period.center_id, period.start_date, period.end_date]);
+             AND COALESCE(transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+           ORDER BY business_date ASC, shift_type ASC, created_at ASC;`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
                 let totalCowWeight = 0;
-                let totalCowAmount = 0;
+                let totalCowAmountPaise = 0;
                 let cowCount = 0;
                 let totalBufWeight = 0;
-                let totalBufAmount = 0;
+                let totalBufAmountPaise = 0;
                 let bufCount = 0;
                 for (const m of milkRes.rows) {
                     const w = Number(m.net_weight);
-                    const amt = Number(m.total_amount);
+                    const amtPaise = toPaise(m.total_amount);
                     if (m.milk_category === 'COW') {
                         totalCowWeight += w;
-                        totalCowAmount += amt;
+                        totalCowAmountPaise += amtPaise;
                         cowCount++;
                     }
                     else {
                         totalBufWeight += w;
-                        totalBufAmount += amt;
+                        totalBufAmountPaise += amtPaise;
                         bufCount++;
                     }
                 }
                 totalCowWeight = round2(totalCowWeight);
-                totalCowAmount = round2(totalCowAmount);
                 totalBufWeight = round2(totalBufWeight);
-                totalBufAmount = round2(totalBufAmount);
+                const totalCowAmount = fromPaise(totalCowAmountPaise);
+                const totalBufAmount = fromPaise(totalBufAmountPaise);
                 const totalMilkWeight = round2(totalCowWeight + totalBufWeight);
-                const grossMilkAmount = round2(totalCowAmount + totalBufAmount);
+                const grossMilkPaise = totalCowAmountPaise + totalBufAmountPaise;
+                const grossMilkAmount = fromPaise(grossMilkPaise);
                 const totalMilkCount = cowCount + bufCount;
                 // C. Feed purchases debits during period
                 const feedRes = await client.query(`SELECT id, amount, created_at, description
            FROM ledger_transactions
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
-             AND created_at >= $3::date 
-             AND created_at < ($4::date + INTERVAL '1 day')
-             AND transaction_type = 'FEED_PURCHASE_DEBIT';`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                const feedDebit = round2(feedRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
+             AND created_at::date >= $3::date
+             AND created_at::date <= $4::date
+             AND transaction_type = 'FEED_PURCHASE_DEBIT';`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                const feedDebitPaise = feedRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const feedDebit = fromPaise(feedDebitPaise);
                 // D. Advances debits during period
                 const advRes = await client.query(`SELECT id, amount, created_at, description
            FROM ledger_transactions
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
-             AND created_at >= $3::date 
-             AND created_at < ($4::date + INTERVAL '1 day')
-             AND transaction_type = 'ADVANCE_DEBIT';`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                const advancesDebit = round2(advRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
-                // E. Other deductions during period
-                const dedRes = await client.query(`SELECT id, deduction_category, amount, description, created_at
-           FROM customer_deductions
-           WHERE customer_id = $1 
-             AND center_id = $2
-             AND (
-               (created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day'))
-               OR (is_applied_to_bill = FALSE AND created_at < ($4::date + INTERVAL '1 day'))
-             );`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                const deductionsDebit = round2(dedRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
+             AND created_at::date >= $3::date
+             AND created_at::date <= $4::date
+             AND transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT');`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                const advancesDebitPaise = advRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const advancesDebit = fromPaise(advancesDebitPaise);
+                // E. Other deductions during period (preserving carried-over deductions linked on replay)
+                const dedRes = existingBillId
+                    ? await client.query(`SELECT id, deduction_category, amount, description, created_at
+               FROM customer_deductions
+               WHERE customer_id = $1
+                 AND center_id = $2
+                 AND (
+                   (created_at::date >= $3::date AND created_at::date <= $4::date)
+                   OR (is_applied_to_bill = FALSE AND created_at::date <= $4::date)
+                   OR applied_bill_id = $5
+                 );`, [cust.id, period.center_id, periodStartDate, periodEndDate, existingBillId])
+                    : await client.query(`SELECT id, deduction_category, amount, description, created_at
+               FROM customer_deductions
+               WHERE customer_id = $1
+                 AND center_id = $2
+                 AND (
+                   (created_at::date >= $3::date AND created_at::date <= $4::date)
+                   OR (is_applied_to_bill = FALSE AND created_at::date <= $4::date)
+                 );`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                const deductionsDebitPaise = dedRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const deductionsDebit = fromPaise(deductionsDebitPaise);
                 // F. Settled Payouts during period
                 // CRITICAL RULE: DO NOT subtract pending or submitted payouts! Only SUCCESSFUL or RECONCILED.
                 const payoutRes = await client.query(`SELECT id, amount, paid_at, transaction_reference
            FROM customer_payments
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
              AND payment_status IN ('SUCCESSFUL', 'RECONCILED')
              AND (
-               (paid_at >= $3::date AND paid_at < ($4::date + INTERVAL '1 day'))
-               OR (paid_at IS NULL AND created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day'))
-             );`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                let settledPayouts = round2(payoutRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
-                // Also check ledger_transactions for PAYMENT_PAYOUT_DEBIT if any exists without customer_payments row
+               (paid_at IS NOT NULL AND paid_at::date >= $3::date AND paid_at::date <= $4::date)
+               OR (paid_at IS NULL AND created_at::date >= $3::date AND created_at::date <= $4::date)
+             );`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                let settledPayoutsPaise = payoutRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                // Also check ledger_transactions for payout settlement debits without customer_payments row
                 const ledgerPayoutRes = await client.query(`SELECT id, amount, created_at, description
            FROM ledger_transactions
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
-             AND created_at >= $3::date 
-             AND created_at < ($4::date + INTERVAL '1 day')
-             AND transaction_type = 'PAYMENT_PAYOUT_DEBIT'
-             AND reference_id NOT IN (
-               SELECT id FROM customer_payments WHERE customer_id = $1
-             );`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                settledPayouts = round2(settledPayouts + ledgerPayoutRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
-                // G. Other Credits & Debits (manual adjustments, reversals)
-                const adjCreditsRes = await client.query(`SELECT id, amount, created_at, description
+             AND created_at::date >= $3::date
+             AND created_at::date <= $4::date
+             AND transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT')
+             AND (
+               reference_id IS NULL
+               OR reference_id NOT IN (
+                 SELECT id FROM customer_payments WHERE customer_id = $1
+               )
+             );`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                settledPayoutsPaise += ledgerPayoutRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const settledPayouts = fromPaise(settledPayoutsPaise);
+                // G. Other Credits & Debits (manual adjustments & incentives only; exclude MILK_COLLECTION deltas and reversals)
+                const adjCreditsRes = await client.query(`SELECT id, transaction_type, amount, created_at, description
            FROM ledger_transactions
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
-             AND created_at >= $3::date 
-             AND created_at < ($4::date + INTERVAL '1 day')
-             AND transaction_type = 'LEDGER_ADJUSTMENT_CREDIT';`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                const otherCredits = round2(adjCreditsRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
-                const adjDebitsRes = await client.query(`SELECT id, amount, created_at, description
+             AND created_at::date >= $3::date
+             AND created_at::date <= $4::date
+             AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT')
+             AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION';`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                const otherCreditsPaise = adjCreditsRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const otherCredits = fromPaise(otherCreditsPaise);
+                const adjDebitsRes = await client.query(`SELECT id, transaction_type, amount, created_at, description
            FROM ledger_transactions
-           WHERE customer_id = $1 
+           WHERE customer_id = $1
              AND center_id = $2
-             AND created_at >= $3::date 
-             AND created_at < ($4::date + INTERVAL '1 day')
-             AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT');`, [cust.id, period.center_id, period.start_date, period.end_date]);
-                const otherDebits = round2(adjDebitsRes.rows.reduce((sum, r) => sum + Number(r.amount), 0));
-                // H. Calculate Totals and Balances
-                const totalCredits = round2(grossMilkAmount + otherCredits);
-                const totalDebits = round2(feedDebit + advancesDebit + deductionsDebit + otherDebits);
-                const closingBalance = round2(openingBalance + totalCredits - totalDebits - settledPayouts);
-                const isNegativeBalance = closingBalance < 0;
-                const netPayableAmount = isNegativeBalance ? 0.00 : closingBalance;
+             AND created_at::date >= $3::date
+             AND created_at::date <= $4::date
+             AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT')
+             AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION';`, [cust.id, period.center_id, periodStartDate, periodEndDate]);
+                const otherDebitsPaise = adjDebitsRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+                const otherDebits = fromPaise(otherDebitsPaise);
+                // H. Calculate Totals and Balances in exact integer paise
+                const totalCreditsPaise = grossMilkPaise + otherCreditsPaise;
+                const totalDebitsPaise = feedDebitPaise + advancesDebitPaise + deductionsDebitPaise + otherDebitsPaise;
+                const closingBalancePaise = openingBalancePaise + totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
+                const netPayablePaise = Math.max(0, closingBalancePaise);
+                const totalCredits = fromPaise(totalCreditsPaise);
+                const totalDebits = fromPaise(totalDebitsPaise);
+                const closingBalance = fromPaise(closingBalancePaise);
+                const isNegativeBalance = closingBalancePaise < 0;
+                const netPayableAmount = fromPaise(netPayablePaise);
                 // Bill Number formatting: BILL-YYYYMM-FARMERCODE
                 const periodDateStr = period.start_date instanceof Date ? period.start_date.toISOString() : String(period.start_date);
                 const ym = periodDateStr.slice(0, 7).replace('-', '');
@@ -525,6 +570,26 @@ export class BillingService {
                bill_id, item_type, reference_id, item_date, amount, direction, description
              ) VALUES ($1, 'SETTLED_PAYMENT', $2, $3::date, $4, 'DEBIT', $5);`, [billId, lp.id, lp.created_at, lp.amount, lp.description || 'Settled Customer Payout']);
                 }
+                // Insert items for non-collection credit adjustments & customer incentives
+                for (const ac of adjCreditsRes.rows) {
+                    const itemType = ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT' ? 'INCENTIVE_CREDIT' : 'LEDGER_ADJUSTMENT';
+                    await client.query(`INSERT INTO monthly_bill_items (
+               bill_id, item_type, reference_id, item_date, amount, direction, description
+             ) VALUES ($1, $2, $3, $4::date, $5, 'CREDIT', $6);`, [
+                        billId,
+                        itemType,
+                        ac.id,
+                        ac.created_at,
+                        ac.amount,
+                        ac.description || (itemType === 'INCENTIVE_CREDIT' ? 'Customer Incentive Credit' : 'Manual Credit Adjustment'),
+                    ]);
+                }
+                // Insert items for non-collection debit adjustments
+                for (const ad of adjDebitsRes.rows) {
+                    await client.query(`INSERT INTO monthly_bill_items (
+               bill_id, item_type, reference_id, item_date, amount, direction, description
+             ) VALUES ($1, 'LEDGER_ADJUSTMENT', $2, $3::date, $4, 'DEBIT', $5);`, [billId, ad.id, ad.created_at, ad.amount, ad.description || 'Manual Debit Adjustment']);
+                }
                 await client.query('COMMIT');
                 // Enqueue monthly bill notification after commit
                 NotificationService.enqueueNotification({
@@ -545,8 +610,8 @@ export class BillingService {
                     },
                 }).catch((e) => logger.error({ error: e.message }, 'Failed to enqueue bill notification'));
                 billsGenerated++;
-                periodGrossMilk += grossMilkAmount;
-                periodNetPayable += netPayableAmount;
+                periodGrossMilkPaise += grossMilkPaise;
+                periodNetPayablePaise += netPayablePaise;
                 periodTotalWeight += totalMilkWeight;
             }
             catch (custErr) {
@@ -573,8 +638,8 @@ export class BillingService {
             periodId,
             billsGenerated,
             failedCount,
-            totalGrossMilkAmount: round2(periodGrossMilk),
-            totalNetPayableAmount: round2(periodNetPayable),
+            totalGrossMilkAmount: fromPaise(periodGrossMilkPaise),
+            totalNetPayableAmount: fromPaise(periodNetPayablePaise),
             durationMs,
         };
     }
@@ -729,7 +794,8 @@ export class BillingService {
             throw new NotFoundError(`Bill '${billId}' not found`);
         }
         const bill = billRes.rows[0];
-        const adjAmount = round2(data.amount);
+        const adjAmountPaise = toPaise(data.amount);
+        const adjAmount = fromPaise(adjAmountPaise);
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
@@ -741,24 +807,30 @@ export class BillingService {
             await client.query(`INSERT INTO monthly_bill_items (
            bill_id, item_type, item_date, amount, direction, description
          ) VALUES ($1, 'LEDGER_ADJUSTMENT', CURRENT_DATE, $2, $3, $4);`, [billId, adjAmount, data.adjustmentType, `Bill Adjustment: ${data.reason}`]);
-            // 3. Recalculate bill balance
-            let newCredits = Number(bill.total_credits);
-            let newDebits = Number(bill.total_debits);
-            let otherCredits = Number(bill.other_credits_amount);
-            let otherDebits = Number(bill.other_debits_amount);
+            // 3. Recalculate bill balance in integer paise
+            let newCreditsPaise = toPaise(bill.total_credits);
+            let newDebitsPaise = toPaise(bill.total_debits);
+            let otherCreditsPaise = toPaise(bill.other_credits_amount);
+            let otherDebitsPaise = toPaise(bill.other_debits_amount);
             if (data.adjustmentType === 'CREDIT') {
-                otherCredits = round2(otherCredits + adjAmount);
-                newCredits = round2(newCredits + adjAmount);
+                otherCreditsPaise += adjAmountPaise;
+                newCreditsPaise += adjAmountPaise;
             }
             else {
-                otherDebits = round2(otherDebits + adjAmount);
-                newDebits = round2(newDebits + adjAmount);
+                otherDebitsPaise += adjAmountPaise;
+                newDebitsPaise += adjAmountPaise;
             }
-            const opBal = Number(bill.opening_balance);
-            const settled = Number(bill.settled_payouts_amount);
-            const newClosing = round2(opBal + newCredits - newDebits - settled);
-            const isNeg = newClosing < 0;
-            const netPayable = isNeg ? 0.00 : newClosing;
+            const opBalPaise = toPaise(bill.opening_balance);
+            const settledPaise = toPaise(bill.settled_payouts_amount);
+            const newClosingPaise = opBalPaise + newCreditsPaise - newDebitsPaise - settledPaise;
+            const isNeg = newClosingPaise < 0;
+            const netPayablePaise = Math.max(0, newClosingPaise);
+            const otherCredits = fromPaise(otherCreditsPaise);
+            const newCredits = fromPaise(newCreditsPaise);
+            const otherDebits = fromPaise(otherDebitsPaise);
+            const newDebits = fromPaise(newDebitsPaise);
+            const newClosing = fromPaise(newClosingPaise);
+            const netPayable = fromPaise(netPayablePaise);
             const newVersion = bill.version + 1;
             const updateRes = await client.query(`UPDATE monthly_bills SET
            other_credits_amount = $1,
@@ -918,15 +990,18 @@ export class BillingService {
      * Helper to calculate a customer statement preview without saving to database.
      */
     static async calculateCustomerStatementPreview(customerId, period) {
+        const periodStartDate = toDateOnly(period.start_date);
+        const periodEndDate = toDateOnly(period.end_date);
         // A. Opening balance
         const opBalRes = await pool.query(`SELECT balance_after 
        FROM ledger_transactions 
        WHERE customer_id = $1 
-         AND created_at < $2::date
+         AND created_at::date < $2::date
        ORDER BY created_at DESC, id DESC 
-       LIMIT 1;`, [customerId, period.start_date]);
-        const openingBalance = opBalRes.rows.length > 0 ? Number(opBalRes.rows[0].balance_after) : 0.00;
-        // B. Milk collections
+       LIMIT 1;`, [customerId, periodStartDate]);
+        const openingBalancePaise = opBalRes.rows.length > 0 ? toPaise(opBalRes.rows[0].balance_after) : 0;
+        const openingBalance = fromPaise(openingBalancePaise);
+        // B. Milk collections (includes COMPLETED and ADJUSTED; excludes REVERSED and CANCELLED)
         const milkRes = await pool.query(`SELECT id, business_date, shift_type, milk_category, net_weight, measurement_unit,
               fat_percentage, snf_percentage, applied_rate_per_unit, total_amount, created_at
        FROM milk_collections
@@ -934,26 +1009,27 @@ export class BillingService {
          AND center_id = $2
          AND business_date >= $3::date 
          AND business_date <= $4::date
-         AND transaction_status = 'COMPLETED'
-       ORDER BY business_date ASC, shift_type ASC;`, [customerId, period.center_id, period.start_date, period.end_date]);
+         AND COALESCE(transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+       ORDER BY business_date ASC, shift_type ASC;`, [customerId, period.center_id, periodStartDate, periodEndDate]);
         let totalCowWeight = 0;
-        let totalCowAmount = 0;
+        let totalCowAmountPaise = 0;
         let cowCount = 0;
         let totalBufWeight = 0;
-        let totalBufAmount = 0;
+        let totalBufAmountPaise = 0;
         let bufCount = 0;
         const items = [];
         for (const m of milkRes.rows) {
             const w = Number(m.net_weight);
-            const amt = Number(m.total_amount);
+            const amtPaise = toPaise(m.total_amount);
+            const amt = fromPaise(amtPaise);
             if (m.milk_category === 'COW') {
                 totalCowWeight += w;
-                totalCowAmount += amt;
+                totalCowAmountPaise += amtPaise;
                 cowCount++;
             }
             else {
                 totalBufWeight += w;
-                totalBufAmount += amt;
+                totalBufAmountPaise += amtPaise;
                 bufCount++;
             }
             items.push({
@@ -976,53 +1052,122 @@ export class BillingService {
             });
         }
         totalCowWeight = round2(totalCowWeight);
-        totalCowAmount = round2(totalCowAmount);
         totalBufWeight = round2(totalBufWeight);
-        totalBufAmount = round2(totalBufAmount);
+        const totalCowAmount = fromPaise(totalCowAmountPaise);
+        const totalBufAmount = fromPaise(totalBufAmountPaise);
         const totalMilkWeight = round2(totalCowWeight + totalBufWeight);
-        const grossMilkAmount = round2(totalCowAmount + totalBufAmount);
-        // C. Debits
-        const feedRes = await pool.query(`SELECT COALESCE(SUM(amount), 0.00) as sum FROM ledger_transactions
+        const grossMilkPaise = totalCowAmountPaise + totalBufAmountPaise;
+        const grossMilkAmount = fromPaise(grossMilkPaise);
+        // C. Debits in integer paise
+        const feedRes = await pool.query(`SELECT amount FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
-         AND created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day')
-         AND transaction_type = 'FEED_PURCHASE_DEBIT';`, [customerId, period.center_id, period.start_date, period.end_date]);
-        const feedDebit = round2(Number(feedRes.rows[0].sum));
-        const advRes = await pool.query(`SELECT COALESCE(SUM(amount), 0.00) as sum FROM ledger_transactions
+         AND created_at::date >= $3::date AND created_at::date <= $4::date
+         AND transaction_type = 'FEED_PURCHASE_DEBIT';`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        const feedDebitPaise = feedRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+        const feedDebit = fromPaise(feedDebitPaise);
+        const advRes = await pool.query(`SELECT amount FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
-         AND created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day')
-         AND transaction_type = 'ADVANCE_DEBIT';`, [customerId, period.center_id, period.start_date, period.end_date]);
-        const advancesDebit = round2(Number(advRes.rows[0].sum));
-        const dedRes = await pool.query(`SELECT COALESCE(SUM(amount), 0.00) as sum FROM customer_deductions
+         AND created_at::date >= $3::date AND created_at::date <= $4::date
+         AND transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT');`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        const advancesDebitPaise = advRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+        const advancesDebit = fromPaise(advancesDebitPaise);
+        const dedRes = await pool.query(`SELECT amount FROM customer_deductions
        WHERE customer_id = $1 AND center_id = $2
          AND (
-           (created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day'))
-           OR (is_applied_to_bill = FALSE AND created_at < ($4::date + INTERVAL '1 day'))
-         );`, [customerId, period.center_id, period.start_date, period.end_date]);
-        const deductionsDebit = round2(Number(dedRes.rows[0].sum));
+           (created_at::date >= $3::date AND created_at::date <= $4::date)
+           OR (is_applied_to_bill = FALSE AND created_at::date <= $4::date)
+         );`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        const deductionsDebitPaise = dedRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+        const deductionsDebit = fromPaise(deductionsDebitPaise);
         // Settled Payouts (Unified single source of truth across customer_payments and ledger debits)
-        const payoutRes = await pool.query(`SELECT COALESCE(SUM(amount), 0.00) as sum FROM customer_payments
+        const payoutRes = await pool.query(`SELECT amount FROM customer_payments
        WHERE customer_id = $1 AND center_id = $2
          AND payment_status IN ('SUCCESSFUL', 'RECONCILED')
          AND (
-           (paid_at >= $3::date AND paid_at < ($4::date + INTERVAL '1 day'))
-           OR (paid_at IS NULL AND created_at >= $3::date AND created_at < ($4::date + INTERVAL '1 day'))
-         );`, [customerId, period.center_id, period.start_date, period.end_date]);
-        const ledgerPayoutRes = await pool.query(`SELECT COALESCE(SUM(amount), 0.00) as sum
+           (paid_at IS NOT NULL AND paid_at::date >= $3::date AND paid_at::date <= $4::date)
+           OR (paid_at IS NULL AND created_at::date >= $3::date AND created_at::date <= $4::date)
+         );`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        const ledgerPayoutRes = await pool.query(`SELECT amount
        FROM ledger_transactions
-       WHERE customer_id = $1 
+       WHERE customer_id = $1
          AND center_id = $2
-         AND created_at >= $3::date 
-         AND created_at < ($4::date + INTERVAL '1 day')
-         AND transaction_type = 'PAYMENT_PAYOUT_DEBIT'
-         AND reference_id NOT IN (
-           SELECT id FROM customer_payments WHERE customer_id = $1
-         );`, [customerId, period.center_id, period.start_date, period.end_date]);
-        const settledPayouts = round2(Number(payoutRes.rows[0].sum) + Number(ledgerPayoutRes.rows[0].sum));
-        const totalCredits = grossMilkAmount;
-        const totalDebits = round2(feedDebit + advancesDebit + deductionsDebit);
-        const closingBalance = round2(openingBalance + totalCredits - totalDebits - settledPayouts);
-        const isNegativeBalance = closingBalance < 0;
-        const netPayableAmount = isNegativeBalance ? 0.00 : closingBalance;
+         AND created_at::date >= $3::date
+         AND created_at::date <= $4::date
+         AND transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT')
+         AND (
+           reference_id IS NULL
+           OR reference_id NOT IN (
+             SELECT id FROM customer_payments WHERE customer_id = $1
+           )
+         );`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        const settledPayoutsPaise = payoutRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0) +
+            ledgerPayoutRes.rows.reduce((sum, r) => sum + toPaise(r.amount), 0);
+        const settledPayouts = fromPaise(settledPayoutsPaise);
+        // Non-collection adjustments & customer incentives
+        const adjCreditsRes = await pool.query(`SELECT id, transaction_type, amount, created_at, description
+       FROM ledger_transactions
+       WHERE customer_id = $1 AND center_id = $2
+         AND created_at::date >= $3::date AND created_at::date <= $4::date
+         AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT')
+         AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
+       ORDER BY created_at ASC;`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        let otherCreditsPaise = 0;
+        for (const ac of adjCreditsRes.rows) {
+            const amtPaise = toPaise(ac.amount);
+            otherCreditsPaise += amtPaise;
+            const itemType = ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT'
+                ? BillItemType.INCENTIVE_CREDIT
+                : BillItemType.LEDGER_ADJUSTMENT;
+            items.push({
+                id: ac.id,
+                billId: 'preview',
+                itemType,
+                referenceId: ac.id,
+                itemDate: ac.created_at instanceof Date ? ac.created_at.toISOString().slice(0, 10) : String(ac.created_at).slice(0, 10),
+                quantity: 1,
+                measurementUnit: 'UNIT',
+                amount: fromPaise(amtPaise),
+                direction: 'CREDIT',
+                description: ac.description || (itemType === BillItemType.INCENTIVE_CREDIT ? 'Customer Incentive Credit' : 'Manual Credit Adjustment'),
+                createdAt: ac.created_at,
+            });
+        }
+        const adjDebitsRes = await pool.query(`SELECT id, transaction_type, amount, created_at, description
+       FROM ledger_transactions
+       WHERE customer_id = $1 AND center_id = $2
+         AND created_at::date >= $3::date AND created_at::date <= $4::date
+         AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT')
+         AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
+       ORDER BY created_at ASC;`, [customerId, period.center_id, periodStartDate, periodEndDate]);
+        let otherDebitsPaise = 0;
+        for (const ad of adjDebitsRes.rows) {
+            const amtPaise = toPaise(ad.amount);
+            otherDebitsPaise += amtPaise;
+            items.push({
+                id: ad.id,
+                billId: 'preview',
+                itemType: BillItemType.LEDGER_ADJUSTMENT,
+                referenceId: ad.id,
+                itemDate: ad.created_at instanceof Date ? ad.created_at.toISOString().slice(0, 10) : String(ad.created_at).slice(0, 10),
+                quantity: 1,
+                measurementUnit: 'UNIT',
+                amount: fromPaise(amtPaise),
+                direction: 'DEBIT',
+                description: ad.description || 'Manual Debit Adjustment',
+                createdAt: ad.created_at,
+            });
+        }
+        const otherCredits = fromPaise(otherCreditsPaise);
+        const otherDebits = fromPaise(otherDebitsPaise);
+        const totalCreditsPaise = grossMilkPaise + otherCreditsPaise;
+        const totalDebitsPaise = feedDebitPaise + advancesDebitPaise + deductionsDebitPaise + otherDebitsPaise;
+        const closingBalancePaise = openingBalancePaise + totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
+        const isNegativeBalance = closingBalancePaise < 0;
+        const netPayablePaise = Math.max(0, closingBalancePaise);
+        const totalCredits = fromPaise(totalCreditsPaise);
+        const totalDebits = fromPaise(totalDebitsPaise);
+        const closingBalance = fromPaise(closingBalancePaise);
+        const netPayableAmount = fromPaise(netPayablePaise);
         const bill = {
             id: 'preview',
             billingPeriodId: period.id,
@@ -1041,12 +1186,12 @@ export class BillingService {
             totalMilkCollectionsCount: cowCount + bufCount,
             totalMilkWeight,
             grossMilkAmount,
-            otherCreditsAmount: 0.00,
+            otherCreditsAmount: otherCredits,
             totalCredits,
             feedPurchasesDebit: feedDebit,
             advancesDebit,
             deductionsDebit,
-            otherDebitsAmount: 0.00,
+            otherDebitsAmount: otherDebits,
             totalDebits,
             settledPayoutsAmount: settledPayouts,
             closingBalance,

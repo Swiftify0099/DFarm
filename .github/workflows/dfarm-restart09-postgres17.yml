@@ -48,8 +48,6 @@ jobs:
       DATABASE_PROVISIONER_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/dfarm_central
       DATABASE_TLS_MODE: disable
       TENANT_POOL_CONNECTION_TIMEOUT_MS: "5000"
-      JWT_SECRET: restart09_ci_jwt_secret_minimum_64_chars_long_verified_for_tests_012345
-      TENANT_DB_ENCRYPTION_KEY: restart09_ci_tenant_cred_encryption_key_32_bytes_abcdef0123456789
 
     steps:
       - name: Checkout repository
@@ -68,6 +66,20 @@ jobs:
           node -e "const major = Number(process.versions.node.split('.')[0]); if (major < 22) throw new Error('Expected Node >= 22, got ' + process.version);"
           npm_major=$(npm -v | cut -d. -f1)
           if [ "$npm_major" -lt 10 ]; then echo "Expected npm >= 10, got $(npm -v)"; exit 1; fi
+
+      - name: Generate ephemeral per-run test encryption and JWT keys
+        run: |
+          tenant_key="$(openssl rand -hex 32)"
+          cred_key="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          echo "::add-mask::${tenant_key}"
+          echo "::add-mask::${cred_key}"
+          echo "::add-mask::${jwt_secret}"
+          {
+            echo "TENANT_DB_ENCRYPTION_KEY=${tenant_key}"
+            echo "CREDENTIAL_ENCRYPTION_KEY=${cred_key}"
+            echo "JWT_SECRET=${jwt_secret}"
+          } >> "$GITHUB_ENV"
 
       - name: Install workspace dependencies
         run: npm ci
