@@ -1071,7 +1071,7 @@ test('RESTART-03.3 Real PostgreSQL 17 Actual Repositories Integration, Concurren
         await assert.rejects(
           () =>
             invokeCtrl(BiometricController.getFaceStatus, {
-              params: { id: custA },
+              params: { customerId: custA },
               headers: {},
               body: {},
               query: {},
@@ -1083,7 +1083,7 @@ test('RESTART-03.3 Real PostgreSQL 17 Actual Repositories Integration, Concurren
         await assert.rejects(
           () =>
             invokeCtrl(BiometricController.getFaceStatus, {
-              params: { id: custA },
+              params: { customerId: custA },
               headers: { 'x-dairy-tenant-id': PLATFORM_FEDERATION_DAIRY_ID },
               body: {},
               query: {},
@@ -1093,7 +1093,7 @@ test('RESTART-03.3 Real PostgreSQL 17 Actual Repositories Integration, Concurren
         );
 
         const saEnrollResp = await invokeCtrl(BiometricController.enrollFace, {
-          params: { id: custA },
+          params: { customerId: custA },
           headers: { 'x-dairy-tenant-id': orgA },
           body: {
             modelVersionId: modelIdA,
@@ -1114,7 +1114,7 @@ test('RESTART-03.3 Real PostgreSQL 17 Actual Repositories Integration, Concurren
         assert.equal(projectedSa.rows[0].role, 'SUPER_ADMIN');
 
         const saRevokeResp = await invokeCtrl(BiometricController.revokeFace, {
-          params: { id: custA },
+          params: { customerId: custA },
           headers: { 'x-organization-id': orgA },
           body: { reason: 'PG17 Super Admin erasure verification', permanentErasure: true },
           query: {},

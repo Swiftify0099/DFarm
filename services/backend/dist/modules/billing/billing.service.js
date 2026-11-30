@@ -311,6 +311,7 @@ export class BillingService {
         let periodGrossMilkPaise = 0;
         let periodNetPayablePaise = 0;
         let periodTotalWeight = 0;
+        const notificationPromises = [];
         // 3. Process each customer
         for (const cust of targetCustomers) {
             let postCommitPayload = null;
@@ -694,8 +695,11 @@ export class BillingService {
                 failedCount++;
             }
             if (postCommitPayload) {
-                NotificationService.enqueueNotification(postCommitPayload).catch((e) => logger.error({ error: e.message }, 'Failed to enqueue bill notification'));
+                notificationPromises.push(NotificationService.enqueueNotification(postCommitPayload).catch((e) => logger.error({ error: e.message }, 'Failed to enqueue bill notification')));
             }
+        }
+        if (notificationPromises.length > 0) {
+            await Promise.allSettled(notificationPromises);
         }
         // 4. Update Billing Period Totals & Status
         await billingDb.query(`UPDATE billing_periods SET
