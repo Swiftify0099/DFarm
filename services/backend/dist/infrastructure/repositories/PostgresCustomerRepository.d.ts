@@ -1,6 +1,7 @@
 import { ICustomerRepository } from '../../application/ports/index.js';
 import { Customer, MilkCategory } from '../../domain/entities/Customer.js';
 export declare class PostgresCustomerRepository implements ICustomerRepository {
+    private resolveTenantStaffOperator;
     private mapRowToCustomer;
     private getBaseSelectQuery;
     private hydrateDetails;
@@ -27,7 +28,9 @@ export declare class PostgresCustomerRepository implements ICustomerRepository {
         offset?: number;
         includeSoftDeleted?: boolean;
     }): Promise<Customer[]>;
-    save(customer: Customer): Promise<void>;
+    save(customer: Customer, options?: {
+        authorizedBy?: string;
+    }): Promise<void>;
     listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
     assignRfidCard(customerId: string, cardUid: string, organizationId?: string): Promise<void>;
     updateFaceEnrollment(customerId: string, modelVersion: string, encryptedPayload: string, organizationId?: string): Promise<void>;

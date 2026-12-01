@@ -28,6 +28,7 @@ export function useProfile() {
     mutationFn: async (payload: {
       embedding: number[];
       confidence: number;
+      idempotencyKey?: string;
     }) => {
       const customerId = await secureStorage.getCustomerId();
       const dairyId = await secureStorage.getDairyId();
@@ -37,6 +38,15 @@ export function useProfile() {
         customerId !== 'null' &&
         !customerId.startsWith('unregistered:');
       const targetId = isCustIdValid ? customerId : 'me';
+      const headers: Record<string, string> = {};
+      if (dairyId) {
+        headers['x-organization-id'] = dairyId;
+        headers['x-dairy-id'] = dairyId;
+        headers['x-dairy-tenant-id'] = dairyId;
+      }
+      if (payload.idempotencyKey) {
+        headers['X-Idempotency-Key'] = payload.idempotencyKey;
+      }
       const response = await apiClient.post(
         `/customers/${targetId}/biometrics/update`,
         {
@@ -45,16 +55,11 @@ export function useProfile() {
           embedding: payload.embedding,
           confidence: payload.confidence,
           organizationId: dairyId || undefined,
+          idempotencyKey: payload.idempotencyKey,
           timestamp: new Date().toISOString(),
         },
         {
-          headers: dairyId
-            ? {
-                'x-organization-id': dairyId,
-                'x-dairy-id': dairyId,
-                'x-dairy-tenant-id': dairyId,
-              }
-            : undefined,
+          headers: Object.keys(headers).length > 0 ? headers : undefined,
           params: dairyId ? { organizationId: dairyId } : undefined,
         }
       );

@@ -22,9 +22,12 @@ import {
 } from '../../../design-system';
 import { yuNetDetector } from '../../../face-ai/yunet-detector';
 import { sFaceEmbedder } from '../../../face-ai/sface-embedder';
-import { checkAlignmentQuality, averageAndNormalizeEmbeddings } from '../../../face-ai/preprocessor';
 import { apiClient } from '../../../services/api-client';
 import { useProfile } from '../../../features/profile/useProfile';
+import {
+  createFaceUpdateSessionState,
+  executeFaceBiometricUpdate,
+} from '../../../features/registration/faceEnrollmentService';
 import {
   FaceOvalGuide,
   BiometricSuccessBadge,
@@ -42,10 +45,14 @@ export default function UpdateFaceScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState('Center your face inside the oval reticle');
   const cameraRef = useRef<any>(null);
+  const updateSessionRef = useRef(createFaceUpdateSessionState());
 
   // FIX: Pre-load models on mount so they are ready before the user taps capture.
   // Prevents the button from staying disabled due to model not ready.
   useEffect(() => {
+    // Pre-warm backend immediately when opening face update screen
+    apiClient.get('/health/live').catch(() => {});
+
     async function loadModels() {
       try {
         await yuNetDetector.initialize();
@@ -71,162 +78,30 @@ export default function UpdateFaceScreen() {
     setStatusMessage('Initializing YuNet & SFace neural engines...');
 
     try {
-      // Models were pre-loaded on mount; these calls return immediately if already loaded.
-      await yuNetDetector.initialize();
-      await sFaceEmbedder.initialize();
-
-      const sampleEmbeddings: number[][] = [];
-      const TOTAL_SAMPLES = 5;
-
-      for (let sampleIdx = 1; sampleIdx <= TOTAL_SAMPLES; sampleIdx++) {
-        setStatusMessage(`Capturing quality sample ${sampleIdx} of ${TOTAL_SAMPLES}...`);
-
-        if (sampleIdx > 1) {
-          await new Promise((r) => setTimeout(r, 180));
-        }
-
-        let embedding: number[] | null = null;
-
-        if (cameraRef.current?.takePictureAsync) {
-          const photo = await cameraRef.current.takePictureAsync({
-            base64: true,
-            quality: 0.6,
-            shutterSound: false,
-          });
-
-          if (!photo?.base64) {
-            throw new Error(`Sample ${sampleIdx}: Camera photo capture returned empty data.`);
-          }
-
-          try {
-            const detectRes = await apiClient.post('/identity/face/detect-and-embed', {
-              imageBase64: photo.base64,
-            });
-            const data = detectRes.data;
-
-            if (!data.success || data.faceCount === 0) {
-              throw new Error(
-                `Sample ${sampleIdx}: No face detected in camera viewport. Please ensure good lighting and face the camera directly.`
-              );
-            }
-
-            if (data.faceCount > 1) {
-              throw new Error(
-                `Sample ${sampleIdx}: Multiple faces (${data.faceCount}) detected. Only 1 person is permitted during biometric registration.`
-              );
-            }
-
-            if (!data.isAligned) {
-              throw new Error(
-                `Sample ${sampleIdx}: ${
-                  data.reason || 'Face is tilted or misaligned. Please hold your head straight.'
-                }`
-              );
-            }
-
-            if (!data.embedding || data.embedding.length !== 128) {
-              throw new Error(
-                `Sample ${sampleIdx}: Biometric feature extraction failed. Invalid embedding dimension.`
-              );
-            }
-
-            embedding = data.embedding;
-          } catch (postErr: any) {
-            const sMsg =
-              postErr?.response?.data?.error?.message ||
-              postErr?.response?.data?.message ||
-              (typeof postErr?.response?.data?.error === 'string' ? postErr.response.data.error : null);
-            if (sMsg) {
-              throw new Error(`Sample ${sampleIdx}: ${sMsg}`);
-            }
-
-            if (yuNetDetector.isModelReady() && sFaceEmbedder.isModelReady()) {
-              const detectionResult = await yuNetDetector.detectFaces({ width: 640, height: 640 });
-              const faces = detectionResult.faces;
-              if (faces && faces.length === 1) {
-                const primaryFace = faces[0];
-                const alignment = checkAlignmentQuality(primaryFace.landmarks);
-                if (alignment.isAligned) {
-                  const embRes = await sFaceEmbedder.generateEmbedding(primaryFace.landmarks);
-                  if (embRes.embedding && embRes.embedding.length === 128) {
-                    embedding = embRes.embedding;
-                  }
-                }
-              }
-            }
-
-            if (!embedding) {
-              throw postErr;
-            }
-          }
-        } else {
-          const detection = await yuNetDetector.detectFaces({ width: 640, height: 640 });
-
-          if (!detection.faces || detection.faces.length === 0) {
-            throw new Error(
-              `Sample ${sampleIdx}: No face detected. Please ensure your face is inside the reticle.`
-            );
-          }
-
-          if (detection.faces.length > 1) {
-            throw new Error(
-              `Sample ${sampleIdx}: Multiple faces detected. Only the enrolled farmer must be in view.`
-            );
-          }
-
-          const primaryFace = detection.faces[0];
-          const alignment = checkAlignmentQuality(primaryFace.landmarks);
-          if (!alignment.isAligned) {
-            throw new Error(
-              `Sample ${sampleIdx}: ${
-                alignment.reason || 'Face is tilted or misaligned. Hold head straight.'
-              }`
-            );
-          }
-
-          const embeddingResult = await sFaceEmbedder.generateEmbedding(primaryFace.landmarks);
-          if (!embeddingResult.isNormalized || embeddingResult.embedding.length !== 128) {
-            throw new Error(`Sample ${sampleIdx}: Invalid 128-D embedding produced.`);
-          }
-
-          embedding = embeddingResult.embedding;
-        }
-
-        if (!embedding) {
-          throw new Error(`Sample ${sampleIdx}: Failed to extract biometric embedding.`);
-        }
-        sampleEmbeddings.push(embedding);
-        setProgress(Math.round((sampleIdx / TOTAL_SAMPLES) * 85));
-      }
-
-      setStatusMessage('Averaging 5 samples & applying L2 unit normalization...');
-      const finalTemplate = averageAndNormalizeEmbeddings(sampleEmbeddings);
-
-      setStatusMessage('Persisting biometric template to Dairy Tenant DB...');
-      setProgress(95);
-
-      const updateRes = await updateFace({
-        embedding: finalTemplate,
-        confidence: 0.98,
+      await executeFaceBiometricUpdate({
+        session: updateSessionRef.current,
+        camera: cameraRef.current,
+        api: apiClient,
+        updateFace,
+        onStatus: (message, pct) => {
+          setStatusMessage(message);
+          setProgress(pct);
+        },
       });
-
-      // Verify backend read-back confirmation
-      if (updateRes && (updateRes.success || updateRes.isBiometricEnrolled)) {
-        setProgress(100);
-        setSuccess(true);
-        setStatusMessage('Biometric enrollment complete (5 quality samples verified)!');
-      } else {
-        throw new Error('Backend failed to confirm biometric template persistence.');
-      }
+      setSuccess(true);
     } catch (err: any) {
       const backendMsg =
         err?.response?.data?.error?.message ||
-        err?.response?.data?.error ||
+        (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ||
         err?.response?.data?.message;
-      const msg = backendMsg || err?.message || 'Failed to update face biometrics. Please retry.';
+      const msg = (typeof backendMsg === 'string' && backendMsg.trim()) || err?.message || 'Failed to update face biometrics. Please retry.';
+
       setErrorMessage(msg);
       setStatusMessage('Update failed: ' + msg);
-      Alert.alert('Update Failed', msg);
+      Alert.alert('Update Failed', msg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Retry', onPress: () => handleUpdate() },
+      ]);
     } finally {
       setIsCapturing(false);
     }

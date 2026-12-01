@@ -2,13 +2,108 @@ import crypto from 'node:crypto';
 import { ICustomerRepository, ICustomerMembershipRepository } from '../../ports/index.js';
 import { Customer, MilkCategory } from '../../../domain/entities/Customer.js';
 import { CustomerMembership } from '../../../domain/entities/CustomerMembership.js';
-import { CustomerNotFoundError, DomainValidationError } from '../../../domain/errors/index.js';
+import {
+  CustomerNotFoundError,
+  DomainValidationError,
+  ForbiddenError,
+  ForbiddenTenantError,
+} from '../../../domain/errors/index.js';
 import { PhoneNumber, RfidUid } from '../../../domain/value-objects/index.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STAFF_ROLES = new Set([
+  'SUPER_ADMIN',
+  'PRIMARY_DAIRY_ADMIN',
+  'DAIRY_ADMIN',
+  'DAIRY_OWNER',
+  'CENTER_MANAGER',
+  'REGISTRATION_OFFICER',
+  'SUPERVISOR',
+  'COLLECTION_OPERATOR',
+  'ACCOUNTANT',
+  'INVENTORY_MANAGER',
+]);
+
+async function validateAuthorizedActor(
+  tenantDb: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+  organizationId: string,
+  actorId?: string
+): Promise<{ validTenantUserId?: string }> {
+  if (actorId === undefined) {
+    return {};
+  }
+  const trimmed = typeof actorId === 'string' ? actorId.trim() : '';
+  if (!trimmed || !UUID_REGEX.test(trimmed)) {
+    throw new ForbiddenError('Authorized actor ID must be a valid UUID.', 'INVALID_ACTOR_ID');
+  }
+
+  // 1. Prefer authoritative tenant user record scoped strictly to organizationId
+  const tenantActorRes = await tenantDb.query(
+    `SELECT id, organization_id, role, status
+     FROM users
+     WHERE id = $1
+     LIMIT 1;`,
+    [trimmed]
+  );
+  if (tenantActorRes.rows.length > 0) {
+    const actor = tenantActorRes.rows[0];
+    if (!actor.organization_id || String(actor.organization_id).toLowerCase() !== organizationId.toLowerCase()) {
+      throw new ForbiddenTenantError(
+        `Authorized actor '${trimmed}' does not belong to organization '${organizationId}'.`
+      );
+    }
+    if (String(actor.status || '').toUpperCase() !== 'ACTIVE') {
+      throw new ForbiddenError(`Authorized actor '${trimmed}' is not active.`, 'ACTOR_INACTIVE');
+    }
+    if (!STAFF_ROLES.has(String(actor.role || '').toUpperCase())) {
+      throw new ForbiddenError(
+        `User role '${actor.role}' is not authorized for customer directory operations.`,
+        'INSUFFICIENT_ACTOR_ROLE'
+      );
+    }
+    return { validTenantUserId: actor.id };
+  }
+
+  // 2. Fallback strictly to control-plane users (e.g. provisioned PRIMARY_DAIRY_ADMIN or SUPER_ADMIN)
+  const controlDb = tenantDbManager.getControlPlaneDb();
+  const controlActorRes = await controlDb.query(
+    `SELECT id, organization_id, role, status
+     FROM users
+     WHERE id = $1
+     LIMIT 1;`,
+    [trimmed]
+  );
+  if (controlActorRes.rows.length === 0) {
+    throw new ForbiddenError(
+      `Authorized actor '${trimmed}' does not exist in tenant or control-plane directory.`,
+      'ACTOR_NOT_FOUND'
+    );
+  }
+  const ctrlActor = controlActorRes.rows[0];
+  if (String(ctrlActor.status || '').toUpperCase() !== 'ACTIVE') {
+    throw new ForbiddenError(`Authorized actor '${trimmed}' is not active.`, 'ACTOR_INACTIVE');
+  }
+  const ctrlRole = String(ctrlActor.role || '').toUpperCase();
+  if (!STAFF_ROLES.has(ctrlRole)) {
+    throw new ForbiddenError(
+      `User role '${ctrlActor.role}' is not authorized for customer directory operations.`,
+      'INSUFFICIENT_ACTOR_ROLE'
+    );
+  }
+  if (
+    ctrlRole !== 'SUPER_ADMIN' &&
+    (!ctrlActor.organization_id || String(ctrlActor.organization_id).toLowerCase() !== organizationId.toLowerCase())
+  ) {
+    throw new ForbiddenTenantError(
+      `Authorized actor '${trimmed}' does not belong to organization '${organizationId}'.`
+    );
+  }
+
+  return {};
+}
 
 async function recordCustomerStatusHistory(
   tenantDb: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
@@ -23,7 +118,20 @@ async function recordCustomerStatusHistory(
 ): Promise<void> {
   let changedBy = params.actorId && UUID_REGEX.test(params.actorId) ? params.actorId.trim() : '';
   if (changedBy) {
-    const existsRes = await tenantDb.query(`SELECT id FROM users WHERE id = $1 LIMIT 1;`, [changedBy]);
+    const existsRes = await tenantDb.query(
+      `SELECT id
+       FROM users
+       WHERE id = $1
+         AND organization_id = $2
+         AND status = 'ACTIVE'
+         AND role IN (
+           'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER',
+           'CENTER_MANAGER', 'REGISTRATION_OFFICER', 'SUPERVISOR',
+           'COLLECTION_OPERATOR', 'ACCOUNTANT', 'INVENTORY_MANAGER', 'SUPER_ADMIN'
+         )
+       LIMIT 1;`,
+      [changedBy, params.organizationId]
+    );
     if (existsRes.rows.length === 0) {
       changedBy = '';
     }
@@ -31,7 +139,13 @@ async function recordCustomerStatusHistory(
   if (!changedBy) {
     const fallbackStaff = await tenantDb.query(
       `SELECT id FROM users
-       WHERE organization_id = $1 AND status = 'ACTIVE'
+       WHERE organization_id = $1
+         AND status = 'ACTIVE'
+         AND role IN (
+           'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER',
+           'CENTER_MANAGER', 'REGISTRATION_OFFICER', 'SUPERVISOR',
+           'COLLECTION_OPERATOR', 'ACCOUNTANT', 'INVENTORY_MANAGER', 'SUPER_ADMIN'
+         )
        ORDER BY (CASE WHEN role IN ('DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER') THEN 0 ELSE 1 END), created_at ASC
        LIMIT 1;`,
       [params.organizationId]
@@ -103,6 +217,7 @@ export interface RegisterCustomerDTO {
     bankName: string;
     accountHolderName: string;
   };
+  actorId?: string;
 }
 
 export class RegisterCustomerUseCase {
@@ -116,7 +231,19 @@ export class RegisterCustomerUseCase {
   }
 
   public async execute(dto: RegisterCustomerDTO) {
+    if (!dto.organizationId || !UUID_REGEX.test(dto.organizationId.trim())) {
+      throw new DomainValidationError('Valid dairy organizationId is required.', 'MISSING_ORGANIZATION_ID');
+    }
     const phone = new PhoneNumber(dto.mobileNumber);
+
+    const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
+    let saveOptions: { authorizedBy?: string } | undefined;
+    if (dto.actorId !== undefined) {
+      const actorCheck = await validateAuthorizedActor(tenantDb, dto.organizationId, dto.actorId);
+      if (actorCheck.validTenantUserId) {
+        saveOptions = { authorizedBy: actorCheck.validTenantUserId };
+      }
+    }
 
     // 1. Resolve canonical Global Customer Identity
     let globalIdentity = await this.membershipRepo.findGlobalIdentityByPhone(phone.e164);
@@ -166,7 +293,7 @@ export class RegisterCustomerUseCase {
         balanceDue: existing.balanceDue,
       });
 
-      await this.customerRepo.save(updatedCustomer);
+      await this.customerRepo.save(updatedCustomer, saveOptions);
 
       // Update central membership
       let dairyName: string | null = null;
@@ -207,8 +334,6 @@ export class RegisterCustomerUseCase {
       return updatedCustomer.toJSON();
     }
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
-
     // Resolve authoritative center name from tenant DB
     let centerName: string | null = null;
     const centerNameRes = await tenantDb.query(
@@ -247,7 +372,7 @@ export class RegisterCustomerUseCase {
     });
 
     try {
-      await this.customerRepo.save(customer);
+      await this.customerRepo.save(customer, saveOptions);
     } catch (saveErr: any) {
       if (saveErr?.code === '23505') {
         const msg = String(saveErr?.message || '');
@@ -269,7 +394,7 @@ export class RegisterCustomerUseCase {
             bankDetails: dto.bankDetails,
             balanceDue: 0.0,
           });
-          await this.customerRepo.save(customer);
+          await this.customerRepo.save(customer, saveOptions);
         } else {
           // Concurrent retry for same mobile/global identity in this org
           const concurrentExisting = await this.customerRepo.findByPhone(phone.e164, dto.organizationId);
@@ -453,6 +578,34 @@ export class GetPendingCustomerRegistrationsUseCase {
   }
 }
 
+async function loadAuthorizedTargetCustomer(
+  customerRepo: ICustomerRepository,
+  customerId: string,
+  organizationId?: string,
+  actorId?: string
+): Promise<{
+  customer: Customer;
+  tenantDb: Awaited<ReturnType<typeof tenantDbManager.getStrictTenantDb>>;
+  saveOptions?: { authorizedBy?: string };
+}> {
+  const customer = await customerRepo.findById(customerId, organizationId);
+  if (!customer) {
+    throw new CustomerNotFoundError(customerId);
+  }
+  if (organizationId && customer.organizationId.toLowerCase() !== organizationId.toLowerCase()) {
+    throw new ForbiddenTenantError(
+      `Cross-dairy access to customer '${customerId}' from organization '${organizationId}' is prohibited.`
+    );
+  }
+  const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
+  const { validTenantUserId } = await validateAuthorizedActor(tenantDb, customer.organizationId, actorId);
+  return {
+    customer,
+    tenantDb,
+    saveOptions: validTenantUserId ? { authorizedBy: validTenantUserId } : undefined,
+  };
+}
+
 export class ApproveCustomerRegistrationUseCase {
   private readonly membershipRepo: ICustomerMembershipRepository;
 
@@ -464,16 +617,16 @@ export class ApproveCustomerRegistrationUseCase {
   }
 
   public async execute(customerId: string, operatorName: string, customCode?: string, organizationId?: string, actorId?: string) {
-    const customer = await this.customerRepo.findById(customerId, organizationId);
-    if (!customer) {
-      throw new CustomerNotFoundError(customerId);
-    }
+    const { customer, tenantDb, saveOptions } = await loadAuthorizedTargetCustomer(
+      this.customerRepo,
+      customerId,
+      organizationId,
+      actorId
+    );
 
     if (customer.registrationStatus === 'APPROVED') {
       throw new DomainValidationError(`Registration for ${customer.fullName} is already approved.`);
     }
-
-    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
 
     // Determine assigned code
     let assignedCode = customCode;
@@ -491,7 +644,7 @@ export class ApproveCustomerRegistrationUseCase {
     }
 
     customer.approveRegistration(assignedCode);
-    await this.customerRepo.save(customer);
+    await this.customerRepo.save(customer, saveOptions);
 
     // Activate face enrollment in tenant database if present
     try {
@@ -533,18 +686,19 @@ export class RejectCustomerRegistrationUseCase {
       throw new DomainValidationError('A detailed rejection reason is required (minimum 5 characters).');
     }
 
-    const customer = await this.customerRepo.findById(customerId, organizationId);
-    if (!customer) {
-      throw new CustomerNotFoundError(customerId);
-    }
+    const { customer, tenantDb, saveOptions } = await loadAuthorizedTargetCustomer(
+      this.customerRepo,
+      customerId,
+      organizationId,
+      actorId
+    );
 
     if (customer.registrationStatus === 'REJECTED') {
       throw new DomainValidationError(`Registration for ${customer.fullName} has already been rejected.`);
     }
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     customer.rejectRegistration(reason.trim());
-    await this.customerRepo.save(customer);
+    await this.customerRepo.save(customer, saveOptions);
 
     try {
       await recordCustomerStatusHistory(tenantDb, {
@@ -589,10 +743,12 @@ export class SuspendCustomerUseCase {
       throw new DomainValidationError('A suspension reason is required.');
     }
 
-    const customer = await this.customerRepo.findById(customerId, organizationId);
-    if (!customer) {
-      throw new CustomerNotFoundError(customerId);
-    }
+    const { customer, tenantDb, saveOptions } = await loadAuthorizedTargetCustomer(
+      this.customerRepo,
+      customerId,
+      organizationId,
+      actorId
+    );
 
     if (customer.status === 'SUSPENDED') {
       throw new DomainValidationError(`Customer ${customer.fullName} is already suspended.`);
@@ -600,9 +756,8 @@ export class SuspendCustomerUseCase {
 
     const prevStatus = customer.status;
     customer.suspend(reason.trim());
-    await this.customerRepo.save(customer);
+    await this.customerRepo.save(customer, saveOptions);
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     try {
       await recordCustomerStatusHistory(tenantDb, {
         customerId: customer.id,
@@ -634,10 +789,12 @@ export class ReactivateCustomerUseCase {
   }
 
   public async execute(customerId: string, operatorName: string, organizationId?: string, actorId?: string) {
-    const customer = await this.customerRepo.findById(customerId, organizationId);
-    if (!customer) {
-      throw new CustomerNotFoundError(customerId);
-    }
+    const { customer, tenantDb, saveOptions } = await loadAuthorizedTargetCustomer(
+      this.customerRepo,
+      customerId,
+      organizationId,
+      actorId
+    );
 
     if (customer.status === 'ACTIVE') {
       throw new DomainValidationError(`Customer ${customer.fullName} is already active.`);
@@ -645,9 +802,8 @@ export class ReactivateCustomerUseCase {
 
     const prevStatus = customer.status;
     customer.reactivate();
-    await this.customerRepo.save(customer);
+    await this.customerRepo.save(customer, saveOptions);
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
     try {
       await recordCustomerStatusHistory(tenantDb, {
         customerId: customer.id,
@@ -679,15 +835,18 @@ export class UpdateCustomerProfileUseCase {
       permittedCategories?: MilkCategory[];
       mobileNumber?: string;
     },
-    organizationId?: string
+    organizationId?: string,
+    actorId?: string
   ) {
-    const customer = await this.customerRepo.findById(customerId, organizationId);
-    if (!customer) {
-      throw new CustomerNotFoundError(customerId);
-    }
+    const { customer, saveOptions } = await loadAuthorizedTargetCustomer(
+      this.customerRepo,
+      customerId,
+      organizationId,
+      actorId
+    );
 
     customer.updateProfile(updates);
-    await this.customerRepo.save(customer);
+    await this.customerRepo.save(customer, saveOptions);
 
     return customer.toJSON();
   }

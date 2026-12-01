@@ -19,7 +19,9 @@ export interface ICustomerRepository {
         offset?: number;
         includeSoftDeleted?: boolean;
     }): Promise<Customer[]>;
-    save(customer: Customer): Promise<void>;
+    save(customer: Customer, options?: {
+        authorizedBy?: string;
+    }): Promise<void>;
     listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
     updateFaceEnrollment(customerId: string, modelVersion: string, encryptedPayload: string, organizationId?: string): Promise<void>;
     assignRfidCard(customerId: string, cardUid: string, organizationId?: string): Promise<void>;

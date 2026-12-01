@@ -141,6 +141,7 @@ export interface RegisterCustomerDTO {
         bankName: string;
         accountHolderName: string;
     };
+    actorId?: string;
 }
 export declare class RegisterCustomerUseCase {
     private readonly customerRepo;
@@ -385,7 +386,7 @@ export declare class UpdateCustomerProfileUseCase {
         village?: string;
         permittedCategories?: MilkCategory[];
         mobileNumber?: string;
-    }, organizationId?: string): Promise<{
+    }, organizationId?: string, actorId?: string): Promise<{
         customerCode: string;
         isSoftDeleted: boolean;
         faceEnrollmentStatus: string;

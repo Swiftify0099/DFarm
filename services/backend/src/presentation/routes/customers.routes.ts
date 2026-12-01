@@ -44,6 +44,59 @@ const registrationLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+interface IdempotentRouteResult {
+  status: number;
+  body: any;
+  expiresAt: number;
+}
+
+class RouteIdempotencyCache {
+  private readonly completed = new Map<string, IdempotentRouteResult>();
+  private readonly inFlight = new Map<string, Promise<{ status: number; body: any }>>();
+
+  constructor(
+    private readonly ttlMs: number = 15 * 60 * 1000,
+    private readonly maxEntries: number = 1000
+  ) {}
+
+  public getCached(key: string): IdempotentRouteResult | null {
+    const entry = this.completed.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      this.completed.delete(key);
+      return null;
+    }
+    return entry;
+  }
+
+  public setCached(key: string, value: { status: number; body: any }): void {
+    if (this.completed.size >= this.maxEntries) {
+      const oldestKey = this.completed.keys().next().value;
+      if (oldestKey) this.completed.delete(oldestKey);
+    }
+    this.completed.set(key, {
+      status: value.status,
+      body: value.body,
+      expiresAt: Date.now() + this.ttlMs,
+    });
+  }
+
+  public getInFlight(key: string): Promise<{ status: number; body: any }> | undefined {
+    return this.inFlight.get(key);
+  }
+
+  public setInFlight(key: string, promise: Promise<{ status: number; body: any }>): void {
+    this.inFlight.set(key, promise);
+  }
+
+  public clearInFlight(key: string): void {
+    this.inFlight.delete(key);
+  }
+}
+
+const registrationIdempotencyStore = new RouteIdempotencyCache();
+const biometricUpdateIdempotencyStore = new RouteIdempotencyCache();
+
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
 const membershipRepo = new PostgresCustomerMembershipRepository();
@@ -637,57 +690,113 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req: 
 
     const categories = body.categories || (body.milkSupplyType ? (body.milkSupplyType === 'BOTH' ? ['COW', 'BUFFALO'] : [body.milkSupplyType]) : (body.category ? [body.category] : ['COW']));
 
-    const data = await registerCustomerUseCase.execute({
-      fullName: resolvedFullName,
-      mobileNumber: phoneE164,
-      organizationId: targetOrgId,
-      centerId,
-      village: body.village,
-      categories,
-      bankDetails: body.bankDetails,
-    });
+    const headerIdemKey = req.headers['x-idempotency-key'];
+    const rawIdemKey =
+      typeof headerIdemKey === 'string' && headerIdemKey.trim().length > 0
+        ? headerIdemKey.trim()
+        : typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim().length > 0
+        ? body.idempotencyKey.trim()
+        : '';
 
-    // If face biometric embedding is submitted, encrypt and save after registration succeeds
-    if (body.faceTemplate?.embedding && Array.isArray(body.faceTemplate.embedding)) {
-      try {
-        await updateBiometricsUseCase.execute({
-          customerId: data.id,
-          organizationId: targetOrgId,
-          embedding: body.faceTemplate.embedding,
-          modelVersion: body.faceTemplate.modelVersion || 'sface_int8_2021dec',
-        });
-      } catch (bioErr: any) {
-        logger.warn({ customerId: data.id, err: bioErr?.message }, 'Biometric enrollment failed during /register after pending customer creation');
-        res.status(201).json({
-          success: true,
-          partialSuccess: true,
-          customerCreated: true,
-          biometricEnrolled: false,
-          code: 'BIOMETRIC_ENROLLMENT_PARTIAL_FAILURE',
-          warning: bioErr?.message || 'Customer registered as pending approval, but biometric enrollment failed. Please retry face enrollment.',
-          biometricError: {
-            code: bioErr?.code || 'BIOMETRIC_ENROLLMENT_FAILED',
-            message: bioErr?.message || 'Biometric enrollment failed.',
-          },
-          data: {
-            ...data,
-            isBiometricEnrolled: false,
-          },
-          customerUuid: data.id,
-          status: data.registrationStatus,
-          submissionTimestamp: new Date().toISOString(),
-        });
+    const idemScopeKey = rawIdemKey
+      ? `reg:${req.user?.userId || phoneE164}:${targetOrgId}:${rawIdemKey}`
+      : '';
+
+    if (idemScopeKey) {
+      const cached = registrationIdempotencyStore.getCached(idemScopeKey);
+      if (cached) {
+        res.status(cached.status).json({ ...cached.body, idempotentReplay: true });
+        return;
+      }
+      const inFlight = registrationIdempotencyStore.getInFlight(idemScopeKey);
+      if (inFlight) {
+        const result = await inFlight;
+        res.status(result.status).json({ ...result.body, idempotentReplay: true });
         return;
       }
     }
 
-    res.status(201).json({
-      success: true,
-      data,
-      customerUuid: data.id,
-      status: data.registrationStatus,
-      submissionTimestamp: new Date().toISOString(),
-    });
+    const executeRegistration = async (): Promise<{ status: number; body: any; cacheable: boolean }> => {
+      const data = await registerCustomerUseCase.execute({
+        fullName: resolvedFullName,
+        mobileNumber: phoneE164,
+        organizationId: targetOrgId,
+        centerId,
+        village: body.village,
+        categories,
+        bankDetails: body.bankDetails,
+        actorId: req.user?.actorType === 'STAFF' ? req.user.userId : undefined,
+      });
+
+      // If face biometric embedding is submitted, encrypt and save after registration succeeds
+      if (body.faceTemplate?.embedding && Array.isArray(body.faceTemplate.embedding)) {
+        try {
+          await updateBiometricsUseCase.execute({
+            customerId: data.id,
+            organizationId: targetOrgId,
+            embedding: body.faceTemplate.embedding,
+            modelVersion: body.faceTemplate.modelVersion || 'sface_int8_2021dec',
+          });
+        } catch (bioErr: any) {
+          logger.warn({ customerId: data.id, err: bioErr?.message }, 'Biometric enrollment failed during /register after pending customer creation');
+          return {
+            status: 201,
+            cacheable: false,
+            body: {
+              success: true,
+              partialSuccess: true,
+              customerCreated: true,
+              biometricEnrolled: false,
+              code: 'BIOMETRIC_ENROLLMENT_PARTIAL_FAILURE',
+              warning: bioErr?.message || 'Customer registered as pending approval, but biometric enrollment failed. Please retry face enrollment.',
+              biometricError: {
+                code: bioErr?.code || 'BIOMETRIC_ENROLLMENT_FAILED',
+                message: bioErr?.message || 'Biometric enrollment failed.',
+              },
+              data: {
+                ...data,
+                isBiometricEnrolled: false,
+              },
+              customerUuid: data.id,
+              status: data.registrationStatus,
+              submissionTimestamp: new Date().toISOString(),
+            },
+          };
+        }
+      }
+
+      return {
+        status: 201,
+        cacheable: true,
+        body: {
+          success: true,
+          data,
+          customerUuid: data.id,
+          status: data.registrationStatus,
+          submissionTimestamp: new Date().toISOString(),
+        },
+      };
+    };
+
+    const resultPromise = executeRegistration();
+    if (idemScopeKey) {
+      registrationIdempotencyStore.setInFlight(idemScopeKey, resultPromise);
+    }
+
+    try {
+      const result = await resultPromise;
+      if (idemScopeKey && result.cacheable) {
+        registrationIdempotencyStore.setCached(idemScopeKey, {
+          status: result.status,
+          body: result.body,
+        });
+      }
+      res.status(result.status).json(result.body);
+    } finally {
+      if (idemScopeKey) {
+        registrationIdempotencyStore.clearInFlight(idemScopeKey);
+      }
+    }
   } catch (err: any) {
     if (err?.name === 'TenantDatabaseUnavailableError' || err?.message?.includes('Tenant database') || err?.message?.includes('No active persistent database')) {
       res.status(503).json({
@@ -927,7 +1036,8 @@ router.patch('/:id', authenticate, authorizePermission('customers:update'), asyn
     const data = await updateProfileUseCase.execute(
       customerId,
       { fullName, village, permittedCategories, mobileNumber },
-      organizationId
+      organizationId,
+      req.user?.actorType === 'STAFF' ? req.user.userId : undefined
     );
     res.json({
       success: true,
@@ -1166,38 +1276,85 @@ const handleBiometricsUpdate = async (req: Request, res: Response, next: NextFun
       return;
     }
 
-    if (targetUid) {
-      await customerRepo.assignRfidCard(customer.id, targetUid, customer.organizationId);
+    const bioHeaderIdemKey = req.headers['x-idempotency-key'];
+    const rawBioIdemKey =
+      typeof bioHeaderIdemKey === 'string' && bioHeaderIdemKey.trim().length > 0
+        ? bioHeaderIdemKey.trim()
+        : typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim().length > 0
+        ? req.body.idempotencyKey.trim()
+        : '';
+    const bioIdemScopeKey = rawBioIdemKey
+      ? `bio:${req.user?.userId || customer.id}:${customer.organizationId}:${customer.id}:${rawBioIdemKey}`
+      : '';
+
+    if (bioIdemScopeKey) {
+      const cached = biometricUpdateIdempotencyStore.getCached(bioIdemScopeKey);
+      if (cached) {
+        res.status(cached.status).json({ ...cached.body, idempotentReplay: true });
+        return;
+      }
+      const inFlight = biometricUpdateIdempotencyStore.getInFlight(bioIdemScopeKey);
+      if (inFlight) {
+        const result = await inFlight;
+        res.status(result.status).json({ ...result.body, idempotentReplay: true });
+        return;
+      }
     }
 
-    let data: any = { success: true };
-    if (embedding && Array.isArray(embedding)) {
-      data = await updateBiometricsUseCase.execute({
-        customerId: customer.id,
-        organizationId: customer.organizationId,
-        embedding,
-        modelVersion,
-      });
+    const executeBiometricUpdate = async (): Promise<{ status: number; body: any }> => {
+      if (targetUid) {
+        await customerRepo.assignRfidCard(customer.id, targetUid, customer.organizationId);
+      }
+
+      let data: any = { success: true };
+      if (embedding && Array.isArray(embedding)) {
+        data = await updateBiometricsUseCase.execute({
+          customerId: customer.id,
+          organizationId: customer.organizationId,
+          embedding,
+          modelVersion,
+        });
+      }
+
+      const effectiveCustomerId = data?.customerId || customer.id;
+      const updatedCustomer = await customerRepo.findById(effectiveCustomerId, customer.organizationId).catch(() => null);
+
+      return {
+        status: 200,
+        body: {
+          success: true,
+          isBiometricEnrolled: Boolean(updatedCustomer?.isBiometricEnrolled ?? true),
+          message: 'Biometrics and identification credentials updated successfully.',
+          data: updatedCustomer ? updatedCustomer.toJSON() : (data || { id: effectiveCustomerId }),
+          customerId: effectiveCustomerId,
+          status: 'ENROLLED',
+          rfidCardUid: targetUid || updatedCustomer?.rfidCardUid,
+          biometricStatus: {
+            isEnrolled: Boolean(updatedCustomer?.isBiometricEnrolled ?? true),
+            status: 'ENROLLED',
+            version: modelVersion || 'sface_int8_2021dec',
+            enrolledAt: data?.enrolledAt || new Date().toISOString(),
+          },
+        },
+      };
+    };
+
+    const bioPromise = executeBiometricUpdate();
+    if (bioIdemScopeKey) {
+      biometricUpdateIdempotencyStore.setInFlight(bioIdemScopeKey, bioPromise);
     }
 
-    const effectiveCustomerId = data?.customerId || customer.id;
-    const updatedCustomer = await customerRepo.findById(effectiveCustomerId, customer.organizationId).catch(() => null);
-
-    res.json({
-      success: true,
-      isBiometricEnrolled: Boolean(updatedCustomer?.isBiometricEnrolled ?? true),
-      message: 'Biometrics and identification credentials updated successfully.',
-      data: updatedCustomer ? updatedCustomer.toJSON() : (data || { id: effectiveCustomerId }),
-      customerId: effectiveCustomerId,
-      status: 'ENROLLED',
-      rfidCardUid: targetUid || updatedCustomer?.rfidCardUid,
-      biometricStatus: {
-        isEnrolled: Boolean(updatedCustomer?.isBiometricEnrolled ?? true),
-        status: 'ENROLLED',
-        version: modelVersion || 'sface_int8_2021dec',
-        enrolledAt: data?.enrolledAt || new Date().toISOString(),
-      },
-    });
+    try {
+      const result = await bioPromise;
+      if (bioIdemScopeKey) {
+        biometricUpdateIdempotencyStore.setCached(bioIdemScopeKey, result);
+      }
+      res.status(result.status).json(result.body);
+    } finally {
+      if (bioIdemScopeKey) {
+        biometricUpdateIdempotencyStore.clearInFlight(bioIdemScopeKey);
+      }
+    }
   } catch (err) {
     next(err);
   }

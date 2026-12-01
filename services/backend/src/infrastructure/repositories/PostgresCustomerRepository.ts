@@ -8,7 +8,79 @@ import {
   resolveBeneficiaryBankMask,
 } from '../../modules/payments/beneficiary-bank-account.js';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUTHORIZED_STAFF_ROLES = new Set([
+  'SUPER_ADMIN',
+  'PRIMARY_DAIRY_ADMIN',
+  'DAIRY_ADMIN',
+  'DAIRY_OWNER',
+  'CENTER_MANAGER',
+  'REGISTRATION_OFFICER',
+  'SUPERVISOR',
+  'COLLECTION_OPERATOR',
+  'ACCOUNTANT',
+  'INVENTORY_MANAGER',
+]);
+
 export class PostgresCustomerRepository implements ICustomerRepository {
+  private async resolveTenantStaffOperator(
+    dbClient: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+    organizationId: string,
+    explicitActorId?: string
+  ): Promise<string | null> {
+    if (explicitActorId !== undefined) {
+      const trimmed = typeof explicitActorId === 'string' ? explicitActorId.trim() : '';
+      if (!trimmed || !UUID_REGEX.test(trimmed)) {
+        throw new ForbiddenError('Authorized actor ID must be a valid UUID.', 'INVALID_ACTOR_ID');
+      }
+      const actorRes = await dbClient.query(
+        `SELECT id, organization_id, role, status
+         FROM users
+         WHERE id = $1
+         LIMIT 1;`,
+        [trimmed]
+      );
+      if (actorRes.rows.length === 0) {
+        throw new ForbiddenError(
+          `Authorized actor '${trimmed}' was not found in tenant database.`,
+          'ACTOR_NOT_FOUND'
+        );
+      }
+      const actor = actorRes.rows[0];
+      if (!actor.organization_id || String(actor.organization_id).toLowerCase() !== organizationId.toLowerCase()) {
+        throw new ForbiddenTenantError(
+          `Authorized actor '${trimmed}' does not belong to organization '${organizationId}'.`
+        );
+      }
+      if (String(actor.status || '').toUpperCase() !== 'ACTIVE') {
+        throw new ForbiddenError(`Authorized actor '${trimmed}' is not active.`, 'ACTOR_INACTIVE');
+      }
+      if (!AUTHORIZED_STAFF_ROLES.has(String(actor.role || '').toUpperCase())) {
+        throw new ForbiddenError(
+          `Actor role '${actor.role}' is not permitted to authorize customer records.`,
+          'INSUFFICIENT_ACTOR_ROLE'
+        );
+      }
+      return actor.id;
+    }
+
+    const staffRes = await dbClient.query(
+      `SELECT id
+       FROM users
+       WHERE organization_id = $1
+         AND status = 'ACTIVE'
+         AND role IN (
+           'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER',
+           'CENTER_MANAGER', 'REGISTRATION_OFFICER', 'SUPERVISOR',
+           'COLLECTION_OPERATOR', 'ACCOUNTANT', 'INVENTORY_MANAGER', 'SUPER_ADMIN'
+         )
+       ORDER BY (CASE WHEN role IN ('DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER') THEN 0 ELSE 1 END), created_at ASC
+       LIMIT 1;`,
+      [organizationId]
+    );
+    return staffRes.rows[0]?.id || null;
+  }
+
   private mapRowToCustomer(row: any, categories?: MilkCategory[], faceEnrolled?: boolean): Customer {
     const defaultCats = Array.isArray(categories) && categories.length > 0
       ? categories
@@ -324,7 +396,7 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     return list;
   }
 
-  public async save(customer: Customer): Promise<void> {
+  public async save(customer: Customer, options?: { authorizedBy?: string }): Promise<void> {
     if (!customer.organizationId) {
       throw new DomainValidationError('Customer organizationId is mandatory for persistence', 'MISSING_ORGANIZATION_ID');
     }
@@ -396,6 +468,12 @@ export class PostgresCustomerRepository implements ICustomerRepository {
         }
       }
 
+      // Validate explicit staff authorizer strictly within this tenant database before mutating customer records
+      const explicitAuthUserId =
+        options?.authorizedBy !== undefined
+          ? await this.resolveTenantStaffOperator(dbClient, customer.organizationId, options.authorizedBy)
+          : undefined;
+
       const upsertCustomerSql = `
         INSERT INTO customers (
           id, organization_id, primary_center_id, farmer_code, full_name,
@@ -451,13 +529,10 @@ export class PostgresCustomerRepository implements ICustomerRepository {
         await dbClient.query(addressSql, [customer.id, customer.village]);
       }
 
-      // Save milk category permissions using an authoritative staff user from tenant DB if available
+      // Save milk category permissions strictly attributed to an authorized staff user in this tenant DB
       if (customer.permittedCategories && customer.permittedCategories.length > 0) {
-        const staffRes = await dbClient.query(
-          `SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
-          [customer.organizationId]
-        ).catch(() => ({ rows: [] as any[] }));
-        const authUserId = staffRes.rows[0]?.id;
+        const authUserId =
+          explicitAuthUserId ?? (await this.resolveTenantStaffOperator(dbClient, customer.organizationId));
         if (authUserId) {
           for (const cat of customer.permittedCategories) {
             await dbClient.query(
@@ -465,7 +540,7 @@ export class PostgresCustomerRepository implements ICustomerRepository {
                VALUES ($1, $2, TRUE, $3)
                ON CONFLICT (customer_id, milk_category) DO NOTHING;`,
               [customer.id, cat, authUserId]
-            ).catch(() => {});
+            );
           }
         }
       }
@@ -535,11 +610,10 @@ export class PostgresCustomerRepository implements ICustomerRepository {
       `, [orgId, cardUid]);
       const cardId = cardRes.rows[0]?.id;
 
-      // 2. Fetch centerId and staff user
+      // 2. Fetch centerId and authoritative staff operator
       const custRes = await dbClient.query(`SELECT primary_center_id FROM customers WHERE id = $1 AND organization_id = $2;`, [customerId, orgId]);
       const centerId = custRes.rows[0]?.primary_center_id;
-      const userRes = await dbClient.query(`SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' LIMIT 1;`, [orgId]);
-      const operatorId = userRes.rows[0]?.id;
+      const operatorId = await this.resolveTenantStaffOperator(dbClient, orgId);
       if (!centerId || !operatorId) {
         throw new DomainValidationError('Valid customer center and active tenant operator are required for RFID assignment.', 'RFID_ASSIGNMENT_PRECONDITION_FAILED');
       }
@@ -625,11 +699,7 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     const modelVersionId: string = modelRes.rows[0].id;
 
     // Resolve authoritative active staff operator in tenant DB scoped strictly to organization_id (never fabricate or cross-query)
-    const uRes = await client.query(
-      `SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
-      [orgId]
-    );
-    const enrolledBy: string | null = uRes.rows.length > 0 ? uRes.rows[0].id : null;
+    const enrolledBy = await this.resolveTenantStaffOperator(client, orgId);
     if (!enrolledBy) {
       throw new DomainValidationError(
         `No active staff user found in tenant database '${orgId}' to attribute biometric enrollment.`,
@@ -643,8 +713,19 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     const authTagB64 = payload.authTag || '';
     const keyRef = payload.keyReference || 'PRIMARY_KEY';
 
-    // Atomically supersede prior active enrollment for this customer & model version and persist new template
+    // Atomically verify customer membership, supersede prior active enrollment, and persist new template
     await client.withTransaction(async (tx) => {
+      const custRes = await tx.query(
+        `SELECT id, is_deleted FROM customers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [customerId, orgId]
+      );
+      if (custRes.rows.length === 0 || custRes.rows[0].is_deleted) {
+        throw new DomainValidationError(
+          `Customer '${customerId}' was not found in organization '${orgId}' for biometric enrollment.`,
+          'CUSTOMER_NOT_FOUND_FOR_BIOMETRICS'
+        );
+      }
+
       await tx.query(
         `UPDATE face_enrollments SET status = 'SUPERSEDED' WHERE customer_id = $1 AND model_version_id = $2 AND status = 'ACTIVE';`,
         [customerId, modelVersionId]

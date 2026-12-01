@@ -17,22 +17,42 @@ export interface CustomerRegistrationStatusInfo {
   fullName?: string;
 }
 
+export type CustomerRegistrationSubmission = CustomerRegistrationRequest & {
+  idempotencyKey?: string;
+};
+
 export function useRegistration() {
   const registerMutation = useMutation({
     mutationFn: async (
-      data: CustomerRegistrationRequest
+      data: CustomerRegistrationSubmission
     ): Promise<RegistrationResponse> => {
       const phone = data.mobileNumber || (await secureStorage.getPhoneNumber()) || undefined;
+      const { idempotencyKey, ...registrationData } = data;
       const payload = {
-        ...data,
+        ...registrationData,
         mobileNumber: phone,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
       };
 
       const response = await apiClient.post<RegistrationResponse>(
         '/customers/register',
-        payload
+        payload,
+        idempotencyKey
+          ? {
+              headers: {
+                'X-Idempotency-Key': idempotencyKey,
+              },
+            }
+          : undefined
       );
       const result = response.data;
+      if (!result?.success || !result?.customerUuid || result.partialSuccess || result.biometricEnrolled === false) {
+        const err: any = new Error(
+          result?.warning || 'Backend did not confirm complete customer and biometric enrollment.'
+        );
+        err.code = result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
+        throw err;
+      }
       await secureStorage.saveSession({
         accessToken: (await secureStorage.getAccessToken()) || '',
         refreshToken: (await secureStorage.getRefreshToken()) || '',

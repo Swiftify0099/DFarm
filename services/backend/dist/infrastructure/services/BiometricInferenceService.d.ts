@@ -1,3 +1,14 @@
+export declare const EXPECTED_ONNX_CHECKSUMS: {
+    readonly yunet: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
+    readonly sface: "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a";
+};
+export interface BiometricInferenceServiceOptions {
+    modelDirs?: string[];
+    expectedChecksums?: {
+        yunet: string;
+        sface: string;
+    };
+}
 export interface FaceBoundingBox {
     x: number;
     y: number;
@@ -55,10 +66,19 @@ export declare class BiometricInferenceService {
     private sfaceSession;
     private isLoaded;
     private loadError;
+    private readonly customModelDirs?;
+    private readonly expectedChecksums;
+    constructor(options?: BiometricInferenceServiceOptions);
     static getInstance(): BiometricInferenceService;
     initialize(): Promise<boolean>;
     isReady(): boolean;
     getLoadError(): string | null;
+    private ensureReady;
+    private decodeAndNormalizeImage;
+    /**
+     * Run YuNet face detection on a pre-decoded Jimp image. Fails closed when ONNX runtime/models are unavailable.
+     */
+    detectFacesFromImage(img: any): Promise<DetectedFace[]>;
     /**
      * Run YuNet face detection on an image buffer (JPEG/PNG). Fails closed when ONNX runtime/models are unavailable.
      */
@@ -67,9 +87,10 @@ export declare class BiometricInferenceService {
      * Extract 128-D L2-normalized SFace embedding from detected face crop.
      * Fails closed if ONNX session or inference fails.
      */
-    extractEmbedding(buffer: Buffer, face: DetectedFace): Promise<number[]>;
+    extractEmbedding(buffer: Buffer, face: DetectedFace, preloadedImg?: any): Promise<number[]>;
     /**
      * End-to-end detection, alignment verification, and 128-D embedding extraction
+     * using single-pass Jimp image decoding.
      */
     processImage(buffer: Buffer): Promise<BiometricDetectionResult>;
 }

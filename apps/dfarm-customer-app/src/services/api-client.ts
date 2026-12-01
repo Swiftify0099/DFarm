@@ -143,10 +143,166 @@ if (typeof __DEV__ !== 'undefined' && __DEV__) {
 
 export interface ApiClientError extends Error {
   code?: string;
+  backendCode?: string;
   statusCode?: number;
   isNetworkError?: boolean;
+  isRetryable?: boolean;
   endpoint?: string;
   baseURL?: string;
+}
+
+const GATEWAY_WARMUP_PATTERNS = /waking up|cold[- ]?start|render.*standby|bad gateway|gateway time[- ]?out/i;
+
+function extractBackendErrorDetails(respData: any): {
+  backendCode?: string;
+  backendMessage?: string;
+  hasStructuredBackendError: boolean;
+} {
+  if (!respData || typeof respData !== 'object' || Array.isArray(respData)) {
+    return { hasStructuredBackendError: false };
+  }
+
+  const rawCode =
+    typeof respData.code === 'string' && respData.code.trim().length > 0
+      ? respData.code.trim()
+      : typeof respData.error?.code === 'string' && respData.error.code.trim().length > 0
+      ? respData.error.code.trim()
+      : undefined;
+
+  const rawMsg =
+    typeof respData.error === 'string' && respData.error.trim().length > 0
+      ? respData.error.trim()
+      : typeof respData.error?.message === 'string' && respData.error.message.trim().length > 0
+      ? respData.error.message.trim()
+      : typeof respData.message === 'string' && respData.message.trim().length > 0
+      ? respData.message.trim()
+      : undefined;
+
+  const hasStructuredBackendError = Boolean(
+    rawCode || (respData.success === false && rawMsg) || (rawMsg && !GATEWAY_WARMUP_PATTERNS.test(rawMsg))
+  );
+
+  return {
+    backendCode: rawCode,
+    backendMessage: rawMsg,
+    hasStructuredBackendError,
+  };
+}
+
+export function normalizeApiClientError(error: any, defaultBaseUrl: string = API_BASE_URL): ApiClientError {
+  const customError: ApiClientError = error instanceof Error ? error : new Error(error?.message || 'API request failed');
+  const originalRequest = error?.config;
+  customError.baseURL = originalRequest?.baseURL || defaultBaseUrl;
+  customError.endpoint = originalRequest?.url;
+  customError.statusCode = error?.response?.status;
+
+  if (!error?.response) {
+    customError.isNetworkError = true;
+    if (error?.code === 'ECONNABORTED' || error?.code === 'REQUEST_TIMEOUT' || /timeout/i.test(error?.message || '')) {
+      customError.code = 'REQUEST_TIMEOUT';
+      customError.isRetryable = false;
+      customError.message = `Connection timed out (${customError.baseURL}${customError.endpoint || ''}). Please check your registration status before retrying.`;
+    } else {
+      customError.code = 'FACE_API_UNREACHABLE';
+      customError.isRetryable = true;
+      customError.message = `Cannot reach DFarm backend at ${customError.baseURL}. The cloud server may be waking up from standby or network connectivity is limited. Please check your data connection and retry.`;
+    }
+    return customError;
+  }
+
+  const status = error.response.status;
+  const { backendCode, backendMessage, hasStructuredBackendError } = extractBackendErrorDetails(error.response.data);
+  if (backendCode) {
+    customError.backendCode = backendCode;
+  }
+
+  if (status === 401 || status === 403) {
+    customError.code = backendCode || (status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN');
+    customError.isRetryable = false;
+    if (backendMessage) {
+      customError.message = backendMessage;
+    }
+  } else if (status === 404) {
+    customError.code = backendCode || 'FACE_ROUTE_NOT_FOUND';
+    customError.isRetryable = false;
+    if (backendMessage) {
+      customError.message = backendMessage;
+    }
+  } else if (status === 413) {
+    customError.code = backendCode || 'PAYLOAD_TOO_LARGE';
+    customError.isRetryable = false;
+    customError.message =
+      backendMessage || 'Camera capture payload exceeds maximum upload size (10MB). Image compression recommended.';
+  } else if (status === 502 || status === 504) {
+    if (hasStructuredBackendError && backendCode && backendCode !== 'SERVER_WARMING_UP') {
+      customError.code = backendCode;
+      customError.isRetryable = false;
+      if (backendMessage) {
+        customError.message = backendMessage;
+      }
+    } else {
+      customError.code = 'SERVER_WARMING_UP';
+      customError.isRetryable = true;
+      customError.message =
+        'DFarm cloud server is waking up from standby (HTTP 502/504). Please tap Retry in a few seconds.';
+    }
+  } else if (status === 503) {
+    if (hasStructuredBackendError && backendCode !== 'SERVER_WARMING_UP') {
+      customError.code = backendCode || 'SERVICE_UNAVAILABLE';
+      customError.isRetryable = false;
+      if (backendMessage) {
+        customError.message = backendMessage;
+      }
+    } else {
+      customError.code = 'SERVER_WARMING_UP';
+      customError.isRetryable = true;
+      customError.message =
+        'DFarm cloud server is waking up from standby (HTTP 503). Please tap Retry in a few seconds.';
+    }
+  } else if (status === 500) {
+    customError.code = backendCode || 'SERVER_INTERNAL_ERROR';
+    customError.isRetryable = false;
+    customError.message =
+      backendMessage || 'DFarm server encountered a temporary processing error. Please tap Retry.';
+  } else {
+    customError.code = backendCode || `HTTP_${status}`;
+    customError.isRetryable = false;
+    if (backendMessage) {
+      customError.message = backendMessage;
+    }
+  }
+
+  return customError;
+}
+
+export function isTimeoutError(error: any): boolean {
+  return (
+    error?.code === 'REQUEST_TIMEOUT' ||
+    error?.code === 'ECONNABORTED' ||
+    (typeof error?.message === 'string' && /timeout/i.test(error.message))
+  );
+}
+
+/**
+ * Only transient gateway wake-up / unreachable socket errors are eligible for bounded
+ * retry on idempotent endpoints (e.g. /identity/face/detect-and-embed).
+ * Authorization failures (401/403), client validation errors (4xx), timeouts, 500s,
+ * and structured backend 503 outages (e.g. TENANT_DATABASE_UNAVAILABLE, BIOMETRIC_MODEL_UNAVAILABLE)
+ * are strictly non-retryable.
+ */
+export function isRetryableWarmupError(error: any): boolean {
+  if (!error) return false;
+  const status = error?.statusCode ?? error?.response?.status;
+  if (typeof status === 'number') {
+    if (status === 401 || status === 403 || (status >= 400 && status < 500) || status === 500) {
+      return false;
+    }
+  }
+  const normalized = error?.code && error?.isRetryable !== undefined ? error : normalizeApiClientError(error);
+  if (isTimeoutError(normalized)) {
+    return false;
+  }
+  return normalized.isRetryable === true;
 }
 
 class ApiClientService {
@@ -155,7 +311,7 @@ class ApiClientService {
   constructor() {
     this.client = axios.create({
       baseURL: API_BASE_URL,
-      timeout: 20000,
+      timeout: 45000,
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -221,31 +377,7 @@ class ApiClientService {
           }
         }
 
-        // Categorize low-level network errors with actionable diagnostics
-        const customError: ApiClientError = error;
-        customError.baseURL = originalRequest?.baseURL || API_BASE_URL;
-        customError.endpoint = originalRequest?.url;
-        customError.statusCode = error.response?.status;
-
-        if (!error.response) {
-          customError.isNetworkError = true;
-          if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-            customError.code = 'REQUEST_TIMEOUT';
-            customError.message = `Connection timed out (${customError.baseURL}${customError.endpoint}). Verify server load and network connection.`;
-          } else {
-            customError.code = 'FACE_API_UNREACHABLE';
-            customError.message = `Cannot reach DFarm backend at ${customError.baseURL}. Check network connectivity and server status.`;
-          }
-        } else if (error.response.status === 404) {
-          customError.code = 'FACE_ROUTE_NOT_FOUND';
-        } else if (error.response.status === 413) {
-          customError.code = 'PAYLOAD_TOO_LARGE';
-          customError.message = 'Camera capture payload exceeds maximum upload size (10MB). Image compression recommended.';
-        } else if (error.response.status === 503) {
-          customError.code = 'TENANT_DATABASE_UNAVAILABLE';
-        }
-
-        return Promise.reject(customError);
+        return Promise.reject(normalizeApiClientError(error, API_BASE_URL));
       }
     );
   }

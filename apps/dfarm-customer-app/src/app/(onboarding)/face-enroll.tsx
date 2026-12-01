@@ -22,9 +22,12 @@ import {
 } from '../../design-system';
 import { yuNetDetector } from '../../face-ai/yunet-detector';
 import { sFaceEmbedder } from '../../face-ai/sface-embedder';
-import { checkAlignmentQuality, averageAndNormalizeEmbeddings } from '../../face-ai/preprocessor';
 import { apiClient } from '../../services/api-client';
 import { useRegistration } from '../../features/registration/useRegistration';
+import {
+  createFaceEnrollmentSessionState,
+  executeFaceEnrollmentRegistration,
+} from '../../features/registration/faceEnrollmentService';
 import { FaceOvalGuide, CameraPermissionIllustration } from '../../assets/vectors/BiometricAssets';
 
 export default function FaceEnrollScreen() {
@@ -54,8 +57,12 @@ export default function FaceEnrollScreen() {
   const [faceDetected, setFaceDetected] = useState(true);
 
   const cameraRef = useRef<any>(null);
+  const enrollmentSessionRef = useRef(createFaceEnrollmentSessionState());
 
   useEffect(() => {
+    // Pre-warm backend immediately when entering enrollment screen so Render instance is awake
+    apiClient.get('/health/live').catch(() => {});
+
     async function loadModels() {
       try {
         await yuNetDetector.initialize();
@@ -74,140 +81,6 @@ export default function FaceEnrollScreen() {
     setProgress(10);
 
     try {
-      const sampleEmbeddings: number[][] = [];
-      const TOTAL_SAMPLES = 5;
-
-      for (let sampleIdx = 1; sampleIdx <= TOTAL_SAMPLES; sampleIdx++) {
-        setStatusMessage(`Capturing sample ${sampleIdx} of ${TOTAL_SAMPLES} with YuNet & SFace...`);
-
-        if (sampleIdx > 1) {
-          await new Promise((r) => setTimeout(r, 180));
-        }
-
-        let embedding: number[] | null = null;
-
-        if (cameraRef.current?.takePictureAsync) {
-          const photo = await cameraRef.current.takePictureAsync({
-            base64: true,
-            quality: 0.85,
-          });
-
-          if (!photo?.base64) {
-            throw new Error(`Sample ${sampleIdx}: Camera photo capture returned empty data.`);
-          }
-
-          try {
-            const detectRes = await apiClient.post('/identity/face/detect-and-embed', {
-              imageBase64: photo.base64,
-            });
-            const data = detectRes.data;
-
-            if (!data.success || data.faceCount === 0) {
-              throw new Error(
-                `Sample ${sampleIdx}: No face detected in camera viewport. Please ensure good lighting and face the camera directly.`
-              );
-            }
-
-            if (data.faceCount > 1) {
-              throw new Error(
-                `Sample ${sampleIdx}: Multiple faces (${data.faceCount}) detected. Only 1 person is permitted during biometric registration.`
-              );
-            }
-
-            if (!data.isAligned) {
-              throw new Error(
-                `Sample ${sampleIdx}: ${
-                  data.reason || 'Face is tilted or misaligned. Please hold your head straight.'
-                }`
-              );
-            }
-
-            if (!data.embedding || data.embedding.length !== 128) {
-              throw new Error(
-                `Sample ${sampleIdx}: Biometric feature extraction failed. Invalid embedding dimension.`
-              );
-            }
-
-            embedding = data.embedding;
-          } catch (postErr: any) {
-            // Check for explicit error message from backend
-            const sMsg =
-              postErr?.response?.data?.error?.message ||
-              postErr?.response?.data?.message ||
-              (typeof postErr?.response?.data?.error === 'string' ? postErr.response.data.error : null);
-            if (sMsg) {
-              throw new Error(`Sample ${sampleIdx}: ${sMsg}`);
-            }
-
-            // On-device fallback if models are loaded locally
-            if (yuNetDetector.isModelReady() && sFaceEmbedder.isModelReady()) {
-              const detectionResult = await yuNetDetector.detectFaces({ width: 640, height: 640 });
-              const faces = detectionResult.faces;
-              if (faces && faces.length === 1) {
-                const primaryFace = faces[0];
-                const alignment = checkAlignmentQuality(primaryFace.landmarks);
-                if (alignment.isAligned) {
-                  const embRes = await sFaceEmbedder.generateEmbedding(primaryFace.landmarks);
-                  if (embRes.embedding && embRes.embedding.length === 128) {
-                    embedding = embRes.embedding;
-                  }
-                }
-              }
-            }
-
-            if (!embedding) {
-              throw postErr;
-            }
-          }
-        } else {
-          const detectionResult = await yuNetDetector.detectFaces({ width: 640, height: 640 });
-          const faces = detectionResult.faces;
-          if (!faces || faces.length === 0) {
-            throw new Error(
-              `Sample ${sampleIdx}: No face detected in camera viewport. Please ensure good lighting and face the camera directly.`
-            );
-          }
-
-          if (faces.length > 1) {
-            throw new Error(
-              `Sample ${sampleIdx}: Multiple faces (${faces.length}) detected. Only 1 person is permitted during biometric registration.`
-            );
-          }
-
-          const primaryFace = faces[0];
-          const alignment = checkAlignmentQuality(primaryFace.landmarks);
-          if (!alignment.isAligned) {
-            throw new Error(
-              `Sample ${sampleIdx}: ${
-                alignment.reason || 'Face is tilted or misaligned. Please hold your head straight.'
-              }`
-            );
-          }
-
-          const embeddingResult = await sFaceEmbedder.generateEmbedding(primaryFace.landmarks);
-          if (!embeddingResult.isNormalized || embeddingResult.embedding.length !== 128) {
-            throw new Error(
-              `Sample ${sampleIdx}: Biometric feature extraction failed. Invalid embedding dimension.`
-            );
-          }
-
-          embedding = embeddingResult.embedding;
-        }
-
-        if (!embedding) {
-          throw new Error(`Sample ${sampleIdx}: Failed to extract biometric embedding.`);
-        }
-        sampleEmbeddings.push(embedding);
-        setProgress(Math.round((sampleIdx / TOTAL_SAMPLES) * 80));
-      }
-
-      setStatusMessage('Averaging 5 samples & applying L2 unit normalization...');
-      const finalTemplate = averageAndNormalizeEmbeddings(sampleEmbeddings);
-
-      // 3. Submit registration package to backend
-      setStatusMessage('Encrypting & registering biometric template with backend...');
-      setProgress(90);
-
       const bankDetails =
         params.accountNumber && params.ifscCode
           ? {
@@ -219,36 +92,32 @@ export default function FaceEnrollScreen() {
             }
           : undefined;
 
-      const selectedDairyId = typeof params.dairyId === 'string' ? params.dairyId.trim() : '';
-      if (!selectedDairyId) {
-        throw new Error('Dairy selection is required before biometric enrollment can complete.');
-      }
-
-      const registrationResult = await register({
-        selectedDairyId,
-        fullName: params.fullName || 'Registered Farmer',
-        village: params.village || 'Local Village',
-        mobileNumber: params.mobileNumber,
-        milkSupplyType: params.milkSupplyType || 'COW',
-        biometricConsent: true,
-        bankDetails,
-        faceTemplate: {
-          modelVersion: 'sface_int8_2021dec',
-          embedding: finalTemplate,
-          confidence: 0.98,
+      const registrationResult = await executeFaceEnrollmentRegistration({
+        session: enrollmentSessionRef.current,
+        camera: cameraRef.current,
+        api: apiClient,
+        register,
+        registrationInput: {
+          selectedDairyId: params.dairyId,
+          fullName: params.fullName,
+          village: params.village,
+          mobileNumber: params.mobileNumber,
+          milkSupplyType: params.milkSupplyType,
+          bankDetails,
+        },
+        onStatus: (message, pct) => {
+          setStatusMessage(message);
+          setProgress(pct);
         },
       });
 
-      setProgress(100);
-      setStatusMessage('Biometric enrollment complete!');
-
-      // Only transition on genuine registration success
+      // Only transition on genuine server-confirmed registration + biometric success
       router.replace({
         pathname: '/(onboarding)/pending-approval',
         params: {
           dairyName: params.dairyName || 'DFarm Cooperative Society',
           farmerName: params.fullName || 'Registered Farmer',
-          customerId: registrationResult?.customerUuid,
+          customerId: registrationResult.customerUuid,
         },
       });
     } catch (err: any) {
@@ -257,12 +126,16 @@ export default function FaceEnrollScreen() {
         err?.response?.data?.message ||
         (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null);
       const msg =
-        (typeof serverError === 'string' ? serverError : null) ||
+        (typeof serverError === 'string' && serverError.trim()) ||
         err?.message ||
         'Face enrollment failed. Please ensure your face is well-lit and retry.';
+
       setErrorMessage(msg);
       setStatusMessage('Face capture failed. Please retry.');
-      Alert.alert('Registration Error', msg);
+      Alert.alert('Registration Error', msg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Retry', onPress: () => handleCaptureAndEnroll() },
+      ]);
     } finally {
       setIsCapturing(false);
     }
@@ -345,6 +218,13 @@ export default function FaceEnrollScreen() {
         {errorMessage && (
           <View style={styles.errorContainer}>
             <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
+            <ClayButton
+              title="Retry Face Capture"
+              onPress={handleCaptureAndEnroll}
+              variant="outline"
+              size="sm"
+              style={{ marginTop: 8 }}
+            />
           </View>
         )}
 

@@ -5,10 +5,18 @@ import crypto from 'node:crypto';
 import Jimp from 'jimp-compact';
 import { DomainError, DomainValidationError } from '../../domain/errors/index.js';
 
-const EXPECTED_ONNX_CHECKSUMS = {
+export const EXPECTED_ONNX_CHECKSUMS = {
   yunet: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4',
   sface: '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a',
 } as const;
+
+export interface BiometricInferenceServiceOptions {
+  modelDirs?: string[];
+  expectedChecksums?: {
+    yunet: string;
+    sface: string;
+  };
+}
 
 export interface FaceBoundingBox {
   x: number;
@@ -142,6 +150,13 @@ export class BiometricInferenceService {
   private sfaceSession: any = null;
   private isLoaded = false;
   private loadError: string | null = null;
+  private readonly customModelDirs?: string[];
+  private readonly expectedChecksums: { yunet: string; sface: string };
+
+  constructor(options?: BiometricInferenceServiceOptions) {
+    this.customModelDirs = options?.modelDirs;
+    this.expectedChecksums = options?.expectedChecksums ?? EXPECTED_ONNX_CHECKSUMS;
+  }
 
   static getInstance(): BiometricInferenceService {
     if (!BiometricInferenceService.instance) {
@@ -166,7 +181,7 @@ export class BiometricInferenceService {
         moduleDir = path.dirname(fileURLToPath(import.meta.url));
       } catch {}
 
-      const possibleDirs = [
+      const possibleDirs = this.customModelDirs ?? [
         path.resolve(cwd, 'services/backend/assets/models'),
         path.resolve(cwd, 'assets/models'),
         path.resolve(cwd, 'apps/dfarm-customer-app/assets/models'),
@@ -206,15 +221,16 @@ export class BiometricInferenceService {
 
       const verifySha256 = (filePath: string, expectedSha256: string, label: string) => {
         const digest = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
-        if (digest !== expectedSha256) {
+        if (digest !== expectedSha256.toLowerCase()) {
           throw new Error(`${label} ONNX checksum mismatch (expected ${expectedSha256}, computed ${digest}).`);
         }
       };
-      verifySha256(yunetPath, EXPECTED_ONNX_CHECKSUMS.yunet, 'YuNet');
-      verifySha256(sfacePath, EXPECTED_ONNX_CHECKSUMS.sface, 'SFace');
+      verifySha256(yunetPath, this.expectedChecksums.yunet, 'YuNet');
+      verifySha256(sfacePath, this.expectedChecksums.sface, 'SFace');
 
       this.yunetSession = await this.ort.InferenceSession.create(yunetPath, { logSeverityLevel: 3 });
       this.sfaceSession = await this.ort.InferenceSession.create(sfacePath, { logSeverityLevel: 3 });
+      this.loadError = null;
       this.isLoaded = true;
       return true;
     } catch (err: any) {
@@ -233,20 +249,23 @@ export class BiometricInferenceService {
     return this.loadError;
   }
 
-  /**
-   * Run YuNet face detection on an image buffer (JPEG/PNG). Fails closed when ONNX runtime/models are unavailable.
-   */
-  async detectFacesFromBuffer(buffer: Buffer): Promise<DetectedFace[]> {
+  private async ensureReady(unavailableMessage: string): Promise<void> {
     if (!this.isReady()) {
       await this.initialize();
     }
 
     if (!this.isReady()) {
       throw new DomainError(
-        this.loadError || 'Biometric ONNX face detection models are unavailable.',
+        this.loadError || unavailableMessage,
         'BIOMETRIC_MODEL_UNAVAILABLE',
         503
       );
+    }
+  }
+
+  private async decodeAndNormalizeImage(buffer: Buffer): Promise<any> {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+      throw new DomainValidationError('Invalid image buffer for biometric detection: empty or non-buffer payload.');
     }
 
     let img: any;
@@ -258,8 +277,33 @@ export class BiometricInferenceService {
       );
     }
 
-    const origW = img.bitmap.width;
-    const origH = img.bitmap.height;
+    const origW = img?.bitmap?.width;
+    const origH = img?.bitmap?.height;
+    if (!Number.isFinite(origW) || !Number.isFinite(origH) || origW <= 0 || origH <= 0) {
+      throw new DomainValidationError('Invalid image dimensions for biometric detection.');
+    }
+
+    // Downscale oversized captures (>1024px) to protect memory/CPU while preserving >640px YuNet and >112px SFace fidelity.
+    if (origW > 1024 || origH > 1024) {
+      const maxDim = Math.max(origW, origH);
+      const scale = 1024 / maxDim;
+      img.resize(Math.max(1, Math.round(origW * scale)), Math.max(1, Math.round(origH * scale)));
+    }
+
+    return img;
+  }
+
+  /**
+   * Run YuNet face detection on a pre-decoded Jimp image. Fails closed when ONNX runtime/models are unavailable.
+   */
+  async detectFacesFromImage(img: any): Promise<DetectedFace[]> {
+    await this.ensureReady('Biometric ONNX face detection models are unavailable.');
+
+    const origW = img?.bitmap?.width;
+    const origH = img?.bitmap?.height;
+    if (!Number.isFinite(origW) || !Number.isFinite(origH) || origW <= 0 || origH <= 0) {
+      throw new DomainValidationError('Invalid image provided for biometric face detection.');
+    }
 
     if (origW < 40 || origH < 40) {
       return [];
@@ -370,24 +414,23 @@ export class BiometricInferenceService {
   }
 
   /**
+   * Run YuNet face detection on an image buffer (JPEG/PNG). Fails closed when ONNX runtime/models are unavailable.
+   */
+  async detectFacesFromBuffer(buffer: Buffer): Promise<DetectedFace[]> {
+    await this.ensureReady('Biometric ONNX face detection models are unavailable.');
+    const img = await this.decodeAndNormalizeImage(buffer);
+    return this.detectFacesFromImage(img);
+  }
+
+  /**
    * Extract 128-D L2-normalized SFace embedding from detected face crop.
    * Fails closed if ONNX session or inference fails.
    */
-  async extractEmbedding(buffer: Buffer, face: DetectedFace): Promise<number[]> {
-    if (!this.isReady()) {
-      await this.initialize();
-    }
-
-    if (!this.isReady()) {
-      throw new DomainError(
-        this.loadError || 'Biometric ONNX SFace embedding model is unavailable.',
-        'BIOMETRIC_MODEL_UNAVAILABLE',
-        503
-      );
-    }
+  async extractEmbedding(buffer: Buffer, face: DetectedFace, preloadedImg?: any): Promise<number[]> {
+    await this.ensureReady('Biometric ONNX SFace embedding model is unavailable.');
+    const img = preloadedImg || (await this.decodeAndNormalizeImage(buffer));
 
     try {
-      const img = await Jimp.read(buffer);
       const origW = img.bitmap.width;
       const origH = img.bitmap.height;
 
@@ -451,10 +494,13 @@ export class BiometricInferenceService {
 
   /**
    * End-to-end detection, alignment verification, and 128-D embedding extraction
+   * using single-pass Jimp image decoding.
    */
   async processImage(buffer: Buffer): Promise<BiometricDetectionResult> {
     const startTime = Date.now();
-    const faces = await this.detectFacesFromBuffer(buffer);
+    await this.ensureReady('Biometric ONNX face detection models are unavailable.');
+    const img = await this.decodeAndNormalizeImage(buffer);
+    const faces = await this.detectFacesFromImage(img);
 
     if (faces.length === 0) {
       return {
@@ -470,7 +516,7 @@ export class BiometricInferenceService {
 
     let embedding: number[] | undefined;
     if (alignment.isAligned && faces.length === 1) {
-      embedding = await this.extractEmbedding(buffer, topFace);
+      embedding = await this.extractEmbedding(buffer, topFace, img);
     }
 
     return {
