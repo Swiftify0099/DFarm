@@ -20,8 +20,10 @@ services:
       POSTGRES_DB: dfarm_central
     ports:
       - "127.0.0.1:55432:5432"
+    volumes:
+      - ./scripts/pg17-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d dfarm_central"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d dfarm_central"]
       interval: 2s
       timeout: 5s
       retries: 15

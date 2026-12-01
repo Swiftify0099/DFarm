@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
-import { assertDisposablePg17Cluster } from './pg17-safety-guard.js';
+import { ensureDisposablePg17Bootstrap } from './ci-pg17-bootstrap.js';
 
 const TEST_PG_URL = process.env['TEST_POSTGRES_URL'] || '';
 
@@ -92,8 +92,8 @@ function runSuite(suitePath) {
 }
 
 async function main() {
-  const { serverVersion, serverVersionNum, activeDb, activeUser } =
-    await assertDisposablePg17Cluster({ connectionString: TEST_PG_URL });
+  const { preflight: { serverVersion, serverVersionNum, activeDb, activeUser } } =
+    await ensureDisposablePg17Bootstrap({ connectionString: TEST_PG_URL, verifyProbeDb: false });
   console.log(
     `Verified disposable PG17 target for RESTART-05 (version=${serverVersion}, num=${serverVersionNum}, db=${activeDb}, user=${activeUser}).`
   );
