@@ -25,6 +25,13 @@ id = "generic-api-key"
   regexes = ["keyReference\\s*=\\s*'key-sface128-v1'"]
 
   [[rules.allowlists]]
+  description = "FP-38 (Permanent): Exact citation of non-secret public keyReference label in prior readiness report"
+  condition = "AND"
+  paths = ['''(?:^|[\\/])DFARM_FINAL_PRE_PUSH_READINESS_REPORT\.md$''']
+  regexTarget = "line"
+  regexes = ["keyReference\\s*=\\s*'key-sface128-v1'"]
+
+  [[rules.allowlists]]
   description = "FP-06 (Permanent): Public Git commit SHAs cited in DFARM_FIX02_2_REMOTE_HISTORY_REWRITE_APPROVAL.md"
   condition = "AND"
   paths = ['''(?:^|[\\/])DFARM_FIX02_2_REMOTE_HISTORY_REWRITE_APPROVAL\.md$''']

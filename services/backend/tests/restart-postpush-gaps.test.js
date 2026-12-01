@@ -85,8 +85,12 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
   const modelVersionId = FaceModelService.CANONICAL_MODEL.id;
 
   const encryptor = new BiometricEncryptionEngine(crypto.randomBytes(32).toString('hex'), 'key-v1-test');
+  let frozenClockEnabled = false;
 
   suite.after(async () => {
+    if (frozenClockEnabled) {
+      suite.mock.timers.reset();
+    }
     await tenantDbManager.closeAllPools().catch(() => {});
     await db.close().catch(() => {});
   });
@@ -105,6 +109,25 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
 
   const tenantDbA = await tenantDbManager.getStrictTenantDb(orgA);
   const tenantDbB = await tenantDbManager.getStrictTenantDb(orgB);
+
+  // Freeze wall clock inside the target billing window when running on pg-mem so
+  // endpoints using DB DEFAULT NOW() (e.g., POST /api/v1/payments) cannot drift across month boundaries.
+  if (db.getHealth().databaseMode === 'TEST_ISOLATED_MEM_DB') {
+    suite.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-15T12:00:00Z') });
+    frozenClockEnabled = true;
+  }
+
+  // Derive the active UTC billing month from the tenant DB clock (2026-11 when frozen above,
+  // or the live DB server's current UTC month if executed against real PostgreSQL).
+  const dbClockRes = await tenantDbA.query(`SELECT NOW() AS db_now;`);
+  const dbNow = new Date(dbClockRes.rows[0]?.db_now || Date.now());
+  const billingYear = dbNow.getUTCFullYear();
+  const billingMonthIdx = dbNow.getUTCMonth();
+  const billingYm = `${billingYear}-${String(billingMonthIdx + 1).padStart(2, '0')}`;
+  const billingLastDay = new Date(Date.UTC(billingYear, billingMonthIdx + 1, 0)).getUTCDate();
+  const billingPeriodStart = `${billingYm}-01`;
+  const billingPeriodEnd = `${billingYm}-${String(billingLastDay).padStart(2, '0')}`;
+  const billingCycleName = dbNow.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
   await tenantDbA.query(`DELETE FROM customers;`).catch(() => {});
   await tenantDbA.query(`DELETE FROM dairy_centers;`).catch(() => {});
@@ -423,16 +446,16 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     `INSERT INTO collection_sessions (
        id, center_id, customer_id, business_date, shift_id, shift_type, selected_milk_category,
        identification_method, session_state, intake_sequence_uuid, operator_id, device_id
-     ) VALUES ($1, $2, $3, '2026-11-10', $4, 'MORNING', 'COW', 'RFID', 'COMPLETED', gen_random_uuid(), $5, 'KIOSK-01');`,
-    [coll1SessionId, centerA, custA1Id, shiftId, collectorAId]
+     ) VALUES ($1, $2, $3, $6, $4, 'MORNING', 'COW', 'RFID', 'COMPLETED', gen_random_uuid(), $5, 'KIOSK-01');`,
+    [coll1SessionId, centerA, custA1Id, shiftId, collectorAId, `${billingYm}-10`]
   );
   await tenantDbA.query(
     `INSERT INTO milk_collections (
        id, organization_id, session_id, center_id, customer_id, business_date, shift_type, milk_category,
        net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
        total_amount, transaction_status, client_intake_uuid, idempotency_key
-     ) VALUES ($1, $2, $3, $4, $5, '2026-11-10', 'MORNING', 'COW', 10.00, 4.0, 8.5, $6, 42.33, 423.30, 'COMPLETED', gen_random_uuid(), 'COL-HRD-1');`,
-    [coll1Id, orgA, coll1SessionId, centerA, custA1Id, rateVersionId]
+     ) VALUES ($1, $2, $3, $4, $5, $7, 'MORNING', 'COW', 10.00, 4.0, 8.5, $6, 42.33, 423.30, 'COMPLETED', gen_random_uuid(), 'COL-HRD-1');`,
+    [coll1Id, orgA, coll1SessionId, centerA, custA1Id, rateVersionId, `${billingYm}-10`]
   );
   await tenantDbA.query(
     `INSERT INTO customer_ledger_accounts (id, customer_id, organization_id, current_balance)
@@ -449,16 +472,16 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     `INSERT INTO collection_sessions (
        id, center_id, customer_id, business_date, shift_id, shift_type, selected_milk_category,
        identification_method, session_state, intake_sequence_uuid, operator_id, device_id
-     ) VALUES ($1, $2, $3, '2026-11-11', $4, 'MORNING', 'COW', 'RFID', 'CANCELLED', gen_random_uuid(), $5, 'KIOSK-01');`,
-    [collRevSessionId, centerA, custA1Id, shiftId, collectorAId]
+     ) VALUES ($1, $2, $3, $6, $4, 'MORNING', 'COW', 'RFID', 'CANCELLED', gen_random_uuid(), $5, 'KIOSK-01');`,
+    [collRevSessionId, centerA, custA1Id, shiftId, collectorAId, `${billingYm}-11`]
   );
   await tenantDbA.query(
     `INSERT INTO milk_collections (
        id, organization_id, session_id, center_id, customer_id, business_date, shift_type, milk_category,
        net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
        total_amount, transaction_status, client_intake_uuid, idempotency_key
-     ) VALUES ($1, $2, $3, $4, $5, '2026-11-11', 'MORNING', 'COW', 5.00, 4.0, 8.5, $6, 42.33, 211.65, 'REVERSED', gen_random_uuid(), 'COL-HRD-REV');`,
-    [collRevId, orgA, collRevSessionId, centerA, custA1Id, rateVersionId]
+     ) VALUES ($1, $2, $3, $4, $5, $7, 'MORNING', 'COW', 5.00, 4.0, 8.5, $6, 42.33, 211.65, 'REVERSED', gen_random_uuid(), 'COL-HRD-REV');`,
+    [collRevId, orgA, collRevSessionId, centerA, custA1Id, rateVersionId, `${billingYm}-11`]
   );
 
   // Collection for Cust A2: 2.00L * 50.00 = 100.00 (will have debits > 100.00 to test negative balance)
@@ -468,16 +491,16 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     `INSERT INTO collection_sessions (
        id, center_id, customer_id, business_date, shift_id, shift_type, selected_milk_category,
        identification_method, session_state, intake_sequence_uuid, operator_id, device_id
-     ) VALUES ($1, $2, $3, '2026-11-12', $4, 'MORNING', 'COW', 'RFID', 'COMPLETED', gen_random_uuid(), $5, 'KIOSK-01');`,
-    [coll2SessionId, centerA, custA2Id, shiftId, collectorAId]
+     ) VALUES ($1, $2, $3, $6, $4, 'MORNING', 'COW', 'RFID', 'COMPLETED', gen_random_uuid(), $5, 'KIOSK-01');`,
+    [coll2SessionId, centerA, custA2Id, shiftId, collectorAId, `${billingYm}-12`]
   );
   await tenantDbA.query(
     `INSERT INTO milk_collections (
        id, organization_id, session_id, center_id, customer_id, business_date, shift_type, milk_category,
        net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
        total_amount, transaction_status, client_intake_uuid, idempotency_key
-     ) VALUES ($1, $2, $3, $4, $5, '2026-11-12', 'MORNING', 'COW', 2.00, 4.2, 8.6, $6, 50.00, 100.00, 'COMPLETED', gen_random_uuid(), 'COL-HRD-2');`,
-    [coll2Id, orgA, coll2SessionId, centerA, custA2Id, rateVersionId]
+     ) VALUES ($1, $2, $3, $4, $5, $7, 'MORNING', 'COW', 2.00, 4.2, 8.6, $6, 50.00, 100.00, 'COMPLETED', gen_random_uuid(), 'COL-HRD-2');`,
+    [coll2Id, orgA, coll2SessionId, centerA, custA2Id, rateVersionId, `${billingYm}-12`]
   );
 
   // ============================================================================
@@ -583,18 +606,29 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
   // PART 3: Payments Idempotency/Double-Entry, Reports Exclusion & Billing Paise Math
   // ============================================================================
   await suite.test('3. POST /payments, GET /reports/{collections,ledger} & POST /bills/generate enforce integer paise, REVERSED exclusion, idempotency, and period locking', async () => {
-    // Seed period debits for Cust A1 inside November 2026:
+    // Seed period debits for Cust A1 inside the active billing period:
     // Feed debit 40.15 + Advance debit 25.00 + Deduction debit 10.00 = 75.15 debits
+    // Pre-payout payable = 423.30 - 75.15 = 348.15; after 123.45 payout inside period -> 224.70
     await tenantDbA.query(
       `INSERT INTO ledger_transactions (
          id, organization_id, center_id, customer_id, transaction_type, direction,
          amount, balance_after, reference_entity, reference_id, description, idempotency_key, created_by, created_at
        ) VALUES
-         (gen_random_uuid(), $1, $2, $3, 'FEED_PURCHASE_DEBIT', 'DEBIT', 40.15, 383.15, 'FEED_SALE', gen_random_uuid(), 'Cattle feed', 'SEED-FEED-A1', $4, '2026-11-12T10:00:00Z'),
-         (gen_random_uuid(), $1, $2, $3, 'ADVANCE_DEBIT', 'DEBIT', 25.00, 358.15, 'CUSTOMER_ADVANCE', gen_random_uuid(), 'Advance', 'SEED-ADV-A1', $4, '2026-11-12T10:05:00Z'),
-         (gen_random_uuid(), $1, $2, $3, 'DEDUCTION_DEBIT', 'DEBIT', 10.00, 348.15, 'CUSTOMER_DEDUCTION', gen_random_uuid(), 'Vet fee', 'SEED-DED-A1', $4, '2026-11-12T10:10:00Z'),
-         (gen_random_uuid(), $1, $2, $5, 'FEED_PURCHASE_DEBIT', 'DEBIT', 150.00, -50.00, 'FEED_SALE', gen_random_uuid(), 'Heavy feed purchase', 'SEED-FEED-A2', $4, '2026-11-12T10:15:00Z');`,
-      [orgA, centerA, custA1Id, dairyAdminAId, custA2Id]
+         (gen_random_uuid(), $1, $2, $3, 'FEED_PURCHASE_DEBIT', 'DEBIT', 40.15, 383.15, 'FEED_SALE', gen_random_uuid(), 'Cattle feed', 'SEED-FEED-A1', $4, $6::timestamptz),
+         (gen_random_uuid(), $1, $2, $3, 'ADVANCE_DEBIT', 'DEBIT', 25.00, 358.15, 'CUSTOMER_ADVANCE', gen_random_uuid(), 'Advance', 'SEED-ADV-A1', $4, $7::timestamptz),
+         (gen_random_uuid(), $1, $2, $3, 'DEDUCTION_DEBIT', 'DEBIT', 10.00, 348.15, 'CUSTOMER_DEDUCTION', gen_random_uuid(), 'Vet fee', 'SEED-DED-A1', $4, $8::timestamptz),
+         (gen_random_uuid(), $1, $2, $5, 'FEED_PURCHASE_DEBIT', 'DEBIT', 150.00, -50.00, 'FEED_SALE', gen_random_uuid(), 'Heavy feed purchase', 'SEED-FEED-A2', $4, $9::timestamptz);`,
+      [
+        orgA,
+        centerA,
+        custA1Id,
+        dairyAdminAId,
+        custA2Id,
+        `${billingYm}-12T10:00:00Z`,
+        `${billingYm}-12T10:05:00Z`,
+        `${billingYm}-12T10:10:00Z`,
+        `${billingYm}-12T10:15:00Z`,
+      ]
     );
     await tenantDbA.query(
       `UPDATE customer_ledger_accounts SET current_balance = 348.15 WHERE customer_id = $1 AND organization_id = $2;`,
@@ -670,17 +704,28 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     assert.equal(ledgerReportRes.body.summary.totalAccounts, 2);
     assert.equal(ledgerReportRes.body.summary.totalPayableDues, 224.7);
 
+    // Verify payment ledger timestamp falls within the billing period contract window
+    const payTxMeta = await tenantDbA.query(
+      `SELECT created_at FROM ledger_transactions WHERE id = $1;`,
+      [payRes.body.data.id]
+    );
+    const payDateUtc = new Date(payTxMeta.rows[0].created_at).toISOString().slice(0, 10);
+    assert.ok(
+      payDateUtc >= billingPeriodStart && payDateUtc <= billingPeriodEnd,
+      `Expected payment created_at (${payDateUtc}) within [${billingPeriodStart}, ${billingPeriodEnd}]`
+    );
+
     // 3d. Generate monthly bill for Cust A1:
     // grossMilk = 423.30 (REVERSED 211.65 excluded!), debits = 40.15+25+10 = 75.15, settledPayout = 123.45
-    // netPayable = 423.30 - 75.15 - 123.45 = 224.70
+    // netPayable = 423.30 - 75.15 - 123.45 = 224.70 (pre-payout was 348.15)
     const billRes = await request(app)
       .post('/api/v1/bills/generate')
       .set('Authorization', `Bearer ${dairyAdminAToken}`)
       .send({
         customerId: custA1Id,
-        periodStart: '2026-11-01',
-        periodEnd: '2026-11-30',
-        cycleName: 'November 2026',
+        periodStart: billingPeriodStart,
+        periodEnd: billingPeriodEnd,
+        cycleName: billingCycleName,
       });
     assert.equal(billRes.status, 201);
     assert.equal(billRes.body.data.grossMilkAmount, 423.3);
@@ -688,27 +733,42 @@ test('Post-Push Hardening: Biometrics Tenant Routing, Collection Adjust, Billing
     assert.equal(billRes.body.data.totalDebits, 75.15);
     assert.equal(billRes.body.data.netPayableAmount, 224.7);
 
+    const custA1BillDb = await tenantDbA.query(
+      `SELECT gross_milk_amount, total_debits, settled_payouts_amount, closing_balance, net_payable_amount
+       FROM monthly_bills WHERE id = $1;`,
+      [billRes.body.data.id]
+    );
+    assert.equal(Number(custA1BillDb.rows[0].gross_milk_amount), 423.3);
+    assert.equal(Number(custA1BillDb.rows[0].total_debits), 75.15);
+    assert.equal(Number(custA1BillDb.rows[0].settled_payouts_amount), 123.45);
+    assert.equal(Number(custA1BillDb.rows[0].closing_balance), 224.7);
+    assert.equal(Number(custA1BillDb.rows[0].net_payable_amount), 224.7);
+
     // Duplicate bill for same customer & period -> 409 Conflict
     const dupBillRes = await request(app)
       .post('/api/v1/bills/generate')
       .set('Authorization', `Bearer ${dairyAdminAToken}`)
       .send({
         customerId: custA1Id,
-        periodStart: '2026-11-01',
-        periodEnd: '2026-11-30',
-        cycleName: 'November 2026',
+        periodStart: billingPeriodStart,
+        periodEnd: billingPeriodEnd,
+        cycleName: billingCycleName,
       });
     assert.equal(dupBillRes.status, 409);
 
     // Cust A2 bill where debits (150) > grossMilk (100) -> netPayableAmount clamped to 0 & is_negative_balance = TRUE
+    if (frozenClockEnabled) {
+      // Advance frozen test clock so BILL-${Date.now().toString().slice(-6)} does not repeat the previous ms
+      suite.mock.timers.tick(1001);
+    }
     const negBillRes = await request(app)
       .post('/api/v1/bills/generate')
       .set('Authorization', `Bearer ${dairyAdminAToken}`)
       .send({
         customerId: custA2Id,
-        periodStart: '2026-11-01',
-        periodEnd: '2026-11-30',
-        cycleName: 'November 2026',
+        periodStart: billingPeriodStart,
+        periodEnd: billingPeriodEnd,
+        cycleName: billingCycleName,
       });
     assert.equal(negBillRes.status, 201);
     assert.equal(negBillRes.body.data.netPayableAmount, 0);

@@ -60,7 +60,7 @@ jobs:
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.20.0"
           cache: npm
 
       - name: Verify Node.js and npm versions
@@ -113,15 +113,26 @@ jobs:
       - name: Validate database migration catalog & schema
         run: npm run db:validate
 
-      - name: Run database package catalog & runtime tests
-        # dfarm_central is unmigrated prior to PG17 role bootstrap/two-tenant provisioning (matches RESTART-09);
-        # RESTART-10 PG17 execution still enforces REQUIRE_REAL_POSTGRES=1, TEST_REAL_POSTGRES=1, and zero skips.
-        env:
-          TEST_REAL_POSTGRES: ""
-        run: npm run db:test
+      - name: Run database package emulation & runtime tests (zero skips)
+        # @dfarm/database real PG17 verification runs in dfarm-ci-monorepo-gates.yml;
+        # keep this pre-bootstrap step focused cleanly on offline pg-mem runtime parity.
+        run: npm run --workspace=@dfarm/database test:emulation
 
       - name: Bootstrap disposable PostgreSQL 17 cluster auth roles
         run: node scripts/ci-pg17-bootstrap.js
 
       - name: Execute RESTART-10 Union Bank PostgreSQL 17 Isolation Gate (zero skips, fail-closed)
-        run: node scripts/ci-run-restart10-pg17.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .temp/ci-reports/restart10
+          node scripts/ci-run-restart10-pg17.js | tee .temp/ci-reports/restart10/pg17-restart10.log
+
+      - name: Retain RESTART-10 gate logs on completion or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-restart10-pg17-reports
+          path: .temp/ci-reports/restart10/
+          retention-days: 14
+          if-no-files-found: warn

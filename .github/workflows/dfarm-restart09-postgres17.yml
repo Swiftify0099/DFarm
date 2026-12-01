@@ -22,6 +22,7 @@ jobs:
   restart09-postgres17-outbox-gate:
     name: Real PostgreSQL 17 Multi-Tenant Realtime Outbox & SSE Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     services:
       postgres:
@@ -56,7 +57,7 @@ jobs:
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.20.0"
           cache: npm
 
       - name: Verify Node.js and npm versions
@@ -88,13 +89,30 @@ jobs:
         run: npm run build:backend
 
       - name: Run database catalog & static migration gates
-        run: npm run db:validate && npm run db:test
+        run: npm run db:validate && npm run --workspace=@dfarm/database test:emulation
 
       - name: Bootstrap disposable PostgreSQL 17 cluster auth role
         run: node scripts/ci-pg17-bootstrap.js
 
       - name: Run RESTART-09 Outbox Isolation Unit Suite
-        run: node --test services/backend/tests/restart09-outbox-isolation-unit.test.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .temp/ci-reports/restart09
+          node --test services/backend/tests/restart09-outbox-isolation-unit.test.js | tee .temp/ci-reports/restart09/outbox-unit.log
 
       - name: Execute RESTART-09 PostgreSQL 17 Outbox & SSE Gate (zero skips, fail-closed)
-        run: node scripts/ci-run-restart09-pg17.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .temp/ci-reports/restart09
+          node scripts/ci-run-restart09-pg17.js | tee .temp/ci-reports/restart09/pg17-restart09.log
+
+      - name: Retain RESTART-09 gate logs on completion or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-restart09-pg17-reports
+          path: .temp/ci-reports/restart09/
+          retention-days: 14
+          if-no-files-found: warn

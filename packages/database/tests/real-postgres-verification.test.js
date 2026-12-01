@@ -1,13 +1,59 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import crypto from 'node:crypto';
+import {
+  TENANT_OPERATIONAL_MIGRATIONS,
+  executeMigrationTrackCore,
+  resolveMigrationsDir,
+} from '../dist/index.js';
+import { ensureDisposablePg17Bootstrap } from '../../../scripts/ci-pg17-bootstrap.js';
 
-const { Client } = pg;
-const DB_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+const { Client, Pool } = pg;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DB_URL = process.env.DATABASE_URL || '';
+const TEST_PG_URL = process.env.TEST_POSTGRES_URL || '';
+const SHOULD_RUN_REAL_PG =
+  process.env.TEST_REAL_POSTGRES === '1' ||
+  process.env.TEST_REAL_POSTGRES === 'true' ||
+  process.env.REQUIRE_REAL_POSTGRES === '1';
 
-describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { skip: !process.env.TEST_REAL_POSTGRES }, () => {
+function assertSafeNonProductionTarget(urlStr) {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing real-postgres-verification truncation/mutation when NODE_ENV=production.');
+  }
+  const parsed = new URL(urlStr);
+  const host = parsed.hostname.toLowerCase();
+  const sslMode = parsed.searchParams.get('sslmode');
+  if (
+    !['127.0.0.1', 'localhost', 'postgres', 'postgres17'].includes(host) ||
+    sslMode === 'require' ||
+    sslMode === 'verify-ca' ||
+    sslMode === 'verify-full' ||
+    /supabase\.|neon\.tech|render\.com|amazonaws\.com/i.test(urlStr)
+  ) {
+    throw new Error(`Refusing real-postgres-verification against non-local/TLS target host '${parsed.hostname}'.`);
+  }
+}
+
+describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { skip: !SHOULD_RUN_REAL_PG }, () => {
   let client;
+  let adminPool = null;
+  let ephemeralDbName = null;
+  let activeDbUrl = DB_URL || TEST_PG_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+  let schemaMeta = {
+    pgVersion: 'unknown',
+    mode: 'UNKNOWN',
+    highestVersion: 'unknown',
+    highestFilename: 'unknown',
+    appliedVersions: [],
+    hasOrgIdOnMilkCollections: false,
+    hasTenantScopedMilkIdempotency: false,
+    provisionedEphemeralDb: false,
+  };
 
   // Synthetic Test UUIDs across two independent organizations
   const org1Id = crypto.randomUUID();
@@ -30,32 +76,151 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   const faceModelV1Id = crypto.randomUUID();
 
   before(async () => {
-    client = new Client({ connectionString: DB_URL });
-    await client.connect();
+    const initialUrl = DB_URL || TEST_PG_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
+    assertSafeNonProductionTarget(initialUrl);
 
-    // Verify database connectivity and version
-    const verRes = await client.query('SELECT version();');
-    assert.ok(verRes.rows[0].version.includes('PostgreSQL'), 'Must run against PostgreSQL server');
+    const probeClient = new Client({ connectionString: initialUrl });
+    await probeClient.connect();
+    let existingTableNames = [];
+    try {
+      const verRes = await probeClient.query('SELECT version();');
+      assert.ok(verRes.rows[0].version.includes('PostgreSQL'), 'Must run against PostgreSQL server');
 
-    // Cleanly truncate all public tables to ensure clean, repeatable test runs
-    const tablesRes = await client.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' AND table_type = 'BASE TABLE';
-    `);
-    if (tablesRes.rows.length > 0) {
-      const allTables = tablesRes.rows.map(r => `"${r.table_name}"`).join(', ');
-      await client.query(`TRUNCATE TABLE ${allTables} CASCADE;`);
+      const tablesRes = await probeClient.query(`
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_type = 'BASE TABLE';
+      `);
+      existingTableNames = tablesRes.rows.map((r) => r.table_name);
+    } finally {
+      await probeClient.end();
     }
+
+    const hasOperationalSchema =
+      existingTableNames.includes('organizations') && existingTableNames.includes('milk_collections');
+
+    if (hasOperationalSchema) {
+      activeDbUrl = initialUrl;
+      client = new Client({ connectionString: activeDbUrl });
+      await client.connect();
+
+      // Cleanly truncate business tables while preserving schema_migrations tracking metadata
+      const tablesToTruncate = existingTableNames.filter((t) => t !== 'schema_migrations');
+      if (tablesToTruncate.length > 0) {
+        const allTables = tablesToTruncate.map((t) => `"${t}"`).join(', ');
+        await client.query(`TRUNCATE TABLE ${allTables} CASCADE;`);
+      }
+    } else {
+      const bootstrapUrl = TEST_PG_URL || initialUrl;
+      await ensureDisposablePg17Bootstrap({ connectionString: bootstrapUrl, verifyProbeDb: false });
+
+      adminPool = new Pool({ connectionString: bootstrapUrl, connectionTimeoutMillis: 5000, max: 3 });
+      const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+      ephemeralDbName = `dfarm_dbpkg_verify_${suffix}`;
+      await adminPool.query(`CREATE DATABASE ${ephemeralDbName};`);
+
+      const u = new URL(bootstrapUrl);
+      u.pathname = `/${ephemeralDbName}`;
+      activeDbUrl = u.toString();
+
+      const migPool = new Pool({ connectionString: activeDbUrl, connectionTimeoutMillis: 5000, max: 3 });
+      try {
+        await executeMigrationTrackCore(
+          migPool,
+          TENANT_OPERATIONAL_MIGRATIONS,
+          `tenant_${ephemeralDbName}`,
+          { migrationsDir: resolveMigrationsDir(__dirname) }
+        );
+      } finally {
+        await migPool.end();
+      }
+
+      client = new Client({ connectionString: activeDbUrl });
+      await client.connect();
+    }
+
+    // Explicitly identify active PostgreSQL and DFarm schema version being validated
+    const verRes = await client.query('SELECT version();');
+    const pgVersion = String(verRes.rows[0]?.version || 'unknown');
+
+    let appliedMigrations = [];
+    const smReg = await client.query(`SELECT to_regclass('public.schema_migrations') AS sm_reg;`);
+    if (smReg.rows[0]?.sm_reg) {
+      const smRes = await client.query(`SELECT version, name FROM schema_migrations ORDER BY version ASC;`);
+      appliedMigrations = smRes.rows;
+    }
+
+    const colRes = await client.query(`
+      SELECT is_nullable
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'milk_collections'
+        AND column_name = 'organization_id';
+    `);
+    const hasOrgIdOnMilkCollections =
+      colRes.rows.length > 0 && String(colRes.rows[0].is_nullable).toUpperCase() === 'NO';
+
+    const idxRes = await client.query(`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'milk_collections';
+    `);
+    const idxNames = idxRes.rows.map((r) => r.indexname);
+    const hasTenantScopedMilkIdempotency = idxNames.includes('uq_milk_collections_org_idempotency');
+
+    const latest = appliedMigrations[appliedMigrations.length - 1];
+    schemaMeta = {
+      pgVersion,
+      mode: hasOrgIdOnMilkCollections ? 'CANONICAL_POST_039' : 'LEGACY_PRE_039',
+      highestVersion: latest ? String(latest.version) : hasOrgIdOnMilkCollections ? 'post-039-untracked' : 'pre-039-untracked',
+      highestFilename: latest ? String(latest.name) : 'untracked',
+      appliedVersions: appliedMigrations.map((r) => String(r.version)),
+      hasOrgIdOnMilkCollections,
+      hasTenantScopedMilkIdempotency,
+      provisionedEphemeralDb: Boolean(ephemeralDbName),
+    };
+
+    console.log(
+      `[REAL-PG VERIFY] PostgreSQL="${schemaMeta.pgVersion}" | SchemaMode=${schemaMeta.mode} | ActiveSchemaVersion=${schemaMeta.highestVersion} (${schemaMeta.highestFilename}) | AppliedMigrations=${schemaMeta.appliedVersions.length} | EphemeralDB=${ephemeralDbName || 'none'}`
+    );
   });
 
   after(async () => {
     if (client) {
-      await client.end();
+      await client.end().catch(() => {});
+    }
+    if (adminPool && ephemeralDbName) {
+      try {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          const act = await adminPool.query(
+            `SELECT COUNT(*)::int AS cnt FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`,
+            [ephemeralDbName]
+          );
+          if (Number(act.rows[0]?.cnt || 0) === 0) break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        await adminPool.query(`DROP DATABASE IF EXISTS ${ephemeralDbName};`);
+      } finally {
+        await adminPool.end().catch(() => {});
+      }
+    } else if (adminPool) {
+      await adminPool.end().catch(() => {});
     }
   });
 
-  it('1. All expected 43 tables must exist in the real PostgreSQL catalog', async () => {
+  it('1. Active schema version and all expected tables (>= 43) must exist in the real PostgreSQL catalog', async () => {
+    assert.notEqual(schemaMeta.highestVersion, 'unknown', 'Schema version must be explicitly identified');
+    if (schemaMeta.provisionedEphemeralDb) {
+      const expectedLatest = TENANT_OPERATIONAL_MIGRATIONS[TENANT_OPERATIONAL_MIGRATIONS.length - 1];
+      assert.equal(schemaMeta.appliedVersions.length, TENANT_OPERATIONAL_MIGRATIONS.length);
+      assert.equal(schemaMeta.highestVersion, expectedLatest.version);
+      assert.equal(schemaMeta.highestFilename, expectedLatest.filename);
+      assert.equal(schemaMeta.mode, 'CANONICAL_POST_039');
+      assert.equal(schemaMeta.hasOrgIdOnMilkCollections, true);
+      assert.equal(schemaMeta.hasTenantScopedMilkIdempotency, true);
+    }
+
     const res = await client.query(`
       SELECT table_name 
       FROM information_schema.tables 
@@ -74,6 +239,13 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
     assert.ok(tableNames.includes('face_enrollments'));
     assert.ok(tableNames.includes('rfid_cards'));
     assert.ok(tableNames.includes('devices'));
+    if (schemaMeta.hasOrgIdOnMilkCollections) {
+      assert.ok(tableNames.includes('schema_migrations'));
+      assert.ok(tableNames.includes('kiosk_shift_sessions'));
+      assert.ok(tableNames.includes('monthly_bills'));
+      assert.ok(tableNames.includes('customer_payouts'));
+      assert.ok(tableNames.includes('dashboard_events_outbox'));
+    }
   });
 
   it('2. Seed synthetic organizations, centers, and users for two separate organizations', async () => {
@@ -273,17 +445,41 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
     `);
     const s1Id = session1Res.rows[0].id;
 
-    const col1Res = await client.query(`
-      INSERT INTO milk_collections (
-        session_id, center_id, customer_id, business_date, shift_type, milk_category,
-        net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
-        total_amount, transaction_status, client_intake_uuid, idempotency_key
-      ) VALUES (
-        '${s1Id}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
-        15.40, 4.1, 8.5, '${rateVerId}', 38.00,
-        585.20, 'COMPLETED', '${crypto.randomUUID()}', 'IDEMP-20261113-M-CAN1'
-      ) RETURNING id, total_amount;
-    `);
+    const insertMilkCollection = async (targetClient, params) => {
+      const cols = schemaMeta.hasOrgIdOnMilkCollections
+        ? `session_id, organization_id, center_id, customer_id, business_date, shift_type, milk_category,
+           net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+           total_amount, transaction_status, client_intake_uuid, idempotency_key`
+        : `session_id, center_id, customer_id, business_date, shift_type, milk_category,
+           net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+           total_amount, transaction_status, client_intake_uuid, idempotency_key`;
+      const vals = schemaMeta.hasOrgIdOnMilkCollections
+        ? `'${params.sessionId}', '${params.organizationId}', '${params.centerId}', '${params.customerId}', '2026-11-13', 'MORNING', 'COW',
+           ${params.weight}, ${params.fat}, ${params.snf}, '${params.rateVerId}', ${params.rate},
+           ${params.amount}, 'COMPLETED', '${crypto.randomUUID()}', '${params.idempotencyTag}'`
+        : `'${params.sessionId}', '${params.centerId}', '${params.customerId}', '2026-11-13', 'MORNING', 'COW',
+           ${params.weight}, ${params.fat}, ${params.snf}, '${params.rateVerId}', ${params.rate},
+           ${params.amount}, 'COMPLETED', '${crypto.randomUUID()}', '${params.idempotencyTag}'`;
+      return targetClient.query(`
+        INSERT INTO milk_collections (${cols})
+        VALUES (${vals})
+        RETURNING id, total_amount;
+      `);
+    };
+
+    const col1Res = await insertMilkCollection(client, {
+      sessionId: s1Id,
+      organizationId: org1Id,
+      centerId: center1AId,
+      customerId: cust1AId,
+      weight: '15.40',
+      fat: '4.1',
+      snf: '8.5',
+      rateVerId,
+      rate: '38.00',
+      amount: '585.20',
+      idempotencyTag: 'IDEMP-20261113-M-CAN1',
+    });
     assert.equal(col1Res.rows[0].total_amount, '585.20');
 
     // Delivery 2: Can 2 (SAME morning shift, SAME customer, SAME date, 12.5 kg) -> MUST SUCCEED
@@ -298,33 +494,94 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
     `);
     const s2Id = session2Res.rows[0].id;
 
-    const col2Res = await client.query(`
-      INSERT INTO milk_collections (
-        session_id, center_id, customer_id, business_date, shift_type, milk_category,
-        net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
-        total_amount, transaction_status, client_intake_uuid, idempotency_key
-      ) VALUES (
-        '${s2Id}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
-        12.50, 4.0, 8.4, '${rateVerId}', 37.00,
-        462.50, 'COMPLETED', '${crypto.randomUUID()}', 'IDEMP-20261113-M-CAN2'
-      ) RETURNING id, total_amount;
-    `);
+    const col2Res = await insertMilkCollection(client, {
+      sessionId: s2Id,
+      organizationId: org1Id,
+      centerId: center1AId,
+      customerId: cust1AId,
+      weight: '12.50',
+      fat: '4.0',
+      snf: '8.4',
+      rateVerId,
+      rate: '37.00',
+      amount: '462.50',
+      idempotencyTag: 'IDEMP-20261113-M-CAN2',
+    });
     assert.equal(col2Res.rows[0].total_amount, '462.50');
 
-    // Replay of Delivery 1 with duplicate idempotency key -> MUST FAIL
+    // Replay of Delivery 1 with duplicate idempotency key in same organization -> MUST FAIL
     await assert.rejects(async () => {
-      await client.query(`
-        INSERT INTO milk_collections (
-          session_id, center_id, customer_id, business_date, shift_type, milk_category,
-          net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
-          total_amount, transaction_status, client_intake_uuid, idempotency_key
-        ) VALUES (
-          '${crypto.randomUUID()}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
-          15.40, 4.1, 8.5, '${rateVerId}', 38.00,
-          585.20, 'COMPLETED', '${crypto.randomUUID()}', 'IDEMP-20261113-M-CAN1'
-        );
+      await insertMilkCollection(client, {
+        sessionId: crypto.randomUUID(),
+        organizationId: org1Id,
+        centerId: center1AId,
+        customerId: cust1AId,
+        weight: '15.40',
+        fat: '4.1',
+        snf: '8.5',
+        rateVerId,
+        rate: '38.00',
+        amount: '585.20',
+        idempotencyTag: 'IDEMP-20261113-M-CAN1',
+      });
+    }, /uq_milk_collections_org_idempotency|idempotency_key|duplicate key/i);
+
+    if (schemaMeta.hasOrgIdOnMilkCollections) {
+      // Canonical post-039 invariant 1: omitting organization_id must fail NOT NULL constraint (23502)
+      await assert.rejects(async () => {
+        await client.query(`
+          INSERT INTO milk_collections (
+            session_id, center_id, customer_id, business_date, shift_type, milk_category,
+            net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+            total_amount, transaction_status, client_intake_uuid, idempotency_key
+          ) VALUES (
+            '${crypto.randomUUID()}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
+            15.40, 4.1, 8.5, '${rateVerId}', 38.00,
+            585.20, 'COMPLETED', '${crypto.randomUUID()}', 'IDEMP-MISSING-ORG-039'
+          );
+        `);
+      }, /null value in column "organization_id"|23502/i);
+
+      // Canonical post-039 invariant 2: same idempotency_key in a DIFFERENT organization must succeed
+      const shift2Res = await client.query(`
+        INSERT INTO collection_shifts (center_id, shift_type, start_time, end_time)
+        VALUES ('${center2AId}', 'MORNING', '06:00:00', '09:30:00')
+        RETURNING id;
       `);
-    }, /idempotency_key|duplicate key/i);
+      const chart2Res = await client.query(`
+        INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type)
+        VALUES ('${org2Id}', '${center2AId}', 'Karveer Cow Chart', 'COW', 'GRID')
+        RETURNING id;
+      `);
+      const ver2Res = await client.query(`
+        INSERT INTO rate_chart_versions (rate_chart_id, version_number, effective_from, is_approved)
+        VALUES ('${chart2Res.rows[0].id}', 1, '2026-01-01 00:00:00+00', TRUE)
+        RETURNING id;
+      `);
+      const sessionOrg2Res = await client.query(`
+        INSERT INTO collection_sessions (
+          center_id, customer_id, business_date, shift_id, shift_type, selected_milk_category,
+          identification_method, session_state, intake_sequence_uuid, operator_id, device_id
+        ) VALUES (
+          '${center2AId}', '${cust2AId}', '2026-11-13', '${shift2Res.rows[0].id}', 'MORNING', 'COW',
+          'RFID', 'COMPLETED', '${crypto.randomUUID()}', '${userAdmin2Id}', 'TERM-02'
+        ) RETURNING id;
+      `);
+      const org2ColRes = await insertMilkCollection(client, {
+        sessionId: sessionOrg2Res.rows[0].id,
+        organizationId: org2Id,
+        centerId: center2AId,
+        customerId: cust2AId,
+        weight: '11.00',
+        fat: '4.1',
+        snf: '8.5',
+        rateVerId: ver2Res.rows[0].id,
+        rate: '40.00',
+        amount: '440.00',
+        idempotencyTag: 'IDEMP-20261113-M-CAN1',
+      });
+      assert.equal(org2ColRes.rows[0].total_amount, '440.00');
+    }
   });
 
   it('7. Exact NUMERIC arithmetic and double-entry balanced subledger entries must be preserved', async () => {
@@ -410,7 +667,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('9. RLS must isolate organizations (Cross-Organization queries return 0 rows)', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -446,7 +703,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('10. RLS must enforce farmer customer self-service isolation (Cross-Customer queries return 0 rows)', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -490,7 +747,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('11. RLS must reject unauthorized biometric face template queries for non-admins', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -519,7 +776,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('12. RLS must block unauthorized ledger transactions modification (Append-Only immutability)', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -558,7 +815,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('13. RLS must prevent cross-center collection injection (Center operator isolation)', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -578,17 +835,31 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
 
       // Operator of Center 1A attempts to insert collection for Center 1B (Miraj) -> MUST FAIL WITH CHECK
       await assert.rejects(async () => {
-        await testClient.query(`
-          INSERT INTO milk_collections (
-            session_id, center_id, customer_id, business_date, shift_type, milk_category,
-            net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
-            total_amount, transaction_status, client_intake_uuid, idempotency_key
-          ) VALUES (
-            '${crypto.randomUUID()}', '${center1BId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
-            10.00, 4.0, 8.5, '${crypto.randomUUID()}', 35.00,
-            350.00, 'COMPLETED', '${crypto.randomUUID()}', 'ILLEGAL-CROSS-CENTER-INTAKE'
-          );
-        `);
+        if (schemaMeta.hasOrgIdOnMilkCollections) {
+          await testClient.query(`
+            INSERT INTO milk_collections (
+              session_id, organization_id, center_id, customer_id, business_date, shift_type, milk_category,
+              net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+              total_amount, transaction_status, client_intake_uuid, idempotency_key
+            ) VALUES (
+              '${crypto.randomUUID()}', '${org1Id}', '${center1BId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
+              10.00, 4.0, 8.5, '${crypto.randomUUID()}', 35.00,
+              350.00, 'COMPLETED', '${crypto.randomUUID()}', 'ILLEGAL-CROSS-CENTER-INTAKE'
+            );
+          `);
+        } else {
+          await testClient.query(`
+            INSERT INTO milk_collections (
+              session_id, center_id, customer_id, business_date, shift_type, milk_category,
+              net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit,
+              total_amount, transaction_status, client_intake_uuid, idempotency_key
+            ) VALUES (
+              '${crypto.randomUUID()}', '${center1BId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
+              10.00, 4.0, 8.5, '${crypto.randomUUID()}', 35.00,
+              350.00, 'COMPLETED', '${crypto.randomUUID()}', 'ILLEGAL-CROSS-CENTER-INTAKE'
+            );
+          `);
+        }
       }, /new row violates row-level security policy/i);
 
       await testClient.query('ROLLBACK;');
@@ -598,7 +869,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('14. RLS must reject unauthorized role escalation attempts', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -630,7 +901,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('15. RLS and permission model must block unauthenticated (anon) requests from accessing protected business records', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -667,7 +938,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('16. RLS must isolate customer records, collections, and ledger between Customer A and Customer B', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -704,7 +975,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('17. RLS must reject customer attempts to create or modify financial and collection records', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -750,16 +1021,29 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
       `);
 
       await assert.rejects(async () => {
-        await testClient.query(`
-          INSERT INTO milk_collections (
-            session_id, center_id, customer_id, business_date, shift_type, milk_category,
-            net_weight, fat_percentage, snf_percentage, applied_rate_per_unit, total_amount,
-            transaction_status, client_intake_uuid, idempotency_key
-          ) VALUES (
-            '${crypto.randomUUID()}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
-            10.00, 4.0, 8.5, 35.00, 350.00, 'COMPLETED', '${crypto.randomUUID()}', 'FORGED-COLLECTION'
-          );
-        `);
+        if (schemaMeta.hasOrgIdOnMilkCollections) {
+          await testClient.query(`
+            INSERT INTO milk_collections (
+              session_id, organization_id, center_id, customer_id, business_date, shift_type, milk_category,
+              net_weight, fat_percentage, snf_percentage, rate_chart_version_id, applied_rate_per_unit, total_amount,
+              transaction_status, client_intake_uuid, idempotency_key
+            ) VALUES (
+              '${crypto.randomUUID()}', '${org1Id}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
+              10.00, 4.0, 8.5, '${crypto.randomUUID()}', 35.00, 350.00, 'COMPLETED', '${crypto.randomUUID()}', 'FORGED-COLLECTION'
+            );
+          `);
+        } else {
+          await testClient.query(`
+            INSERT INTO milk_collections (
+              session_id, center_id, customer_id, business_date, shift_type, milk_category,
+              net_weight, fat_percentage, snf_percentage, applied_rate_per_unit, total_amount,
+              transaction_status, client_intake_uuid, idempotency_key
+            ) VALUES (
+              '${crypto.randomUUID()}', '${center1AId}', '${cust1AId}', '2026-11-13', 'MORNING', 'COW',
+              10.00, 4.0, 8.5, 35.00, 350.00, 'COMPLETED', '${crypto.randomUUID()}', 'FORGED-COLLECTION'
+            );
+          `);
+        }
       }, /new row violates row-level security policy/i);
       await testClient.query('ROLLBACK;');
     } finally {
@@ -768,7 +1052,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('18. RLS must reject customer attempts to query biometric face templates', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -797,7 +1081,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('19. Unauthorized users cannot restore soft-deleted customers', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {
@@ -844,7 +1128,7 @@ describe('DFarm Real PostgreSQL Database & RLS Security Verification Suite', { s
   });
 
   it('20. Security Definer functions must not trust client-supplied user_metadata claims', async () => {
-    const testClient = new Client({ connectionString: DB_URL });
+    const testClient = new Client({ connectionString: activeDbUrl });
     await testClient.connect();
 
     try {

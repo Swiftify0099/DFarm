@@ -13,10 +13,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: dfarm-restart04-pg17-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   restart04-postgres17-device-sync-gate:
     name: PostgreSQL 17 Device Auth & Offline Sync Isolation Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     services:
       postgres17:
@@ -46,10 +51,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22.20.0"
           cache: npm
 
       - name: Install dependencies
@@ -65,4 +70,17 @@ jobs:
         run: node scripts/ci-pg17-bootstrap.js
 
       - name: Execute RESTART-04 PostgreSQL 17 Device Auth & Sync Gate
-        run: node scripts/ci-run-restart04-pg17.js
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .temp/ci-reports/restart04
+          node scripts/ci-run-restart04-pg17.js | tee .temp/ci-reports/restart04/pg17-restart04.log
+
+      - name: Retain RESTART-04 gate logs on completion or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-restart04-pg17-reports
+          path: .temp/ci-reports/restart04/
+          retention-days: 14
+          if-no-files-found: warn

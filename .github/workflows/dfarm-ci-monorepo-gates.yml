@@ -1,0 +1,228 @@
+name: DFarm Monorepo Frontend, Offline & Database CI Gates
+
+on:
+  push:
+    branches:
+      - main
+      - fix/cloudflare-pages-production-deploy
+      - feature/**
+  pull_request:
+    branches:
+      - main
+      - fix/cloudflare-pages-production-deploy
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dfarm-monorepo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-apps-ci:
+    name: Frontend Apps Typecheck, Lint, Unit Tests & Builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: "true"
+      VITE_API_BASE_URL: http://127.0.0.1:4000/api/v1
+      VITE_API_URL: http://127.0.0.1:4000/api/v1
+      VITE_GOOGLE_MAPS_API_KEY: ""
+      VITE_DAIRY_ADMIN_URL: http://127.0.0.1:5174
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+
+      - name: Verify Node.js and npm engine requirements
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -v
+          npm -v
+          node -e "const major = Number(process.versions.node.split('.')[0]); if (major < 22) throw new Error('Expected Node >= 22, got ' + process.version);"
+          npm_major="$(npm -v | cut -d. -f1)"
+          if [ "$npm_major" -lt 10 ]; then echo "Expected npm >= 10, got $(npm -v)"; exit 1; fi
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Prepare CI report output directory
+        shell: bash
+        run: mkdir -p .temp/ci-reports/frontend
+
+      - name: Customer App TypeScript Check & Jest
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run typecheck --workspace=apps/dfarm-customer-app | tee .temp/ci-reports/frontend/customer-app-typecheck.log
+          npm test --workspace=apps/dfarm-customer-app -- --ci | tee .temp/ci-reports/frontend/customer-app-jest.log
+
+      - name: Super Admin Lint, Vitest & Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint --workspace=apps/dfarm-super-admin | tee .temp/ci-reports/frontend/super-admin-lint.log
+          npm test --workspace=apps/dfarm-super-admin | tee .temp/ci-reports/frontend/super-admin-vitest.log
+          npm run build --workspace=apps/dfarm-super-admin | tee .temp/ci-reports/frontend/super-admin-build.log
+
+      - name: Dairy Admin Lint, Vitest & Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint --workspace=apps/dfarm-dairy-admin | tee .temp/ci-reports/frontend/dairy-admin-lint.log
+          npm test --workspace=apps/dfarm-dairy-admin | tee .temp/ci-reports/frontend/dairy-admin-vitest.log
+          npm run build --workspace=apps/dfarm-dairy-admin | tee .temp/ci-reports/frontend/dairy-admin-build.log
+
+      - name: Collection App Lint, Vitest & Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-lint.log
+          npm test --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-vitest.log
+          npm run build --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-build.log
+
+      - name: Retain frontend logs and build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-frontend-ci-reports
+          path: .temp/ci-reports/frontend/
+          retention-days: 14
+          if-no-files-found: warn
+
+  backend-offline-regressions:
+    name: Backend Build, Static DB Checks & Offline Security/Sync Suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: test
+      CI_REPORT_DIR: .temp/ci-reports/offline-backend
+      TENANT_POOL_CONNECTION_TIMEOUT_MS: "500"
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
+      CENTRAL_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
+      DATABASE_PROVISIONER_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+
+      - name: Generate ephemeral per-run test keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          data_key="$(openssl rand -hex 32)"
+          jwt_secret="$(openssl rand -hex 32)"
+          tenant_key="$(openssl rand -hex 32)"
+          cred_key="$(openssl rand -hex 32)"
+          echo "::add-mask::${data_key}"
+          echo "::add-mask::${jwt_secret}"
+          echo "::add-mask::${tenant_key}"
+          echo "::add-mask::${cred_key}"
+          {
+            echo "DATA_ENCRYPTION_KEY_HEX=${data_key}"
+            echo "JWT_SECRET=${jwt_secret}"
+            echo "TENANT_DB_ENCRYPTION_KEY=${tenant_key}"
+            echo "CREDENTIAL_ENCRYPTION_KEY=${cred_key}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Build shared packages, database & backend
+        run: npm run build:backend
+
+      - name: Prepare CI report output directory
+        shell: bash
+        run: mkdir -p .temp/ci-reports/offline-backend
+
+      - name: Run database catalog validation & offline pg-mem runtime tests (zero skips)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run db:validate | tee .temp/ci-reports/offline-backend/db-validate.log
+          npm run --workspace=@dfarm/database test:emulation | tee .temp/ci-reports/offline-backend/db-runtime.log
+
+      - name: Run offline backend, sync repair, biometric & tenant-isolation suites (zero skips)
+        run: node scripts/ci-run-offline-regression-suites.js
+
+      - name: Retain offline backend test artifacts and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-offline-backend-reports
+          path: .temp/ci-reports/offline-backend/
+          retention-days: 14
+          if-no-files-found: warn
+
+  database-real-postgres17-gate:
+    name: Database Package Real PostgreSQL 17 & RLS Verification Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres17:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: placeholder_ci_pg17_test_password
+          POSTGRES_DB: dfarm_central
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d dfarm_central"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    env:
+      NODE_ENV: test
+      DFARM_ALLOW_DISPOSABLE_PG17_MUTATIONS: "1"
+      TEST_POSTGRES_URL: postgresql://postgres:placeholder_ci_pg17_test_password@127.0.0.1:55432/dfarm_central
+      REQUIRE_REAL_POSTGRES: "1"
+      TEST_REAL_POSTGRES: "1"
+      DATABASE_TLS_MODE: disable
+      CI_REPORT_DIR: .temp/ci-reports/database-pg17
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.20.0"
+          cache: npm
+
+      - name: Install dependencies cleanly from lockfile
+        run: npm ci
+
+      - name: Build database & backend packages
+        run: npm run build:backend
+
+      - name: Validate migration catalog & static schema invariants
+        run: npm run db:validate
+
+      - name: Bootstrap disposable PostgreSQL 17 roles & test auth.uid()
+        run: node scripts/ci-pg17-bootstrap.js
+
+      - name: Execute @dfarm/database Real PostgreSQL 17 & RLS Gate (zero skips)
+        run: node scripts/ci-run-db-pg17-gate.js
+
+      - name: Retain database PG17 test artifacts and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfarm-database-pg17-reports
+          path: .temp/ci-reports/database-pg17/
+          retention-days: 14
+          if-no-files-found: warn
