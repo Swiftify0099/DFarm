@@ -80,13 +80,13 @@ jobs:
           npm test --workspace=apps/dfarm-dairy-admin | tee .temp/ci-reports/frontend/dairy-admin-vitest.log
           npm run build --workspace=apps/dfarm-dairy-admin | tee .temp/ci-reports/frontend/dairy-admin-build.log
 
-      - name: Collection App Lint, Vitest & Build
+      - name: Collection App Lint, Build & Vitest
         shell: bash
         run: |
           set -euo pipefail
           npm run lint --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-lint.log
-          npm test --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-vitest.log
           npm run build --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-build.log
+          npm test --workspace=apps/dfarm-collection-app | tee .temp/ci-reports/frontend/collection-app-vitest.log
 
       - name: Retain frontend logs and build reports
         if: always()
@@ -109,6 +109,9 @@ jobs:
       CENTRAL_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
       DATABASE_PROVISIONER_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
       DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:59999/offline_test
+      SUPABASE_URL: http://127.0.0.1:59998
+      SUPABASE_ANON_KEY: placeholder_supabase_anon_key_for_test
+      SUPABASE_SERVICE_ROLE_KEY: placeholder_supabase_service_role_key_for_test
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

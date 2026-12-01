@@ -15,45 +15,6 @@ import {
   mockJsonResponse,
 } from './fixtures/superAdminFixtures'
 
-vi.mock('@googlemaps/js-api-loader', () => ({
-  setOptions: vi.fn(),
-  importLibrary: vi.fn(async (lib: string) => {
-    if (lib === 'maps') {
-      return {
-        Map: vi.fn().mockImplementation(() => ({
-          setCenter: vi.fn(),
-          setZoom: vi.fn(),
-          addListener: vi.fn(),
-        })),
-      }
-    }
-    if (lib === 'marker') {
-      return {
-        Marker: vi.fn().mockImplementation(() => ({
-          setPosition: vi.fn(),
-          getPosition: vi.fn(() => ({ lat: () => 18.5204, lng: () => 73.8567 })),
-          addListener: vi.fn(),
-        })),
-      }
-    }
-    if (lib === 'geocoding') {
-      return {
-        Geocoder: vi.fn().mockImplementation(() => ({
-          geocode: vi.fn(),
-        })),
-      }
-    }
-    if (lib === 'places') {
-      return {
-        AutocompleteService: vi.fn().mockImplementation(() => ({
-          getPlacePredictions: vi.fn(),
-        })),
-      }
-    }
-    return {}
-  }),
-}))
-
 const mockAuthValue: any = {
   user: {
     ...TEST_SUPER_ADMIN_USER,

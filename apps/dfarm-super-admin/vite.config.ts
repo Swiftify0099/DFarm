@@ -28,12 +28,17 @@ export default defineConfig(({ mode }) => {
   const rootEnv = loadEnv(mode, path.resolve(__dirname, '../../'), '')
   const localEnv = loadEnv(mode, __dirname, '')
   const env = { ...rootEnv, ...localEnv }
+  const isTestMode = mode === 'test' || process.env['VITEST'] === 'true'
 
   return {
     define: {
-      'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
-        env.VITE_GOOGLE_MAPS_API_KEY || ''
-      ),
+      ...(isTestMode
+        ? {}
+        : {
+            'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
+              env.VITE_GOOGLE_MAPS_API_KEY || ''
+            ),
+          }),
       'import.meta.env.VITE_API_BASE_URL': JSON.stringify(
         env.VITE_API_BASE_URL || env.VITE_API_URL || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
       ),

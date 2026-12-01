@@ -144,6 +144,9 @@ function runSuite(suitePath, sharedEphemeralKeys) {
     childEnv['CENTRAL_DATABASE_URL'] = 'postgresql://postgres:postgres@127.0.0.1:59999/offline_test';
     childEnv['DATABASE_PROVISIONER_URL'] = 'postgresql://postgres:postgres@127.0.0.1:59999/offline_test';
     childEnv['DIRECT_URL'] = 'postgresql://postgres:postgres@127.0.0.1:59999/offline_test';
+    childEnv['SUPABASE_URL'] = 'http://127.0.0.1:59998';
+    childEnv['SUPABASE_ANON_KEY'] = 'placeholder_supabase_anon_key_for_test';
+    childEnv['SUPABASE_SERVICE_ROLE_KEY'] = 'placeholder_supabase_service_role_key_for_test';
     childEnv['TENANT_POOL_CONNECTION_TIMEOUT_MS'] = '500';
     childEnv['DATA_ENCRYPTION_KEY_HEX'] =
       childEnv['DATA_ENCRYPTION_KEY_HEX'] || sharedEphemeralKeys.dataKeyHex;
