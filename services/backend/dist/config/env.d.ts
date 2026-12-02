@@ -26,6 +26,7 @@ declare const envSchema: z.ZodObject<{
     DATABASE_URL: z.ZodDefault<z.ZodString>;
     CENTRAL_DATABASE_URL: z.ZodOptional<z.ZodString>;
     DATABASE_PROVISIONER_URL: z.ZodOptional<z.ZodString>;
+    DIRECT_URL: z.ZodOptional<z.ZodString>;
     TENANT_DB_ENCRYPTION_KEY: z.ZodDefault<z.ZodString>;
     TENANT_POOL_MAX: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
     TENANT_POOL_IDLE_TIMEOUT_MS: z.ZodDefault<z.ZodCoercedNumber<unknown>>;

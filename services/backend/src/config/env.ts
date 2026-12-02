@@ -71,6 +71,7 @@ const envSchema = z.object({
   DATABASE_URL: z.string().default('postgresql://postgres:postgres@127.0.0.1:54322/postgres'),
   CENTRAL_DATABASE_URL: z.string().optional(),
   DATABASE_PROVISIONER_URL: z.string().optional(),
+  DIRECT_URL: z.string().optional(),
   TENANT_DB_ENCRYPTION_KEY: z.string().default('dfarm-super-secret-encryption-key-32chars!'),
   TENANT_POOL_MAX: z.coerce.number().int().positive().default(5),
   TENANT_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),

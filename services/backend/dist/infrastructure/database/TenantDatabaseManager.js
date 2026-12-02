@@ -67,6 +67,11 @@ export class TenantDatabaseManager {
     isRealPostgresRequired() {
         return process.env['REQUIRE_REAL_POSTGRES'] === '1';
     }
+    isStrictProductionRuntime() {
+        return (this.isRealPostgresRequired() ||
+            config.NODE_ENV === 'production' ||
+            process.env['NODE_ENV'] === 'production');
+    }
     isTestEnvironment() {
         return (process.env.NODE_ENV === 'test' ||
             process.execArgv.includes('--test') ||
@@ -430,8 +435,8 @@ export class TenantDatabaseManager {
                 return this.tenantMemDbs.get(cleanId);
             }
             if (mapping.resourceType === 'ISOLATED_TEST_INSTANCE') {
-                if (this.isRealPostgresRequired()) {
-                    throw new TenantDatabaseUnavailableError(cleanId, 'ISOLATED_TEST_INSTANCE_FORBIDDEN', 'In-memory tenant database is strictly prohibited when REQUIRE_REAL_POSTGRES=1');
+                if (this.isStrictProductionRuntime()) {
+                    throw new TenantDatabaseUnavailableError(cleanId, 'ISOLATED_TEST_INSTANCE_FORBIDDEN', 'In-memory tenant database is strictly prohibited in production or when REQUIRE_REAL_POSTGRES=1');
                 }
                 const memClient = this.createIsolatedMemoryDatabase(cleanId);
                 this.tenantMemDbs.set(cleanId, memClient);
@@ -593,7 +598,7 @@ export class TenantDatabaseManager {
         let tenantUri = '';
         let isTestDouble = false;
         try {
-            const baseUri = adminConnectionString || config.DATABASE_PROVISIONER_URL || config.CENTRAL_DATABASE_URL || config.DATABASE_URL;
+            const baseUri = this.resolveProvisionerBaseUri(adminConnectionString);
             // Connect to cluster maintenance database ('postgres')
             const adminUri = this.deriveAdminDatabaseUri(baseUri);
             const adminPool = this.createAdminPool(adminUri);
@@ -626,7 +631,9 @@ export class TenantDatabaseManager {
                     logger.error({ dairyId, dbName, error: closeErr?.message || String(closeErr) }, 'Error closing provisioning admin pool after failure');
                 }
                 // If physical Postgres is unreachable and running in test or development mode, allow isolated test double
-                if ((this.isTestEnvironment() || config.NODE_ENV === 'development') && !process.env.TEST_REAL_POSTGRES && !this.isRealPostgresRequired()) {
+                if (!this.isStrictProductionRuntime() &&
+                    (this.isTestEnvironment() || config.NODE_ENV === 'development') &&
+                    !process.env.TEST_REAL_POSTGRES) {
                     logger.warn({ error: err.message }, 'Physical Postgres unavailable in development/test mode. Provisioning isolated test/development memory double.');
                     isTestDouble = true;
                     currentMapping.resourceType = 'ISOLATED_TEST_INSTANCE';
@@ -666,6 +673,9 @@ export class TenantDatabaseManager {
         }
         try {
             if (!isTestDouble && tenantPoolRef) {
+                // Ensure minimal Supabase JWT claim helper schema/function exists only when absent
+                // (e.g. brand-new database created from template1 on Supabase Cloud).
+                await this.ensureTenantAuthContextCompatibility(tenantPoolRef, dairyId, dbName);
                 // Apply the complete operational migration track using the physical pg.Pool directly
                 // so advisory lock acquisition, per-migration transactions, and unlock share one PoolClient.
                 logger.info({ dairyId, dbName }, 'Applying complete operational migrations to tenant database...');
@@ -708,6 +718,17 @@ export class TenantDatabaseManager {
             const verifyRes = await tenantClient.query('SELECT dairy_id, database_name FROM tenant_metadata WHERE dairy_id = $1;', [dairyId]);
             if (verifyRes.rows.length === 0) {
                 throw new Error('Tenant metadata verification failed: record missing');
+            }
+            if (!currentMapping.connectionUriEncrypted) {
+                throw new Error('Tenant connection URI encryption verification failed: encrypted URI missing');
+            }
+            const decryptedTenantUri = CredentialEncryption.decrypt(currentMapping.connectionUriEncrypted);
+            if (!decryptedTenantUri || decryptedTenantUri !== tenantUri) {
+                throw new Error('Tenant connection URI decryption verification failed');
+            }
+            const connectivityRes = await tenantClient.query('SELECT 1 AS ok;');
+            if (!connectivityRes?.rows || connectivityRes.rows.length === 0) {
+                throw new Error('Tenant connectivity verification failed');
             }
             // 7. Mark ACTIVE
             currentMapping.provisioningStatus = 'ACTIVE';
@@ -789,7 +810,10 @@ export class TenantDatabaseManager {
             }
             await this.awaitPendingTenantClose(dairyId);
             mapping = this.tenantMappings.get(dairyId) || mapping;
-            if (!mapping && !this.isRealPostgresRequired() && !process.env.TEST_REAL_POSTGRES && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
+            if (!mapping &&
+                !this.isStrictProductionRuntime() &&
+                !process.env.TEST_REAL_POSTGRES &&
+                (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
                 const testMapping = {
                     id: crypto.randomUUID(),
                     dairyId,
@@ -814,8 +838,8 @@ export class TenantDatabaseManager {
                 if (this.isPlatformFederationDairy(dairyId)) {
                     return this.getControlPlaneDb();
                 }
-                if (this.isRealPostgresRequired()) {
-                    throw new TenantDatabaseUnavailableError(dairyId, mapping?.provisioningStatus || 'UNMAPPED', 'Active physical tenant database mapping is required when REQUIRE_REAL_POSTGRES=1');
+                if (this.isStrictProductionRuntime()) {
+                    throw new TenantDatabaseUnavailableError(dairyId, mapping?.provisioningStatus || 'UNMAPPED', 'Active physical tenant database mapping is required in production or when REQUIRE_REAL_POSTGRES=1');
                 }
                 // If registered organization exists in control plane, serve via partitioned control plane database
                 const controlDb = this.getControlPlaneDb();
@@ -855,8 +879,8 @@ export class TenantDatabaseManager {
             }
             // 4. Initialize bounded tenant pool from encrypted connection string
             if (mapping.resourceType === 'ISOLATED_TEST_INSTANCE') {
-                if (this.isRealPostgresRequired()) {
-                    throw new TenantDatabaseUnavailableError(dairyId, 'ISOLATED_TEST_INSTANCE_FORBIDDEN', 'In-memory tenant database is strictly prohibited when REQUIRE_REAL_POSTGRES=1');
+                if (this.isStrictProductionRuntime()) {
+                    throw new TenantDatabaseUnavailableError(dairyId, 'ISOLATED_TEST_INSTANCE_FORBIDDEN', 'In-memory tenant database is strictly prohibited in production or when REQUIRE_REAL_POSTGRES=1');
                 }
                 let memClient = this.tenantMemDbs.get(dairyId);
                 if (!memClient) {
@@ -866,17 +890,16 @@ export class TenantDatabaseManager {
                 return memClient;
             }
             if (!mapping.connectionUriEncrypted) {
-                if (!this.isRealPostgresRequired() && (config.NODE_ENV === 'development' ||
+                if (this.isPlatformFederationDairy(dairyId)) {
+                    return this.getControlPlaneDb();
+                }
+                if (!this.isStrictProductionRuntime() && (config.NODE_ENV === 'development' ||
                     process.env.NODE_ENV !== 'production' ||
-                    this.isPlatformFederationDairy(dairyId) ||
                     mapping.databaseName === 'postgres' ||
                     mapping.databaseName === 'dfarm_control_plane')) {
                     return this.getControlPlaneDb();
                 }
-                if (this.isPlatformFederationDairy(dairyId)) {
-                    return this.getControlPlaneDb();
-                }
-                throw new Error(`Tenant database connection credentials missing for dairy: ${dairyId}`);
+                throw new TenantDatabaseUnavailableError(dairyId, 'CREDENTIALS_MISSING', `Tenant database connection credentials missing for dairy: ${dairyId}`);
             }
             const decryptedUri = CredentialEncryption.decrypt(mapping.connectionUriEncrypted);
             this.assertTenantLifecycleAvailable(dairyId);
@@ -1050,9 +1073,7 @@ export class TenantDatabaseManager {
                     (!this.isTestEnvironment() || process.env['TEST_REAL_POSTGRES'] === '1')) {
                     let maintenanceClient = null;
                     try {
-                        const adminConn = config.DATABASE_PROVISIONER_URL ||
-                            config.CENTRAL_DATABASE_URL ||
-                            config.DATABASE_URL;
+                        const adminConn = this.resolveProvisionerBaseUri();
                         const parsed = new URL(adminConn);
                         parsed.pathname = '/postgres';
                         const maintenanceUrl = parsed.toString();
@@ -1205,6 +1226,31 @@ export class TenantDatabaseManager {
             },
         };
     }
+    resolveProvisionerBaseUri(adminConnectionString) {
+        if (adminConnectionString)
+            return adminConnectionString;
+        if (config.DATABASE_PROVISIONER_URL)
+            return config.DATABASE_PROVISIONER_URL;
+        if (config.CENTRAL_DATABASE_URL)
+            return config.CENTRAL_DATABASE_URL;
+        // Only use DIRECT_URL automatically in non-test environments when upgrading a
+        // Supavisor transaction-mode DATABASE_URL (:6543) to session-mode (:5432) on the same host.
+        if (!this.isTestEnvironment() && config.DIRECT_URL && config.DATABASE_URL) {
+            try {
+                const dbParsed = new URL(config.DATABASE_URL);
+                const directParsed = new URL(config.DIRECT_URL);
+                if (dbParsed.port === '6543' &&
+                    directParsed.port === '5432' &&
+                    dbParsed.hostname === directParsed.hostname) {
+                    return config.DIRECT_URL;
+                }
+            }
+            catch {
+                // Ignore URI parse failure and fall back to DATABASE_URL
+            }
+        }
+        return config.DATABASE_URL;
+    }
     deriveAdminDatabaseUri(baseUri) {
         // Replace target database with 'postgres' for administrative operations
         return baseUri.replace(/\/[a-zA-Z0-9_-]+(\?.*)?$/, '/postgres$1');
@@ -1245,9 +1291,37 @@ export class TenantDatabaseManager {
             logger.warn({ error: e.message, dairyId: mapping.dairyId }, 'Could not persist tenant mapping update to control plane database');
         }
     }
+    async ensureTenantAuthContextCompatibility(tenantPool, dairyId, dbName) {
+        const existsRes = await tenantPool.query(`
+      SELECT EXISTS (
+        SELECT 1
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'auth' AND p.proname = 'uid'
+      ) AS has_auth_uid;
+    `);
+        const row = existsRes.rows?.[0];
+        if (!row || row.has_auth_uid !== false) {
+            return;
+        }
+        logger.info({ dairyId, dbName }, 'Bootstrapping minimal auth.uid() compatibility helper in newly provisioned tenant database.');
+        await tenantPool.query(`CREATE SCHEMA IF NOT EXISTS auth;`);
+        await tenantPool.query(`
+      CREATE OR REPLACE FUNCTION auth.uid()
+      RETURNS uuid
+      LANGUAGE sql
+      STABLE
+      AS $$
+        SELECT COALESCE(
+          NULLIF(current_setting('request.jwt.claim.sub', true), ''),
+          (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')
+        )::uuid;
+      $$;
+    `);
+    }
     createIsolatedMemoryDatabase(_dairyId) {
-        if (this.isRealPostgresRequired()) {
-            throw new Error('CRITICAL: In-memory pg-mem tenant database is strictly prohibited when REQUIRE_REAL_POSTGRES=1.');
+        if (this.isStrictProductionRuntime()) {
+            throw new Error('CRITICAL: In-memory pg-mem tenant database is strictly prohibited in production or when REQUIRE_REAL_POSTGRES=1.');
         }
         const db = newDb();
         db.public.registerFunction({

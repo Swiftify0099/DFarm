@@ -60,6 +60,7 @@ export declare class TenantDatabaseManager {
     private constructor();
     static getInstance(): TenantDatabaseManager;
     private isRealPostgresRequired;
+    private isStrictProductionRuntime;
     private isTestEnvironment;
     private getSslConfig;
     private createTenantPool;
@@ -164,9 +165,11 @@ export declare class TenantDatabaseManager {
         }[];
     }>;
     private wrapPgPool;
+    private resolveProvisionerBaseUri;
     private deriveAdminDatabaseUri;
     private deriveTenantUri;
     private persistMappingStatus;
+    private ensureTenantAuthContextCompatibility;
     private createIsolatedMemoryDatabase;
 }
 export declare const tenantDbManager: TenantDatabaseManager;

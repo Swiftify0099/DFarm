@@ -58,7 +58,7 @@ export class BillingScheduler {
           .map((m: any) => m.dairyId);
 
     if (targetTenantIds.length === 0) {
-      targetTenantIds.push(null);
+      return results;
     }
 
     for (const tenantOrgId of targetTenantIds) {

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { app } from './app.js';
 import { config } from './config/env.js';
+import { tenantDbManager } from './infrastructure/database/TenantDatabaseManager.js';
 import { logger } from './shared/logger/index.js';
 
 let server: http.Server | null = null;
@@ -30,6 +31,9 @@ export function startServer(): http.Server {
       },
       'DFarm Smart Dairy Backend Server started successfully'
     );
+    void tenantDbManager.initialize().catch((err: unknown) => {
+      logger.error({ err }, 'Deferred TenantDatabaseManager startup initialization failed');
+    });
   });
 
   return server;

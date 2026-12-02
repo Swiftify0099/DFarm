@@ -35,7 +35,7 @@ export class BillingScheduler {
                 .filter((m) => m.provisioningStatus === 'ACTIVE' && !tenantDbManager.isPlatformFederationDairy(m.dairyId))
                 .map((m) => m.dairyId);
         if (targetTenantIds.length === 0) {
-            targetTenantIds.push(null);
+            return results;
         }
         for (const tenantOrgId of targetTenantIds) {
             const billingDb = await BillingService.getBillingDb(tenantOrgId);

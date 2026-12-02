@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { config } from '../../config/env.js';
 import { tenantDbManager, IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { ForbiddenError, NotFoundError, BadRequestError } from '../../domain/errors/index.js';
 
@@ -91,23 +92,31 @@ export function requireTenantContext(options: TenantResolverOptions = {}) {
             [targetDairyId]
           );
           if (res.rows.length === 0) {
-            // Check if organization exists in control plane organizations table
-            const orgRes = await controlDb.query(
-              'SELECT id, name, code, status FROM organizations WHERE id = $1;',
-              [targetDairyId]
-            );
-            if (orgRes.rows.length > 0 && orgRes.rows[0].status === 'ACTIVE') {
-              mapping = {
-                id: orgRes.rows[0].id,
-                dairyId: orgRes.rows[0].id,
-                dairyCode: orgRes.rows[0].code,
-                databaseName: 'postgres',
-                resourceType: 'PHYSICAL_DATABASE',
-                schemaVersion: 'v1.0.0',
-                provisioningStatus: 'ACTIVE',
-                provisionedAt: new Date().toISOString(),
-                lastVerifiedAt: new Date().toISOString(),
-              };
+            const allowDevFallback =
+              process.env['NODE_ENV'] !== 'production' &&
+              config.NODE_ENV !== 'production' &&
+              process.env['REQUIRE_REAL_POSTGRES'] !== '1';
+            if (allowDevFallback) {
+              // Non-production dev/test compatibility fallback when organization lacks a tenant mapping row
+              const orgRes = await controlDb.query(
+                'SELECT id, name, code, status FROM organizations WHERE id = $1;',
+                [targetDairyId]
+              );
+              if (orgRes.rows.length > 0 && orgRes.rows[0].status === 'ACTIVE') {
+                mapping = {
+                  id: orgRes.rows[0].id,
+                  dairyId: orgRes.rows[0].id,
+                  dairyCode: orgRes.rows[0].code,
+                  databaseName: 'postgres',
+                  resourceType: 'PHYSICAL_DATABASE',
+                  schemaVersion: 'v1.0.0',
+                  provisioningStatus: 'ACTIVE',
+                  provisionedAt: new Date().toISOString(),
+                  lastVerifiedAt: new Date().toISOString(),
+                };
+              } else {
+                throw new NotFoundError(`No database mapping found for dairy: ${targetDairyId}`, 'TENANT_NOT_FOUND');
+              }
             } else {
               throw new NotFoundError(`No database mapping found for dairy: ${targetDairyId}`, 'TENANT_NOT_FOUND');
             }
