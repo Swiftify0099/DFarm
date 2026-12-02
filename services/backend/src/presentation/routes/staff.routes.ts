@@ -85,7 +85,7 @@ router.get(
       if (!organizationId) return;
 
       const tz = await resolveDairyTimezone(organizationId);
-      const query = `
+      const buildStaffQuery = (hasCounterName: boolean, hasLastLoginAt: boolean) => `
         SELECT 
           u.id, 
           u.full_name, 
@@ -94,9 +94,9 @@ router.get(
           u.role,
           u.user_role,
           u.status, 
-          u.counter_name,
+          ${hasCounterName ? 'u.counter_name' : 'NULL AS counter_name'},
           u.created_at, 
-          u.last_login_at,
+          ${hasLastLoginAt ? 'u.last_login_at' : 'NULL::timestamptz AS last_login_at'},
           uca.center_id,
           dc.name AS center_name,
           dc.code AS center_code
@@ -107,32 +107,32 @@ router.get(
           AND COALESCE(u.user_role, u.role) NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
         ORDER BY u.full_name ASC;
       `;
-      const result = await db.query(query, [organizationId]).catch(async () =>
-        // Fallback if counter_name column isn't added yet on un-migrated DB
-        db.query(
-          `SELECT 
-            u.id, 
-            u.full_name, 
-            COALESCE(u.phone_number, u.mobile_number, u.normalized_mobile_number) AS phone_number, 
-            COALESCE(u.user_role, u.role) AS effective_role,
-            u.role,
-            u.user_role,
-            u.status, 
-            NULL AS counter_name,
-            u.created_at, 
-            u.last_login_at,
-            uca.center_id,
-            dc.name AS center_name,
-            dc.code AS center_code
-          FROM users u
-          LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
-          LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
-          WHERE u.organization_id = $1
-            AND COALESCE(u.user_role, u.role) NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
-          ORDER BY u.full_name ASC;`,
-          [organizationId]
-        )
-      );
+      let includeCounterName = true;
+      let includeLastLoginAt = true;
+      let result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          result = await db.query(buildStaffQuery(includeCounterName, includeLastLoginAt), [organizationId]);
+          break;
+        } catch (err: any) {
+          const msg = String(err?.message || '');
+          const isMissingCounter = includeCounterName && /counter_name/i.test(msg);
+          const isMissingLastLogin = includeLastLoginAt && /last_login_at/i.test(msg);
+          if ((err?.code === '42703' || isMissingCounter || isMissingLastLogin) && (isMissingCounter || isMissingLastLogin || attempt === 0)) {
+            if (isMissingCounter) includeCounterName = false;
+            if (isMissingLastLogin) includeLastLoginAt = false;
+            if (!isMissingCounter && !isMissingLastLogin) {
+              includeCounterName = false;
+              includeLastLoginAt = false;
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!result) {
+        result = await db.query(buildStaffQuery(false, false), [organizationId]);
+      }
 
       const staff = await Promise.all(
         result.rows.map(async (u: any) => {

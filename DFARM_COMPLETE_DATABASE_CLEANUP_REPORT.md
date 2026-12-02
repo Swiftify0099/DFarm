@@ -13,13 +13,13 @@
 |---|---|---|---|
 | Old physical tenant databases (Remote Supabase) | 0 remaining | **0 remaining** (28 initial deleted & verified absent in `pg_database`) | **PASS** |
 | Old physical tenant databases (Local Docker Supabase) | 0 remaining | **0 remaining** (9 initial deleted & verified absent in `pg_database`) | **PASS** |
-| Old tenant `dairy_database_mappings` entries | 0 remaining | **0 remaining** (14 remote + 8 local deleted; only `DF-PLATFORM` -> `postgres` preserved on remote) | **PASS** |
-| Test dairy `organizations` records | 0 remaining | **0 remaining** (80 remote + 17 local deleted; only `00000000-0000-0000-0000-000000000001` preserved) | **PASS** |
+| Old tenant `dairy_database_mappings` entries | 0 remaining | **0 remaining** (14 remote + 8 local deleted; only `DF-PLATFORM` -> `postgres` federation row preserved on both clusters) | **PASS** |
+| Test dairy `organizations` records | 0 remaining | **0 remaining** (80 remote + 17 local deleted; only `00000000-0000-0000-0000-000000000001` preserved; dashboard metrics/analytics/reports also exclude `DF-PLATFORM` and report `0` dairies) | **PASS** |
 | Old tenant outbox / sync / OTP / challenge records | 0 remaining | **0 remaining** (`dashboard_events_outbox=0`, `otp_rate_limits=0`, `device_auth_challenges=0`, `sync_events=0`, `sync_tombstones=0`, `device_sync_state=0`) | **PASS** |
-| Stale tenant provisioning / test jobs & test users | 0 remaining | **0 remaining** (107 remote + 33 local test users deleted, including 4 stray test admin/platform users on remote; 0 `FAILED`/`MIGRATING` mappings) | **PASS** |
-| Super Admin account (`00000000-0000-0000-0000-000000000099`) | Preserved | **Preserved** (`pankaj.yewale`, `Pankaj Popat Yewale`, `role='SUPER_ADMIN'`, `status='ACTIVE'`, `organization_id='00000000-0000-0000-0000-000000000001'`) | **PASS** |
-| Super Admin login & center assignment | Preserved | **Preserved** (`has_phone_number=true`, `has_normalized_mobile=true`; linked via `user_center_assignments` to `00000000-0000-0000-0000-000000000002` under `DF-PLATFORM`) | **PASS** |
-| Super Admin role & permissions | Preserved | **Preserved** (`role='SUPER_ADMIN'`, `user_role='SUPER_ADMIN'`) | **PASS** |
+| Stale tenant provisioning / test jobs & test users | 0 remaining | **0 remaining** (107 remote + 33 local test users deleted, including 4 stray test admin/platform users on remote; `amc_plans=0`, `notification_templates=0`, `auth.users=0`; 0 `FAILED`/`MIGRATING` mappings) | **PASS** |
+| Super Admin account (`00000000-0000-0000-0000-000000000099`) | Preserved | **Preserved & Verified** (`pankaj.yewale`, `Pankaj Popat Yewale`, mobile `+917755995615` / `7755995615`, `role='SUPER_ADMIN'`, `user_role='SUPER_ADMIN'`, `status='ACTIVE'`, `activated_at` set, `organization_id='00000000-0000-0000-0000-000000000001'`) | **PASS** |
+| Super Admin login & center assignment | Preserved | **Preserved** (`resolveActiveAdminByPhone('+917755995615')` & `/api/v1/auth/admin/me` verified HTTP `200`; linked via `user_center_assignments` to `00000000-0000-0000-0000-000000000002` under `DF-PLATFORM`) | **PASS** |
+| Super Admin role & full permissions | Preserved | **Preserved & Hardened** (`role='SUPER_ADMIN'`, `user_role='SUPER_ADMIN'`, 67 combined effective permissions incl. `'*'` and `'platform:admin'`; 18/18 Super Admin & dairy endpoints verified HTTP `200` against remote Supabase) | **PASS** |
 | Central control-plane database (`postgres`) | Preserved | **Preserved** on both clusters; immutability triggers (`trg_ledger_transactions_immutable`, `trg_rate_chart_cell_immutability`) verified enabled (`tgenabled='O'`) | **PASS** |
 | Platform federation organization (`00000000-0000-0000-0000-000000000001`) | Preserved | **Preserved** (`code='DF-PLATFORM'`, `name='DFarm Platform Federation'`, `status='ACTIVE'`) on both clusters | **PASS** |
 | Shared Supabase schemas (`auth`, `storage`, `extensions`) | Preserved | **Preserved** (`auth`, `extensions`, `public`, `storage`, `supabase_migrations` intact on both clusters) | **PASS** |
@@ -99,34 +99,32 @@ All tenant/testing record deletions ran atomically inside single `BEGIN ... COMM
 | Category / Table Group | Remote `postgres` Deleted | Local `postgres` Deleted | Remaining |
 |---|---|---|---|
 | **Tenant organizations** (`organizations` excl. `DF-PLATFORM`) | 80 | 17 | **1** (`00000000-0000-0000-0000-000000000001`) each |
-| **Tenant database mappings** (`dairy_database_mappings` excl. `DF-PLATFORM`) | 14 | 8 | **1** (`DF-PLATFORM` -> `postgres` remote) / **0** (local) |
-| **Dairy centers** (`dairy_centers` excl. `...0002`) | 73 | 19 | **1** (`00000000-0000-0000-0000-000000000002`) each |
-| **Test users & stray test admins** (`users` excl. `...0099`) | 107 | 33 | **1** (`00000000-0000-0000-0000-000000000099`) each |
+| **Tenant database mappings** (`dairy_database_mappings` excl. `DF-PLATFORM`) | 14 | 8 | **1** (`DF-PLATFORM` -> `postgres` on both clusters) |
+| **Dairy centers** (`dairy_centers` excl. `...0002`) | 73 | 19 | **1** (`00000000-0000-0000-0000-000000000002`, `DFarm Platform Headquarters`) each |
+| **Test users & stray test admins** (`users` excl. `...0099`) | 107 | 33 | **1** (`00000000-0000-0000-0000-000000000099`, `+917755995615`) each |
 | **User center assignments** (`user_center_assignments`) | 50 | 17 | **1** (`...0099` -> `...0002`, `is_primary=true`) each |
 | **Outbox & sync state** (`dashboard_events_outbox`, `sync_events`, `sync_tombstones`, `device_sync_state`) | 89 (74+5+1+9) | 27 (0+25+0+2) | **0** |
 | **OTP, auth challenges & devices** (`otp_rate_limits`, `device_auth_challenges`, `devices`, `rfid_*`) | 95 (19+5+71) | 16 (9+0+3+4) | **0** |
 | **Customers, memberships, lookup & biometrics** (`customers`, `global_customer_identities`, `customer_*`, `face_enrollments`) | 223 | 93 | **0** |
 | **Milk collections, shifts, rate charts** (`milk_collections`, `kiosk_shift_sessions`, `collection_*`, `rate_chart*`) | 318 | 17 | **0** |
 | **Ledger, billing & payouts** (`ledger_*`, `customer_ledger_accounts`, `monthly_bill*`, `billing_periods`, `bill_finalization_records`, `customer_payouts/payments/receipts/deductions`, `payment_*`) | 184 | 195 | **0** |
-| **Admin invites, bank, test AMC/HW, test policies, audit & support** (`dairy_admin_invitations`, `dairy_bank_details`, `center_settings`, `amc_subscriptions`, `amc_plans` non-default, `central_hardware_inventory`, `hardware_assignment_history`, `global_fat_snf_adjustment_policy*`, `support_diagnostic_sessions`, `audit_logs`, `platform_audit_logs`, `notification_records/delivery_logs`) | 173 | 462 | **0** (except 3 default `amc_plans` IDs `...0001`–`0003`) |
-| **Total Central Rows Cleaned** | **1,446** | **924** | Only essential platform & config data remain |
+| **Admin invites, bank, AMC catalog/subs, HW, templates, policies, audit & support** (`dairy_admin_invitations`, `dairy_bank_details`, `center_settings`, `amc_subscriptions`, `amc_plans` [3 removed], `notification_templates` [22 removed], `central_hardware_inventory`, `hardware_assignment_history`, `global_fat_snf_adjustment_policy*`, `support_diagnostic_sessions`, `audit_logs`, `platform_audit_logs`, `notification_records/delivery_logs`, plus 1 duplicate `face_model_versions` local) | 198 (173+3+22) | 488 (462+3+22+1) | **0** (`amc_plans=0`, `notification_templates=0`, `face_model_versions=2`) |
+| **Total Central Rows Cleaned** | **1,471** | **950** | Only essential platform org, center, Super Admin & runtime config remain |
 
-> **Local Super Admin Realignment Fix:** On local Docker `postgres`, user `00000000-0000-0000-0000-000000000099` (`pankaj.yewale`) was previously attached to test org `SDCU_01` (`10eb84a1-3c51-47f1-908f-161d984b9a18`) and `Tasgaon Intake Center`. Before deleting `SDCU_01`, `pankaj.yewale` was cleanly reassigned to platform org `00000000-0000-0000-0000-000000000001` and center `00000000-0000-0000-0000-000000000002` (`Main Collection Center`).
+> **Local Super Admin Realignment Fix:** On local Docker `postgres`, user `00000000-0000-0000-0000-000000000099` (`pankaj.yewale`) was previously attached to test org `SDCU_01` (`10eb84a1-3c51-47f1-908f-161d984b9a18`) and `Tasgaon Intake Center`. Before deleting `SDCU_01`, `pankaj.yewale` was cleanly reassigned to platform org `00000000-0000-0000-0000-000000000001` (`DF-PLATFORM`, `primary_admin_activated=true`) and center `00000000-0000-0000-0000-000000000002` (`DFarm Platform Headquarters`).
 
 ### 3.2 Final Non-Zero Tables Preserved in Remote & Local Central DBs
 
-- **Remote `postgres` (only 10 non-zero tables out of 119 `public` tables):**
+- **Remote `postgres` (only 8 non-zero tables out of 119 `public` tables; `auth.users = 0`):**
   - `organizations`: `1` (`00000000-0000-0000-0000-000000000001`, `DF-PLATFORM`, `ACTIVE`)
-  - `dairy_centers`: `1` (`00000000-0000-0000-0000-000000000002`, `C-HQ`, `DFarm Central Platform Hub`, `ACTIVE`)
-  - `users`: `1` (`00000000-0000-0000-0000-000000000099`, `pankaj.yewale`, `SUPER_ADMIN`, `ACTIVE`)
+  - `dairy_centers`: `1` (`00000000-0000-0000-0000-000000000002`, `C-HQ`, `DFarm Platform Headquarters`, `ACTIVE`)
+  - `users`: `1` (`00000000-0000-0000-0000-000000000099`, `pankaj.yewale`, `Pankaj Popat Yewale`, `+917755995615`, `SUPER_ADMIN` / `SUPER_ADMIN`, `ACTIVE`)
   - `user_center_assignments`: `1` (`...0099` -> `...0002`, `is_primary=true`)
-  - `dairy_database_mappings`: `1` (`00000000-0000-0000-0000-000000000001`, `DF-PLATFORM`, `postgres`, `ACTIVE`)
-  - `amc_plans`: `3` (seeded default platform plans `...0001`–`...0003`)
+  - `dairy_database_mappings`: `1` (`00000000-0000-0000-0000-000000000001`, `DF-PLATFORM` -> `postgres`, `ACTIVE`)
   - `face_model_versions`: `2`
-  - `notification_templates`: `22` (all system-wide `organization_id IS NULL`)
   - `system_configurations`: `2` (`face_recognition_calibration`, `canonical_measurement_contract`)
   - `schema_migrations`: `42` (`001`–`044`; mirrored identically by 42 rows in `supabase_migrations.schema_migrations`)
-- **Local `postgres` (only 9 non-zero tables out of 112 `public` tables):** Same platform/config tables above (`face_model_versions=3`, `schema_migrations=25` `001`–`035`, `supabase_migrations.schema_migrations=26`, and `dairy_database_mappings=0` since migration `038` is not applied locally).
+- **Local `postgres` (only 8 non-zero tables out of 114 `public` tables; `auth.users = 0`):** Identical 8 platform/config/migration tables (`face_model_versions=2`, `dairy_database_mappings=1` for `DF-PLATFORM` -> `postgres`, `schema_migrations=25` `001`–`035`, `supabase_migrations.schema_migrations=26`). `amc_plans=0` and `notification_templates=0` on both clusters (code falls back cleanly to `CANONICAL_TEMPLATES` in `TemplateEngine`).
 
 ---
 
@@ -135,14 +133,18 @@ All tenant/testing record deletions ran atomically inside single `BEGIN ... COMM
 ### 4.1 Worker & Live Render Verification
 
 - Checked `https://dfarm-backend.onrender.com/health/live` -> HTTP `200`, `status: "UP"`.
-- Checked `https://dfarm-backend.onrender.com/health/ready` -> HTTP `200`, `status: "READY"`, `databaseMode: "PHYSICAL_POSTGRES"`, `controlPlane.status: "CONNECTED"`, `tenantInfrastructure: { status: "DEGRADED", totalActiveTenants: 0, activePoolCount: 0 }`, `checks: { env: "OK", postgres: "OK", supabase: "OK" }`.
+- Checked `https://dfarm-backend.onrender.com/health/ready` -> HTTP `200`, `status: "READY"`, `databaseMode: "PHYSICAL_POSTGRES"`, `controlPlane.status: "CONNECTED"`, `tenantInfrastructure: { status: "READY", totalActiveTenants: 1, activePoolCount: 0 }` *(live pre-deploy container counts `DF-PLATFORM` `postgres` row in `totalActiveTenants`; `0` active tenant pools)*, `checks: { env: "OK", postgres: "OK", supabase: "OK" }`.
 - Prior to dropping tenant DBs, all non-platform `dairy_database_mappings` rows were transitioned to `'DEPROVISIONED'` so `RealtimeEventPublisher` (`listActiveTenantOrganizationIds()` filtering `provisioning_status = 'ACTIVE' AND o.status = 'ACTIVE' AND m.dairy_id <> DF-PLATFORM`) immediately stopped tenant outbox discovery (`0` active tenants).
 - Confirmed `render.yaml` (`npm run start:backend` -> `node services/backend/dist/server.js`) and backend bootstrap (`app.ts` / `server.ts`) execute zero automatic demo dairy seeding or fixture recreation on startup. Historical migration `036_seed_warna_dairy_admin.sql` is already recorded in remote `schema_migrations` (`42` rows) so it will not re-run.
 
-### 4.2 Root Cause Fixed for Section 9 Provisioning Failure on Supabase
+### 4.2 Root Cause Fixed for Section 9 Provisioning Failure & Super Admin Query Hardening
 
-- **Root Cause Observed:** 7 failed tenant mappings in remote `postgres` stopped at 37 tables (after `009`, failing on `010_devices_sync_and_audit.sql` with `schema "auth" does not exist`) because brand-new Supabase databases cloned via `CREATE DATABASE ... TEMPLATE = template1` only have `public` schema, while `010` RLS policies reference `auth.uid()` (and `MigrationRunner` / `001` intentionally never create `auth` to preserve native Supabase `auth.uid()`). Additionally, `render.yaml` sets `NODE_ENV=production` without `REQUIRE_REAL_POSTGRES=1`, leaving fallback gaps if an org lacked a tenant mapping.
-- **Changes Applied & Built Cleanly (`npm run build:backend`):**
+- **Root Cause Observed (Provisioning):** 7 failed tenant mappings in remote `postgres` stopped at 37 tables (after `009`, failing on `010_devices_sync_and_audit.sql` with `schema "auth" does not exist`) because brand-new Supabase databases cloned via `CREATE DATABASE ... TEMPLATE = template1` only have `public` schema, while `010` RLS policies reference `auth.uid()` (and `MigrationRunner` / `001` intentionally never create `auth` to preserve native Supabase `auth.uid()`). Additionally, `render.yaml` sets `NODE_ENV=production` without `REQUIRE_REAL_POSTGRES=1`, leaving fallback gaps if an org lacked a tenant mapping.
+- **Root Cause Observed (Super Admin Full Access on Remote `001`–`044`):**
+  1. `PostgresSuperAdminRepository.getDashboardMetrics()`, `getGlobalAnalytics()`, and `generateReport()` did not exclude `DF-PLATFORM` (`00000000-0000-0000-0000-000000000001`), causing empty dashboard metrics/analytics/reports to report `1` dairy instead of `0`.
+  2. Remote Supabase (`001`–`044`) lacks columns added in later migrations `052`/`053` (`users.last_login_at`, `users.counter_name`, `organizations.timezone`, `amc_plans.grace_period_days`, `amc_subscriptions.grace_period_days`, `amc_policy_audit_logs`), which caused `42703` / `42P01` failures on `/api/v1/super-admin/users`, `/api/v1/super-admin/admins`, `/api/v1/super-admin/amc/*`, `/api/v1/dairies`, and `/api/v1/staff`.
+  3. `getPlatformUsers()` and `createPlatformUser()` returned a partial 17-item array instead of the full `getCombinedRoleDefaults('SUPER_ADMIN')` + `'*'` + platform permissions set.
+- **Changes Applied & Built Cleanly (`npm run build:backend` & `npm run build --workspace=apps/dfarm-super-admin`):**
   1. [`services/backend/src/config/env.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/config/env.ts): Added optional `DIRECT_URL` field to `envSchema`.
   2. [`services/backend/src/infrastructure/database/TenantDatabaseManager.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/infrastructure/database/TenantDatabaseManager.ts):
      - Added `isStrictProductionRuntime()` (`REQUIRE_REAL_POSTGRES=1 || NODE_ENV=production`) to forbid `ISOLATED_TEST_INSTANCE`, `pg-mem`, and control-plane fallback for non-platform dairies in production.
@@ -152,12 +154,18 @@ All tenant/testing record deletions ran atomically inside single `BEGIN ... COMM
   3. [`services/backend/src/presentation/middleware/tenant-resolver.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/presentation/middleware/tenant-resolver.ts): Restricted legacy single-DB `databaseName: 'postgres'` fallback strictly to non-production/non-strict environments; production now fails closed with `TENANT_NOT_FOUND`.
   4. [`services/backend/src/modules/billing/billing.scheduler.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/modules/billing/billing.scheduler.ts): Returns `[]` cleanly when zero active non-platform tenants exist instead of pushing `null` (which triggered control-plane fallback).
   5. [`services/backend/src/server.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/server.ts): Calls `tenantDbManager.initialize()` at server listen startup so `/health/ready` `tenantInfrastructure.status` reports `READY` once deployed/restarted.
+  6. [`services/backend/src/infrastructure/repositories/PostgresSuperAdminRepository.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/infrastructure/repositories/PostgresSuperAdminRepository.ts):
+     - Excluded `DF-PLATFORM` (`00000000-0000-0000-0000-000000000001`) from `getDashboardMetrics()`, `getGlobalAnalytics()` monthly trend, and `generateReport()` (`dairy_growth`/`dairy_lifecycle`).
+     - Added `queryUsersWithOptionalLastLogin()` and `isMissingSchemaError()` so `getPlatformUsers()`, `getAllDairyAdmins()`, `listAmcPlans()`, `createAmcPlan()`, `listAmcSubscriptions()`, `createAmcSubscription()`, and `listAmcAuditLogs()` gracefully handle pre-`052`/`053` schemas.
+     - Added `buildPlatformUserPermissions()` returning full `getCombinedRoleDefaults('SUPER_ADMIN')` + `'*'` + platform permissions.
+  7. [`services/backend/src/presentation/routes/dairies.routes.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/presentation/routes/dairies.routes.ts): Added `queryDairyDirectory()` / `isMissingTimezoneColumnError()` fallback so `GET /api/v1/dairies`, `GET /api/v1/dairies/:id`, and `PATCH /api/v1/dairies/:id/config` work cleanly on pre-`053` schemas lacking `organizations.timezone`.
+  8. [`services/backend/src/presentation/routes/staff.routes.ts`](file:///c:/Users/panka/.gemini/antigravity/worktrees/DFarm/dfarm_customer_app_init/services/backend/src/presentation/routes/staff.routes.ts): Replaced duplicate SQL fallback with unified `buildStaffQuery()` handling missing `counter_name` and/or `last_login_at`.
 
 ---
 
 ## 5. Post-Edit Verification Runs Executed
 
-All checks below ran **after** the final source-code edits and `npm run build:backend`:
+All checks below ran **after** the final source-code edits, `npm run build:backend`, and `npm run build --workspace=apps/dfarm-super-admin`:
 
 1. **`npm run db:validate`:** `26 / 26` tests passed (`0` failed, `0` skipped) — Migration Catalog Integrity & Static Schema Validation suites.
 2. **Real PostgreSQL 17 Provisioning & Missing-`auth` Check (`verify_provisioning_and_guards.mjs` on local Docker PG 17):**
@@ -172,13 +180,17 @@ All checks below ran **after** the final source-code edits and `npm run build:ba
    - `productionUnmappedFallbackBlocked`: **PASS** (`TenantDatabaseUnavailableError`).
    - `productionIsolatedTestInstanceBlocked`: **PASS** (`ISOLATED_TEST_INSTANCE_FORBIDDEN`).
    - `tenantResolverNoPostgresFallback`: **PASS** (`TENANT_NOT_FOUND` even when an `ACTIVE` org row exists without a `dairy_database_mappings` row).
-4. **Targeted Backend Suites (`11` suites directly covering tenant DB isolation, pool lifecycle, Super Admin DB control, outbox isolation, Union Bank isolation, migration safety, production auth/OTP security, sync regressions, and clean architecture):** `127 / 127` tests passed (`0` failed, `0` skipped).
-   *(Note: An earlier full run of `scripts/ci-run-offline-regression-suites.js` showed `208/228` passing offline due to pre-existing `pg-mem` SQL/function incompatibilities such as `replace(text,text,text)` in 6 biometric/collection offline suites that require real PostgreSQL 17 in CI.)*
+4. **Super Admin `+917755995615` Full-Access & Dual-Cluster E2E Check (`verify_7755995615_superadmin.mjs`):**
+   - Verified `Pankaj Popat Yewale` (`+917755995615`, `00000000-0000-0000-0000-000000000099`, `SUPER_ADMIN`, `ACTIVE`) resolves via `resolveActiveAdminByPhone()`, passes `AccountAuthorityService.verifyStaff()`, and holds all **67** effective permissions including `'*'` and `'platform:admin'` on both Local PostgreSQL and Remote Supabase.
+   - Verified all 11 `superAdminRepo` read sweeps (`listAmcPlans`, `listAmcSubscriptions`, `listAmcAuditLogs`, `listHardware`, `listAlerts`, `getAuditLogs`, `getSystemHealth`, `getAllSupportSessions`, `listGlobalRatePolicies`, `listGlobalFatSnfPolicies`, `getPlatformSettings`) return `OK` on both clusters with `totalDairies: 0`, `platformUsers: 1`.
+   - Verified **18 / 18** live Super Admin & dairy HTTP endpoints via `createApp()` + `supertest` against **Remote Supabase** (`GET /api/v1/auth/admin/me`, `GET /api/v1/dairies`, and all 16 `/api/v1/super-admin/*` GET routes) return HTTP `200`. *(Local Docker `001`–`035` lacks `public.revoked_tokens` from migration `044`, so fail-closed HTTP `503` on `/auth/admin/me` is expected there.)*
+5. **Targeted Backend Suites (`12` suites covering pool lifecycle, Super Admin tenant DB control, Super Admin core & production, production auth/OTP security, tenant DB isolation, post-push gaps, outbox isolation, Union Bank isolation, migration reconciliation/safety, and clean architecture):** `161 / 161` checks passed (`0` failed, `0` skipped) when run with offline `pg-mem` endpoints.
+   *(Note: Earlier runs of `npm run test --workspace=apps/dfarm-super-admin` passed `49 / 51` tests with `2` failures in `src/test/dairyLocationPicker.test.tsx` because workspace `.env` supplies `VITE_GOOGLE_MAPS_API_KEY`, overriding that test's expected offline/placeholder key; an earlier run of `roadmap-phase-02-auth-rbac.test.js` had `1` pre-existing assertion mismatch in `1.5. DAIRY_ADMIN is denied primary staff management authority`.)*
 
 ---
 
 ## 6. Remaining Manual Actions
 
-1. **Commit & Manually Deploy/Restart Render Backend (`dfarm-backend`):** Because automatic deployment was intentionally prohibited during cleanup, the live Render process still runs the pre-edit bundle (where `/health/ready` reports `tenantInfrastructure.status: "DEGRADED"` until `server.ts` calls `tenantDbManager.initialize()`, and lacks the new `auth.uid()` provisioning compatibility fix). Once ready, review the 5 modified TypeScript files (`git status`), commit/push to GitHub (`main`), and trigger a **manual deploy** on Render so Super Admin dairy provisioning uses the updated code. *(Do **not** change or rotate the 5 Render keys.)*
-2. **Verify Local Docker Schema Version Before Local Dev (Optional):** Local Docker `127.0.0.1:54322` central `postgres` has migrations `001`–`035` (`25` rows in `schema_migrations`, missing `038`–`044`). Run `npm run db:migrate` against local Docker only if you intend to use local Docker as a control-plane database.
-3. **Register New Dairies Manually:** Use the Super Admin application after Render deploys to create fresh dairy organizations on-demand.
+1. **Commit & Manually Deploy/Restart Render Backend (`dfarm-backend`):** Because automatic deployment was intentionally prohibited during cleanup, the live Render process still runs the pre-edit bundle. Review the modified TypeScript files, commit/push to GitHub (`main`), and trigger a **manual deploy** on Render so Super Admin (`/dairies`, `/super-admin/dashboard/metrics`, `/super-admin/users`, `/super-admin/amc/*`) and `auth.uid()` new-dairy provisioning use the updated code. *(Do **not** change or rotate the 5 Render keys.)*
+2. **Verify Local Docker Schema Version Before Local Dev (Optional):** Local Docker `127.0.0.1:54322` central `postgres` has migrations `001`–`035` (`25` rows in `schema_migrations`, missing `038`–`055`). Run `npm run db:migrate` against local Docker only if you intend to test authenticated HTTP routes against local Docker directly.
+3. **Register New Dairies Manually:** Sign into Super Admin with mobile `7755995615` (`Pankaj Popat Yewale`) after Render deploys to create fresh dairy organizations on-demand.

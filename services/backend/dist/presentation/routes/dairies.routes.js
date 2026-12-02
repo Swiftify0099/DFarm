@@ -164,7 +164,8 @@ function getInvitationStateFailure(invitation) {
     }
     return null;
 }
-const DAIRY_DIRECTORY_SELECT = `
+function buildDairyDirectorySelect(includeTimezone) {
+    return `
   SELECT 
     o.id,
     o.code,
@@ -185,7 +186,7 @@ const DAIRY_DIRECTORY_SELECT = `
     o.country,
     o.business_phone,
     o.business_email,
-    o.timezone,
+    ${includeTimezone ? 'o.timezone' : `'Asia/Kolkata' AS timezone`},
     o.created_at,
     o.updated_at,
     u.id AS primary_admin_id,
@@ -201,6 +202,23 @@ const DAIRY_DIRECTORY_SELECT = `
   )
   LEFT JOIN dairy_database_mappings ddm ON ddm.dairy_id = o.id
 `;
+}
+function isMissingTimezoneColumnError(err) {
+    const anyErr = err;
+    const code = String(anyErr?.code || '');
+    const msg = `${anyErr?.name || ''} ${anyErr?.message || ''}`;
+    return (code === '42703' || /ColumnNotFound|does not exist/i.test(msg)) && /timezone/i.test(msg);
+}
+async function queryDairyDirectory(whereAndOrderClause, params) {
+    try {
+        return await db.query(`${buildDairyDirectorySelect(true)}\n${whereAndOrderClause}`, params);
+    }
+    catch (err) {
+        if (!isMissingTimezoneColumnError(err))
+            throw err;
+        return db.query(`${buildDairyDirectorySelect(false)}\n${whereAndOrderClause}`, params);
+    }
+}
 function mapOrganizationRowToDairyDto(row) {
     const memMapping = tenantDbManager.getTenantMapping(row.id);
     const provisioningStatus = row.mapping_provisioning_status || memMapping?.provisioningStatus || 'PENDING';
@@ -670,12 +688,8 @@ router.get('/', authenticate, authorizeRoles('SUPER_ADMIN', 'PLATFORM_OPERATOR')
         const stateFilter = typeof req.query['state'] === 'string' ? req.query['state'].trim() : 'all';
         let rows;
         try {
-            const sql = `
-        ${DAIRY_DIRECTORY_SELECT}
-        WHERE o.id <> $1 AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
-        ORDER BY o.created_at DESC;
-      `;
-            const result = await db.query(sql, [PLATFORM_FEDERATION_ORG_ID]);
+            const result = await queryDairyDirectory(`WHERE o.id <> $1 AND UPPER(COALESCE(o.code, '')) <> 'DF-PLATFORM'
+         ORDER BY o.created_at DESC;`, [PLATFORM_FEDERATION_ORG_ID]);
             rows = result.rows;
         }
         catch (err) {
@@ -734,12 +748,8 @@ router.get('/:id', authenticate, async (req, res, next) => {
         }
         let result;
         try {
-            const sql = `
-        ${DAIRY_DIRECTORY_SELECT}
-        WHERE o.id::text = $1 OR o.code = $1
-        LIMIT 1;
-      `;
-            result = await db.query(sql, [dairyId]);
+            result = await queryDairyDirectory(`WHERE o.id::text = $1 OR o.code = $1
+         LIMIT 1;`, [dairyId]);
         }
         catch (err) {
             throw wrapDbUnavailableError(err, 'dairy lookup');
@@ -799,14 +809,28 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : null;
         const businessPhone = typeof body.businessPhone === 'string' && body.businessPhone.trim() ? body.businessPhone.trim() : null;
         const businessEmail = typeof body.businessEmail === 'string' && body.businessEmail.trim() ? body.businessEmail.trim() : null;
-        const updRes = await db.query(`UPDATE organizations
-         SET timezone = COALESCE($2, timezone),
-             name = COALESCE($3, name),
-             business_phone = COALESCE($4, business_phone),
-             business_email = COALESCE($5, business_email),
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING id;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+        let updRes;
+        try {
+            updRes = await db.query(`UPDATE organizations
+           SET timezone = COALESCE($2, timezone),
+               name = COALESCE($3, name),
+               business_phone = COALESCE($4, business_phone),
+               business_email = COALESCE($5, business_email),
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING id;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+        }
+        catch (err) {
+            if (!isMissingTimezoneColumnError(err))
+                throw err;
+            updRes = await db.query(`UPDATE organizations
+           SET name = COALESCE($2, name),
+               business_phone = COALESCE($3, business_phone),
+               business_email = COALESCE($4, business_email),
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING id;`, [dairyId, name, businessPhone, businessEmail]);
+        }
         if (updRes.rows.length === 0) {
             res.status(404).json({ success: false, error: `Dairy "${dairyId}" not found.` });
             return;
@@ -814,18 +838,30 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
         // Mirror supported profile/timezone changes into dedicated tenant DB if provisioned
         try {
             const tenantDb = await tenantDbManager.getStrictTenantDb(dairyId);
-            await tenantDb.query(`UPDATE organizations
-           SET timezone = COALESCE($2, timezone),
-               name = COALESCE($3, name),
-               business_phone = COALESCE($4, business_phone),
-               business_email = COALESCE($5, business_email),
-               updated_at = NOW()
-           WHERE id = $1;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+            try {
+                await tenantDb.query(`UPDATE organizations
+             SET timezone = COALESCE($2, timezone),
+                 name = COALESCE($3, name),
+                 business_phone = COALESCE($4, business_phone),
+                 business_email = COALESCE($5, business_email),
+                 updated_at = NOW()
+             WHERE id = $1;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+            }
+            catch (err) {
+                if (!isMissingTimezoneColumnError(err))
+                    throw err;
+                await tenantDb.query(`UPDATE organizations
+             SET name = COALESCE($2, name),
+                 business_phone = COALESCE($3, business_phone),
+                 business_email = COALESCE($4, business_email),
+                 updated_at = NOW()
+             WHERE id = $1;`, [dairyId, name, businessPhone, businessEmail]);
+            }
         }
         catch {
             // Control-plane persistence already succeeded cleanly
         }
-        const refreshed = await db.query(`${DAIRY_DIRECTORY_SELECT} WHERE o.id = $1 LIMIT 1;`, [dairyId]);
+        const refreshed = await queryDairyDirectory(`WHERE o.id = $1 LIMIT 1;`, [dairyId]);
         res.json({
             success: true,
             data: refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone },

@@ -4,6 +4,7 @@ import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { logger } from '../../shared/logger/index.js';
 import { AppError } from '../../shared/errors/app-error.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
+import { getCombinedRoleDefaults } from '../../application/services/PermissionService.js';
 import type { AmcCollectionExpiryPolicy, AmcDairyAdminExpiryPolicy } from '@dfarm/shared-types';
 
 export interface PlatformAuditLogParams {
@@ -82,14 +83,15 @@ export class PostgresSuperAdminRepository {
     openAlertsCount: number;
     criticalAlertsCount: number;
   }> {
-    // 1. Authoritative Dairy Counts
+    // 1. Authoritative Dairy Counts (exclude platform federation org)
     const dairyRes = await db.query(`
       SELECT 
         COUNT(*) AS total_dairies,
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_dairies,
         COUNT(CASE WHEN status = 'SUSPENDED' THEN 1 END) AS suspended_dairies,
         COUNT(CASE WHEN status IN ('PENDING', 'DRAFT_ONBOARDING', 'PROVISIONING') THEN 1 END) AS pending_dairies
-      FROM organizations;
+      FROM organizations
+      WHERE id != '00000000-0000-0000-0000-000000000001';
     `).catch(() => ({ rows: [{}] }));
     const dStats = dairyRes.rows[0] || {};
 
@@ -194,7 +196,7 @@ export class PostgresSuperAdminRepository {
     geographicDistribution: Array<{ state: string; count: number; activeCount: number }>;
     syncLatencyTrend: Array<{ time: string; averageLatencyMs: number; healthyNodesPct: number }>;
   }> {
-    // 1. Monthly Onboarding Trend
+    // 1. Monthly Onboarding Trend (exclude platform federation org)
     const trendRes = await db.query(`
       SELECT 
         to_char(created_at, 'Mon YYYY') AS month_label,
@@ -202,6 +204,7 @@ export class PostgresSuperAdminRepository {
         COUNT(*) AS new_dairies,
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS activated_dairies
       FROM organizations
+      WHERE id != '00000000-0000-0000-0000-000000000001'
       GROUP BY month_label, month_sort
       ORDER BY month_sort ASC
       LIMIT 12;
@@ -595,15 +598,33 @@ export class PostgresSuperAdminRepository {
     }
   }
 
+  private isMissingSchemaError(err: any): boolean {
+    const code = String(err?.code || '');
+    const msg = `${err?.name || ''} ${err?.message || ''}`;
+    return code === '42703' || code === '42P01' || /does not exist|ColumnNotFound|RelationNotFound/i.test(msg);
+  }
+
   public async listAmcPlans(): Promise<any[]> {
-    const res = await db.query(`
-      SELECT id, name, duration_months, price_inr, description, is_active,
-             grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
-             created_at, updated_at
+    const fallbackSql = `
+      SELECT id, name, duration_months, price_inr, description, is_active, created_at
       FROM amc_plans
       WHERE is_active = TRUE
       ORDER BY price_inr ASC;
-    `);
+    `;
+    let res;
+    try {
+      res = await db.query(`
+        SELECT id, name, duration_months, price_inr, description, is_active,
+               grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+               created_at, updated_at
+        FROM amc_plans
+        WHERE is_active = TRUE
+        ORDER BY price_inr ASC;
+      `);
+    } catch (err: any) {
+      if (!this.isMissingSchemaError(err)) throw err;
+      res = await db.query(fallbackSql);
+    }
 
     return res.rows.map((r: any) => ({
       id: r.id,
@@ -626,25 +647,43 @@ export class PostgresSuperAdminRepository {
     const collectionExpiryPolicy = params.collectionExpiryPolicy || 'ALLOW_WITH_WARNING';
     const dairyAdminExpiryPolicy = params.dairyAdminExpiryPolicy || 'ALLOW_WITH_WARNING';
 
-    const res = await db.query(`
-      INSERT INTO amc_plans (
-        id, name, duration_months, price_inr, description, is_active,
-        grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
-        created_at, updated_at
-      )
-      VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8, $9, NOW(), NOW())
-      RETURNING *;
-    `, [
-      id,
-      params.name.trim(),
-      params.durationMonths,
-      params.priceInr,
-      params.description || null,
-      gracePeriodDays,
-      renewalWarningDays,
-      collectionExpiryPolicy,
-      dairyAdminExpiryPolicy,
-    ]);
+    let res;
+    try {
+      res = await db.query(`
+        INSERT INTO amc_plans (
+          id, name, duration_months, price_inr, description, is_active,
+          grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+          created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8, $9, NOW(), NOW())
+        RETURNING *;
+      `, [
+        id,
+        params.name.trim(),
+        params.durationMonths,
+        params.priceInr,
+        params.description || null,
+        gracePeriodDays,
+        renewalWarningDays,
+        collectionExpiryPolicy,
+        dairyAdminExpiryPolicy,
+      ]);
+    } catch (err: any) {
+      if (!this.isMissingSchemaError(err)) throw err;
+      res = await db.query(`
+        INSERT INTO amc_plans (
+          id, name, duration_months, price_inr, description, is_active, created_at
+        )
+        VALUES ($1, $2, $3, $4, $5, TRUE, NOW())
+        RETURNING *;
+      `, [
+        id,
+        params.name.trim(),
+        params.durationMonths,
+        params.priceInr,
+        params.description || null,
+      ]);
+    }
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
@@ -777,8 +816,28 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY s.expiry_date DESC;
     `;
+    const fallbackQuery = `
+      SELECT 
+        s.id, s.dairy_id, s.plan_id, s.start_date, s.expiry_date,
+        s.status, s.payment_status, s.razorpay_order_id, s.razorpay_payment_id,
+        s.amount_paid, s.activated_at, s.created_at,
+        p.name AS plan_name, p.duration_months, p.price_inr AS plan_price,
+        o.name AS dairy_name, o.code AS dairy_code,
+        o.status AS org_status
+      FROM amc_subscriptions s
+      JOIN amc_plans p ON p.id = s.plan_id
+      JOIN organizations o ON o.id = s.dairy_id
+      ${whereClause}
+      ORDER BY s.expiry_date DESC;
+    `;
 
-    const res = await db.query(query, values);
+    let res;
+    try {
+      res = await db.query(query, values);
+    } catch (err: any) {
+      if (!this.isMissingSchemaError(err)) throw err;
+      res = await db.query(fallbackQuery, values);
+    }
 
     return res.rows.map((r: any) => {
       const entitlement = amcEntitlementService.computeEntitlementFromRow({
@@ -846,26 +905,45 @@ export class PostgresSuperAdminRepository {
     const collPolicy = params.collectionExpiryPolicy || plan.collection_expiry_policy || 'ALLOW_WITH_WARNING';
     const adminPolicy = params.dairyAdminExpiryPolicy || plan.dairy_admin_expiry_policy || 'ALLOW_WITH_WARNING';
 
-    await db.query(`
-      INSERT INTO amc_subscriptions (
-        id, dairy_id, plan_id, start_date, expiry_date,
-        status, payment_status, razorpay_order_id, amount_paid,
-        grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
-        created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, $8, $9, $10, $11, NOW(), NOW());
-    `, [
-      subId,
-      params.dairyId,
-      params.planId,
-      startDate.toISOString().slice(0, 10),
-      expiryDate.toISOString().slice(0, 10),
-      razorpayOrderId,
-      plan.price_inr,
-      graceDays,
-      warnDays,
-      collPolicy,
-      adminPolicy,
-    ]);
+    try {
+      await db.query(`
+        INSERT INTO amc_subscriptions (
+          id, dairy_id, plan_id, start_date, expiry_date,
+          status, payment_status, razorpay_order_id, amount_paid,
+          grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, $8, $9, $10, $11, NOW(), NOW());
+      `, [
+        subId,
+        params.dairyId,
+        params.planId,
+        startDate.toISOString().slice(0, 10),
+        expiryDate.toISOString().slice(0, 10),
+        razorpayOrderId,
+        plan.price_inr,
+        graceDays,
+        warnDays,
+        collPolicy,
+        adminPolicy,
+      ]);
+    } catch (err: any) {
+      if (!this.isMissingSchemaError(err)) throw err;
+      await db.query(`
+        INSERT INTO amc_subscriptions (
+          id, dairy_id, plan_id, start_date, expiry_date,
+          status, payment_status, razorpay_order_id, amount_paid,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, NOW(), NOW());
+      `, [
+        subId,
+        params.dairyId,
+        params.planId,
+        startDate.toISOString().slice(0, 10),
+        expiryDate.toISOString().slice(0, 10),
+        razorpayOrderId,
+        plan.price_inr,
+      ]);
+    }
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
@@ -1178,15 +1256,21 @@ export class PostgresSuperAdminRepository {
       params.push(dairyId);
       whereClause = `WHERE a.dairy_id = $1`;
     }
-    const res = await db.query(
-      `SELECT a.*, o.name AS dairy_name, o.code AS dairy_code
-       FROM amc_policy_audit_logs a
-       LEFT JOIN organizations o ON o.id = a.dairy_id
-       ${whereClause}
-       ORDER BY a.created_at DESC
-       LIMIT 200;`,
-      params
-    );
+    let res;
+    try {
+      res = await db.query(
+        `SELECT a.*, o.name AS dairy_name, o.code AS dairy_code
+         FROM amc_policy_audit_logs a
+         LEFT JOIN organizations o ON o.id = a.dairy_id
+         ${whereClause}
+         ORDER BY a.created_at DESC
+         LIMIT 200;`,
+        params
+      );
+    } catch (err: any) {
+      if (this.isMissingSchemaError(err)) return [];
+      throw err;
+    }
     return res.rows.map((r: any) => ({
       id: r.id,
       subscriptionId: r.subscription_id,
@@ -1367,10 +1451,11 @@ export class PostgresSuperAdminRepository {
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const sql = `
+    const res = await this.queryUsersWithOptionalLastLogin(
+      (includeLastLogin) => `
       SELECT 
         u.id, u.organization_id, u.full_name, u.email, COALESCE(u.mobile_number, u.phone_number) AS mobile,
-        u.status, u.created_at, u.activated_at, u.last_login_at,
+        u.status, u.created_at, u.activated_at, ${includeLastLogin ? 'u.last_login_at' : 'NULL::timestamptz AS last_login_at'},
         o.name AS dairy_name, o.code AS dairy_code,
         i.created_at AS invitation_sent_at, i.expires_at AS invitation_expires_at,
         i.delivery_provider AS invitation_channel
@@ -1385,9 +1470,9 @@ export class PostgresSuperAdminRepository {
       )
       ${whereClause}
       ORDER BY u.created_at DESC;
-    `;
-
-    const res = await db.query(sql, values);
+    `,
+      values
+    );
     return res.rows.map((r: any) => {
       const isActive = (r.status || '').toUpperCase() === 'ACTIVE';
       return {
@@ -1524,13 +1609,55 @@ export class PostgresSuperAdminRepository {
   // ============================================================================
   // 9. Platform Operators & Users
   // ============================================================================
+  private async queryUsersWithOptionalLastLogin(
+    buildSql: (includeLastLogin: boolean) => string,
+    params: unknown[] = []
+  ) {
+    try {
+      return await db.query(buildSql(true), params);
+    } catch (err: any) {
+      if (err?.code === '42703' || /last_login_at/i.test(err?.message || '')) {
+        return db.query(buildSql(false), params);
+      }
+      throw err;
+    }
+  }
+
+  private buildPlatformUserPermissions(role: string): string[] {
+    if (role === 'SUPER_ADMIN') {
+      return Array.from(
+        new Set([
+          ...getCombinedRoleDefaults('SUPER_ADMIN'),
+          '*',
+          'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
+          'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
+          'audit:read', 'system:monitor', 'monitoring:read', 'alerts:manage',
+          'reports:read', 'reports:platform_read', 'support:access', 'platform:admin',
+          'policies:read', 'policies:manage', 'hardware:read', 'hardware:manage',
+          'amc:read', 'amc:manage',
+        ])
+      );
+    }
+
+    return Array.from(
+      new Set([
+        ...getCombinedRoleDefaults('PLATFORM_OPERATOR'),
+        'system:monitor', 'alerts:read', 'alerts:acknowledge', 'alerts:resolve',
+        'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
+        'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
+      ])
+    );
+  }
+
   public async getPlatformUsers(): Promise<any[]> {
-    const res = await db.query(`
-      SELECT id, full_name, email, COALESCE(mobile_number, phone_number) AS mobile, role, user_role, status, created_at, last_login_at
+    const res = await this.queryUsersWithOptionalLastLogin(
+      (includeLastLogin) => `
+      SELECT id, full_name, email, COALESCE(mobile_number, phone_number) AS mobile, role, user_role, status, created_at, ${includeLastLogin ? 'last_login_at' : 'NULL::timestamptz AS last_login_at'}
       FROM users
       WHERE role IN ('SUPER_ADMIN', 'PLATFORM_OPERATOR', 'ADMIN') OR user_role IN ('SUPER_ADMIN', 'PLATFORM_OPERATOR')
       ORDER BY created_at ASC;
-    `);
+    `
+    );
 
     if (res.rows.length === 0) {
       return [];
@@ -1545,18 +1672,7 @@ export class PostgresSuperAdminRepository {
         email: r.email || '',
         role: effectiveRole,
         roleTitle: effectiveRole === 'SUPER_ADMIN' ? 'Chief Platform Administrator' : 'Platform Operations Engineer',
-        permissions: effectiveRole === 'SUPER_ADMIN'
-          ? [
-              'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
-              'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
-              'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-              'support:access', 'platform:admin', 'policies:manage', 'hardware:manage', 'amc:manage',
-            ]
-          : [
-              'system:monitor', 'alerts:read', 'alerts:acknowledge', 'alerts:resolve',
-              'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
-              'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
-            ],
+        permissions: this.buildPlatformUserPermissions(effectiveRole),
         status: (r.status || 'ACTIVE').toLowerCase(),
         createdAt: r.created_at?.toISOString?.() || r.created_at,
         lastLoginAt: r.last_login_at?.toISOString?.() || r.last_login_at || null,
@@ -1575,18 +1691,7 @@ export class PostgresSuperAdminRepository {
     const normalizedMobile = `+91${cleanDigits}`;
     const username = `platform_${cleanDigits}_${userId.slice(0, 6)}`;
 
-    const permissions = params.role === 'SUPER_ADMIN'
-      ? [
-          'dairies:read', 'dairies:create', 'dairies:manage', 'dairies:suspend',
-          'dairies:reactivate', 'admins:read', 'admins:manage', 'admins:transfer',
-          'audit:read', 'system:monitor', 'alerts:manage', 'reports:read',
-          'support:access', 'platform:admin', 'policies:manage', 'hardware:manage', 'amc:manage',
-        ]
-      : [
-          'system:monitor', 'alerts:read', 'alerts:acknowledge', 'alerts:resolve',
-          'hardware:read', 'audit:read', 'reports:read', 'dairies:read', 'admins:read',
-          'policies:rate_read', 'policies:fat_snf_read', 'support:access_readonly',
-        ];
+    const permissions = this.buildPlatformUserPermissions(params.role);
 
     await db.query(
       `INSERT INTO users (id, username, full_name, email, phone_number, normalized_mobile_number, role, user_role, status, created_at, updated_at)
@@ -1640,6 +1745,7 @@ export class PostgresSuperAdminRepository {
           u.full_name AS primary_admin_name
         FROM organizations o
         LEFT JOIN users u ON u.organization_id = o.id AND u.user_role = 'DAIRY_ADMIN'
+        WHERE o.id != '00000000-0000-0000-0000-000000000001'
         ORDER BY o.created_at DESC;
       `;
       const res = await db.query(sql);
