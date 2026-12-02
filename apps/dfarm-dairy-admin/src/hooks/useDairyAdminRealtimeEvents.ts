@@ -34,8 +34,8 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
 
   const eventSourceRef = useRef<EventSource | null>(null)
   const lastEventIdRef = useRef<string | null>(null)
-  const fallbackPollingTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+  const fallbackPollingTimerRef = useRef<number | null>(null)
+  const reconnectTimeoutRef = useRef<number | null>(null)
   const isCancelledRef = useRef<boolean>(false)
 
   // Consumer-side deduplication set to guarantee harmless at-least-once delivery
@@ -163,7 +163,7 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
           const nextDelay = Math.min(15000, retryDelay)
           retryDelay = Math.min(15000, retryDelay * 1.5)
 
-          reconnectTimeoutRef.current = setTimeout(() => {
+          reconnectTimeoutRef.current = window.setTimeout(() => {
             if (!isCancelledRef.current) {
               connectSse()
             }
@@ -239,7 +239,7 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
       } catch {
         if (!isCancelledRef.current) {
           setConnectionState('ERROR')
-          reconnectTimeoutRef.current = setTimeout(() => {
+          reconnectTimeoutRef.current = window.setTimeout(() => {
             if (!isCancelledRef.current) connectSse()
           }, 5000)
         }
@@ -250,8 +250,8 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
 
     return () => {
       isCancelledRef.current = true
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current)
+      if (reconnectTimeoutRef.current !== null) {
+        window.clearTimeout(reconnectTimeoutRef.current)
         reconnectTimeoutRef.current = null
       }
       if (eventSourceRef.current) {
@@ -264,19 +264,19 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
   // Resilient fallback polling when disconnected or on error
   useEffect(() => {
     if (connectionState === 'DISCONNECTED' || connectionState === 'ERROR') {
-      fallbackPollingTimerRef.current = setInterval(() => {
+      fallbackPollingTimerRef.current = window.setInterval(() => {
         invalidateAuthoritativeData('RESYNC_REQUIRED')
       }, 15000)
     } else {
-      if (fallbackPollingTimerRef.current) {
-        clearInterval(fallbackPollingTimerRef.current)
+      if (fallbackPollingTimerRef.current !== null) {
+        window.clearInterval(fallbackPollingTimerRef.current)
         fallbackPollingTimerRef.current = null
       }
     }
 
     return () => {
-      if (fallbackPollingTimerRef.current) {
-        clearInterval(fallbackPollingTimerRef.current)
+      if (fallbackPollingTimerRef.current !== null) {
+        window.clearInterval(fallbackPollingTimerRef.current)
         fallbackPollingTimerRef.current = null
       }
     }
