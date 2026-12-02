@@ -3,15 +3,50 @@ import { db } from '../database/PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { logger } from '../../shared/logger/index.js';
 import { AppError } from '../../shared/errors/app-error.js';
+import { DomainError } from '../../domain/errors/index.js';
+import { classifyPostgresError, isMissingSchemaError, isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { getCombinedRoleDefaults } from '../../application/services/PermissionService.js';
 export class PostgresSuperAdminRepository {
+    throwDashboardDbError(err, operation) {
+        if (err instanceof DomainError) {
+            throw err;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        const classified = classifyPostgresError(err, operation);
+        logger.error({
+            operation,
+            category: classified.category,
+            pgCode: classified.pgCode,
+            pgErrorName: classified.pgErrorName,
+            detail: classified.detail,
+            hint: classified.hint,
+            error: message,
+        }, 'Control-plane database failure during super admin operation');
+        throw new DomainError(classified.userMessage, 'DATABASE_UNAVAILABLE', 503, {
+            operation,
+            category: classified.category,
+            ...(classified.pgCode ? { pgCode: classified.pgCode } : {}),
+        });
+    }
+    async runDashboardQuery(operation, sql, fallbackRows) {
+        try {
+            return await db.query(sql);
+        }
+        catch (err) {
+            if (fallbackRows && isMissingSchemaError(err) && !isPostgresConnectionError(err)) {
+                logger.warn({ operation, pgCode: err?.code, error: err?.message }, 'Optional dashboard table/column missing; returning empty metric slice');
+                return { rows: fallbackRows };
+            }
+            this.throwDashboardDbError(err, operation);
+        }
+    }
     // ============================================================================
     // 1. Platform Dashboard KPI Metrics & Analytics
     // ============================================================================
     async getDashboardMetrics() {
         // 1. Authoritative Dairy Counts (exclude platform federation org)
-        const dairyRes = await db.query(`
+        const dairyRes = await this.runDashboardQuery('dashboard dairy counts', `
       SELECT 
         COUNT(*) AS total_dairies,
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_dairies,
@@ -19,66 +54,66 @@ export class PostgresSuperAdminRepository {
         COUNT(CASE WHEN status IN ('PENDING', 'DRAFT_ONBOARDING', 'PROVISIONING') THEN 1 END) AS pending_dairies
       FROM organizations
       WHERE id != '00000000-0000-0000-0000-000000000001';
-    `).catch(() => ({ rows: [{}] }));
+    `);
         const dStats = dairyRes.rows[0] || {};
         // 2. Primary Admins Counts
-        const adminRes = await db.query(`
+        const adminRes = await this.runDashboardQuery('dashboard primary admin counts', `
       SELECT 
         COUNT(*) AS total_admins,
         COUNT(CASE WHEN status = 'ACTIVE' OR user_role = 'PRIMARY_DAIRY_ADMIN' THEN 1 END) AS active_admins
       FROM users
       WHERE role = 'PRIMARY_DAIRY_ADMIN' OR user_role = 'PRIMARY_DAIRY_ADMIN';
-    `).catch(() => ({ rows: [{}] }));
+    `);
         const aStats = adminRes.rows[0] || {};
         // 3. Pending Invitations Count
-        const invRes = await db.query(`
+        const invRes = await this.runDashboardQuery('dashboard pending invitations count', `
       SELECT COUNT(*) AS pending_invites 
       FROM dairy_admin_invitations 
       WHERE status = 'PENDING' AND expires_at > NOW();
-    `).catch(() => ({ rows: [{}] }));
+    `, [{}]);
         const invStats = invRes.rows[0] || {};
         // 4. Hardware Inventory Units
-        const hwRes = await db.query(`
+        const hwRes = await this.runDashboardQuery('dashboard hardware inventory counts', `
       SELECT 
         COUNT(*) AS total_hw,
         COUNT(CASE WHEN status = 'ASSIGNED' THEN 1 END) AS allocated_hw,
         COUNT(CASE WHEN status = 'AVAILABLE' THEN 1 END) AS unallocated_hw
       FROM central_hardware_inventory 
       WHERE status != 'RETIRED';
-    `).catch(() => ({ rows: [{ total_hw: 0, allocated_hw: 0, unallocated_hw: 0 }] }));
+    `, [{ total_hw: 0, allocated_hw: 0, unallocated_hw: 0 }]);
         const hwStats = hwRes.rows[0] || {};
         // 5. AMC Subscriptions Counts
-        const amcRes = await db.query(`
+        const amcRes = await this.runDashboardQuery('dashboard AMC subscription counts', `
       SELECT 
         COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END) AS active_amc,
         COUNT(CASE WHEN status = 'ACTIVE' AND expiry_date <= (CURRENT_DATE + INTERVAL '30 days') THEN 1 END) AS expiring_amc,
         COUNT(CASE WHEN status = 'EXPIRED' OR expiry_date < CURRENT_DATE THEN 1 END) AS expired_amc
       FROM amc_subscriptions;
-    `).catch(() => ({ rows: [{ active_amc: 0, expiring_amc: 0, expired_amc: 0 }] }));
+    `, [{ active_amc: 0, expiring_amc: 0, expired_amc: 0 }]);
         const amcStats = amcRes.rows[0] || {};
         // 6. Global Policy & Version Counts
-        const polRes = await db.query(`
+        const polRes = await this.runDashboardQuery('dashboard global policy counts', `
       SELECT 
         (SELECT COUNT(*) FROM global_rate_policies) AS rate_policies,
         (SELECT COUNT(*) FROM global_fat_snf_adjustment_policies) AS fat_snf_policies,
         (SELECT COUNT(*) FROM global_rate_policy_versions WHERE status = 'PUBLISHED') AS published_rate_versions,
         (SELECT COUNT(*) FROM global_fat_snf_adjustment_policy_versions WHERE status = 'PUBLISHED') AS published_fat_snf_versions;
-    `).catch(() => ({ rows: [{ rate_policies: 0, fat_snf_policies: 0, published_rate_versions: 0, published_fat_snf_versions: 0 }] }));
+    `, [{ rate_policies: 0, fat_snf_policies: 0, published_rate_versions: 0, published_fat_snf_versions: 0 }]);
         const polStats = polRes.rows[0] || {};
         // 7. Active Support Sessions Count
-        const supRes = await db.query(`
+        const supRes = await this.runDashboardQuery('dashboard support sessions count', `
       SELECT COUNT(*) AS active_support
       FROM support_diagnostic_sessions
       WHERE is_revoked = FALSE AND expires_at > NOW();
-    `).catch(() => ({ rows: [{ active_support: 0 }] }));
+    `, [{ active_support: 0 }]);
         const supStats = supRes.rows[0] || {};
         // 8. Real Platform Alerts
-        const alertRes = await db.query(`
+        const alertRes = await this.runDashboardQuery('dashboard alert counts', `
       SELECT 
         COUNT(CASE WHEN status = 'OPEN' THEN 1 END) AS open_alerts,
         COUNT(CASE WHEN status = 'OPEN' AND severity = 'CRITICAL' THEN 1 END) AS critical_alerts
       FROM platform_alerts;
-    `).catch(() => ({ rows: [{ open_alerts: 0, critical_alerts: 0 }] }));
+    `, [{ open_alerts: 0, critical_alerts: 0 }]);
         const alStats = alertRes.rows[0] || {};
         const criticalCount = Number(alStats.critical_alerts || 0);
         const openCount = Number(alStats.open_alerts || 0);
@@ -108,7 +143,7 @@ export class PostgresSuperAdminRepository {
     }
     async getGlobalAnalytics() {
         // 1. Monthly Onboarding Trend (exclude platform federation org)
-        const trendRes = await db.query(`
+        const trendRes = await this.runDashboardQuery('dashboard onboarding trend', `
       SELECT 
         to_char(created_at, 'Mon YYYY') AS month_label,
         to_char(created_at, 'YYYY-MM') AS month_sort,
@@ -119,14 +154,14 @@ export class PostgresSuperAdminRepository {
       GROUP BY month_label, month_sort
       ORDER BY month_sort ASC
       LIMIT 12;
-    `).catch(() => ({ rows: [] }));
+    `);
         const monthlyTrend = trendRes.rows.map((r) => ({
             month: r.month_label || 'Current',
             newDairies: Number(r.new_dairies || 0),
             activatedDairies: Number(r.activated_dairies || 0),
         }));
         // 2. Geographic Distribution by State (truthful DB counts; never fabricated defaults)
-        const geoRes = await db.query(`
+        const geoRes = await this.runDashboardQuery('dashboard geographic distribution', `
       SELECT 
         COALESCE(NULLIF(TRIM(state), ''), 'UNSPECIFIED') AS state,
         COUNT(*) AS count,
@@ -135,7 +170,7 @@ export class PostgresSuperAdminRepository {
       WHERE id != '00000000-0000-0000-0000-000000000001'
       GROUP BY COALESCE(NULLIF(TRIM(state), ''), 'UNSPECIFIED')
       ORDER BY count DESC;
-    `).catch(() => ({ rows: [] }));
+    `);
         const geoDistribution = geoRes.rows.map((r) => ({
             state: r.state,
             count: Number(r.count || 0),
@@ -202,7 +237,7 @@ export class PostgresSuperAdminRepository {
       ORDER BY created_at DESC
       LIMIT $${idx++} OFFSET $${idx++};
     `;
-        const res = await db.query(query, values);
+        const res = await db.query(query, values).catch((err) => this.throwDashboardDbError(err, 'platform audit logs'));
         return res.rows.map((r) => ({
             id: r.id,
             timestamp: r.created_at?.toISOString?.() || r.created_at,
@@ -292,7 +327,7 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY h.created_at DESC;
     `;
-        const res = await db.query(query, values);
+        const res = await db.query(query, values).catch((err) => this.throwDashboardDbError(err, 'central hardware inventory'));
         return res.rows.map((r) => ({
             id: r.id,
             serialNumber: r.serial_number,
@@ -444,11 +479,6 @@ export class PostgresSuperAdminRepository {
             logger.warn({ err: err?.message }, 'AMC policy audit log insert skipped');
         }
     }
-    isMissingSchemaError(err) {
-        const code = String(err?.code || '');
-        const msg = `${err?.name || ''} ${err?.message || ''}`;
-        return code === '42703' || code === '42P01' || /does not exist|ColumnNotFound|RelationNotFound/i.test(msg);
-    }
     async listAmcPlans() {
         const fallbackSql = `
       SELECT id, name, duration_months, price_inr, description, is_active, created_at
@@ -468,7 +498,7 @@ export class PostgresSuperAdminRepository {
       `);
         }
         catch (err) {
-            if (!this.isMissingSchemaError(err))
+            if (!isMissingSchemaError(err))
                 throw err;
             res = await db.query(fallbackSql);
         }
@@ -514,7 +544,7 @@ export class PostgresSuperAdminRepository {
             ]);
         }
         catch (err) {
-            if (!this.isMissingSchemaError(err))
+            if (!isMissingSchemaError(err))
                 throw err;
             res = await db.query(`
         INSERT INTO amc_plans (
@@ -661,7 +691,7 @@ export class PostgresSuperAdminRepository {
             res = await db.query(query, values);
         }
         catch (err) {
-            if (!this.isMissingSchemaError(err))
+            if (!isMissingSchemaError(err))
                 throw err;
             res = await db.query(fallbackQuery, values);
         }
@@ -748,7 +778,7 @@ export class PostgresSuperAdminRepository {
             ]);
         }
         catch (err) {
-            if (!this.isMissingSchemaError(err))
+            if (!isMissingSchemaError(err))
                 throw err;
             await db.query(`
         INSERT INTO amc_subscriptions (
@@ -1009,7 +1039,7 @@ export class PostgresSuperAdminRepository {
          LIMIT 200;`, params);
         }
         catch (err) {
-            if (this.isMissingSchemaError(err))
+            if (isMissingSchemaError(err))
                 return [];
             throw err;
         }
@@ -1056,7 +1086,7 @@ export class PostgresSuperAdminRepository {
       ${whereClause}
       ORDER BY a.created_at DESC;
     `;
-        const res = await db.query(query, values);
+        const res = await db.query(query, values).catch((err) => this.throwDashboardDbError(err, 'platform alerts'));
         return res.rows.map((r) => ({
             id: r.id,
             severity: r.severity.toLowerCase(),

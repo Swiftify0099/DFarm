@@ -4,7 +4,8 @@ export class DomainError extends Error {
   constructor(
     message: string,
     public readonly code: string = 'DOMAIN_ERROR',
-    public readonly statusCode: number = 400
+    public readonly statusCode: number = 400,
+    public readonly details?: unknown
   ) {
     super(message);
     this.name = this.constructor.name;

@@ -9,6 +9,7 @@ import { ClayBadge } from '@/components/ui/ClayBadge'
 import { ClayButton } from '@/components/ui/ClayButton'
 import { ClayInput } from '@/components/ui/ClayInput'
 import { ClaySelect } from '@/components/ui/ClaySelect'
+import { DatabaseErrorBanner } from '@/components/ui/DatabaseErrorBanner'
 import { CreateDairyModal } from './CreateDairyModal'
 import { SuspendDairyModal } from './SuspendDairyModal'
 import { ReactivateDairyModal } from './ReactivateDairyModal'
@@ -46,6 +47,8 @@ export const DairyListPage: React.FC = () => {
   const {
     data: dairies = [],
     isLoading,
+    isError,
+    error,
     refetch,
   } = useQuery({
     queryKey: queryKeys.dairies.list({ search, status: statusFilter, state: stateFilter }),
@@ -298,15 +301,23 @@ export const DairyListPage: React.FC = () => {
       </ClayCard>
 
       {/* Dairies Data Table */}
-      <ClayTable
-        columns={columns}
-        data={dairies}
-        keyExtractor={(d) => d.id}
-        isLoading={isLoading}
-        onRowClick={(d) => navigate(`/dairies/${d.id}`)}
-        emptyMessage="No dairy tenants found matching the specified filters."
-        totalItems={dairies.length}
-      />
+      {isError ? (
+        <DatabaseErrorBanner
+          title="Unable to Load Dairy Directory"
+          error={error}
+          onRetry={() => refetch()}
+        />
+      ) : (
+        <ClayTable
+          columns={columns}
+          data={dairies}
+          keyExtractor={(d) => d.id}
+          isLoading={isLoading}
+          onRowClick={(d) => navigate(`/dairies/${d.id}`)}
+          emptyMessage="No dairy tenants found matching the specified filters."
+          totalItems={dairies.length}
+        />
+      )}
 
       {/* Modals */}
       <CreateDairyModal

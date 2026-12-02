@@ -8,6 +8,7 @@ import { ClayInput } from '@/components/ui/ClayInput'
 import { ClaySelect } from '@/components/ui/ClaySelect'
 import { ClayModal } from '@/components/ui/ClayModal'
 import { ClayButton } from '@/components/ui/ClayButton'
+import { DatabaseErrorBanner } from '@/components/ui/DatabaseErrorBanner'
 import type { AuditLogEntry } from '@/types'
 import { formatDate } from '@/utils/formatters'
 import {
@@ -25,7 +26,7 @@ export const AuditLogsPage: React.FC = () => {
   const [targetFilter, setTargetFilter] = useState('all')
   const [selectedEntry, setSelectedEntry] = useState<AuditLogEntry | null>(null)
 
-  const { data: logs = [], isLoading } = useQuery({
+  const { data: logs = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: queryKeys.audit.list({ search, action: actionFilter, targetType: targetFilter }),
     queryFn: () =>
       apiClient.getAuditLogs({
@@ -198,15 +199,23 @@ export const AuditLogsPage: React.FC = () => {
       </ClayCard>
 
       {/* Audit Table */}
-      <ClayTable
-        columns={columns}
-        data={logs}
-        keyExtractor={(l) => l.id}
-        isLoading={isLoading}
-        onRowClick={(l) => setSelectedEntry(l)}
-        emptyMessage="No audit log entries found matching criteria."
-        totalItems={logs.length}
-      />
+      {isError ? (
+        <DatabaseErrorBanner
+          title="Unable to Load Audit Trail Ledger"
+          error={error}
+          onRetry={() => refetch()}
+        />
+      ) : (
+        <ClayTable
+          columns={columns}
+          data={logs}
+          keyExtractor={(l) => l.id}
+          isLoading={isLoading}
+          onRowClick={(l) => setSelectedEntry(l)}
+          emptyMessage="No audit log entries found matching criteria."
+          totalItems={logs.length}
+        />
+      )}
 
       {/* Inspect Event Payload Modal */}
       <ClayModal

@@ -2,10 +2,12 @@
 export class DomainError extends Error {
     code;
     statusCode;
-    constructor(message, code = 'DOMAIN_ERROR', statusCode = 400) {
+    details;
+    constructor(message, code = 'DOMAIN_ERROR', statusCode = 400, details) {
         super(message);
         this.code = code;
         this.statusCode = statusCode;
+        this.details = details;
         this.name = this.constructor.name;
     }
 }

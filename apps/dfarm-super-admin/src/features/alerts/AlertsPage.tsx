@@ -8,6 +8,7 @@ import { ClayButton } from '@/components/ui/ClayButton'
 import { ClayModal } from '@/components/ui/ClayModal'
 import { ClayTextarea } from '@/components/ui/ClayTextarea'
 import { ClaySelect } from '@/components/ui/ClaySelect'
+import { DatabaseErrorBanner } from '@/components/ui/DatabaseErrorBanner'
 import { useAuth } from '@/context/AuthContext'
 import type { PlatformAlert } from '@/types'
 import { formatDate } from '@/utils/formatters'
@@ -33,7 +34,7 @@ export const AlertsPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
 
   // Fetch alerts
-  const { data: alerts = [], isLoading } = useQuery({
+  const { data: alerts = [], isLoading, isError: isAlertsError, error: alertsLoadError, refetch: refetchAlerts } = useQuery({
     queryKey: queryKeys.alerts.list({ severity: severityFilter, status: statusFilter }),
     queryFn: () => apiClient.getAlerts({ severity: severityFilter, status: statusFilter }),
   })
@@ -139,7 +140,13 @@ export const AlertsPage: React.FC = () => {
       </ClayCard>
 
       {/* Alerts Stream */}
-      {isLoading ? (
+      {isAlertsError ? (
+        <DatabaseErrorBanner
+          title="Unable to Load Platform Alerts"
+          error={alertsLoadError}
+          onRetry={() => refetchAlerts()}
+        />
+      ) : isLoading ? (
         <div className="py-24 text-center">
           <div className="w-10 h-10 border-3 border-[#FF6A00] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
           <p className="text-xs font-semibold text-[#817A75]">Loading operational alerts...</p>

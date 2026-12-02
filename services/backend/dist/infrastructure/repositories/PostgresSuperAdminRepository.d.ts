@@ -45,6 +45,8 @@ export interface SaveDairyBankDetailsParams {
     accountHolderName: string;
 }
 export declare class PostgresSuperAdminRepository {
+    private throwDashboardDbError;
+    private runDashboardQuery;
     getDashboardMetrics(): Promise<{
         totalDairies: number;
         activeDairies: number;
@@ -101,7 +103,6 @@ export declare class PostgresSuperAdminRepository {
     unassignHardware(deviceId: string, actorId?: string, notes?: string): Promise<any>;
     updateHardwareStatus(deviceId: string, status: string, actorId?: string, notes?: string): Promise<any>;
     private logAmcAudit;
-    private isMissingSchemaError;
     listAmcPlans(): Promise<any[]>;
     createAmcPlan(params: CreateAmcPlanParams, actorId?: string): Promise<any>;
     updateAmcPlanPolicy(planId: string, policy: {

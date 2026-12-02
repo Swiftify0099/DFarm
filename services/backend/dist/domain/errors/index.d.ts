@@ -1,7 +1,8 @@
 export declare class DomainError extends Error {
     readonly code: string;
     readonly statusCode: number;
-    constructor(message: string, code?: string, statusCode?: number);
+    readonly details?: unknown | undefined;
+    constructor(message: string, code?: string, statusCode?: number, details?: unknown | undefined);
 }
 export declare class DomainValidationError extends DomainError {
     constructor(message: string, code?: string);

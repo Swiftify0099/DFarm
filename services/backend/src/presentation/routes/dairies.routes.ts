@@ -14,6 +14,7 @@ import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperA
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { DomainError } from '../../domain/errors/index.js';
+import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
@@ -31,11 +32,28 @@ function wrapDbUnavailableError(err: unknown, operation: string): DomainError {
     return err;
   }
   const message = err instanceof Error ? err.message : String(err);
-  logger.error({ operation, error: message }, 'Control-plane database failure during dairy lifecycle operation');
+  const classified = classifyPostgresError(err, operation);
+  logger.error(
+    {
+      operation,
+      category: classified.category,
+      pgCode: classified.pgCode,
+      pgErrorName: classified.pgErrorName,
+      detail: classified.detail,
+      hint: classified.hint,
+      error: message,
+    },
+    'Control-plane database failure during dairy lifecycle operation'
+  );
   return new DomainError(
-    `Service temporarily unavailable during ${operation}. Please retry once the database is reachable.`,
+    classified.userMessage,
     'DATABASE_UNAVAILABLE',
-    503
+    503,
+    {
+      operation,
+      category: classified.category,
+      ...(classified.pgCode ? { pgCode: classified.pgCode } : {}),
+    }
   );
 }
 
@@ -268,9 +286,8 @@ function buildDairyDirectorySelect(includeTimezone: boolean): string {
 
 function isMissingTimezoneColumnError(err: unknown): boolean {
   const anyErr = err as any;
-  const code = String(anyErr?.code || '');
   const msg = `${anyErr?.name || ''} ${anyErr?.message || ''}`;
-  return (code === '42703' || /ColumnNotFound|does not exist/i.test(msg)) && /timezone/i.test(msg);
+  return isMissingSchemaError(anyErr) && /timezone/i.test(msg);
 }
 
 async function queryDairyDirectory(whereAndOrderClause: string, params: unknown[]): Promise<any> {

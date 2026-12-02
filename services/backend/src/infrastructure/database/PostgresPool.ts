@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { newDb } from 'pg-mem';
 import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
+import { isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
 
 const { Pool } = pg;
 
@@ -46,9 +47,45 @@ export class PostgresDatabase {
       ssl: shouldEnableSsl ? { rejectUnauthorized: false } : undefined,
     });
 
+    this.logCentralTargetDiagnostics(connectionString, Boolean(shouldEnableSsl));
+
     this.pool.on('error', (err) => {
-      logger.error({ error: err.message }, 'Unexpected error on idle PostgreSQL central pool client');
+      logger.error({ error: err.message, code: (err as any)?.code }, 'Unexpected error on idle PostgreSQL central pool client');
     });
+  }
+
+  private logCentralTargetDiagnostics(connectionString: string, sslEnabled: boolean): void {
+    const source = config.CENTRAL_DATABASE_URL ? 'CENTRAL_DATABASE_URL' : 'DATABASE_URL';
+    try {
+      const parsed = new URL(connectionString);
+      const host = parsed.hostname.toLowerCase();
+      const hostKind =
+        host === '127.0.0.1' || host === 'localhost'
+          ? 'LOCALHOST'
+          : host.includes('pooler.')
+            ? 'SUPABASE_POOLER'
+            : host.startsWith('db.')
+              ? 'SUPABASE_DIRECT'
+              : 'REMOTE';
+      const meta = {
+        source,
+        hostKind,
+        port: parsed.port || '5432',
+        database: parsed.pathname.replace(/^\//, '') || 'postgres',
+        sslEnabled,
+        tlsMode: config.DATABASE_TLS_MODE,
+      };
+      if (config.CENTRAL_DATABASE_URL && config.NODE_ENV === 'production') {
+        logger.warn(meta, 'Central PostgreSQL pool using CENTRAL_DATABASE_URL override instead of DATABASE_URL');
+      } else {
+        logger.info(meta, 'Central PostgreSQL pool target configured');
+      }
+      if (hostKind === 'SUPABASE_DIRECT' && config.NODE_ENV === 'production') {
+        logger.warn(meta, 'Central PostgreSQL pool targets db.*.supabase.co direct host; verify IPv6/network reachability or prefer Supabase pooler.');
+      }
+    } catch {
+      logger.warn({ source }, 'Central PostgreSQL connection string could not be parsed cleanly during initialization');
+    }
   }
 
   public static getInstance(): PostgresDatabase {
@@ -115,6 +152,10 @@ export class PostgresDatabase {
       process.execArgv.includes('--test') ||
       process.argv.some((a) => a.includes('test'))
     );
+  }
+
+  private isInMemoryFallbackAllowed(): boolean {
+    return !this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development');
   }
 
   /**
@@ -638,37 +679,29 @@ export class PostgresDatabase {
     text: string,
     params?: any[]
   ): Promise<pg.QueryResult<T>> {
-    // 1. Try real PostgreSQL pool
-    if (this.isPostgresConnected !== false) {
+    const canFallbackToMem = this.isInMemoryFallbackAllowed();
+
+    // 1. Try real PostgreSQL pool (in production, never permanently skip pool after transient error)
+    if (!canFallbackToMem || this.isPostgresConnected !== false) {
       try {
-        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 15000;
+        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 30000;
         const res = await this.withTimeout(this.pool.query<T>(text, params), timeoutMs, 'PostgreSQL query');
         this.isPostgresConnected = true;
         return res;
       } catch (err: any) {
-        const isConnErr =
-          err.code === 'ECONNREFUSED' ||
-          err.code === 'ENOTFOUND' ||
-          err.code === '28P01' ||
-          err.code === 'ECONNRESET' ||
-          err.code === '57P01' ||
-          err.message?.includes('Connection terminated') ||
-          err.message?.includes('timeout') ||
-          err.message?.includes('timed out') ||
-          err.message?.includes('socket hang up');
+        const isConnErr = isPostgresConnectionError(err);
 
         if (isConnErr && this.isRealPostgresRequired()) {
-          this.isPostgresConnected = false;
           throw new Error(
             `CRITICAL: Physical PostgreSQL connection failed while REQUIRE_REAL_POSTGRES=1 (pg-mem fallback disabled): ${err.message}`
           );
         }
 
-        if (isConnErr && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
-          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.message?.includes('timeout') || err.message?.includes('timed out')) {
+        if (isConnErr && canFallbackToMem) {
+          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || /timeout|timed out/i.test(String(err.message || ''))) {
             this.isPostgresConnected = false;
           }
-          logger.warn({ error: err.message }, 'Physical PostgreSQL disconnected. Using in-memory database fallback for development.');
+          logger.warn({ error: err.message, code: err.code }, 'Physical PostgreSQL disconnected. Using in-memory database fallback for development.');
           const adapter = this.getOrCreateTestMemDb();
           const pool = this.wrapPgMemPool(adapter);
           return await pool.query(text, params);
@@ -679,7 +712,7 @@ export class PostgresDatabase {
     }
 
     // 2. Fallback to isolated test double in unit test mode or development
-    if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
+    if (canFallbackToMem) {
       const adapter = this.getOrCreateTestMemDb();
       const pool = this.wrapPgMemPool(adapter);
       return await pool.query(text, params);
@@ -689,35 +722,28 @@ export class PostgresDatabase {
   }
 
   public async getClient(): Promise<any> {
-    if (this.isPostgresConnected !== false) {
+    const canFallbackToMem = this.isInMemoryFallbackAllowed();
+
+    if (!canFallbackToMem || this.isPostgresConnected !== false) {
       try {
-        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 15000;
+        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 30000;
         const client = await this.withTimeout(this.pool.connect(), timeoutMs, 'PostgreSQL connect');
         this.isPostgresConnected = true;
         return client;
       } catch (err: any) {
-        const isConnErr =
-          err.code === 'ECONNREFUSED' ||
-          err.code === 'ENOTFOUND' ||
-          err.code === '28P01' ||
-          err.code === 'ECONNRESET' ||
-          err.code === '57P01' ||
-          err.message?.includes('Connection terminated') ||
-          err.message?.includes('timeout') ||
-          err.message?.includes('timed out') ||
-          err.message?.includes('socket hang up');
+        const isConnErr = isPostgresConnectionError(err);
 
         if (isConnErr) {
-          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.message?.includes('timeout') || err.message?.includes('timed out')) {
-            this.isPostgresConnected = false;
-          }
           if (this.isRealPostgresRequired()) {
             throw new Error(
               `CRITICAL: Physical PostgreSQL connection failed while REQUIRE_REAL_POSTGRES=1 (pg-mem fallback disabled): ${err.message}`
             );
           }
-          if (!this.isTestEnvironment() && config.NODE_ENV !== 'development') {
+          if (!canFallbackToMem) {
             throw err;
+          }
+          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || /timeout|timed out/i.test(String(err.message || ''))) {
+            this.isPostgresConnected = false;
           }
         } else {
           throw err;
@@ -725,7 +751,7 @@ export class PostgresDatabase {
       }
     }
 
-    if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
+    if (canFallbackToMem) {
       const adapter = this.getOrCreateTestMemDb();
       const memPool = this.wrapPgMemPool(adapter);
       const memClient = await memPool.connect();
@@ -739,9 +765,11 @@ export class PostgresDatabase {
   public async withTransaction<T>(
     callback: (client: pg.PoolClient) => Promise<T>
   ): Promise<T> {
-    if (this.isPostgresConnected !== false) {
+    const canFallbackToMem = this.isInMemoryFallbackAllowed();
+
+    if (!canFallbackToMem || this.isPostgresConnected !== false) {
       try {
-        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 15000;
+        const timeoutMs = config.TENANT_POOL_CONNECTION_TIMEOUT_MS || 30000;
         const client = await this.withTimeout(this.pool.connect(), timeoutMs, 'PostgreSQL transaction connect');
         try {
           await client.query('BEGIN');
@@ -756,15 +784,18 @@ export class PostgresDatabase {
           client.release();
         }
       } catch (err: any) {
-        if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || err.message?.includes('timeout') || err.message?.includes('timed out')) {
-          this.isPostgresConnected = false;
+        const isConnErr = isPostgresConnectionError(err);
+        if (isConnErr) {
           if (this.isRealPostgresRequired()) {
             throw new Error(
               `CRITICAL: Physical PostgreSQL transaction connect failed while REQUIRE_REAL_POSTGRES=1 (pg-mem fallback disabled): ${err.message}`
             );
           }
-          if (!this.isTestEnvironment() && config.NODE_ENV !== 'development') {
+          if (!canFallbackToMem) {
             throw err;
+          }
+          if (err.code === 'ECONNREFUSED' || err.code === 'ENOTFOUND' || /timeout|timed out/i.test(String(err.message || ''))) {
+            this.isPostgresConnected = false;
           }
         } else {
           throw err;
@@ -772,7 +803,7 @@ export class PostgresDatabase {
       }
     }
 
-    if (!this.isRealPostgresRequired() && (this.isTestEnvironment() || config.NODE_ENV === 'development')) {
+    if (canFallbackToMem) {
       const adapter = this.getOrCreateTestMemDb();
       const pool = this.wrapPgMemPool(adapter);
       const client = await pool.connect();
