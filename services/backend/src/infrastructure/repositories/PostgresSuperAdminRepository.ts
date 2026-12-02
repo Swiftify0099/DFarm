@@ -1449,7 +1449,7 @@ export class PostgresSuperAdminRepository {
     const smsConfigured = Boolean(
       process.env['DOVE_SMS_AUTHKEY'] &&
       process.env['DOVE_SMS_AUTHKEY'].trim().length > 0 &&
-      process.env['DOVE_SMS_AUTHKEY'].trim().toLowerCase() !== 'ba9dcdcdfcxx'
+      !process.env['DOVE_SMS_AUTHKEY'].toLowerCase().includes('placeholder')
     );
     const smtpConfigured = Boolean(process.env['SMTP_HOST'] && (process.env['SMTP_USER'] || process.env['SMTP_USERNAME']));
 

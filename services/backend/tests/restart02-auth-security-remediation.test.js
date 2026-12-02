@@ -497,8 +497,11 @@ test('RESTART-02: Complete Auth, Authorization, OTP, JWT & Secrets Remediation S
   });
 
   await suite.test('DF-013: Weak/placeholder DoveSMS and WhatsApp webhook secrets fail closed in production', async () => {
-    assert.throws(() => loadEnv(buildValidProdEnv({ DOVE_SMS_AUTHKEY: 'ba9dcdcdfcXX' })), /DOVE_SMS_AUTHKEY/i);
+    assert.throws(() => loadEnv(buildValidProdEnv({ DOVE_SMS_AUTHKEY: 'placeholder_dove_sms_key' })), /DOVE_SMS_AUTHKEY/i);
     assert.throws(() => loadEnv(buildValidProdEnv({ DOVE_SMS_AUTHKEY: undefined })), /DOVE_SMS_AUTHKEY/i);
+    assert.throws(() => loadEnv(buildValidProdEnv({ DOVE_SMS_AUTHKEY: '   ' })), /DOVE_SMS_AUTHKEY/i);
+    const explicitKeyCfg = loadEnv(buildValidProdEnv({ DOVE_SMS_AUTHKEY: 'ba9dcdcdfcXX' }));
+    assert.equal(explicitKeyCfg.DOVE_SMS_AUTHKEY, 'ba9dcdcdfcXX');
     assert.throws(
       () => loadEnv(buildValidProdEnv({ WHATSAPP_ENABLED: 'true', WHATSAPP_WEBHOOK_VERIFY_TOKEN: 'dfarm_whatsapp_verify_token_default' })),
       /WHATSAPP_WEBHOOK_VERIFY_TOKEN/i
@@ -508,7 +511,7 @@ test('RESTART-02: Complete Auth, Authorization, OTP, JWT & Secrets Remediation S
     const prevKey = process.env['DOVE_SMS_AUTHKEY'];
     try {
       process.env['NODE_ENV'] = 'production';
-      process.env['DOVE_SMS_AUTHKEY'] = 'ba9dcdcdfcXX';
+      process.env['DOVE_SMS_AUTHKEY'] = 'placeholder_dove_sms_key';
       const smsRes = await doveSmsService.sendLoginOtpSms('+919811000001', 'Test OTP 123456');
       assert.equal(smsRes.success, false);
 

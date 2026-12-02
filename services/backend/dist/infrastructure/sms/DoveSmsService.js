@@ -40,7 +40,7 @@ export class DoveSmsService {
         const effectiveKey = process.env['DOVE_SMS_AUTHKEY'] || this.authKey;
         if (isProduction &&
             (!effectiveKey ||
-                effectiveKey.trim().toLowerCase() === 'ba9dcdcdfcxx' ||
+                effectiveKey.trim().length === 0 ||
                 effectiveKey.toLowerCase().includes('placeholder'))) {
             logger.error('Production SMS dispatch aborted: DOVE_SMS_AUTHKEY is unconfigured or placeholder');
             return {

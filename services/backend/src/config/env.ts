@@ -98,7 +98,7 @@ const envSchema = z.object({
   // Dove SMS Gateway Configuration (Mobicomm API)
   DOVE_SMS_API_URL: z.string().url().default('https://mobicomm.dove-sms.com/submitsms.jsp'),
   DOVE_SMS_USERNAME: z.string().default('Experts'),
-  DOVE_SMS_AUTHKEY: z.string().default('ba9dcdcdfcXX'),
+  DOVE_SMS_AUTHKEY: z.string().default(''),
   DOVE_SMS_SENDER_ID: z.string().default('EXTSKL'),
   DOVE_SMS_ACCUSAGE: z.string().default('1'),
   DOVE_SMS_TEMPLATE: z.string().default('Your Verification Code for login is {OTP}. - Expertskill Technology.'),
@@ -286,7 +286,6 @@ export function loadEnv(customEnv?: Record<string, string | undefined>): EnvConf
     if (
       !rawDoveKey ||
       rawDoveKey.trim().length === 0 ||
-      rawDoveKey.trim().toLowerCase() === 'ba9dcdcdfcxx' ||
       rawDoveKey.toLowerCase().includes('placeholder')
     ) {
       throw new Error(
