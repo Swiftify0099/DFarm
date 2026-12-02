@@ -14,6 +14,7 @@ import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperA
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { DomainError } from '../../domain/errors/index.js';
+import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
 const PLATFORM_FEDERATION_ORG_ID = '00000000-0000-0000-0000-000000000001';
@@ -26,8 +27,21 @@ function wrapDbUnavailableError(err, operation) {
         return err;
     }
     const message = err instanceof Error ? err.message : String(err);
-    logger.error({ operation, error: message }, 'Control-plane database failure during dairy lifecycle operation');
-    return new DomainError(`Service temporarily unavailable during ${operation}. Please retry once the database is reachable.`, 'DATABASE_UNAVAILABLE', 503);
+    const classified = classifyPostgresError(err, operation);
+    logger.error({
+        operation,
+        category: classified.category,
+        pgCode: classified.pgCode,
+        pgErrorName: classified.pgErrorName,
+        detail: classified.detail,
+        hint: classified.hint,
+        error: message,
+    }, 'Control-plane database failure during dairy lifecycle operation');
+    return new DomainError(classified.userMessage, 'DATABASE_UNAVAILABLE', 503, {
+        operation,
+        category: classified.category,
+        ...(classified.pgCode ? { pgCode: classified.pgCode } : {}),
+    });
 }
 /**
  * Validates and resolves PUBLIC_WEB_URL for Dairy Admin activation emails.
@@ -205,9 +219,8 @@ function buildDairyDirectorySelect(includeTimezone) {
 }
 function isMissingTimezoneColumnError(err) {
     const anyErr = err;
-    const code = String(anyErr?.code || '');
     const msg = `${anyErr?.name || ''} ${anyErr?.message || ''}`;
-    return (code === '42703' || /ColumnNotFound|does not exist/i.test(msg)) && /timezone/i.test(msg);
+    return isMissingSchemaError(anyErr) && /timezone/i.test(msg);
 }
 async function queryDairyDirectory(whereAndOrderClause, params) {
     try {

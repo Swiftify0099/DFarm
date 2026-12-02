@@ -86,22 +86,35 @@ const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isT
   }
 }
 
+function extractApiErrorMessage(body: any, fallback: string): string {
+  return (
+    body?.error?.message ||
+    (typeof body?.error === 'string' ? body.error : undefined) ||
+    body?.message ||
+    fallback
+  )
+}
+
+function buildApiError(body: any, fallback: string, status?: number): Error {
+  const msg = extractApiErrorMessage(body, status ? `${fallback} (${status})` : fallback)
+  const err: any = new Error(msg)
+  const errCode = body?.error?.code || body?.errorCode || body?.code
+  if (errCode) err.code = String(errCode)
+  if (body?.error?.details) err.details = body.error.details
+  if (typeof status === 'number') err.status = status
+  if (body?.data) {
+    err.data = body.data
+    if (body.data.existingDairyId) err.existingDairyId = body.data.existingDairyId
+    if (body.data.existingDairyCode) err.existingDairyCode = body.data.existingDairyCode
+  }
+  return err
+}
+
 async function fetchJsonOrThrow(url: string, options: RequestInit = {}, fallbackError = 'Request failed'): Promise<any> {
   const res = await safeFetch(url, options)
   const body = await res.json().catch(() => null)
   if (!res.ok) {
-    const msg =
-      body?.error?.message ||
-      (typeof body?.error === 'string' ? body.error : undefined) ||
-      body?.message ||
-      `${fallbackError} (${res.status})`
-    const err: any = new Error(msg)
-    if (body?.data) {
-      err.data = body.data
-      if (body.data.existingDairyId) err.existingDairyId = body.data.existingDairyId
-      if (body.data.existingDairyCode) err.existingDairyCode = body.data.existingDairyCode
-    }
-    throw err
+    throw buildApiError(body, fallbackError, res.status)
   }
   return body
 }
@@ -225,7 +238,7 @@ export const apiClient = {
       'Failed to load platform dashboard metrics'
     )
     if (!body?.success || !body.data) {
-      throw new Error(body?.error || 'Invalid dashboard metrics response from backend')
+      throw buildApiError(body, 'Invalid dashboard metrics response from backend')
     }
     return body.data
   },
@@ -237,7 +250,7 @@ export const apiClient = {
       'Failed to load global analytics'
     )
     if (!body?.success || !body.data) {
-      throw new Error(body?.error || 'Invalid global analytics response from backend')
+      throw buildApiError(body, 'Invalid global analytics response from backend')
     }
     return body.data
   },
@@ -254,7 +267,7 @@ export const apiClient = {
     const url = `${getApiRoot()}/dairies${query.toString() ? '?' + query.toString() : ''}`
     const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch dairy tenants')
     if (!body?.success || !Array.isArray(body.data)) {
-      throw new Error(body?.error || 'Invalid dairy tenants response from backend')
+      throw buildApiError(body, 'Invalid dairy tenants response from backend')
     }
     return body.data
   },
@@ -530,7 +543,7 @@ export const apiClient = {
     const url = `${getApiRoot()}/super-admin/alerts${query.toString() ? '?' + query.toString() : ''}`
     const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch platform alerts')
     if (!body?.success || !Array.isArray(body.data)) {
-      throw new Error(body?.error || 'Invalid platform alerts response from backend')
+      throw buildApiError(body, 'Invalid platform alerts response from backend')
     }
     return body.data
   },
@@ -577,7 +590,7 @@ export const apiClient = {
     const url = `${getApiRoot()}/super-admin/audit${query.toString() ? '?' + query.toString() : ''}`
     const body = await fetchJsonOrThrow(url, { headers: getAuthHeaders() }, 'Failed to fetch audit logs')
     if (!body?.success || !Array.isArray(body.data)) {
-      throw new Error(body?.error || 'Invalid audit logs response from backend')
+      throw buildApiError(body, 'Invalid audit logs response from backend')
     }
     return body.data
   },

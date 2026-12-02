@@ -6,6 +6,7 @@ export declare class PostgresDatabase {
     private isPostgresConnected;
     private closePromise;
     private constructor();
+    private logCentralTargetDiagnostics;
     static getInstance(): PostgresDatabase;
     private withTimeout;
     checkConnection(): Promise<boolean>;
@@ -18,6 +19,7 @@ export declare class PostgresDatabase {
     };
     private isRealPostgresRequired;
     private isTestEnvironment;
+    private isInMemoryFallbackAllowed;
     /**
      * Explicit In-Memory Test Double: Allowed in unit tests and development fallback
      * when physical PostgreSQL cluster is unreachable.
