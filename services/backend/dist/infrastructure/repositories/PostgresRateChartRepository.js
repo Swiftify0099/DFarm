@@ -1,6 +1,8 @@
 import { RateChart } from '../../domain/entities/RateChart.js';
 import { DomainError, DomainValidationError } from '../../domain/errors/index.js';
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
+import { formatDateInTimeZone } from '@dfarm/shared-types';
+import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 export class PostgresRateChartRepository {
     async getStrictDb(organizationId) {
         const trimmedOrgId = organizationId?.trim() || '';
@@ -14,6 +16,13 @@ export class PostgresRateChartRepository {
         const trimmedCenterId = centerId?.trim() || '';
         const hasCenter = trimmedCenterId.length > 0;
         const centerClause = hasCenter ? '(rc.center_id = $3 OR rc.center_id IS NULL)' : 'rc.center_id IS NULL';
+        const tz = await resolveDairyTimezone(organizationId, trimmedCenterId || null);
+        const cleanBusinessDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '').trim())
+            ? String(businessDate).trim()
+            : formatDateInTimeZone(businessDate || new Date(), tz);
+        const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(cleanBusinessDate, tz);
+        const endParamIdx = hasCenter ? 4 : 3;
+        const startParamIdx = hasCenter ? 5 : 4;
         const buildQuery = (withStatusColumn) => `
       SELECT 
         rc.id AS chart_id,
@@ -36,15 +45,15 @@ export class PostgresRateChartRepository {
         AND rc.is_active = TRUE
         AND ${centerClause}
         AND (rcv.is_approved = TRUE OR rcv.status IN ('PUBLISHED', 'APPROVED'))
-        ${withStatusColumn ? "AND (rcv.status IS NULL OR rcv.status NOT IN ('SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : ''}
-        AND rcv.effective_from <= $${hasCenter ? 4 : 3}::timestamptz
-        AND (rcv.effective_to IS NULL OR rcv.effective_to >= $${hasCenter ? 4 : 3}::timestamptz)
+        ${withStatusColumn ? "AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : ''}
+        AND rcv.effective_from <= $${endParamIdx}::timestamptz
+        AND (rcv.effective_to IS NULL OR rcv.effective_to >= $${startParamIdx}::timestamptz)
       ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
       LIMIT 1;
     `;
         const queryParams = hasCenter
-            ? [organizationId.trim(), category, trimmedCenterId, businessDate]
-            : [organizationId.trim(), category, businessDate];
+            ? [organizationId.trim(), category, trimmedCenterId, endUtcIso, startUtcIso]
+            : [organizationId.trim(), category, endUtcIso, startUtcIso];
         let result;
         try {
             try {

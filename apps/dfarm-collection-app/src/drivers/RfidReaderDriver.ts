@@ -4,6 +4,8 @@
 // 2. Web Serial RFID Reader (COM3 / /dev/ttyUSB0 @ 9600 baud, 8N1)
 // Discards human typing and ensures strict single-card identification
 
+import { normalizeRfidUid } from '@dfarm/shared-types'
+
 export interface RfidScanEvent {
   cardUid: string
   source: 'KEYBOARD_WEDGE' | 'WEB_SERIAL'
@@ -48,11 +50,10 @@ export class RfidReaderDriver {
     this.lastKeyTimestamp = now
 
     if (e.key === 'Enter') {
-      if (this.keyBuffer.length >= 4 && this.keyBuffer.length <= 32) {
-        // Valid RFID card UID (typically 8, 10, or 14 hex/decimal digits)
-        const scannedUid = this.keyBuffer.trim().toUpperCase()
+      const normalized = normalizeRfidUid(this.keyBuffer)
+      if (normalized.length >= 4 && normalized.length <= 64) {
         this.emitScan({
-          cardUid: scannedUid,
+          cardUid: normalized,
           source: 'KEYBOARD_WEDGE',
           timestamp: new Date().toISOString(),
         })
@@ -70,7 +71,7 @@ export class RfidReaderDriver {
       this.keyBuffer = ''
     }
 
-    if (e.key.length === 1 && /^[a-zA-Z0-9]$/.test(e.key)) {
+    if (e.key.length === 1 && /^[a-zA-Z0-9:-]$/.test(e.key)) {
       this.keyBuffer += e.key
     }
   }
@@ -80,8 +81,16 @@ export class RfidReaderDriver {
     return typeof navigator !== 'undefined' && 'serial' in navigator
   }
 
+  /**
+   * True ONLY when an actual physical Web Serial RFID device is open and reading.
+   * Passive keyboard wedge listener is tracked separately via isKeyboardWedgeListening().
+   */
   public isConnected(): boolean {
-    return Boolean((this.serialPort && this.isSerialReading) || this.isListeningKeyboard)
+    return Boolean(this.serialPort && this.isSerialReading)
+  }
+
+  public isKeyboardWedgeListening(): boolean {
+    return this.isListeningKeyboard
   }
 
   public async connectSerial(baudRate = 9600): Promise<boolean> {

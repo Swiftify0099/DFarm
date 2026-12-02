@@ -9,6 +9,7 @@ import { hashToken, verifyDeviceToken } from '../security.js';
 import { tokenRevocationService } from '../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../infrastructure/security/AccountAuthorityService.js';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../infrastructure/database/TenantDatabaseManager.js';
+import { permissionService } from '../application/services/PermissionService.js';
 
 export interface AuthContext {
   authUser: {
@@ -24,6 +25,7 @@ export interface AuthContext {
   centerIds: string[]; // authorized centers
   primaryCenterId?: string;
   centerId?: string;
+  permissions?: string[];
   customerProfile?: {
     customerId: string;
     farmerCode: string;
@@ -140,6 +142,11 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     });
 
     if (staffAuthority) {
+      const permSummary = await permissionService.getUserEffectivePermissions({
+        userId: staffAuthority.userId,
+        organizationId: staffAuthority.organizationId,
+        role: staffAuthority.role,
+      });
       req.auth = {
         authUser: {
           id: authUser.id,
@@ -153,6 +160,7 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
         centerIds: staffAuthority.centerIds,
         primaryCenterId: staffAuthority.primaryCenterId,
         centerId: staffAuthority.primaryCenterId || staffAuthority.centerIds[0],
+        permissions: permSummary.effectivePermissions,
         token,
         userSupabaseClient: createUserSupabaseClient(token),
       };

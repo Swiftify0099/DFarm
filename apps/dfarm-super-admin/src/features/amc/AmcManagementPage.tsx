@@ -10,20 +10,35 @@ import { ClaySelect } from '@/components/ui/ClaySelect'
 import { ClayModal } from '@/components/ui/ClayModal'
 import { ClayTable, type ColumnDef } from '@/components/ui/ClayTable'
 import { ClayTextarea } from '@/components/ui/ClayTextarea'
-import type { AmcPlan, AmcSubscription, DairyTenant } from '@/types'
+import type { AmcPlan, AmcSubscription, AmcExpiryPolicy, AmcAuditLogEntry, DairyTenant } from '@/types'
 import { formatDate } from '@/utils/formatters'
 import {
-  ShieldAlert,
   Plus,
   Search,
   CheckCircle2,
-  Clock,
   Building2,
   CreditCard,
-  AlertTriangle,
   Receipt,
-  FileCheck2,
+  Settings2,
+  PauseCircle,
+  PlayCircle,
+  XCircle,
+  History,
 } from 'lucide-react'
+
+const formatIstDate = (): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+
+const EXPIRY_POLICY_OPTIONS = [
+  { value: 'ALLOW_WITH_WARNING', label: 'Allow With Warning' },
+  { value: 'READ_ONLY', label: 'Read-Only Mode' },
+  { value: 'BLOCK', label: 'Block Access' },
+]
 
 export const AmcManagementPage: React.FC = () => {
   const queryClient = useQueryClient()
@@ -34,24 +49,42 @@ export const AmcManagementPage: React.FC = () => {
   const [createPlanModalOpen, setCreatePlanModalOpen] = useState(false)
   const [createSubModalOpen, setCreateSubModalOpen] = useState(false)
   const [verifyTargetSub, setVerifyTargetSub] = useState<AmcSubscription | null>(null)
+  const [policyTargetSub, setPolicyTargetSub] = useState<AmcSubscription | null>(null)
+  const [suspendTargetSub, setSuspendTargetSub] = useState<AmcSubscription | null>(null)
+  const [reactivateTargetSub, setReactivateTargetSub] = useState<AmcSubscription | null>(null)
+  const [closeTargetSub, setCloseTargetSub] = useState<AmcSubscription | null>(null)
+  const [auditModalOpen, setAuditModalOpen] = useState(false)
 
   // Plan Form
   const [planName, setPlanName] = useState('')
   const [planDuration, setPlanDuration] = useState('12')
   const [planPrice, setPlanPrice] = useState('49999')
   const [planDesc, setPlanDesc] = useState('')
+  const [planGraceDays, setPlanGraceDays] = useState('7')
+  const [planWarningDays, setPlanWarningDays] = useState('30')
+  const [planCollectionPolicy, setPlanCollectionPolicy] = useState<AmcExpiryPolicy>('ALLOW_WITH_WARNING')
+  const [planAdminPolicy, setPlanAdminPolicy] = useState<AmcExpiryPolicy>('READ_ONLY')
 
   // Subscription Form
   const [subDairyId, setSubDairyId] = useState('')
   const [subPlanId, setSubPlanId] = useState('')
-  const [subStartDate, setSubStartDate] = useState(new Date().toISOString().slice(0, 10))
+  const [subStartDate, setSubStartDate] = useState(() => formatIstDate())
 
-  // Payment Verification Form
+  // Payment Verification Form (never prefill synthetic IDs)
   const [razorpayPaymentId, setRazorpayPaymentId] = useState('')
   const [razorpaySignature, setRazorpaySignature] = useState('')
 
+  // Policy Override / Lifecycle Action Forms
+  const [editGraceDays, setEditGraceDays] = useState('7')
+  const [editWarningDays, setEditWarningDays] = useState('30')
+  const [editCollectionPolicy, setEditCollectionPolicy] = useState<AmcExpiryPolicy>('ALLOW_WITH_WARNING')
+  const [editAdminPolicy, setEditAdminPolicy] = useState<AmcExpiryPolicy>('READ_ONLY')
+  const [editExpiryDate, setEditExpiryDate] = useState('')
+  const [actionReason, setActionReason] = useState('')
+  const [reactivateExpiry, setReactivateExpiry] = useState('')
+
   // Queries
-  const { data: plans = [], isLoading: isPlansLoading } = useQuery<AmcPlan[]>({
+  const { data: plans = [] } = useQuery<AmcPlan[]>({
     queryKey: queryKeys.amc.plans,
     queryFn: () => apiClient.getAmcPlans(),
   })
@@ -66,6 +99,12 @@ export const AmcManagementPage: React.FC = () => {
     queryFn: () => apiClient.getDairies(),
   })
 
+  const { data: amcAuditLogs = [], isLoading: isAuditLoading } = useQuery<AmcAuditLogEntry[]>({
+    queryKey: ['superAdminAmcAudit'],
+    queryFn: () => apiClient.getAmcAuditLogs(),
+    enabled: auditModalOpen,
+  })
+
   // Mutations
   const createPlanMutation = useMutation({
     mutationFn: () =>
@@ -74,6 +113,10 @@ export const AmcManagementPage: React.FC = () => {
         durationMonths: Number(planDuration),
         priceInr: Number(planPrice),
         description: planDesc.trim() || undefined,
+        gracePeriodDays: Number(planGraceDays) || 7,
+        renewalWarningDays: Number(planWarningDays) || 30,
+        collectionExpiryPolicy: planCollectionPolicy,
+        dairyAdminExpiryPolicy: planAdminPolicy,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.amc.plans })
@@ -109,7 +152,9 @@ export const AmcManagementPage: React.FC = () => {
 
   const verifyPaymentMutation = useMutation({
     mutationFn: () => {
-      if (!verifyTargetSub || !razorpayPaymentId) throw new Error('Subscription ID and Payment ID required')
+      if (!verifyTargetSub || !razorpayPaymentId.trim()) {
+        throw new Error('Subscription ID and authentic Razorpay Payment ID are required')
+      }
       return apiClient.verifyAmcPayment(verifyTargetSub.id, razorpayPaymentId.trim(), razorpaySignature.trim() || undefined)
     },
     onSuccess: () => {
@@ -124,6 +169,73 @@ export const AmcManagementPage: React.FC = () => {
     },
   })
 
+  const updatePolicyMutation = useMutation({
+    mutationFn: () => {
+      if (!policyTargetSub) throw new Error('Target subscription required')
+      return apiClient.updateAmcSubscriptionPolicy(policyTargetSub.id, {
+        gracePeriodDays: Number(editGraceDays),
+        renewalWarningDays: Number(editWarningDays),
+        collectionExpiryPolicy: editCollectionPolicy,
+        dairyAdminExpiryPolicy: editAdminPolicy,
+        expiryDate: editExpiryDate || undefined,
+        reason: actionReason.trim() || undefined,
+      })
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.amc.subscriptions() })
+      setPolicyTargetSub(null)
+      setActionReason('')
+    },
+    onError: (err: any) => alert(err.message || 'Failed updating AMC policy'),
+  })
+
+  const suspendMutation = useMutation({
+    mutationFn: () => {
+      if (!suspendTargetSub || actionReason.trim().length < 3) {
+        throw new Error('Suspension reason (at least 3 characters) is required')
+      }
+      return apiClient.suspendAmcSubscription(suspendTargetSub.id, actionReason.trim())
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.amc.subscriptions() })
+      setSuspendTargetSub(null)
+      setActionReason('')
+    },
+    onError: (err: any) => alert(err.message || 'Failed suspending AMC contract'),
+  })
+
+  const reactivateMutation = useMutation({
+    mutationFn: () => {
+      if (!reactivateTargetSub) throw new Error('Target subscription required')
+      return apiClient.reactivateAmcSubscription(reactivateTargetSub.id, {
+        extendExpiryDate: reactivateExpiry || undefined,
+        reason: actionReason.trim() || undefined,
+      })
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.amc.subscriptions() })
+      setReactivateTargetSub(null)
+      setActionReason('')
+      setReactivateExpiry('')
+    },
+    onError: (err: any) => alert(err.message || 'Failed reactivating AMC contract'),
+  })
+
+  const closeMutation = useMutation({
+    mutationFn: () => {
+      if (!closeTargetSub || actionReason.trim().length < 3) {
+        throw new Error('Closure reason (at least 3 characters) is required')
+      }
+      return apiClient.closeAmcSubscription(closeTargetSub.id, actionReason.trim())
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.amc.subscriptions() })
+      setCloseTargetSub(null)
+      setActionReason('')
+    },
+    onError: (err: any) => alert(err.message || 'Failed closing AMC contract'),
+  })
+
   // Filter subscriptions
   const filteredSubs = subscriptions.filter((sub) => {
     const term = search.toLowerCase()
@@ -133,15 +245,21 @@ export const AmcManagementPage: React.FC = () => {
       (sub.dairyCode && sub.dairyCode.toLowerCase().includes(term)) ||
       (sub.planName && sub.planName.toLowerCase().includes(term)) ||
       (sub.razorpayPaymentId && sub.razorpayPaymentId.toLowerCase().includes(term))
-    const matchesStatus = statusFilter === 'ALL' || sub.status === statusFilter
+    const effStatus = sub.amcLifecycleStatus || sub.status
+    const matchesStatus = statusFilter === 'ALL' || sub.status === statusFilter || effStatus === statusFilter
     return matchesSearch && matchesStatus
   })
 
-  // Metric calculation
-  const totalActiveSubs = subscriptions.filter((s) => s.status === 'ACTIVE').length
-  const expiringSubs = subscriptions.filter((s) => s.status === 'RENEWAL_DUE').length
+  // Metric calculation (handles both amountPaid & amount accurately for paid subscriptions)
+  const totalActiveSubs = subscriptions.filter((s) => (s.amcLifecycleStatus || s.status) === 'ACTIVE').length
+  const expiringSubs = subscriptions.filter((s) =>
+    ['RENEWAL_DUE', 'GRACE_PERIOD'].includes(s.amcLifecycleStatus || s.status)
+  ).length
   const unpaidSubs = subscriptions.filter((s) => s.paymentStatus === 'UNPAID').length
-  const totalValue = subscriptions.reduce((acc, s) => acc + (Number(s.amountPaid) || 0), 0)
+  const totalValue = subscriptions.reduce((acc, s) => {
+    if (s.paymentStatus !== 'PAID') return acc
+    return acc + (Number(s.amountPaid ?? s.amount) || 0)
+  }, 0)
 
   const columns: ColumnDef<AmcSubscription>[] = [
     {
@@ -189,21 +307,29 @@ export const AmcManagementPage: React.FC = () => {
     },
     {
       key: 'status',
-      header: 'Contract Status',
-      render: (s) => (
-        <ClayBadge
-          variant={
-            s.status === 'ACTIVE'
-              ? 'active'
-              : s.status === 'RENEWAL_DUE'
-              ? 'warning'
-              : s.status === 'EXPIRED'
-              ? 'suspended'
-              : 'draft_onboarding'
-          }
-          label={s.status.replace(/_/g, ' ')}
-        />
-      ),
+      header: 'Contract Status / Policy',
+      render: (s) => {
+        const effStatus = s.amcLifecycleStatus || s.status
+        return (
+          <div className="space-y-1">
+            <ClayBadge
+              variant={
+                effStatus === 'ACTIVE'
+                  ? 'active'
+                  : effStatus === 'RENEWAL_DUE' || effStatus === 'GRACE_PERIOD'
+                  ? 'warning'
+                  : effStatus === 'EXPIRED' || effStatus === 'SUSPENDED' || effStatus === 'CANCELLED'
+                  ? 'suspended'
+                  : 'draft_onboarding'
+              }
+              label={effStatus.replace(/_/g, ' ')}
+            />
+            <p className="text-[10px] text-[#817A75]">
+              Grace: {s.gracePeriodDays ?? 7}d • Kiosk: {s.collectionExpiryPolicy || 'ALLOW_WITH_WARNING'}
+            </p>
+          </div>
+        )
+      },
     },
     {
       key: 'payment',
@@ -217,6 +343,11 @@ export const AmcManagementPage: React.FC = () => {
           >
             {s.paymentStatus === 'PAID' ? '✓ PAID' : '⏳ UNPAID'}
           </span>
+          {(s.amountPaid != null || s.amount != null) && (
+            <span className="text-[10px] font-mono text-[#211B18]">
+              ₹{Number(s.amountPaid ?? s.amount).toLocaleString('en-IN')}
+            </span>
+          )}
           {s.razorpayPaymentId && (
             <span className="text-[10px] font-mono text-[#817A75] truncate max-w-[120px]">
               {s.razorpayPaymentId}
@@ -227,30 +358,92 @@ export const AmcManagementPage: React.FC = () => {
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: 'Lifecycle & Policy Actions',
       align: 'right',
-      render: (s) => (
-        <div className="flex items-center justify-end gap-1.5">
-          {s.paymentStatus === 'UNPAID' ? (
+      render: (s) => {
+        const effStatus = s.amcLifecycleStatus || s.status
+        return (
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {s.paymentStatus === 'UNPAID' ? (
+              <ClayButton
+                variant="primary"
+                size="sm"
+                leftIcon={<CreditCard className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setVerifyTargetSub(s)
+                  setRazorpayPaymentId('')
+                }}
+              >
+                Verify Payment
+              </ClayButton>
+            ) : (
+              <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1 mr-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Verified
+              </span>
+            )}
             <ClayButton
-              variant="primary"
+              variant="outline"
               size="sm"
-              leftIcon={<CreditCard className="w-3.5 h-3.5" />}
+              leftIcon={<Settings2 className="w-3.5 h-3.5" />}
               onClick={() => {
-                setVerifyTargetSub(s)
-                setRazorpayPaymentId('pay_amc_' + Date.now().toString().slice(-6))
+                setPolicyTargetSub(s)
+                setEditGraceDays(String(s.gracePeriodDays ?? 7))
+                setEditWarningDays(String(s.renewalWarningDays ?? 30))
+                setEditCollectionPolicy(s.collectionExpiryPolicy || 'ALLOW_WITH_WARNING')
+                setEditAdminPolicy(s.dairyAdminExpiryPolicy || 'READ_ONLY')
+                setEditExpiryDate(s.expiryDate ? s.expiryDate.slice(0, 10) : '')
+                setActionReason('')
               }}
             >
-              Verify Payment
+              Policy
             </ClayButton>
-          ) : (
-            <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Verified
-            </span>
-          )}
-        </div>
-      ),
+            {effStatus !== 'SUSPENDED' && effStatus !== 'CANCELLED' && (
+              <ClayButton
+                variant="ghost"
+                size="sm"
+                className="text-amber-700 hover:bg-amber-50"
+                leftIcon={<PauseCircle className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setSuspendTargetSub(s)
+                  setActionReason('')
+                }}
+              >
+                Suspend
+              </ClayButton>
+            )}
+            {(effStatus === 'SUSPENDED' || effStatus === 'EXPIRED' || effStatus === 'GRACE_PERIOD') && (
+              <ClayButton
+                variant="outline"
+                size="sm"
+                className="text-emerald-700 border-emerald-200"
+                leftIcon={<PlayCircle className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setReactivateTargetSub(s)
+                  setReactivateExpiry('')
+                  setActionReason('')
+                }}
+              >
+                Reactivate
+              </ClayButton>
+            )}
+            {effStatus !== 'CANCELLED' && (
+              <ClayButton
+                variant="ghost"
+                size="sm"
+                className="text-rose-700 hover:bg-rose-50"
+                leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setCloseTargetSub(s)
+                  setActionReason('')
+                }}
+              >
+                Close
+              </ClayButton>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -273,6 +466,13 @@ export const AmcManagementPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <ClayButton
+            variant="outline"
+            leftIcon={<History className="w-4 h-4" />}
+            onClick={() => setAuditModalOpen(true)}
+          >
+            AMC Audit
+          </ClayButton>
           <ClayButton
             variant="outline"
             leftIcon={<Plus className="w-4 h-4" />}
@@ -376,7 +576,10 @@ export const AmcManagementPage: React.FC = () => {
               { value: 'ACTIVE', label: 'Active' },
               { value: 'PENDING_PAYMENT', label: 'Pending Payment' },
               { value: 'RENEWAL_DUE', label: 'Renewal Due' },
+              { value: 'GRACE_PERIOD', label: 'Grace Period' },
               { value: 'EXPIRED', label: 'Expired' },
+              { value: 'SUSPENDED', label: 'Suspended' },
+              { value: 'CANCELLED', label: 'Closed / Cancelled' },
             ]}
           />
         </div>
@@ -440,6 +643,14 @@ export const AmcManagementPage: React.FC = () => {
             value={planDesc}
             onChange={(e) => setPlanDesc(e.target.value)}
           />
+          <div className="grid grid-cols-2 gap-3">
+            <ClayInput type="number" label="Grace Period (Days)" value={planGraceDays} onChange={(e) => setPlanGraceDays(e.target.value)} />
+            <ClayInput type="number" label="Renewal Warning (Days)" value={planWarningDays} onChange={(e) => setPlanWarningDays(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <ClaySelect label="Collection Expiry Policy" value={planCollectionPolicy} onChange={(e) => setPlanCollectionPolicy(e.target.value as AmcExpiryPolicy)} options={EXPIRY_POLICY_OPTIONS} />
+            <ClaySelect label="Dairy Admin Expiry Policy" value={planAdminPolicy} onChange={(e) => setPlanAdminPolicy(e.target.value as AmcExpiryPolicy)} options={EXPIRY_POLICY_OPTIONS} />
+          </div>
         </div>
       </ClayModal>
 
@@ -531,6 +742,132 @@ export const AmcManagementPage: React.FC = () => {
           <div className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] text-xs text-[#817A75]">
             Confirming payment automatically moves the subscription to <strong>ACTIVE</strong> status and enables warranty SLA tracking for all hardware assigned to this Dairy.
           </div>
+        </div>
+      </ClayModal>
+
+      {/* Modal: Edit AMC Policy / Grace / Expiry */}
+      <ClayModal
+        isOpen={!!policyTargetSub}
+        onClose={() => setPolicyTargetSub(null)}
+        title="Configure Subscription Grace & Expiry Policy"
+        subtitle={`Dairy: ${policyTargetSub?.dairyName || policyTargetSub?.dairyId}`}
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2 w-full">
+            <ClayButton variant="ghost" onClick={() => setPolicyTargetSub(null)}>Cancel</ClayButton>
+            <ClayButton variant="primary" isLoading={updatePolicyMutation.isPending} onClick={() => updatePolicyMutation.mutate()}>
+              Save Policy Overrides
+            </ClayButton>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <ClayInput type="number" label="Grace Period (Days)" value={editGraceDays} onChange={(e) => setEditGraceDays(e.target.value)} />
+            <ClayInput type="number" label="Renewal Warning (Days)" value={editWarningDays} onChange={(e) => setEditWarningDays(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <ClaySelect label="Collection App On Expiry" value={editCollectionPolicy} onChange={(e) => setEditCollectionPolicy(e.target.value as AmcExpiryPolicy)} options={EXPIRY_POLICY_OPTIONS} />
+            <ClaySelect label="Dairy Admin On Expiry" value={editAdminPolicy} onChange={(e) => setEditAdminPolicy(e.target.value as AmcExpiryPolicy)} options={EXPIRY_POLICY_OPTIONS} />
+          </div>
+          <ClayInput type="date" label="Override Expiry Date" value={editExpiryDate} onChange={(e) => setEditExpiryDate(e.target.value)} />
+          <ClayInput label="Audit Reason" placeholder="e.g. Approved 14-day extension by finance" value={actionReason} onChange={(e) => setActionReason(e.target.value)} />
+        </div>
+      </ClayModal>
+
+      {/* Modal: Suspend AMC */}
+      <ClayModal
+        isOpen={!!suspendTargetSub}
+        onClose={() => setSuspendTargetSub(null)}
+        title="Suspend AMC Subscription"
+        subtitle="Suspending immediately isolates the dairy according to policy without erasing historical data"
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2 w-full">
+            <ClayButton variant="ghost" onClick={() => setSuspendTargetSub(null)}>Cancel</ClayButton>
+            <ClayButton variant="primary" disabled={suspendMutation.isPending || actionReason.trim().length < 3} onClick={() => suspendMutation.mutate()}>
+              Confirm Suspension
+            </ClayButton>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <ClayTextarea label="Mandatory Suspension Reason *" placeholder="e.g. Non-payment after grace window elapsed" value={actionReason} onChange={(e) => setActionReason(e.target.value)} />
+        </div>
+      </ClayModal>
+
+      {/* Modal: Reactivate AMC */}
+      <ClayModal
+        isOpen={!!reactivateTargetSub}
+        onClose={() => setReactivateTargetSub(null)}
+        title="Reactivate AMC Subscription"
+        subtitle="Restore AMC operational entitlement cleanly"
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2 w-full">
+            <ClayButton variant="ghost" onClick={() => setReactivateTargetSub(null)}>Cancel</ClayButton>
+            <ClayButton variant="primary" isLoading={reactivateMutation.isPending} onClick={() => reactivateMutation.mutate()}>
+              Reactivate Contract
+            </ClayButton>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <ClayInput type="date" label="New / Extended Expiry Date (Optional)" value={reactivateExpiry} onChange={(e) => setReactivateExpiry(e.target.value)} />
+          <ClayInput label="Audit Reason" placeholder="e.g. Renewal settlement verified" value={actionReason} onChange={(e) => setActionReason(e.target.value)} />
+        </div>
+      </ClayModal>
+
+      {/* Modal: Close / Cancel AMC */}
+      <ClayModal
+        isOpen={!!closeTargetSub}
+        onClose={() => setCloseTargetSub(null)}
+        title="Close / Terminate AMC Subscription"
+        subtitle="Permanently close this contract record with audit log"
+        size="md"
+        footer={
+          <div className="flex justify-end gap-2 w-full">
+            <ClayButton variant="ghost" onClick={() => setCloseTargetSub(null)}>Cancel</ClayButton>
+            <ClayButton variant="primary" disabled={closeMutation.isPending || actionReason.trim().length < 3} onClick={() => closeMutation.mutate()}>
+              Confirm Close Contract
+            </ClayButton>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <ClayTextarea label="Mandatory Closure Reason *" placeholder="e.g. Replaced by upgraded plan / contract ended" value={actionReason} onChange={(e) => setActionReason(e.target.value)} />
+        </div>
+      </ClayModal>
+
+      {/* Modal: AMC Policy & Lifecycle Audit Trail */}
+      <ClayModal
+        isOpen={auditModalOpen}
+        onClose={() => setAuditModalOpen(false)}
+        title="AMC Lifecycle & Policy Audit Trail"
+        subtitle="Immutable record of AMC creations, grace policy updates, suspensions, and closures"
+        size="lg"
+      >
+        <div className="space-y-2 max-h-96 overflow-y-auto text-xs">
+          {isAuditLoading ? (
+            <p className="text-[#817A75]">Loading AMC audit logs...</p>
+          ) : amcAuditLogs.length === 0 ? (
+            <p className="text-[#817A75]">No AMC lifecycle audit events recorded yet.</p>
+          ) : (
+            amcAuditLogs.map((log) => (
+              <div key={log.id} className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] flex items-start justify-between gap-2">
+                <div>
+                  <span className="font-mono font-bold text-[#FF6A00]">{log.action}</span>
+                  {log.reason && <p className="text-[#211B18] mt-0.5">{log.reason}</p>}
+                  <p className="text-[10px] text-[#817A75] font-mono mt-0.5">
+                    Sub: {log.subscription_id || '—'} • Actor: {log.actor_id || 'System'}
+                  </p>
+                </div>
+                <span className="font-mono text-[10px] text-[#817A75] shrink-0">
+                  {new Date(log.created_at).toLocaleString()}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </ClayModal>
     </div>

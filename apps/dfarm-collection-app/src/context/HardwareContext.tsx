@@ -6,7 +6,14 @@ import type {
   RfidScanState,
   MilkMeasurements,
   CustomerIdentity,
+  DairyDebitCardSession,
+  DairyEntitlementStatusDTO,
+  DairySalesRateConfigDTO,
+  DirectorySyncMetadata,
+  MeasurementProvenanceDTO,
+  ProvisionalCustomerLocalRecord,
   ShiftType,
+  SnfFormulaConfigDTO,
   CollectionWorkflowState,
   CollectionAttemptSession,
   MilkCategory,
@@ -14,7 +21,15 @@ import type {
   StorageQuotaStatus,
   SyncEngineStatus,
   NetworkStatus,
+  CollectionTransaction,
 } from '@/types'
+import {
+  DEFAULT_DAIRY_TIMEZONE,
+  DEFAULT_SNF_FORMULA_CONFIG,
+  formatDateInTimeZone,
+  normalizeRfidUid,
+  resolveShiftInTimeZone,
+} from '@dfarm/shared-types'
 import { syncEngine } from '@/services/sync-engine'
 import { networkManager } from '@/services/network-manager'
 import {
@@ -22,9 +37,15 @@ import {
   customersApi,
   identityApi,
   ratesApi,
+  rfidApi,
+  salesApi,
+  snfFormulaApi,
+  amcApi,
+  timeApi,
   getStoredOperatorAuth,
 } from '@/api/client'
 import { localDB } from '@/services/local-storage'
+import { biometricKeystore, type EncryptedEmbeddingRecord } from '@/services/biometric-keystore'
 import { storagePersistence } from '@/services/storage-persistence'
 import {
   voiceAnnouncer,
@@ -34,11 +55,7 @@ import {
   milkAnalyzerDriver,
   thermalPrinterDriver,
 } from '@/drivers'
-import {
-  DairyFaceMatcher,
-  type EnrolledFaceTemplate,
-} from '@/face-ai'
-import type { CollectionTransaction } from '@/types'
+import { type EnrolledFaceTemplate } from '@/face-ai'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 
 interface HardwareContextType {
@@ -46,7 +63,13 @@ interface HardwareContextType {
   activeSession: ActiveCollectionSession | null
   faceState: FaceRecognitionState
   rfidState: RfidScanState
+  rfidErrorReason: string | null
+  rfidErrorMessage: string | null
+  activeDairyDebitCard: DairyDebitCardSession | null
+  clearDairyDebitMode: () => void
   measurements: MilkMeasurements
+  measurementProvenance: MeasurementProvenanceDTO
+  setMeasurementProvenance: React.Dispatch<React.SetStateAction<MeasurementProvenanceDTO>>
   offlineQueueCount: number
   isNetworkOnline: boolean
   hasIdentityConflict: boolean
@@ -79,7 +102,10 @@ interface HardwareContextType {
   resetFaceState: () => void
   simulateRfidScan: (cardUid: string) => Promise<CustomerIdentity | null>
   resetRfidState: () => void
-  updateMeasurements: (updates: Partial<MilkMeasurements>) => void
+  updateMeasurements: (
+    updates: Partial<MilkMeasurements>,
+    provenanceUpdates?: Partial<MeasurementProvenanceDTO>
+  ) => void
   tareScale: () => void
   resetIntakeCycle: () => void
   connectScale: (baudRate?: number) => Promise<boolean>
@@ -89,10 +115,26 @@ interface HardwareContextType {
   connectRfidSerial: (baudRate?: number) => Promise<boolean>
   disconnectRfidSerial: () => Promise<void>
   rateCharts: Record<MilkCategory, RateChartCacheItem | null>
+  dairySalesRates: Record<MilkCategory, DairySalesRateConfigDTO | null>
+  snfFormula: SnfFormulaConfigDTO
+  amcEntitlement: DairyEntitlementStatusDTO | null
+  directorySyncMeta: DirectorySyncMetadata | null
+  rateSyncStatus: { synced: boolean; lastSyncedAt: string | null; lastError: string | null }
+  serverTimeContext: { serverTime: string; timezone: string; businessDate: string; shift: ShiftType }
   storageQuota: StorageQuotaStatus | null
   refreshRateCharts: (dairyIdOverride?: string, centerIdOverride?: string) => Promise<void>
   checkStorageQuota: () => Promise<StorageQuotaStatus>
   printReceipt: (txn: CollectionTransaction, options?: any) => Promise<boolean>
+  registerProvisionalCustomerOffline: (input: {
+    fullName: string
+    mobileNumber: string
+    village: string
+    permittedCategories: MilkCategory[]
+    rfidCardUid?: string
+    faceEmbedding?: number[] | null
+    faceConsentAccepted: boolean
+    startCollectionImmediately?: boolean
+  }) => Promise<CustomerIdentity>
   syncStatus: SyncEngineStatus
   networkStatus: NetworkStatus
   triggerSync: () => Promise<void>
@@ -102,8 +144,8 @@ const defaultMeasurements: MilkMeasurements = {
   milkCategory: 'COW',
   fat: 0,
   snf: 0,
-  clrDensity: 0,
-  temperatureCelsius: 0,
+  clrDensity: null,
+  temperatureCelsius: null,
   weightLiters: 0,
   analyzerConnected: false,
   scaleConnected: false,
@@ -113,14 +155,29 @@ const defaultMeasurements: MilkMeasurements = {
   validationErrors: ['Scale not connected', 'Milk analyzer not connected'],
 }
 
+const defaultProvenance: MeasurementProvenanceDTO = {
+  weightSource: 'MANUAL',
+  fatSource: 'MANUAL',
+  snfSource: 'MANUAL',
+  clrSource: 'MANUAL',
+  manualOverride: false,
+  overrideReason: null,
+  rawScaleFrame: null,
+  rawAnalyzerFrame: null,
+  scaleDeviceId: null,
+  analyzerDeviceId: null,
+  snfFormulaVersion: null,
+  snfFormulaExpression: null,
+}
+
 const defaultFaceState: FaceRecognitionState = {
   status: 'WAITING_FOR_FACE',
   boundingBox: null,
   confidenceScore: 0,
   matchedCustomer: null,
   unknownPersonAlert: false,
-  modelLoaded: true,
-  latencyMs: 14,
+  modelLoaded: false,
+  latencyMs: 0,
 }
 
 const defaultRfidState: RfidScanState = {
@@ -131,13 +188,25 @@ const defaultRfidState: RfidScanState = {
 
 const HardwareContext = createContext<HardwareContextType | undefined>(undefined)
 
+function validateMeasurementFields(merged: MilkMeasurements): { valid: boolean; errors: string[] } {
+  const errors: string[] = []
+  if (merged.fat < 2.0 || merged.fat > 15.0) errors.push('Fat out of biological bounds (2.0% - 15.0%)')
+  if (merged.snf < 6.0 || merged.snf > 12.0) errors.push('SNF out of biological bounds (6.0% - 12.0%)')
+  if (merged.weightLiters <= 0) errors.push('Milk volume must be greater than 0 L')
+  return { valid: errors.length === 0, errors }
+}
+
 export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [devices, setDevices] = useState<HardwareDevice[]>([])
   const [activeSession, setActiveSession] = useState<ActiveCollectionSession | null>(null)
   const [manualCustomer, setManualCustomer] = useState<CustomerIdentity | null>(null)
   const [faceState, setFaceState] = useState<FaceRecognitionState>(defaultFaceState)
   const [rfidState, setRfidState] = useState<RfidScanState>(defaultRfidState)
+  const [rfidErrorReason, setRfidErrorReason] = useState<string | null>(null)
+  const [rfidErrorMessage, setRfidErrorMessage] = useState<string | null>(null)
+  const [activeDairyDebitCard, setActiveDairyDebitCard] = useState<DairyDebitCardSession | null>(null)
   const [measurements, setMeasurements] = useState<MilkMeasurements>(defaultMeasurements)
+  const [measurementProvenance, setMeasurementProvenance] = useState<MeasurementProvenanceDTO>(defaultProvenance)
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0)
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(navigator.onLine)
   const [syncStatus, setSyncStatus] = useState<SyncEngineStatus>(syncEngine.getStatus())
@@ -148,9 +217,41 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     COW: null,
     BUFFALO: null,
   })
+  const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
+    COW: null,
+    BUFFALO: null,
+  })
+  const [snfFormula, setSnfFormula] = useState<SnfFormulaConfigDTO>({
+    ...DEFAULT_SNF_FORMULA_CONFIG,
+    organizationId: getStoredOperatorAuth().dairyId || '',
+    centerId: getStoredOperatorAuth().centerId || null,
+  })
+  const [amcEntitlement, setAmcEntitlement] = useState<DairyEntitlementStatusDTO | null>(
+    getStoredOperatorAuth().operator?.amcEntitlement || null
+  )
+  const [directorySyncMeta, setDirectorySyncMeta] = useState<DirectorySyncMetadata | null>(null)
+  const [rateSyncStatus, setRateSyncStatus] = useState<{
+    synced: boolean
+    lastSyncedAt: string | null
+    lastError: string | null
+  }>({ synced: false, lastSyncedAt: null, lastError: null })
+  const [serverTimeContext, setServerTimeContext] = useState<{
+    serverTime: string
+    timezone: string
+    businessDate: string
+    shift: ShiftType
+  }>(() => {
+    const tz = getStoredOperatorAuth().operator?.timezone || DEFAULT_DAIRY_TIMEZONE
+    const now = new Date()
+    return {
+      serverTime: now.toISOString(),
+      timezone: tz,
+      businessDate: formatDateInTimeZone(now, tz),
+      shift: resolveShiftInTimeZone(now, tz),
+    }
+  })
   const [storageQuota, setStorageQuota] = useState<StorageQuotaStatus | null>(null)
 
-  // Single Active Collection State Machine integration
   const [collectionWorkflowState, setCollectionWorkflowState] =
     useState<CollectionWorkflowState>(collectionStateMachine.getState())
   const [activeAttempt, setActiveAttempt] =
@@ -180,6 +281,10 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         map.set(c.farmerCode.toUpperCase(), c)
         map.set(c.farmerCode.toLowerCase(), c)
       }
+      if (c.rfidCardUid) {
+        const cleanUid = normalizeRfidUid(c.rfidCardUid)
+        if (cleanUid) map.set(cleanUid, c)
+      }
       if (c.mobileNumber) {
         map.set(c.mobileNumber, c)
       }
@@ -193,16 +298,16 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const hasIdentityConflict = useMemo(() => {
     return Boolean(
       faceState.matchedCustomer &&
-      rfidState.matchedCustomer &&
-      faceState.matchedCustomer.id !== rfidState.matchedCustomer.id
+        rfidState.matchedCustomer &&
+        faceState.matchedCustomer.id !== rfidState.matchedCustomer.id
     )
   }, [faceState.matchedCustomer, rfidState.matchedCustomer])
 
   const refreshDevices = useCallback(async () => {
     const scaleConnected = scaleDriver.isConnected()
-    const analyzerConnected =
-      Boolean((milkAnalyzerDriver as any).isConnected?.() || measurements.analyzerConnected)
-    const rfidConnected = rfidReaderDriver.isConnected()
+    const analyzerConnected = milkAnalyzerDriver.isConnected()
+    const rfidSerialConnected = rfidReaderDriver.isConnected()
+    const rfidWedgeListening = rfidReaderDriver.isKeyboardWedgeListening()
     const nowIso = new Date().toISOString()
 
     setDevices([
@@ -230,10 +335,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         id: 'DF-RFID-001',
         name: 'RFID Card Reader',
         category: 'RFID_READER',
-        connectionType: 'WEB_HID',
-        status: rfidConnected ? 'CONNECTED' : 'DISCONNECTED',
-        portOrEndpoint: rfidConnected ? 'HID / Serial Active' : 'Not Connected',
-        lastPing: rfidConnected ? nowIso : '',
+        connectionType: rfidSerialConnected ? 'WEB_SERIAL' : 'WEB_HID',
+        status: rfidSerialConnected ? 'CONNECTED' : 'DISCONNECTED',
+        portOrEndpoint: rfidSerialConnected
+          ? 'Web Serial Active'
+          : rfidWedgeListening
+          ? 'HID Wedge Listener Ready (No Serial Device)'
+          : 'Not Connected',
+        lastPing: rfidSerialConnected ? nowIso : '',
         errorMessage: null,
       },
       {
@@ -247,19 +356,93 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         errorMessage: null,
       },
     ])
-  }, [measurements.analyzerConnected])
+  }, [])
 
   const checkStorageQuota = useCallback(async (): Promise<StorageQuotaStatus> => {
     const estimate = await storagePersistence.getStorageEstimate()
     setStorageQuota(estimate)
-    if (estimate.isCritical) {
-      console.error(
-        `[StorageQuota] CRITICAL: Storage usage at ${estimate.percentageUsed}% of quota! Eviction risk imminent.`
-      )
-    } else if (estimate.isWarning) {
-      console.warn(`[StorageQuota] WARNING: Storage usage at ${estimate.percentageUsed}% of quota.`)
-    }
     return estimate
+  }, [])
+
+  const hydrateLocalOfflineCaches = useCallback(async (dairyId: string, centerId?: string | null) => {
+    try {
+      const [localCustomers, dirMeta, encTemplates, pendingRegs, activeSalesRates, cachedSnfFormula, cachedAmc] =
+        await Promise.all([
+          localDB.searchCustomersOffline({ dairyId, centerId: centerId || undefined }),
+          localDB.getDirectorySyncMeta(dairyId, centerId || null),
+          localDB.getEncryptedFaceTemplates(dairyId, centerId || null),
+          localDB.getPendingRegistrations(dairyId, centerId || undefined),
+          localDB.getDairySalesRatesOffline(dairyId, centerId || null),
+          localDB.getSnfFormulaCache(dairyId, centerId || null),
+          localDB.getMetadata<DairyEntitlementStatusDTO>(`amc_entitlement_${dairyId}`),
+        ])
+
+      if (localCustomers.length > 0) {
+        setCustomersList(localCustomers)
+      }
+      if (dirMeta) {
+        setDirectorySyncMeta(dirMeta)
+      }
+      setDairySalesRates({
+        COW: activeSalesRates.find((r) => r.milkCategory === 'COW') || null,
+        BUFFALO: activeSalesRates.find((r) => r.milkCategory === 'BUFFALO') || null,
+      })
+      setSnfFormula(cachedSnfFormula)
+      if (cachedAmc) {
+        setAmcEntitlement(cachedAmc)
+      }
+
+      // Decrypt biometric templates strictly into active session memory only
+      const decryptedInMemory: EnrolledFaceTemplate[] = []
+      for (const rec of encTemplates) {
+        try {
+          const vec = await biometricKeystore.decryptEmbedding(rec)
+          decryptedInMemory.push({
+            templateId: rec.templateId,
+            customerId: rec.customerId,
+            dairyId: rec.dairyId,
+            centerId: rec.centerId || null,
+            farmerCode: rec.farmerCode,
+            fullName: rec.fullName,
+            modelName: rec.modelName,
+            modelVersion: rec.modelVersion,
+            threshold: rec.threshold,
+            embedding: vec,
+            status: rec.enrollmentStatus,
+          })
+        } catch (decErr) {
+          console.warn(`[HardwareContext] Failed decrypting offline template ${rec.templateId}:`, decErr)
+        }
+      }
+
+      // Include locally consented offline provisional registrations in active recognition memory
+      for (const p of pendingRegs) {
+        if (
+          p.reconciliationStatus === 'PENDING_SERVER_RECONCILIATION' &&
+          p.faceConsentAccepted &&
+          Array.isArray(p.faceEmbedding) &&
+          p.faceEmbedding.length === 128
+        ) {
+          decryptedInMemory.push({
+            templateId: `prov_${p.provisionalClientUuid}`,
+            customerId: p.provisionalClientUuid,
+            dairyId: p.dairyId,
+            centerId: p.centerId,
+            farmerCode: `PROV-${p.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+            fullName: p.fullName,
+            modelVersion: p.faceModelVersion || 'sface_int8_2021dec',
+            embedding: p.faceEmbedding,
+            status: 'ACTIVE',
+          })
+        }
+      }
+
+      if (decryptedInMemory.length > 0 || encTemplates.length === 0) {
+        setEnrolledTemplates(decryptedInMemory)
+      }
+    } catch (err) {
+      console.warn('[HardwareContext] Local offline hydration warning:', err)
+    }
   }, [])
 
   const refreshRateCharts = useCallback(async (dairyIdOverride?: string, centerIdOverride?: string) => {
@@ -268,29 +451,47 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const activeCenterId = centerIdOverride || storedCenterId
     if (!activeDairyId) return
 
-    // 1. Hydrate from IndexedDB cache immediately (zero latency, offline safe)
+    const scopeSuffix = `${activeDairyId.trim().toLowerCase()}_${(activeCenterId || 'org_wide').trim().toLowerCase()}`
+    const syncedMetaKey = `rate_charts_last_synced_at_${scopeSuffix}`
+
+    // 1. Hydrate from IndexedDB cache immediately
     try {
-      const cowChart = await localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined)
-      const bufChart = await localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined)
+      const [cowChart, bufChart, cachedSyncAt] = await Promise.all([
+        localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined),
+        localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined),
+        localDB.getMetadata<string>(syncedMetaKey),
+      ])
       setRateCharts({ COW: cowChart, BUFFALO: bufChart })
+      setRateSyncStatus((prev) => ({
+        synced: Boolean(cowChart || bufChart),
+        lastSyncedAt: cachedSyncAt || prev.lastSyncedAt,
+        lastError: prev.lastError,
+      }))
     } catch (err) {
-      console.warn('[HardwareContext] Failed to load cached rate charts:', err)
+      console.warn('[HardwareContext] Failed loading cached rate charts:', err)
     }
 
     // 2. Fetch and update from network if online
     if (navigator.onLine) {
       try {
-        const downloaded = await ratesApi.downloadRateCharts(activeDairyId, activeCenterId || undefined)
-        if (downloaded !== null) {
-          const freshCow = await localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined)
-          const freshBuf = await localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined)
-          setRateCharts({
-            COW: freshCow,
-            BUFFALO: freshBuf,
-          })
-        }
-      } catch (err) {
-        console.warn('[HardwareContext] Online rate chart sync deferred:', err)
+        await ratesApi.downloadRateCharts(activeDairyId, activeCenterId || undefined)
+        const [freshCow, freshBuf, freshSyncAt] = await Promise.all([
+          localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined),
+          localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined),
+          localDB.getMetadata<string>(syncedMetaKey),
+        ])
+        setRateCharts({ COW: freshCow, BUFFALO: freshBuf })
+        setRateSyncStatus({
+          synced: Boolean(freshCow || freshBuf),
+          lastSyncedAt: freshSyncAt || new Date().toISOString(),
+          lastError: null,
+        })
+      } catch (err: any) {
+        console.warn('[HardwareContext] Online rate chart sync error:', err?.message)
+        setRateSyncStatus((prev) => ({
+          ...prev,
+          lastError: err?.message || 'Rate chart sync failed',
+        }))
       }
     }
   }, [])
@@ -300,12 +501,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const session = await sessionsApi.getActiveSession('KIOSK_MAIN', centerId || undefined)
       if (session) {
-        // Case A: Server returned open active session
         setActiveSession(session)
         await localDB.saveActiveSession(session)
       } else {
-        // Case B: Server confirmed NO active session (200 OK with data: null)
-        // Strictly clear local active session so we do NOT resurrect a closed session!
         setActiveSession(null)
         if (dairyId) {
           await localDB.clearActiveSession(undefined, dairyId, centerId || undefined)
@@ -314,7 +512,6 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
     } catch (networkErr) {
-      // Case C: Network error / server unreachable / offline
       console.warn('[HardwareContext] Network error fetching active session, hydrating from IndexedDB:', networkErr)
       const cached = await localDB.getActiveSession(dairyId || undefined, centerId || undefined, 'KIOSK_MAIN')
       if (cached && cached.status === 'OPEN') {
@@ -325,12 +522,15 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [])
 
-  const openSession = useCallback(async (params?: { shift?: ShiftType; businessDate?: string }): Promise<ActiveCollectionSession> => {
-    const newSession = await sessionsApi.openSession(params)
-    setActiveSession(newSession)
-    await localDB.saveActiveSession(newSession)
-    return newSession
-  }, [])
+  const openSession = useCallback(
+    async (params?: { shift?: ShiftType; businessDate?: string }): Promise<ActiveCollectionSession> => {
+      const newSession = await sessionsApi.openSession(params)
+      setActiveSession(newSession)
+      await localDB.saveActiveSession(newSession)
+      return newSession
+    },
+    []
+  )
 
   const closeSession = useCallback(async (sessionCode: string): Promise<ActiveCollectionSession> => {
     const closed = await sessionsApi.closeSession(sessionCode)
@@ -360,90 +560,274 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await syncEngine.triggerSync()
     } finally {
       await refreshOfflineCount()
+      await hydrateLocalOfflineCaches(
+        getStoredOperatorAuth().dairyId || '',
+        getStoredOperatorAuth().centerId
+      ).catch(() => {})
     }
-  }, [refreshOfflineCount])
+  }, [refreshOfflineCount, hydrateLocalOfflineCaches])
 
   const updateFaceState = useCallback((updates: Partial<FaceRecognitionState>) => {
     setFaceState((prev) => ({ ...prev, ...updates }))
   }, [])
 
-  const refreshCustomersAndTemplates = useCallback(async (dairyIdOverride?: string, centerIdOverride?: string) => {
-    const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
-    const activeDairyId = dairyIdOverride || storedDairyId
-    const activeCenterId = centerIdOverride || storedCenterId
+  const refreshCustomersAndTemplates = useCallback(
+    async (dairyIdOverride?: string, centerIdOverride?: string) => {
+      const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
+      const activeDairyId = dairyIdOverride || storedDairyId
+      const activeCenterId = centerIdOverride || storedCenterId
+      if (!activeDairyId) return
 
-    // 1. First, hydrate from local IndexedDB cache immediately (zero latency, offline safe)
-    if (activeDairyId) {
+      // 1. Immediate offline hydration
+      await hydrateLocalOfflineCaches(activeDairyId, activeCenterId)
+
+      if (!navigator.onLine) return
+
+      // 2. Paginated full directory sync + tombstones
       try {
-        const cachedCust = await localDB.getCustomersCache(activeDairyId, activeCenterId || undefined)
-        if (cachedCust && cachedCust.length > 0) {
-          setCustomersList(cachedCust)
+        await customersApi.syncFullDirectory(activeDairyId, activeCenterId || undefined)
+        const updatedList = await localDB.searchCustomersOffline({
+          dairyId: activeDairyId,
+          centerId: activeCenterId || undefined,
+        })
+        setCustomersList(updatedList)
+        const meta = await localDB.getDirectorySyncMeta(activeDairyId, activeCenterId || null)
+        setDirectorySyncMeta(meta)
+      } catch (err) {
+        console.warn('[HardwareContext] Full paginated directory sync deferred, retaining local snapshot:', err)
+      }
+
+      // 3. Encrypted offline biometric template sync (WebCrypto AES-GCM at rest)
+      try {
+        const rawTemplates = await identityApi.getFaceTemplates(activeDairyId, activeCenterId || undefined)
+        if (Array.isArray(rawTemplates)) {
+          const validRaw = rawTemplates.filter(
+            (t: any) =>
+              t.embedding &&
+              Array.isArray(t.embedding) &&
+              t.embedding.length === 128 &&
+              (t.status || t.enrollmentStatus || 'ACTIVE') === 'ACTIVE'
+          )
+          const encryptedRecords: EncryptedEmbeddingRecord[] = []
+          for (const t of validRaw) {
+            const cId = t.customerId || t.customer_id
+            const dId = t.dairyId || t.organizationId || t.organization_id || activeDairyId
+            const ctrId = t.centerId || t.center_id || activeCenterId || null
+            const revVer = Number(t.revocationVersion || 1)
+            const sealed = await biometricKeystore.encryptEmbedding({
+              embedding: t.embedding,
+              dairyId: dId,
+              centerId: ctrId,
+              customerId: cId,
+              revocationVersion: revVer,
+            })
+            encryptedRecords.push({
+              id: t.templateId || t.id,
+              templateId: t.templateId || t.id,
+              customerId: cId,
+              dairyId: dId,
+              centerId: ctrId,
+              farmerCode: t.farmerCode || t.customerCode || '',
+              fullName: t.fullName || t.full_name || '',
+              modelName: t.modelName || 'sface',
+              modelVersion: t.modelVersion || 'sface_int8_2021dec',
+              dimension: Number(t.dimension || 128),
+              metric: t.metric || 'COSINE',
+              threshold: Number(t.threshold || 0.363),
+              enrollmentStatus: 'ACTIVE',
+              revocationVersion: revVer,
+              keyVersion: sealed.keyVersion,
+              algorithm: sealed.algorithm,
+              ivBase64: sealed.ivBase64,
+              ciphertextBase64: sealed.ciphertextBase64,
+              updatedAt: t.updatedAt || new Date().toISOString(),
+            })
+          }
+          await localDB.replaceEncryptedFaceTemplates({
+            dairyId: activeDairyId,
+            centerId: activeCenterId || null,
+            records: encryptedRecords,
+          })
+          await hydrateLocalOfflineCaches(activeDairyId, activeCenterId)
         }
       } catch (err) {
-        console.warn('[HardwareContext] Error loading cached customers:', err)
+        console.warn('[HardwareContext] Encrypted biometric cache sync skipped:', err)
       }
-    }
 
-    // 2. Refresh from server when online and update local cache
-    try {
-      const custList = await customersApi.list({
-        organizationId: activeDairyId || undefined,
-        centerId: activeCenterId || undefined,
-      })
-      if (custList && custList.length > 0) {
-        setCustomersList(custList)
-        if (activeDairyId) {
-          await localDB.saveCustomersCache(custList, activeDairyId, activeCenterId || undefined)
+      // 4. Dairy Debit RFID Cards, Sales Rates, SNF Formula, AMC & Server Time
+      try {
+        const [debitCards, salesRates, snfCfg, entitlement, srvTime] = await Promise.all([
+          rfidApi.listDairyDebitCards(activeDairyId, activeCenterId || undefined).catch(() => null),
+          salesApi.getActiveRates(activeDairyId, activeCenterId || undefined).catch(() => null),
+          snfFormulaApi.getActiveFormula(activeDairyId, activeCenterId || undefined).catch(() => null),
+          amcApi.getEntitlement(activeDairyId).catch(() => null),
+          timeApi.getServerTime(activeDairyId, activeCenterId || undefined).catch(() => null),
+        ])
+
+        if (debitCards) {
+          await localDB.saveDairyDebitCardsCache(activeDairyId, debitCards)
         }
-      }
-    } catch (err) {
-      console.warn('[HardwareContext] Network customers fetch failed, retaining local cache:', err)
-    }
+        if (salesRates) {
+          await localDB.saveDairySalesRatesCache(activeDairyId, salesRates)
+          setDairySalesRates({
+            COW: salesRates.find((r) => r.milkCategory === 'COW') || null,
+            BUFFALO: salesRates.find((r) => r.milkCategory === 'BUFFALO') || null,
+          })
+        }
+        if (snfCfg) {
+          await localDB.saveSnfFormulaCache(snfCfg)
+          setSnfFormula(snfCfg)
+        }
+        if (entitlement) {
+          setAmcEntitlement(entitlement)
+          await localDB.setMetadata(`amc_entitlement_${activeDairyId}`, entitlement)
+        }
+        if (srvTime) {
+          setServerTimeContext(srvTime)
+        }
+      } catch {}
+    },
+    [hydrateLocalOfflineCaches]
+  )
 
-    // 3. Face templates (remain in-memory for active session; never stored in plaintext)
-    try {
-      const rawTemplates = await identityApi.getFaceTemplates(activeDairyId || undefined)
-      if (rawTemplates && rawTemplates.length > 0) {
-        const validTemplates: EnrolledFaceTemplate[] = rawTemplates
-          .filter((t: any) => t.embedding && Array.isArray(t.embedding) && t.embedding.length === 128)
-          .map((t: any) => ({
-            templateId: t.templateId || t.id,
-            customerId: t.customerId || t.customer_id,
-            dairyId: t.dairyId || t.organization_id || activeDairyId,
-            farmerCode: t.farmerCode || t.farmer_code,
-            fullName: t.fullName || t.full_name,
-            embedding: t.embedding,
-            status: t.status || 'ACTIVE',
-          }))
-        setEnrolledTemplates(validTemplates)
+  const handleResolvedRfidScan = useCallback(
+    async (rawUid: string): Promise<CustomerIdentity | null> => {
+      const normalizedUid = normalizeRfidUid(rawUid)
+      setRfidErrorReason(null)
+      setRfidErrorMessage(null)
+      setRfidState({
+        status: 'READING',
+        cardUid: normalizedUid || rawUid,
+        matchedCustomer: null,
+      })
+
+      const { dairyId, centerId } = getStoredOperatorAuth()
+      const activeDairy = dairyId || activeSession?.dairyId || ''
+      const activeCenter = centerId || activeSession?.centerId || undefined
+
+      if (!activeDairy || !normalizedUid) {
+        setRfidErrorReason('NOT_FOUND')
+        setRfidErrorMessage('Missing dairy context or invalid RFID card format.')
+        setRfidState({ status: 'UNASSIGNED_CARD', cardUid: rawUid, matchedCustomer: null })
+        return null
       }
-    } catch {
-      // Retain existing in-memory templates
-    }
-  }, [])
+
+      // Check local caches FIRST for instant offline responsiveness
+      const offlineDebitCard = await localDB
+        .lookupDairyDebitCardOffline(normalizedUid, activeDairy, activeCenter)
+        .catch(() => null)
+      if (offlineDebitCard) {
+        if (offlineDebitCard.status !== 'ACTIVE') {
+          setRfidErrorReason(`${offlineDebitCard.status}_CARD`)
+          setRfidErrorMessage(`Dairy Debit card ${normalizedUid} is ${offlineDebitCard.status}.`)
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+        collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
+        setManualCustomer(null)
+        setActiveDairyDebitCard(offlineDebitCard)
+        setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
+        return null
+      }
+
+      let target: CustomerIdentity | null = await localDB
+        .getCustomerByRfid(normalizedUid, activeDairy, activeCenter, { isDairyWideAuthorized: false })
+        .catch(() => null)
+
+      if (!target) {
+        // Also search local provisional registrations
+        const localMatches = await localDB.searchCustomersOffline({
+          dairyId: activeDairy,
+          centerId: activeCenter,
+          query: normalizedUid,
+        })
+        target =
+          localMatches.find(
+            (c) => c.rfidCardUid && normalizeRfidUid(c.rfidCardUid) === normalizedUid
+          ) || null
+      }
+
+      if (!target && navigator.onLine) {
+        const detailed = await customersApi.lookupRfidDetailed(normalizedUid, activeDairy, activeCenter)
+        if (detailed.kind === 'DAIRY_DEBIT') {
+          collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
+          setManualCustomer(null)
+          setActiveDairyDebitCard(detailed.card)
+          setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+        if (detailed.kind === 'ERROR') {
+          setRfidErrorReason(detailed.reason)
+          setRfidErrorMessage(detailed.message)
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+        target = detailed.customer
+      }
+
+      if (target) {
+        if (target.status === 'SUSPENDED') {
+          setRfidErrorReason('CUSTOMER_SUSPENDED')
+          setRfidErrorMessage(`Farmer ${target.fullName} (${target.farmerCode || target.customerCode}) is SUSPENDED.`)
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+        if (target.dairyId && target.dairyId.toLowerCase() !== activeDairy.toLowerCase()) {
+          setRfidErrorReason('NOT_FOUND')
+          setRfidErrorMessage('Cross-dairy RFID match blocked.')
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+        if (activeCenter && (!target.centerId || target.centerId.toLowerCase() !== activeCenter.toLowerCase())) {
+          setRfidErrorReason('CENTER_MISMATCH')
+          setRfidErrorMessage(`Farmer ${target.fullName} belongs to another collection center.`)
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return null
+        }
+
+        setActiveDairyDebitCard(null)
+        setRfidState({
+          status: 'MATCHED',
+          cardUid: normalizedUid,
+          matchedCustomer: target,
+        })
+        const attemptRes = collectionStateMachine.matchCustomer(target, 'RFID_TAG')
+        if (attemptRes.success) {
+          setMeasurements((prev) => ({
+            ...prev,
+            milkCategory: target!.preferredCategory,
+          }))
+        }
+        return target
+      }
+
+      setRfidErrorReason('UNASSIGNED')
+      setRfidErrorMessage(`RFID card ${normalizedUid} is unassigned or not found for this center.`)
+      setRfidState({
+        status: 'UNASSIGNED_CARD',
+        cardUid: normalizedUid,
+        matchedCustomer: null,
+      })
+      return null
+    },
+    [activeSession?.dairyId, activeSession?.centerId]
+  )
 
   useEffect(() => {
     const { dairyId, centerId } = getStoredOperatorAuth()
-    // Fail closed: Kiosks are strictly centre-restricted; unverified localStorage roles NEVER grant dairy-wide access
-    const isDairyWideAuthorized = false
-    const activeCenter = centerId || undefined
-
-    // A. Request Chromium persistent storage permission at startup & monitor quota
     storagePersistence.requestPersistentStorage().catch(() => {})
     checkStorageQuota().catch(() => {})
 
-    // B. Immediate local hydration on startup with center-scoped fail-closed rules
     ;(async () => {
       try {
-        const cachedSession = await localDB.getActiveSession(dairyId || undefined, activeCenter, 'KIOSK_MAIN', { isDairyWideAuthorized })
+        const cachedSession = await localDB.getActiveSession(dairyId || undefined, centerId || undefined, 'KIOSK_MAIN', {
+          isDairyWideAuthorized: false,
+        })
         if (cachedSession && cachedSession.status === 'OPEN') {
           setActiveSession(cachedSession)
         }
         if (dairyId) {
-          const cachedCust = await localDB.getCustomersCache(dairyId, activeCenter, { isDairyWideAuthorized })
-          if (cachedCust && cachedCust.length > 0) {
-            setCustomersList(cachedCust)
-          }
+          await hydrateLocalOfflineCaches(dairyId, centerId || undefined)
         }
         const queue = await localDB.getOfflineQueue()
         setOfflineQueueCount(queue.length)
@@ -458,7 +842,6 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     refreshCustomersAndTemplates()
     refreshRateCharts()
 
-    // C. Initialize Sync Engine and Network State Manager
     syncEngine.init().catch((err) => console.warn('[HardwareContext] Sync engine initialization error:', err))
     networkManager.init()
 
@@ -470,94 +853,38 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsubNetwork = networkManager.subscribeStatus((newNetStatus) => {
       setNetworkStatus(newNetStatus)
       setIsNetworkOnline(newNetStatus === 'ONLINE')
+      refreshDevices()
     })
 
     const unsubRestored = networkManager.subscribeRestored(() => {
-      console.log('[HardwareContext] Network connectivity restored. Triggering automatic background sync...')
       syncEngine.triggerSync().catch((err) => console.warn('[HardwareContext] Auto sync on restore failed:', err))
       refreshRateCharts()
+      refreshCustomersAndTemplates()
       refreshSession()
       checkStorageQuota()
     })
 
     const handleOnline = () => {
       setIsNetworkOnline(true)
+      refreshDevices()
       refreshRateCharts()
+      refreshCustomersAndTemplates()
       refreshSession()
       checkStorageQuota()
     }
-    const handleOffline = () => setIsNetworkOnline(false)
+    const handleOffline = () => {
+      setIsNetworkOnline(false)
+      refreshDevices()
+    }
 
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
 
-    // Connect hardware event listeners
     rfidReaderDriver.startKeyboardListener()
-    const unsubRfid = rfidReaderDriver.onScan(async (evt) => {
-      setRfidState({
-        status: 'READING',
-        cardUid: evt.cardUid,
-        matchedCustomer: null,
-      })
+    refreshDevices()
 
-      // Offline-first RFID lookup: check local cache with strict tenant & center isolation!
-      const { dairyId: currentDairyId, centerId: currentCenterId } = getStoredOperatorAuth()
-      // Fail closed: Kiosks are strictly centre-restricted; unverified localStorage roles NEVER grant dairy-wide access
-      const isCurrentDairyWide = false
-      const activeDairy = currentDairyId || activeSession?.dairyId || ''
-      const activeCenter = currentCenterId || activeSession?.centerId || undefined
-      let target: CustomerIdentity | null = null
-      if (activeDairy) {
-        try {
-          target = await localDB.getCustomerByRfid(evt.cardUid, activeDairy, activeCenter, { isDairyWideAuthorized: isCurrentDairyWide })
-        } catch {
-          // ignore cache error
-        }
-      }
-      if (!target && isCurrentDairyWide) {
-        target = customersMap.get(evt.cardUid.toUpperCase()) || null
-      } else if (!target && activeCenter) {
-        const memMatch = customersMap.get(evt.cardUid.toUpperCase()) || null
-        if (memMatch && memMatch.centerId && memMatch.centerId.trim().toLowerCase() === activeCenter.trim().toLowerCase()) {
-          target = memMatch
-        }
-      }
-      if (!target && navigator.onLine) {
-        // Fallback to network lookup only if not found in local cache
-        target = await customersApi.getByRfid(evt.cardUid)
-      }
-
-      // Strict tenant & center isolation: missing tenant context must NEVER act as a wildcard
-      const isTenantMatch = Boolean(
-        target &&
-        activeDairy &&
-        target.dairyId &&
-        target.dairyId.trim().toLowerCase() === activeDairy.trim().toLowerCase()
-      )
-      // Fail closed: On a centre-restricted station, customer MUST have matching centerId.
-      // Unassigned customer or mismatched customer is rejected.
-      const isCenterMatch = activeCenter
-        ? Boolean(target?.centerId && target.centerId.trim().toLowerCase() === activeCenter.trim().toLowerCase())
-        : isCurrentDairyWide
-
-      if (target && isTenantMatch && isCenterMatch) {
-        setRfidState({
-          status: 'MATCHED',
-          cardUid: evt.cardUid,
-          matchedCustomer: target,
-        })
-        collectionStateMachine.matchCustomer(target, 'RFID_TAG')
-        setMeasurements((prev) => ({
-          ...prev,
-          milkCategory: target.preferredCategory,
-        }))
-      } else {
-        setRfidState({
-          status: 'UNASSIGNED_CARD',
-          cardUid: evt.cardUid,
-          matchedCustomer: null,
-        })
-      }
+    const unsubRfid = rfidReaderDriver.onScan((evt) => {
+      handleResolvedRfidScan(evt.cardUid).catch(() => {})
     })
 
     const unsubScale = scaleDriver.onReading((reading) => {
@@ -568,38 +895,46 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           scaleStable: reading.isStable,
           scaleConnected: true,
         }
-        const errors: string[] = []
-        if (merged.fat < 2.0 || merged.fat > 15.0) errors.push('Fat out of biological bounds (2.0% - 15.0%)')
-        if (merged.snf < 6.0 || merged.snf > 12.0) errors.push('SNF out of biological bounds (6.0% - 12.0%)')
-        if (merged.weightLiters <= 0) errors.push('Milk volume must be greater than 0 L')
-        if (!merged.scaleStable) errors.push('Waiting for scale stabilization')
-        merged.readingsValid = errors.length === 0
+        const { valid, errors } = validateMeasurementFields(merged)
+        merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
       })
+      setMeasurementProvenance((prev) => ({
+        ...prev,
+        weightSource: 'MACHINE',
+        rawScaleFrame: reading.rawFrame,
+        scaleDeviceId: 'WEB_SERIAL_SCALE',
+      }))
       collectionStateMachine.handleScaleReading(reading.weight, reading.isStable)
     })
 
     const unsubAnalyzer = milkAnalyzerDriver.onReading((reading) => {
       setMeasurements((prev) => {
-        const merged = {
+        const merged: MilkMeasurements = {
           ...prev,
-          fat: reading.fat,
-          snf: reading.snf,
-          clrDensity: reading.clrDensity,
-          temperatureCelsius: reading.temperatureCelsius || prev.temperatureCelsius,
+          fat: reading.fat ?? prev.fat,
+          snf: reading.snf ?? prev.snf,
+          clrDensity: reading.clrDensity ?? prev.clrDensity,
+          temperatureCelsius: reading.temperatureCelsius ?? prev.temperatureCelsius,
           analyzerConnected: true,
         }
-        const errors: string[] = []
-        if (merged.fat < 2.0 || merged.fat > 15.0) errors.push('Fat out of biological bounds (2.0% - 15.0%)')
-        if (merged.snf < 6.0 || merged.snf > 12.0) errors.push('SNF out of biological bounds (6.0% - 12.0%)')
-        if (merged.weightLiters <= 0) errors.push('Milk volume must be greater than 0 L')
-        if (!merged.scaleStable) errors.push('Waiting for scale stabilization')
-        merged.readingsValid = errors.length === 0
+        const { valid, errors } = validateMeasurementFields(merged)
+        merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
       })
-      collectionStateMachine.handleAnalyzerReading(reading.fat, reading.snf, reading.clrDensity)
+      setMeasurementProvenance((prev) => ({
+        ...prev,
+        fatSource: reading.fat !== null ? 'MACHINE' : prev.fatSource,
+        snfSource: reading.snf !== null ? 'MACHINE' : prev.snfSource,
+        clrSource: reading.clrDensity !== null ? 'MACHINE' : prev.clrSource,
+        rawAnalyzerFrame: reading.rawFrame,
+        analyzerDeviceId: 'WEB_SERIAL_ANALYZER',
+      }))
+      if (reading.fat !== null && reading.snf !== null) {
+        collectionStateMachine.handleAnalyzerReading(reading.fat, reading.snf, reading.clrDensity)
+      }
     })
 
     return () => {
@@ -615,105 +950,58 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
     }
-  }, [refreshDevices, refreshSession, refreshOfflineCount, refreshCustomersAndTemplates, refreshRateCharts, checkStorageQuota])
+  }, [
+    refreshDevices,
+    refreshSession,
+    refreshOfflineCount,
+    refreshCustomersAndTemplates,
+    refreshRateCharts,
+    checkStorageQuota,
+    hydrateLocalOfflineCaches,
+    handleResolvedRfidScan,
+  ])
 
-  // Manual customer selection fallback (Directory / Supervisor Lookup)
   const selectManualCustomer = (customer: CustomerIdentity) => {
+    setActiveDairyDebitCard(null)
+    setRfidErrorReason(null)
+    setRfidErrorMessage(null)
     startCollectionAttempt(customer, 'MANUAL_SEARCH')
   }
 
   const resetFaceState = () => {
-    setFaceState(defaultFaceState)
+    setFaceState((prev) => ({
+      ...defaultFaceState,
+      modelLoaded: prev.modelLoaded,
+    }))
   }
 
-  // RFID Contactless Reader Simulation
   const simulateRfidScan = async (cardUid: string): Promise<CustomerIdentity | null> => {
-    setRfidState({
-      status: 'READING',
-      cardUid,
-      matchedCustomer: null,
-    })
-
-    const { dairyId, centerId } = getStoredOperatorAuth()
-    // Fail closed: Kiosks are strictly centre-restricted; unverified localStorage roles NEVER grant dairy-wide access
-    const isDairyWideAuthorized = false
-    const activeDairy = dairyId || activeSession?.dairyId || ''
-    const activeCenter = centerId || activeSession?.centerId || undefined
-    let target: CustomerIdentity | null = null
-    if (activeDairy) {
-      try {
-        target = await localDB.getCustomerByRfid(cardUid, activeDairy, activeCenter, { isDairyWideAuthorized })
-      } catch {
-        // ignore
-      }
-    }
-    if (!target && isDairyWideAuthorized) {
-      target = customersMap.get(cardUid.toUpperCase()) || null
-    } else if (!target && activeCenter) {
-      const memMatch = customersMap.get(cardUid.toUpperCase()) || null
-      if (memMatch && memMatch.centerId && memMatch.centerId.trim().toLowerCase() === activeCenter.trim().toLowerCase()) {
-        target = memMatch
-      }
-    }
-    if (!target && navigator.onLine) {
-      target = await customersApi.getByRfid(cardUid)
-    }
-
-    const isTenantMatch = Boolean(
-      target &&
-      activeDairy &&
-      target.dairyId &&
-      target.dairyId.trim().toLowerCase() === activeDairy.trim().toLowerCase()
-    )
-    const isCenterMatch = activeCenter
-      ? Boolean(target?.centerId && target.centerId.trim().toLowerCase() === activeCenter.trim().toLowerCase())
-      : isDairyWideAuthorized
-
-    if (target && isTenantMatch && isCenterMatch) {
-      setRfidState({
-        status: 'MATCHED',
-        cardUid,
-        matchedCustomer: target,
-      })
-      startCollectionAttempt(target, 'RFID_TAG')
-      return target
-    } else {
-      setRfidState({
-        status: 'UNASSIGNED_CARD',
-        cardUid,
-        matchedCustomer: null,
-      })
-      return null
-    }
+    return handleResolvedRfidScan(cardUid)
   }
 
   const resetRfidState = () => {
+    setRfidErrorReason(null)
+    setRfidErrorMessage(null)
     setRfidState(defaultRfidState)
   }
 
-  // Measurement updates with strict biological boundaries
-  const updateMeasurements = (updates: Partial<MilkMeasurements>) => {
+  const clearDairyDebitMode = useCallback(() => {
+    setActiveDairyDebitCard(null)
+    setRfidErrorReason(null)
+    setRfidErrorMessage(null)
+    setRfidState(defaultRfidState)
+  }, [])
+
+  const updateMeasurements = (
+    updates: Partial<MilkMeasurements>,
+    provenanceUpdates?: Partial<MeasurementProvenanceDTO>
+  ) => {
     setMeasurements((prev) => {
       const merged = { ...prev, ...updates }
-      const errors: string[] = []
-
-      if (merged.fat < 2.0 || merged.fat > 15.0) {
-        errors.push('Fat out of biological bounds (2.0% - 15.0%)')
-      }
-      if (merged.snf < 6.0 || merged.snf > 12.0) {
-        errors.push('SNF out of biological bounds (6.0% - 12.0%)')
-      }
-      if (merged.weightLiters <= 0) {
-        errors.push('Milk volume must be greater than 0 L')
-      }
-      if (!merged.scaleStable) {
-        errors.push('Waiting for scale stabilization')
-      }
-
-      merged.readingsValid = errors.length === 0
+      const { valid, errors } = validateMeasurementFields(merged)
+      merged.readingsValid = valid
       merged.validationErrors = errors
 
-      // Forward manual/override updates to the state machine
       if (updates.fat !== undefined || updates.snf !== undefined) {
         collectionStateMachine.handleAnalyzerReading(
           updates.fat ?? merged.fat,
@@ -730,6 +1018,18 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       return merged
     })
+
+    if (provenanceUpdates) {
+      setMeasurementProvenance((prev) => ({ ...prev, ...provenanceUpdates }))
+    } else {
+      setMeasurementProvenance((prev) => ({
+        ...prev,
+        weightSource: updates.weightLiters !== undefined ? 'MANUAL' : prev.weightSource,
+        fatSource: updates.fat !== undefined ? 'MANUAL' : prev.fatSource,
+        snfSource: updates.snf !== undefined ? 'MANUAL' : prev.snfSource,
+        clrSource: updates.clrDensity !== undefined ? 'MANUAL' : prev.clrSource,
+      }))
+    }
   }
 
   const tareScale = () => {
@@ -742,24 +1042,23 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const resetIntakeCycle = () => {
     setManualCustomer(null)
+    setActiveDairyDebitCard(null)
     resetFaceState()
     resetRfidState()
     milkAnalyzerDriver.clearLastReading()
     voiceAnnouncer.resetAnnouncer()
     collectionStateMachine.cancelCollection('Cycle reset')
+    setMeasurementProvenance({
+      ...defaultProvenance,
+      weightSource: scaleDriver.isConnected() ? 'MACHINE' : 'MANUAL',
+      fatSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
+      snfSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
+      clrSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
+    })
     setMeasurements({
-      milkCategory: 'COW',
-      fat: 0,
-      snf: 0,
-      clrDensity: 0,
-      temperatureCelsius: 0,
-      weightLiters: 0,
-      analyzerConnected: false,
-      scaleConnected: false,
-      scaleStable: false,
-      opticalLactometerOk: false,
-      readingsValid: false,
-      validationErrors: ['Scale not connected', 'Milk analyzer not connected'],
+      ...defaultMeasurements,
+      analyzerConnected: milkAnalyzerDriver.isConnected(),
+      scaleConnected: scaleDriver.isConnected(),
     })
   }
 
@@ -768,6 +1067,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       customer: CustomerIdentity,
       method: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH' = 'FACE_YUNET_SFACE'
     ) => {
+      setActiveDairyDebitCard(null)
       const res = collectionStateMachine.matchCustomer(customer, method)
       if (res.success) {
         if (method === 'FACE_YUNET_SFACE') {
@@ -808,18 +1108,102 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return collectionStateMachine.handleFacePresence(facesCount)
   }, [])
 
-  // Hardware connection methods
+  const registerProvisionalCustomerOffline = useCallback(
+    async (input: {
+      fullName: string
+      mobileNumber: string
+      village: string
+      permittedCategories: MilkCategory[]
+      rfidCardUid?: string
+      faceEmbedding?: number[] | null
+      faceConsentAccepted: boolean
+      startCollectionImmediately?: boolean
+    }): Promise<CustomerIdentity> => {
+      const { dairyId, centerId } = getStoredOperatorAuth()
+      const effectiveDairyId = dairyId || activeSession?.dairyId
+      const effectiveCenterId = centerId || activeSession?.centerId
+      if (!effectiveDairyId || !effectiveCenterId) {
+        throw new Error('Dairy and collection center context are required before registering a provisional customer.')
+      }
+
+      const provisionalClientUuid = crypto.randomUUID()
+      const cleanMobile = input.mobileNumber.replace(/\D/g, '').slice(-10)
+      if (cleanMobile.length !== 10) {
+        throw new Error('Enter a valid 10-digit mobile number.')
+      }
+      const e164Mobile = `+91${cleanMobile}`
+      const normalizedRfid = input.rfidCardUid ? normalizeRfidUid(input.rfidCardUid) : null
+      const nowIso = new Date().toISOString()
+
+      const record: ProvisionalCustomerLocalRecord = {
+        provisionalClientUuid,
+        idempotencyKey: `PROV-REG-${provisionalClientUuid}`,
+        dairyId: effectiveDairyId,
+        centerId: effectiveCenterId,
+        fullName: input.fullName.trim(),
+        mobileNumber: e164Mobile,
+        normalizedMobile: e164Mobile,
+        village: input.village.trim() || 'Local Center',
+        permittedCategories: input.permittedCategories.length > 0 ? input.permittedCategories : ['COW'],
+        preferredCategory: input.permittedCategories[0] || 'COW',
+        rfidCardUid: normalizedRfid,
+        faceEmbedding: input.faceConsentAccepted ? input.faceEmbedding || null : null,
+        faceConsentAccepted: input.faceConsentAccepted,
+        faceConsentCapturedAt: input.faceConsentAccepted ? nowIso : null,
+        faceModelVersion: input.faceConsentAccepted && input.faceEmbedding ? 'sface_int8_2021dec' : null,
+        reconciliationStatus: 'PENDING_SERVER_RECONCILIATION',
+        resolvedCustomerId: null,
+        resolvedFarmerCode: null,
+        conflictReason: null,
+        deviceId: activeSession?.deviceId || 'KIOSK_MAIN',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+
+      await localDB.savePendingRegistration(record)
+      await hydrateLocalOfflineCaches(effectiveDairyId, effectiveCenterId)
+
+      const provisionalIdentity: CustomerIdentity = {
+        id: provisionalClientUuid,
+        customerCode: `PROV-${provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+        farmerCode: `PROV-${provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+        fullName: record.fullName,
+        mobileNumber: record.mobileNumber,
+        village: record.village,
+        preferredCategory: record.preferredCategory,
+        permittedCategories: record.permittedCategories,
+        dairyId: effectiveDairyId,
+        centerId: effectiveCenterId,
+        status: 'PENDING_SERVER_RECONCILIATION',
+        registrationStatus: 'PENDING_SERVER_RECONCILIATION',
+        isProvisional: true,
+        provisionalClientUuid,
+        balanceDue: 0,
+        rfidCardUid: normalizedRfid || undefined,
+      }
+
+      if (input.startCollectionImmediately) {
+        startCollectionAttempt(provisionalIdentity, 'MANUAL_SEARCH')
+      }
+
+      return provisionalIdentity
+    },
+    [activeSession?.dairyId, activeSession?.centerId, activeSession?.deviceId, hydrateLocalOfflineCaches, startCollectionAttempt]
+  )
+
   const connectScale = async (baudRate = 4800): Promise<boolean> => {
     const success = await scaleDriver.connect(baudRate)
     if (success) {
       setMeasurements((prev) => ({ ...prev, scaleConnected: true }))
     }
+    await refreshDevices()
     return success
   }
 
   const disconnectScale = async (): Promise<void> => {
     await scaleDriver.disconnect()
     setMeasurements((prev) => ({ ...prev, scaleConnected: false }))
+    await refreshDevices()
   }
 
   const connectAnalyzer = async (baudRate = 19200): Promise<boolean> => {
@@ -827,24 +1211,29 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (success) {
       setMeasurements((prev) => ({ ...prev, analyzerConnected: true }))
     }
+    await refreshDevices()
     return success
   }
 
   const disconnectAnalyzer = async (): Promise<void> => {
     await milkAnalyzerDriver.disconnect()
     setMeasurements((prev) => ({ ...prev, analyzerConnected: false }))
+    await refreshDevices()
   }
 
   const connectRfidSerial = async (baudRate = 9600): Promise<boolean> => {
-    return rfidReaderDriver.connectSerial(baudRate)
+    const ok = await rfidReaderDriver.connectSerial(baudRate)
+    await refreshDevices()
+    return ok
   }
 
   const disconnectRfidSerial = async (): Promise<void> => {
     await rfidReaderDriver.disconnectSerial()
+    await refreshDevices()
   }
 
   const printReceipt = async (txn: CollectionTransaction, options: any = {}): Promise<boolean> => {
-    const { dairyCode, dairyId } = getStoredOperatorAuth()
+    const { dairyCode } = getStoredOperatorAuth()
     const mergedOpts = {
       dairyName: dairyCode ? `DFarm - ${dairyCode}` : 'DFarm Dairy Cooperative',
       centerName: 'Collection Center',
@@ -860,7 +1249,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         activeSession,
         faceState,
         rfidState,
+        rfidErrorReason,
+        rfidErrorMessage,
+        activeDairyDebitCard,
+        clearDairyDebitMode,
         measurements,
+        measurementProvenance,
+        setMeasurementProvenance,
         offlineQueueCount,
         isNetworkOnline,
         hasIdentityConflict,
@@ -900,10 +1295,17 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         connectRfidSerial,
         disconnectRfidSerial,
         rateCharts,
+        dairySalesRates,
+        snfFormula,
+        amcEntitlement,
+        directorySyncMeta,
+        rateSyncStatus,
+        serverTimeContext,
         storageQuota,
         refreshRateCharts,
         checkStorageQuota,
         printReceipt,
+        registerProvisionalCustomerOffline,
         syncStatus,
         networkStatus,
         triggerSync,

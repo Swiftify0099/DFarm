@@ -11,7 +11,7 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
-  const { user, logout } = useAuth()
+  const { user, logout, timezone, serverBusinessDate } = useAuth()
   const [showNotifications, setShowNotifications] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
 
@@ -57,7 +57,9 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
               )}
             </div>
             <p className="text-[11px] text-[#817A75] font-medium hidden sm:block">
-              {user?.dairyName ? `Authorized Dairy Workspace • ${user.dairyCode}` : 'Dairy Management Workspace'}
+              {user?.dairyName ? `Authorized Dairy Workspace • ${user.dairyCode}` : 'Dairy Management Workspace'} •{' '}
+              <span className="font-mono">{timezone}</span>
+              {serverBusinessDate ? ` • ${serverBusinessDate}` : ''}
             </p>
           </div>
         </div>

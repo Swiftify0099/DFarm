@@ -2,9 +2,9 @@ import { z } from 'zod';
 import { MilkCategory, CustomerStatus, IdentificationMethod, SessionType, RfidTechnology, RfidCardStatus, SupervisorReasonCategory, SupervisorAuthMethod, PaymentDirection, PaymentMethod, PaymentStatus, PaymentBatchStatus, ReconciliationStatus, BillingCycleType, BillingPeriodStatus, BillStatus, EmploymentStatus, EmploymentType, EmployeeShiftType, AttendanceStatus, LeaveType, LeaveStatus, SalaryCalculationBasis, EmployeeAdvanceStatus, PayrollRunStatus, PayslipPaymentStatus, SalaryPaymentMethod, SalaryPaymentStatus, UserRole, NotificationChannel, NotificationEventType, NotificationStatus, CommunicationConsentType } from '@dfarm/shared-types';
 export declare const E164PhoneSchema: z.ZodString;
 /**
- * Normalizes an RFID UID into canonical uppercase hexadecimal string.
+ * Normalizes an RFID UID into canonical uppercase alphanumeric string.
  * Strips colons, hyphens, and whitespace.
- * e.g. "04:a1:b2:c3:d4" -> "04A1B2C3D4"
+ * e.g. "04:a1:b2:c3:d4" -> "04A1B2C3D4", "RFID-94A2B81C" -> "RFID94A2B81C"
  */
 export declare function normalizeRfidUid(rawUid: string): string;
 export declare const RfidUidSchema: z.ZodEffects<z.ZodString, string, string>;
@@ -2394,5 +2394,243 @@ export declare const WhatsAppWebhookVerificationSchema: z.ZodObject<{
     'hub.mode': string;
     'hub.challenge': string;
     'hub.verify_token': string;
+}>;
+export declare const ProvisionalCustomerReconcileSchema: z.ZodObject<{
+    provisionalClientUuid: z.ZodString;
+    idempotencyKey: z.ZodString;
+    organizationId: z.ZodOptional<z.ZodString>;
+    centerId: z.ZodString;
+    fullName: z.ZodString;
+    mobileNumber: z.ZodString;
+    village: z.ZodDefault<z.ZodOptional<z.ZodString>>;
+    permittedCategories: z.ZodDefault<z.ZodArray<z.ZodEnum<["COW", "BUFFALO"]>, "many">>;
+    preferredCategory: z.ZodOptional<z.ZodEnum<["COW", "BUFFALO"]>>;
+    rfidCardUid: z.ZodNullable<z.ZodOptional<z.ZodEffects<z.ZodString, string, string>>>;
+    faceEmbedding: z.ZodNullable<z.ZodOptional<z.ZodArray<z.ZodNumber, "many">>>;
+    faceConsentAccepted: z.ZodDefault<z.ZodBoolean>;
+    faceConsentCapturedAt: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    faceModelVersion: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    deviceId: z.ZodOptional<z.ZodString>;
+    createdAt: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    village: string;
+    fullName: string;
+    mobileNumber: string;
+    permittedCategories: ("COW" | "BUFFALO")[];
+    centerId: string;
+    idempotencyKey: string;
+    provisionalClientUuid: string;
+    faceConsentAccepted: boolean;
+    deviceId?: string | undefined;
+    createdAt?: string | undefined;
+    organizationId?: string | undefined;
+    preferredCategory?: "COW" | "BUFFALO" | undefined;
+    rfidCardUid?: string | null | undefined;
+    faceEmbedding?: number[] | null | undefined;
+    faceConsentCapturedAt?: string | null | undefined;
+    faceModelVersion?: string | null | undefined;
+}, {
+    fullName: string;
+    mobileNumber: string;
+    centerId: string;
+    idempotencyKey: string;
+    provisionalClientUuid: string;
+    village?: string | undefined;
+    permittedCategories?: ("COW" | "BUFFALO")[] | undefined;
+    deviceId?: string | undefined;
+    createdAt?: string | undefined;
+    organizationId?: string | undefined;
+    preferredCategory?: "COW" | "BUFFALO" | undefined;
+    rfidCardUid?: string | null | undefined;
+    faceEmbedding?: number[] | null | undefined;
+    faceConsentAccepted?: boolean | undefined;
+    faceConsentCapturedAt?: string | null | undefined;
+    faceModelVersion?: string | null | undefined;
+}>;
+export declare const DairyDebitCardCreateSchema: z.ZodObject<{
+    cardUid: z.ZodEffects<z.ZodString, string, string>;
+    cardType: z.ZodDefault<z.ZodNativeEnum<typeof RfidTechnology>>;
+    assignedCenterId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    issuedLabel: z.ZodString;
+    holderName: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    linkedCustomerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    maxDailyLiters: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+}, "strip", z.ZodTypeAny, {
+    cardUid: string;
+    cardType: RfidTechnology;
+    issuedLabel: string;
+    assignedCenterId?: string | null | undefined;
+    holderName?: string | null | undefined;
+    linkedCustomerId?: string | null | undefined;
+    maxDailyLiters?: number | null | undefined;
+}, {
+    cardUid: string;
+    issuedLabel: string;
+    cardType?: RfidTechnology | undefined;
+    assignedCenterId?: string | null | undefined;
+    holderName?: string | null | undefined;
+    linkedCustomerId?: string | null | undefined;
+    maxDailyLiters?: number | null | undefined;
+}>;
+export declare const DairySalesRateConfigSchema: z.ZodObject<{
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    milkCategory: z.ZodEnum<["COW", "BUFFALO"]>;
+    ratePerLiter: z.ZodNumber;
+    pricingMode: z.ZodDefault<z.ZodEnum<["FLAT_PER_LITER", "QUALITY_FORMULA"]>>;
+    fatFactor: z.ZodDefault<z.ZodOptional<z.ZodNumber>>;
+    snfFactor: z.ZodDefault<z.ZodOptional<z.ZodNumber>>;
+    effectiveFrom: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    milkCategory: "COW" | "BUFFALO";
+    ratePerLiter: number;
+    pricingMode: "FLAT_PER_LITER" | "QUALITY_FORMULA";
+    fatFactor: number;
+    snfFactor: number;
+    centerId?: string | null | undefined;
+    effectiveFrom?: string | undefined;
+}, {
+    milkCategory: "COW" | "BUFFALO";
+    ratePerLiter: number;
+    centerId?: string | null | undefined;
+    effectiveFrom?: string | undefined;
+    pricingMode?: "FLAT_PER_LITER" | "QUALITY_FORMULA" | undefined;
+    fatFactor?: number | undefined;
+    snfFactor?: number | undefined;
+}>;
+export declare const DairyMilkSaleCreateSchema: z.ZodObject<{
+    idempotencyKey: z.ZodString;
+    clientSaleUuid: z.ZodOptional<z.ZodString>;
+    centerId: z.ZodOptional<z.ZodString>;
+    sessionId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    cardUid: z.ZodEffects<z.ZodString, string, string>;
+    milkCategory: z.ZodEnum<["COW", "BUFFALO"]>;
+    quantityLiters: z.ZodNumber;
+    fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    appliedRatePerLiter: z.ZodOptional<z.ZodNumber>;
+    totalAmount: z.ZodOptional<z.ZodNumber>;
+    businessDate: z.ZodOptional<z.ZodString>;
+    shift: z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>;
+    deviceCapturedAt: z.ZodOptional<z.ZodString>;
+    deviceId: z.ZodOptional<z.ZodString>;
+    weightSource: z.ZodDefault<z.ZodEnum<["MACHINE", "MANUAL", "DERIVED"]>>;
+    fatSource: z.ZodDefault<z.ZodOptional<z.ZodEnum<["MACHINE", "MANUAL", "DERIVED"]>>>;
+    snfSource: z.ZodDefault<z.ZodOptional<z.ZodEnum<["MACHINE", "MANUAL", "DERIVED"]>>>;
+    clrSource: z.ZodDefault<z.ZodOptional<z.ZodEnum<["MACHINE", "MANUAL", "DERIVED"]>>>;
+    rawScaleFrame: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    rawAnalyzerFrame: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    cardUid: string;
+    milkCategory: "COW" | "BUFFALO";
+    idempotencyKey: string;
+    quantityLiters: number;
+    weightSource: "MACHINE" | "MANUAL" | "DERIVED";
+    fatSource: "MACHINE" | "MANUAL" | "DERIVED";
+    snfSource: "MACHINE" | "MANUAL" | "DERIVED";
+    clrSource: "MACHINE" | "MANUAL" | "DERIVED";
+    shift?: "MORNING" | "EVENING" | undefined;
+    centerId?: string | undefined;
+    deviceId?: string | undefined;
+    sessionId?: string | null | undefined;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    businessDate?: string | undefined;
+    clientSaleUuid?: string | undefined;
+    clrDensity?: number | null | undefined;
+    appliedRatePerLiter?: number | undefined;
+    totalAmount?: number | undefined;
+    deviceCapturedAt?: string | undefined;
+    rawScaleFrame?: string | null | undefined;
+    rawAnalyzerFrame?: string | null | undefined;
+}, {
+    cardUid: string;
+    milkCategory: "COW" | "BUFFALO";
+    idempotencyKey: string;
+    quantityLiters: number;
+    shift?: "MORNING" | "EVENING" | undefined;
+    centerId?: string | undefined;
+    deviceId?: string | undefined;
+    sessionId?: string | null | undefined;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    businessDate?: string | undefined;
+    clientSaleUuid?: string | undefined;
+    clrDensity?: number | null | undefined;
+    appliedRatePerLiter?: number | undefined;
+    totalAmount?: number | undefined;
+    deviceCapturedAt?: string | undefined;
+    weightSource?: "MACHINE" | "MANUAL" | "DERIVED" | undefined;
+    fatSource?: "MACHINE" | "MANUAL" | "DERIVED" | undefined;
+    snfSource?: "MACHINE" | "MANUAL" | "DERIVED" | undefined;
+    clrSource?: "MACHINE" | "MANUAL" | "DERIVED" | undefined;
+    rawScaleFrame?: string | null | undefined;
+    rawAnalyzerFrame?: string | null | undefined;
+}>;
+export declare const SnfFormulaConfigSchema: z.ZodObject<{
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    formulaName: z.ZodDefault<z.ZodString>;
+    clrDivisor: z.ZodDefault<z.ZodNumber>;
+    fatCoefficient: z.ZodDefault<z.ZodNumber>;
+    constantOffset: z.ZodDefault<z.ZodNumber>;
+    referenceTempC: z.ZodDefault<z.ZodNumber>;
+    tempCorrectionPerC: z.ZodDefault<z.ZodNumber>;
+    enableTempCorrection: z.ZodDefault<z.ZodBoolean>;
+    minValidClr: z.ZodDefault<z.ZodNumber>;
+    maxValidClr: z.ZodDefault<z.ZodNumber>;
+}, "strip", z.ZodTypeAny, {
+    formulaName: string;
+    clrDivisor: number;
+    fatCoefficient: number;
+    constantOffset: number;
+    referenceTempC: number;
+    tempCorrectionPerC: number;
+    enableTempCorrection: boolean;
+    minValidClr: number;
+    maxValidClr: number;
+    centerId?: string | null | undefined;
+}, {
+    centerId?: string | null | undefined;
+    formulaName?: string | undefined;
+    clrDivisor?: number | undefined;
+    fatCoefficient?: number | undefined;
+    constantOffset?: number | undefined;
+    referenceTempC?: number | undefined;
+    tempCorrectionPerC?: number | undefined;
+    enableTempCorrection?: boolean | undefined;
+    minValidClr?: number | undefined;
+    maxValidClr?: number | undefined;
+}>;
+export declare const StaffPermissionGrantSchema: z.ZodObject<{
+    permissionKey: z.ZodString;
+    grantType: z.ZodEnum<["GRANT", "REVOKE"]>;
+    reason: z.ZodString;
+    expiresAt: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    permissionKey: string;
+    grantType: "GRANT" | "REVOKE";
+    expiresAt?: string | null | undefined;
+}, {
+    reason: string;
+    permissionKey: string;
+    grantType: "GRANT" | "REVOKE";
+    expiresAt?: string | null | undefined;
+}>;
+export declare const AmcPlanPolicySchema: z.ZodObject<{
+    gracePeriodDays: z.ZodDefault<z.ZodNumber>;
+    renewalWarningDays: z.ZodDefault<z.ZodNumber>;
+    collectionExpiryPolicy: z.ZodDefault<z.ZodEnum<["ALLOW_WITH_WARNING", "READ_ONLY", "BLOCK"]>>;
+    dairyAdminExpiryPolicy: z.ZodDefault<z.ZodEnum<["ALLOW_WITH_WARNING", "READ_ONLY", "BLOCK"]>>;
+}, "strip", z.ZodTypeAny, {
+    gracePeriodDays: number;
+    renewalWarningDays: number;
+    collectionExpiryPolicy: "ALLOW_WITH_WARNING" | "READ_ONLY" | "BLOCK";
+    dairyAdminExpiryPolicy: "ALLOW_WITH_WARNING" | "READ_ONLY" | "BLOCK";
+}, {
+    gracePeriodDays?: number | undefined;
+    renewalWarningDays?: number | undefined;
+    collectionExpiryPolicy?: "ALLOW_WITH_WARNING" | "READ_ONLY" | "BLOCK" | undefined;
+    dairyAdminExpiryPolicy?: "ALLOW_WITH_WARNING" | "READ_ONLY" | "BLOCK" | undefined;
 }>;
 //# sourceMappingURL=index.d.ts.map

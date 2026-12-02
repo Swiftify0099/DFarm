@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
 import { optionalAuthenticate } from '../middleware/authenticate.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
+import { AmcPlanPolicySchema } from '@dfarm/shared-validation';
 
 const router = Router();
 
@@ -295,11 +296,34 @@ router.get('/amc/plans', async (_req: Request, res: Response, next: NextFunction
 
 router.post('/amc/plans', requireSuperAdminRole, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { name, durationMonths, priceInr, description } = req.body;
+    const {
+      name,
+      durationMonths,
+      priceInr,
+      description,
+      gracePeriodDays,
+      renewalWarningDays,
+      collectionExpiryPolicy,
+      dairyAdminExpiryPolicy,
+    } = req.body;
     if (!name || !durationMonths || priceInr === undefined) {
       res.status(400).json({
         success: false,
         error: 'name, durationMonths, and priceInr are required.',
+      });
+      return;
+    }
+
+    const policyParsed = AmcPlanPolicySchema.safeParse({
+      gracePeriodDays: gracePeriodDays !== undefined ? Number(gracePeriodDays) : undefined,
+      renewalWarningDays: renewalWarningDays !== undefined ? Number(renewalWarningDays) : undefined,
+      collectionExpiryPolicy,
+      dairyAdminExpiryPolicy,
+    });
+    if (!policyParsed.success) {
+      res.status(400).json({
+        success: false,
+        error: policyParsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
       });
       return;
     }
@@ -310,6 +334,7 @@ router.post('/amc/plans', requireSuperAdminRole, async (req: Request, res: Respo
         durationMonths: Number(durationMonths),
         priceInr: Number(priceInr),
         description,
+        ...policyParsed.data,
       },
       req.user?.userId
     );
@@ -317,6 +342,28 @@ router.post('/amc/plans', requireSuperAdminRole, async (req: Request, res: Respo
     res.status(201).json({ success: true, data: plan });
   } catch (err) {
     next(err);
+  }
+});
+
+router.patch('/amc/plans/:id/policy', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const parsed = AmcPlanPolicySchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+      });
+      return;
+    }
+    const updated = await superAdminRepo.updateAmcPlanPolicy(
+      id,
+      { ...parsed.data, reason: req.body?.reason },
+      req.user?.userId
+    );
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ success: false, error: err.message });
   }
 });
 
@@ -332,7 +379,15 @@ router.get('/amc/subscriptions', async (req: Request, res: Response, next: NextF
 
 router.post('/amc/subscriptions', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
   try {
-    const { dairyId, planId, startDate } = req.body;
+    const {
+      dairyId,
+      planId,
+      startDate,
+      gracePeriodDays,
+      renewalWarningDays,
+      collectionExpiryPolicy,
+      dairyAdminExpiryPolicy,
+    } = req.body;
     if (!dairyId || !planId) {
       res.status(400).json({ success: false, error: 'dairyId and planId are required.' });
       return;
@@ -343,6 +398,10 @@ router.post('/amc/subscriptions', requireSuperAdminRole, async (req: Request, re
         dairyId,
         planId,
         startDate,
+        gracePeriodDays: gracePeriodDays !== undefined ? Number(gracePeriodDays) : undefined,
+        renewalWarningDays: renewalWarningDays !== undefined ? Number(renewalWarningDays) : undefined,
+        collectionExpiryPolicy,
+        dairyAdminExpiryPolicy,
       },
       req.user?.userId
     );
@@ -380,6 +439,86 @@ router.post('/amc/subscriptions/:id/verify-payment', requireSuperAdminRole, asyn
       code: err?.code,
       error: err.message,
     });
+  }
+});
+
+router.patch('/amc/subscriptions/:id/policy', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const parsed = AmcPlanPolicySchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+      });
+      return;
+    }
+    const updated = await superAdminRepo.updateAmcSubscriptionPolicy(
+      id,
+      {
+        ...parsed.data,
+        expiryDate: req.body?.expiryDate,
+        reason: req.body?.reason,
+      },
+      req.user?.userId
+    );
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/amc/subscriptions/:id/suspend', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      res.status(400).json({ success: false, error: 'Suspension reason (at least 3 characters) is required.' });
+      return;
+    }
+    const result = await superAdminRepo.suspendAmcSubscription(id, reason, req.user?.userId);
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/amc/subscriptions/:id/reactivate', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const result = await superAdminRepo.reactivateAmcSubscription(
+      id,
+      { extendExpiryDate: req.body?.extendExpiryDate, reason: req.body?.reason },
+      req.user?.userId
+    );
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/amc/subscriptions/:id/close', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      res.status(400).json({ success: false, error: 'Closure reason (at least 3 characters) is required.' });
+      return;
+    }
+    const result = await superAdminRepo.closeAmcSubscription(id, reason, req.user?.userId);
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/amc/audit', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const dairyId = req.query.dairyId as string | undefined;
+    const logs = await superAdminRepo.listAmcAuditLogs(dairyId);
+    res.json({ success: true, count: logs.length, data: logs });
+  } catch (err) {
+    next(err);
   }
 });
 

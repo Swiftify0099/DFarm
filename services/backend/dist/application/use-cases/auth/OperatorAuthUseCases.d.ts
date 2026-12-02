@@ -18,11 +18,18 @@ export declare class VerifyOperatorOtpUseCase {
         deviceProof?: string;
     }): Promise<{
         token: string;
+        refreshToken?: string;
+        serverTime?: string;
+        timezone?: string;
+        businessDate?: string;
+        shift?: string;
+        amcEntitlement?: any;
         operator: {
             id: string;
             fullName: string;
             mobileNumber: string;
             role: string;
+            permissions?: string[];
             dairyId: string;
             dairyName?: string | null;
             dairyCode?: string | null;

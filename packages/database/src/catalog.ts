@@ -70,6 +70,10 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '049', filename: '049_customer_beneficiary_bank_encryption_and_mask.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Widen customers.bank_account_number to TEXT for AES-256-GCM ciphertext, add customers.bank_account_mask with safe legacy backfill, and update create_customer_payout to use v_customer.bank_account_mask (RESTART-10.4)' },
   { version: '050', filename: '050_durable_otp_challenges_and_rate_limits.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Durable admin_otp_challenges and customer_otp_challenges tables with purpose-scoped otp_rate_limits primary key' },
   { version: '051', filename: '051_platform_operator_role_and_nullable_org.sql', target: MigrationTarget.SHARED, description: 'Allow PLATFORM_OPERATOR in chk_user_role and make platform user organization_id nullable' },
+  { version: '052', filename: '052_amc_policy_and_entitlement_rules.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Configurable AMC grace period, renewal warning, expiry access policies, suspension columns, and AMC audit trail' },
+  { version: '053', filename: '053_staff_granular_permissions_and_audit.sql', target: MigrationTarget.SHARED, description: 'Durable staff permission grants/revocations, immutable permission audit logs, counter assignments, and organization timezone' },
+  { version: '054', filename: '054_offline_customers_provisional_and_rfid_debit.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Offline customer reconciliation tracking, DAIRY_MILK_DEBIT RFID classification, separate dairy sales rates, dairy milk sales, and double-entry sales journals' },
+  { version: '055', filename: '055_snf_formula_provenance_and_timestamps.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Configurable dairy SNF formula configs, per-field measurement provenance, raw hardware frames, kiosk shift FK link, and deviceCapturedAt/serverReceivedAt timestamps' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

@@ -1,3 +1,4 @@
+import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
 import { Money, FatPercentage, SnfPercentage, MilkWeight } from '../value-objects/index.js';
 
 export type IdentificationMethod = 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH';
@@ -20,14 +21,20 @@ export interface MilkCollectionTransactionProps {
   fatPercentage: number;
   snfPercentage: number;
   clrDensity?: number | null;
+  temperatureC?: number | null;
   appliedRatePerLiter: number;
   rateChartVersion: number;
+  rateChartVersionId?: string | null;
   totalAmount: number;
   identificationMethod: IdentificationMethod;
   syncStatus: SyncStatus;
   deviceId: string;
   operatorName: string;
   idempotencyKey?: string;
+  deviceCapturedAt?: string | null;
+  serverReceivedAt?: string | null;
+  syncedAt?: string | null;
+  provenance?: MeasurementProvenanceDTO | null;
 }
 
 export class MilkCollectionTransaction {
@@ -111,6 +118,22 @@ export class MilkCollectionTransaction {
     return this.props.idempotencyKey;
   }
 
+  public get rateChartVersionId(): string | null | undefined {
+    return this.props.rateChartVersionId;
+  }
+
+  public get deviceCapturedAt(): string | null | undefined {
+    return this.props.deviceCapturedAt;
+  }
+
+  public get serverReceivedAt(): string | null | undefined {
+    return this.props.serverReceivedAt;
+  }
+
+  public get provenance(): MeasurementProvenanceDTO | null | undefined {
+    return this.props.provenance;
+  }
+
   public toJSON() {
     return {
       ...this.props,
@@ -119,6 +142,9 @@ export class MilkCollectionTransaction {
       animalType: this.props.milkCategory,
       receiptNumber: this.props.transactionCode,
       collectionDate: this.props.date,
+      deviceCapturedAt: this.props.deviceCapturedAt || this.props.timestamp,
+      serverReceivedAt: this.props.serverReceivedAt || this.props.timestamp,
+      syncedAt: this.props.syncedAt || this.props.serverReceivedAt || this.props.timestamp,
       collectionTime: this.props.timestamp?.includes('T')
         ? (this.props.timestamp.split('T')[1] || '').substring(0, 5)
         : (this.props.timestamp || ''),

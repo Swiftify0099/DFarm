@@ -15,6 +15,8 @@ import {
   DomainValidationError,
   ForbiddenTenantError,
 } from '../../../domain/errors/index.js';
+import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
+import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { FatPercentage, SnfPercentage, MilkWeight } from '../../../domain/value-objects/index.js';
 import { financialPolicyResolutionService } from '../../../domain/services/FinancialPolicyResolutionService.js';
 
@@ -27,12 +29,15 @@ export interface ProcessMilkIntakeDTO {
   weightLiters: number;
   fatPercentage: number;
   snfPercentage: number;
-  clrDensity?: number;
+  clrDensity?: number | null;
+  temperatureC?: number | null;
   identificationMethod: IdentificationMethod;
   deviceId?: string;
   operatorId: string;
   operatorName: string;
   idempotencyKey?: string;
+  deviceCapturedAt?: string;
+  provenance?: MeasurementProvenanceDTO;
 }
 
 export class ProcessMilkIntakeUseCase {
@@ -132,7 +137,19 @@ export class ProcessMilkIntakeUseCase {
     const appliedRate = calculation.ratePerLiter;
     const totalAmount = calculation.totalAmount;
 
-    // 6. Instantiate MilkCollectionTransaction Entity
+    // 6. Resolve SNF formula metadata if derived & capture authoritative timestamps
+    const serverReceivedAt = new Date().toISOString();
+    const deviceCapturedAt = dto.deviceCapturedAt || serverReceivedAt;
+    let effectiveProvenance = dto.provenance ? { ...dto.provenance } : undefined;
+    if (effectiveProvenance?.snfSource === 'DERIVED' && !effectiveProvenance.snfFormulaVersion) {
+      try {
+        const formula = await snfFormulaService.getActiveFormula(resolvedOrgId, customer.centerId);
+        effectiveProvenance.snfFormulaVersion = formula.versionNumber;
+        effectiveProvenance.snfFormulaExpression = `${formula.formulaName} (CLR/${formula.clrDivisor} + ${formula.fatCoefficient}*FAT + ${formula.constantOffset})`;
+      } catch {}
+    }
+
+    // 7. Instantiate MilkCollectionTransaction Entity
     const transactionId = crypto.randomUUID();
     const transactionCode = `TXN-${transactionId.substring(0, 8).toUpperCase()}`;
 
@@ -145,7 +162,7 @@ export class ProcessMilkIntakeUseCase {
       customerId: customer.id,
       customerCode: customer.farmerCode,
       customerName: customer.fullName,
-      timestamp: new Date().toISOString(),
+      timestamp: deviceCapturedAt,
       date: session.businessDate,
       shift: session.shift,
       milkCategory: dto.milkCategory,
@@ -153,14 +170,20 @@ export class ProcessMilkIntakeUseCase {
       fatPercentage: dto.fatPercentage,
       snfPercentage: dto.snfPercentage,
       clrDensity: dto.clrDensity ?? null,
+      temperatureC: dto.temperatureC ?? null,
       appliedRatePerLiter: appliedRate,
       rateChartVersion: rateChart.version,
+      rateChartVersionId: (rateChart as any).versionId || null,
       totalAmount,
       identificationMethod: dto.identificationMethod,
       syncStatus: 'SYNCED_CLOUD',
       deviceId: dto.deviceId || session.deviceIdentifier,
       operatorName: dto.operatorName,
       idempotencyKey,
+      deviceCapturedAt,
+      serverReceivedAt,
+      syncedAt: serverReceivedAt,
+      provenance: effectiveProvenance || null,
     });
 
     // 7. Atomic DB Persistence (Collection Insert + Session Tally + Farmer Ledger Credit in ONE Transaction)

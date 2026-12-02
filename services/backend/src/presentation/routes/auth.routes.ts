@@ -307,6 +307,7 @@ router.get('/admin/me', authenticate, async (req: Request, res: Response, next: 
     }
 
     const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(resolvedRole);
+    const resolvedDairyId = row.organization_id || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : undefined);
 
     if (!isPlatformStaff) {
       if (!row.organization_id || !row.org_name || !row.org_code) {
@@ -325,17 +326,63 @@ router.get('/admin/me', authenticate, async (req: Request, res: Response, next: 
       }
     }
 
+    const { permissionService } = await import('../../application/services/PermissionService.js');
+    const { amcEntitlementService } = await import('../../application/services/AmcEntitlementService.js');
+    const { getAuthoritativeServerTimeContext } = await import('../../application/services/DairyTimeService.js');
+
+    const permSummary = await permissionService.getUserEffectivePermissions({
+      userId: row.id,
+      organizationId: resolvedDairyId,
+      role: resolvedRole,
+    });
+    const amcEntitlement = !isPlatformStaff && resolvedDairyId
+      ? await amcEntitlementService.getDairyEntitlement(resolvedDairyId)
+      : undefined;
+    const timeCtx = await getAuthoritativeServerTimeContext({
+      organizationId: !isPlatformStaff ? resolvedDairyId : undefined,
+    });
+
     res.json({
       success: true,
+      serverTime: timeCtx.serverTime,
+      timezone: timeCtx.timezone,
+      businessDate: timeCtx.businessDate,
+      shift: timeCtx.shift,
+      amcEntitlement,
       user: {
         id: row.id,
         fullName: row.full_name,
         mobileNumber: row.mobile_number,
         role: resolvedRole,
-        dairyId: row.organization_id || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : undefined),
+        isPrimaryAdmin: resolvedRole === 'PRIMARY_DAIRY_ADMIN' || resolvedRole === 'DAIRY_OWNER',
+        permissions: permSummary.effectivePermissions,
+        dairyId: resolvedDairyId,
         dairyName: row.org_name || (isPlatformStaff ? 'DFarm Platform Federation' : undefined),
         dairyCode: row.org_code || (isPlatformStaff ? 'DF-PLATFORM' : undefined),
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Authoritative server clock, shift, and AMC entitlement check for kiosks & admins
+router.get('/server-time', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { getAuthoritativeServerTimeContext } = await import('../../application/services/DairyTimeService.js');
+    const { amcEntitlementService } = await import('../../application/services/AmcEntitlementService.js');
+    const orgId = req.user?.organizationId;
+    const centerId = (req.query['centerId'] as string) || req.user?.centerId;
+    const timeCtx = await getAuthoritativeServerTimeContext({
+      organizationId: orgId,
+      centerId,
+      requestedTimezone: (req.headers['x-timezone'] as string) || (req.query['timezone'] as string),
+    });
+    const amcEntitlement = orgId ? await amcEntitlementService.getDairyEntitlement(orgId) : undefined;
+    res.json({
+      success: true,
+      ...timeCtx,
+      amcEntitlement,
     });
   } catch (err) {
     next(err);

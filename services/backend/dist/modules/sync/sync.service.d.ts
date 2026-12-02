@@ -23,6 +23,8 @@ export declare class SyncService {
             mobilePhone: any;
             primaryCenterId: any;
             status: any;
+            registrationStatus: any;
+            version: number;
             updatedAt: any;
         }[];
         rateCards: {
@@ -38,9 +40,12 @@ export declare class SyncService {
         faceTemplates: {
             id: any;
             customerId: any;
+            centerId: any;
             modelVersionId: any;
-            modelName: string;
-            modelVersion: string;
+            modelName: any;
+            modelVersion: any;
+            embeddingDimension: number;
+            threshold: number;
             cryptoNonce: any;
             authTag: any;
             encryptedEmbedding: any;

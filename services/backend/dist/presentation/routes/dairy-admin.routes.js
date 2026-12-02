@@ -541,51 +541,85 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req, res, next) =
         mc.measurement_unit,
         mc.fat_percentage,
         mc.snf_percentage,
+        mc.clr_density,
+        mc.temperature_c,
         mc.applied_rate_per_unit,
         mc.total_amount,
         mc.transaction_status,
         mc.idempotency_key,
+        mc.weight_source,
+        mc.fat_source,
+        mc.snf_source,
+        mc.clr_source,
+        mc.manual_override,
+        mc.override_reason,
+        mc.device_id,
+        mc.device_captured_at,
+        mc.server_received_at,
+        mc.synced_at,
         mc.created_at,
         c.farmer_code,
         CONCAT(SUBSTRING(c.full_name, 1, 1), '*** ', SPLIT_PART(c.full_name, ' ', 2)) AS masked_farmer_name
        FROM milk_collections mc
        JOIN customers c ON c.id = mc.customer_id
        LEFT JOIN dairy_centers dc ON dc.id = mc.center_id
-       LEFT JOIN kiosk_shift_sessions ks ON ks.id = mc.session_id
+       LEFT JOIN kiosk_shift_sessions ks ON ks.id = COALESCE(mc.kiosk_shift_session_id, mc.session_id)
        WHERE mc.organization_id = $1
          ${centerClause}
-       ORDER BY mc.created_at DESC
+       ORDER BY COALESCE(mc.device_captured_at, mc.created_at) DESC
        LIMIT $${limitParamIdx};`, params);
-        const items = feedRes.rows.map((row) => ({
-            id: row.id,
-            collectionId: row.id,
-            collectionReference: row.collection_reference || `COL-${row.id.slice(0, 8)}`,
-            transactionCode: row.collection_reference,
-            centerId: row.center_id,
-            centerCode: row.center_code || 'CTR',
-            centerName: row.center_name || 'Center',
-            sessionId: row.session_id || 'SES-MAIN',
-            sessionCode: row.session_code || 'SES-MAIN',
-            sessionShift: row.session_shift || row.shift_type,
-            businessDate: row.business_date instanceof Date ? row.business_date.toISOString().split('T')[0] : String(row.business_date),
-            shiftType: row.shift_type,
-            milkCategory: row.milk_category,
-            quantityLiters: Number(row.net_weight),
-            fatPercentage: Number(row.fat_percentage),
-            snfPercentage: Number(row.snf_percentage),
-            ratePerLiter: Number(row.applied_rate_per_unit),
-            appliedRate: Number(row.applied_rate_per_unit),
-            totalAmount: Number(row.total_amount),
-            financialStatus: row.transaction_status === 'ACCEPTED' ? 'COMPLETED' : row.transaction_status,
-            verifiedFinancialStatus: row.transaction_status,
-            syncStatus: 'SYNCED_CLOUD',
-            isReplayed: false,
-            collectedAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-            collectionTime: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
-            farmerCode: row.farmer_code,
-            maskedFarmerName: row.masked_farmer_name || null,
-            farmerMaskedName: row.masked_farmer_name || null,
-        }));
+        const items = feedRes.rows.map((row) => {
+            const capturedAt = (row.device_captured_at || row.created_at) instanceof Date
+                ? (row.device_captured_at || row.created_at).toISOString()
+                : String(row.device_captured_at || row.created_at);
+            const serverReceivedAt = (row.server_received_at || row.synced_at || row.created_at) instanceof Date
+                ? (row.server_received_at || row.synced_at || row.created_at).toISOString()
+                : String(row.server_received_at || row.synced_at || row.created_at);
+            return {
+                id: row.id,
+                collectionId: row.id,
+                collectionReference: row.collection_reference || `COL-${row.id.slice(0, 8)}`,
+                transactionCode: row.collection_reference,
+                centerId: row.center_id,
+                centerCode: row.center_code || 'CTR',
+                centerName: row.center_name || 'Center',
+                sessionId: row.session_id || 'SES-MAIN',
+                sessionCode: row.session_code || 'SES-MAIN',
+                sessionShift: row.session_shift || row.shift_type,
+                businessDate: row.business_date instanceof Date ? row.business_date.toISOString().split('T')[0] : String(row.business_date),
+                shiftType: row.shift_type,
+                milkCategory: row.milk_category,
+                quantityLiters: Number(row.net_weight),
+                fatPercentage: Number(row.fat_percentage),
+                snfPercentage: Number(row.snf_percentage),
+                clrDensity: row.clr_density != null ? Number(row.clr_density) : null,
+                temperatureC: row.temperature_c != null ? Number(row.temperature_c) : null,
+                ratePerLiter: Number(row.applied_rate_per_unit),
+                appliedRate: Number(row.applied_rate_per_unit),
+                totalAmount: Number(row.total_amount),
+                financialStatus: row.transaction_status === 'ACCEPTED' ? 'COMPLETED' : row.transaction_status,
+                verifiedFinancialStatus: row.transaction_status,
+                syncStatus: 'SYNCED_CLOUD',
+                isReplayed: false,
+                deviceId: row.device_id || null,
+                deviceCapturedAt: capturedAt,
+                serverReceivedAt,
+                syncedAt: row.synced_at instanceof Date ? row.synced_at.toISOString() : serverReceivedAt,
+                collectedAt: capturedAt,
+                collectionTime: capturedAt,
+                provenance: {
+                    weightSource: row.weight_source || 'MANUAL',
+                    fatSource: row.fat_source || 'MANUAL',
+                    snfSource: row.snf_source || 'MANUAL',
+                    clrSource: row.clr_source || 'MANUAL',
+                    manualOverride: Boolean(row.manual_override),
+                    overrideReason: row.override_reason || null,
+                },
+                farmerCode: row.farmer_code,
+                maskedFarmerName: row.masked_farmer_name || null,
+                farmerMaskedName: row.masked_farmer_name || null,
+            };
+        });
         res.json({
             success: true,
             count: items.length,

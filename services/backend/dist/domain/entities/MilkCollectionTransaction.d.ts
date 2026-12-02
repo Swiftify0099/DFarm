@@ -1,3 +1,4 @@
+import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
 export type IdentificationMethod = 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH';
 export type SyncStatus = 'SYNCED_CLOUD' | 'PENDING_OFFLINE' | 'SYNC_FAILED';
 export interface MilkCollectionTransactionProps {
@@ -17,14 +18,20 @@ export interface MilkCollectionTransactionProps {
     fatPercentage: number;
     snfPercentage: number;
     clrDensity?: number | null;
+    temperatureC?: number | null;
     appliedRatePerLiter: number;
     rateChartVersion: number;
+    rateChartVersionId?: string | null;
     totalAmount: number;
     identificationMethod: IdentificationMethod;
     syncStatus: SyncStatus;
     deviceId: string;
     operatorName: string;
     idempotencyKey?: string;
+    deviceCapturedAt?: string | null;
+    serverReceivedAt?: string | null;
+    syncedAt?: string | null;
+    provenance?: MeasurementProvenanceDTO | null;
 }
 export declare class MilkCollectionTransaction {
     private props;
@@ -46,12 +53,19 @@ export declare class MilkCollectionTransaction {
     get totalAmount(): number;
     get appliedRatePerLiter(): number;
     get idempotencyKey(): string | undefined;
+    get rateChartVersionId(): string | null | undefined;
+    get deviceCapturedAt(): string | null | undefined;
+    get serverReceivedAt(): string | null | undefined;
+    get provenance(): MeasurementProvenanceDTO | null | undefined;
     toJSON(): {
         quantityLiters: number;
         ratePerLiter: number;
         animalType: "COW" | "BUFFALO";
         receiptNumber: string;
         collectionDate: string;
+        deviceCapturedAt: string;
+        serverReceivedAt: string;
+        syncedAt: string;
         collectionTime: string;
         id: string;
         transactionCode: string;
@@ -69,14 +83,17 @@ export declare class MilkCollectionTransaction {
         fatPercentage: number;
         snfPercentage: number;
         clrDensity?: number | null;
+        temperatureC?: number | null;
         appliedRatePerLiter: number;
         rateChartVersion: number;
+        rateChartVersionId?: string | null;
         totalAmount: number;
         identificationMethod: IdentificationMethod;
         syncStatus: SyncStatus;
         deviceId: string;
         operatorName: string;
         idempotencyKey?: string;
+        provenance?: MeasurementProvenanceDTO | null;
     };
 }
 //# sourceMappingURL=MilkCollectionTransaction.d.ts.map

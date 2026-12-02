@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
-import type { RfidCardRecord } from '@/types'
+import type { RfidCardRecord, DairyDebitCardRecord, RfidAuditEntry } from '@/types'
 import {
   ClayCard,
   ClayButton,
@@ -16,18 +16,32 @@ import {
   Column,
 } from '@/components/ui'
 import { RfidCardVisual } from '@/assets/illustrations'
-import { CreditCard, AlertTriangle, CheckCircle2, Shield, PlusCircle, Smartphone } from 'lucide-react'
+import { CreditCard, Shield, PlusCircle, Smartphone, History, Ban } from 'lucide-react'
 
 export const RfidManagement: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, hasPermission } = useAuth()
+  const canManageRfid = hasPermission('MANAGE_RFID')
+
+  const [activeTab, setActiveTab] = useState<'FARMER' | 'DEBIT' | 'AUDIT'>('FARMER')
 
   const [showAssignModal, setShowAssignModal] = useState(false)
   const [showLostModal, setShowLostModal] = useState(false)
   const [selectedCard, setSelectedCard] = useState<RfidCardRecord | null>(null)
-
   const [cardUidInput, setCardUidInput] = useState('')
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
+
+  // Dairy Milk Debit Card state
+  const [showIssueDebitModal, setShowIssueDebitModal] = useState(false)
+  const [debitCardUid, setDebitCardUid] = useState('')
+  const [debitLabel, setDebitLabel] = useState('Dairy Milk Debit Card')
+  const [debitHolderName, setDebitHolderName] = useState('')
+  const [debitLinkedCustomerId, setDebitLinkedCustomerId] = useState('')
+  const [debitCenterId, setDebitCenterId] = useState('')
+  const [debitMaxDailyLiters, setDebitMaxDailyLiters] = useState('')
+  const [targetDebitCard, setTargetDebitCard] = useState<DairyDebitCardRecord | null>(null)
+  const [debitActionStatus, setDebitActionStatus] = useState<'REVOKED' | 'BLOCKED' | 'LOST' | 'ACTIVE'>('REVOKED')
+
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
 
   const { data: cards = [], isLoading } = useQuery({
@@ -35,12 +49,28 @@ export const RfidManagement: React.FC = () => {
     queryFn: () => api.rfid.getAll(),
   })
 
+  const { data: debitCards = [], isLoading: isDebitLoading } = useQuery({
+    queryKey: ['dairyDebitCards', user?.dairyId],
+    queryFn: () => api.rfid.getDairyDebitCards(false),
+    enabled: activeTab === 'DEBIT',
+  })
+
+  const { data: auditEntries = [], isLoading: isAuditLoading } = useQuery({
+    queryKey: ['rfidAuditLogs', user?.dairyId],
+    queryFn: () => api.rfid.getAuditLogs(),
+    enabled: activeTab === 'AUDIT',
+  })
+
   const { data: customers = [] } = useQuery({
     queryKey: ['customers', user?.dairyId],
     queryFn: () => api.customers.getAll(),
   })
 
-  // Assign mutation
+  const { data: centers = [] } = useQuery({
+    queryKey: ['staffCenters', user?.dairyId],
+    queryFn: () => api.staff.getCenters(),
+  })
+
   const assignMutation = useMutation({
     mutationFn: ({ cardUid, customerId }: { cardUid: string; customerId: string }) =>
       api.rfid.assign(cardUid, customerId, user?.fullName || 'Dairy Admin'),
@@ -57,7 +87,19 @@ export const RfidManagement: React.FC = () => {
     },
   })
 
-  // Mark lost mutation
+  const unassignMutation = useMutation({
+    mutationFn: ({ cardUid, customerId }: { cardUid: string; customerId?: string }) =>
+      api.rfid.unassign(cardUid, customerId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rfidCards', user?.dairyId] })
+      queryClient.invalidateQueries({ queryKey: ['customers', user?.dairyId] })
+      setNotice({ type: 'success', message: 'RFID card unassigned cleanly.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed to unassign card' })
+    },
+  })
+
   const markLostMutation = useMutation({
     mutationFn: ({ cardUid, reason }: { cardUid: string; reason: string }) =>
       api.rfid.markLost(cardUid, reason, user?.fullName || 'Dairy Admin'),
@@ -69,6 +111,43 @@ export const RfidManagement: React.FC = () => {
     },
     onError: (err: any) => {
       setNotice({ type: 'danger', message: err.message || 'Failed to mark card lost' })
+    },
+  })
+
+  const issueDebitMutation = useMutation({
+    mutationFn: () =>
+      api.rfid.issueDairyDebitCard({
+        cardUid: debitCardUid,
+        issuedLabel: debitLabel || 'Dairy Milk Debit Card',
+        holderName: debitHolderName || undefined,
+        assignedCenterId: debitCenterId || undefined,
+        linkedCustomerId: debitLinkedCustomerId || undefined,
+        maxDailyLiters: debitMaxDailyLiters ? Number(debitMaxDailyLiters) : undefined,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['dairyDebitCards', user?.dairyId] })
+      setShowIssueDebitModal(false)
+      setDebitCardUid('')
+      setDebitHolderName('')
+      setDebitLinkedCustomerId('')
+      setDebitMaxDailyLiters('')
+      setNotice({ type: 'success', message: 'Dairy Milk Debit RFID card issued and ready for kiosk sale deductions.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed issuing Dairy Debit RFID card' })
+    },
+  })
+
+  const revokeDebitMutation = useMutation({
+    mutationFn: ({ cardId, status, reason }: { cardId: string; status: 'REVOKED' | 'BLOCKED' | 'LOST' | 'ACTIVE'; reason: string }) =>
+      api.rfid.revokeDairyDebitCard(cardId, status, reason),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['dairyDebitCards', user?.dairyId] })
+      setTargetDebitCard(null)
+      setNotice({ type: 'success', message: 'Dairy Debit RFID card status updated.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed updating Dairy Debit card status' })
     },
   })
 
@@ -139,19 +218,138 @@ export const RfidManagement: React.FC = () => {
       align: 'right',
       render: (r) => (
         <div className="flex items-center justify-end gap-2">
-          {r.status === 'ACTIVE' && (
+          {r.status === 'ACTIVE' && canManageRfid && (
+            <>
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => unassignMutation.mutate({ cardUid: r.cardUid, customerId: r.customerId })}
+              >
+                Unassign
+              </ClayButton>
+              <ClayButton
+                variant="ghost"
+                size="sm"
+                className="text-red-600 hover:bg-red-50"
+                onClick={() => {
+                  setSelectedCard(r)
+                  setShowLostModal(true)
+                }}
+              >
+                Mark Lost
+              </ClayButton>
+            </>
+          )}
+        </div>
+      ),
+    },
+  ]
+
+  const debitColumns: Column<DairyDebitCardRecord>[] = [
+    {
+      key: 'cardUid',
+      header: 'Debit Card UID',
+      render: (r) => <span className="font-mono font-bold text-xs text-[#211B18]">{r.cardUid}</span>,
+    },
+    {
+      key: 'issuedLabel',
+      header: 'Label / Holder',
+      render: (r) => (
+        <div>
+          <span className="font-bold text-xs text-[#211B18] block">{r.issuedLabel}</span>
+          <span className="text-[11px] text-[#817A75]">
+            {r.holderName || 'Counter Buyer'} {r.assignedCenterName ? `• ${r.assignedCenterName}` : '• All Centers'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: 'linkedCustomer',
+      header: 'Linked Account Deduction',
+      render: (r) =>
+        r.linkedCustomerId ? (
+          <span className="text-xs font-semibold text-[#FF6A00]">
+            {r.linkedCustomerCode} — {r.linkedCustomerName}
+          </span>
+        ) : (
+          <span className="text-xs text-[#817A75]">Direct Dairy Debit / Cash Counter</span>
+        ),
+    },
+    {
+      key: 'maxDailyLiters',
+      header: 'Daily Limit',
+      render: (r) => (
+        <span className="font-mono text-xs text-[#211B18]">
+          {r.maxDailyLiters ? `${r.maxDailyLiters} L/day` : 'No Cap'}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => (
+        <ClayBadge variant={r.status === 'ACTIVE' ? 'approved' : 'rejected'}>{r.status}</ClayBadge>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (r) => (
+        <div className="flex items-center justify-end gap-1.5">
+          {r.status === 'ACTIVE' ? (
             <ClayButton
               variant="ghost"
               size="sm"
               className="text-red-600 hover:bg-red-50"
+              leftIcon={<Ban size={12} />}
               onClick={() => {
-                setSelectedCard(r)
-                setShowLostModal(true)
+                setDebitActionStatus('REVOKED')
+                setTargetDebitCard(r)
               }}
             >
-              Mark Lost
+              Revoke
+            </ClayButton>
+          ) : (
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setDebitActionStatus('ACTIVE')
+                setTargetDebitCard(r)
+              }}
+            >
+              Reactivate
             </ClayButton>
           )}
+        </div>
+      ),
+    },
+  ]
+
+  const auditColumns: Column<RfidAuditEntry>[] = [
+    {
+      key: 'created_at',
+      header: 'Timestamp',
+      render: (a) => <span className="font-mono text-xs">{new Date(a.created_at).toLocaleString()}</span>,
+    },
+    {
+      key: 'card_uid',
+      header: 'Card UID',
+      render: (a) => <span className="font-mono font-bold text-xs">{a.card_uid}</span>,
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      render: (a) => <ClayBadge variant="neutral">{a.action}</ClayBadge>,
+    },
+    {
+      key: 'actor',
+      header: 'Operator / Reason',
+      render: (a) => (
+        <div className="text-xs">
+          <span className="font-semibold text-[#211B18]">{a.actor_name || 'System'}</span>
+          {a.reason && <p className="text-[#817A75]">{a.reason}</p>}
         </div>
       ),
     },
@@ -167,17 +365,59 @@ export const RfidManagement: React.FC = () => {
             <h1 className="text-2xl font-black text-[#211B18] tracking-tight">RFID Card Registry</h1>
           </div>
           <p className="text-xs text-[#817A75] mt-1 font-medium">
-            Contactless smart card assignments for high-throughput automated collection kiosks.
+            Manage farmer milk-intake smart cards, Special Dairy Milk Debit cards, and card audit logs.
           </p>
         </div>
 
+        <div className="flex items-center gap-2">
+          {activeTab === 'FARMER' && canManageRfid && (
+            <ClayButton
+              variant="primary"
+              size="sm"
+              onClick={() => setShowAssignModal(true)}
+              leftIcon={<PlusCircle size={16} />}
+            >
+              Assign Farmer Card
+            </ClayButton>
+          )}
+          {activeTab === 'DEBIT' && canManageRfid && (
+            <ClayButton
+              variant="primary"
+              size="sm"
+              onClick={() => setShowIssueDebitModal(true)}
+              leftIcon={<CreditCard size={16} />}
+            >
+              Issue Dairy Debit Card
+            </ClayButton>
+          )}
+        </div>
+      </div>
+
+      {/* Mode Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
         <ClayButton
-          variant="primary"
+          variant={activeTab === 'FARMER' ? 'primary' : 'secondary'}
           size="sm"
-          onClick={() => setShowAssignModal(true)}
-          leftIcon={<PlusCircle size={16} />}
+          onClick={() => setActiveTab('FARMER')}
+          leftIcon={<CreditCard size={14} />}
         >
-          Assign New Card
+          Farmer Intake RFID Cards
+        </ClayButton>
+        <ClayButton
+          variant={activeTab === 'DEBIT' ? 'primary' : 'secondary'}
+          size="sm"
+          onClick={() => setActiveTab('DEBIT')}
+          leftIcon={<CreditCard size={14} />}
+        >
+          Dairy Milk Debit RFID Cards
+        </ClayButton>
+        <ClayButton
+          variant={activeTab === 'AUDIT' ? 'primary' : 'secondary'}
+          size="sm"
+          onClick={() => setActiveTab('AUDIT')}
+          leftIcon={<History size={14} />}
+        >
+          RFID Audit Trail
         </ClayButton>
       </div>
 
@@ -214,24 +454,51 @@ export const RfidManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Table */}
-      <ClayCard className="!p-0 overflow-hidden">
-        <ClayTable
-          columns={columns}
-          data={cards}
-          keyExtractor={(c) => c.id}
-          isLoading={isLoading}
-          emptyMessage="No RFID cards registered"
-          emptySubtext="Use 'Assign New Card' to register a card."
-        />
-      </ClayCard>
+      {/* Active Tab Content */}
+      {activeTab === 'FARMER' && (
+        <ClayCard className="!p-0 overflow-hidden">
+          <ClayTable
+            columns={columns}
+            data={cards}
+            keyExtractor={(c) => c.id}
+            isLoading={isLoading}
+            emptyMessage="No farmer intake RFID cards registered"
+            emptySubtext="Use 'Assign Farmer Card' to bind a card UID to a producer."
+          />
+        </ClayCard>
+      )}
 
-      {/* Assign Card Modal */}
+      {activeTab === 'DEBIT' && (
+        <ClayCard className="!p-0 overflow-hidden">
+          <ClayTable
+            columns={debitColumns}
+            data={debitCards}
+            keyExtractor={(c) => c.id}
+            isLoading={isDebitLoading}
+            emptyMessage="No Dairy Milk Debit RFID cards issued"
+            emptySubtext="Issue a Special Dairy Milk Debit RFID card for selling/deducting milk on the collection terminal."
+          />
+        </ClayCard>
+      )}
+
+      {activeTab === 'AUDIT' && (
+        <ClayCard className="!p-0 overflow-hidden">
+          <ClayTable
+            columns={auditColumns}
+            data={auditEntries}
+            keyExtractor={(a) => a.id}
+            isLoading={isAuditLoading}
+            emptyMessage="No RFID lifecycle audit entries recorded"
+          />
+        </ClayCard>
+      )}
+
+      {/* Assign Farmer Card Modal */}
       <ClayModal
         isOpen={showAssignModal}
         onClose={() => setShowAssignModal(false)}
         title="Assign RFID Smart Card to Farmer"
-        subtitle="Registers physical card UID with customer profile"
+        subtitle="Registers physical card UID with customer profile (credit on milk delivery)"
       >
         <form
           onSubmit={(e) => {
@@ -243,8 +510,8 @@ export const RfidManagement: React.FC = () => {
           className="space-y-4 text-left"
         >
           <ClayInput
-            label="RFID Card UID / Serial"
-            placeholder="e.g. RFID-94A2B81C"
+            label="RFID Card UID / Serial (4–64 alphanumeric chars)"
+            placeholder="Scan card or enter UID"
             value={cardUidInput}
             onChange={(e) => setCardUidInput(e.target.value.toUpperCase())}
             required
@@ -275,6 +542,85 @@ export const RfidManagement: React.FC = () => {
         </form>
       </ClayModal>
 
+      {/* Issue Special Dairy Debit RFID Card Modal */}
+      <ClayModal
+        isOpen={showIssueDebitModal}
+        onClose={() => setShowIssueDebitModal(false)}
+        title="Issue Special Dairy Milk Debit RFID Card"
+        subtitle="Creates a card used to sell/debit milk from dairy stock (posts Dairy Sales ledger + optional customer debit)"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            issueDebitMutation.mutate()
+          }}
+          className="space-y-4 text-left"
+        >
+          <ClayInput
+            label="RFID Card UID / Serial *"
+            placeholder="Scan or enter card UID"
+            value={debitCardUid}
+            onChange={(e) => setDebitCardUid(e.target.value.toUpperCase())}
+            required
+          />
+          <ClayInput
+            label="Issued Label *"
+            placeholder="e.g. Retail Booth Card #1"
+            value={debitLabel}
+            onChange={(e) => setDebitLabel(e.target.value)}
+            required
+          />
+          <ClayInput
+            label="Holder Name (Optional)"
+            placeholder="e.g. Counter Distributor"
+            value={debitHolderName}
+            onChange={(e) => setDebitHolderName(e.target.value)}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <ClaySelect
+              label="Center Scope (Optional)"
+              options={[
+                { label: 'All Centers (Dairy-Wide)', value: '' },
+                ...centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id })),
+              ]}
+              value={debitCenterId}
+              onChange={(e) => setDebitCenterId(e.target.value)}
+            />
+            <ClayInput
+              label="Max Daily Liters Cap (Optional)"
+              type="number"
+              step="0.5"
+              placeholder="e.g. 50"
+              value={debitMaxDailyLiters}
+              onChange={(e) => setDebitMaxDailyLiters(e.target.value)}
+            />
+          </div>
+          <ClaySelect
+            label="Linked Customer Debit Account (Optional)"
+            options={[
+              { label: 'Direct Dairy Sale (No Customer Debit)', value: '' },
+              ...customerOptions,
+            ]}
+            value={debitLinkedCustomerId}
+            onChange={(e) => setDebitLinkedCustomerId(e.target.value)}
+          />
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+            <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowIssueDebitModal(false)}>
+              Cancel
+            </ClayButton>
+            <ClayButton
+              variant="primary"
+              size="md"
+              type="submit"
+              isLoading={issueDebitMutation.isPending}
+              disabled={!debitCardUid.trim() || !debitLabel.trim()}
+            >
+              Issue Debit Card
+            </ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
       {/* Mark Lost Modal */}
       <ConfirmationModal
         isOpen={showLostModal}
@@ -292,6 +638,29 @@ export const RfidManagement: React.FC = () => {
         reasonLabel="Loss Report Reason"
         reasonPlaceholder="e.g. Card misplaced in transit; physical damage reported"
         isLoading={markLostMutation.isPending}
+      />
+
+      {/* Revoke / Reactivate Dairy Debit Card Confirmation */}
+      <ConfirmationModal
+        isOpen={Boolean(targetDebitCard)}
+        onClose={() => setTargetDebitCard(null)}
+        onConfirm={async (reason) => {
+          if (targetDebitCard && reason) {
+            await revokeDebitMutation.mutateAsync({
+              cardId: targetDebitCard.id,
+              status: debitActionStatus,
+              reason,
+            })
+          }
+        }}
+        title={`${debitActionStatus === 'ACTIVE' ? 'Reactivate' : 'Revoke'} Dairy Debit Card`}
+        message={`Update status of Dairy Debit card ${targetDebitCard?.cardUid} (${targetDebitCard?.issuedLabel}) to ${debitActionStatus}?`}
+        confirmText={`Confirm ${debitActionStatus}`}
+        variant={debitActionStatus === 'ACTIVE' ? 'success' : 'danger'}
+        requireReason={true}
+        reasonLabel="Audit Reason"
+        reasonPlaceholder="e.g. Returned card / Lost in delivery / Reauthorized"
+        isLoading={revokeDebitMutation.isPending}
       />
     </div>
   )

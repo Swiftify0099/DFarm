@@ -58,12 +58,12 @@ export declare class RateService {
     /**
      * Preview calculation against a specific version (DRAFT or published).
      */
-    static previewCalculation(_rateChartId: string, versionId: string, dto: {
+    static previewCalculation(rateChartId: string, versionId: string, dto: {
         fat: number;
         snf: number;
         netWeight: number;
         measurementUnit?: string;
-    }): Promise<{
+    }, organizationId?: string): Promise<{
         versionId: string;
         fat: number;
         snf: number;
@@ -88,13 +88,6 @@ export declare class RateService {
      * enforces immutability, and emits sync event.
      */
     static publishVersion(rateChartId: string, versionId: string, organizationId: string, publishedBy: string): Promise<any>;
-    /**
-     * Retrieves active approved rate chart and version for a given center and milk category.
-     * Priority:
-     * 1. rate_applicability_rules matching center_id
-     * 2. Center-specific chart
-     * 3. Organization-wide chart (center_id IS NULL)
-     */
     static getActiveRateVersion(centerId: string, organizationId: string, milkCategory: MilkCategory, effectiveDate?: string): Promise<any>;
     /**
      * Authoritative backend rate calculation.
@@ -124,7 +117,7 @@ export declare class RateService {
      * Fetches full active rate charts with exact GRID matrix cells or FORMULA factors.
      * Priority: Center-specific override first, dairy-wide fallback second.
      */
-    static getSyncRateCharts(organizationId: string, centerId?: string | null, businessDate?: string, scope?: CenterScope): Promise<RateSyncResponseDTO>;
+    static getSyncRateCharts(organizationId: string, centerId?: string | null, businessDate?: string, scope?: CenterScope, includeOrgWide?: boolean): Promise<RateSyncResponseDTO>;
     /**
      * Validate offline rate calculation against authoritative historical rate version (Prompt 4).
      * Strict invariants:

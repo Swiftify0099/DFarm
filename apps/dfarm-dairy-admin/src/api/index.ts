@@ -30,7 +30,31 @@ import type {
   LiveCollectionFeedItem,
   SessionMonitoringItem,
   StationMonitoringItem,
+  DairyAmcEntitlement,
+  DairyDebitCardRecord,
+  DairyMilkSaleRecord,
+  DairySalesRateConfig,
+  SnfFormulaConfig,
+  StaffPermissionCatalogItem,
+  StaffPermissionOverride,
+  StaffPermissionAuditEntry,
+  ProvisionalConflictRecord,
+  RfidAuditEntry,
 } from '@/types'
+
+const formatIstDate = (d: Date | string = new Date(), timeZone = 'Asia/Kolkata'): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(typeof d === 'string' ? new Date(d) : d)
+
+const normalizeRfidUid = (raw: string): string =>
+  String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, '')
 
 export const api = {
   // Auth
@@ -64,18 +88,24 @@ export const api = {
       if (!data.user?.dairyId) {
         throw new Error('This administrator account has no active authorized Dairy membership.')
       }
+      const role = (data.user?.role as any) || 'COLLECTION_OPERATOR'
       const user: DairyAdminUser = {
-        id: data.user.id || 'admin-user-01',
+        id: data.user.id || '',
         mobileNumber: mobile,
-        fullName: data.user.name || data.user.fullName || 'Dairy Administrator',
+        fullName: data.user.name || data.user.fullName || 'Dairy Staff',
         dairyId: data.user.dairyId,
         dairyName: data.user.dairyName || 'Dairy Cooperative',
         dairyCode: data.user.dairyCode || 'DAIRY',
-        isPrimaryAdmin: true,
-        role: (data.user?.role as any) || 'PRIMARY_DAIRY_ADMIN',
+        isPrimaryAdmin:
+          typeof data.user?.isPrimaryAdmin === 'boolean'
+            ? data.user.isPrimaryAdmin
+            : role === 'PRIMARY_DAIRY_ADMIN',
+        role,
         sessionToken: data.token,
+        timezone: data.timezone || data.user?.timezone || 'Asia/Kolkata',
+        amcEntitlement: data.amcEntitlement || undefined,
         lastLoginAt: new Date().toISOString(),
-        permissions: ['ALL' as any],
+        permissions: Array.isArray(data.user?.permissions) ? data.user.permissions : [],
       }
       setStoredAuth(user.sessionToken, user.dairyId, user)
       return user
@@ -84,11 +114,20 @@ export const api = {
       const { user } = getStoredAuth()
       return user
     },
-    getMe: async (): Promise<DairyAdminUser | null> => {
+    getMe: async (): Promise<(DairyAdminUser & { serverTime?: string; businessDate?: string; shift?: string }) | null> => {
       try {
-        const res = await apiRequest<{ success: boolean; user: any }>('/auth/admin/me')
+        const res = await apiRequest<{
+          success: boolean
+          user: any
+          amcEntitlement?: DairyAmcEntitlement
+          timezone?: string
+          serverTime?: string
+          businessDate?: string
+          shift?: string
+        }>('/auth/admin/me')
         if (res?.user && res.user.dairyId) {
           const { user: storedUser } = getStoredAuth()
+          const role = res.user.role || storedUser?.role || 'COLLECTION_OPERATOR'
           const updatedUser: DairyAdminUser = {
             ...storedUser,
             id: res.user.id,
@@ -97,14 +136,26 @@ export const api = {
             dairyId: res.user.dairyId,
             dairyName: res.user.dairyName,
             dairyCode: res.user.dairyCode,
-            role: res.user.role || 'PRIMARY_DAIRY_ADMIN',
-            isPrimaryAdmin: true,
+            role,
+            isPrimaryAdmin:
+              typeof res.user.isPrimaryAdmin === 'boolean'
+                ? res.user.isPrimaryAdmin
+                : role === 'PRIMARY_DAIRY_ADMIN',
+            timezone: res.timezone || res.user.timezone || storedUser?.timezone || 'Asia/Kolkata',
+            amcEntitlement: res.amcEntitlement || storedUser?.amcEntitlement,
             sessionToken: storedUser?.sessionToken || '',
             lastLoginAt: storedUser?.lastLoginAt || new Date().toISOString(),
-            permissions: ['ALL' as any],
+            permissions: Array.isArray(res.user.permissions)
+              ? res.user.permissions
+              : storedUser?.permissions || [],
           }
           setStoredAuth(updatedUser.sessionToken, updatedUser.dairyId, updatedUser)
-          return updatedUser
+          return {
+            ...updatedUser,
+            serverTime: res.serverTime,
+            businessDate: res.businessDate,
+            shift: res.shift,
+          }
         }
       } catch {
         // Not authenticated or network error
@@ -212,7 +263,7 @@ export const api = {
         fatherOrHusbandName: c.fatherOrHusbandName || '',
         status: 'ACTIVE',
         preferredCategory: (c.permittedCategories?.[0] || 'COW') as any,
-        registrationDate: new Date().toISOString().split('T')[0],
+        registrationDate: c.createdAt ? formatIstDate(c.createdAt) : formatIstDate(),
         village: c.village || '',
         bankDetails: c.bankDetails,
         biometric: {
@@ -259,7 +310,7 @@ export const api = {
         fatherOrHusbandName: c.fatherOrHusbandName || '',
         status: c.status || 'ACTIVE',
         preferredCategory: (c.permittedCategories?.[0] || 'COW') as any,
-        registrationDate: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
+        registrationDate: c.createdAt ? formatIstDate(c.createdAt) : formatIstDate(),
         village: c.village || '',
         bankDetails: c.bankDetails,
         biometric: {
@@ -298,7 +349,7 @@ export const api = {
         fatherOrHusbandName: c.fatherOrHusbandName || '',
         status: c.status || 'ACTIVE',
         preferredCategory: (c.permittedCategories?.[0] || 'COW') as any,
-        registrationDate: c.createdAt ? c.createdAt.split('T')[0] : new Date().toISOString().split('T')[0],
+        registrationDate: c.createdAt ? formatIstDate(c.createdAt) : formatIstDate(),
         village: c.village || '',
         bankDetails: c.bankDetails,
         biometric: {
@@ -385,20 +436,59 @@ export const api = {
     assign: async (cardUid: string, customerId: string, operatorName: string) => {
       return apiRequest('/rfid/assign', {
         method: 'POST',
-        body: JSON.stringify({ cardUid, customerId, operatorName }),
+        body: JSON.stringify({ cardUid: normalizeRfidUid(cardUid), customerId, operatorName }),
       })
     },
     markLost: async (cardUid: string, reason: string, operatorName: string) => {
       return apiRequest('/rfid/mark-lost', {
         method: 'POST',
-        body: JSON.stringify({ cardUid, reason, operatorName }),
+        body: JSON.stringify({ cardUid: normalizeRfidUid(cardUid), reason, operatorName }),
       })
     },
     unassign: async (cardUid: string, customerId?: string) => {
       return apiRequest('/rfid/unassign', {
         method: 'POST',
-        body: JSON.stringify({ cardUid, customerId }),
+        body: JSON.stringify({ cardUid: normalizeRfidUid(cardUid), customerId }),
       })
+    },
+    getDairyDebitCards: async (activeOnly = false): Promise<DairyDebitCardRecord[]> => {
+      const res = await apiRequest<{ success: boolean; data: DairyDebitCardRecord[] }>(
+        `/rfid/dairy-debit${activeOnly ? '?activeOnly=true' : ''}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    issueDairyDebitCard: async (payload: {
+      cardUid: string
+      issuedLabel: string
+      holderName?: string
+      assignedCenterId?: string
+      linkedCustomerId?: string
+      maxDailyLiters?: number
+    }) => {
+      return apiRequest<{ success: boolean; data: DairyDebitCardRecord }>('/rfid/dairy-debit', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...payload,
+          cardUid: normalizeRfidUid(payload.cardUid),
+        }),
+      })
+    },
+    revokeDairyDebitCard: async (
+      cardId: string,
+      status: 'REVOKED' | 'BLOCKED' | 'LOST' | 'ACTIVE',
+      reason: string
+    ) => {
+      return apiRequest<{ success: boolean; data: any }>(
+        `/rfid/dairy-debit/${encodeURIComponent(cardId)}/revoke`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ status, reason }),
+        }
+      )
+    },
+    getAuditLogs: async (): Promise<RfidAuditEntry[]> => {
+      const res = await apiRequest<{ success: boolean; data: RfidAuditEntry[] }>('/rfid/audit')
+      return Array.isArray(res.data) ? res.data : []
     },
   },
 
@@ -469,8 +559,37 @@ export const api = {
         body: JSON.stringify({ ...params, operatorName }),
       })
     },
-    activateVersion: async (chartId: string, operatorName: string) => {
-      return apiRequest(`/rate-charts/${encodeURIComponent(chartId)}/activate`, {
+    editDraftVersion: async (
+      versionId: string,
+      params: {
+        title?: string
+        baseRatePerLiter?: number
+        baseFat?: number
+        baseSnf?: number
+        fatFactor?: number
+        snfFactor?: number
+        changeNotes?: string
+      }
+    ) => {
+      return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(params),
+      })
+    },
+    submitVersion: async (versionId: string) => {
+      return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/submit`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+    },
+    approveVersion: async (versionId: string) => {
+      return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+    },
+    activateVersion: async (chartOrVersionId: string, operatorName: string) => {
+      return apiRequest(`/rate-charts/${encodeURIComponent(chartOrVersionId)}/activate`, {
         method: 'POST',
         body: JSON.stringify({ operatorName }),
       })
@@ -755,6 +874,149 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       })
+    },
+    getPermissionCatalog: async (): Promise<StaffPermissionCatalogItem[]> => {
+      const res = await apiRequest<{ success: boolean; data: StaffPermissionCatalogItem[] }>('/staff/permissions/catalog')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getUserPermissions: async (
+      userId: string
+    ): Promise<{
+      userId: string
+      fullName: string
+      role: string
+      roleDefaults: string[]
+      overrides: StaffPermissionOverride[]
+      effectivePermissions: string[]
+    }> => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/staff/${encodeURIComponent(userId)}/permissions`)
+      return res.data
+    },
+    updateUserPermission: async (
+      userId: string,
+      payload: {
+        permissionKey: string
+        grantType: 'GRANT' | 'REVOKE'
+        reason: string
+        expiresAt?: string | null
+      }
+    ) => {
+      return apiRequest<{ success: boolean; message?: string; data: any }>(
+        `/staff/${encodeURIComponent(userId)}/permissions`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+    },
+    getPermissionAudit: async (userId?: string): Promise<StaffPermissionAuditEntry[]> => {
+      const q = userId ? `?userId=${encodeURIComponent(userId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: StaffPermissionAuditEntry[] }>(`/staff/permissions/audit${q}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+  },
+
+  // Dairy Milk Sales & Debit Card Ledger
+  sales: {
+    getRates: async (includeHistory = true): Promise<{ active: DairySalesRateConfig[]; history: DairySalesRateConfig[] }> => {
+      const res = await apiRequest<{ success: boolean; data: DairySalesRateConfig[]; history?: DairySalesRateConfig[] }>(
+        `/sales/rates${includeHistory ? '?history=true' : ''}`
+      )
+      return {
+        active: Array.isArray(res.data) ? res.data : [],
+        history: Array.isArray(res.history) ? res.history : [],
+      }
+    },
+    upsertRate: async (payload: {
+      milkCategory: 'COW' | 'BUFFALO'
+      pricingMode: 'FLAT_PER_LITER' | 'QUALITY_FORMULA'
+      ratePerLiter: number
+      fatFactor?: number
+      snfFactor?: number
+      effectiveFrom: string
+      centerId?: string | null
+    }) => {
+      return apiRequest<{ success: boolean; data: DairySalesRateConfig }>('/sales/rates', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    getSales: async (params?: { date?: string; cardUid?: string }): Promise<DairyMilkSaleRecord[]> => {
+      const q = new URLSearchParams()
+      if (params?.date) q.set('date', params.date)
+      if (params?.cardUid) q.set('cardUid', params.cardUid)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: DairyMilkSaleRecord[] }>(`/sales${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getSummary: async (date?: string) => {
+      const qStr = date ? `?date=${encodeURIComponent(date)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/sales/summary${qStr}`)
+      return res.data
+    },
+  },
+
+  // Configurable SNF Derivation Formula & Dairy Settings
+  snfFormula: {
+    get: async (includeHistory = true): Promise<{ active: SnfFormulaConfig; history: SnfFormulaConfig[] }> => {
+      const res = await apiRequest<{ success: boolean; data: SnfFormulaConfig; history?: SnfFormulaConfig[] }>(
+        `/settings/snf-formula${includeHistory ? '?history=true' : ''}`
+      )
+      return {
+        active: res.data,
+        history: Array.isArray(res.history) ? res.history : [],
+      }
+    },
+    update: async (payload: Partial<SnfFormulaConfig>) => {
+      return apiRequest<{ success: boolean; data: SnfFormulaConfig }>('/settings/snf-formula', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+    },
+  },
+
+  dairyConfig: {
+    getEntitlement: async (dairyId: string): Promise<DairyAmcEntitlement> => {
+      const res = await apiRequest<{ success: boolean; data: DairyAmcEntitlement }>(
+        `/dairies/${encodeURIComponent(dairyId)}/entitlement`
+      )
+      return res.data
+    },
+    getProfile: async (dairyId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/dairies/${encodeURIComponent(dairyId)}`)
+      return res.data
+    },
+    updateConfig: async (
+      dairyId: string,
+      payload: {
+        name?: string
+        timezone?: string
+        businessPhone?: string
+        businessEmail?: string
+      }
+    ) => {
+      return apiRequest<{ success: boolean; data: any }>(`/dairies/${encodeURIComponent(dairyId)}/config`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+    },
+  },
+
+  reconciliations: {
+    getConflicts: async (): Promise<ProvisionalConflictRecord[]> => {
+      const res = await apiRequest<{ success: boolean; data: ProvisionalConflictRecord[] }>(
+        '/customers/reconciliations/conflicts'
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    resolveConflict: async (reconciliationId: string, resolvedCustomerId: string) => {
+      return apiRequest<{ success: boolean; data: any }>(
+        `/customers/reconciliations/${encodeURIComponent(reconciliationId)}/resolve`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ resolvedCustomerId }),
+        }
+      )
     },
   },
 

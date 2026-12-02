@@ -368,8 +368,26 @@ export const apiClient = {
     return body.data
   },
 
-  async updateDairyConfig(_payload: UpdateDairyConfigPayload, _actor: SuperAdminUser): Promise<DairyTenant> {
-    throw new Error('Dairy configuration persistence endpoint is not enabled on the backend.')
+  async updateDairyConfig(payload: UpdateDairyConfigPayload, actor: SuperAdminUser): Promise<DairyTenant> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/config`,
+      {
+        method: 'PATCH',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          timezone: payload.configuration?.timezone,
+          actorId: actor.id,
+        }),
+      },
+      'Failed to update dairy configuration'
+    )
+    if (!body?.success || !body.data) {
+      throw new Error(body?.error || 'Backend did not confirm dairy configuration update')
+    }
+    return body.data
   },
 
   async deprovisionDairy(
@@ -738,7 +756,16 @@ export const apiClient = {
     return body.data
   },
 
-  async createAmcPlan(payload: { name: string; durationMonths: number; priceInr: number; description?: string }): Promise<any> {
+  async createAmcPlan(payload: {
+    name: string
+    durationMonths: number
+    priceInr: number
+    description?: string
+    gracePeriodDays?: number
+    renewalWarningDays?: number
+    collectionExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+    dairyAdminExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+  }): Promise<any> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/super-admin/amc/plans`,
       {
@@ -749,6 +776,28 @@ export const apiClient = {
       'Failed to create AMC plan'
     )
     if (!body?.data) throw new Error(body?.error || 'Backend did not return created AMC plan')
+    return body.data
+  },
+
+  async updateAmcPlanPolicy(
+    planId: string,
+    payload: {
+      gracePeriodDays?: number
+      renewalWarningDays?: number
+      collectionExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+      dairyAdminExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+      reason?: string
+    }
+  ): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/plans/${encodeURIComponent(planId)}/policy`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to update AMC plan policy'
+    )
     return body.data
   },
 
@@ -763,7 +812,15 @@ export const apiClient = {
     return body.data
   },
 
-  async createAmcSubscription(payload: { dairyId: string; planId: string; startDate?: string }): Promise<any> {
+  async createAmcSubscription(payload: {
+    dairyId: string
+    planId: string
+    startDate?: string
+    gracePeriodDays?: number
+    renewalWarningDays?: number
+    collectionExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+    dairyAdminExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+  }): Promise<any> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/super-admin/amc/subscriptions`,
       {
@@ -789,6 +846,81 @@ export const apiClient = {
     )
     if (!body?.data) throw new Error(body?.error || 'Backend did not confirm AMC payment verification')
     return body.data
+  },
+
+  async updateAmcSubscriptionPolicy(
+    subscriptionId: string,
+    payload: {
+      gracePeriodDays?: number
+      renewalWarningDays?: number
+      collectionExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+      dairyAdminExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+      expiryDate?: string
+      reason?: string
+    }
+  ): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/policy`,
+      {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to update AMC subscription policy'
+    )
+    return body.data
+  },
+
+  async suspendAmcSubscription(subscriptionId: string, reason: string): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/suspend`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ reason }),
+      },
+      'Failed to suspend AMC subscription'
+    )
+    return body.data
+  },
+
+  async reactivateAmcSubscription(
+    subscriptionId: string,
+    payload: { extendExpiryDate?: string; reason?: string }
+  ): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/reactivate`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to reactivate AMC subscription'
+    )
+    return body.data
+  },
+
+  async closeAmcSubscription(subscriptionId: string, reason: string): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/close`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ reason }),
+      },
+      'Failed to close AMC subscription'
+    )
+    return body.data
+  },
+
+  async getAmcAuditLogs(dairyId?: string): Promise<any[]> {
+    const query = dairyId ? `?dairyId=${encodeURIComponent(dairyId)}` : ''
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/audit${query}`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch AMC audit logs'
+    )
+    return Array.isArray(body?.data) ? body.data : []
   },
 
   // ============================================================================

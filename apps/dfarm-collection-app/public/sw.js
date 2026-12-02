@@ -21,6 +21,15 @@ const SHELL_CACHE = `${CACHE_SHELL_PREFIX}${BUILD_VERSION}`;
 const RUNTIME_CACHE = `${CACHE_RUNTIME_PREFIX}${BUILD_VERSION}`;
 const WASM_CACHE = `${CACHE_WASM_PREFIX}v1`;
 
+const MODEL_AND_WASM_PRECACHE = [
+  '/models/face_detection_yunet_2023mar.onnx',
+  '/models/face_recognition_sface_2021dec_int8.onnx',
+  '/ort-wasm-simd-threaded.wasm',
+  '/ort-wasm-simd-threaded.mjs',
+  '/ort-wasm-simd-threaded.jspi.wasm',
+  '/ort-wasm-simd-threaded.jspi.mjs',
+];
+
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
@@ -40,17 +49,29 @@ const PRECACHE_ASSETS = Array.from(
   ])
 );
 
-// 1. Install Event: Precache Core App Shell
+// 1. Install Event: Precache Core App Shell + Required Offline Biometric Models & ONNX WASM
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(SHELL_CACHE);
-      // Cache each asset safely; do not let one missing non-critical asset fail entire installation
+      const [shellCache, wasmCache] = await Promise.all([
+        caches.open(SHELL_CACHE),
+        caches.open(WASM_CACHE),
+      ]);
       for (const asset of PRECACHE_ASSETS) {
         try {
-          await cache.add(new Request(asset, { cache: 'reload' }));
+          await shellCache.add(new Request(asset, { cache: 'reload' }));
         } catch (err) {
           console.warn(`[DFarm SW] Non-fatal precache failure for ${asset}:`, err.message);
+        }
+      }
+      for (const modelAsset of MODEL_AND_WASM_PRECACHE) {
+        try {
+          const existing = await wasmCache.match(modelAsset);
+          if (!existing) {
+            await wasmCache.add(new Request(modelAsset, { cache: 'reload' }));
+          }
+        } catch (err) {
+          console.warn(`[DFarm SW] Non-fatal model/wasm precache failure for ${modelAsset}:`, err.message);
         }
       }
     })()
@@ -112,29 +133,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // B. Large WebAssembly & ONNX Model Files: Dedicated Runtime Cache
-  // Excluded from precache to protect initial install latency and storage quotas
-  if (url.pathname.endsWith('.wasm') || url.pathname.endsWith('.onnx')) {
+  // B. WebAssembly, ORT ESM loaders, and ONNX Model Files: Dedicated Precache + Runtime Cache
+  if (
+    url.pathname.endsWith('.wasm') ||
+    url.pathname.endsWith('.onnx') ||
+    (url.pathname.startsWith('/ort-wasm') && url.pathname.endsWith('.mjs'))
+  ) {
     event.respondWith(
       (async () => {
-        // Exclude Range or partial requests from Cache Storage (Cache API throws TypeError on 206)
         if (req.headers.has('Range')) {
           return fetch(req);
         }
 
         const wasmCache = await caches.open(WASM_CACHE);
-        const cached = await wasmCache.match(req);
+        const cached =
+          (await wasmCache.match(req, { ignoreSearch: true })) ||
+          (await wasmCache.match(url.pathname));
         if (cached) return cached;
 
         try {
           const response = await fetch(req);
-          // Only cache complete, successful 200 OK responses, never 206 Partial Content or errors
           if (response.ok && response.status === 200) {
             try {
-              await wasmCache.put(req, response.clone());
+              await wasmCache.put(url.pathname, response.clone());
             } catch (cacheErr) {
-              // Gracefully handle QuotaExceededError or other cache errors without failing the request
-              console.warn(`[DFarm SW] Failed to cache large WASM/model asset: ${cacheErr.message}`);
+              console.warn(`[DFarm SW] Failed to cache WASM/model asset: ${cacheErr.message}`);
             }
           }
           return response;

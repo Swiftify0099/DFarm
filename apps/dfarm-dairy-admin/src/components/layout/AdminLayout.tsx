@@ -1,11 +1,12 @@
 import React, { useState } from 'react'
 import { Outlet, Navigate } from 'react-router-dom'
+import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
 import { useAuth } from '@/context/AuthContext'
 
 export const AdminLayout: React.FC = () => {
-  const { isAuthenticated, isLoading } = useAuth()
+  const { isAuthenticated, isLoading, amcEntitlement } = useAuth()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
   if (isLoading) {
@@ -23,6 +24,14 @@ export const AdminLayout: React.FC = () => {
     return <Navigate to="/login" replace />
   }
 
+  const showAmcBanner =
+    amcEntitlement &&
+    ['RENEWAL_DUE', 'GRACE_PERIOD', 'EXPIRED', 'SUSPENDED', 'CANCELLED', 'NONE'].includes(
+      amcEntitlement.amcStatus
+    )
+  const isBlockedOrReadOnly =
+    amcEntitlement?.dairyAdminAccess === 'BLOCKED' || amcEntitlement?.dairyAdminAccess === 'READ_ONLY'
+
   return (
     <div className="min-h-screen bg-[#FFF5EE] flex">
       {/* Sidebar Navigation */}
@@ -31,6 +40,34 @@ export const AdminLayout: React.FC = () => {
       {/* Main Content Pane */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-72">
         <Header onToggleMobileSidebar={() => setMobileSidebarOpen(!mobileSidebarOpen)} />
+        {showAmcBanner && amcEntitlement && (
+          <div
+            className={`px-4 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between gap-3 ${
+              isBlockedOrReadOnly
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {isBlockedOrReadOnly ? (
+                <ShieldAlert size={16} className="text-rose-600 shrink-0" />
+              ) : (
+                <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+              )}
+              <span>
+                <strong>AMC Status: {amcEntitlement.amcStatus}</strong> ({amcEntitlement.dairyAdminAccess} mode) —{' '}
+                {amcEntitlement.warningBanner ||
+                  amcEntitlement.suspensionReason ||
+                  'Contact DFarm Super Admin to renew your Annual Maintenance Contract.'}
+              </span>
+            </div>
+            {amcEntitlement.expiryDate && (
+              <span className="font-mono font-semibold shrink-0">
+                Expiry: {amcEntitlement.expiryDate}
+              </span>
+            )}
+          </div>
+        )}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
           <Outlet />
         </main>

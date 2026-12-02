@@ -1,6 +1,7 @@
 import { Customer } from '../../domain/entities/Customer.js';
 import { DomainError, DomainValidationError, ForbiddenError, ForbiddenTenantError } from '../../domain/errors/index.js';
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
+import { normalizeRfidUid } from '@dfarm/shared-types';
 import { encryptBeneficiaryBankAccount, isEncryptedBankAccountEnvelope, resolveBeneficiaryBankMask, } from '../../modules/payments/beneficiary-bank-account.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUTHORIZED_STAFF_ROLES = new Set([
@@ -122,7 +123,7 @@ export class PostgresCustomerRepository {
       FROM customers c
       LEFT JOIN customer_addresses ca ON ca.customer_id = c.id
       LEFT JOIN rfid_card_assignments rca ON rca.customer_id = c.id AND rca.is_active = TRUE
-      LEFT JOIN rfid_cards r ON r.id = rca.rfid_card_id
+      LEFT JOIN rfid_cards r ON r.id = rca.rfid_card_id AND COALESCE(r.status, 'ACTIVE') = 'ACTIVE'
       LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id
     `;
     }
@@ -239,13 +240,20 @@ export class PostgresCustomerRepository {
         if (!organizationId) {
             throw new Error('Tenant context (organizationId) is required for RFID card lookup. Cross-dairy search is prohibited.');
         }
+        const normalizedUid = normalizeRfidUid(cardUid);
+        if (!normalizedUid)
+            return null;
         const client = await tenantDbManager.getStrictTenantDb(organizationId);
         const sql = `
       ${this.getBaseSelectQuery()}
-      WHERE r.card_uid = $1 AND c.organization_id = $2 AND rca.is_active = TRUE AND c.is_deleted = FALSE
+      WHERE REPLACE(REPLACE(REPLACE(UPPER(r.card_uid), ':', ''), '-', ''), ' ', '') = $1
+        AND c.organization_id = $2
+        AND rca.is_active = TRUE
+        AND COALESCE(r.status, 'ACTIVE') = 'ACTIVE'
+        AND c.is_deleted = FALSE
       LIMIT 1;
     `;
-        const result = await client.query(sql, [cardUid, organizationId]);
+        const result = await client.query(sql, [normalizedUid, organizationId]);
         if (result.rows.length === 0)
             return null;
         const hydrated = await this.hydrateDetails(client, result.rows);
@@ -285,6 +293,10 @@ export class PostgresCustomerRepository {
         return hydrated[0] || null;
     }
     async listCustomers(params) {
+        const paged = await this.listPaginatedCustomers(params);
+        return paged.items;
+    }
+    async listPaginatedCustomers(params) {
         if (!params.organizationId) {
             throw new Error('Tenant context (organizationId) is required to list customers.');
         }
@@ -293,30 +305,53 @@ export class PostgresCustomerRepository {
         if (!params.includeSoftDeleted) {
             conditions.push('c.is_deleted = FALSE');
         }
-        const queryParams = [params.organizationId];
+        const filterParams = [params.organizationId];
         let idx = 2;
         if (params.centerId) {
             conditions.push(`c.primary_center_id = $${idx++}`);
-            queryParams.push(params.centerId);
+            filterParams.push(params.centerId);
         }
         if (params.search) {
             const searchPattern = `%${params.search}%`;
-            conditions.push(`(c.full_name ILIKE $${idx} OR c.farmer_code ILIKE $${idx} OR c.normalized_mobile_number ILIKE $${idx})`);
-            queryParams.push(searchPattern);
+            const normalizedRfidSearch = `%${normalizeRfidUid(params.search)}%`;
+            conditions.push(`(c.full_name ILIKE $${idx} OR c.farmer_code ILIKE $${idx} OR c.normalized_mobile_number ILIKE $${idx} OR REPLACE(REPLACE(REPLACE(UPPER(COALESCE(r.card_uid, '')), ':', ''), '-', ''), ' ', '') LIKE $${idx + 1})`);
+            filterParams.push(searchPattern, normalizedRfidSearch);
+            idx += 2;
+        }
+        if (params.category) {
+            conditions.push(`EXISTS (SELECT 1 FROM customer_milk_categories cmc WHERE cmc.customer_id = c.id AND cmc.milk_category = $${idx} AND cmc.is_authorized = TRUE)`);
+            filterParams.push(params.category);
             idx++;
         }
+        const whereClause = conditions.join(' AND ');
+        const countSql = `
+      SELECT COUNT(DISTINCT c.id)::int AS total_count
+      FROM customers c
+      LEFT JOIN rfid_card_assignments rca ON rca.customer_id = c.id AND rca.is_active = TRUE
+      LEFT JOIN rfid_cards r ON r.id = rca.rfid_card_id AND COALESCE(r.status, 'ACTIVE') = 'ACTIVE'
+      WHERE ${whereClause};
+    `;
+        const countRes = await client.query(countSql, filterParams);
+        const total = Number(countRes.rows[0]?.total_count || 0);
+        const limit = Math.min(500, Math.max(1, Number(params.limit || 100)));
+        const offset = Math.max(0, Number(params.offset || 0));
         const sql = `
       ${this.getBaseSelectQuery()}
-      WHERE ${conditions.join(' AND ')}
-      ORDER BY c.farmer_code ASC LIMIT $${idx++} OFFSET $${idx++};
+      WHERE ${whereClause}
+      ORDER BY c.farmer_code ASC, c.id ASC
+      LIMIT $${idx++} OFFSET $${idx++};
     `;
-        queryParams.push(params.limit || 50, params.offset || 0);
-        const result = await client.query(sql, queryParams);
-        let list = await this.hydrateDetails(client, result.rows);
-        if (params.category) {
-            list = list.filter((c) => c.permittedCategories.includes(params.category));
-        }
-        return list;
+        const result = await client.query(sql, [...filterParams, limit, offset]);
+        const items = await this.hydrateDetails(client, result.rows);
+        const hasMore = offset + items.length < total;
+        return {
+            items,
+            total,
+            limit,
+            offset,
+            hasMore,
+            nextOffset: hasMore ? offset + items.length : null,
+        };
     }
     async save(customer, options) {
         if (!customer.organizationId) {

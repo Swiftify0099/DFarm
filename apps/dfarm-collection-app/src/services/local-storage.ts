@@ -6,16 +6,29 @@ import type {
   ActiveCollectionSession,
   CollectionTransaction,
   CustomerIdentity,
+  DairyDebitCardSession,
+  DairyMilkSaleQueueItem,
+  DairySalesRateConfigDTO,
+  DirectorySyncMetadata,
   MilkCategory,
   OfflineQueueItem,
+  ProvisionalCustomerLocalRecord,
   RateChartCacheItem,
+  SnfFormulaConfigDTO,
   SyncMetadataItem,
   SyncQueueStatus,
   TransactionSyncStatus,
 } from '@/types'
+import {
+  DEFAULT_DAIRY_TIMEZONE,
+  DEFAULT_SNF_FORMULA_CONFIG,
+  formatDateInTimeZone,
+  normalizeRfidUid,
+} from '@dfarm/shared-types'
+import type { EncryptedEmbeddingRecord } from './biometric-keystore'
 
 const DB_NAME = 'dfarm_collection_local_db'
-const DB_VERSION = 2
+const DB_VERSION = 3
 
 export class LocalCollectionDB {
   private db: IDBDatabase | null = null
@@ -117,6 +130,80 @@ export class LocalCollectionDB {
         // 6. sync_metadata store
         if (!db.objectStoreNames.contains('sync_metadata')) {
           db.createObjectStore('sync_metadata', { keyPath: 'key' })
+        }
+
+        // 7. face_templates_encrypted store (AES-GCM encrypted vectors at rest)
+        let bioStore: IDBObjectStore
+        if (!db.objectStoreNames.contains('face_templates_encrypted')) {
+          bioStore = db.createObjectStore('face_templates_encrypted', { keyPath: 'id' })
+        } else {
+          bioStore = (event.target as any).transaction.objectStore('face_templates_encrypted')
+        }
+        if (!bioStore.indexNames.contains('dairyId')) {
+          bioStore.createIndex('dairyId', 'dairyId', { unique: false })
+        }
+        if (!bioStore.indexNames.contains('customerId')) {
+          bioStore.createIndex('customerId', 'customerId', { unique: false })
+        }
+
+        // 8. pending_customer_registrations store (provisional offline customers)
+        let provStore: IDBObjectStore
+        if (!db.objectStoreNames.contains('pending_customer_registrations')) {
+          provStore = db.createObjectStore('pending_customer_registrations', { keyPath: 'provisionalClientUuid' })
+        } else {
+          provStore = (event.target as any).transaction.objectStore('pending_customer_registrations')
+        }
+        if (!provStore.indexNames.contains('dairyId')) {
+          provStore.createIndex('dairyId', 'dairyId', { unique: false })
+        }
+        if (!provStore.indexNames.contains('reconciliationStatus')) {
+          provStore.createIndex('reconciliationStatus', 'reconciliationStatus', { unique: false })
+        }
+
+        // 9. directory_sync_meta store
+        if (!db.objectStoreNames.contains('directory_sync_meta')) {
+          db.createObjectStore('directory_sync_meta', { keyPath: 'key' })
+        }
+
+        // 10. dairy_debit_cards_cache store
+        let debitStore: IDBObjectStore
+        if (!db.objectStoreNames.contains('dairy_debit_cards_cache')) {
+          debitStore = db.createObjectStore('dairy_debit_cards_cache', { keyPath: 'cardUid' })
+        } else {
+          debitStore = (event.target as any).transaction.objectStore('dairy_debit_cards_cache')
+        }
+        if (!debitStore.indexNames.contains('dairyId')) {
+          debitStore.createIndex('dairyId', 'dairyId', { unique: false })
+        }
+
+        // 11. dairy_sales_rates_cache store
+        let salesRateStore: IDBObjectStore
+        if (!db.objectStoreNames.contains('dairy_sales_rates_cache')) {
+          salesRateStore = db.createObjectStore('dairy_sales_rates_cache', { keyPath: 'id' })
+        } else {
+          salesRateStore = (event.target as any).transaction.objectStore('dairy_sales_rates_cache')
+        }
+        if (!salesRateStore.indexNames.contains('dairyId')) {
+          salesRateStore.createIndex('dairyId', 'dairyId', { unique: false })
+        }
+
+        // 12. snf_formula_cache store
+        if (!db.objectStoreNames.contains('snf_formula_cache')) {
+          db.createObjectStore('snf_formula_cache', { keyPath: 'key' })
+        }
+
+        // 13. dairy_sales_queue store
+        let salesQueueStore: IDBObjectStore
+        if (!db.objectStoreNames.contains('dairy_sales_queue')) {
+          salesQueueStore = db.createObjectStore('dairy_sales_queue', { keyPath: 'idempotencyKey' })
+        } else {
+          salesQueueStore = (event.target as any).transaction.objectStore('dairy_sales_queue')
+        }
+        if (!salesQueueStore.indexNames.contains('dairyId')) {
+          salesQueueStore.createIndex('dairyId', 'dairyId', { unique: false })
+        }
+        if (!salesQueueStore.indexNames.contains('status')) {
+          salesQueueStore.createIndex('status', 'status', { unique: false })
         }
       }
 
@@ -786,8 +873,10 @@ export class LocalCollectionDB {
         const req = store.getAll()
         req.onsuccess = () => {
           const list: CustomerIdentity[] = req.result || []
+          const normalizedLookupUid = normalizeRfidUid(normalizedUid)
           const matched = list.find((c) => {
-            const uidMatch = c.rfidCardUid && c.rfidCardUid.trim().toUpperCase() === normalizedUid
+            const cUid = c.rfidCardUid ? normalizeRfidUid(c.rfidCardUid) : ''
+            const uidMatch = Boolean(cUid && cUid === normalizedLookupUid)
             const dairyMatch = c.dairyId && c.dairyId.trim().toLowerCase() === targetDairy
             if (!uidMatch || !dairyMatch) return false
 
@@ -991,7 +1080,7 @@ export class LocalCollectionDB {
     await this.init()
     const targetDairy = dairyId.trim().toLowerCase()
     const targetCenter = centerId && centerId.trim() ? centerId.trim().toLowerCase() : null
-    const todayStr = new Date().toISOString().split('T')[0]
+    const todayStr = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
 
     return new Promise((resolve, reject) => {
       try {
@@ -1175,7 +1264,7 @@ export class LocalCollectionDB {
     }
     await this.init()
     const targetDairy = dairyId.trim().toLowerCase()
-    const todayStr = new Date().toISOString().split('T')[0]
+    const todayStr = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
 
     return new Promise((resolve, reject) => {
       try {
@@ -2095,6 +2184,499 @@ export class LocalCollectionDB {
       if (specific) return specific
     }
     return (await this.getMetadata('active_session_offline_auth')) || null
+  }
+
+  // ============================================================================
+  // AUTHORITATIVE OFFLINE DIRECTORY SNAPSHOT, PROVISIONAL REGISTRATIONS,
+  // ENCRYPTED BIOMETRICS, DAIRY DEBIT CARDS & DAIRY MILK SALES QUEUE
+  // ============================================================================
+
+  public async replaceDirectorySnapshot(params: {
+    dairyId: string
+    centerId?: string | null
+    customers: CustomerIdentity[]
+    tombstones?: Array<{ customerId: string }>
+    meta: DirectorySyncMetadata
+  }): Promise<void> {
+    await this.init()
+    const targetDairy = params.dairyId.trim().toLowerCase()
+    const targetCenter = params.centerId && params.centerId.trim() ? params.centerId.trim().toLowerCase() : null
+    const tombSet = new Set((params.tombstones || []).map((t) => t.customerId))
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction(['customers_cache', 'directory_sync_meta'], 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed atomic directory snapshot replacement'))
+        tx.onabort = () => reject(tx.error || new Error('Directory snapshot replacement aborted'))
+
+        const custStore = tx.objectStore('customers_cache')
+        const getAllReq = custStore.getAll()
+        getAllReq.onsuccess = () => {
+          const existing: CustomerIdentity[] = getAllReq.result || []
+          for (const rec of existing) {
+            const sameDairy = rec.dairyId && rec.dairyId.trim().toLowerCase() === targetDairy
+            const sameCenter = !targetCenter || (rec.centerId && rec.centerId.trim().toLowerCase() === targetCenter)
+            if (sameDairy && (sameCenter || tombSet.has(rec.id))) {
+              custStore.delete(rec.id)
+            }
+          }
+          for (const cust of params.customers) {
+            custStore.put({
+              ...cust,
+              dairyId: cust.dairyId || params.dairyId,
+              centerId: cust.centerId || params.centerId || undefined,
+            })
+          }
+          tx.objectStore('directory_sync_meta').put(params.meta)
+        }
+        getAllReq.onerror = () => reject(getAllReq.error || new Error('Failed scanning existing customer cache'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async saveDirectorySyncMeta(meta: DirectorySyncMetadata): Promise<void> {
+    await this.init()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('directory_sync_meta', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed saving directory sync metadata'))
+        tx.objectStore('directory_sync_meta').put(meta)
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getDirectorySyncMeta(dairyId: string, centerId?: string | null): Promise<DirectorySyncMetadata | null> {
+    await this.init()
+    const key = `dir_${dairyId}_${centerId || 'ORG'}`
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('directory_sync_meta', 'readonly')
+        const req = tx.objectStore('directory_sync_meta').get(key)
+        req.onsuccess = () => resolve(req.result || null)
+        req.onerror = () => reject(req.error || new Error('Failed reading directory sync metadata'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async searchCustomersOffline(params: {
+    dairyId: string
+    centerId?: string | null
+    query?: string
+    isDairyWideAuthorized?: boolean
+  }): Promise<CustomerIdentity[]> {
+    const cached = await this.getCustomersCache(params.dairyId, params.centerId || undefined, {
+      isDairyWideAuthorized: params.isDairyWideAuthorized,
+    })
+    const pending = await this.getPendingRegistrations(params.dairyId, params.centerId || undefined)
+
+    const provisionalAsCustomers: CustomerIdentity[] = pending
+      .filter((p) => p.reconciliationStatus === 'PENDING_SERVER_RECONCILIATION' || p.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED')
+      .map((p) => ({
+        id: p.provisionalClientUuid,
+        customerCode: `PROV-${p.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+        farmerCode: `PROV-${p.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+        fullName: p.fullName,
+        mobileNumber: p.mobileNumber,
+        village: p.village,
+        preferredCategory: p.preferredCategory,
+        permittedCategories: p.permittedCategories,
+        dairyId: p.dairyId,
+        centerId: p.centerId,
+        status: 'PENDING_SERVER_RECONCILIATION',
+        registrationStatus: 'PENDING_SERVER_RECONCILIATION',
+        isProvisional: true,
+        provisionalClientUuid: p.provisionalClientUuid,
+        balanceDue: 0,
+        rfidCardUid: p.rfidCardUid || undefined,
+      }))
+
+    const merged = [...cached, ...provisionalAsCustomers]
+    const rawQ = (params.query || '').trim()
+    if (!rawQ) return merged
+
+    const qLower = rawQ.toLowerCase()
+    const qDigits = rawQ.replace(/\D/g, '')
+    const qRfid = normalizeRfidUid(rawQ)
+
+    return merged.filter((c) => {
+      if (c.fullName?.toLowerCase().includes(qLower)) return true
+      if (c.customerCode?.toLowerCase().includes(qLower)) return true
+      if (c.farmerCode?.toLowerCase().includes(qLower)) return true
+      if (c.village?.toLowerCase().includes(qLower)) return true
+      if (qRfid && c.rfidCardUid && normalizeRfidUid(c.rfidCardUid).includes(qRfid)) return true
+      const mDigits = (c.mobileNumber || '').replace(/\D/g, '')
+      if (qDigits.length >= 4 && mDigits.includes(qDigits)) return true
+      if (c.mobileNumber?.toLowerCase().includes(qLower)) return true
+      return false
+    })
+  }
+
+  public async savePendingRegistration(record: ProvisionalCustomerLocalRecord): Promise<void> {
+    await this.init()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('pending_customer_registrations', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed saving provisional customer registration'))
+        tx.objectStore('pending_customer_registrations').put(record)
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getPendingRegistrations(
+    dairyId?: string,
+    centerId?: string
+  ): Promise<ProvisionalCustomerLocalRecord[]> {
+    await this.init()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('pending_customer_registrations', 'readonly')
+        const req = tx.objectStore('pending_customer_registrations').getAll()
+        req.onsuccess = () => {
+          let list: ProvisionalCustomerLocalRecord[] = req.result || []
+          if (dairyId) {
+            list = list.filter((r) => r.dairyId?.toLowerCase() === dairyId.toLowerCase())
+          }
+          if (centerId) {
+            list = list.filter((r) => !r.centerId || r.centerId.toLowerCase() === centerId.toLowerCase())
+          }
+          list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+          resolve(list)
+        }
+        req.onerror = () => reject(req.error || new Error('Failed reading pending registrations'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async remapDependentTransactionsCustomer(params: {
+    provisionalClientUuid: string
+    resolvedCustomerId: string
+    resolvedFarmerCode: string
+    resolvedFullName?: string
+  }): Promise<number> {
+    await this.init()
+    let updatedCount = 0
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction(['offline_queue', 'completed_transactions'], 'readwrite')
+        tx.oncomplete = () => resolve(updatedCount)
+        tx.onerror = () => reject(tx.error || new Error('Failed remapping provisional customer references'))
+
+        const qStore = tx.objectStore('offline_queue')
+        const qReq = qStore.getAll()
+        qReq.onsuccess = () => {
+          const items: OfflineQueueItem[] = qReq.result || []
+          for (const item of items) {
+            if (item.transaction?.customerId === params.provisionalClientUuid) {
+              item.customerCode = params.resolvedFarmerCode
+              if (params.resolvedFullName) item.customerName = params.resolvedFullName
+              item.transaction.customerId = params.resolvedCustomerId
+              item.transaction.customerCode = params.resolvedFarmerCode
+              if (params.resolvedFullName) item.transaction.customerName = params.resolvedFullName
+              item.transaction.isProvisionalCustomer = false
+              qStore.put(item)
+              updatedCount++
+            }
+          }
+        }
+
+        const cStore = tx.objectStore('completed_transactions')
+        const cReq = cStore.getAll()
+        cReq.onsuccess = () => {
+          const txns: CollectionTransaction[] = cReq.result || []
+          for (const t of txns) {
+            if (t.customerId === params.provisionalClientUuid) {
+              t.customerId = params.resolvedCustomerId
+              t.customerCode = params.resolvedFarmerCode
+              if (params.resolvedFullName) t.customerName = params.resolvedFullName
+              t.isProvisionalCustomer = false
+              cStore.put(t)
+            }
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async replaceEncryptedFaceTemplates(params: {
+    dairyId: string
+    centerId?: string | null
+    records: EncryptedEmbeddingRecord[]
+  }): Promise<void> {
+    await this.init()
+    const targetDairy = params.dairyId.trim().toLowerCase()
+    const targetCenter = params.centerId?.trim().toLowerCase() || null
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('face_templates_encrypted', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed storing encrypted biometric templates'))
+
+        const store = tx.objectStore('face_templates_encrypted')
+        const existingReq = store.getAll()
+        existingReq.onsuccess = () => {
+          const existing: EncryptedEmbeddingRecord[] = existingReq.result || []
+          for (const rec of existing) {
+            const sameDairy = rec.dairyId?.toLowerCase() === targetDairy
+            const sameCenter = !targetCenter || rec.centerId?.toLowerCase() === targetCenter
+            if (sameDairy && sameCenter) {
+              store.delete(rec.id)
+            }
+          }
+          for (const rec of params.records) {
+            store.put(rec)
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getEncryptedFaceTemplates(
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<EncryptedEmbeddingRecord[]> {
+    await this.init()
+    const targetDairy = dairyId.trim().toLowerCase()
+    const targetCenter = centerId?.trim().toLowerCase() || null
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('face_templates_encrypted', 'readonly')
+        const req = tx.objectStore('face_templates_encrypted').getAll()
+        req.onsuccess = () => {
+          const all: EncryptedEmbeddingRecord[] = req.result || []
+          const filtered = all.filter((r) => {
+            if (!r.dairyId || r.dairyId.toLowerCase() !== targetDairy) return false
+            if (r.enrollmentStatus !== 'ACTIVE') return false
+            if (targetCenter && r.centerId && r.centerId.toLowerCase() !== targetCenter) return false
+            return true
+          })
+          resolve(filtered)
+        }
+        req.onerror = () => reject(req.error || new Error('Failed reading encrypted face templates'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async saveDairyDebitCardsCache(dairyId: string, cards: DairyDebitCardSession[]): Promise<void> {
+    await this.init()
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed saving dairy debit cards cache'))
+        const store = tx.objectStore('dairy_debit_cards_cache')
+        const req = store.getAll()
+        req.onsuccess = () => {
+          const existing: DairyDebitCardSession[] = req.result || []
+          for (const row of existing) {
+            if (row.dairyId?.toLowerCase() === targetDairy) {
+              store.delete(row.cardUid)
+            }
+          }
+          for (const c of cards) {
+            store.put({
+              ...c,
+              cardUid: normalizeRfidUid(c.cardUid),
+              dairyId: c.dairyId || dairyId,
+            })
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async lookupDairyDebitCardOffline(
+    rawCardUid: string,
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<DairyDebitCardSession | null> {
+    await this.init()
+    const normalized = normalizeRfidUid(rawCardUid)
+    if (!normalized) return null
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readonly')
+        const req = tx.objectStore('dairy_debit_cards_cache').get(normalized)
+        req.onsuccess = () => {
+          const card: DairyDebitCardSession | undefined = req.result
+          if (!card || card.dairyId?.toLowerCase() !== targetDairy) {
+            resolve(null)
+            return
+          }
+          if (card.centerId && centerId && card.centerId.toLowerCase() !== centerId.toLowerCase()) {
+            resolve(null)
+            return
+          }
+          resolve(card)
+        }
+        req.onerror = () => reject(req.error || new Error('Failed looking up dairy debit card offline'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async saveDairySalesRatesCache(dairyId: string, rates: DairySalesRateConfigDTO[]): Promise<void> {
+    await this.init()
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_sales_rates_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed saving dairy sales rates cache'))
+        const store = tx.objectStore('dairy_sales_rates_cache')
+        const req = store.getAll()
+        req.onsuccess = () => {
+          const existing: DairySalesRateConfigDTO[] = req.result || []
+          for (const row of existing) {
+            if (row.organizationId?.toLowerCase() === targetDairy) {
+              store.delete(row.id)
+            }
+          }
+          for (const r of rates) {
+            store.put(r)
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getDairySalesRatesOffline(
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<DairySalesRateConfigDTO[]> {
+    await this.init()
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_sales_rates_cache', 'readonly')
+        const req = tx.objectStore('dairy_sales_rates_cache').getAll()
+        req.onsuccess = () => {
+          const list: DairySalesRateConfigDTO[] = req.result || []
+          const active = list.filter((r) => {
+            if (!r.organizationId || r.organizationId.toLowerCase() !== targetDairy) return false
+            if (!r.isActive) return false
+            if (r.centerId && centerId && r.centerId.toLowerCase() !== centerId.toLowerCase()) return false
+            return true
+          })
+          resolve(active)
+        }
+        req.onerror = () => reject(req.error || new Error('Failed reading dairy sales rates cache'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async saveSnfFormulaCache(config: SnfFormulaConfigDTO): Promise<void> {
+    await this.init()
+    const key = `snf_${config.organizationId}_${config.centerId || 'ORG'}`
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('snf_formula_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed caching SNF formula config'))
+        tx.objectStore('snf_formula_cache').put({ ...config, key })
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getSnfFormulaCache(dairyId: string, centerId?: string | null): Promise<SnfFormulaConfigDTO> {
+    await this.init()
+    const centerKey = centerId ? `snf_${dairyId}_${centerId}` : null
+    const orgKey = `snf_${dairyId}_ORG`
+    return new Promise((resolve) => {
+      try {
+        const tx = this.getTransaction('snf_formula_cache', 'readonly')
+        const store = tx.objectStore('snf_formula_cache')
+        if (centerKey) {
+          const cReq = store.get(centerKey)
+          cReq.onsuccess = () => {
+            if (cReq.result) {
+              resolve(cReq.result)
+              return
+            }
+            const oReq = store.get(orgKey)
+            oReq.onsuccess = () =>
+              resolve(oReq.result || { ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: centerId || null })
+            oReq.onerror = () =>
+              resolve({ ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: centerId || null })
+          }
+          cReq.onerror = () =>
+            resolve({ ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: centerId || null })
+        } else {
+          const oReq = store.get(orgKey)
+          oReq.onsuccess = () =>
+            resolve(oReq.result || { ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: null })
+          oReq.onerror = () =>
+            resolve({ ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: null })
+        }
+      } catch {
+        resolve({ ...DEFAULT_SNF_FORMULA_CONFIG, organizationId: dairyId, centerId: centerId || null })
+      }
+    })
+  }
+
+  public async enqueueDairyMilkSale(item: DairyMilkSaleQueueItem): Promise<void> {
+    await this.init()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_sales_queue', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed queuing dairy milk sale'))
+        tx.objectStore('dairy_sales_queue').put(item)
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async getDairyMilkSalesQueue(dairyId?: string): Promise<DairyMilkSaleQueueItem[]> {
+    await this.init()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_sales_queue', 'readonly')
+        const req = tx.objectStore('dairy_sales_queue').getAll()
+        req.onsuccess = () => {
+          let rows: DairyMilkSaleQueueItem[] = req.result || []
+          if (dairyId) {
+            rows = rows.filter((r) => r.dairyId?.toLowerCase() === dairyId.toLowerCase())
+          }
+          rows.sort((a, b) => new Date(b.deviceCapturedAt).getTime() - new Date(a.deviceCapturedAt).getTime())
+          resolve(rows)
+        }
+        req.onerror = () => reject(req.error || new Error('Failed reading dairy sales queue'))
+      } catch (err) {
+        reject(err)
+      }
+    })
   }
 
   public async clearAllStoresForTesting(): Promise<void> {

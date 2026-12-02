@@ -1,6 +1,7 @@
 import { ICustomerRepository, IShiftSessionRepository, ICollectionTransactionRepository, IRateChartRepository, ILedgerRepository } from '../../ports/index.js';
 import { MilkCollectionTransaction, IdentificationMethod } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { MilkCategory } from '../../../domain/entities/Customer.js';
+import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
 export interface ProcessMilkIntakeDTO {
     sessionId?: string;
     sessionCode?: string;
@@ -10,12 +11,15 @@ export interface ProcessMilkIntakeDTO {
     weightLiters: number;
     fatPercentage: number;
     snfPercentage: number;
-    clrDensity?: number;
+    clrDensity?: number | null;
+    temperatureC?: number | null;
     identificationMethod: IdentificationMethod;
     deviceId?: string;
     operatorId: string;
     operatorName: string;
     idempotencyKey?: string;
+    deviceCapturedAt?: string;
+    provenance?: MeasurementProvenanceDTO;
 }
 export declare class ProcessMilkIntakeUseCase {
     private readonly customerRepo;
@@ -40,6 +44,9 @@ export declare class GetCustomerCollectionHistoryUseCase {
         animalType: "COW" | "BUFFALO";
         receiptNumber: string;
         collectionDate: string;
+        deviceCapturedAt: string;
+        serverReceivedAt: string;
+        syncedAt: string;
         collectionTime: string;
         id: string;
         transactionCode: string;
@@ -57,14 +64,17 @@ export declare class GetCustomerCollectionHistoryUseCase {
         fatPercentage: number;
         snfPercentage: number;
         clrDensity?: number | null;
+        temperatureC?: number | null;
         appliedRatePerLiter: number;
         rateChartVersion: number;
+        rateChartVersionId?: string | null;
         totalAmount: number;
         identificationMethod: IdentificationMethod;
         syncStatus: import("../../../domain/entities/MilkCollectionTransaction.js").SyncStatus;
         deviceId: string;
         operatorName: string;
         idempotencyKey?: string;
+        provenance?: MeasurementProvenanceDTO | null;
     }[]>;
 }
 export declare class GetMonthlyMilkSummaryUseCase {

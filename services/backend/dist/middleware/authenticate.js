@@ -7,6 +7,7 @@ import { hashToken, verifyDeviceToken } from '../security.js';
 import { tokenRevocationService } from '../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../infrastructure/security/AccountAuthorityService.js';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../infrastructure/database/TenantDatabaseManager.js';
+import { permissionService } from '../application/services/PermissionService.js';
 export async function authenticate(req, _res, next) {
     try {
         // 1. Read the Authorization header
@@ -84,6 +85,11 @@ export async function authenticate(req, _res, next) {
             loadCenterAssignments: true,
         });
         if (staffAuthority) {
+            const permSummary = await permissionService.getUserEffectivePermissions({
+                userId: staffAuthority.userId,
+                organizationId: staffAuthority.organizationId,
+                role: staffAuthority.role,
+            });
             req.auth = {
                 authUser: {
                     id: authUser.id,
@@ -97,6 +103,7 @@ export async function authenticate(req, _res, next) {
                 centerIds: staffAuthority.centerIds,
                 primaryCenterId: staffAuthority.primaryCenterId,
                 centerId: staffAuthority.primaryCenterId || staffAuthority.centerIds[0],
+                permissions: permSummary.effectivePermissions,
                 token,
                 userSupabaseClient: createUserSupabaseClient(token),
             };

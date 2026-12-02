@@ -3,6 +3,7 @@ import { UnauthorizedError, ForbiddenError, DomainError } from '../../domain/err
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../infrastructure/security/AccountAuthorityService.js';
+import { permissionService } from '../../application/services/PermissionService.js';
 const tokenService = new HmacJwtTokenService();
 async function resolveVerifiedPresentationUser(token) {
     const claims = tokenService.verifyToken(token);
@@ -22,16 +23,23 @@ async function resolveVerifiedPresentationUser(token) {
             throw new UnauthorizedError('Staff account no longer exists', 'USER_NOT_FOUND');
         }
         const isPlatformStaff = staff.role === 'SUPER_ADMIN' || staff.role === 'PLATFORM_OPERATOR';
+        const resolvedOrgId = isPlatformStaff ? claims.organizationId : (staff.organizationId || claims.organizationId);
+        const permSummary = await permissionService.getUserEffectivePermissions({
+            userId: staff.userId,
+            organizationId: resolvedOrgId,
+            role: staff.role,
+        });
         return {
             ...claims,
             userId: staff.userId,
-            organizationId: isPlatformStaff ? claims.organizationId : (staff.organizationId || claims.organizationId),
+            organizationId: resolvedOrgId,
             centerId: claims.centerId || staff.primaryCenterId,
             centerIds: staff.centerIds,
             role: staff.role,
             actorType: 'STAFF',
             fullName: staff.fullName || claims.fullName,
             phoneNumber: staff.phoneNumber || claims.phoneNumber,
+            permissions: permSummary.effectivePermissions,
         };
     }
     const customer = await accountAuthorityService.verifyCustomer({

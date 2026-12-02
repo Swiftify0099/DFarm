@@ -1,5 +1,6 @@
 import React from 'react'
 import type { MilkCategory } from '@/types'
+import { useHardware } from '@/context/HardwareContext'
 import { CowIntakeVisual, BuffaloIntakeVisual } from '@/assets/illustrations'
 
 interface MilkCategoryToggleProps {
@@ -11,6 +12,24 @@ export const MilkCategoryToggle: React.FC<MilkCategoryToggleProps> = ({
   selectedCategory,
   onSelectCategory,
 }) => {
+  const { rateCharts, dairySalesRates, activeDairyDebitCard } = useHardware()
+
+  const formatRateSubtext = (cat: MilkCategory): string => {
+    if (activeDairyDebitCard) {
+      const salesCfg = dairySalesRates[cat]
+      if (!salesCfg) return 'Sales rate not configured'
+      return `Sale Rate: ₹${Number(salesCfg.ratePerLiter).toFixed(2)} / L (${
+        salesCfg.pricingMode === 'FLAT_PER_LITER' ? 'Flat' : 'Formula'
+      })`
+    }
+    const chart = rateCharts[cat]
+    if (!chart) return 'Rate chart not synced'
+    const baseRate = Number(chart.baseRate || 0)
+    return baseRate > 0
+      ? `Base: ₹${baseRate.toFixed(2)} / L · v${chart.versionNumber || chart.version || 1}`
+      : `Matrix Active · v${chart.versionNumber || chart.version || 1}`
+  }
+
   return (
     <div className="grid grid-cols-2 gap-3">
       {/* Cow Option */}
@@ -29,7 +48,7 @@ export const MilkCategoryToggle: React.FC<MilkCategoryToggleProps> = ({
           </div>
           <div className="text-left">
             <h4 className="text-sm font-bold text-text-primary">Cow Milk</h4>
-            <p className="text-[11px] text-text-muted">Base Rate: ₹38.50 / L</p>
+            <p className="text-[11px] text-text-muted">{formatRateSubtext('COW')}</p>
           </div>
         </div>
 
@@ -60,7 +79,7 @@ export const MilkCategoryToggle: React.FC<MilkCategoryToggleProps> = ({
           </div>
           <div className="text-left">
             <h4 className="text-sm font-bold text-text-primary">Buffalo Milk</h4>
-            <p className="text-[11px] text-text-muted">Base Rate: ₹58.00 / L</p>
+            <p className="text-[11px] text-text-muted">{formatRateSubtext('BUFFALO')}</p>
           </div>
         </div>
 

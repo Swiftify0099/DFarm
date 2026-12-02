@@ -810,12 +810,13 @@ export class SyncService {
         const device = await this.loadAuthorizedTenantDevice(tenantDb, deviceCtx);
         const orgId = device.organization_id;
         const effectiveCenterId = device.center_id;
-        // 1. Fetch active customers
+        // 1. Fetch active customers with real offset cursor pagination
         const custRes = await tenantDb.query(`SELECT c.id, c.farmer_code, c.full_name, c.normalized_mobile_number, c.status,
-              c.primary_center_id, c.updated_at
+              c.registration_status, c.primary_center_id, c.version, c.updated_at
        FROM customers c
        WHERE c.organization_id = $1 AND c.is_deleted = FALSE
-       ORDER BY c.updated_at ASC LIMIT 200;`, [orgId]);
+       ORDER BY c.updated_at ASC, c.id ASC
+       LIMIT 200 OFFSET $2;`, [orgId, Math.max(0, Number(cursor) || 0)]);
         // 2. Fetch active rate chart cells (strictly published & approved versions)
         const rateRes = await tenantDb.query(`SELECT r.id, r.rate_chart_version_id, rc.milk_category, rv.version_number, rv.pricing_unit,
               r.fat_percentage, r.snf_percentage, r.rate_per_unit
@@ -828,18 +829,26 @@ export class SyncService {
          AND rv.effective_from <= NOW()
          AND (rv.effective_to IS NULL OR rv.effective_to >= NOW())
        ORDER BY rv.version_number DESC LIMIT 1000;`, [orgId]);
-        // 3. Fetch encrypted face templates (Zero raw photos)
+        // 3. Fetch encrypted face templates with authoritative model metadata (Zero raw photos)
         const faceRes = await tenantDb.query(`SELECT f.id, f.customer_id, f.model_version_id, f.embedding_iv, f.embedding_auth_tag,
               encode(f.embedding_encrypted, 'base64') as encrypted_embedding,
-              f.status, f.enrolled_at
+              f.status, f.enrolled_at,
+              c.primary_center_id,
+              fmv.model_name, fmv.model_version, fmv.embedding_dimension, fmv.recommended_threshold
        FROM face_enrollments f
        JOIN customers c ON f.customer_id = c.id
-       WHERE c.organization_id = $1 AND c.is_deleted = FALSE AND f.status = 'ACTIVE' LIMIT 200;`, [orgId]);
-        // 4. Fetch soft-delete tombstones
+       LEFT JOIN face_model_versions fmv ON fmv.id = f.model_version_id
+       WHERE c.organization_id = $1
+         AND c.is_deleted = FALSE
+         AND c.status = 'ACTIVE'
+         AND f.status = 'ACTIVE'
+       LIMIT 200 OFFSET $2;`, [orgId, Math.max(0, Number(cursor) || 0)]);
+        // 4. Fetch soft-delete tombstones with real cursor offset
         const tombRes = await tenantDb.query(`SELECT t.id, t.entity_type, t.entity_id, t.reason, t.deleted_at as revoked_at
        FROM sync_tombstones t
        WHERE t.organization_id = $1
-       ORDER BY t.deleted_at ASC LIMIT 100;`, [orgId]);
+       ORDER BY t.deleted_at ASC, t.id ASC
+       LIMIT 100 OFFSET $2;`, [orgId, Math.max(0, Number(tombstoneCursor) || 0)]);
         const customers = custRes.rows.map((r) => ({
             id: r.id,
             farmerCode: r.farmer_code,
@@ -847,6 +856,8 @@ export class SyncService {
             mobilePhone: r.normalized_mobile_number,
             primaryCenterId: r.primary_center_id,
             status: r.status,
+            registrationStatus: r.registration_status,
+            version: Number(r.version || 1),
             updatedAt: r.updated_at,
         }));
         const rateCards = rateRes.rows.map((r) => ({
@@ -862,9 +873,12 @@ export class SyncService {
         const faceTemplates = faceRes.rows.map((r) => ({
             id: r.id,
             customerId: r.customer_id,
+            centerId: r.primary_center_id || null,
             modelVersionId: r.model_version_id,
-            modelName: 'MobileFaceNet-V1',
-            modelVersion: '1.0.0',
+            modelName: r.model_name || 'OpenCV-SFace-INT8',
+            modelVersion: r.model_version || 'sface_int8_2021dec',
+            embeddingDimension: Number(r.embedding_dimension || 128),
+            threshold: Number(r.recommended_threshold || 0.363),
             cryptoNonce: r.embedding_iv,
             authTag: r.embedding_auth_tag,
             encryptedEmbedding: r.encrypted_embedding,

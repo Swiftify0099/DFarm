@@ -15,6 +15,7 @@ export interface AuthContext {
     centerIds: string[];
     primaryCenterId?: string;
     centerId?: string;
+    permissions?: string[];
     customerProfile?: {
         customerId: string;
         farmerCode: string;

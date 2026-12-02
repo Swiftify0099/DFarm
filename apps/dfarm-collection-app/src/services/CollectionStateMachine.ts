@@ -141,7 +141,7 @@ export class CollectionStateMachine {
   public async handleAnalyzerReading(
     fat: number,
     snf: number,
-    clrDensity = 28.0
+    clrDensity: number | null = null
   ): Promise<boolean> {
     if (!this.currentAttempt) return false
 

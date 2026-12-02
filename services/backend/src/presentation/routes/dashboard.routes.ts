@@ -3,6 +3,8 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
+import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 
 const router = Router();
 
@@ -50,21 +52,11 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
     const dairyName: string = orgRes.rows[0].name;
     const dairyCode: string = orgRes.rows[0].code;
 
-    const subRes = await controlDb.query(
-      `SELECT s.status, s.expiry_date, p.name AS plan_name
-       FROM amc_subscriptions s
-       LEFT JOIN amc_plans p ON p.id = s.plan_id
-       WHERE s.dairy_id = $1
-       ORDER BY s.expiry_date DESC, s.created_at DESC
-       LIMIT 1;`,
-      [organizationId]
-    );
-    const subRow: any = subRes.rows[0] || null;
-    const subscriptionName: string | null = subRow ? (subRow.plan_name || subRow.status || null) : null;
-    const subscriptionStatus: string = subRow?.status || 'NONE';
-    const subscriptionExpiryDate: string | null = subRow?.expiry_date
-      ? (subRow.expiry_date instanceof Date ? subRow.expiry_date.toISOString().split('T')[0] : String(subRow.expiry_date))
-      : null;
+    const entitlement = await amcEntitlementService.getDairyEntitlement(organizationId);
+    const subscriptionName: string | null = entitlement.planName || (entitlement.amcStatus !== 'NONE' ? entitlement.amcStatus : null);
+    const subscriptionStatus: string = entitlement.amcStatus;
+    const subscriptionExpiryDate: string | null = entitlement.expiryDate || null;
+    const serverTimeCtx = await getAuthoritativeServerTimeContext({ organizationId });
 
     // 1. Customer metrics from tenant DB
     const custRes = await tenantDb.query(
@@ -78,7 +70,7 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
     );
     const cStats: any = custRes.rows[0] || {};
 
-    // 2. Today's collections metrics from tenant DB
+    // 2. Today's collections metrics from tenant DB using authoritative dairy timezone businessDate
     const todayRes = await tenantDb.query(
       `SELECT 
         COALESCE(SUM(mc.net_weight), 0) AS total_liters,
@@ -90,8 +82,8 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
        JOIN customers c ON c.id = mc.customer_id
        WHERE c.organization_id = $1
          AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
-         AND mc.business_date = CURRENT_DATE;`,
-      [organizationId]
+         AND mc.business_date = $2::date;`,
+      [organizationId, serverTimeCtx.businessDate]
     );
     const mStats: any = todayRes.rows[0] || {};
 
@@ -158,6 +150,10 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
           subscription: subscriptionName,
           subscriptionStatus,
           subscriptionExpiryDate,
+          amcEntitlement: entitlement,
+          serverTime: serverTimeCtx.serverTime,
+          businessDate: serverTimeCtx.businessDate,
+          timezone: serverTimeCtx.timezone,
         },
         todayCollection: {
           totalLiters,

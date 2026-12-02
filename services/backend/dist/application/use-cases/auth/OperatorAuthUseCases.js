@@ -5,6 +5,10 @@ import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { logger } from '../../../shared/logger/index.js';
 import { hashToken } from '../../../security.js';
 import { deviceChallengeService, DeviceChallengeService } from '../../../infrastructure/security/DeviceChallengeService.js';
+import { permissionService } from '../../services/PermissionService.js';
+import { amcEntitlementService } from '../../services/AmcEntitlementService.js';
+import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
+import { normalizeRoleKey } from '@dfarm/shared-types';
 const AUTHORIZED_OPERATOR_ROLES = new Set([
     'COLLECTION_OPERATOR',
     'SHIFT_SUPERVISOR',
@@ -250,9 +254,21 @@ export class VerifyOperatorOtpUseCase {
             catch { }
             verifiedDeviceId = dev.device_identifier;
         }
-        const effectiveRole = roleRaw === 'SUPER_ADMIN'
-            ? 'SUPER_ADMIN'
-            : (roleRaw === 'PRIMARY_DAIRY_ADMIN' || roleRaw === 'DAIRY_ADMIN' ? 'DAIRY_ADMIN' : 'COLLECTION_OPERATOR');
+        const effectiveRole = normalizeRoleKey(roleRaw) || 'COLLECTION_OPERATOR';
+        const permSummary = await permissionService.getUserEffectivePermissions({
+            userId: row.id,
+            organizationId: row.organization_id,
+            role: effectiveRole,
+        });
+        const amcEntitlement = await amcEntitlementService.getDairyEntitlement(row.organization_id);
+        if (amcEntitlement.collectionAccess === 'BLOCKED') {
+            throw new UnauthorizedError(amcEntitlement.warningBanner ||
+                'Collection App access is blocked due to AMC expiry/suspension policy.');
+        }
+        const timeCtx = await getAuthoritativeServerTimeContext({
+            organizationId: row.organization_id,
+            centerId,
+        });
         const token = this.tokenService.signToken({
             userId: row.id,
             organizationId: row.organization_id,
@@ -262,13 +278,29 @@ export class VerifyOperatorOtpUseCase {
             deviceId: verifiedDeviceId,
             tokenType: 'access',
         });
+        const refreshToken = this.tokenService.signToken({
+            userId: row.id,
+            organizationId: row.organization_id,
+            centerId: centerId,
+            role: effectiveRole,
+            actorType: 'STAFF',
+            deviceId: verifiedDeviceId,
+            tokenType: 'refresh',
+        }, 30 * 86400);
         return {
             token,
+            refreshToken,
+            serverTime: timeCtx.serverTime,
+            timezone: timeCtx.timezone,
+            businessDate: timeCtx.businessDate,
+            shift: timeCtx.shift,
+            amcEntitlement,
             operator: {
                 id: row.id,
                 fullName: row.full_name,
                 mobileNumber: row.mobile_number || phone.e164,
                 role: effectiveRole,
+                permissions: permSummary.effectivePermissions,
                 dairyId: row.organization_id,
                 dairyName: row.dairy_name || null,
                 dairyCode: row.dairy_code || null,

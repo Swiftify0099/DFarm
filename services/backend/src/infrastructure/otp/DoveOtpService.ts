@@ -14,6 +14,8 @@ export const ALLOWED_ADMIN_ROLES = new Set([
   'DAIRY_ADMIN',
   'DAIRY_OWNER',
   'CENTER_MANAGER',
+  'SUPERVISOR',
+  'ACCOUNTANT',
 ]);
 
 export const PLATFORM_ADMIN_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);

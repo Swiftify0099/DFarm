@@ -6,126 +6,171 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { logger } from '../../shared/logger/index.js';
+import { permissionService } from '../../application/services/PermissionService.js';
+import { formatDateInTimeZone, normalizeRoleKey } from '@dfarm/shared-types';
+import { StaffPermissionGrantSchema } from '@dfarm/shared-validation';
+import { resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 
 const router = Router();
 
-const ROLE_PERMISSIONS: Record<string, string[]> = {
-  PRIMARY_DAIRY_ADMIN: [
-    'customers:approve',
-    'customers:manage',
-    'rate_charts:manage',
-    'billing:manage',
-    'staff:manage',
-    'reports:view',
-    'sessions:view',
-    'collections:view',
-  ],
-  DAIRY_ADMIN: [
-    'customers:approve',
-    'customers:manage',
-    'rate_charts:read',
-    'billing:manage',
-    'staff:manage',
-    'reports:view',
-    'sessions:view',
-    'collections:view',
-  ],
-  COLLECTION_OPERATOR: [
-    'sessions:open',
-    'sessions:close',
-    'collections:intake',
-    'collections:read',
-    'customers:identify_face',
-    'customers:read',
-    'rfid:scan',
-    'receipts:print',
-  ],
-  SHIFT_SUPERVISOR: [
-    'sessions:open',
-    'sessions:close',
-    'collections:intake',
-    'collections:override',
-    'customers:identify_manual',
-    'reports:shift',
-    'collections:read',
-  ],
-  ACCOUNTANT: [
-    'billing:manage',
-    'ledger:read',
-    'ledger:export',
-    'payouts:maker',
-    'reports:financial',
-  ],
-};
+function resolveScopedOrganizationId(req: Request, res: Response): string | null {
+  const requestedOrg =
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.query['organizationId'] as string) ||
+    (req.query['dairyId'] as string) ||
+    (req.body?.organizationId as string);
+  if (
+    requestedOrg &&
+    req.user?.organizationId &&
+    requestedOrg !== req.user.organizationId &&
+    req.user?.role !== 'SUPER_ADMIN'
+  ) {
+    res.status(403).json({ success: false, error: 'Cross-dairy staff access blocked.' });
+    return null;
+  }
+  const organizationId =
+    req.user?.role === 'SUPER_ADMIN'
+      ? requestedOrg || req.user?.organizationId
+      : req.user?.organizationId;
+  if (!organizationId) {
+    res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+    return null;
+  }
+  return organizationId;
+}
 
 // ============================================================================
-// 1. GET /api/v1/staff - List all staff members for dairy
+// 0. Permission Catalog & Audit Trail Endpoints
+// ============================================================================
+router.get(
+  '/permissions/catalog',
+  authenticate,
+  authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'MANAGE_RATE_CHART_PERMISSIONS', 'VIEW_RATE_CHARTS'),
+  (_req: Request, res: Response): void => {
+    res.json({
+      success: true,
+      data: permissionService.getCatalog(),
+    });
+  }
+);
+
+router.get(
+  '/permissions/audit',
+  authenticate,
+  authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'MANAGE_RATE_CHART_PERMISSIONS', 'audit:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveScopedOrganizationId(req, res);
+      if (!organizationId) return;
+      const targetUserId = typeof req.query['userId'] === 'string' ? req.query['userId'].trim() : undefined;
+      const logs = await permissionService.getPermissionAuditTrail(organizationId, targetUserId);
+      res.json({ success: true, count: logs.length, data: logs });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ============================================================================
+// 1. GET /api/v1/staff - List all staff members for dairy with effective permissions
 // ============================================================================
 router.get(
   '/',
   authenticate,
-  authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'sessions:open', 'collections:view_all'),
+  authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'MANAGE_RATE_CHART_PERMISSIONS', 'sessions:open', 'collections:view_all'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const requestedOrg =
-        (req.headers['x-dairy-id'] as string) ||
-        (req.query['organizationId'] as string) ||
-        (req.query['dairyId'] as string);
-      if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-        res.status(403).json({ success: false, error: 'Cross-dairy staff directory query blocked.' });
-        return;
-      }
-      const organizationId = req.user?.role === 'SUPER_ADMIN'
-        ? (requestedOrg || req.user?.organizationId)
-        : req.user?.organizationId;
+      const organizationId = resolveScopedOrganizationId(req, res);
+      if (!organizationId) return;
 
-    if (!organizationId) {
-      res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
-      return;
+      const tz = await resolveDairyTimezone(organizationId);
+      const query = `
+        SELECT 
+          u.id, 
+          u.full_name, 
+          COALESCE(u.phone_number, u.mobile_number, u.normalized_mobile_number) AS phone_number, 
+          COALESCE(u.user_role, u.role) AS effective_role,
+          u.role,
+          u.user_role,
+          u.status, 
+          u.counter_name,
+          u.created_at, 
+          u.last_login_at,
+          uca.center_id,
+          dc.name AS center_name,
+          dc.code AS center_code
+        FROM users u
+        LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+        LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+        WHERE u.organization_id = $1
+          AND COALESCE(u.user_role, u.role) NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
+        ORDER BY u.full_name ASC;
+      `;
+      const result = await db.query(query, [organizationId]).catch(async () =>
+        // Fallback if counter_name column isn't added yet on un-migrated DB
+        db.query(
+          `SELECT 
+            u.id, 
+            u.full_name, 
+            COALESCE(u.phone_number, u.mobile_number, u.normalized_mobile_number) AS phone_number, 
+            COALESCE(u.user_role, u.role) AS effective_role,
+            u.role,
+            u.user_role,
+            u.status, 
+            NULL AS counter_name,
+            u.created_at, 
+            u.last_login_at,
+            uca.center_id,
+            dc.name AS center_name,
+            dc.code AS center_code
+          FROM users u
+          LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+          LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+          WHERE u.organization_id = $1
+            AND COALESCE(u.user_role, u.role) NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
+          ORDER BY u.full_name ASC;`,
+          [organizationId]
+        )
+      );
+
+      const staff = await Promise.all(
+        result.rows.map(async (u: any) => {
+          const effRole = normalizeRoleKey(u.effective_role || u.role);
+          const permSummary = await permissionService.getUserEffectivePermissions({
+            userId: u.id,
+            organizationId,
+            role: effRole,
+          });
+          return {
+            id: u.id,
+            dairyId: organizationId,
+            fullName: u.full_name,
+            mobileNumber: String(u.phone_number || '').replace(/^\+91/, ''),
+            role: effRole,
+            isPrimaryAdmin: effRole === 'PRIMARY_DAIRY_ADMIN' || effRole === 'DAIRY_OWNER',
+            permissions: permSummary.effectivePermissions,
+            roleDefaultPermissions: permSummary.roleDefaults,
+            permissionOverrides: permSummary.overrides,
+            isActive: u.status === 'ACTIVE',
+            status: u.status,
+            centerId: u.center_id || null,
+            centerName: u.center_name || 'All Centers',
+            centerCode: u.center_code || 'ALL',
+            counterName: u.counter_name || null,
+            joinedAt: u.created_at ? formatDateInTimeZone(u.created_at, tz) : formatDateInTimeZone(new Date(), tz),
+            createdAt: u.created_at ? new Date(u.created_at).toISOString() : new Date().toISOString(),
+            lastLoginAt: u.last_login_at ? new Date(u.last_login_at).toISOString() : undefined,
+          };
+        })
+      );
+
+      res.json({ success: true, count: staff.length, data: staff });
+    } catch (err) {
+      next(err);
     }
-
-    const query = `
-      SELECT 
-        u.id, 
-        u.full_name, 
-        COALESCE(u.phone_number, u.mobile_number, u.normalized_mobile_number) AS phone_number, 
-        u.role, 
-        u.status, 
-        u.created_at, 
-        u.last_login_at,
-        uca.center_id,
-        dc.name AS center_name,
-        dc.code AS center_code
-      FROM users u
-      LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
-      LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
-      WHERE u.organization_id = $1
-        AND u.role NOT IN ('FARMER_CUSTOMER', 'GUEST_FARMER', 'SUPER_ADMIN', 'PLATFORM_OPERATOR')
-      ORDER BY u.full_name ASC;
-    `;
-    const result = await db.query(query, [organizationId]);
-    const staff = result.rows.map((u: any) => ({
-      id: u.id,
-      dairyId: organizationId,
-      fullName: u.full_name,
-      mobileNumber: (u.phone_number || '').replace(/^\+91/, ''),
-      role: u.role,
-      permissions: ROLE_PERMISSIONS[u.role] || ['collections:read'],
-      isActive: u.status === 'ACTIVE',
-      status: u.status,
-      centerId: u.center_id || null,
-      centerName: u.center_name || 'All Centers',
-      centerCode: u.center_code || 'ALL',
-      joinedAt: u.created_at ? new Date(u.created_at).toISOString().split('T')[0] : new Date().toISOString().split('T')[0],
-      createdAt: u.created_at ? new Date(u.created_at).toISOString() : new Date().toISOString(),
-      lastLoginAt: u.last_login_at ? new Date(u.last_login_at).toISOString() : undefined,
-    }));
-
-    res.json({ success: true, count: staff.length, data: staff });
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 // ============================================================================
 // 2. GET /api/v1/staff/centers - List active centers for staff assignment
@@ -136,291 +181,406 @@ router.get(
   authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'sessions:open', 'collections:view_all'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const requestedOrg =
-        (req.headers['x-dairy-id'] as string) ||
-        (req.query['organizationId'] as string) ||
-        (req.query['dairyId'] as string);
-      if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-        res.status(403).json({ success: false, error: 'Cross-dairy center directory query blocked.' });
-        return;
-      }
-      const organizationId = req.user?.role === 'SUPER_ADMIN'
-        ? (requestedOrg || req.user?.organizationId)
-        : req.user?.organizationId;
+      const organizationId = resolveScopedOrganizationId(req, res);
+      if (!organizationId) return;
 
-    if (!organizationId) {
-      res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
-      return;
+      const result = await db.query(
+        `SELECT id, code, name, village_town, district, status 
+         FROM dairy_centers 
+         WHERE organization_id = $1 AND status = 'ACTIVE'
+         ORDER BY name ASC;`,
+        [organizationId]
+      );
+
+      res.json({ success: true, count: result.rows.length, data: result.rows });
+    } catch (err) {
+      next(err);
     }
-
-    const result = await db.query(
-      `SELECT id, code, name, village_town, district, status 
-       FROM dairy_centers 
-       WHERE organization_id = $1 AND status = 'ACTIVE'
-       ORDER BY name ASC;`,
-      [organizationId]
-    );
-
-    res.json({ success: true, count: result.rows.length, data: result.rows });
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 // ============================================================================
-// 3. POST /api/v1/staff - Onboard/Register a new staff member or Collection Operator
+// 2b. Staff Permission Management Endpoints
 // ============================================================================
-router.post('/', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const caller = req.user;
-    if (!caller) {
-      res.status(401).json({ success: false, error: 'Unauthorized: missing authentication context' });
-      return;
-    }
-
-    // Role check: Only Dairy Admins, Owners, or Super Admins can onboard staff
-    const allowedActorRoles = ['SUPER_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'DAIRY_OWNER'];
-    if (!allowedActorRoles.includes(caller.role)) {
-      res.status(403).json({
-        success: false,
-        error: 'Forbidden: only Dairy Administrators or Super Administrators are authorized to onboard staff members.',
-      });
-      return;
-    }
-
-    const { fullName, mobileNumber, role, centerId, counterName, email } = req.body;
-
-    if (!fullName || typeof fullName !== 'string' || fullName.trim().length < 2) {
-      res.status(400).json({ success: false, error: 'Full name is required (at least 2 characters).' });
-      return;
-    }
-
-    if (!mobileNumber || typeof mobileNumber !== 'string') {
-      res.status(400).json({ success: false, error: 'Mobile number is required.' });
-      return;
-    }
-
-    let phone: PhoneNumber;
+router.get(
+  '/:id/permissions',
+  authenticate,
+  authorizePermission('dairy:read_staff', 'dairy:manage_staff', 'MANAGE_RATE_CHART_PERMISSIONS'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      phone = new PhoneNumber(mobileNumber);
-    } catch {
-      res.status(400).json({ success: false, error: 'Invalid 10-digit Indian mobile number.' });
-      return;
-    }
-
-    const clean10 = phone.e164.replace(/\D/g, '').slice(-10);
-
-    const allowedTargetRoles = ['COLLECTION_OPERATOR', 'SHIFT_SUPERVISOR', 'ACCOUNTANT', 'CENTER_MANAGER'];
-    const cleanRole = (role || 'COLLECTION_OPERATOR').toUpperCase().trim();
-    if (!allowedTargetRoles.includes(cleanRole)) {
-      res.status(400).json({
-        success: false,
-        error: `Invalid role '${cleanRole}'. Allowed staff roles: ${allowedTargetRoles.join(', ')}`,
-      });
-      return;
-    }
-
-    // Resolve target organization
-    let targetOrgId = caller.organizationId;
-    if (caller.role === 'SUPER_ADMIN' && req.body.organizationId) {
-      targetOrgId = req.body.organizationId;
-    }
-    if (!targetOrgId) {
-      res.status(400).json({ success: false, error: 'Target Dairy organizationId is required.' });
-      return;
-    }
-
-    // Verify center if provided
-    let assignedCenterId = centerId;
-    let assignedCenterName = 'Main Collection Center';
-    let assignedCenterCode = 'C-01';
-    let assignedCenterRow: any = null;
-
-    if (assignedCenterId) {
-      const centerCheck = await db.query(
-        `SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-         FROM dairy_centers WHERE id = $1 AND organization_id = $2;`,
-        [assignedCenterId, targetOrgId]
+      const organizationId = resolveScopedOrganizationId(req, res);
+      if (!organizationId) return;
+      const targetUserId = String(req.params.id || '').trim();
+      const userRes = await db.query(
+        `SELECT id, full_name, organization_id, COALESCE(user_role, role) AS effective_role
+         FROM users WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [targetUserId, organizationId]
       );
-      if (centerCheck.rows.length === 0) {
-        res.status(400).json({ success: false, error: `Center '${assignedCenterId}' does not belong to this Dairy.` });
+      if (userRes.rows.length === 0) {
+        res.status(404).json({ success: false, error: 'Staff member not found in this Dairy.' });
         return;
       }
-      assignedCenterRow = centerCheck.rows[0];
-      assignedCenterName = assignedCenterRow.name;
-      assignedCenterCode = assignedCenterRow.code;
-    } else {
-      // Auto-assign primary/first center
-      const defaultCenter = await db.query(
-        `SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-         FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' LIMIT 1;`,
-        [targetOrgId]
-      );
-      if (defaultCenter.rows.length > 0) {
-        assignedCenterRow = defaultCenter.rows[0];
-        assignedCenterId = assignedCenterRow.id;
-        assignedCenterName = assignedCenterRow.name;
-        assignedCenterCode = assignedCenterRow.code;
-      }
+      const target = userRes.rows[0];
+      const permSummary = await permissionService.getUserEffectivePermissions({
+        userId: target.id,
+        organizationId,
+        role: target.effective_role,
+      });
+      res.json({
+        success: true,
+        data: {
+          userId: target.id,
+          fullName: target.full_name,
+          role: normalizeRoleKey(target.effective_role),
+          roleDefaults: permSummary.roleDefaults,
+          overrides: permSummary.overrides,
+          effectivePermissions: permSummary.effectivePermissions,
+        },
+      });
+    } catch (err) {
+      next(err);
     }
+  }
+);
 
-    // Check for existing user with this mobile number
-    const existingUser = await db.query(
-      `SELECT id, organization_id, role, status FROM users 
-       WHERE phone_number = $1 OR mobile_number = $1 OR normalized_mobile_number = $1
-          OR phone_number LIKE $2 OR mobile_number LIKE $2
-       LIMIT 1;`,
-      [phone.e164, `%${clean10}`]
-    );
+router.post(
+  '/:id/permissions',
+  authenticate,
+  authorizePermission('MANAGE_RATE_CHART_PERMISSIONS', 'dairy:manage_staff'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const caller = req.user;
+      if (!caller) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+      const organizationId = resolveScopedOrganizationId(req, res);
+      if (!organizationId) return;
 
-    let newUserId: string;
-
-    if (existingUser.rows.length > 0) {
-      const ex = existingUser.rows[0];
-      if (ex.organization_id === targetOrgId && ex.status === 'ACTIVE' && ex.role === cleanRole) {
-        res.status(409).json({
+      const parsed = StaffPermissionGrantSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
           success: false,
-          error: `An active staff member with mobile number ${clean10} is already registered in this Dairy.`,
+          error: parsed.error.errors.map((e) => e.message).join('; '),
         });
         return;
       }
 
-      // Update existing record with the new role and active status
-      newUserId = ex.id;
-      await db.query(
-        `UPDATE users 
-         SET organization_id = $1, full_name = $2, role = $3, status = 'ACTIVE', updated_at = NOW()
-         WHERE id = $4;`,
-        [targetOrgId, fullName.trim(), cleanRole, newUserId]
-      );
-    } else {
-      // Create new user
-      newUserId = crypto.randomUUID();
-      const username = `op_${clean10}`;
-      const staffEmail = email?.trim() || `${username}@dfarm.local`;
+      const targetUserId = String(req.params.id || '').trim();
+      if (!targetUserId) {
+        res.status(400).json({ success: false, error: 'Target staff user ID is required.' });
+        return;
+      }
 
-      await db.query(
-        `INSERT INTO users (
-           id, organization_id, username, full_name, email,
-           phone_number, mobile_number, normalized_mobile_number,
-           role, user_role, status, activated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW());`,
-        [
-          newUserId,
-          targetOrgId,
-          username,
-          fullName.trim(),
-          staffEmail,
-          phone.e164,
-          clean10,
-          phone.e164,
-          cleanRole,
-        ]
-      );
+      const updated = await permissionService.grantOrRevokePermission({
+        organizationId,
+        targetUserId,
+        actorUserId: caller.userId,
+        actorRole: caller.role,
+        permissionKey: parsed.data.permissionKey,
+        grantType: parsed.data.grantType,
+        reason: parsed.data.reason,
+        expiresAt: parsed.data.expiresAt || null,
+      });
+
+      res.json({
+        success: true,
+        message: `Permission '${parsed.data.permissionKey}' ${parsed.data.grantType === 'GRANT' ? 'granted' : 'revoked'} successfully.`,
+        data: updated,
+      });
+    } catch (err) {
+      next(err);
     }
+  }
+);
 
-    // Assign center in central database
-    if (assignedCenterId) {
-      await db.query(
-        `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-         VALUES ($1, $2, $3, TRUE)
-         ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
-        [crypto.randomUUID(), newUserId, assignedCenterId]
-      );
-    }
-
-    // Dual-write to isolated physical tenant DB if provisioned
+// ============================================================================
+// 3. POST /api/v1/staff - Onboard/Register a new staff member
+// ============================================================================
+router.post(
+  '/',
+  authenticate,
+  authorizePermission('dairy:manage_staff', 'MANAGE_STAFF'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const tenantClient = await tenantDbManager.getStrictTenantDb(targetOrgId);
-      if (tenantClient) {
-        await tenantClient.query(
-          `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW())
-           ON CONFLICT (id) DO UPDATE SET
-             full_name = EXCLUDED.full_name,
-             role = EXCLUDED.role,
-             status = EXCLUDED.status;`,
+      const caller = req.user;
+      if (!caller) {
+        res.status(401).json({ success: false, error: 'Unauthorized: missing authentication context' });
+        return;
+      }
+
+      const { fullName, mobileNumber, role, centerId, counterName, email } = req.body;
+
+      if (!fullName || typeof fullName !== 'string' || fullName.trim().length < 2) {
+        res.status(400).json({ success: false, error: 'Full name is required (at least 2 characters).' });
+        return;
+      }
+
+      if (!mobileNumber || typeof mobileNumber !== 'string') {
+        res.status(400).json({ success: false, error: 'Mobile number is required.' });
+        return;
+      }
+
+      let phone: PhoneNumber;
+      try {
+        phone = new PhoneNumber(mobileNumber);
+      } catch {
+        res.status(400).json({ success: false, error: 'Invalid 10-digit Indian mobile number.' });
+        return;
+      }
+
+      const clean10 = phone.e164.replace(/\D/g, '').slice(-10);
+
+      // Normalize SHIFT_SUPERVISOR alias to DB-valid SUPERVISOR (chk_user_role)
+      const normalizedInputRole = normalizeRoleKey(role || 'COLLECTION_OPERATOR');
+      const allowedTargetRoles = [
+        'COLLECTION_OPERATOR',
+        'SUPERVISOR',
+        'ACCOUNTANT',
+        'CENTER_MANAGER',
+        'REGISTRATION_OFFICER',
+        'INVENTORY_MANAGER',
+        'DAIRY_ADMIN',
+      ];
+      if (!allowedTargetRoles.includes(normalizedInputRole)) {
+        res.status(400).json({
+          success: false,
+          error: `Invalid role '${normalizedInputRole}'. Allowed staff roles: ${allowedTargetRoles.join(', ')}`,
+        });
+        return;
+      }
+
+      const targetOrgId = resolveScopedOrganizationId(req, res);
+      if (!targetOrgId) return;
+
+      let assignedCenterId = centerId;
+      let assignedCenterName = 'Main Collection Center';
+      let assignedCenterCode = 'C-01';
+      let assignedCenterRow: any = null;
+
+      if (assignedCenterId) {
+        const centerCheck = await db.query(
+          `SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
+           FROM dairy_centers WHERE id = $1 AND organization_id = $2;`,
+          [assignedCenterId, targetOrgId]
+        );
+        if (centerCheck.rows.length === 0) {
+          res.status(400).json({ success: false, error: `Center '${assignedCenterId}' does not belong to this Dairy.` });
+          return;
+        }
+        assignedCenterRow = centerCheck.rows[0];
+        assignedCenterName = assignedCenterRow.name;
+        assignedCenterCode = assignedCenterRow.code;
+      } else {
+        const defaultCenter = await db.query(
+          `SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
+           FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' LIMIT 1;`,
+          [targetOrgId]
+        );
+        if (defaultCenter.rows.length > 0) {
+          assignedCenterRow = defaultCenter.rows[0];
+          assignedCenterId = assignedCenterRow.id;
+          assignedCenterName = assignedCenterRow.name;
+          assignedCenterCode = assignedCenterRow.code;
+        }
+      }
+
+      // Strictly prevent cross-tenant account hijack: check if phone belongs to another org or platform admin
+      const existingUser = await db.query(
+        `SELECT id, organization_id, COALESCE(user_role, role) AS effective_role, status
+         FROM users 
+         WHERE phone_number = $1 OR mobile_number = $1 OR normalized_mobile_number = $1
+            OR phone_number LIKE $2 OR mobile_number LIKE $2
+         LIMIT 1;`,
+        [phone.e164, `%${clean10}`]
+      );
+
+      let newUserId: string;
+      const cleanCounter = typeof counterName === 'string' && counterName.trim() ? counterName.trim() : null;
+
+      if (existingUser.rows.length > 0) {
+        const ex = existingUser.rows[0];
+        const exOrg = ex.organization_id ? String(ex.organization_id).toLowerCase() : null;
+        if (exOrg && exOrg !== targetOrgId.toLowerCase()) {
+          res.status(409).json({
+            success: false,
+            error: `Mobile number ${clean10} is already registered with another Dairy or platform account. Cross-tenant reassignment is prohibited.`,
+          });
+          return;
+        }
+        const exRole = normalizeRoleKey(ex.effective_role);
+        if (exRole === 'SUPER_ADMIN' || exRole === 'PLATFORM_OPERATOR' || exRole === 'PRIMARY_DAIRY_ADMIN' || exRole === 'DAIRY_OWNER') {
+          res.status(409).json({
+            success: false,
+            error: `Cannot overwrite privileged role (${exRole}) via staff onboarding.`,
+          });
+          return;
+        }
+        if (ex.status === 'ACTIVE' && exRole === normalizedInputRole) {
+          res.status(409).json({
+            success: false,
+            error: `An active staff member with mobile number ${clean10} is already registered in this Dairy.`,
+          });
+          return;
+        }
+
+        newUserId = ex.id;
+        await db.query(
+          `UPDATE users 
+           SET organization_id = $1, full_name = $2, role = $3, user_role = $3, status = 'ACTIVE', counter_name = COALESCE($4, counter_name), updated_at = NOW()
+           WHERE id = $5;`,
+          [targetOrgId, fullName.trim(), normalizedInputRole, cleanCounter, newUserId]
+        ).catch(async () =>
+          db.query(
+            `UPDATE users SET organization_id = $1, full_name = $2, role = $3, user_role = $3, status = 'ACTIVE', updated_at = NOW() WHERE id = $4;`,
+            [targetOrgId, fullName.trim(), normalizedInputRole, newUserId]
+          )
+        );
+      } else {
+        newUserId = crypto.randomUUID();
+        const username = `op_${clean10}`;
+        const staffEmail = email?.trim() || `${username}@dfarm.local`;
+
+        await db.query(
+          `INSERT INTO users (
+             id, organization_id, username, full_name, email,
+             phone_number, mobile_number, normalized_mobile_number,
+             role, user_role, status, counter_name, activated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', $10, NOW());`,
           [
             newUserId,
             targetOrgId,
-            `op_${clean10}`,
+            username,
             fullName.trim(),
-            email?.trim() || `op_${clean10}@dfarm.local`,
+            staffEmail,
             phone.e164,
             clean10,
             phone.e164,
-            cleanRole,
+            normalizedInputRole,
+            cleanCounter,
           ]
+        ).catch(async () =>
+          db.query(
+            `INSERT INTO users (
+               id, organization_id, username, full_name, email,
+               phone_number, mobile_number, normalized_mobile_number,
+               role, user_role, status, activated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW());`,
+            [
+              newUserId,
+              targetOrgId,
+              username,
+              fullName.trim(),
+              staffEmail,
+              phone.e164,
+              clean10,
+              phone.e164,
+              normalizedInputRole,
+            ]
+          )
         );
+      }
 
-        if (assignedCenterId) {
-          if (assignedCenterRow) {
+      if (assignedCenterId) {
+        await db.query(
+          `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+           VALUES ($1, $2, $3, TRUE)
+           ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+          [crypto.randomUUID(), newUserId, assignedCenterId]
+        );
+      }
+
+      try {
+        const tenantClient = await tenantDbManager.getStrictTenantDb(targetOrgId);
+        if (tenantClient) {
+          await tenantClient.query(
+            `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               full_name = EXCLUDED.full_name,
+               role = EXCLUDED.role,
+               user_role = EXCLUDED.user_role,
+               status = EXCLUDED.status;`,
+            [
+              newUserId,
+              targetOrgId,
+              `op_${clean10}`,
+              fullName.trim(),
+              email?.trim() || `op_${clean10}@dfarm.local`,
+              phone.e164,
+              clean10,
+              phone.e164,
+              normalizedInputRole,
+            ]
+          );
+
+          if (assignedCenterId) {
+            if (assignedCenterRow) {
+              await tenantClient.query(
+                `INSERT INTO dairy_centers (
+                   id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 ON CONFLICT (id) DO NOTHING;`,
+                [
+                  assignedCenterRow.id,
+                  targetOrgId,
+                  assignedCenterRow.code || 'C-01',
+                  assignedCenterRow.name || 'Main Collection Center',
+                  assignedCenterRow.address_line1 || 'Main Road',
+                  assignedCenterRow.village_town || 'Town',
+                  assignedCenterRow.district || 'District',
+                  assignedCenterRow.state || 'Maharashtra',
+                  assignedCenterRow.postal_code || '000000',
+                  assignedCenterRow.contact_phone || '+910000000000',
+                  assignedCenterRow.status || 'ACTIVE',
+                ]
+              );
+            }
             await tenantClient.query(
-              `INSERT INTO dairy_centers (
-                 id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-               ON CONFLICT (id) DO NOTHING;`,
-              [
-                assignedCenterRow.id,
-                targetOrgId,
-                assignedCenterRow.code || 'C-01',
-                assignedCenterRow.name || 'Main Collection Center',
-                assignedCenterRow.address_line1 || 'Main Road',
-                assignedCenterRow.village_town || 'Town',
-                assignedCenterRow.district || 'District',
-                assignedCenterRow.state || 'Maharashtra',
-                assignedCenterRow.postal_code || '000000',
-                assignedCenterRow.contact_phone || '+910000000000',
-                assignedCenterRow.status || 'ACTIVE',
-              ]
+              `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+               VALUES ($1, $2, $3, TRUE)
+               ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+              [crypto.randomUUID(), newUserId, assignedCenterId]
             );
           }
-          await tenantClient.query(
-            `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-             VALUES ($1, $2, $3, TRUE)
-             ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
-            [crypto.randomUUID(), newUserId, assignedCenterId]
-          );
         }
+      } catch (tErr: any) {
+        logger.warn({ error: tErr.message, orgId: targetOrgId }, 'Tenant DB sync skipped or pending provisioning');
       }
-    } catch (tErr: any) {
-      logger.warn({ error: tErr.message, orgId: targetOrgId }, 'Tenant DB sync skipped or pending provisioning');
+
+      const permSummary = await permissionService.getUserEffectivePermissions({
+        userId: newUserId,
+        organizationId: targetOrgId,
+        role: normalizedInputRole,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Staff member ${fullName.trim()} successfully onboarded as ${normalizedInputRole.replace(/_/g, ' ')}.`,
+        data: {
+          id: newUserId,
+          dairyId: targetOrgId,
+          fullName: fullName.trim(),
+          mobileNumber: clean10,
+          role: normalizedInputRole,
+          isPrimaryAdmin: false,
+          permissions: permSummary.effectivePermissions,
+          roleDefaultPermissions: permSummary.roleDefaults,
+          permissionOverrides: permSummary.overrides,
+          isActive: true,
+          status: 'ACTIVE',
+          centerId: assignedCenterId,
+          centerName: assignedCenterName,
+          centerCode: assignedCenterCode,
+          counterName: cleanCounter || 'Counter 1',
+          createdAt: new Date().toISOString(),
+        },
+      });
+    } catch (err) {
+      next(err);
     }
-
-    logger.info(
-      {
-        operatorId: newUserId,
-        mobileNumber: `+91 ******${clean10.slice(-4)}`,
-        role: cleanRole,
-        dairyId: targetOrgId,
-        centerId: assignedCenterId,
-      },
-      'Collection Operator onboarded successfully'
-    );
-
-    res.status(201).json({
-      success: true,
-      message: `Staff member ${fullName.trim()} successfully onboarded as ${cleanRole.replace(/_/g, ' ')}.`,
-      data: {
-        id: newUserId,
-        dairyId: targetOrgId,
-        fullName: fullName.trim(),
-        mobileNumber: clean10,
-        role: cleanRole,
-        permissions: ROLE_PERMISSIONS[cleanRole] || ['collections:read'],
-        isActive: true,
-        status: 'ACTIVE',
-        centerId: assignedCenterId,
-        centerName: assignedCenterName,
-        centerCode: assignedCenterCode,
-        counterName: counterName || 'Counter 1',
-        createdAt: new Date().toISOString(),
-      },
-    });
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 // ============================================================================
 // 4. PATCH /api/v1/staff/:id/status - Toggle staff member status (ACTIVE/SUSPENDED)
@@ -428,7 +588,7 @@ router.post('/', authenticate, async (req: Request, res: Response, next: NextFun
 router.patch(
   '/:id/status',
   authenticate,
-  authorizePermission('dairy:manage_staff'),
+  authorizePermission('dairy:manage_staff', 'MANAGE_STAFF'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const caller = req.user;
@@ -444,19 +604,23 @@ router.patch(
       }
 
       const staffId = String(req.params.id || '');
-      const requestedOrg =
-        (req.headers['x-dairy-tenant-id'] as string) ||
-        (req.headers['x-dairy-id'] as string) ||
-        (req.body?.organizationId as string);
-      if (requestedOrg && caller.organizationId && requestedOrg !== caller.organizationId && caller.role !== 'SUPER_ADMIN') {
-        res.status(403).json({ success: false, error: 'Cross-dairy staff update blocked.' });
+      const targetOrgId = resolveScopedOrganizationId(req, res);
+      if (!targetOrgId) return;
+
+      const targetCheck = await db.query(
+        `SELECT id, COALESCE(user_role, role) AS effective_role FROM users WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [staffId, targetOrgId]
+      );
+      if (targetCheck.rows.length === 0) {
+        res.status(404).json({ success: false, error: 'Staff member not found in this Dairy' });
         return;
       }
-      const targetOrgId = caller.role === 'SUPER_ADMIN'
-        ? (requestedOrg || caller.organizationId)
-        : caller.organizationId;
-      if (!targetOrgId) {
-        res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+      const targetRole = normalizeRoleKey(targetCheck.rows[0].effective_role);
+      if ((targetRole === 'PRIMARY_DAIRY_ADMIN' || targetRole === 'DAIRY_OWNER') && status === 'SUSPENDED') {
+        res.status(403).json({
+          success: false,
+          error: 'Cannot suspend the Primary Dairy Administrator account.',
+        });
         return;
       }
 
@@ -467,12 +631,6 @@ router.patch(
         [status, staffId, targetOrgId]
       );
 
-      if (resUpdate.rows.length === 0) {
-        res.status(404).json({ success: false, error: 'Staff member not found in this Dairy' });
-        return;
-      }
-
-      // Sync to strict tenant DB when not platform federation
       if (!tenantDbManager.isPlatformFederationDairy(targetOrgId)) {
         const tenantClient = await tenantDbManager.getStrictTenantDb(targetOrgId);
         await tenantClient.query(

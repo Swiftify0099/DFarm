@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
-import type { MilkCollectionTransaction } from '@/types'
+import type { MilkCollectionTransaction, DairyMilkSaleRecord } from '@/types'
 import {
   ClayCard,
   ClayButton,
@@ -16,12 +16,13 @@ import {
   Column,
 } from '@/components/ui'
 import { CowVisual, BuffaloVisual, MilkCanVisual } from '@/assets/illustrations'
-import { Droplet, Search, Filter, Edit3, Shield, Receipt, Download, Clock } from 'lucide-react'
+import { Droplet, Search, Filter, Edit3, Shield, Receipt, Download, Clock, ShoppingBag } from 'lucide-react'
 
 export const MilkCollectionRegister: React.FC = () => {
   const queryClient = useQueryClient()
   const { user } = useAuth()
 
+  const [activeRegisterTab, setActiveRegisterTab] = useState<'INTAKE' | 'DAIRY_SALES'>('INTAKE')
   const [searchCustomer, setSearchCustomer] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('ALL')
   const [shiftFilter, setShiftFilter] = useState('ALL')
@@ -38,6 +39,12 @@ export const MilkCollectionRegister: React.FC = () => {
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ['collectionTransactions', user?.dairyId],
     queryFn: () => api.collections.getTransactions(),
+  })
+
+  const { data: dairySales = [], isLoading: isSalesLoading } = useQuery({
+    queryKey: ['dairyMilkSales', user?.dairyId],
+    queryFn: () => api.sales.getSales(),
+    enabled: activeRegisterTab === 'DAIRY_SALES',
   })
 
   // Adjustment mutation
@@ -116,11 +123,17 @@ export const MilkCollectionRegister: React.FC = () => {
       header: 'Weight / Quality',
       render: (r) => (
         <div>
-          <span className="font-black text-xs text-[#211B18]">{r.weightLiters.toFixed(1)} L</span>
+          <span className="font-black text-xs text-[#211B18]">{r.weightLiters.toFixed(2)} L</span>
           <p className="text-[10px] text-[#817A75] mt-0.5">
             Fat: <span className="font-semibold text-[#211B18]">{r.fatPercentage.toFixed(1)}%</span> • SNF:{' '}
             <span className="font-semibold text-[#211B18]">{r.snfPercentage.toFixed(1)}%</span>
+            {r.clrDensity != null ? ` • CLR: ${Number(r.clrDensity).toFixed(1)}` : ''}
           </p>
+          {(r.weightSource || r.fatSource || r.snfSource) && (
+            <p className="text-[9px] font-mono text-[#817A75]">
+              Src: {r.weightSource || 'M'}/{r.fatSource || 'M'}/{r.snfSource || 'M'}
+            </p>
+          )}
         </div>
       ),
     },
@@ -178,6 +191,65 @@ export const MilkCollectionRegister: React.FC = () => {
     },
   ]
 
+  const salesColumns: Column<DairyMilkSaleRecord>[] = [
+    {
+      key: 'saleCode',
+      header: 'Sale Ref / Shift',
+      render: (s) => (
+        <div>
+          <span className="font-mono font-bold text-xs text-[#211B18]">{s.saleCode}</span>
+          <p className="text-[11px] text-[#817A75] mt-0.5">
+            {s.businessDate} • <span className="font-semibold text-[#FF6A00]">{s.shift}</span>
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'cardUid',
+      header: 'Dairy Debit Card / Buyer',
+      render: (s) => (
+        <div>
+          <span className="font-mono font-bold text-xs text-[#FF6A00] bg-[#FFE9DC] px-2 py-0.5 rounded">
+            {s.cardUid}
+          </span>
+          <span className="font-bold text-[#211B18] text-xs ml-2">{s.holderName || s.issuedLabel || 'Dairy Buyer'}</span>
+          {s.linkedCustomerName && (
+            <p className="text-[10px] text-[#817A75] mt-0.5">Linked Debit: {s.linkedCustomerCode} ({s.linkedCustomerName})</p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'milkCategory',
+      header: 'Category / Qty',
+      render: (s) => (
+        <div className="text-xs">
+          <span className="font-bold">{s.milkCategory}</span> • {Number(s.quantityLiters).toFixed(2)} L
+          {s.fatPercentage != null && (
+            <p className="text-[10px] text-[#817A75]">
+              Fat {Number(s.fatPercentage).toFixed(1)}% {s.snfPercentage != null ? `/ SNF ${Number(s.snfPercentage).toFixed(1)}%` : ''}
+            </p>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'totalAmount',
+      header: 'Sale Rate / Debit Value',
+      render: (s) => (
+        <div>
+          <span className="font-black text-xs text-rose-600">₹{Number(s.totalAmount).toFixed(2)}</span>
+          <p className="text-[10px] text-[#817A75]">@ ₹{Number(s.appliedRatePerLiter).toFixed(2)}/L</p>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Ledger Status',
+      render: (s) => <ClayBadge variant="approved">{s.transactionStatus}</ClayBadge>,
+    },
+  ]
+
   return (
     <div className="space-y-6 text-left">
       {/* Header */}
@@ -185,11 +257,30 @@ export const MilkCollectionRegister: React.FC = () => {
         <div>
           <div className="flex items-center gap-2">
             <Droplet size={28} className="text-[#FF6A00]" />
-            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Milk Collection Register</h1>
+            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Milk Collection & Sales Register</h1>
           </div>
           <p className="text-xs text-[#817A75] mt-1 font-medium">
-            Granular milk intake records, automated rate calculations, and controlled non-destructive adjustments.
+            Granular farmer procurement intake with sensor provenance and separate Dairy Milk Sales via Debit RFID cards.
           </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <ClayButton
+            variant={activeRegisterTab === 'INTAKE' ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => setActiveRegisterTab('INTAKE')}
+            leftIcon={<Droplet size={14} />}
+          >
+            Farmer Procurement
+          </ClayButton>
+          <ClayButton
+            variant={activeRegisterTab === 'DAIRY_SALES' ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => setActiveRegisterTab('DAIRY_SALES')}
+            leftIcon={<ShoppingBag size={14} />}
+          >
+            Dairy Sales / RFID Debit
+          </ClayButton>
         </div>
       </div>
 
@@ -249,16 +340,29 @@ export const MilkCollectionRegister: React.FC = () => {
       </ClayCard>
 
       {/* Register Table */}
-      <ClayCard className="!p-0 overflow-hidden">
-        <ClayTable
-          columns={columns}
-          data={filteredTransactions}
-          keyExtractor={(t) => t.id}
-          isLoading={isLoading}
-          emptyMessage="No collection transactions found"
-          emptySubtext="Intake transactions from smart kiosks will populate this register."
-        />
-      </ClayCard>
+      {activeRegisterTab === 'INTAKE' ? (
+        <ClayCard className="!p-0 overflow-hidden">
+          <ClayTable
+            columns={columns}
+            data={filteredTransactions}
+            keyExtractor={(t) => t.id}
+            isLoading={isLoading}
+            emptyMessage="No collection transactions found"
+            emptySubtext="Intake transactions from smart kiosks will populate this register."
+          />
+        </ClayCard>
+      ) : (
+        <ClayCard className="!p-0 overflow-hidden">
+          <ClayTable
+            columns={salesColumns}
+            data={dairySales}
+            keyExtractor={(s) => s.id}
+            isLoading={isSalesLoading}
+            emptyMessage="No dairy milk debit sales recorded yet"
+            emptySubtext="Scan a Special Dairy Milk Debit RFID card at a collection kiosk to record outward dairy milk sales."
+          />
+        </ClayCard>
+      )}
 
       {/* Transaction Receipt Modal */}
       {selectedTxn && (
@@ -288,9 +392,11 @@ export const MilkCollectionRegister: React.FC = () => {
                   </p>
                 </div>
                 <div>
-                  <span className="text-[#817A75]">Fat / SNF %:</span>
+                  <span className="text-[#817A75]">Fat / SNF / CLR:</span>
                   <p className="font-bold text-[#211B18] mt-0.5">
                     {selectedTxn.fatPercentage.toFixed(1)}% / {selectedTxn.snfPercentage.toFixed(1)}%
+                    {selectedTxn.clrDensity != null ? ` / CLR ${Number(selectedTxn.clrDensity).toFixed(1)}` : ''}
+                    {selectedTxn.temperatureCelsius != null ? ` (${Number(selectedTxn.temperatureCelsius).toFixed(1)}°C)` : ''}
                   </p>
                 </div>
                 <div>
@@ -299,6 +405,26 @@ export const MilkCollectionRegister: React.FC = () => {
                     ₹{selectedTxn.appliedRatePerLiter.toFixed(2)}/L
                   </p>
                 </div>
+                <div className="col-span-2 grid grid-cols-2 gap-2 pt-2 border-t border-[#F1E7E0]/60 text-[11px]">
+                  <div>
+                    <span className="text-[#817A75]">Measurement Sources:</span>
+                    <p className="font-mono font-semibold text-[#211B18]">
+                      Wt: {selectedTxn.weightSource || 'MANUAL'} • Fat: {selectedTxn.fatSource || 'MANUAL'} • SNF: {selectedTxn.snfSource || 'MANUAL'}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[#817A75]">Capture vs Server Sync:</span>
+                    <p className="font-mono text-[#211B18]">
+                      Dev: {selectedTxn.deviceCapturedAt ? new Date(selectedTxn.deviceCapturedAt).toLocaleString() : '—'}
+                      {selectedTxn.serverReceivedAt ? ` | Srv: ${new Date(selectedTxn.serverReceivedAt).toLocaleString()}` : ''}
+                    </p>
+                  </div>
+                </div>
+                {selectedTxn.manualOverride && (
+                  <div className="col-span-2 p-2 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900">
+                    <strong>Manual Override Logged:</strong> {selectedTxn.overrideReason || 'Operator overrode hardware reading'}
+                  </div>
+                )}
                 <div className="col-span-2 pt-2 border-t border-[#F1E7E0]/60 flex items-center justify-between">
                   <span className="font-bold text-sm text-[#211B18]">Total Value Credited:</span>
                   <span className="font-black text-lg text-[#FF6A00]">

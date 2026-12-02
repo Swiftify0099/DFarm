@@ -24,14 +24,14 @@ export const MachineHealthBar: React.FC = () => {
       name: 'Camera (YuNet)',
       icon: Camera,
       connected: camera?.status === 'CONNECTED',
-      detail: camera?.status === 'CONNECTED' ? 'Ready' : 'Not Connected',
+      detail: camera?.status === 'CONNECTED' ? 'Ready' : camera?.status === 'ERROR' ? 'Init Failed' : 'Not Connected',
     },
     {
       id: 'sface',
       name: 'SFace INT8',
       icon: Cpu,
       connected: faceModel?.status === 'CONNECTED',
-      detail: faceModel?.status === 'CONNECTED' ? 'Loaded' : 'Not Loaded',
+      detail: faceModel?.status === 'CONNECTED' ? 'Loaded' : faceModel?.status === 'ERROR' ? 'Model Failed' : 'Not Loaded',
     },
     {
       id: 'rfid',

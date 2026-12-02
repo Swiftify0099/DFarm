@@ -37,6 +37,47 @@ export interface DairyProfile {
 }
 
 // 2. Authentication & Admin Operator
+export type AdminStaffRole =
+  | 'PRIMARY_DAIRY_ADMIN'
+  | 'DAIRY_ADMIN'
+  | 'CENTER_MANAGER'
+  | 'REGISTRATION_OFFICER'
+  | 'SUPERVISOR'
+  | 'SHIFT_SUPERVISOR'
+  | 'COLLECTION_OPERATOR'
+  | 'ACCOUNTANT'
+  | 'INVENTORY_MANAGER'
+
+export interface DairyAmcEntitlement {
+  dairyId: string
+  subscriptionId?: string | null
+  planId?: string | null
+  planName?: string | null
+  amcStatus:
+    | 'ACTIVE'
+    | 'RENEWAL_DUE'
+    | 'GRACE_PERIOD'
+    | 'EXPIRED'
+    | 'SUSPENDED'
+    | 'PENDING_PAYMENT'
+    | 'CANCELLED'
+    | 'NONE'
+  expiryDate?: string | null
+  graceUntilDate?: string | null
+  daysRemaining: number | null
+  daysInGraceRemaining: number | null
+  collectionAccess: 'FULL' | 'WARN' | 'READ_ONLY' | 'BLOCKED'
+  dairyAdminAccess: 'FULL' | 'WARN' | 'READ_ONLY' | 'BLOCKED'
+  warningBanner?: string | null
+  suspensionReason?: string | null
+  policy?: {
+    gracePeriodDays: number
+    renewalWarningDays: number
+    collectionExpiryPolicy: string
+    dairyAdminExpiryPolicy: string
+  }
+}
+
 export interface DairyAdminUser {
   id: string
   mobileNumber: string
@@ -45,8 +86,10 @@ export interface DairyAdminUser {
   dairyName: string
   dairyCode: string
   isPrimaryAdmin: boolean
-  role: 'PRIMARY_DAIRY_ADMIN' | 'SHIFT_SUPERVISOR' | 'COLLECTION_OPERATOR' | 'ACCOUNTANT'
+  role: AdminStaffRole
   permissions: Permission[]
+  timezone?: string
+  amcEntitlement?: DairyAmcEntitlement
   lastLoginAt: string
   sessionToken: string
 }
@@ -60,6 +103,13 @@ export type Permission =
   | 'MANAGE_COLLECTIONS'
   | 'PERFORM_ADJUSTMENTS'
   | 'MANAGE_RATE_CHARTS'
+  | 'VIEW_RATE_CHARTS'
+  | 'CREATE_RATE_CHART'
+  | 'EDIT_RATE_CHART'
+  | 'SUBMIT_RATE_CHART'
+  | 'APPROVE_RATE_CHART'
+  | 'PUBLISH_RATE_CHART'
+  | 'MANAGE_RATE_CHART_PERMISSIONS'
   | 'VIEW_LEDGER'
   | 'PERFORM_LEDGER_ADJUSTMENT'
   | 'GENERATE_BILLS'
@@ -71,6 +121,7 @@ export type Permission =
   | 'MANAGE_DEVICES'
   | 'MANAGE_STAFF'
   | 'VIEW_AUDIT_LOGS'
+  | (string & {})
 
 // 3. Customer & Registration
 export interface Customer {
@@ -248,6 +299,16 @@ export interface MilkCollectionTransaction {
   operatorId: string
   status: 'CONFIRMED' | 'ADJUSTED' | 'FLAGGED'
   syncState: 'SYNCED' | 'OFFLINE_SYNCED' | 'PENDING'
+  clrDensity?: number | null
+  temperatureCelsius?: number | null
+  weightSource?: string
+  fatSource?: string
+  snfSource?: string
+  clrSource?: string
+  manualOverride?: boolean
+  overrideReason?: string | null
+  deviceCapturedAt?: string | null
+  serverReceivedAt?: string | null
   adjustment?: {
     adjustedAt: string
     adjustedBy: string
@@ -289,11 +350,14 @@ export interface RateChartCell {
 
 export interface MilkRateChart {
   id: string
+  chartId?: string
+  versionId?: string | null
   dairyId: string
   title: string
   milkCategory: MilkCategory
   version: number
-  status: 'DRAFT' | 'PENDING_APPROVAL' | 'ACTIVE' | 'ARCHIVED'
+  status: 'DRAFT' | 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'ACTIVE' | 'PUBLISHED' | 'REJECTED' | 'ARCHIVED'
+  lifecycleStatus?: string
   effectiveDate: string
   baseRatePerLiter: number | null
   baseFat?: number | null
@@ -309,6 +373,12 @@ export interface MilkRateChart {
   rateMatrix: RateChartCell[]
   createdAt: string
   createdBy: string
+  submittedBy?: string | null
+  submittedAt?: string | null
+  approvedBy?: string | null
+  approvedAt?: string | null
+  publishedBy?: string | null
+  publishedAt?: string | null
   activatedAt?: string
   activatedBy?: string
   changeNotes: string
@@ -595,13 +665,146 @@ export interface CollectionDevice {
 }
 
 // 15. Staff & Operator Access
+export interface StaffPermissionOverride {
+  permissionKey: string
+  grantType: 'GRANT' | 'REVOKE'
+  reason?: string | null
+  expiresAt?: string | null
+  updatedAt?: string
+}
+
+export interface StaffPermissionCatalogItem {
+  key: string
+  label: string
+  category: string
+  description: string
+}
+
+export interface StaffPermissionAuditEntry {
+  id: string
+  target_user_id: string
+  target_user_name?: string
+  actor_user_id: string
+  actor_user_name?: string
+  permission_key: string
+  grant_type: string
+  reason?: string | null
+  expires_at?: string | null
+  created_at: string
+}
+
+export interface DairyDebitCardRecord {
+  id: string
+  organizationId: string
+  cardUid: string
+  cardType: string
+  cardPurpose: 'DAIRY_MILK_DEBIT'
+  status: 'ACTIVE' | 'BLOCKED' | 'REVOKED' | 'LOST'
+  assignedCenterId?: string | null
+  assignedCenterName?: string | null
+  issuedLabel: string
+  holderName?: string | null
+  linkedCustomerId?: string | null
+  linkedCustomerCode?: string | null
+  linkedCustomerName?: string | null
+  maxDailyLiters?: number | null
+  issuedAt: string
+  revokedAt?: string | null
+  revocationReason?: string | null
+}
+
+export interface RfidAuditEntry {
+  id: string
+  rfid_card_id?: string | null
+  card_uid: string
+  action: string
+  actor_id?: string | null
+  actor_name?: string | null
+  reason?: string | null
+  created_at: string
+}
+
+export interface DairySalesRateConfig {
+  id?: string
+  organizationId: string
+  centerId?: string | null
+  milkCategory: MilkCategory
+  pricingMode: 'FLAT_PER_LITER' | 'QUALITY_FORMULA'
+  ratePerLiter: number
+  fatFactor?: number
+  snfFactor?: number
+  effectiveFrom: string
+  versionNumber?: number
+  isActive: boolean
+}
+
+export interface DairyMilkSaleRecord {
+  id: string
+  saleCode: string
+  cardUid: string
+  issuedLabel?: string
+  holderName?: string | null
+  linkedCustomerId?: string | null
+  linkedCustomerCode?: string | null
+  linkedCustomerName?: string | null
+  milkCategory: MilkCategory
+  quantityLiters: number
+  fatPercentage?: number | null
+  snfPercentage?: number | null
+  clrDensity?: number | null
+  appliedRatePerLiter: number
+  totalAmount: number
+  businessDate: string
+  shift: ShiftType
+  deviceCapturedAt?: string | null
+  serverReceivedAt?: string | null
+  weightSource?: string | null
+  fatSource?: string | null
+  snfSource?: string | null
+  transactionStatus: string
+}
+
+export interface SnfFormulaConfig {
+  id?: string
+  organizationId: string
+  centerId?: string | null
+  formulaName: string
+  clrDivisor: number
+  fatCoefficient: number
+  constantOffset: number
+  referenceTempC: number
+  tempCorrectionPerC: number
+  enableTempCorrection: boolean
+  minValidClr: number
+  maxValidClr: number
+  versionNumber: number
+  isActive: boolean
+  updatedAt?: string
+}
+
+export interface ProvisionalConflictRecord {
+  id: string
+  center_id: string
+  provisional_client_uuid: string
+  resolved_customer_id?: string | null
+  reconciliation_status: string
+  normalized_mobile_number: string
+  conflict_reason?: string | null
+  submitted_payload?: any
+  device_id?: string | null
+  created_at: string
+  reconciled_at?: string | null
+}
+
 export interface StaffMember {
   id: string
   dairyId: string
   fullName: string
   mobileNumber: string
-  role: 'PRIMARY_DAIRY_ADMIN' | 'SHIFT_SUPERVISOR' | 'COLLECTION_OPERATOR' | 'ACCOUNTANT'
+  role: AdminStaffRole
   permissions: Permission[]
+  roleDefaultPermissions?: string[]
+  permissionOverrides?: StaffPermissionOverride[]
   isActive: boolean
   createdAt: string
   lastActiveAt?: string

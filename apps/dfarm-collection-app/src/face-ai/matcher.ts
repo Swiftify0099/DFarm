@@ -1,7 +1,7 @@
 // DFarm Collection App — Dairy-Scoped Face Biometric Matcher
-// Strict Tenant Isolation: Only matches templates belonging to the active dairy
+// Strict Tenant & Center Isolation: Fails closed when dairy/center/model/customer state is unverified
 
-import { computeCosineSimilarity } from './preprocessor'
+import { computeCosineSimilarity, isFiniteEmbedding } from './preprocessor'
 import { FACE_MODEL_MANIFEST } from './manifest'
 import type { CustomerIdentity } from '@/types'
 
@@ -9,10 +9,14 @@ export interface EnrolledFaceTemplate {
   templateId: string
   customerId: string
   dairyId: string
+  centerId?: string | null
   farmerCode: string
   fullName: string
+  modelName?: string
+  modelVersion?: string
+  threshold?: number
   embedding: number[] // 128-D Float32 vector
-  status: 'ACTIVE' | 'PENDING' | 'REVOKED'
+  status: 'ACTIVE' | 'PENDING' | 'REVOKED' | 'SUPERSEDED'
 }
 
 export interface MatchResult {
@@ -24,7 +28,10 @@ export interface MatchResult {
   rejectionReason?:
     | 'NO_MATCH_BELOW_THRESHOLD'
     | 'CROSS_DAIRY_BLOCKED'
+    | 'CENTER_MISMATCH'
     | 'INACTIVE_TEMPLATE'
+    | 'INCOMPATIBLE_MODEL'
+    | 'CUSTOMER_NOT_ACTIVE'
     | 'NO_TEMPLATES'
     | 'INVALID_PROBE_EMBEDDING_SHAPE'
     | 'AMBIGUOUS_SEPARATION_BELOW_MARGIN'
@@ -32,21 +39,34 @@ export interface MatchResult {
 
 export class DairyFaceMatcher {
   /**
-   * Match a probe embedding against dairy-scoped enrolled face templates.
+   * Match a probe embedding against dairy- and center-scoped enrolled face templates.
    * STRICT ENFORCEMENT:
-   * 1. Only templates with matching activeDairyId are evaluated.
-   * 2. Only ACTIVE templates are evaluated (excludes PENDING, REVOKED).
-   * 3. Similarity must be >= 0.363 (calibrated threshold).
-   * 4. Returns top matching customer or unknown result.
+   * 1. Valid activeDairyId is mandatory (cross-dairy matching is impossible).
+   * 2. Center-restricted stations match only templates from that permitted centerId.
+   * 3. Only ACTIVE templates with valid finite 128-D SFace vectors are evaluated.
+   * 4. Matched customer MUST exist in the active authorized local customer directory and be ACTIVE.
+   * 5. Never fabricates a customer record from template metadata alone.
    */
   public static match(
     probeEmbedding: number[],
     activeDairyId: string,
     enrolledTemplates: EnrolledFaceTemplate[],
     customersMap: Map<string, CustomerIdentity>,
-    threshold: number = FACE_MODEL_MANIFEST.recognizer.recommendedThreshold
+    threshold: number = FACE_MODEL_MANIFEST.recognizer.recommendedThreshold,
+    options?: { activeCenterId?: string | null }
   ): MatchResult {
-    if (!probeEmbedding || probeEmbedding.length !== 128) {
+    if (!activeDairyId || !activeDairyId.trim()) {
+      return {
+        isMatch: false,
+        matchedCustomer: null,
+        confidenceScore: 0,
+        similarity: 0,
+        threshold,
+        rejectionReason: 'CROSS_DAIRY_BLOCKED',
+      }
+    }
+
+    if (!isFiniteEmbedding(probeEmbedding) || probeEmbedding.length !== FACE_MODEL_MANIFEST.recognizer.embeddingDimension) {
       return {
         isMatch: false,
         matchedCustomer: null,
@@ -57,14 +77,22 @@ export class DairyFaceMatcher {
       }
     }
 
-    // 1. Filter templates strictly to the active dairy tenant & active status
-    const dairyTemplates = enrolledTemplates.filter(
-      (t) =>
-        (!t.dairyId || !activeDairyId || t.dairyId.toLowerCase() === activeDairyId.toLowerCase()) &&
-        t.status === 'ACTIVE'
-    )
+    const normDairy = activeDairyId.trim().toLowerCase()
+    const normCenter = options?.activeCenterId?.trim().toLowerCase() || null
 
-    if (dairyTemplates.length === 0) {
+    // 1. Filter templates strictly to exact active dairy, center, status & compatible vector
+    const eligibleTemplates = enrolledTemplates.filter((t) => {
+      if (!t.dairyId || t.dairyId.trim().toLowerCase() !== normDairy) return false
+      if (t.status !== 'ACTIVE') return false
+      if (normCenter && t.centerId && t.centerId.trim().toLowerCase() !== normCenter) return false
+      if (t.modelVersion && t.modelVersion !== FACE_MODEL_MANIFEST.recognizer.version && !t.modelVersion.toLowerCase().includes('sface')) {
+        return false
+      }
+      if (!isFiniteEmbedding(t.embedding) || t.embedding.length !== FACE_MODEL_MANIFEST.recognizer.embeddingDimension) return false
+      return true
+    })
+
+    if (eligibleTemplates.length === 0) {
       return {
         isMatch: false,
         matchedCustomer: null,
@@ -80,17 +108,9 @@ export class DairyFaceMatcher {
     let secondBestSimilarity = -1
     let secondBestTemplate: EnrolledFaceTemplate | null = null
 
-    for (const tmpl of dairyTemplates) {
-      // Security check: Never match a template from another dairy
-      if (
-        tmpl.dairyId &&
-        activeDairyId &&
-        tmpl.dairyId.toLowerCase() !== activeDairyId.toLowerCase()
-      ) {
-        continue
-      }
-
+    for (const tmpl of eligibleTemplates) {
       const sim = computeCosineSimilarity(probeEmbedding, tmpl.embedding)
+      if (!Number.isFinite(sim)) continue
       if (sim > bestSimilarity) {
         secondBestSimilarity = bestSimilarity
         secondBestTemplate = bestTemplate
@@ -102,58 +122,94 @@ export class DairyFaceMatcher {
       }
     }
 
-    if (bestTemplate && bestSimilarity >= threshold) {
-      // Strict 1:N Candidate Separation Check:
-      // If top two candidates both pass threshold and delta < 0.05, identity is ambiguous
-      if (secondBestTemplate && secondBestSimilarity >= threshold && (bestSimilarity - secondBestSimilarity) < 0.05) {
+    const effectiveThreshold = bestTemplate?.threshold && bestTemplate.threshold >= 0.3 ? bestTemplate.threshold : threshold
+
+    if (bestTemplate && bestSimilarity >= effectiveThreshold) {
+      // Strict 1:N candidate separation margin check
+      if (
+        secondBestTemplate &&
+        secondBestSimilarity >= effectiveThreshold &&
+        bestSimilarity - secondBestSimilarity < 0.05
+      ) {
         return {
           isMatch: false,
           matchedCustomer: null,
           confidenceScore: Math.min(
             99.9,
-            Number((((bestSimilarity - threshold) / (1.0 - threshold)) * 30 + 70).toFixed(1))
+            Number((((bestSimilarity - effectiveThreshold) / (1.0 - effectiveThreshold)) * 30 + 70).toFixed(1))
           ),
           similarity: Number(bestSimilarity.toFixed(4)),
-          threshold,
+          threshold: effectiveThreshold,
           rejectionReason: 'AMBIGUOUS_SEPARATION_BELOW_MARGIN',
         }
       }
 
-      // Find customer record or synthesize from verified enrolled template metadata
-      const customer = customersMap.get(bestTemplate.customerId) || {
-        id: bestTemplate.customerId,
-        customerCode: bestTemplate.farmerCode,
-        farmerCode: bestTemplate.farmerCode,
-        fullName: bestTemplate.fullName,
-        mobileNumber: '',
-        village: '',
-        preferredCategory: 'COW' as const,
-        permittedCategories: ['COW' as const],
-        dairyId: bestTemplate.dairyId || activeDairyId,
-        status: 'ACTIVE' as const,
-        balanceDue: 0,
+      // Resolve ONLY against verified active local directory (never synthesize a fake customer)
+      const verifiedCustomer = customersMap.get(bestTemplate.customerId)
+      if (!verifiedCustomer) {
+        return {
+          isMatch: false,
+          matchedCustomer: null,
+          confidenceScore: 0,
+          similarity: Number(bestSimilarity.toFixed(4)),
+          threshold: effectiveThreshold,
+          rejectionReason: 'CUSTOMER_NOT_ACTIVE',
+        }
       }
-      // Convert cosine similarity to 0-100% confidence display
+      if (
+        !verifiedCustomer.dairyId ||
+        verifiedCustomer.dairyId.trim().toLowerCase() !== normDairy
+      ) {
+        return {
+          isMatch: false,
+          matchedCustomer: null,
+          confidenceScore: 0,
+          similarity: 0,
+          threshold: effectiveThreshold,
+          rejectionReason: 'CROSS_DAIRY_BLOCKED',
+        }
+      }
+      if (normCenter && verifiedCustomer.centerId && verifiedCustomer.centerId.trim().toLowerCase() !== normCenter) {
+        return {
+          isMatch: false,
+          matchedCustomer: null,
+          confidenceScore: 0,
+          similarity: 0,
+          threshold: effectiveThreshold,
+          rejectionReason: 'CENTER_MISMATCH',
+        }
+      }
+      if (verifiedCustomer.status !== 'ACTIVE') {
+        return {
+          isMatch: false,
+          matchedCustomer: null,
+          confidenceScore: 0,
+          similarity: Number(bestSimilarity.toFixed(4)),
+          threshold: effectiveThreshold,
+          rejectionReason: 'CUSTOMER_NOT_ACTIVE',
+        }
+      }
+
       const confidenceScore = Math.min(
         99.9,
-        Number((((bestSimilarity - threshold) / (1.0 - threshold)) * 30 + 70).toFixed(1))
+        Number((((bestSimilarity - effectiveThreshold) / (1.0 - effectiveThreshold)) * 30 + 70).toFixed(1))
       )
 
       return {
         isMatch: true,
-        matchedCustomer: customer,
+        matchedCustomer: verifiedCustomer,
         confidenceScore,
         similarity: Number(bestSimilarity.toFixed(4)),
-        threshold,
+        threshold: effectiveThreshold,
       }
     }
 
     return {
       isMatch: false,
       matchedCustomer: null,
-      confidenceScore: Math.max(0, Number((bestSimilarity * 50).toFixed(1))),
-      similarity: Number(bestSimilarity.toFixed(4)),
-      threshold,
+      confidenceScore: Math.max(0, Number((Math.max(0, bestSimilarity) * 50).toFixed(1))),
+      similarity: Number(Math.max(0, bestSimilarity).toFixed(4)),
+      threshold: effectiveThreshold,
       rejectionReason: 'NO_MATCH_BELOW_THRESHOLD',
     }
   }

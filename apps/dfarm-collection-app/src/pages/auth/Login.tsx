@@ -3,13 +3,13 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { ClayCard, ClayButton, ClayInput } from '@/components/ui'
 import { DfarmCollectionLogo } from '@/assets/illustrations'
-import { Phone, KeyRound, ShieldCheck, ArrowRight, UserCheck } from 'lucide-react'
+import { Phone, KeyRound, ShieldCheck, ArrowRight } from 'lucide-react'
 
 export const Login: React.FC = () => {
   const { requestOtp, loginWithOtp } = useAuth()
   const navigate = useNavigate()
 
-  const [mobileNumber, setMobileNumber] = useState('7755995615')
+  const [mobileNumber, setMobileNumber] = useState('')
   const [otpCode, setOtpCode] = useState('')
   const [step, setStep] = useState<'PHONE' | 'OTP'>('PHONE')
   const [previewOtp, setPreviewOtp] = useState<string | null>(null)
@@ -86,19 +86,8 @@ export const Login: React.FC = () => {
                   />
                 </div>
                 <p className="text-[11px] text-text-muted mt-1.5">
-                  Authorized mobile number registered with Dairy Admin.
+                  Authorized operator mobile number registered with your Dairy Admin.
                 </p>
-              </div>
-
-              {/* Authorized Operator Authority Banner */}
-              <div className="pt-2">
-                <div className="p-3 rounded-xl border border-border-subtle bg-peach/30 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="font-bold text-text-primary">Pankaj Popat Yewale</span>
-                    <span className="text-text-muted block text-[10px]">+91 7755995615 • Super Administrator / Primary Operator</span>
-                  </div>
-                  <UserCheck className="w-4 h-4 text-primary-orange" />
-                </div>
               </div>
 
               {errorMessage && (

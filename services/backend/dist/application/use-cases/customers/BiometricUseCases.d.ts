@@ -7,14 +7,17 @@ export declare class GetFaceTemplatesUseCase {
         templateId: any;
         customerId: any;
         globalCustomerId: any;
+        centerId: any;
         farmerCode: any;
         fullName: any;
         modelName: any;
         modelVersion: any;
         modelVersionId: any;
-        dimension: any;
+        dimension: number;
         metric: any;
         threshold: number;
+        enrollmentStatus: string;
+        updatedAt: any;
         encryptedPayload: {
             encryptedData: any;
             iv: any;

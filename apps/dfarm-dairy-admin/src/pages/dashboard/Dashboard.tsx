@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
-import { useAuth } from '@/context/AuthContext'
+import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import { useNavigate } from 'react-router-dom'
 import { useDairyAdminRealtimeEvents } from '@/hooks/useDairyAdminRealtimeEvents'
 import {
@@ -49,10 +49,10 @@ import type {
 
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate()
-  const { user } = useAuth()
+  const { user, timezone, serverBusinessDate } = useAuth()
 
   const [selectedCenterId, setSelectedCenterId] = useState<string>('ALL')
-  const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().split('T')[0])
+  const [selectedDate, setSelectedDate] = useState<string>(() => serverBusinessDate || formatDateInTz(new Date(), timezone))
 
   // Realtime SSE event subscription with automatic cache invalidation
   const {

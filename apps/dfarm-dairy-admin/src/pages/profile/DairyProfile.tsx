@@ -1,106 +1,390 @@
-import React from 'react'
+import React, { useState, useEffect } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
+import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import {
   ClayCard,
   ClayBadge,
+  ClayButton,
+  ClayInput,
+  ClaySelect,
+  ClayAlert,
 } from '@/components/ui'
 import { DfarmLogo, CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { Building2, Phone, Mail, Clock, ShieldCheck, Calendar } from 'lucide-react'
+import { Building2, Phone, Mail, ShieldCheck, Calendar, Sliders, DollarSign, Save, CheckCircle2 } from 'lucide-react'
+
+const TIMEZONE_OPTIONS = [
+  { label: 'India Standard Time (Asia/Kolkata)', value: 'Asia/Kolkata' },
+  { label: 'Nepal Time (Asia/Kathmandu)', value: 'Asia/Kathmandu' },
+  { label: 'Sri Lanka Time (Asia/Colombo)', value: 'Asia/Colombo' },
+  { label: 'UTC (Coordinated Universal Time)', value: 'UTC' },
+]
 
 export const DairyProfilePage: React.FC = () => {
-  const currentUser = api.auth.getCurrentUser()
+  const queryClient = useQueryClient()
+  const { user, amcEntitlement, timezone, refreshSession } = useAuth()
+  const dairyId = user?.dairyId || ''
 
-  const dairyName = currentUser?.dairyName || 'DFarm Cooperative Society'
-  const dairyCode = currentUser?.dairyCode || 'SKDS-01'
-  const primaryPhone = currentUser?.mobileNumber || '7755995615'
-  const email = `${dairyCode.toLowerCase()}@dfarm.in`
+  const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES'>('PROFILE')
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+
+  const { data: liveProfile } = useQuery({
+    queryKey: ['dairyProfileConfig', dairyId],
+    queryFn: () => api.dairyConfig.getProfile(dairyId),
+    enabled: Boolean(dairyId),
+  })
+
+  const { data: liveEntitlement } = useQuery({
+    queryKey: ['dairyAmcEntitlement', dairyId],
+    queryFn: () => api.dairyConfig.getEntitlement(dairyId),
+    enabled: Boolean(dairyId),
+  })
+
+  const { data: snfData } = useQuery({
+    queryKey: ['dairySnfFormula', dairyId],
+    queryFn: () => api.snfFormula.get(true),
+    enabled: Boolean(dairyId),
+  })
+
+  const { data: salesRatesData } = useQuery({
+    queryKey: ['dairySalesRates', dairyId],
+    queryFn: () => api.sales.getRates(true),
+    enabled: Boolean(dairyId),
+  })
+
+  // Profile / Timezone State
+  const [dairyNameInput, setDairyNameInput] = useState('')
+  const [phoneInput, setPhoneInput] = useState('')
+  const [emailInput, setEmailInput] = useState('')
+  const [tzInput, setTzInput] = useState(timezone || 'Asia/Kolkata')
+
+  useEffect(() => {
+    setDairyNameInput(liveProfile?.name || user?.dairyName || '')
+    setPhoneInput(liveProfile?.contact?.businessPhone || user?.mobileNumber || '')
+    setEmailInput(liveProfile?.contact?.businessEmail || '')
+    setTzInput(liveProfile?.timezone || user?.timezone || 'Asia/Kolkata')
+  }, [liveProfile, user])
+
+  // SNF Formula State
+  const [formulaName, setFormulaName] = useState('Standard Richmond Modified (IS 10083)')
+  const [clrDivisor, setClrDivisor] = useState('4.0')
+  const [fatCoeff, setFatCoeff] = useState('0.21')
+  const [constOffset, setConstOffset] = useState('0.36')
+  const [enableTempCorr, setEnableTempCorr] = useState(false)
+  const [refTempC, setRefTempC] = useState('27.0')
+  const [tempCorrPerC, setTempCorrPerC] = useState('0.2')
+  const [minValidClr, setMinValidClr] = useState('18.0')
+  const [maxValidClr, setMaxValidClr] = useState('38.0')
+
+  useEffect(() => {
+    if (snfData?.active) {
+      setFormulaName(snfData.active.formulaName || 'Standard Richmond Modified')
+      setClrDivisor(String(snfData.active.clrDivisor ?? 4.0))
+      setFatCoeff(String(snfData.active.fatCoefficient ?? 0.21))
+      setConstOffset(String(snfData.active.constantOffset ?? 0.36))
+      setEnableTempCorr(Boolean(snfData.active.enableTempCorrection))
+      setRefTempC(String(snfData.active.referenceTempC ?? 27.0))
+      setTempCorrPerC(String(snfData.active.tempCorrectionPerC ?? 0.2))
+      setMinValidClr(String(snfData.active.minValidClr ?? 18.0))
+      setMaxValidClr(String(snfData.active.maxValidClr ?? 38.0))
+    }
+  }, [snfData])
+
+  // Sales Rate State
+  const [saleCategory, setSaleCategory] = useState<'COW' | 'BUFFALO'>('COW')
+  const [salePricingMode, setSalePricingMode] = useState<'FLAT_PER_LITER' | 'QUALITY_FORMULA'>('FLAT_PER_LITER')
+  const [saleRatePerLiter, setSaleRatePerLiter] = useState('')
+  const [saleEffectiveFrom, setSaleEffectiveFrom] = useState(() => formatDateInTz(new Date(), timezone))
+
+  const updateProfileMutation = useMutation({
+    mutationFn: () =>
+      api.dairyConfig.updateConfig(dairyId, {
+        name: dairyNameInput.trim(),
+        businessPhone: phoneInput.trim(),
+        businessEmail: emailInput.trim() || undefined,
+        timezone: tzInput,
+      }),
+    onSuccess: async () => {
+      queryClient.invalidateQueries({ queryKey: ['dairyProfileConfig', dairyId] })
+      await refreshSession()
+      setNotice({ type: 'success', message: `Dairy profile and timezone (${tzInput}) persisted across control-plane and tenant databases.` })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Failed saving dairy config' }),
+  })
+
+  const updateSnfMutation = useMutation({
+    mutationFn: () =>
+      api.snfFormula.update({
+        formulaName: formulaName.trim(),
+        clrDivisor: Number(clrDivisor),
+        fatCoefficient: Number(fatCoeff),
+        constantOffset: Number(constOffset),
+        enableTempCorrection: enableTempCorr,
+        referenceTempC: Number(refTempC),
+        tempCorrectionPerC: Number(tempCorrPerC),
+        minValidClr: Number(minValidClr),
+        maxValidClr: Number(maxValidClr),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['dairySnfFormula', dairyId] })
+      setNotice({ type: 'success', message: 'SNF derivation formula updated cleanly. Kiosks will sync on next handshake.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Failed updating SNF formula' }),
+  })
+
+  const saveSaleRateMutation = useMutation({
+    mutationFn: () =>
+      api.sales.upsertRate({
+        milkCategory: saleCategory,
+        pricingMode: salePricingMode,
+        ratePerLiter: Number(saleRatePerLiter),
+        effectiveFrom: saleEffectiveFrom,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['dairySalesRates', dairyId] })
+      setSaleRatePerLiter('')
+      setNotice({ type: 'success', message: `${saleCategory} outward dairy sale rate updated.` })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Failed saving dairy sales rate' }),
+  })
+
+  const entitlement = liveEntitlement || amcEntitlement
 
   return (
     <div className="space-y-6 text-left">
-      {/* Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <Building2 size={28} className="text-[#FF6A00]" />
-          <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Dairy Business Profile</h1>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Building2 size={28} className="text-[#FF6A00]" />
+            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Dairy Profile, SNF & Sales Config</h1>
+          </div>
+          <p className="text-xs text-[#817A75] mt-1 font-medium">
+            Manage persistent dairy settings, authoritative timezone ({tzInput}), SNF derivation formula, and outward sale prices.
+          </p>
         </div>
-        <p className="text-xs text-[#817A75] mt-1 font-medium">
-          Isolated tenant profile, registration coordinates, operating shift windows, and cooperative governance.
-        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <ClayButton variant={activeTab === 'PROFILE' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('PROFILE')} leftIcon={<Building2 size={14} />}>
+            Profile & AMC
+          </ClayButton>
+          <ClayButton variant={activeTab === 'SNF' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('SNF')} leftIcon={<Sliders size={14} />}>
+            SNF Formula Config
+          </ClayButton>
+          <ClayButton variant={activeTab === 'SALES_RATES' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('SALES_RATES')} leftIcon={<DollarSign size={14} />}>
+            Dairy Sales Rates
+          </ClayButton>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Left Column: Tenant Identity */}
-        <ClayCard className="md:col-span-1 text-center flex flex-col items-center !p-6 bg-gradient-to-b from-white to-[#FFF5EE]">
-          <DfarmLogo size={64} className="mb-3" />
-          <h2 className="text-xl font-black text-[#211B18] tracking-tight">{dairyName}</h2>
-          <ClayBadge variant="cow" className="mt-2 text-xs">
-            {dairyCode}
-          </ClayBadge>
-          <p className="text-xs text-[#817A75] mt-2">
-            Admin: <span className="font-bold text-[#211B18]">{currentUser?.fullName || 'Primary Administrator'}</span>
-          </p>
+      {notice && (
+        <ClayAlert
+          type={notice.type}
+          message={notice.message}
+          action={
+            <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
+              Dismiss
+            </button>
+          }
+        />
+      )}
 
-          <div className="w-full mt-6 pt-6 border-t border-[#F1E7E0] space-y-2.5 text-xs text-left">
-            <div className="flex items-center gap-2 text-[#817A75]">
-              <ShieldCheck size={16} className="text-[#FF6A00] shrink-0" />
-              <span>Subscription: <strong className="text-[#211B18]">ENTERPRISE_DAIRY</strong></span>
-            </div>
-            <div className="flex items-center gap-2 text-[#817A75]">
-              <Phone size={16} className="text-[#FF6A00] shrink-0" />
-              <span>+91 {primaryPhone}</span>
-            </div>
-            <div className="flex items-center gap-2 text-[#817A75]">
-              <Mail size={16} className="text-[#FF6A00] shrink-0" />
-              <span>{email}</span>
-            </div>
-          </div>
-        </ClayCard>
+      {activeTab === 'PROFILE' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <ClayCard className="md:col-span-1 text-center flex flex-col items-center !p-6 bg-gradient-to-b from-white to-[#FFF5EE]">
+            <DfarmLogo size={64} className="mb-3" />
+            <h2 className="text-xl font-black text-[#211B18] tracking-tight">{dairyNameInput || user?.dairyName}</h2>
+            <ClayBadge variant="cow" className="mt-2 text-xs">
+              {user?.dairyCode || 'DAIRY'}
+            </ClayBadge>
+            <p className="text-xs text-[#817A75] mt-2">
+              Admin: <span className="font-bold text-[#211B18]">{user?.fullName || 'Dairy Administrator'}</span>
+            </p>
 
-        {/* Right Column: Operational Rules & Shift Timings */}
-        <div className="md:col-span-2 space-y-6">
-          <ClayCard>
-            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0] mb-4">
-              Daily Operational Shift Timings & Rules
+            <div className="w-full mt-6 pt-6 border-t border-[#F1E7E0] space-y-2.5 text-xs text-left">
+              <div className="flex items-center justify-between text-[#817A75]">
+                <span className="flex items-center gap-1.5"><ShieldCheck size={16} className="text-[#FF6A00]" /> AMC Status:</span>
+                <ClayBadge variant={entitlement?.amcStatus === 'ACTIVE' ? 'approved' : 'pending'}>
+                  {entitlement?.amcStatus || 'UNKNOWN'}
+                </ClayBadge>
+              </div>
+              {entitlement?.expiryDate && (
+                <div className="flex items-center justify-between text-[#817A75]">
+                  <span>Expiry Date:</span>
+                  <span className="font-mono font-bold text-[#211B18]">{entitlement.expiryDate}</span>
+                </div>
+              )}
+              <div className="flex items-center gap-2 text-[#817A75]">
+                <Phone size={15} className="text-[#FF6A00] shrink-0" />
+                <span>+91 {phoneInput}</span>
+              </div>
+              {emailInput && (
+                <div className="flex items-center gap-2 text-[#817A75]">
+                  <Mail size={15} className="text-[#FF6A00] shrink-0" />
+                  <span>{emailInput}</span>
+                </div>
+              )}
+            </div>
+          </ClayCard>
+
+          <ClayCard className="md:col-span-2 space-y-4">
+            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0]">
+              Persistent Dairy Settings & Business Timezone
             </h3>
-            <div className="grid grid-cols-2 gap-4 text-xs">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <div className="flex items-center gap-1.5 font-bold text-[#FF6A00] mb-1">
-                  <Clock size={14} />
-                  <span>Morning Shift Window</span>
-                </div>
-                <p className="font-mono font-bold text-sm text-[#211B18]">
-                  05:30 AM – 09:30 AM
-                </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                updateProfileMutation.mutate()
+              }}
+              className="space-y-4"
+            >
+              <ClayInput label="Dairy Cooperative Name" value={dairyNameInput} onChange={(e) => setDairyNameInput(e.target.value)} required />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <ClayInput label="Business Phone" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} />
+                <ClayInput label="Business Email" type="email" value={emailInput} onChange={(e) => setEmailInput(e.target.value)} />
               </div>
+              <ClaySelect label="Authoritative Operational Timezone *" value={tzInput} onChange={(e) => setTzInput(e.target.value)} options={TIMEZONE_OPTIONS} />
+              <div className="flex justify-end pt-2">
+                <ClayButton type="submit" variant="primary" size="md" isLoading={updateProfileMutation.isPending} leftIcon={<Save size={15} />}>
+                  Save Profile & Timezone
+                </ClayButton>
+              </div>
+            </form>
+          </ClayCard>
+        </div>
+      )}
 
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <div className="flex items-center gap-1.5 font-bold text-[#FF6A00] mb-1">
-                  <Clock size={14} />
-                  <span>Evening Shift Window</span>
-                </div>
-                <p className="font-mono font-bold text-sm text-[#211B18]">
-                  05:00 PM – 09:00 PM
-                </p>
+      {activeTab === 'SNF' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <ClayCard className="md:col-span-2 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-[#F1E7E0]">
+              <h3 className="text-sm font-bold text-[#211B18]">Configurable Dairy SNF Derivation Equation</h3>
+              <ClayBadge variant="approved">v{snfData?.active?.versionNumber || 1}</ClayBadge>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                updateSnfMutation.mutate()
+              }}
+              className="space-y-4 text-xs"
+            >
+              <ClayInput label="Formula Title" value={formulaName} onChange={(e) => setFormulaName(e.target.value)} required />
+              <div className="grid grid-cols-3 gap-3">
+                <ClayInput label="CLR Divisor" type="number" step="0.01" value={clrDivisor} onChange={(e) => setClrDivisor(e.target.value)} required />
+                <ClayInput label="Fat Coefficient" type="number" step="0.01" value={fatCoeff} onChange={(e) => setFatCoeff(e.target.value)} required />
+                <ClayInput label="Constant Offset" type="number" step="0.01" value={constOffset} onChange={(e) => setConstOffset(e.target.value)} required />
               </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <ClayInput label="Min Valid CLR" type="number" step="0.5" value={minValidClr} onChange={(e) => setMinValidClr(e.target.value)} />
+                <ClayInput label="Max Valid CLR" type="number" step="0.5" value={maxValidClr} onChange={(e) => setMaxValidClr(e.target.value)} />
+                <ClayInput label="Ref Temp (°C)" type="number" step="0.5" value={refTempC} onChange={(e) => setRefTempC(e.target.value)} />
+                <ClayInput label="Temp Corr / °C" type="number" step="0.05" value={tempCorrPerC} onChange={(e) => setTempCorrPerC(e.target.value)} />
+              </div>
+              <label className="flex items-center gap-2 font-semibold text-[#211B18] cursor-pointer">
+                <input type="checkbox" checked={enableTempCorr} onChange={(e) => setEnableTempCorr(e.target.checked)} />
+                <span>Apply temperature compensation when thermometer reading is present</span>
+              </label>
+              <div className="p-3 rounded-xl bg-[#FFF5EE] border border-[#FFE9DC] font-mono text-xs text-[#211B18]">
+                Active Equation: SNF = (CLR / {clrDivisor}) + ({fatCoeff} × FAT) + {constOffset}
+              </div>
+              <div className="flex justify-end">
+                <ClayButton type="submit" variant="primary" size="md" isLoading={updateSnfMutation.isPending} leftIcon={<CheckCircle2 size={15} />}>
+                  Publish New SNF Formula Version
+                </ClayButton>
+              </div>
+            </form>
+          </ClayCard>
 
-              <div>
-                <span className="text-[#817A75]">Active Milk Intake Streams:</span>
-                <div className="flex items-center gap-2 mt-1">
-                  <ClayBadge variant="cow" icon={<CowVisual size={14} />}>Cow Milk</ClayBadge>
-                  <ClayBadge variant="buffalo" icon={<BuffaloVisual size={14} />}>Buffalo Milk</ClayBadge>
+          <ClayCard className="space-y-3">
+            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0]">Formula Version History</h3>
+            <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+              {(snfData?.history || []).map((h, i) => (
+                <div key={h.id || i} className="p-2.5 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0]">
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-[#211B18]">v{h.versionNumber} • {h.formulaName}</span>
+                    {h.isActive && <ClayBadge variant="approved">ACTIVE</ClayBadge>}
+                  </div>
+                  <p className="font-mono text-[11px] text-[#817A75] mt-1">
+                    CLR/{h.clrDivisor} + {h.fatCoefficient}×FAT + {h.constantOffset}
+                  </p>
                 </div>
-              </div>
-
-              <div>
-                <span className="text-[#817A75]">Billing Cycle Cadence:</span>
-                <p className="font-bold text-[#211B18] mt-1 flex items-center gap-1">
-                  <Calendar size={13} className="text-[#FF6A00]" /> Fortnightly (Every 15 Days)
-                </p>
-              </div>
+              ))}
             </div>
           </ClayCard>
         </div>
-      </div>
+      )}
+
+      {activeTab === 'SALES_RATES' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <ClayCard className="space-y-4">
+            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0]">
+              Set Outward Dairy Milk Sales Price (For Dairy Debit RFID Cards)
+            </h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                saveSaleRateMutation.mutate()
+              }}
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <ClaySelect
+                  label="Milk Category"
+                  value={saleCategory}
+                  onChange={(e) => setSaleCategory(e.target.value as 'COW' | 'BUFFALO')}
+                  options={[
+                    { label: 'Cow Milk', value: 'COW' },
+                    { label: 'Buffalo Milk', value: 'BUFFALO' },
+                  ]}
+                />
+                <ClaySelect
+                  label="Pricing Mode"
+                  value={salePricingMode}
+                  onChange={(e) => setSalePricingMode(e.target.value as any)}
+                  options={[
+                    { label: 'Flat ₹ / Liter', value: 'FLAT_PER_LITER' },
+                    { label: 'Quality Formula (Fat/SNF Adjusted)', value: 'QUALITY_FORMULA' },
+                  ]}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <ClayInput label="Sale Rate (₹ / L) *" type="number" step="0.5" value={saleRatePerLiter} onChange={(e) => setSaleRatePerLiter(e.target.value)} required />
+                <ClayInput label="Effective From *" type="date" value={saleEffectiveFrom} onChange={(e) => setSaleEffectiveFrom(e.target.value)} required />
+              </div>
+              <div className="flex justify-end">
+                <ClayButton type="submit" variant="primary" size="md" isLoading={saveSaleRateMutation.isPending}>
+                  Activate Dairy Sale Rate
+                </ClayButton>
+              </div>
+            </form>
+          </ClayCard>
+
+          <ClayCard className="space-y-3">
+            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0]">
+              Active & Historical Outward Sales Rates
+            </h3>
+            <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+              {(salesRatesData?.history || salesRatesData?.active || []).map((sr, idx) => (
+                <div key={sr.id || idx} className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {sr.milkCategory === 'COW' ? <CowVisual size={18} /> : <BuffaloVisual size={18} />}
+                    <div>
+                      <span className="font-bold text-[#211B18]">{sr.milkCategory} Milk</span>
+                      <p className="text-[11px] text-[#817A75] font-mono">
+                        <Calendar size={10} className="inline mr-1" />
+                        Effective: {sr.effectiveFrom} • {sr.pricingMode}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-mono font-black text-sm text-[#FF6A00]">₹{Number(sr.ratePerLiter).toFixed(2)}/L</span>
+                    {sr.isActive && <ClayBadge variant="approved" className="ml-2">ACTIVE</ClayBadge>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ClayCard>
+        </div>
+      )}
     </div>
   )
 }

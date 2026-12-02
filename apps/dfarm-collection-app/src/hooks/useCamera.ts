@@ -24,6 +24,7 @@ import { identityApi } from '@/api/client'
 
 interface UseCameraProps {
   activeDairyId: string | null
+  activeCenterId?: string | null
   enrolledTemplates: EnrolledFaceTemplate[]
   customersMap: Map<string, CustomerIdentity>
   onCustomerMatched?: (customer: CustomerIdentity) => void
@@ -35,6 +36,7 @@ interface UseCameraProps {
 
 export function useCamera({
   activeDairyId,
+  activeCenterId = null,
   enrolledTemplates,
   customersMap,
   onCustomerMatched,
@@ -81,21 +83,60 @@ export function useCamera({
   const [modelsReady, setModelsReady] = useState<boolean>(false)
 
   // ─── 1. Initialize Neural Models (independent of camera stream) ───────────
-  // Called once eagerly; subsequent calls return immediately (isLoaded guard in detector).
+  // Fails closed if either YuNet detector or SFace embedder fails to initialize.
   const initModels = useCallback(async (): Promise<boolean> => {
-    if (modelsReady) return true
+    if (modelsReady && yuNetDetector.isModelReady() && sFaceEmbedder.isModelReady()) {
+      return true
+    }
     setStatus('MODELS_LOADING')
+    onFaceStateChangeRef.current?.({
+      status: 'MODELS_LOADING',
+      modelLoaded: false,
+    })
     try {
-      await Promise.all([yuNetDetector.initialize(), sFaceEmbedder.initialize()])
+      const [detectorOk, embedderOk] = await Promise.all([
+        yuNetDetector.initialize(),
+        sFaceEmbedder.initialize(),
+      ])
+      if (!detectorOk || !embedderOk) {
+        const detErr = yuNetDetector.getLoadError()
+        const embErr = sFaceEmbedder.getLoadError()
+        const detail = [
+          !detectorOk ? `YuNet (${detErr || 'load failed'})` : null,
+          !embedderOk ? `SFace (${embErr || 'load failed'})` : null,
+        ]
+          .filter(Boolean)
+          .join(', ')
+        setModelsReady(false)
+        setStatus('MODEL_INITIALIZATION_FAILED')
+        setErrorMessage(`Face recognition model initialization failed: ${detail}. Use RFID or manual lookup, or retry.`)
+        onFaceStateChangeRef.current?.({
+          status: 'MODEL_INITIALIZATION_FAILED',
+          modelLoaded: false,
+          boundingBox: null,
+          matchedCustomer: null,
+        })
+        return false
+      }
       setModelsReady(true)
+      setErrorMessage(null)
       setStatus('MODELS_READY')
+      onFaceStateChangeRef.current?.({
+        status: 'MODELS_READY',
+        modelLoaded: true,
+      })
       return true
     } catch (err: any) {
-      console.warn('[Camera] Models initialization fallback:', err.message)
-      // Treat model load failure as non-blocking — camera can still run.
-      setModelsReady(true)
-      setStatus('MODELS_READY')
-      return true
+      setModelsReady(false)
+      setStatus('MODEL_INITIALIZATION_FAILED')
+      setErrorMessage(err?.message || 'Face recognition models failed to initialize.')
+      onFaceStateChangeRef.current?.({
+        status: 'MODEL_INITIALIZATION_FAILED',
+        modelLoaded: false,
+        boundingBox: null,
+        matchedCustomer: null,
+      })
+      return false
     }
   }, [modelsReady])
 
@@ -188,9 +229,8 @@ export function useCamera({
     }
 
     try {
-      // FIX: Models load is decoupled from stream acquisition.
-      // Kick it off but do not block on it here — the frame loop waits for modelsReady separately.
-      initModels()
+      // Kick off ONNX model loading without blocking camera permission prompt
+      void initModels()
 
       setStatus('REQUESTING_PERMISSION')
 
@@ -348,8 +388,10 @@ export function useCamera({
 
       isStartingRef.current = false
       setIsCameraActive(true)
-      setStatus('WAITING_FOR_FACE')
-      return true
+      const modelsOk = await initModels()
+      if (myGen !== initGenRef.current) return false
+      setStatus(modelsOk ? 'WAITING_FOR_FACE' : 'MODEL_INITIALIZATION_FAILED')
+      return modelsOk
 
     } catch (err: any) {
       // FIX: Only update state if this generation is still current.
@@ -458,7 +500,12 @@ export function useCamera({
             unknownPersonAlert: false,
           })
         } else {
-          const topFace = faces[0]
+          // Select largest / closest prominent face (max bounding box area)
+          const topFace = faces.reduce((largest, candidate) => {
+            const largestArea = largest.boundingBox.width * largest.boundingBox.height
+            const candidateArea = candidate.boundingBox.width * candidate.boundingBox.height
+            return candidateArea > largestArea ? candidate : largest
+          }, faces[0]!)
           const currentBox: FaceDetectionBoundingBox = {
             x: topFace.boundingBox.x,
             y: topFace.boundingBox.y,
@@ -480,12 +527,10 @@ export function useCamera({
           // keep the live video preview and bounding box running, but PAUSE
           // SFace feature extraction and customer matching.
           if (isRecognitionLockedRef.current) {
-            // Keep status stable without triggering new match sessions
             return
           }
 
           const now = Date.now()
-          // Throttle matching to avoid re-running embedding on every frame (600ms debounce)
           if (now - lastMatchTimeRef.current > 600 && activeDairyId) {
             setStatus('MATCHING_CUSTOMER')
             onFaceStateChangeRef.current?.({
@@ -494,36 +539,57 @@ export function useCamera({
               boundingBox: currentBox,
             })
 
-            // 2. Generate 128-D SFace embedding
+            // 2. Generate 128-D SFace embedding strictly via initialized ONNX model
             const { embedding, latencyMs: embLatency } = await sFaceEmbedder.generateEmbedding(
               video,
               topFace
             )
 
-            // 3. Dairy-scoped matching against enrolled templates
+            // 3. Dairy- & center-scoped matching against locally decrypted templates
             let matchRes = DairyFaceMatcher.match(
               embedding,
               activeDairyId,
               enrolledTemplates,
-              customersMap
+              customersMap,
+              undefined,
+              { activeCenterId }
             )
 
-            // Online match fallback if local cache did not match or is empty
-            if (!matchRes.isMatch && activeDairyId) {
+            // Online match fallback ONLY when no local match and NOT due to ambiguity/security denial
+            const onlineBlockedReasons = new Set([
+              'AMBIGUOUS_SEPARATION_BELOW_MARGIN',
+              'CROSS_DAIRY_BLOCKED',
+              'CENTER_MISMATCH',
+              'CUSTOMER_NOT_ACTIVE',
+            ])
+            if (
+              !matchRes.isMatch &&
+              activeDairyId &&
+              (!matchRes.rejectionReason || !onlineBlockedReasons.has(matchRes.rejectionReason)) &&
+              typeof navigator !== 'undefined' &&
+              navigator.onLine
+            ) {
               try {
-                const onlineRes = await identityApi.matchFace(embedding, activeDairyId)
+                const onlineRes = await identityApi.matchFace(embedding, activeDairyId, activeCenterId || undefined)
                 if (onlineRes && onlineRes.isMatch && onlineRes.matchedCustomer) {
-                  matchRes = {
-                    isMatch: true,
-                    matchedCustomer: onlineRes.matchedCustomer,
-                    confidenceScore:
-                      onlineRes.confidenceScore || Math.round((onlineRes.similarity || 0.95) * 100),
-                    similarity: onlineRes.similarity || 0.95,
-                    threshold: 0.363,
+                  const matchedCust = onlineRes.matchedCustomer
+                  const centerOk =
+                    !activeCenterId ||
+                    !matchedCust.centerId ||
+                    matchedCust.centerId.toLowerCase() === activeCenterId.toLowerCase()
+                  if (centerOk && matchedCust.status === 'ACTIVE') {
+                    matchRes = {
+                      isMatch: true,
+                      matchedCustomer: matchedCust,
+                      confidenceScore:
+                        onlineRes.confidenceScore || Math.round((onlineRes.similarity || 0.95) * 100),
+                      similarity: onlineRes.similarity || 0.95,
+                      threshold: 0.363,
+                    }
                   }
                 }
               } catch {
-                // Online match fallback quiet fail
+                // Offline or unreachable — stay cleanly on UNKNOWN_PERSON
               }
             }
 

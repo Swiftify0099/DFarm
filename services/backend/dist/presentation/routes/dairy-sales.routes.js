@@ -1,0 +1,308 @@
+import { Router } from 'express';
+import { authenticate } from '../middleware/authenticate.js';
+import { requirePermission } from '../middleware/authorize.js';
+import { DairyMilkSaleCreateSchema, DairySalesRateConfigSchema, SnfFormulaConfigSchema, } from '@dfarm/shared-validation';
+import { dairyMilkSaleService } from '../../application/services/DairyMilkSaleService.js';
+import { snfFormulaService } from '../../application/services/SnfFormulaService.js';
+export const dairySalesRoutes = Router();
+// 1. Active & historical Dairy Milk Sales Rates (separate from farmer buy rates)
+dairySalesRoutes.get('/rates', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake', 'sales:manage_rates', 'rates:view'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const centerId = req.query['centerId'] || req.user?.centerId || null;
+        const includeHistory = req.query['history'] === 'true';
+        const activeRates = await dairyMilkSaleService.getActiveSalesRates(organizationId, centerId);
+        const history = includeHistory ? await dairyMilkSaleService.listAllSalesRates(organizationId) : undefined;
+        res.json({
+            success: true,
+            data: activeRates,
+            ...(history ? { history } : {}),
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/rates', authenticate, requirePermission('sales:manage_rates', 'rates:create'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const parsed = DairySalesRateConfigSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const saved = await dairyMilkSaleService.upsertSalesRate({
+            organizationId,
+            centerId: parsed.data.centerId || null,
+            milkCategory: parsed.data.milkCategory,
+            ratePerLiter: parsed.data.ratePerLiter,
+            pricingMode: parsed.data.pricingMode,
+            fatFactor: parsed.data.fatFactor,
+            snfFactor: parsed.data.snfFactor,
+            effectiveFrom: parsed.data.effectiveFrom,
+            actorId: req.user?.userId,
+        });
+        res.status(201).json({ success: true, data: saved });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2. Record a single Dairy Milk Sale / Debit via DAIRY_MILK_DEBIT RFID card
+dairySalesRoutes.post('/', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const parsed = DairyMilkSaleCreateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                code: 'VALIDATION_ERROR',
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const d = parsed.data;
+        const result = await dairyMilkSaleService.recordSale({
+            organizationId,
+            centerId: d.centerId || req.user?.centerId,
+            sessionId: d.sessionId,
+            cardUid: d.cardUid,
+            milkCategory: d.milkCategory,
+            quantityLiters: d.quantityLiters,
+            fatPercentage: d.fatPercentage,
+            snfPercentage: d.snfPercentage,
+            clrDensity: d.clrDensity,
+            appliedRatePerLiter: d.appliedRatePerLiter,
+            totalAmount: d.totalAmount,
+            businessDate: d.businessDate,
+            shift: d.shift,
+            deviceCapturedAt: d.deviceCapturedAt,
+            deviceId: d.deviceId,
+            weightSource: d.weightSource,
+            fatSource: d.fatSource,
+            snfSource: d.snfSource,
+            clrSource: d.clrSource,
+            rawScaleFrame: d.rawScaleFrame,
+            rawAnalyzerFrame: d.rawAnalyzerFrame,
+            clientSaleUuid: d.clientSaleUuid,
+            idempotencyKey: d.idempotencyKey,
+            actorId: req.user?.userId,
+            actorName: req.user?.fullName,
+        });
+        res.status(result.isIdempotentReplay ? 200 : 201).json({
+            success: true,
+            isIdempotentReplay: result.isIdempotentReplay,
+            data: result.sale,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 3. Bulk Idempotent Offline Dairy Milk Sales Sync
+dairySalesRoutes.post('/sync/bulk', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake', 'collections:sync_offline_batch'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const items = Array.isArray(req.body?.transactions)
+            ? req.body.transactions
+            : Array.isArray(req.body?.sales)
+                ? req.body.sales
+                : [];
+        if (items.length === 0) {
+            res.status(400).json({ success: false, error: 'sales/transactions array must be non-empty.' });
+            return;
+        }
+        const results = [];
+        let accepted = 0;
+        let replayed = 0;
+        let rejected = 0;
+        for (const rawItem of items) {
+            const parsed = DairyMilkSaleCreateSchema.safeParse(rawItem);
+            if (!parsed.success) {
+                rejected++;
+                results.push({
+                    idempotencyKey: rawItem?.idempotencyKey || 'UNKNOWN',
+                    clientSaleUuid: rawItem?.clientSaleUuid,
+                    status: 'REJECTED',
+                    error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+                });
+                continue;
+            }
+            try {
+                const d = parsed.data;
+                const out = await dairyMilkSaleService.recordSale({
+                    organizationId,
+                    centerId: d.centerId || req.user?.centerId,
+                    sessionId: d.sessionId,
+                    cardUid: d.cardUid,
+                    milkCategory: d.milkCategory,
+                    quantityLiters: d.quantityLiters,
+                    fatPercentage: d.fatPercentage,
+                    snfPercentage: d.snfPercentage,
+                    clrDensity: d.clrDensity,
+                    appliedRatePerLiter: d.appliedRatePerLiter,
+                    totalAmount: d.totalAmount,
+                    businessDate: d.businessDate,
+                    shift: d.shift,
+                    deviceCapturedAt: d.deviceCapturedAt,
+                    deviceId: d.deviceId,
+                    weightSource: d.weightSource,
+                    fatSource: d.fatSource,
+                    snfSource: d.snfSource,
+                    clrSource: d.clrSource,
+                    rawScaleFrame: d.rawScaleFrame,
+                    rawAnalyzerFrame: d.rawAnalyzerFrame,
+                    clientSaleUuid: d.clientSaleUuid,
+                    idempotencyKey: d.idempotencyKey,
+                    actorId: req.user?.userId,
+                    actorName: req.user?.fullName,
+                });
+                if (out.isIdempotentReplay) {
+                    replayed++;
+                }
+                else {
+                    accepted++;
+                }
+                results.push({
+                    idempotencyKey: d.idempotencyKey,
+                    clientSaleUuid: d.clientSaleUuid || out.sale.id,
+                    status: out.isIdempotentReplay ? 'REPLAYED' : 'ACCEPTED',
+                    isIdempotentReplay: out.isIdempotentReplay,
+                    serverSaleId: out.sale.id,
+                    saleCode: out.sale.saleCode,
+                    totalAmount: out.sale.totalAmount,
+                });
+            }
+            catch (err) {
+                rejected++;
+                results.push({
+                    idempotencyKey: rawItem?.idempotencyKey || 'UNKNOWN',
+                    clientSaleUuid: rawItem?.clientSaleUuid,
+                    status: 'REJECTED',
+                    errorCode: err?.code || 'SALE_SYNC_ERROR',
+                    error: err?.message || 'Failed to sync dairy milk sale',
+                });
+            }
+        }
+        res.json({
+            success: true,
+            accepted,
+            replayed,
+            rejected,
+            results,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.get('/summary', authenticate, requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const centerId = req.query['centerId'] || req.user?.centerId;
+        const date = req.query['date'];
+        const summary = await dairyMilkSaleService.getSalesSummary({ organizationId, centerId, date });
+        res.json({ success: true, data: summary });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.get('/', authenticate, requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const rows = await dairyMilkSaleService.listSales({
+            organizationId,
+            centerId: req.query['centerId'] || req.user?.centerId,
+            date: req.query['date'],
+            cardUid: req.query['cardUid'],
+            limit: req.query['limit'] ? Number(req.query['limit']) : 100,
+        });
+        res.json({ success: true, count: rows.length, data: rows });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+export const snfFormulaRoutes = Router();
+snfFormulaRoutes.get('/', authenticate, async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const centerId = req.query['centerId'] || req.user?.centerId || null;
+        const active = await snfFormulaService.getActiveFormula(organizationId, centerId);
+        const history = req.query['history'] === 'true'
+            ? await snfFormulaService.listFormulaHistory(organizationId, centerId)
+            : undefined;
+        res.json({ success: true, data: active, ...(history ? { history } : {}) });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+snfFormulaRoutes.put('/', authenticate, requirePermission('settings:manage_snf_formula', 'settings:update_dairy_profile', 'rates:create'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const parsed = SnfFormulaConfigSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const saved = await snfFormulaService.upsertFormula({
+            organizationId,
+            centerId: parsed.data.centerId || null,
+            formulaName: parsed.data.formulaName,
+            clrDivisor: parsed.data.clrDivisor,
+            fatCoefficient: parsed.data.fatCoefficient,
+            constantOffset: parsed.data.constantOffset,
+            referenceTempC: parsed.data.referenceTempC,
+            tempCorrectionPerC: parsed.data.tempCorrectionPerC,
+            enableTempCorrection: parsed.data.enableTempCorrection,
+            minValidClr: parsed.data.minValidClr,
+            maxValidClr: parsed.data.maxValidClr,
+            updatedBy: req.user?.userId || null,
+        });
+        res.json({ success: true, data: saved });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+//# sourceMappingURL=dairy-sales.routes.js.map

@@ -19,7 +19,7 @@ import type {
 import { localDB } from './local-storage'
 import { multiTabLock } from './multi-tab-lock'
 import { networkManager } from './network-manager'
-import { collectionsApi, getStoredOperatorAuth } from '@/api/client'
+import { collectionsApi, customersApi, salesApi, getStoredOperatorAuth } from '@/api/client'
 
 export type SyncEngineListener = (status: SyncEngineStatus) => void
 
@@ -227,6 +227,132 @@ export class CollectionSyncEngine {
     return lockResult.result || { processed: 0, succeeded: 0, failed: 0 }
   }
 
+  private async reconcilePendingProvisionalCustomers(dairyId: string): Promise<Set<string>> {
+    const unresolvedIds = new Set<string>()
+    try {
+      const pendingList = await localDB.getPendingRegistrations(dairyId)
+      for (const rec of pendingList) {
+        if (rec.reconciliationStatus === 'CREATED_NEW' || rec.reconciliationStatus === 'RECONCILED_EXISTING') {
+          if (rec.resolvedCustomerId) {
+            await localDB.remapDependentTransactionsCustomer({
+              provisionalClientUuid: rec.provisionalClientUuid,
+              resolvedCustomerId: rec.resolvedCustomerId,
+              resolvedFarmerCode: rec.resolvedFarmerCode || `PROV-${rec.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+              resolvedFullName: rec.fullName,
+            })
+          }
+          continue
+        }
+        if (rec.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED') {
+          unresolvedIds.add(rec.provisionalClientUuid)
+          continue
+        }
+
+        // PENDING_SERVER_RECONCILIATION -> attempt authoritative reconciliation first
+        try {
+          const outcome = await customersApi.reconcileProvisional(rec)
+          if (
+            (outcome.reconciliationStatus === 'CREATED_NEW' ||
+              outcome.reconciliationStatus === 'RECONCILED_EXISTING') &&
+            outcome.resolvedCustomerId
+          ) {
+            const updatedRec = {
+              ...rec,
+              reconciliationStatus: outcome.reconciliationStatus,
+              resolvedCustomerId: outcome.resolvedCustomerId,
+              resolvedFarmerCode: outcome.customer?.farmerCode || outcome.customer?.customerCode || null,
+              conflictReason: null,
+              updatedAt: new Date().toISOString(),
+            }
+            await localDB.savePendingRegistration(updatedRec)
+            if (outcome.customer) {
+              await localDB.saveCustomersCache([outcome.customer], dairyId, rec.centerId)
+            }
+            await localDB.remapDependentTransactionsCustomer({
+              provisionalClientUuid: rec.provisionalClientUuid,
+              resolvedCustomerId: outcome.resolvedCustomerId,
+              resolvedFarmerCode: updatedRec.resolvedFarmerCode || '',
+              resolvedFullName: outcome.customer?.fullName || rec.fullName,
+            })
+          } else {
+            unresolvedIds.add(rec.provisionalClientUuid)
+            await localDB.savePendingRegistration({
+              ...rec,
+              reconciliationStatus: 'CONFLICT_REVIEW_REQUIRED',
+              conflictReason: outcome.conflictReason || 'Identity conflict requires supervisor/admin review',
+              updatedAt: new Date().toISOString(),
+            })
+          }
+        } catch (recErr: any) {
+          console.warn(`[SyncEngine] Provisional registration ${rec.provisionalClientUuid} deferred:`, recErr?.message)
+          unresolvedIds.add(rec.provisionalClientUuid)
+        }
+      }
+    } catch (err) {
+      console.warn('[SyncEngine] Failed reading pending provisional customers:', err)
+    }
+    return unresolvedIds
+  }
+
+  private async syncPendingDairySales(dairyId: string): Promise<void> {
+    try {
+      const queue = await localDB.getDairyMilkSalesQueue(dairyId)
+      const pendingSales = queue.filter((s) => s.status === 'PENDING' || s.status === 'RETRYABLE')
+      if (pendingSales.length === 0) return
+
+      const payload = pendingSales.map((s) => ({
+        idempotencyKey: s.idempotencyKey,
+        clientSaleUuid: s.clientSaleUuid,
+        centerId: s.centerId,
+        sessionId: s.sessionId || null,
+        cardUid: s.cardUid,
+        milkCategory: s.milkCategory,
+        quantityLiters: s.quantityLiters,
+        fatPercentage: s.fatPercentage ?? null,
+        snfPercentage: s.snfPercentage ?? null,
+        clrDensity: s.clrDensity ?? null,
+        appliedRatePerLiter: s.appliedRatePerLiter,
+        totalAmount: s.totalAmount,
+        businessDate: s.businessDate,
+        shift: s.shift,
+        deviceCapturedAt: s.deviceCapturedAt,
+        deviceId: s.deviceId,
+        weightSource: s.provenance.weightSource,
+        fatSource: s.provenance.fatSource,
+        snfSource: s.provenance.snfSource,
+        clrSource: s.provenance.clrSource,
+        rawScaleFrame: s.provenance.rawScaleFrame || null,
+        rawAnalyzerFrame: s.provenance.rawAnalyzerFrame || null,
+      }))
+
+      const res = await salesApi.syncBulkSales(payload)
+      const resultMap = new Map(res.results.map((r) => [r.idempotencyKey, r]))
+      for (const item of pendingSales) {
+        const out = resultMap.get(item.idempotencyKey)
+        if (!out) continue
+        if (out.status === 'ACCEPTED' || out.status === 'REPLAYED') {
+          await localDB.enqueueDairyMilkSale({
+            ...item,
+            status: 'SYNCED',
+            serverSaleId: out.serverSaleId || item.serverSaleId,
+            saleCode: out.saleCode || item.saleCode,
+            syncedAt: new Date().toISOString(),
+            errorReason: null,
+          })
+        } else if (out.status === 'REJECTED') {
+          await localDB.enqueueDairyMilkSale({
+            ...item,
+            status: 'REJECTED',
+            retryCount: (item.retryCount || 0) + 1,
+            errorReason: out.error || 'Rejected by server',
+          })
+        }
+      }
+    } catch (err: any) {
+      console.warn('[SyncEngine] Dairy milk sales sync deferred:', err?.message)
+    }
+  }
+
   /**
    * Core bounded batch processing loop.
    */
@@ -243,6 +369,9 @@ export class CollectionSyncEngine {
     let totalFailed = 0
 
     try {
+      // Phase 2.3 Ordering Guarantee: reconcile provisional offline registrations BEFORE dependent milk collections
+      const unresolvedProvisionalIds = await this.reconcilePendingProvisionalCustomers(dairyId)
+
       // Loop while there are eligible items and network remains healthy
       while (networkManager.isOnline()) {
         const eligibleItems = await localDB.getEligibleQueueItems(this.config.batchSize)
@@ -251,16 +380,31 @@ export class CollectionSyncEngine {
           break
         }
 
-        // Filter and partition by organization (strict multi-tenant isolation)
-        const tenantItems = eligibleItems.filter(
-          (item) => (item.transaction?.dairyId || '').trim().toLowerCase() === dairyId.trim().toLowerCase()
-        )
+        // Filter and partition by organization + exclude transactions still bound to unresolved provisional customers
+        const readyItems: OfflineQueueItem[] = []
+        for (const item of eligibleItems) {
+          if ((item.transaction?.dairyId || '').trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
+            continue
+          }
+          const custId = item.transaction?.customerId || ''
+          if (item.transaction?.isProvisionalCustomer || unresolvedProvisionalIds.has(custId)) {
+            const uuid = item.clientIntakeUuid || item.transactionId
+            await localDB.markTransactionRejected(uuid, {
+              errorCode: 'PROVISIONAL_CUSTOMER_UNRESOLVED',
+              errorMessage: 'Awaiting provisional customer reconciliation before syncing collection.',
+              status: 'MANUAL_REVIEW',
+              rejectionTimestamp: new Date().toISOString(),
+            })
+            continue
+          }
+          readyItems.push(item)
+        }
 
-        if (tenantItems.length === 0) {
+        if (readyItems.length === 0) {
           break
         }
 
-        const batchResult = await this.processBatch(tenantItems)
+        const batchResult = await this.processBatch(readyItems)
         totalProcessed += batchResult.processed
         totalSucceeded += batchResult.succeeded
         totalFailed += batchResult.failed
@@ -276,6 +420,11 @@ export class CollectionSyncEngine {
         if (batchResult.hasTemporaryFailure) {
           break
         }
+      }
+
+      // Also push any offline Dairy Milk Debit sales queued while disconnected
+      if (networkManager.isOnline()) {
+        await this.syncPendingDairySales(dairyId)
       }
 
       const nowIso = new Date().toISOString()
@@ -360,15 +509,19 @@ export class CollectionSyncEngine {
         fat: t.fatPercentage,
         snfPercentage: t.snfPercentage,
         snf: t.snfPercentage,
-        clrDensity: t.clrDensity,
-        collectionTimestamp: t.timestamp,
+        clrDensity: t.clrDensity ?? undefined,
+        temperatureC: t.temperatureC ?? undefined,
+        collectionTimestamp: t.deviceCapturedAt || t.timestamp,
+        deviceCapturedAt: t.deviceCapturedAt || t.timestamp,
         businessDate: t.date,
         shift: t.shift,
         rateChartVersion: t.rateChartVersion,
+        rateChartVersionId: t.rateChartVersionId || undefined,
         ratePerLiter: t.appliedRatePerLiter,
         totalAmount: t.totalAmount,
         identificationMethod: t.identificationMethod,
         deviceId: t.deviceId,
+        provenance: t.provenance,
         offlineAuthorizationToken: itemLease || undefined,
       })
     }

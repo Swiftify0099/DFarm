@@ -60,6 +60,18 @@ export class MilkCollectionTransaction {
     get idempotencyKey() {
         return this.props.idempotencyKey;
     }
+    get rateChartVersionId() {
+        return this.props.rateChartVersionId;
+    }
+    get deviceCapturedAt() {
+        return this.props.deviceCapturedAt;
+    }
+    get serverReceivedAt() {
+        return this.props.serverReceivedAt;
+    }
+    get provenance() {
+        return this.props.provenance;
+    }
     toJSON() {
         return {
             ...this.props,
@@ -68,6 +80,9 @@ export class MilkCollectionTransaction {
             animalType: this.props.milkCategory,
             receiptNumber: this.props.transactionCode,
             collectionDate: this.props.date,
+            deviceCapturedAt: this.props.deviceCapturedAt || this.props.timestamp,
+            serverReceivedAt: this.props.serverReceivedAt || this.props.timestamp,
+            syncedAt: this.props.syncedAt || this.props.serverReceivedAt || this.props.timestamp,
             collectionTime: this.props.timestamp?.includes('T')
                 ? (this.props.timestamp.split('T')[1] || '').substring(0, 5)
                 : (this.props.timestamp || ''),

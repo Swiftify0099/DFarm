@@ -6,16 +6,33 @@ import { buildLedgerCollectionIdempotencyKey } from '../../shared/utils/idempote
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export class PostgresCollectionTransactionRepository {
     mapRowToTransaction(row) {
+        const prov = row.weight_source || row.fat_source || row.snf_source || row.clr_source || row.raw_scale_frame || row.raw_analyzer_frame
+            ? {
+                weightSource: row.weight_source || 'MANUAL',
+                fatSource: row.fat_source || 'MANUAL',
+                snfSource: row.snf_source || 'MANUAL',
+                clrSource: row.clr_source || 'MANUAL',
+                manualOverride: Boolean(row.manual_override),
+                overrideReason: row.override_reason || null,
+                rawScaleFrame: row.raw_scale_frame || null,
+                rawAnalyzerFrame: row.raw_analyzer_frame || null,
+                scaleDeviceId: row.scale_device_id || null,
+                analyzerDeviceId: row.analyzer_device_id || null,
+                snfFormulaVersion: row.snf_formula_version != null ? Number(row.snf_formula_version) : null,
+                snfFormulaExpression: row.snf_formula_expression || null,
+            }
+            : null;
+        const capturedIso = row.device_captured_at?.toISOString?.() || row.created_at?.toISOString?.() || String(row.created_at);
         const props = {
             id: row.id,
             transactionCode: `TXN-${row.id.substring(0, 8).toUpperCase()}`,
-            sessionId: row.session_id,
+            sessionId: row.kiosk_shift_session_id || row.session_id,
             dairyId: row.organization_id || row.dairy_id,
             centerId: row.center_id,
             customerId: row.customer_id,
             customerCode: row.farmer_code || '',
             customerName: row.full_name || '',
-            timestamp: row.created_at?.toISOString?.() || String(row.created_at),
+            timestamp: capturedIso,
             date: row.business_date instanceof Date
                 ? `${row.business_date.getFullYear()}-${String(row.business_date.getMonth() + 1).padStart(2, '0')}-${String(row.business_date.getDate()).padStart(2, '0')}`
                 : (String(row.business_date).split('T')[0] || ''),
@@ -25,14 +42,20 @@ export class PostgresCollectionTransactionRepository {
             fatPercentage: Number(row.fat_percentage),
             snfPercentage: Number(row.snf_percentage),
             clrDensity: row.clr_density != null ? Number(row.clr_density) : null,
+            temperatureC: row.temperature_c != null ? Number(row.temperature_c) : null,
             appliedRatePerLiter: Number(row.applied_rate_per_unit),
             rateChartVersion: row.rate_chart_version || 1,
+            rateChartVersionId: row.rate_chart_version_id || null,
             totalAmount: Number(row.total_amount),
             identificationMethod: row.identification_method || 'MANUAL_SEARCH',
             syncStatus: 'SYNCED_CLOUD',
-            deviceId: row.device_id || 'KIOSK_MAIN',
+            deviceId: row.mc_device_id || row.device_id || 'KIOSK_MAIN',
             operatorName: row.operator_name || 'Operator',
             idempotencyKey: row.idempotency_key,
+            deviceCapturedAt: row.device_captured_at?.toISOString?.() || capturedIso,
+            serverReceivedAt: row.server_received_at?.toISOString?.() || row.synced_at?.toISOString?.() || null,
+            syncedAt: row.synced_at?.toISOString?.() || null,
+            provenance: prov,
         };
         return new MilkCollectionTransaction(props);
     }
@@ -195,44 +218,61 @@ export class PostgresCollectionTransactionRepository {
                 opId,
                 t.deviceId,
             ]);
-            // 3. Resolve tenant-scoped rate chart version
-            let rcvId;
-            const rcvRes = await this.queryTenant(client, orgId, `SELECT rcv.id
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rc.organization_id = $1
-         ORDER BY rcv.created_at DESC
-         LIMIT 1;`, [orgId]);
-            if (rcvRes.rows.length > 0) {
-                rcvId = rcvRes.rows[0].id;
+            // 3. Resolve authoritative tenant-scoped rate chart version (never fabricate fake rate chart)
+            let rcvId = null;
+            if (t.rateChartVersionId && UUID_REGEX.test(String(t.rateChartVersionId))) {
+                const explicitRcv = await this.queryTenant(client, orgId, `SELECT rcv.id
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [t.rateChartVersionId, orgId]);
+                if (explicitRcv.rows.length > 0) {
+                    rcvId = explicitRcv.rows[0].id;
+                }
             }
-            else {
-                const chartRes = await this.queryTenant(client, orgId, `INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-           VALUES ($1, $2, 'Standard Cow Rate Chart', 'COW', 'GRID', TRUE)
-           RETURNING id;`, [orgId, t.centerId]);
-                const chartId = chartRes.rows[0].id;
-                const verRes = await this.queryTenant(client, orgId, `INSERT INTO rate_chart_versions (rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved)
-           VALUES ($1, 1, NOW(), 3.5, 8.5, 38.0, TRUE)
-           RETURNING id;`, [chartId]);
-                rcvId = verRes.rows[0].id;
+            if (!rcvId) {
+                const rcvRes = await this.queryTenant(client, orgId, `SELECT rcv.id
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rc.organization_id = $1
+             AND rc.milk_category = $2
+           ORDER BY rc.is_active DESC, rcv.is_approved DESC, rcv.created_at DESC
+           LIMIT 1;`, [orgId, t.milkCategory]);
+                if (rcvRes.rows.length > 0) {
+                    rcvId = rcvRes.rows[0].id;
+                }
             }
+            if (!rcvId) {
+                throw new DomainValidationError(`No rate chart version exists for ${t.milkCategory} in this dairy. Configure and approve a rate chart before recording milk intake.`, 'RATE_CHART_UNAVAILABLE');
+            }
+            const capturedAtIso = t.deviceCapturedAt || t.timestamp || null;
+            const prov = t.provenance || {};
             const insertSql = `
         INSERT INTO milk_collections (
-          id, session_id, organization_id, center_id, customer_id, business_date, shift_type,
-          milk_category, net_weight, measurement_unit, fat_percentage, snf_percentage,
+          id, session_id, kiosk_shift_session_id, organization_id, center_id, customer_id, business_date, shift_type,
+          milk_category, net_weight, measurement_unit, fat_percentage, snf_percentage, clr_density, temperature_c,
           rate_chart_version_id, applied_rate_per_unit, total_amount, transaction_status,
-          client_intake_uuid, idempotency_key, created_at, synced_at
+          client_intake_uuid, idempotency_key,
+          weight_source, fat_source, snf_source, clr_source, manual_override, override_reason,
+          raw_scale_frame, raw_analyzer_frame, device_id, scale_device_id, analyzer_device_id,
+          snf_formula_version, snf_formula_expression,
+          device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, 'LITERS', $10, $11,
-          $12, $13, $14, 'COMPLETED',
-          gen_random_uuid(), $15, NOW(), NOW()
+          $1, $2, $3, $4, $5, $6, $7, $8,
+          $9, $10, 'LITERS', $11, $12, $13, $14,
+          $15, $16, $17, 'COMPLETED',
+          $1, $18,
+          $19, $20, $21, $22, $23, $24,
+          $25, $26, $27, $28, $29,
+          $30, $31,
+          COALESCE($32::timestamptz, NOW()), NOW(), COALESCE($32::timestamptz, NOW()), NOW()
         )
         ON CONFLICT (organization_id, idempotency_key) DO NOTHING;
       `;
             await this.queryTenant(client, orgId, insertSql, [
                 t.id,
                 intakeSessionId,
+                t.sessionId,
                 orgId,
                 t.centerId,
                 t.customerId,
@@ -242,10 +282,26 @@ export class PostgresCollectionTransactionRepository {
                 t.weightLiters,
                 t.fatPercentage,
                 t.snfPercentage,
+                t.clrDensity ?? null,
+                t.temperatureC ?? null,
                 rcvId,
                 t.appliedRatePerLiter,
                 t.totalAmount,
                 t.idempotencyKey || `TXN-${t.id}`,
+                prov.weightSource || 'MANUAL',
+                prov.fatSource || 'MANUAL',
+                prov.snfSource || 'MANUAL',
+                prov.clrSource || 'MANUAL',
+                Boolean(prov.manualOverride),
+                prov.overrideReason || null,
+                prov.rawScaleFrame || null,
+                prov.rawAnalyzerFrame || null,
+                t.deviceId || 'KIOSK_MAIN',
+                prov.scaleDeviceId || null,
+                prov.analyzerDeviceId || null,
+                prov.snfFormulaVersion ?? null,
+                prov.snfFormulaExpression || null,
+                capturedAtIso,
             ]);
             // 4. Update kiosk_shift_sessions totals atomically within organization scope
             await this.queryTenant(client, orgId, `UPDATE kiosk_shift_sessions SET
@@ -434,39 +490,55 @@ export class PostgresCollectionTransactionRepository {
                 opId,
                 t.deviceId,
             ]);
-            // 5. Resolve tenant-scoped rate chart version
-            let rcvId;
-            const rcvRes = await this.queryTenant(client, orgId, `SELECT rcv.id
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rc.organization_id = $1
-         ORDER BY rcv.created_at DESC
-         LIMIT 1;`, [orgId]);
-            if (rcvRes.rows.length > 0) {
-                rcvId = rcvRes.rows[0].id;
+            // 5. Resolve authoritative tenant-scoped rate chart version (prefer explicit rateChartVersionId)
+            let rcvId = null;
+            if (t.rateChartVersionId && UUID_REGEX.test(String(t.rateChartVersionId))) {
+                const explicitRcv = await this.queryTenant(client, orgId, `SELECT rcv.id
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [t.rateChartVersionId, orgId]);
+                if (explicitRcv.rows.length > 0) {
+                    rcvId = explicitRcv.rows[0].id;
+                }
             }
-            else {
-                const chartRes = await this.queryTenant(client, orgId, `INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-           VALUES ($1, $2, 'Standard Cow Rate Chart', 'COW', 'GRID', TRUE)
-           RETURNING id;`, [orgId, t.centerId]);
-                const chartId = chartRes.rows[0].id;
-                const verRes = await this.queryTenant(client, orgId, `INSERT INTO rate_chart_versions (rate_chart_id, version_number, effective_from, base_fat, base_snf, base_rate, is_approved)
-           VALUES ($1, 1, NOW(), 3.5, 8.5, 38.0, TRUE)
-           RETURNING id;`, [chartId]);
-                rcvId = verRes.rows[0].id;
+            if (!rcvId) {
+                const rcvRes = await this.queryTenant(client, orgId, `SELECT rcv.id
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rc.organization_id = $1
+             AND rc.milk_category = $2
+           ORDER BY rc.is_active DESC, rcv.is_approved DESC, rcv.created_at DESC
+           LIMIT 1;`, [orgId, t.milkCategory]);
+                if (rcvRes.rows.length > 0) {
+                    rcvId = rcvRes.rows[0].id;
+                }
             }
-            // 6. Insert into milk_collections with composite organization_id + idempotency_key uniqueness
+            if (!rcvId) {
+                throw new DomainValidationError(`No rate chart version exists for ${t.milkCategory} in this dairy. Configure and approve a rate chart before recording milk intake.`, 'RATE_CHART_UNAVAILABLE');
+            }
+            const capturedAtIso = t.deviceCapturedAt || t.timestamp || null;
+            const prov = t.provenance || {};
+            // 6. Insert into milk_collections with complete measurement provenance & authoritative timestamps
             const insertSql = `
         INSERT INTO milk_collections (
-          id, session_id, organization_id, center_id, customer_id, business_date, shift_type,
-          milk_category, net_weight, measurement_unit, fat_percentage, snf_percentage,
+          id, session_id, kiosk_shift_session_id, organization_id, center_id, customer_id, business_date, shift_type,
+          milk_category, net_weight, measurement_unit, fat_percentage, snf_percentage, clr_density, temperature_c,
           rate_chart_version_id, applied_rate_per_unit, total_amount, transaction_status,
-          client_intake_uuid, idempotency_key, created_at, synced_at
+          client_intake_uuid, idempotency_key,
+          weight_source, fat_source, snf_source, clr_source, manual_override, override_reason,
+          raw_scale_frame, raw_analyzer_frame, device_id, scale_device_id, analyzer_device_id,
+          snf_formula_version, snf_formula_expression,
+          device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7,
-          $8, $9, 'LITERS', $10, $11,
-          $12, $13, $14, 'COMPLETED',
-          gen_random_uuid(), $15, NOW(), NOW()
+          $1, $2, $3, $4, $5, $6, $7, $8,
+          $9, $10, 'LITERS', $11, $12, $13, $14,
+          $15, $16, $17, 'COMPLETED',
+          $1, $18,
+          $19, $20, $21, $22, $23, $24,
+          $25, $26, $27, $28, $29,
+          $30, $31,
+          COALESCE($32::timestamptz, NOW()), NOW(), COALESCE($32::timestamptz, NOW()), NOW()
         )
         ON CONFLICT (organization_id, idempotency_key) DO NOTHING
         RETURNING id;
@@ -474,6 +546,7 @@ export class PostgresCollectionTransactionRepository {
             const insertRes = await this.queryTenant(client, orgId, insertSql, [
                 t.id,
                 intakeSessionId,
+                t.sessionId,
                 orgId,
                 t.centerId,
                 t.customerId,
@@ -483,10 +556,26 @@ export class PostgresCollectionTransactionRepository {
                 t.weightLiters,
                 t.fatPercentage,
                 t.snfPercentage,
+                t.clrDensity ?? null,
+                t.temperatureC ?? null,
                 rcvId,
                 t.appliedRatePerLiter,
                 t.totalAmount,
                 idempotencyKey,
+                prov.weightSource || 'MANUAL',
+                prov.fatSource || 'MANUAL',
+                prov.snfSource || 'MANUAL',
+                prov.clrSource || 'MANUAL',
+                Boolean(prov.manualOverride),
+                prov.overrideReason || null,
+                prov.rawScaleFrame || null,
+                prov.rawAnalyzerFrame || null,
+                t.deviceId || 'KIOSK_MAIN',
+                prov.scaleDeviceId || null,
+                prov.analyzerDeviceId || null,
+                prov.snfFormulaVersion ?? null,
+                prov.snfFormulaExpression || null,
+                capturedAtIso,
             ]);
             const wasInserted = Boolean(insertRes && insertRes.rows.length > 0 && insertRes.rows[0]?.id === t.id);
             const ledgerIdempotencyKey = buildLedgerCollectionIdempotencyKey(orgId, idempotencyKey);
@@ -517,7 +606,7 @@ export class PostgresCollectionTransactionRepository {
                 currentBalance = Number(createAccRes.rows[0].current_balance || 0);
             }
             const newBalance = Math.round((currentBalance + t.totalAmount + Number.EPSILON) * 100) / 100;
-            // 8. WINNER DETERMINATION: Insert deterministic ledger_transactions row
+            // 8. WINNER DETERMINATION: Insert deterministic ledger_transactions row (preserving device capture time)
             const ledgerEntryId = crypto.randomUUID();
             const ledgerTxnRes = await this.queryTenant(client, orgId, `INSERT INTO ledger_transactions (
           id, organization_id, center_id, customer_id, transaction_type,
@@ -526,7 +615,7 @@ export class PostgresCollectionTransactionRepository {
         ) VALUES (
           $1, $2, $3, $4, 'MILK_COLLECTION_CREDIT',
           'CREDIT', $5, $6, 'MILK_COLLECTION', $7,
-          $8, $9, $10, NOW()
+          $8, $9, $10, COALESCE($11::timestamptz, NOW())
         )
         ON CONFLICT (idempotency_key) DO NOTHING
         RETURNING id;`, [
@@ -540,6 +629,7 @@ export class PostgresCollectionTransactionRepository {
                 `Milk Intake Credit (${t.milkCategory} ${t.weightLiters}L @ ₹${t.appliedRatePerLiter}/L)`,
                 ledgerIdempotencyKey,
                 opId,
+                capturedAtIso,
             ]);
             if (!ledgerTxnRes || ledgerTxnRes.rows.length === 0 || ledgerTxnRes.rows[0]?.id !== ledgerEntryId) {
                 return await this.resolveExistingReplay(client, idempotencyKey, orgId);
@@ -557,10 +647,12 @@ export class PostgresCollectionTransactionRepository {
           total_amount = total_amount + $4::numeric,
           updated_at = NOW()
         WHERE id = $1 AND organization_id = $5`, [t.sessionId, t.weightLiters, t.milkCategory, t.totalAmount, orgId]);
-            // 11. WINNER: Insert balanced double-entry ledger line
+            // 11. WINNER: Insert BOTH balanced double-entry ledger lines (CREDIT Customer Payable + DEBIT Milk Purchase Expense)
             await this.queryTenant(client, orgId, `INSERT INTO ledger_entries (
           transaction_id, account_id, account_type, entry_type, amount
-        ) VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'CREDIT', $3);`, [ledgerEntryId, ledgerAccountId, t.totalAmount]);
+        ) VALUES
+          ($1, $2, 'CUSTOMER_PAYABLE', 'CREDIT', $3),
+          ($1, $4, 'MILK_PURCHASE_EXPENSE', 'DEBIT', $3);`, [ledgerEntryId, ledgerAccountId, t.totalAmount, t.centerId]);
             // 12. WINNER: Insert transactional dashboard outbox event in the EXACT SAME transaction
             const outboxEventId = `EVT-COLL-${t.id}`;
             const outboxPayload = {

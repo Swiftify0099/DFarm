@@ -132,6 +132,7 @@ export var LedgerTransactionType;
     LedgerTransactionType["LEDGER_ADJUSTMENT_DEBIT"] = "LEDGER_ADJUSTMENT_DEBIT";
     LedgerTransactionType["COLLECTION_REVERSAL_DEBIT"] = "COLLECTION_REVERSAL_DEBIT";
     LedgerTransactionType["OPENING_BALANCE_DEBIT"] = "OPENING_BALANCE_DEBIT";
+    LedgerTransactionType["DAIRY_MILK_SALE_DEBIT"] = "DAIRY_MILK_SALE_DEBIT";
 })(LedgerTransactionType || (LedgerTransactionType = {}));
 export var LedgerDirection;
 (function (LedgerDirection) {
@@ -160,6 +161,8 @@ export var DeductionCategory;
 export var UserRole;
 (function (UserRole) {
     UserRole["SUPER_ADMIN"] = "SUPER_ADMIN";
+    UserRole["PLATFORM_OPERATOR"] = "PLATFORM_OPERATOR";
+    UserRole["PRIMARY_DAIRY_ADMIN"] = "PRIMARY_DAIRY_ADMIN";
     UserRole["DAIRY_OWNER"] = "DAIRY_OWNER";
     UserRole["DAIRY_ADMIN"] = "DAIRY_ADMIN";
     UserRole["CENTER_MANAGER"] = "CENTER_MANAGER";
@@ -169,6 +172,7 @@ export var UserRole;
     UserRole["INVENTORY_MANAGER"] = "INVENTORY_MANAGER";
     UserRole["REGISTRATION_OFFICER"] = "REGISTRATION_OFFICER";
     UserRole["FARMER_CUSTOMER"] = "FARMER_CUSTOMER";
+    UserRole["GUEST_FARMER"] = "GUEST_FARMER";
 })(UserRole || (UserRole = {}));
 export var StockMovementType;
 (function (StockMovementType) {

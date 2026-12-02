@@ -27,11 +27,15 @@ import { employeeRouter } from '../../modules/employees/employee.routes.js';
 import { attendanceRouter } from '../../modules/employees/attendance.routes.js';
 import { payrollRouter } from '../../modules/employees/payroll.routes.js';
 import { dairyAdminRoutes } from './dairy-admin.routes.js';
+import { dairySalesRoutes, snfFormulaRoutes } from './dairy-sales.routes.js';
 import { whatsappWebhookRouter } from '../../modules/notifications/routes/whatsapp-webhook.routes.js';
 import { customerBiometricRouter, identityBiometricRouter, } from '../../modules/biometrics/biometric.routes.js';
 export const cleanApiRouter = Router();
 cleanApiRouter.use('/auth', authRoutes);
 cleanApiRouter.use('/dairy-admin', dairyAdminRoutes);
+cleanApiRouter.use('/sales', dairySalesRoutes);
+cleanApiRouter.use('/collections/snf-formula', snfFormulaRoutes);
+cleanApiRouter.use('/settings/snf-formula', snfFormulaRoutes);
 cleanApiRouter.use('/collections', collectionRoutes);
 cleanApiRouter.use('/collection', collectionRoutes); // Aliased for Customer App contract (/api/v1/collection/history)
 cleanApiRouter.use('/customers', customerRoutes);

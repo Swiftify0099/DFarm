@@ -511,6 +511,21 @@ const handleIntakeTransaction = async (req: Request, res: Response, next: NextFu
       return;
     }
 
+    const provenanceInput = body.provenance || {
+      weightSource: body.weightSource || 'MANUAL',
+      fatSource: body.fatSource || 'MANUAL',
+      snfSource: body.snfSource || 'MANUAL',
+      clrSource: body.clrSource || 'MANUAL',
+      manualOverride: Boolean(body.manualOverride),
+      overrideReason: body.overrideReason || null,
+      rawScaleFrame: body.rawScaleFrame || null,
+      rawAnalyzerFrame: body.rawAnalyzerFrame || null,
+      scaleDeviceId: body.scaleDeviceId || null,
+      analyzerDeviceId: body.analyzerDeviceId || null,
+      snfFormulaVersion: body.snfFormulaVersion ?? null,
+      snfFormulaExpression: body.snfFormulaExpression || null,
+    };
+
     const result = await processMilkIntakeUseCase.execute({
       organizationId: resolvedOrgId,
       sessionId: body.sessionId,
@@ -520,12 +535,15 @@ const handleIntakeTransaction = async (req: Request, res: Response, next: NextFu
       weightLiters: Number(body.weightLiters || body.netWeight || body.quantity),
       fatPercentage: Number(body.fatPercentage || body.fat),
       snfPercentage: Number(body.snfPercentage || body.snf),
-      clrDensity: body.clrDensity ? Number(body.clrDensity) : undefined,
+      clrDensity: body.clrDensity !== undefined && body.clrDensity !== null ? Number(body.clrDensity) : null,
+      temperatureC: body.temperatureC !== undefined && body.temperatureC !== null ? Number(body.temperatureC) : null,
       identificationMethod: body.identificationMethod || 'MANUAL_SEARCH',
       deviceId: body.deviceId || 'KIOSK_MAIN',
       operatorId,
       operatorName: req.user?.fullName || 'Counter Operator',
       idempotencyKey: body.idempotencyKey || (req.headers['idempotency-key'] as string),
+      deviceCapturedAt: body.deviceCapturedAt || body.collectionTimestamp || undefined,
+      provenance: provenanceInput,
     });
 
     res.status(201).json({
@@ -647,6 +665,7 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
       SELECT 
         mc.id,
         mc.session_id,
+        mc.kiosk_shift_session_id,
         mc.customer_id,
         mc.business_date,
         mc.shift_type,
@@ -654,16 +673,38 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
         mc.net_weight,
         mc.fat_percentage,
         mc.snf_percentage,
+        mc.clr_density,
+        mc.temperature_c,
         mc.rate_chart_version_id,
         mc.applied_rate_per_unit,
         mc.total_amount,
         mc.transaction_status,
         mc.client_intake_uuid,
+        mc.weight_source,
+        mc.fat_source,
+        mc.snf_source,
+        mc.clr_source,
+        mc.manual_override,
+        mc.override_reason,
+        mc.raw_scale_frame,
+        mc.raw_analyzer_frame,
+        mc.device_id,
+        mc.scale_device_id,
+        mc.analyzer_device_id,
+        mc.snf_formula_version,
+        mc.snf_formula_expression,
+        mc.device_captured_at,
+        mc.server_received_at,
+        mc.synced_at,
         mc.created_at,
         c.farmer_code,
-        c.full_name
+        c.full_name,
+        cs.identification_method,
+        u.full_name AS operator_name
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
+      LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
+      LEFT JOIN users u ON u.id = cs.operator_id
       WHERE c.organization_id = $1
     `;
     const params: any[] = [organizationId];
@@ -681,7 +722,8 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(sessionId));
       if (isUuid) {
         query += ` AND (
-          mc.session_id = $${params.length}
+          mc.kiosk_shift_session_id = $${params.length}
+          OR mc.session_id = $${params.length}
           OR (
             mc.center_id = (SELECT center_id FROM kiosk_shift_sessions WHERE id = $${params.length} LIMIT 1)
             AND mc.business_date = (SELECT business_date FROM kiosk_shift_sessions WHERE id = $${params.length} LIMIT 1)
@@ -697,38 +739,70 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
       }
     }
 
-    query += ` ORDER BY mc.created_at DESC LIMIT 200;`;
+    query += ` ORDER BY COALESCE(mc.device_captured_at, mc.created_at) DESC LIMIT 200;`;
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const result = await tenantDb.query(query, params);
 
-    const txns = result.rows.map((t: any) => ({
-      id: t.id,
-      transactionId: t.client_intake_uuid ? `TXN-${String(t.client_intake_uuid).slice(0, 8)}` : `TXN-${t.id.slice(0, 8)}`,
-      transactionCode: t.client_intake_uuid ? `TXN-${String(t.client_intake_uuid).slice(0, 8)}` : `TXN-${t.id.slice(0, 8)}`,
-      dairyId: organizationId,
-      sessionId: t.session_id,
-      customerId: t.customer_id,
-      customerCode: t.farmer_code || null,
-      customerName: t.full_name || null,
-      timestamp: t.created_at ? new Date(t.created_at).toISOString() : new Date().toISOString(),
-      date: t.business_date instanceof Date ? t.business_date.toISOString().split('T')[0] : String(t.business_date),
-      shift: t.shift_type,
-      milkCategory: t.milk_category,
-      weightLiters: Number(t.net_weight),
-      fatPercentage: Number(t.fat_percentage),
-      snfPercentage: Number(t.snf_percentage),
-      appliedRatePerLiter: Number(t.applied_rate_per_unit),
-      rateChartVersion: 1,
-      rateChartId: t.rate_chart_version_id || null,
-      totalAmount: Number(t.total_amount),
-      deviceId: null,
-      operatorId: req.user?.userId || t.operator_id || undefined,
-      operatorName: null,
-      identificationMethod: 'FACE_YUNET_SFACE',
-      status: t.transaction_status === 'COMPLETED' ? 'CONFIRMED' : t.transaction_status,
-      syncState: 'SYNCED',
-    }));
+    const txns = result.rows.map((t: any) => {
+      const capturedAt = (t.device_captured_at || t.created_at)
+        ? new Date(t.device_captured_at || t.created_at).toISOString()
+        : new Date().toISOString();
+      const serverReceivedAt = (t.server_received_at || t.synced_at || t.created_at)
+        ? new Date(t.server_received_at || t.synced_at || t.created_at).toISOString()
+        : capturedAt;
+      return {
+        id: t.id,
+        transactionId: t.client_intake_uuid ? `TXN-${String(t.client_intake_uuid).slice(0, 8)}` : `TXN-${t.id.slice(0, 8)}`,
+        transactionCode: t.client_intake_uuid ? `TXN-${String(t.client_intake_uuid).slice(0, 8)}` : `TXN-${t.id.slice(0, 8)}`,
+        dairyId: organizationId,
+        sessionId: t.kiosk_shift_session_id || t.session_id,
+        customerId: t.customer_id,
+        customerCode: t.farmer_code || null,
+        customerName: t.full_name || null,
+        timestamp: capturedAt,
+        deviceCapturedAt: capturedAt,
+        serverReceivedAt,
+        syncedAt: t.synced_at ? new Date(t.synced_at).toISOString() : serverReceivedAt,
+        date: t.business_date instanceof Date ? t.business_date.toISOString().split('T')[0] : String(t.business_date),
+        shift: t.shift_type,
+        milkCategory: t.milk_category,
+        weightLiters: Number(t.net_weight),
+        fatPercentage: Number(t.fat_percentage),
+        snfPercentage: Number(t.snf_percentage),
+        clrDensity: t.clr_density != null ? Number(t.clr_density) : null,
+        temperatureC: t.temperature_c != null ? Number(t.temperature_c) : null,
+        appliedRatePerLiter: Number(t.applied_rate_per_unit),
+        rateChartVersion: 1,
+        rateChartId: t.rate_chart_version_id || null,
+        totalAmount: Number(t.total_amount),
+        deviceId: t.device_id || null,
+        operatorId: req.user?.userId || t.operator_id || undefined,
+        operatorName: t.operator_name || null,
+        identificationMethod:
+          t.identification_method === 'FACE'
+            ? 'FACE_YUNET_SFACE'
+            : t.identification_method === 'RFID'
+            ? 'RFID_TAG'
+            : 'MANUAL_SEARCH',
+        provenance: {
+          weightSource: t.weight_source || 'MANUAL',
+          fatSource: t.fat_source || 'MANUAL',
+          snfSource: t.snf_source || 'MANUAL',
+          clrSource: t.clr_source || 'MANUAL',
+          manualOverride: Boolean(t.manual_override),
+          overrideReason: t.override_reason || null,
+          rawScaleFrame: t.raw_scale_frame || null,
+          rawAnalyzerFrame: t.raw_analyzer_frame || null,
+          scaleDeviceId: t.scale_device_id || null,
+          analyzerDeviceId: t.analyzer_device_id || null,
+          snfFormulaVersion: t.snf_formula_version != null ? Number(t.snf_formula_version) : null,
+          snfFormulaExpression: t.snf_formula_expression || null,
+        },
+        status: t.transaction_status === 'COMPLETED' ? 'CONFIRMED' : t.transaction_status,
+        syncState: 'SYNCED',
+      };
+    });
 
     res.json({ success: true, count: txns.length, data: txns });
   } catch (err) {

@@ -19,7 +19,7 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
 }) => {
   const { connectScale, connectAnalyzer, connectRfidSerial } = useHardware()
   const [isPinging, setIsPinging] = useState(false)
-  const [pingResult, setPingResult] = useState<string | null>(null)
+  const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [isConnectingSerial, setIsConnectingSerial] = useState(false)
 
   if (!device) return null
@@ -27,12 +27,22 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
   const handleTestPing = async () => {
     setIsPinging(true)
     setPingResult(null)
-
-    await new Promise((resolve) => setTimeout(resolve, 400))
-
-    setIsPinging(false)
-    setPingResult('Diagnostic ACK received: Latency 8ms • Hardware registers nominal • Stream OK')
-    onDeviceRefreshed()
+    try {
+      await onDeviceRefreshed()
+      if (device.status === 'CONNECTED') {
+        setPingResult({
+          ok: true,
+          message: `Device verified connected via ${device.connectionType} (${device.portOrEndpoint || 'Active Port'}).`,
+        })
+      } else {
+        setPingResult({
+          ok: false,
+          message: `Hardware device is ${device.status} (${device.portOrEndpoint || 'No port bound'}). Connect the real device before testing.`,
+        })
+      }
+    } finally {
+      setIsPinging(false)
+    }
   }
 
   const handleConnectSerialPort = async () => {
@@ -48,13 +58,22 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
       }
 
       if (ok) {
-        setPingResult('Web Serial port connected successfully! Continuous stream active.')
+        setPingResult({
+          ok: true,
+          message: 'Web Serial port connected successfully! Continuous stream active.',
+        })
         onDeviceRefreshed()
       } else {
-        setPingResult('Serial port selection was cancelled or permission denied.')
+        setPingResult({
+          ok: false,
+          message: 'Serial port selection was cancelled or permission denied.',
+        })
       }
     } catch (err: any) {
-      setPingResult(`Connection error: ${err.message}`)
+      setPingResult({
+        ok: false,
+        message: `Connection error: ${err.message}`,
+      })
     } finally {
       setIsConnectingSerial(false)
     }
@@ -93,9 +112,19 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
         </div>
 
         {pingResult && (
-          <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center space-x-2 text-emerald-800 text-xs">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-            <span>{pingResult}</span>
+          <div
+            className={`p-3 rounded-xl flex items-center space-x-2 text-xs border ${
+              pingResult.ok
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                : 'bg-rose-50 border-rose-300 text-rose-800'
+            }`}
+          >
+            {pingResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+            )}
+            <span>{pingResult.message}</span>
           </div>
         )}
 

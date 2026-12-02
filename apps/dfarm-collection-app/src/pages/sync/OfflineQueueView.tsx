@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import type { OfflineQueueItem, QueueSummary } from '@/types'
+import type {
+  OfflineQueueItem,
+  QueueSummary,
+  ProvisionalCustomerLocalRecord,
+  DairyMilkSaleQueueItem,
+} from '@/types'
 import { localDB } from '@/services/local-storage'
+import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton, ClayBadge, ClayTable } from '@/components/ui'
 import { SyncCloudVisual } from '@/assets/illustrations'
@@ -12,11 +18,12 @@ import {
   Clock,
   AlertTriangle,
   XCircle,
-  ShieldAlert,
-  ServerCrash,
+  UserPlus,
+  ShoppingBag,
 } from 'lucide-react'
 
 export const OfflineQueueView: React.FC = () => {
+  const { dairyId } = useAuth()
   const {
     isNetworkOnline,
     setNetworkOnline,
@@ -24,9 +31,12 @@ export const OfflineQueueView: React.FC = () => {
     syncStatus,
     networkStatus,
     triggerSync,
+    directorySyncMeta,
   } = useHardware()
 
   const [queueItems, setQueueItems] = useState<OfflineQueueItem[]>([])
+  const [provisionalItems, setProvisionalItems] = useState<ProvisionalCustomerLocalRecord[]>([])
+  const [dairySalesItems, setDairySalesItems] = useState<DairyMilkSaleQueueItem[]>([])
   const [queueSummary, setQueueSummary] = useState<QueueSummary>({
     total: 0,
     pending: 0,
@@ -43,16 +53,20 @@ export const OfflineQueueView: React.FC = () => {
   const loadQueue = useCallback(async () => {
     setIsLoading(true)
     try {
-      const [items, summary] = await Promise.all([
+      const [items, summary, prov, sales] = await Promise.all([
         localDB.getOfflineQueue(),
         localDB.getQueueSummary(),
+        dairyId ? localDB.getPendingRegistrations(dairyId) : Promise.resolve([]),
+        dairyId ? localDB.getDairyMilkSalesQueue(dairyId) : Promise.resolve([]),
       ])
       setQueueItems(items)
       setQueueSummary(summary)
+      setProvisionalItems(prov)
+      setDairySalesItems(sales)
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [dairyId])
 
   useEffect(() => {
     loadQueue()
@@ -250,12 +264,12 @@ export const OfflineQueueView: React.FC = () => {
             {isNetworkOnline ? (
               <>
                 <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Simulate Offline</span>
+                <span>Force Offline Mode</span>
               </>
             ) : (
               <>
                 <WifiOff className="w-3.5 h-3.5 text-rose-600" />
-                <span>Restore Online</span>
+                <span>Resume Cloud Relay</span>
               </>
             )}
           </ClayButton>
@@ -379,6 +393,92 @@ export const OfflineQueueView: React.FC = () => {
           </div>
         </ClayCard>
       </div>
+
+      {/* Provisional Customers & Dairy Sales Queues */}
+      {(provisionalItems.length > 0 || dairySalesItems.length > 0 || directorySyncMeta) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ClayCard className="p-4 bg-cream space-y-2">
+            <div className="flex items-center justify-between border-b border-border-subtle pb-2">
+              <div className="flex items-center space-x-2">
+                <UserPlus className="w-4 h-4 text-primary-orange" />
+                <h3 className="text-xs font-bold uppercase tracking-wide text-text-primary">
+                  Provisional Registrations ({provisionalItems.length})
+                </h3>
+              </div>
+              {directorySyncMeta && (
+                <span className="text-[10px] font-mono text-text-muted">
+                  Dir: {directorySyncMeta.cachedCount} patrons ({directorySyncMeta.isCompleteSnapshot ? 'Complete' : 'Partial'})
+                </span>
+              )}
+            </div>
+            {provisionalItems.length === 0 ? (
+              <p className="text-xs text-text-muted">No pending offline provisional registrations.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {provisionalItems.map((p) => (
+                  <div
+                    key={p.provisionalClientUuid}
+                    className="p-2 rounded-lg bg-cream-dark border border-border-subtle flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-text-primary">{p.fullName}</span>
+                      <span className="text-[10px] text-text-muted block font-mono">
+                        +91 {p.mobileNumber} • {p.provisionalClientUuid.slice(0, 12)}
+                      </span>
+                      {p.conflictReason && (
+                        <span className="text-[10px] text-rose-700 font-semibold block">
+                          {p.conflictReason}
+                        </span>
+                      )}
+                    </div>
+                    <ClayBadge
+                      variant={p.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED' ? 'danger' : 'warning'}
+                      size="sm"
+                    >
+                      {p.reconciliationStatus}
+                    </ClayBadge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ClayCard>
+
+          <ClayCard className="p-4 bg-cream space-y-2">
+            <div className="flex items-center justify-between border-b border-border-subtle pb-2">
+              <div className="flex items-center space-x-2">
+                <ShoppingBag className="w-4 h-4 text-primary-orange" />
+                <h3 className="text-xs font-bold uppercase tracking-wide text-text-primary">
+                  Queued Dairy Debit Sales ({dairySalesItems.length})
+                </h3>
+              </div>
+            </div>
+            {dairySalesItems.length === 0 ? (
+              <p className="text-xs text-text-muted">No pending dairy milk debit sales awaiting sync.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {dairySalesItems.map((s) => (
+                  <div
+                    key={s.clientSaleUuid}
+                    className="p-2 rounded-lg bg-cream-dark border border-border-subtle flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <span className="font-bold text-text-primary">
+                        {s.milkCategory} • {s.quantityLiters.toFixed(2)} L (₹{s.totalAmount.toFixed(2)})
+                      </span>
+                      <span className="text-[10px] text-text-muted block font-mono">
+                        RFID: {s.cardUid} • {s.clientSaleUuid.slice(0, 12)}
+                      </span>
+                    </div>
+                    <ClayBadge variant={s.status === 'REJECTED' ? 'danger' : s.status === 'SYNCED' ? 'success' : 'warning'} size="sm">
+                      {s.status}
+                    </ClayBadge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ClayCard>
+        </div>
+      )}
 
       {/* Queue Items Table */}
       <ClayCard className="p-4 bg-cream">

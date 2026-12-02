@@ -137,4 +137,26 @@ export interface FaceRevocationRequestPayload {
     reason: string;
     permanentErasure?: boolean;
 }
+export interface OfflineFaceTemplatePackageDTO {
+    templateId: string;
+    customerId: string;
+    globalCustomerId?: string | null;
+    dairyId: string;
+    organizationId: string;
+    centerId: string | null;
+    farmerCode: string;
+    customerCode: string;
+    fullName: string;
+    modelVersionId: string;
+    modelName: string;
+    modelVersion: string;
+    dimension: number;
+    metric: 'COSINE' | 'EUCLIDEAN';
+    threshold: number;
+    enrollmentStatus: FaceEnrollmentStatus | 'ACTIVE';
+    templateVersion: number;
+    revocationVersion?: number;
+    updatedAt: string;
+    embedding?: number[] | null;
+}
 //# sourceMappingURL=biometric.d.ts.map

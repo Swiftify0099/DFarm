@@ -4,12 +4,12 @@ import { useHardware } from '@/context/HardwareContext'
 import { useKioskOverlay } from './CollectionAppShell'
 import { DfarmCollectionLogo } from '@/assets/illustrations'
 import { ClayBadge, ClayButton } from '@/components/ui'
-import { Wifi, WifiOff, RefreshCw, LogOut, User, Layers, Users, Clock, Cpu, Settings } from 'lucide-react'
+import { Wifi, WifiOff, RefreshCw, LogOut, User, Layers, Users, Clock, Cpu, Settings, AlertTriangle } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 
 export const CollectionHeader: React.FC = () => {
   const { operator, logout } = useAuth()
-  const { activeSession, isNetworkOnline, offlineQueueCount } = useHardware()
+  const { activeSession, isNetworkOnline, offlineQueueCount, amcEntitlement, serverTimeContext } = useHardware()
   const { openOverlay } = useKioskOverlay()
   const navigate = useNavigate()
 
@@ -17,6 +17,12 @@ export const CollectionHeader: React.FC = () => {
     logout()
     navigate('/login')
   }
+
+  const amcWarningState =
+    amcEntitlement &&
+    ['GRACE_PERIOD', 'RENEWAL_DUE', 'EXPIRED', 'SUSPENDED', 'CANCELLED'].includes(amcEntitlement.amcStatus)
+      ? amcEntitlement.amcStatus
+      : null
 
   return (
     <header className="h-14 bg-cream border-b border-border-subtle px-4 lg:px-6 flex items-center justify-between clay-card rounded-none z-20 shrink-0">
@@ -106,6 +112,28 @@ export const CollectionHeader: React.FC = () => {
 
       {/* Network, Queue, and Operator Controls */}
       <div className="flex items-center space-x-2.5">
+        {amcWarningState && (
+          <button
+            type="button"
+            onClick={() => openOverlay('SETTINGS')}
+            className={`hidden md:flex items-center space-x-1 px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
+              amcEntitlement?.collectionAccess === 'BLOCKED' || amcEntitlement?.collectionAccess === 'READ_ONLY'
+                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                : 'bg-amber-50 text-amber-800 border-amber-300'
+            }`}
+            title={amcEntitlement?.warningBanner || `AMC Status: ${amcWarningState}`}
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>AMC: {amcWarningState}</span>
+          </button>
+        )}
+
+        {serverTimeContext?.businessDate && (
+          <span className="hidden xl:inline-block text-[10px] font-mono bg-peach/40 text-text-secondary px-2 py-0.5 rounded border border-border-subtle">
+            {serverTimeContext.businessDate} • IST
+          </span>
+        )}
+
         {/* Offline Queue Badge */}
         {offlineQueueCount > 0 ? (
           <div

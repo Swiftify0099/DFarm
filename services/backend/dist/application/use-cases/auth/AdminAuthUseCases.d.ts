@@ -25,6 +25,11 @@ export declare class VerifyAdminOtpUseCase {
         token: string;
         refreshToken: string;
         expiresIn: number;
+        serverTime?: string;
+        timezone?: string;
+        businessDate?: string;
+        shift?: string;
+        amcEntitlement?: any;
         user: {
             id: string;
             phone: string;
@@ -32,6 +37,8 @@ export declare class VerifyAdminOtpUseCase {
             actorType: string;
             name?: string;
             fullName?: string;
+            isPrimaryAdmin?: boolean;
+            permissions?: string[];
             dairyId?: string;
             dairyName?: string;
             dairyCode?: string;

@@ -148,8 +148,8 @@ export class RfidUid {
       throw new DomainValidationError('RFID card UID cannot be empty');
     }
     const normalized = raw.trim().replace(/[:\s-]/g, '').toUpperCase();
-    if (!/^[0-9A-F]{4,64}$/.test(normalized)) {
-      throw new DomainValidationError(`Invalid RFID UID format: "${raw}". Expected 4-64 hexadecimal characters.`);
+    if (!/^[0-9A-Z]{4,64}$/.test(normalized)) {
+      throw new DomainValidationError(`Invalid RFID UID format: "${raw}". Expected 4-64 alphanumeric characters.`);
     }
     this.uid = normalized;
   }

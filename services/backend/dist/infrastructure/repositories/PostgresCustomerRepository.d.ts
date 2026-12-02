@@ -28,6 +28,22 @@ export declare class PostgresCustomerRepository implements ICustomerRepository {
         offset?: number;
         includeSoftDeleted?: boolean;
     }): Promise<Customer[]>;
+    listPaginatedCustomers(params: {
+        organizationId: string;
+        centerId?: string;
+        search?: string;
+        category?: MilkCategory;
+        limit?: number;
+        offset?: number;
+        includeSoftDeleted?: boolean;
+    }): Promise<{
+        items: Customer[];
+        total: number;
+        limit: number;
+        offset: number;
+        hasMore: boolean;
+        nextOffset: number | null;
+    }>;
     save(customer: Customer, options?: {
         authorizedBy?: string;
     }): Promise<void>;

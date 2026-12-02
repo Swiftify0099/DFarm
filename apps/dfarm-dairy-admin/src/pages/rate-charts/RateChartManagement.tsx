@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
-import { useAuth } from '@/context/AuthContext'
+import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import type { MilkRateChart } from '@/types'
 import {
   ClayCard,
@@ -16,19 +16,26 @@ import {
   Column,
 } from '@/components/ui'
 import { CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { TrendingUp, PlusCircle, CheckCircle2, Shield, History, Eye, Calendar } from 'lucide-react'
+import { TrendingUp, PlusCircle, CheckCircle2, Shield, Eye, Calendar, Edit3, Send, ShieldCheck } from 'lucide-react'
 
 export const RateChartManagement: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, timezone, hasPermission } = useAuth()
+
+  const canCreateRate = hasPermission('CREATE_RATE_CHART')
+  const canEditRate = hasPermission('EDIT_RATE_CHART')
+  const canSubmitRate = hasPermission('SUBMIT_RATE_CHART')
+  const canApproveRate = hasPermission('APPROVE_RATE_CHART')
+  const canPublishRate = hasPermission('PUBLISH_RATE_CHART')
 
   const [showCreateModal, setShowCreateModal] = useState(false)
+  const [showEditModal, setShowEditModal] = useState(false)
   const [showActivateModal, setShowActivateModal] = useState(false)
   const [selectedChart, setSelectedChart] = useState<MilkRateChart | null>(null)
   const [showMatrixModal, setShowMatrixModal] = useState(false)
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
 
-  // Form State
+  // Form State (IST date default)
   const [title, setTitle] = useState('')
   const [milkCategory, setMilkCategory] = useState<'COW' | 'BUFFALO'>('COW')
   const [baseRate, setBaseRate] = useState('')
@@ -40,9 +47,16 @@ export const RateChartManagement: React.FC = () => {
   const [snfStep, setSnfStep] = useState('0.1')
   const [fatFactor, setFatFactor] = useState('4.2')
   const [snfFactor, setSnfFactor] = useState('3.5')
-  const [effectiveDate, setEffectiveDate] = useState('2026-12-01')
+  const [effectiveDate, setEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [changeNotes, setChangeNotes] = useState('')
   const [formError, setFormError] = useState('')
+
+  // Edit Draft State
+  const [editTitle, setEditTitle] = useState('')
+  const [editBaseRate, setEditBaseRate] = useState('')
+  const [editFatFactor, setEditFatFactor] = useState('')
+  const [editSnfFactor, setEditSnfFactor] = useState('')
+  const [editNotes, setEditNotes] = useState('')
 
   const { data: rateCharts = [], isLoading } = useQuery({
     queryKey: ['rateCharts'],
@@ -52,14 +66,15 @@ export const RateChartManagement: React.FC = () => {
   // Create mutation
   const createMutation = useMutation({
     mutationFn: (params: any) => api.rateCharts.createDraftVersion(params, user?.fullName || 'Dairy Admin'),
-    onSuccess: (newChart) => {
+    onSuccess: (res: any) => {
+      const created = res?.data || res
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
       setShowCreateModal(false)
       setTitle('')
       setChangeNotes('')
       setNotice({
         type: 'success',
-        message: `Draft rate chart version v${newChart.version} (${newChart.title}) successfully created. Ready for review.`,
+        message: `Draft rate chart version v${created?.version || created?.versionNumber || ''} successfully created.`,
       })
     },
     onError: (err: any) => {
@@ -67,15 +82,51 @@ export const RateChartManagement: React.FC = () => {
     },
   })
 
+  const editMutation = useMutation({
+    mutationFn: (payload: { versionId: string; params: any }) =>
+      api.rateCharts.editDraftVersion(payload.versionId, payload.params),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setShowEditModal(false)
+      setNotice({ type: 'success', message: 'Draft rate chart updated.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed to update draft rate chart' })
+    },
+  })
+
+  const submitMutation = useMutation({
+    mutationFn: (versionId: string) => api.rateCharts.submitVersion(versionId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setNotice({ type: 'success', message: 'Draft submitted for independent Checker approval.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed submitting rate chart' })
+    },
+  })
+
+  const approveMutation = useMutation({
+    mutationFn: (versionId: string) => api.rateCharts.approveVersion(versionId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setNotice({ type: 'success', message: 'Rate chart approved by Checker. Ready to Publish/Activate.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Checker approval failed' })
+    },
+  })
+
   // Activate mutation
   const activateMutation = useMutation({
-    mutationFn: (chartId: string) => api.rateCharts.activateVersion(chartId, user?.fullName || 'Dairy Admin'),
+    mutationFn: (chartOrVersionId: string) =>
+      api.rateCharts.activateVersion(chartOrVersionId, user?.fullName || 'Dairy Admin'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
       setShowActivateModal(false)
       setNotice({
         type: 'success',
-        message: 'Rate chart activated. All new collection intake transactions will calculate rates using this version.',
+        message: 'Rate chart activated & published. Collection kiosks will sync this version immediately.',
       })
     },
     onError: (err: any) => {
@@ -146,54 +197,117 @@ export const RateChartManagement: React.FC = () => {
     },
     {
       key: 'status',
-      header: 'Status',
+      header: 'Workflow Status',
       render: (r) => (
-        <ClayBadge
-          variant={
-            r.status === 'ACTIVE'
-              ? 'approved'
-              : r.status === 'DRAFT'
-              ? 'pending'
-              : 'neutral'
-          }
-        >
-          {r.status}
-        </ClayBadge>
+        <div className="space-y-1">
+          <ClayBadge
+            variant={
+              r.status === 'ACTIVE' || r.status === 'PUBLISHED' || r.status === 'APPROVED'
+                ? 'approved'
+                : r.status === 'DRAFT' || r.status === 'SUBMITTED'
+                ? 'pending'
+                : 'neutral'
+            }
+          >
+            {r.status}
+          </ClayBadge>
+          {r.submittedAt && (
+            <p className="text-[10px] text-[#817A75]">Submitted {new Date(r.submittedAt).toLocaleDateString()}</p>
+          )}
+          {r.approvedAt && (
+            <p className="text-[10px] text-emerald-700 font-semibold">Checker Approved</p>
+          )}
+        </div>
       ),
     },
     {
       key: 'actions',
-      header: 'Actions',
+      header: 'Maker-Checker Actions',
       align: 'right',
-      render: (r) => (
-        <div className="flex items-center justify-end gap-1.5">
-          <ClayButton
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setSelectedChart(r)
-              setShowMatrixModal(true)
-            }}
-            leftIcon={<Eye size={12} />}
-          >
-            Matrix
-          </ClayButton>
-
-          {r.status === 'DRAFT' && (
+      render: (r) => {
+        const versionKey = r.versionId || r.id
+        const isSelfMaker = Boolean(
+          user?.id && (r.submittedBy === user.id || r.createdBy === user.id)
+        )
+        const lifecycle = (r.lifecycleStatus || r.status || '').toUpperCase()
+        return (
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             <ClayButton
-              variant="primary"
+              variant="ghost"
               size="sm"
               onClick={() => {
                 setSelectedChart(r)
-                setShowActivateModal(true)
+                setShowMatrixModal(true)
               }}
-              leftIcon={<CheckCircle2 size={12} />}
+              leftIcon={<Eye size={12} />}
             >
-              Activate
+              Matrix
             </ClayButton>
-          )}
-        </div>
-      ),
+
+            {lifecycle === 'DRAFT' && canEditRate && r.versionId && (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSelectedChart(r)
+                  setEditTitle(r.title || '')
+                  setEditBaseRate(r.baseRatePerLiter != null ? String(r.baseRatePerLiter) : '')
+                  setEditFatFactor(r.fatFactor != null ? String(r.fatFactor) : '')
+                  setEditSnfFactor(r.snfFactor != null ? String(r.snfFactor) : '')
+                  setEditNotes(r.changeNotes || '')
+                  setShowEditModal(true)
+                }}
+                leftIcon={<Edit3 size={12} />}
+              >
+                Edit
+              </ClayButton>
+            )}
+
+            {lifecycle === 'DRAFT' && canSubmitRate && r.versionId && (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => submitMutation.mutate(r.versionId!)}
+                isLoading={submitMutation.isPending}
+                leftIcon={<Send size={12} />}
+              >
+                Submit
+              </ClayButton>
+            )}
+
+            {lifecycle === 'SUBMITTED' && canApproveRate && r.versionId && (
+              <ClayButton
+                variant="primary"
+                size="sm"
+                disabled={isSelfMaker || approveMutation.isPending}
+                title={
+                  isSelfMaker
+                    ? 'Maker-Checker Rule: You cannot approve a rate chart you created or submitted'
+                    : 'Approve as Independent Checker'
+                }
+                onClick={() => approveMutation.mutate(r.versionId!)}
+                leftIcon={<ShieldCheck size={12} />}
+              >
+                {isSelfMaker ? 'Own Submission' : 'Approve'}
+              </ClayButton>
+            )}
+
+            {(lifecycle === 'APPROVED' || r.status === 'APPROVED') && canPublishRate && (
+              <ClayButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setSelectedChart(r)
+                  setShowActivateModal(true)
+                }}
+                leftIcon={<CheckCircle2 size={12} />}
+              >
+                Publish ({versionKey.slice(0, 4)})
+              </ClayButton>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -211,14 +325,16 @@ export const RateChartManagement: React.FC = () => {
           </p>
         </div>
 
-        <ClayButton
-          variant="primary"
-          size="sm"
-          onClick={() => setShowCreateModal(true)}
-          leftIcon={<PlusCircle size={16} />}
-        >
-          Create New Version
-        </ClayButton>
+        {canCreateRate && (
+          <ClayButton
+            variant="primary"
+            size="sm"
+            onClick={() => setShowCreateModal(true)}
+            leftIcon={<PlusCircle size={16} />}
+          >
+            Create New Version
+          </ClayButton>
+        )}
       </div>
 
       {notice && (
@@ -248,7 +364,7 @@ export const RateChartManagement: React.FC = () => {
         <ClayTable
           columns={columns}
           data={rateCharts}
-          keyExtractor={(r) => r.id}
+          keyExtractor={(r) => r.versionId || r.id}
           isLoading={isLoading}
           emptyMessage="No rate charts configured"
           emptySubtext="Create a new rate version to begin."
@@ -439,15 +555,59 @@ export const RateChartManagement: React.FC = () => {
         onClose={() => setShowActivateModal(false)}
         onConfirm={async () => {
           if (selectedChart) {
-            await activateMutation.mutateAsync(selectedChart.id)
+            await activateMutation.mutateAsync(selectedChart.versionId || selectedChart.id)
           }
         }}
-        title="Activate Rate Chart Version"
-        message={`Activate ${selectedChart?.title} (v${selectedChart?.version}) for ${selectedChart?.milkCategory} milk? All new milk intake transactions will use these rates.`}
-        confirmText="Confirm Activation"
+        title="Publish & Activate Rate Chart Version"
+        message={`Publish ${selectedChart?.title} (v${selectedChart?.version}) for ${selectedChart?.milkCategory} milk? All new milk intake transactions will immediately use this approved version.`}
+        confirmText="Confirm Publish & Activate"
         variant="success"
         isLoading={activateMutation.isPending}
       />
+
+      {/* Edit Draft Version Modal */}
+      {selectedChart && (
+        <ClayModal
+          isOpen={showEditModal}
+          onClose={() => setShowEditModal(false)}
+          title={`Edit Draft: ${selectedChart.title} (v${selectedChart.version})`}
+          subtitle="Modify draft pricing parameters prior to Checker submission"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!selectedChart.versionId) return
+              editMutation.mutate({
+                versionId: selectedChart.versionId,
+                params: {
+                  title: editTitle,
+                  baseRatePerLiter: editBaseRate ? parseFloat(editBaseRate) : undefined,
+                  fatFactor: editFatFactor ? parseFloat(editFatFactor) : undefined,
+                  snfFactor: editSnfFactor ? parseFloat(editSnfFactor) : undefined,
+                  changeNotes: editNotes,
+                },
+              })
+            }}
+            className="space-y-4 text-left"
+          >
+            <ClayInput label="Chart Title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
+            <ClayInput label="Base Rate (₹/L)" type="number" step="0.1" value={editBaseRate} onChange={(e) => setEditBaseRate(e.target.value)} required />
+            <div className="grid grid-cols-2 gap-3">
+              <ClayInput label="Fat Factor" type="number" step="0.1" value={editFatFactor} onChange={(e) => setEditFatFactor(e.target.value)} />
+              <ClayInput label="SNF Factor" type="number" step="0.1" value={editSnfFactor} onChange={(e) => setEditSnfFactor(e.target.value)} />
+            </div>
+            <ClayInput label="Revision Notes" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+              <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowEditModal(false)}>
+                Cancel
+              </ClayButton>
+              <ClayButton variant="primary" size="md" type="submit" isLoading={editMutation.isPending}>
+                Save Draft Changes
+              </ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
     </div>
   )
 }

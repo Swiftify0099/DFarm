@@ -1,200 +1,28 @@
 import { Request, Response, NextFunction } from 'express';
 import { UnauthorizedError, ForbiddenError } from '../../domain/errors/index.js';
+import {
+  checkEffectivePermission,
+  LEGACY_DEFAULT_ROLE_MAP_PROXY,
+} from './authorizeHelpers.js';
+
+export { LEGACY_DEFAULT_ROLE_MAP_PROXY as ROLE_PERMISSIONS };
 
 /**
- * Authoritative DFarm Role-Permission Mapping (Default-Deny Model)
+ * Checks whether a given role (or resolved effective permissions array) satisfies requiredPermission.
  */
-export const ROLE_PERMISSIONS: Record<string, string[]> = {
-  SUPER_ADMIN: [
-    '*', // Full central platform authority
-  ],
-  PLATFORM_OPERATOR: [
-    'system:monitor',
-    'alerts:read',
-    'alerts:acknowledge',
-    'alerts:resolve',
-    'hardware:read',
-    'audit:read',
-    'reports:read',
-    'dairies:read',
-    'admins:read',
-    'policies:rate_read',
-    'policies:fat_snf_read',
-    'support:access_readonly',
-  ],
-  PRIMARY_DAIRY_ADMIN: [
-    'dairy:manage_staff',
-    'dairy:manage_config',
-    'dairy:read_staff',
-    'customers:read',
-    'customers:approve',
-    'customers:reject',
-    'customers:update',
-    'customers:delete',
-    'rfid:manage',
-    'biometrics:manage',
-    'rate_charts:read',
-    'rate_charts:manage',
-    'sessions:manage',
-    'sessions:open',
-    'sessions:close',
-    'sessions:active',
-    'sessions:audit',
-    'feed:manage',
-    'feed:read',
-    'feed:sell',
-    'billing:manage',
-    'billing:read',
-    'reports:dairy_read',
-    'collections:view_all',
-    'collections:intake',
-    'devices:manage',
-    'policies:rate_read',
-    'policies:fat_snf_read',
-  ],
-  DAIRY_OWNER: [
-    'dairy:manage_staff',
-    'dairy:manage_config',
-    'dairy:read_staff',
-    'customers:read',
-    'customers:approve',
-    'customers:reject',
-    'customers:update',
-    'customers:delete',
-    'rfid:manage',
-    'biometrics:manage',
-    'rate_charts:read',
-    'rate_charts:manage',
-    'sessions:manage',
-    'sessions:open',
-    'sessions:close',
-    'sessions:active',
-    'sessions:audit',
-    'feed:manage',
-    'feed:read',
-    'feed:sell',
-    'billing:manage',
-    'billing:read',
-    'reports:dairy_read',
-    'collections:view_all',
-    'collections:intake',
-    'devices:manage',
-    'policies:rate_read',
-    'policies:fat_snf_read',
-  ],
-  CENTER_MANAGER: [
-    'dairy:read_staff',
-    'customers:read',
-    'customers:approve',
-    'customers:update',
-    'rfid:manage',
-    'biometrics:manage',
-    'rate_charts:read',
-    'sessions:read',
-    'sessions:open',
-    'sessions:close',
-    'sessions:active',
-    'sessions:audit',
-    'feed:read',
-    'feed:sell',
-    'billing:read',
-    'reports:dairy_read',
-    'collections:view_all',
-    'collections:intake',
-    'policies:rate_read',
-    'policies:fat_snf_read',
-  ],
-  ACCOUNTANT: [
-    'billing:manage',
-    'billing:read',
-    'reports:dairy_read',
-    'feed:read',
-    'feed:sell',
-    'customers:read',
-  ],
-  REGISTRATION_OFFICER: [
-    'customers:read',
-    'customers:approve',
-    'customers:reject',
-    'customers:update',
-    'rfid:manage',
-    'biometrics:manage',
-  ],
-  DAIRY_ADMIN: [
-    'dairy:read_staff',
-    'customers:read',
-    'customers:approve',
-    'customers:update',
-    'rfid:manage',
-    'biometrics:manage',
-    'rate_charts:read',
-    'sessions:read',
-    'sessions:open',
-    'sessions:close',
-    'sessions:active',
-    'sessions:audit',
-    'feed:read',
-    'feed:sell',
-    'billing:read',
-    'reports:dairy_read',
-    'collections:view_all',
-    'collections:intake',
-    'policies:rate_read',
-    'policies:fat_snf_read',
-  ],
-  COLLECTION_OPERATOR: [
-    'sessions:open',
-    'sessions:close',
-    'sessions:active',
-    'customers:identify_face',
-    'customers:identify_rfid',
-    'collections:intake',
-    'collections:view_session',
-    'hardware:kiosk_read',
-  ],
-  SUPERVISOR: [
-    'sessions:active',
-    'sessions:audit',
-    'customers:identify_face',
-    'customers:identify_rfid',
-    'customers:identify_manual',
-    'collections:review_exceptions',
-    'collections:view_session',
-    'hardware:kiosk_read',
-  ],
-  FARMER_CUSTOMER: [
-    'profile:view_own',
-    'profile:update_bank',
-    'passbook:view_own',
-    'bills:view_own',
-    'feed:view_own',
-    'notifications:view_own',
-  ],
-  GUEST_FARMER: [
-    'dairies:discover_nearby',
-    'customers:self_register',
-  ],
-};
-
-/**
- * Checks whether a given role holds the requested permission.
- */
-export function hasPermission(role?: string, requiredPermission?: string): boolean {
-  if (!role || !requiredPermission) return false;
-  const normalizedRole = role.trim().toUpperCase();
-  const permissions = ROLE_PERMISSIONS[normalizedRole] || [];
-  if (permissions.includes('*')) return true;
-  if (permissions.includes(requiredPermission)) return true;
-
-  // Wildcard match e.g. "alerts:*" matches "alerts:read"
-  const [category] = requiredPermission.split(':');
-  if (permissions.includes(`${category}:*`)) return true;
-
-  return false;
+export function hasPermission(
+  role?: string,
+  requiredPermission?: string,
+  effectivePermissions?: readonly string[]
+): boolean {
+  if (!requiredPermission) return false;
+  if (!role && (!effectivePermissions || effectivePermissions.length === 0)) return false;
+  return checkEffectivePermission(role, effectivePermissions, requiredPermission);
 }
 
 /**
- * Granular Server-Side Permission Authorization Middleware
+ * Granular Server-Side Permission Authorization Middleware.
+ * Evaluates effective DB-backed permissions attached to req.user.permissions alongside role defaults.
  */
 export function authorizePermission(...requiredPermissions: string[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
@@ -207,16 +35,21 @@ export function authorizePermission(...requiredPermissions: string[]) {
     }
 
     const role = String(req.user.role || '').trim().toUpperCase();
-    const isAuthorized = requiredPermissions.some((p) => hasPermission(role, p));
+    const effective = req.user.permissions;
+    const isAuthorized = requiredPermissions.some((p) =>
+      checkEffectivePermission(role, effective, p)
+    );
     if (!isAuthorized) {
       throw new ForbiddenError(
-        `Forbidden: Role '${role}' lacks required permission [${requiredPermissions.join(', ')}]`
+        `Forbidden: Actor with role '${role}' lacks required permission [${requiredPermissions.join(', ')}]`
       );
     }
 
     next();
   };
 }
+
+export const requirePermission = authorizePermission;
 
 export function authorizeRoles(...allowedRoles: string[]) {
   const normalizedAllowed = allowedRoles.map((r) => r.trim().toUpperCase()).filter(Boolean);

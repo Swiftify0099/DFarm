@@ -1,1 +1,1 @@
-{"version":3,"file":"rfid.js","sourceRoot":"","sources":["../src/rfid.ts"],"names":[],"mappings":""}
+{"version":3,"file":"rfid.js","sourceRoot":"","sources":["../src/rfid.ts"],"names":[],"mappings":"AAsBA;;;;GAIG;AACH,MAAM,UAAU,gBAAgB,CAAC,MAAc;IAC7C,OAAO,MAAM,CAAC,MAAM,IAAI,EAAE,CAAC;SACxB,IAAI,EAAE;SACN,OAAO,CAAC,UAAU,EAAE,EAAE,CAAC;SACvB,WAAW,EAAE,CAAC;AACnB,CAAC"}

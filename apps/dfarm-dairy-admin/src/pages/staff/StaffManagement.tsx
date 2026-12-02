@@ -1,7 +1,8 @@
 import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
-import type { StaffMember } from '@/types'
+import { useAuth } from '@/context/AuthContext'
+import type { StaffMember, StaffPermissionOverride } from '@/types'
 import {
   ClayCard,
   ClayBadge,
@@ -23,10 +24,15 @@ import {
   AlertCircle,
   Power,
   RotateCcw,
+  KeyRound,
+  History,
 } from 'lucide-react'
 
 export const StaffManagement: React.FC = () => {
   const queryClient = useQueryClient()
+  const { hasPermission } = useAuth()
+  const canManageStaff = hasPermission('MANAGE_STAFF')
+  const canManagePerms = hasPermission('MANAGE_RATE_CHART_PERMISSIONS') || canManageStaff
 
   // 1. Fetch Staff List
   const { data: staffList = [], isLoading, refetch } = useQuery({
@@ -34,14 +40,27 @@ export const StaffManagement: React.FC = () => {
     queryFn: () => api.staff.getAll(),
   })
 
-  // 2. Fetch Centers for Assignment
+  // 2. Fetch Centers & Permission Catalog
   const { data: centerList = [] } = useQuery({
     queryKey: ['staffCenters'],
     queryFn: () => api.staff.getCenters(),
   })
 
-  // 3. Modal State
+  const { data: permCatalog = [] } = useQuery({
+    queryKey: ['permissionCatalog'],
+    queryFn: () => api.staff.getPermissionCatalog(),
+  })
+
+  // 3. Modals & State
   const [isModalOpen, setIsModalOpen] = useState(false)
+  const [permModalUser, setPermModalUser] = useState<StaffMember | null>(null)
+  const [showAuditModal, setShowAuditModal] = useState(false)
+  const [selectedPermKey, setSelectedPermKey] = useState('')
+  const [permGrantType, setPermGrantType] = useState<'GRANT' | 'REVOKE'>('GRANT')
+  const [permReason, setPermReason] = useState('')
+  const [permExpiresAt, setPermExpiresAt] = useState('')
+  const [permError, setPermError] = useState<string | null>(null)
+
   const [formData, setFormData] = useState({
     fullName: '',
     mobileNumber: '',
@@ -52,6 +71,46 @@ export const StaffManagement: React.FC = () => {
   })
   const [formError, setFormError] = useState<string | null>(null)
   const [successBanner, setSuccessBanner] = useState<string | null>(null)
+
+  const { data: userPermDetails, refetch: refetchUserPerms } = useQuery({
+    queryKey: ['staffUserPermissions', permModalUser?.id],
+    queryFn: () => api.staff.getUserPermissions(permModalUser!.id),
+    enabled: Boolean(permModalUser?.id),
+  })
+
+  const { data: permAuditLogs = [], isLoading: isAuditLoading } = useQuery({
+    queryKey: ['staffPermissionAudit'],
+    queryFn: () => api.staff.getPermissionAudit(),
+    enabled: showAuditModal,
+  })
+
+  const permMutation = useMutation({
+    mutationFn: (payload: {
+      userId: string
+      permissionKey: string
+      grantType: 'GRANT' | 'REVOKE'
+      reason: string
+      expiresAt?: string | null
+    }) =>
+      api.staff.updateUserPermission(payload.userId, {
+        permissionKey: payload.permissionKey,
+        grantType: payload.grantType,
+        reason: payload.reason,
+        expiresAt: payload.expiresAt || null,
+      }),
+    onSuccess: (res) => {
+      setPermError(null)
+      setPermReason('')
+      setPermExpiresAt('')
+      refetchUserPerms()
+      queryClient.invalidateQueries({ queryKey: ['staffMembers'] })
+      queryClient.invalidateQueries({ queryKey: ['staffPermissionAudit'] })
+      setSuccessBanner(res?.message || 'Staff permission updated with audit log.')
+    },
+    onError: (err: any) => {
+      setPermError(err.message || 'Failed updating staff permission')
+    },
+  })
 
   // 4. Onboard Staff Mutation
   const createMutation = useMutation({
@@ -193,24 +252,42 @@ export const StaffManagement: React.FC = () => {
           return <span className="text-[11px] text-[#817A75] italic">Primary Admin</span>
         }
         return (
-          <button
-            onClick={() =>
-              statusMutation.mutate({
-                id: r.id,
-                status: r.isActive ? 'SUSPENDED' : 'ACTIVE',
-              })
-            }
-            disabled={statusMutation.isPending}
-            className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
-              r.isActive
-                ? 'border-rose-200 text-rose-600 hover:bg-rose-50'
-                : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
-            }`}
-            title={r.isActive ? 'Suspend Operator Access' : 'Reactivate Operator Access'}
-          >
-            <Power size={11} />
-            {r.isActive ? 'Suspend' : 'Activate'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {canManagePerms && (
+              <button
+                onClick={() => {
+                  setPermModalUser(r)
+                  setSelectedPermKey(permCatalog[0]?.key || 'VIEW_RATE_CHARTS')
+                  setPermError(null)
+                }}
+                className="text-xs font-semibold px-2.5 py-1 rounded-lg border border-[#FFE9DC] text-[#FF6A00] hover:bg-[#FFF5EE] transition-colors flex items-center gap-1"
+                title="Manage Granular Permissions"
+              >
+                <KeyRound size={11} />
+                Permissions
+              </button>
+            )}
+            {canManageStaff && (
+              <button
+                onClick={() =>
+                  statusMutation.mutate({
+                    id: r.id,
+                    status: r.isActive ? 'SUSPENDED' : 'ACTIVE',
+                  })
+                }
+                disabled={statusMutation.isPending}
+                className={`text-xs font-semibold px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 ${
+                  r.isActive
+                    ? 'border-rose-200 text-rose-600 hover:bg-rose-50'
+                    : 'border-emerald-200 text-emerald-600 hover:bg-emerald-50'
+                }`}
+                title={r.isActive ? 'Suspend Operator Access' : 'Reactivate Operator Access'}
+              >
+                <Power size={11} />
+                {r.isActive ? 'Suspend' : 'Activate'}
+              </button>
+            )}
+          </div>
         )
       },
     },
@@ -236,19 +313,29 @@ export const StaffManagement: React.FC = () => {
           <ClayButton
             variant="secondary"
             size="sm"
+            onClick={() => setShowAuditModal(true)}
+            className="flex items-center gap-1.5"
+          >
+            <History size={14} /> Permission Audit
+          </ClayButton>
+          <ClayButton
+            variant="secondary"
+            size="sm"
             onClick={() => refetch()}
             className="flex items-center gap-1.5"
           >
             <RotateCcw size={14} /> Refresh
           </ClayButton>
-          <ClayButton
-            variant="primary"
-            size="sm"
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center gap-1.5"
-          >
-            <UserPlus size={16} /> Onboard Operator
-          </ClayButton>
+          {canManageStaff && (
+            <ClayButton
+              variant="primary"
+              size="sm"
+              onClick={() => setIsModalOpen(true)}
+              className="flex items-center gap-1.5"
+            >
+              <UserPlus size={16} /> Onboard Operator
+            </ClayButton>
+          )}
         </div>
       </div>
 
@@ -354,9 +441,12 @@ export const StaffManagement: React.FC = () => {
                 onChange={(e) => setFormData({ ...formData, role: e.target.value })}
                 options={[
                   { label: 'Collection Operator (Kiosk)', value: 'COLLECTION_OPERATOR' },
-                  { label: 'Shift Supervisor', value: 'SHIFT_SUPERVISOR' },
+                  { label: 'Supervisor', value: 'SUPERVISOR' },
                   { label: 'Center Manager', value: 'CENTER_MANAGER' },
+                  { label: 'Registration Officer', value: 'REGISTRATION_OFFICER' },
                   { label: 'Accountant', value: 'ACCOUNTANT' },
+                  { label: 'Inventory Manager', value: 'INVENTORY_MANAGER' },
+                  { label: 'Dairy Admin (Delegated)', value: 'DAIRY_ADMIN' },
                 ]}
               />
             </div>
@@ -427,6 +517,175 @@ export const StaffManagement: React.FC = () => {
           </div>
         </form>
       </ClayModal>
+
+      {/* Granular Permission Override Modal */}
+      {permModalUser && (
+        <ClayModal
+          isOpen={Boolean(permModalUser)}
+          onClose={() => setPermModalUser(null)}
+          title={`Manage Permissions: ${permModalUser.fullName}`}
+          subtitle={`Role: ${permModalUser.role} • Grant or revoke individual operational capabilities with audit rationale`}
+          maxWidth="lg"
+        >
+          <div className="space-y-4 text-left">
+            {permError && <ClayAlert type="danger" message={permError} />}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (!selectedPermKey) {
+                  setPermError('Select a permission key from catalog.')
+                  return
+                }
+                if (permReason.trim().length < 5) {
+                  setPermError('Audit reason must be at least 5 characters.')
+                  return
+                }
+                permMutation.mutate({
+                  userId: permModalUser.id,
+                  permissionKey: selectedPermKey,
+                  grantType: permGrantType,
+                  reason: permReason.trim(),
+                  expiresAt: permExpiresAt ? new Date(permExpiresAt).toISOString() : null,
+                })
+              }}
+              className="p-3.5 bg-[#FFF5EE] border border-[#FFE9DC] rounded-xl space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <ClaySelect
+                  label="Permission Capability"
+                  value={selectedPermKey}
+                  onChange={(e) => setSelectedPermKey(e.target.value)}
+                  options={
+                    permCatalog.length > 0
+                      ? permCatalog.map((c) => ({
+                          label: `[${c.category}] ${c.label} (${c.key})`,
+                          value: c.key,
+                        }))
+                      : [
+                          { label: 'VIEW_RATE_CHARTS', value: 'VIEW_RATE_CHARTS' },
+                          { label: 'CREATE_RATE_CHART', value: 'CREATE_RATE_CHART' },
+                          { label: 'EDIT_RATE_CHART', value: 'EDIT_RATE_CHART' },
+                          { label: 'SUBMIT_RATE_CHART', value: 'SUBMIT_RATE_CHART' },
+                          { label: 'APPROVE_RATE_CHART', value: 'APPROVE_RATE_CHART' },
+                          { label: 'PUBLISH_RATE_CHART', value: 'PUBLISH_RATE_CHART' },
+                        ]
+                  }
+                />
+                <ClaySelect
+                  label="Action Type"
+                  value={permGrantType}
+                  onChange={(e) => setPermGrantType(e.target.value as 'GRANT' | 'REVOKE')}
+                  options={[
+                    { label: 'GRANT Permission Override', value: 'GRANT' },
+                    { label: 'REVOKE Permission Override', value: 'REVOKE' },
+                  ]}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <ClayInput
+                  label="Mandatory Audit Reason *"
+                  placeholder="e.g. Authorized to approve seasonal rate charts"
+                  value={permReason}
+                  onChange={(e) => setPermReason(e.target.value)}
+                  required
+                />
+                <ClayInput
+                  label="Optional Expiry (Local Time)"
+                  type="datetime-local"
+                  value={permExpiresAt}
+                  onChange={(e) => setPermExpiresAt(e.target.value)}
+                />
+              </div>
+
+              <div className="flex justify-end">
+                <ClayButton type="submit" variant="primary" size="sm" isLoading={permMutation.isPending}>
+                  Apply Permission Override
+                </ClayButton>
+              </div>
+            </form>
+
+            {/* Effective Permissions & Active Overrides */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 bg-white border border-[#F1E7E0] rounded-xl space-y-2">
+                <h4 className="font-bold text-[#211B18]">Effective Active Permissions</h4>
+                <div className="flex flex-wrap gap-1 max-h-40 overflow-y-auto">
+                  {(userPermDetails?.effectivePermissions || permModalUser.permissions || []).map((p) => (
+                    <span
+                      key={p}
+                      className="text-[10px] font-mono bg-emerald-50 border border-emerald-200 text-emerald-800 px-1.5 py-0.5 rounded"
+                    >
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-3 bg-white border border-[#F1E7E0] rounded-xl space-y-2">
+                <h4 className="font-bold text-[#211B18]">Staff-Specific Overrides</h4>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {((userPermDetails?.overrides || permModalUser.permissionOverrides || []) as StaffPermissionOverride[]).length === 0 ? (
+                    <p className="text-[#817A75] italic">Using role default permissions only.</p>
+                  ) : (
+                    ((userPermDetails?.overrides || permModalUser.permissionOverrides || []) as StaffPermissionOverride[]).map((ov, idx) => (
+                      <div key={idx} className="p-1.5 rounded bg-[#FCF8F5] border border-[#F1E7E0] flex justify-between items-center">
+                        <div>
+                          <span className="font-mono font-bold text-[10px] text-[#211B18]">{ov.permissionKey}</span>
+                          {ov.reason && <p className="text-[10px] text-[#817A75]">{ov.reason}</p>}
+                        </div>
+                        <ClayBadge variant={ov.grantType === 'GRANT' ? 'approved' : 'rejected'}>
+                          {ov.grantType}
+                        </ClayBadge>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </ClayModal>
+      )}
+
+      {/* Permission Audit Log Modal */}
+      {showAuditModal && (
+        <ClayModal
+          isOpen={showAuditModal}
+          onClose={() => setShowAuditModal(false)}
+          title="Staff Permission Audit Trail"
+          subtitle="Immutable record of all granular permission grants and revocations"
+          maxWidth="lg"
+        >
+          <div className="space-y-2 max-h-96 overflow-y-auto text-xs text-left">
+            {isAuditLoading ? (
+              <p className="text-[#817A75]">Loading permission audit entries...</p>
+            ) : permAuditLogs.length === 0 ? (
+              <p className="text-[#817A75]">No permission override changes recorded yet.</p>
+            ) : (
+              permAuditLogs.map((log) => (
+                <div key={log.id} className="p-3 bg-white border border-[#F1E7E0] rounded-xl flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ClayBadge variant={log.grant_type === 'GRANT' ? 'approved' : 'rejected'}>
+                        {log.grant_type}
+                      </ClayBadge>
+                      <span className="font-mono font-bold text-[#211B18]">{log.permission_key}</span>
+                    </div>
+                    <p className="text-[#817A75] mt-1">
+                      Target: <strong className="text-[#211B18]">{log.target_user_name || log.target_user_id}</strong> • By:{' '}
+                      <strong className="text-[#211B18]">{log.actor_user_name || log.actor_user_id}</strong>
+                    </p>
+                    {log.reason && <p className="text-[#211B18] mt-0.5">Reason: {log.reason}</p>}
+                  </div>
+                  <span className="font-mono text-[10px] text-[#817A75] shrink-0">
+                    {new Date(log.created_at).toLocaleString()}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </ClayModal>
+      )}
     </div>
   )
 }

@@ -3,6 +3,8 @@ import { db } from '../database/PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { logger } from '../../shared/logger/index.js';
 import { AppError } from '../../shared/errors/app-error.js';
+import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
+import type { AmcCollectionExpiryPolicy, AmcDairyAdminExpiryPolicy } from '@dfarm/shared-types';
 
 export interface PlatformAuditLogParams {
   actorId: string;
@@ -30,12 +32,20 @@ export interface CreateAmcPlanParams {
   durationMonths: number;
   priceInr: number;
   description?: string;
+  gracePeriodDays?: number;
+  renewalWarningDays?: number;
+  collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+  dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
 }
 
 export interface CreateAmcSubscriptionParams {
   dairyId: string;
   planId: string;
   startDate?: string;
+  gracePeriodDays?: number;
+  renewalWarningDays?: number;
+  collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+  dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
 }
 
 export interface SaveDairyBankDetailsParams {
@@ -549,9 +559,47 @@ export class PostgresSuperAdminRepository {
   // ============================================================================
   // 4. Central AMC & Subscription Management
   // ============================================================================
+  private async logAmcAudit(params: {
+    subscriptionId?: string | null;
+    planId?: string | null;
+    dairyId?: string | null;
+    action: string;
+    previousStatus?: string | null;
+    newStatus?: string | null;
+    policySnapshot?: Record<string, any>;
+    actorId?: string | null;
+    actorRole?: string;
+    reason?: string | null;
+  }): Promise<void> {
+    try {
+      await db.query(
+        `INSERT INTO amc_policy_audit_logs (
+           subscription_id, plan_id, dairy_id, action, previous_status,
+           new_status, policy_snapshot, actor_id, actor_role, reason
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10);`,
+        [
+          params.subscriptionId || null,
+          params.planId || null,
+          params.dairyId || null,
+          params.action,
+          params.previousStatus || null,
+          params.newStatus || null,
+          JSON.stringify(params.policySnapshot || {}),
+          params.actorId || null,
+          params.actorRole || 'SUPER_ADMIN',
+          params.reason || null,
+        ]
+      );
+    } catch (err: any) {
+      logger.warn({ err: err?.message }, 'AMC policy audit log insert skipped');
+    }
+  }
+
   public async listAmcPlans(): Promise<any[]> {
     const res = await db.query(`
-      SELECT id, name, duration_months, price_inr, description, is_active, created_at
+      SELECT id, name, duration_months, price_inr, description, is_active,
+             grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+             created_at, updated_at
       FROM amc_plans
       WHERE is_active = TRUE
       ORDER BY price_inr ASC;
@@ -560,20 +608,43 @@ export class PostgresSuperAdminRepository {
     return res.rows.map((r: any) => ({
       id: r.id,
       name: r.name,
-      durationMonths: r.duration_months,
+      durationMonths: Number(r.duration_months),
       priceInr: Number(r.price_inr),
       description: r.description,
       isActive: r.is_active,
+      gracePeriodDays: Number(r.grace_period_days ?? 14),
+      renewalWarningDays: Number(r.renewal_warning_days ?? 30),
+      collectionExpiryPolicy: r.collection_expiry_policy || 'ALLOW_WITH_WARNING',
+      dairyAdminExpiryPolicy: r.dairy_admin_expiry_policy || 'ALLOW_WITH_WARNING',
     }));
   }
 
   public async createAmcPlan(params: CreateAmcPlanParams, actorId?: string): Promise<any> {
     const id = crypto.randomUUID();
+    const gracePeriodDays = params.gracePeriodDays ?? 14;
+    const renewalWarningDays = params.renewalWarningDays ?? 30;
+    const collectionExpiryPolicy = params.collectionExpiryPolicy || 'ALLOW_WITH_WARNING';
+    const dairyAdminExpiryPolicy = params.dairyAdminExpiryPolicy || 'ALLOW_WITH_WARNING';
+
     const res = await db.query(`
-      INSERT INTO amc_plans (id, name, duration_months, price_inr, description, is_active, created_at)
-      VALUES ($1, $2, $3, $4, $5, TRUE, NOW())
+      INSERT INTO amc_plans (
+        id, name, duration_months, price_inr, description, is_active,
+        grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+        created_at, updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7, $8, $9, NOW(), NOW())
       RETURNING *;
-    `, [id, params.name.trim(), params.durationMonths, params.priceInr, params.description || null]);
+    `, [
+      id,
+      params.name.trim(),
+      params.durationMonths,
+      params.priceInr,
+      params.description || null,
+      gracePeriodDays,
+      renewalWarningDays,
+      collectionExpiryPolicy,
+      dairyAdminExpiryPolicy,
+    ]);
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
@@ -581,7 +652,22 @@ export class PostgresSuperAdminRepository {
       action: 'AMC_PLAN_CREATED',
       entityType: 'AMC_PLAN',
       entityId: id,
-      details: { name: params.name, price: params.priceInr, duration: params.durationMonths },
+      details: {
+        name: params.name,
+        price: params.priceInr,
+        duration: params.durationMonths,
+        gracePeriodDays,
+        renewalWarningDays,
+        collectionExpiryPolicy,
+        dairyAdminExpiryPolicy,
+      },
+    });
+    await this.logAmcAudit({
+      planId: id,
+      action: 'AMC_PLAN_CREATED',
+      newStatus: 'ACTIVE',
+      policySnapshot: { gracePeriodDays, renewalWarningDays, collectionExpiryPolicy, dairyAdminExpiryPolicy },
+      actorId,
     });
 
     const row = res.rows[0];
@@ -592,7 +678,69 @@ export class PostgresSuperAdminRepository {
       priceInr: Number(row.price_inr),
       description: row.description,
       isActive: row.is_active,
+      gracePeriodDays: Number(row.grace_period_days ?? gracePeriodDays),
+      renewalWarningDays: Number(row.renewal_warning_days ?? renewalWarningDays),
+      collectionExpiryPolicy: row.collection_expiry_policy || collectionExpiryPolicy,
+      dairyAdminExpiryPolicy: row.dairy_admin_expiry_policy || dairyAdminExpiryPolicy,
       createdAt: row.created_at?.toISOString?.() || row.created_at,
+    };
+  }
+
+  public async updateAmcPlanPolicy(
+    planId: string,
+    policy: {
+      gracePeriodDays?: number;
+      renewalWarningDays?: number;
+      collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+      dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+      reason?: string;
+    },
+    actorId?: string
+  ): Promise<any> {
+    const res = await db.query(
+      `UPDATE amc_plans
+       SET grace_period_days = COALESCE($1, grace_period_days),
+           renewal_warning_days = COALESCE($2, renewal_warning_days),
+           collection_expiry_policy = COALESCE($3, collection_expiry_policy),
+           dairy_admin_expiry_policy = COALESCE($4, dairy_admin_expiry_policy),
+           updated_at = NOW()
+       WHERE id = $5
+       RETURNING *;`,
+      [
+        policy.gracePeriodDays ?? null,
+        policy.renewalWarningDays ?? null,
+        policy.collectionExpiryPolicy || null,
+        policy.dairyAdminExpiryPolicy || null,
+        planId,
+      ]
+    );
+    if (res.rows.length === 0) {
+      throw new AppError(`AMC plan "${planId}" not found.`, 404, 'AMC_PLAN_NOT_FOUND');
+    }
+    const r = res.rows[0];
+    await this.logAmcAudit({
+      planId,
+      action: 'AMC_PLAN_POLICY_UPDATED',
+      policySnapshot: {
+        gracePeriodDays: Number(r.grace_period_days),
+        renewalWarningDays: Number(r.renewal_warning_days),
+        collectionExpiryPolicy: r.collection_expiry_policy,
+        dairyAdminExpiryPolicy: r.dairy_admin_expiry_policy,
+      },
+      actorId,
+      reason: policy.reason || 'Updated plan expiry policy',
+    });
+    return {
+      id: r.id,
+      name: r.name,
+      durationMonths: Number(r.duration_months),
+      priceInr: Number(r.price_inr),
+      description: r.description,
+      isActive: r.is_active,
+      gracePeriodDays: Number(r.grace_period_days ?? 14),
+      renewalWarningDays: Number(r.renewal_warning_days ?? 30),
+      collectionExpiryPolicy: r.collection_expiry_policy || 'ALLOW_WITH_WARNING',
+      dairyAdminExpiryPolicy: r.dairy_admin_expiry_policy || 'ALLOW_WITH_WARNING',
     };
   }
 
@@ -613,8 +761,16 @@ export class PostgresSuperAdminRepository {
         s.id, s.dairy_id, s.plan_id, s.start_date, s.expiry_date,
         s.status, s.payment_status, s.razorpay_order_id, s.razorpay_payment_id,
         s.amount_paid, s.activated_at, s.created_at,
+        s.grace_period_days, s.renewal_warning_days,
+        s.collection_expiry_policy, s.dairy_admin_expiry_policy,
+        s.suspended_at, s.suspended_reason, s.closed_at, s.closure_reason, s.notes,
         p.name AS plan_name, p.duration_months, p.price_inr AS plan_price,
-        o.name AS dairy_name, o.code AS dairy_code
+        p.grace_period_days AS plan_grace_period_days,
+        p.renewal_warning_days AS plan_renewal_warning_days,
+        p.collection_expiry_policy AS plan_collection_expiry_policy,
+        p.dairy_admin_expiry_policy AS plan_dairy_admin_expiry_policy,
+        o.name AS dairy_name, o.code AS dairy_code,
+        o.status AS org_status, o.timezone AS org_timezone
       FROM amc_subscriptions s
       JOIN amc_plans p ON p.id = s.plan_id
       JOIN organizations o ON o.id = s.dairy_id
@@ -623,16 +779,15 @@ export class PostgresSuperAdminRepository {
     `;
 
     const res = await db.query(query, values);
-    const now = new Date();
 
     return res.rows.map((r: any) => {
-      const expDate = new Date(r.expiry_date);
-      let calculatedStatus = r.status;
-      if (r.status === 'ACTIVE' && expDate < now) {
-        calculatedStatus = 'EXPIRED';
-      } else if (r.status === 'ACTIVE' && expDate.getTime() - now.getTime() < 30 * 86400 * 1000) {
-        calculatedStatus = 'RENEWAL_DUE';
-      }
+      const entitlement = amcEntitlementService.computeEntitlementFromRow({
+        dairyId: r.dairy_id,
+        orgStatus: r.org_status,
+        timezone: r.org_timezone,
+        subscriptionRow: r,
+      });
+      const resolvedAmount = Number(r.amount_paid || r.plan_price || 0);
 
       return {
         id: r.id,
@@ -641,15 +796,28 @@ export class PostgresSuperAdminRepository {
         dairyCode: r.dairy_code,
         planId: r.plan_id,
         planName: r.plan_name,
-        durationMonths: r.duration_months,
-        amount: Number(r.amount_paid || r.plan_price || 0),
-        startDate: r.start_date?.toISOString?.().slice(0, 10) || r.start_date,
-        expiryDate: r.expiry_date?.toISOString?.().slice(0, 10) || r.expiry_date,
-        status: calculatedStatus,
+        durationMonths: Number(r.duration_months),
+        amount: resolvedAmount,
+        amountPaid: resolvedAmount,
+        startDate: entitlement.startDate || r.start_date?.toISOString?.().slice(0, 10) || r.start_date,
+        expiryDate: entitlement.expiryDate || r.expiry_date?.toISOString?.().slice(0, 10) || r.expiry_date,
+        graceUntilDate: entitlement.graceUntilDate,
+        daysRemaining: entitlement.daysRemaining,
+        daysInGraceRemaining: entitlement.daysInGraceRemaining,
+        status: entitlement.amcStatus,
+        rawStatus: r.status,
         paymentStatus: r.payment_status,
         razorpayOrderId: r.razorpay_order_id,
         razorpayPaymentId: r.razorpay_payment_id,
         activatedAt: r.activated_at?.toISOString?.() || r.activated_at,
+        suspendedAt: r.suspended_at?.toISOString?.() || null,
+        suspendedReason: r.suspended_reason || null,
+        closedAt: r.closed_at?.toISOString?.() || null,
+        closureReason: r.closure_reason || null,
+        policy: entitlement.policy,
+        collectionAccess: entitlement.collectionAccess,
+        dairyAdminAccess: entitlement.dairyAdminAccess,
+        warningBanner: entitlement.warningBanner,
       };
     });
   }
@@ -673,12 +841,18 @@ export class PostgresSuperAdminRepository {
 
     const subId = crypto.randomUUID();
     const razorpayOrderId = `order_amc_${crypto.randomBytes(8).toString('hex')}`;
+    const graceDays = params.gracePeriodDays ?? plan.grace_period_days ?? 14;
+    const warnDays = params.renewalWarningDays ?? plan.renewal_warning_days ?? 30;
+    const collPolicy = params.collectionExpiryPolicy || plan.collection_expiry_policy || 'ALLOW_WITH_WARNING';
+    const adminPolicy = params.dairyAdminExpiryPolicy || plan.dairy_admin_expiry_policy || 'ALLOW_WITH_WARNING';
 
     await db.query(`
       INSERT INTO amc_subscriptions (
         id, dairy_id, plan_id, start_date, expiry_date,
-        status, payment_status, razorpay_order_id, amount_paid, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, NOW(), NOW());
+        status, payment_status, razorpay_order_id, amount_paid,
+        grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+        created_at, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, $8, $9, $10, $11, NOW(), NOW());
     `, [
       subId,
       params.dairyId,
@@ -687,6 +861,10 @@ export class PostgresSuperAdminRepository {
       expiryDate.toISOString().slice(0, 10),
       razorpayOrderId,
       plan.price_inr,
+      graceDays,
+      warnDays,
+      collPolicy,
+      adminPolicy,
     ]);
 
     await this.logAudit({
@@ -695,7 +873,16 @@ export class PostgresSuperAdminRepository {
       action: 'AMC_SUBSCRIPTION_CREATED',
       entityType: 'AMC_SUBSCRIPTION',
       entityId: subId,
-      details: { dairyName: dairy.name, planName: plan.name, amount: plan.price_inr },
+      details: { dairyName: dairy.name, planName: plan.name, amount: plan.price_inr, graceDays, collPolicy, adminPolicy },
+    });
+    await this.logAmcAudit({
+      subscriptionId: subId,
+      planId: params.planId,
+      dairyId: params.dairyId,
+      action: 'AMC_SUBSCRIPTION_CREATED',
+      newStatus: 'PENDING_PAYMENT',
+      policySnapshot: { gracePeriodDays: graceDays, renewalWarningDays: warnDays, collectionExpiryPolicy: collPolicy, dairyAdminExpiryPolicy: adminPolicy },
+      actorId,
     });
 
     return {
@@ -705,12 +892,19 @@ export class PostgresSuperAdminRepository {
       planId: params.planId,
       planName: plan.name,
       amount: Number(plan.price_inr),
+      amountPaid: Number(plan.price_inr),
       currency: 'INR',
       razorpayOrderId,
       status: 'PENDING_PAYMENT',
       paymentStatus: 'UNPAID',
       startDate: startDate.toISOString().slice(0, 10),
       expiryDate: expiryDate.toISOString().slice(0, 10),
+      policy: {
+        gracePeriodDays: graceDays,
+        renewalWarningDays: warnDays,
+        collectionExpiryPolicy: collPolicy,
+        dairyAdminExpiryPolicy: adminPolicy,
+      },
     };
   }
 
@@ -772,7 +966,13 @@ export class PostgresSuperAdminRepository {
 
     await db.query(`
       UPDATE amc_subscriptions
-      SET status = 'ACTIVE', payment_status = 'PAID', razorpay_payment_id = $1, activated_at = NOW(), updated_at = NOW()
+      SET status = 'ACTIVE',
+          payment_status = 'PAID',
+          razorpay_payment_id = $1,
+          activated_at = NOW(),
+          suspended_at = NULL,
+          suspended_reason = NULL,
+          updated_at = NOW()
       WHERE id = $2;
     `, [razorpayPaymentId.trim(), subscriptionId]);
 
@@ -784,6 +984,16 @@ export class PostgresSuperAdminRepository {
       entityId: subscriptionId,
       details: { razorpayPaymentId, status: 'ACTIVE' },
     });
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: sub.plan_id,
+      dairyId: sub.dairy_id,
+      action: 'AMC_PAYMENT_VERIFIED',
+      previousStatus: sub.status,
+      newStatus: 'ACTIVE',
+      actorId,
+      reason: `Payment verified (${razorpayPaymentId.trim()})`,
+    });
 
     return {
       success: true,
@@ -793,6 +1003,206 @@ export class PostgresSuperAdminRepository {
       razorpayPaymentId,
       activatedAt: new Date().toISOString(),
     };
+  }
+
+  public async updateAmcSubscriptionPolicy(
+    subscriptionId: string,
+    params: {
+      gracePeriodDays?: number;
+      renewalWarningDays?: number;
+      collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+      dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+      expiryDate?: string;
+      reason?: string;
+    },
+    actorId?: string
+  ): Promise<any> {
+    const priorRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
+    if (priorRes.rows.length === 0) {
+      throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
+    }
+    const prior = priorRes.rows[0];
+
+    const upd = await db.query(
+      `UPDATE amc_subscriptions
+       SET grace_period_days = COALESCE($1, grace_period_days),
+           renewal_warning_days = COALESCE($2, renewal_warning_days),
+           collection_expiry_policy = COALESCE($3, collection_expiry_policy),
+           dairy_admin_expiry_policy = COALESCE($4, dairy_admin_expiry_policy),
+           expiry_date = COALESCE($5::date, expiry_date),
+           updated_at = NOW()
+       WHERE id = $6
+       RETURNING *;`,
+      [
+        params.gracePeriodDays ?? null,
+        params.renewalWarningDays ?? null,
+        params.collectionExpiryPolicy || null,
+        params.dairyAdminExpiryPolicy || null,
+        params.expiryDate || null,
+        subscriptionId,
+      ]
+    );
+
+    const updated = upd.rows[0];
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: updated.plan_id,
+      dairyId: updated.dairy_id,
+      action: 'AMC_SUBSCRIPTION_POLICY_UPDATED',
+      previousStatus: prior.status,
+      newStatus: updated.status,
+      policySnapshot: {
+        gracePeriodDays: updated.grace_period_days,
+        renewalWarningDays: updated.renewal_warning_days,
+        collectionExpiryPolicy: updated.collection_expiry_policy,
+        dairyAdminExpiryPolicy: updated.dairy_admin_expiry_policy,
+        expiryDate: updated.expiry_date,
+      },
+      actorId,
+      reason: params.reason || 'Updated AMC subscription grace/expiry policy',
+    });
+
+    const list = await this.listAmcSubscriptions(updated.dairy_id);
+    return list.find((s) => s.id === subscriptionId) || updated;
+  }
+
+  public async suspendAmcSubscription(
+    subscriptionId: string,
+    reason: string,
+    actorId?: string
+  ): Promise<any> {
+    const priorRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
+    if (priorRes.rows.length === 0) {
+      throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
+    }
+    const prior = priorRes.rows[0];
+
+    await db.query(
+      `UPDATE amc_subscriptions
+       SET status = 'SUSPENDED',
+           suspended_at = NOW(),
+           suspended_reason = $1,
+           suspended_by = $2,
+           updated_at = NOW()
+       WHERE id = $3;`,
+      [reason, actorId || null, subscriptionId]
+    );
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: prior.plan_id,
+      dairyId: prior.dairy_id,
+      action: 'AMC_SUBSCRIPTION_SUSPENDED',
+      previousStatus: prior.status,
+      newStatus: 'SUSPENDED',
+      actorId,
+      reason,
+    });
+    const list = await this.listAmcSubscriptions(prior.dairy_id);
+    return list.find((s) => s.id === subscriptionId);
+  }
+
+  public async reactivateAmcSubscription(
+    subscriptionId: string,
+    params: { extendExpiryDate?: string; reason?: string },
+    actorId?: string
+  ): Promise<any> {
+    const priorRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
+    if (priorRes.rows.length === 0) {
+      throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
+    }
+    const prior = priorRes.rows[0];
+
+    await db.query(
+      `UPDATE amc_subscriptions
+       SET status = 'ACTIVE',
+           suspended_at = NULL,
+           suspended_reason = NULL,
+           expiry_date = COALESCE($1::date, expiry_date),
+           updated_at = NOW()
+       WHERE id = $2;`,
+      [params.extendExpiryDate || null, subscriptionId]
+    );
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: prior.plan_id,
+      dairyId: prior.dairy_id,
+      action: 'AMC_SUBSCRIPTION_REACTIVATED',
+      previousStatus: prior.status,
+      newStatus: 'ACTIVE',
+      actorId,
+      reason: params.reason || 'Subscription reactivated by Super Admin',
+    });
+    const list = await this.listAmcSubscriptions(prior.dairy_id);
+    return list.find((s) => s.id === subscriptionId);
+  }
+
+  public async closeAmcSubscription(
+    subscriptionId: string,
+    reason: string,
+    actorId?: string
+  ): Promise<any> {
+    const priorRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
+    if (priorRes.rows.length === 0) {
+      throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
+    }
+    const prior = priorRes.rows[0];
+
+    await db.query(
+      `UPDATE amc_subscriptions
+       SET status = 'CANCELLED',
+           closed_at = NOW(),
+           closed_by = $1,
+           closure_reason = $2,
+           updated_at = NOW()
+       WHERE id = $3;`,
+      [actorId || null, reason, subscriptionId]
+    );
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: prior.plan_id,
+      dairyId: prior.dairy_id,
+      action: 'AMC_SUBSCRIPTION_CLOSED',
+      previousStatus: prior.status,
+      newStatus: 'CANCELLED',
+      actorId,
+      reason,
+    });
+    const list = await this.listAmcSubscriptions(prior.dairy_id);
+    return list.find((s) => s.id === subscriptionId);
+  }
+
+  public async listAmcAuditLogs(dairyId?: string): Promise<any[]> {
+    const params: any[] = [];
+    let whereClause = '';
+    if (dairyId) {
+      params.push(dairyId);
+      whereClause = `WHERE a.dairy_id = $1`;
+    }
+    const res = await db.query(
+      `SELECT a.*, o.name AS dairy_name, o.code AS dairy_code
+       FROM amc_policy_audit_logs a
+       LEFT JOIN organizations o ON o.id = a.dairy_id
+       ${whereClause}
+       ORDER BY a.created_at DESC
+       LIMIT 200;`,
+      params
+    );
+    return res.rows.map((r: any) => ({
+      id: r.id,
+      subscriptionId: r.subscription_id,
+      planId: r.plan_id,
+      dairyId: r.dairy_id,
+      dairyName: r.dairy_name || null,
+      dairyCode: r.dairy_code || null,
+      action: r.action,
+      previousStatus: r.previous_status,
+      newStatus: r.new_status,
+      policySnapshot: r.policy_snapshot || {},
+      actorId: r.actor_id,
+      actorRole: r.actor_role,
+      reason: r.reason,
+      createdAt: r.created_at?.toISOString?.() || r.created_at,
+    }));
   }
 
   // ============================================================================

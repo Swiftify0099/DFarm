@@ -1,8 +1,30 @@
 // DFarm Collection App — Strict Domain Types
 // Greenfield browser-based milk collection and hardware telemetry architecture
 
+import type {
+  AmcCollectionExpiryPolicy,
+  AmcDairyAdminExpiryPolicy,
+  AmcLifecycleStatus,
+  DairyEntitlementStatusDTO,
+  DairyMilkSaleDTO,
+  DairySalesRateConfigDTO,
+  MeasurementProvenanceDTO,
+  SnfFormulaConfigDTO,
+} from '@dfarm/shared-types'
+
 export type MilkCategory = 'COW' | 'BUFFALO'
 export type ShiftType = 'MORNING' | 'EVENING'
+
+export type {
+  AmcCollectionExpiryPolicy,
+  AmcDairyAdminExpiryPolicy,
+  AmcLifecycleStatus,
+  DairyEntitlementStatusDTO,
+  DairyMilkSaleDTO,
+  DairySalesRateConfigDTO,
+  MeasurementProvenanceDTO,
+  SnfFormulaConfigDTO,
+}
 
 // 1. Operator & Dairy Session
 export interface OperatorSession {
@@ -13,10 +35,14 @@ export interface OperatorSession {
   dairyName: string
   dairyCode: string
   centerId?: string
+  centerName?: string
   centerCode?: string
   timezone?: string
-  role: 'PRIMARY_DAIRY_ADMIN' | 'COLLECTION_OPERATOR' | 'SHIFT_SUPERVISOR' | 'SUPER_ADMIN'
+  role: 'PRIMARY_DAIRY_ADMIN' | 'DAIRY_ADMIN' | 'COLLECTION_OPERATOR' | 'SHIFT_SUPERVISOR' | 'SUPERVISOR' | 'CENTER_MANAGER' | 'SUPER_ADMIN'
+  permissions?: string[]
+  amcEntitlement?: DairyEntitlementStatusDTO | null
   sessionToken: string
+  refreshToken?: string
   activeSessionId?: string
 }
 
@@ -59,7 +85,11 @@ export interface CustomerIdentity {
   permittedCategories?: MilkCategory[]
   dairyId?: string
   centerId?: string
-  status: 'ACTIVE' | 'SUSPENDED'
+  status: 'ACTIVE' | 'SUSPENDED' | 'INACTIVE' | 'PENDING_SERVER_RECONCILIATION'
+  registrationStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED' | 'PENDING_SERVER_RECONCILIATION'
+  isProvisional?: boolean
+  provisionalClientUuid?: string
+  updatedAt?: string
   balanceDue: number
   biometric?: {
     templateVersion: string
@@ -73,6 +103,100 @@ export interface CustomerIdentity {
     shift: ShiftType
     liters: number
   }
+}
+
+// 2b. Offline Provisional Customer Registration & Directory Sync Metadata
+export interface ProvisionalCustomerLocalRecord {
+  provisionalClientUuid: string
+  idempotencyKey: string
+  dairyId: string
+  centerId: string
+  fullName: string
+  mobileNumber: string
+  normalizedMobile: string
+  village: string
+  permittedCategories: MilkCategory[]
+  preferredCategory: MilkCategory
+  rfidCardUid?: string | null
+  faceEmbedding?: number[] | null
+  faceConsentAccepted: boolean
+  faceConsentCapturedAt?: string | null
+  faceModelVersion?: string | null
+  reconciliationStatus:
+    | 'PENDING_SERVER_RECONCILIATION'
+    | 'RECONCILED_EXISTING'
+    | 'CREATED_NEW'
+    | 'CONFLICT_REVIEW_REQUIRED'
+  resolvedCustomerId?: string | null
+  resolvedFarmerCode?: string | null
+  conflictReason?: string | null
+  deviceId: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface DirectorySyncMetadata {
+  key: string // `dir_${dairyId}_${centerId || 'ORG'}`
+  dairyId: string
+  centerId?: string | null
+  lastFullSyncAt: string | null
+  lastDeltaSyncAt: string | null
+  lastVerifiedAt: string | null
+  serverVersion: string | null
+  totalServerCount: number
+  cachedCount: number
+  isCompleteSnapshot: boolean
+  incompleteReason?: string | null
+  updatedAt: string
+}
+
+// 2c. Dairy Milk Debit Card & Offline Sale Queue
+export interface DairyDebitCardSession {
+  cardId: string
+  cardUid: string
+  dairyId: string
+  centerId?: string | null
+  issuedLabel: string
+  holderName?: string | null
+  linkedCustomerId?: string | null
+  linkedCustomerCode?: string | null
+  linkedCustomerName?: string | null
+  maxDailyLiters?: number | null
+  status: 'ACTIVE' | 'BLOCKED' | 'REVOKED' | 'LOST'
+  cardPurpose: 'DAIRY_MILK_DEBIT'
+}
+
+export interface DairyMilkSaleQueueItem {
+  idempotencyKey: string
+  clientSaleUuid: string
+  dairyId: string
+  centerId: string
+  sessionId?: string | null
+  cardUid: string
+  cardId?: string | null
+  issuedLabel: string
+  holderName?: string | null
+  linkedCustomerId?: string | null
+  milkCategory: MilkCategory
+  quantityLiters: number
+  fatPercentage?: number | null
+  snfPercentage?: number | null
+  clrDensity?: number | null
+  appliedRatePerLiter: number
+  totalAmount: number
+  businessDate: string
+  shift: ShiftType
+  deviceCapturedAt: string
+  deviceId: string
+  operatorName: string
+  provenance: MeasurementProvenanceDTO
+  status: 'PENDING' | 'SYNCED' | 'REJECTED' | 'RETRYABLE'
+  serverSaleId?: string | null
+  saleCode?: string | null
+  errorReason?: string | null
+  retryCount: number
+  createdAt: string
+  syncedAt?: string | null
 }
 
 // 3. Face Recognition State Machine (OpenCV YuNet + SFace ONNX)
@@ -97,6 +221,7 @@ export type FaceRecognitionStatus =
   | 'MATCHING_CUSTOMER'
   | 'CUSTOMER_MATCHED'
   | 'UNKNOWN_PERSON'
+  | 'MODEL_INITIALIZATION_FAILED'
   | 'CAMERA_ERROR'
 
 export interface FaceDetectionBoundingBox {
@@ -132,8 +257,8 @@ export interface MilkMeasurements {
   milkCategory: MilkCategory
   fat: number
   snf: number
-  clrDensity: number
-  temperatureCelsius: number
+  clrDensity: number | null
+  temperatureCelsius: number | null
   weightLiters: number
   analyzerConnected: boolean
   scaleConnected: boolean
@@ -175,13 +300,18 @@ export interface CollectionTransaction {
   weightLiters: number
   fatPercentage: number
   snfPercentage: number
-  clrDensity: number
+  clrDensity: number | null
   appliedRatePerLiter: number
   rateChartVersion: number
+  rateChartVersionId?: string | null
   totalAmount: number
   identificationMethod: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH'
   syncStatus: TransactionSyncStatus
+  deviceCapturedAt?: string
+  serverReceivedAt?: string
   syncedAt?: string
+  temperatureC?: number | null
+  provenance?: MeasurementProvenanceDTO
   syncErrorCode?: string | null
   syncErrorMessage?: string | null
   offlineAuthorizationToken?: string
@@ -189,6 +319,7 @@ export interface CollectionTransaction {
   operatorName: string
   idempotencyKey?: string
   offlineCreated?: boolean
+  isProvisionalCustomer?: boolean
 }
 
 // 7. Hardware Devices Telemetry

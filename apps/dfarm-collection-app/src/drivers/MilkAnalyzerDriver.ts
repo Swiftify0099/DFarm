@@ -6,11 +6,11 @@
 // 3. Delimited format: "FAT: 4.20, SNF: 8.70, CLR: 29.50\r\n"
 
 export interface AnalyzerReading {
-  fat: number
-  snf: number
-  clrDensity: number
-  temperatureCelsius?: number
-  addedWaterPercentage?: number
+  fat: number | null
+  snf: number | null
+  clrDensity: number | null
+  temperatureCelsius: number | null
+  addedWaterPercentage: number | null
   isBiologicallyValid: boolean
   validationErrors: string[]
   rawFrame: string
@@ -73,11 +73,11 @@ export class MilkAnalyzerDriver {
     const trimmed = rawLine.trim()
     if (!trimmed) return null
 
-    let fatVal = -1
-    let snfVal = -1
-    let clrVal = -1
-    let tempVal = 25.0
-    let waterVal = 0.0
+    let fatVal: number | null = null
+    let snfVal: number | null = null
+    let clrVal: number | null = null
+    let tempVal: number | null = null
+    let waterVal: number | null = null
 
     // Format 1: FAT=04.20 SNF=08.70 CLR=29.50 TEMP=24.5
     const fatMatch1 = trimmed.match(/FAT\s*[:=]\s*([+-]?\d+\.?\d*)/i)
@@ -93,36 +93,31 @@ export class MilkAnalyzerDriver {
     if (waterMatch1) waterVal = parseFloat(waterMatch1[1])
 
     // Format 2: Compact letters F04.20 S08.70 C29.50 T24.5
-    if (fatVal < 0 || snfVal < 0) {
+    if (fatVal === null || snfVal === null) {
       const fatMatch2 = trimmed.match(/\bF([+-]?\d+\.?\d*)/i)
       const snfMatch2 = trimmed.match(/\bS([+-]?\d+\.?\d*)/i)
       const clrMatch2 = trimmed.match(/\bC([+-]?\d+\.?\d*)/i)
       const tempMatch2 = trimmed.match(/\bT([+-]?\d+\.?\d*)/i)
 
-      if (fatMatch2) fatVal = parseFloat(fatMatch2[1])
-      if (snfMatch2) snfVal = parseFloat(snfMatch2[1])
-      if (clrMatch2) clrVal = parseFloat(clrMatch2[1])
-      if (tempMatch2) tempVal = parseFloat(tempMatch2[1])
+      if (fatMatch2 && fatVal === null) fatVal = parseFloat(fatMatch2[1])
+      if (snfMatch2 && snfVal === null) snfVal = parseFloat(snfMatch2[1])
+      if (clrMatch2 && clrVal === null) clrVal = parseFloat(clrMatch2[1])
+      if (tempMatch2 && tempVal === null) tempVal = parseFloat(tempMatch2[1])
     }
 
-    if (fatVal < 0 && snfVal < 0) {
+    if (fatVal === null && snfVal === null && clrVal === null) {
       return null
     }
 
-    // Default CLR density estimation from Fat & SNF if missing: CLR ≈ (SNF - 0.2*Fat) * 4
-    if (clrVal < 0 && fatVal >= 0 && snfVal >= 0) {
-      clrVal = Number(((snfVal - 0.2 * fatVal) * 4).toFixed(1))
-    }
-
     const validationErrors: string[] = []
-    if (fatVal < 2.0 || fatVal > 15.0) {
+    if (fatVal !== null && (fatVal < 2.0 || fatVal > 15.0)) {
       validationErrors.push(`FAT percentage (${fatVal}%) is out of biological bounds [2.0% - 15.0%]`)
     }
-    if (snfVal < 6.0 || snfVal > 12.0) {
+    if (snfVal !== null && (snfVal < 6.0 || snfVal > 12.0)) {
       validationErrors.push(`SNF percentage (${snfVal}%) is out of biological bounds [6.0% - 12.0%]`)
     }
-    if (clrVal < 20.0 || clrVal > 36.0) {
-      validationErrors.push(`CLR density (${clrVal}) is outside expected milk density [20.0 - 36.0]`)
+    if (clrVal !== null && (clrVal < 18.0 || clrVal > 38.0)) {
+      validationErrors.push(`CLR density (${clrVal}) is outside expected milk density [18.0 - 38.0]`)
     }
 
     return {

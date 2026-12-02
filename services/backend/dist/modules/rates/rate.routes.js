@@ -6,10 +6,9 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { RateService } from './rate.service.js';
 import { authenticate } from '../../middleware/authenticate.js';
-import { requireRole } from '../../middleware/authorize.js';
+import { requirePermission } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
-import { UserRole } from '@dfarm/shared-types';
 import { CreateRateChartSchema, CreateRateVersionSchema, RateMatrixSubmissionSchema, RateCalculationRequestSchema, RatePreviewCalculationSchema, } from '@dfarm/shared-validation';
 import { z } from 'zod';
 export const rateRouter = Router();
@@ -44,6 +43,7 @@ export const handleRateSync = async (req, res, next) => {
             return;
         }
         const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
             req.headers['x-organization-id'] ||
             req.body?.organizationId ||
             req.body?.dairyId ||
@@ -101,10 +101,10 @@ export const handleRateSync = async (req, res, next) => {
                 return;
             }
         }
-        const callerRole = req.auth?.role || req.user?.role;
-        const isOrgWideCaller = callerRole === UserRole.SUPER_ADMIN ||
-            callerRole === UserRole.DAIRY_OWNER ||
-            callerRole === UserRole.DAIRY_ADMIN ||
+        const callerRole = String(req.auth?.role || req.user?.role || '').trim().toUpperCase();
+        const isOrgWideCaller = callerRole === 'SUPER_ADMIN' ||
+            callerRole === 'DAIRY_OWNER' ||
+            callerRole === 'DAIRY_ADMIN' ||
             callerRole === 'PRIMARY_DAIRY_ADMIN';
         const callerCenterIds = [
             ...(Array.isArray(req.auth?.centerIds) ? req.auth.centerIds : []),
@@ -127,7 +127,10 @@ export const handleRateSync = async (req, res, next) => {
         const organizationId = userOrgId;
         const targetCenterId = scope === 'CENTER_SPECIFIC' ? explicitCenterId : null;
         const businessDate = req.body?.businessDate || req.query['businessDate'] || undefined;
-        const payload = await RateService.getSyncRateCharts(organizationId, targetCenterId, businessDate, scope);
+        const includeOrgWide = req.query['includeOrgWide'] === 'true' ||
+            req.body?.includeOrgWide === true ||
+            req.headers['x-rate-fallback-org-wide'] === 'true';
+        const payload = await RateService.getSyncRateCharts(organizationId, targetCenterId, businessDate, scope, includeOrgWide);
         // Strict ambiguous metadata verification
         for (const chart of payload.charts) {
             if (scope === 'ORGANIZATION_WIDE') {
@@ -140,9 +143,13 @@ export const handleRateSync = async (req, res, next) => {
                 }
             }
             else if (scope === 'CENTER_SPECIFIC') {
-                if (chart.centerScope !== 'CENTER_SPECIFIC' ||
-                    !chart.centerId ||
-                    chart.centerId.toLowerCase() !== explicitCenterId.toLowerCase()) {
+                const isExactCenter = chart.centerScope === 'CENTER_SPECIFIC' &&
+                    Boolean(chart.centerId) &&
+                    chart.centerId.toLowerCase() === explicitCenterId.toLowerCase();
+                const isAllowedOrgFallback = includeOrgWide &&
+                    chart.centerScope === 'ORGANIZATION_WIDE' &&
+                    chart.centerId === null;
+                if (!isExactCenter && !isAllowedOrgFallback) {
                     res.status(500).json({
                         success: false,
                         error: 'Ambiguous chart metadata: server returned mismatched center chart for CENTER_SPECIFIC scope',
@@ -231,7 +238,7 @@ rateRouter.get('/', async (req, res, next) => {
     }
 });
 // 4. POST /api/v1/rates - Create a new rate chart
-rateRouter.post('/', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER]), validateRequest({ body: CreateRateChartSchema }), async (req, res, next) => {
+rateRouter.post('/', requirePermission('CREATE_RATE_CHART', 'rate_charts:manage'), validateRequest({ body: CreateRateChartSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const chart = await RateService.createRateChart(organizationId, req.body, req.auth?.userId || '');
@@ -264,7 +271,7 @@ rateRouter.get('/:rateChartId/versions', validateRequest({ params: RateChartIdPa
     }
 });
 // 7. POST /api/v1/rates/:rateChartId/versions - Create a new version for rate chart
-rateRouter.post('/:rateChartId/versions', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER]), validateRequest({ params: RateChartIdParamSchema, body: CreateRateVersionSchema }), async (req, res, next) => {
+rateRouter.post('/:rateChartId/versions', requirePermission('CREATE_RATE_CHART', 'rate_charts:manage'), validateRequest({ params: RateChartIdParamSchema, body: CreateRateVersionSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const version = await RateService.createRateChartVersion(req.params['rateChartId'], organizationId, req.body, req.auth?.userId || '');
@@ -286,7 +293,7 @@ rateRouter.get('/:rateChartId/versions/:versionId', validateRequest({ params: Ra
     }
 });
 // 9. PUT /api/v1/rates/:rateChartId/versions/:versionId/matrix - Configure matrix cells for draft version
-rateRouter.put('/:rateChartId/versions/:versionId/matrix', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER]), validateRequest({ params: RateVersionIdParamSchema, body: RateMatrixSubmissionSchema }), async (req, res, next) => {
+rateRouter.put('/:rateChartId/versions/:versionId/matrix', requirePermission('EDIT_RATE_CHART', 'rate_charts:manage'), validateRequest({ params: RateVersionIdParamSchema, body: RateMatrixSubmissionSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const result = await RateService.updateMatrixCells(req.params['rateChartId'], req.params['versionId'], organizationId, req.body.cells, req.auth?.userId || '');
@@ -299,7 +306,7 @@ rateRouter.put('/:rateChartId/versions/:versionId/matrix', requireRole([UserRole
 // 10. POST /api/v1/rates/:rateChartId/versions/:versionId/preview - Preview rate calculation against version
 rateRouter.post('/:rateChartId/versions/:versionId/preview', validateRequest({ params: RateVersionIdParamSchema, body: RatePreviewCalculationSchema }), async (req, res, next) => {
     try {
-        const result = await RateService.previewCalculation(req.params['rateChartId'], req.params['versionId'], req.body);
+        const result = await RateService.previewCalculation(req.params['rateChartId'], req.params['versionId'], req.body, req.auth?.organizationId);
         ApiResponse.success(res, result);
     }
     catch (err) {
@@ -307,7 +314,7 @@ rateRouter.post('/:rateChartId/versions/:versionId/preview', validateRequest({ p
     }
 });
 // 11. POST /api/v1/rates/:rateChartId/versions/:versionId/submit - Submit version for approval
-rateRouter.post('/:rateChartId/versions/:versionId/submit', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER]), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
+rateRouter.post('/:rateChartId/versions/:versionId/submit', requirePermission('SUBMIT_RATE_CHART', 'rate_charts:manage'), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const result = await RateService.submitForApproval(req.params['rateChartId'], req.params['versionId'], organizationId, req.auth?.userId || '');
@@ -317,8 +324,8 @@ rateRouter.post('/:rateChartId/versions/:versionId/submit', requireRole([UserRol
         next(err);
     }
 });
-// 12. POST /api/v1/rates/:rateChartId/versions/:versionId/approve - Approve rate version (Owner/Admin)
-rateRouter.post('/:rateChartId/versions/:versionId/approve', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER]), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
+// 12. POST /api/v1/rates/:rateChartId/versions/:versionId/approve - Approve rate version (Checker only)
+rateRouter.post('/:rateChartId/versions/:versionId/approve', requirePermission('APPROVE_RATE_CHART', 'rate_charts:manage'), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const result = await RateService.approveVersion(req.params['rateChartId'], req.params['versionId'], organizationId, req.auth?.userId || '');
@@ -328,8 +335,8 @@ rateRouter.post('/:rateChartId/versions/:versionId/approve', requireRole([UserRo
         next(err);
     }
 });
-// 13. POST /api/v1/rates/:rateChartId/versions/:versionId/publish - Publish rate version (Owner/Admin)
-rateRouter.post('/:rateChartId/versions/:versionId/publish', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER]), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
+// 13. POST /api/v1/rates/:rateChartId/versions/:versionId/publish - Publish rate version (Publisher only)
+rateRouter.post('/:rateChartId/versions/:versionId/publish', requirePermission('PUBLISH_RATE_CHART', 'rate_charts:manage'), validateRequest({ params: RateVersionIdParamSchema }), async (req, res, next) => {
     try {
         const organizationId = req.auth?.organizationId || '';
         const result = await RateService.publishVersion(req.params['rateChartId'], req.params['versionId'], organizationId, req.auth?.userId || '');

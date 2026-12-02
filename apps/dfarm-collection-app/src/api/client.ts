@@ -6,15 +6,24 @@ import type {
   ActiveCollectionSession,
   CustomerIdentity,
   CollectionTransaction,
+  DairyDebitCardSession,
+  DairyEntitlementStatusDTO,
+  DairyMilkSaleDTO,
+  DairySalesRateConfigDTO,
+  MeasurementProvenanceDTO,
   MilkCategory,
+  ProvisionalCustomerLocalRecord,
   ShiftType,
+  SnfFormulaConfigDTO,
   RateChartCacheItem,
   RateCalculationResult,
 } from '@/types'
-import type {
-  BulkCollectionSyncRequestDTO,
-  BulkCollectionSyncResponseDTO,
-  BulkCollectionResultItemDTO,
+import {
+  DEFAULT_DAIRY_TIMEZONE,
+  formatDateInTimeZone,
+  normalizeRfidUid,
+  type BulkCollectionSyncRequestDTO,
+  type BulkCollectionSyncResponseDTO,
 } from '@dfarm/shared-types'
 import { localDB, LocalCollectionDB } from '@/services/local-storage'
 import { roundHalfUp } from '@/utils/rounding'
@@ -199,7 +208,7 @@ async function apiRequest<T = any>(
 }
 
 // ============================================================================
-// 1. Operator Auth API
+// 1. Operator Auth, Server Clock & AMC Entitlement API
 // ============================================================================
 export const authApi = {
   requestOtp: async (mobileNumber: string): Promise<{ success: boolean; message: string; previewOtp?: string }> => {
@@ -233,13 +242,21 @@ export const authApi = {
     const res = await apiRequest<{
       success: boolean
       token: string
+      refreshToken?: string
+      timezone?: string
+      amcEntitlement?: DairyEntitlementStatusDTO | null
       operator: {
         id: string
         fullName: string
         mobileNumber: string
         role: string
+        permissions?: string[]
         dairyId: string
+        dairyName?: string
+        dairyCode?: string
         centerId: string
+        centerName?: string
+        centerCode?: string
       }
     }>('/auth/operator/otp/verify', {
       method: 'POST',
@@ -252,11 +269,16 @@ export const authApi = {
       fullName: res.operator.fullName,
       dairyId: res.operator.dairyId,
       centerId: res.operator.centerId,
-      dairyName: (res.operator as any).dairyName || 'DFarm Dairy Cooperative',
-      dairyCode: (res.operator as any).dairyCode || 'DFARM-01',
-      centerCode: (res.operator as any).centerCode || undefined,
+      dairyName: res.operator.dairyName || 'DFarm Dairy Cooperative',
+      dairyCode: res.operator.dairyCode || 'DFARM-01',
+      centerName: res.operator.centerName || undefined,
+      centerCode: res.operator.centerCode || undefined,
+      timezone: res.timezone || DEFAULT_DAIRY_TIMEZONE,
       role: (res.operator.role as any) || 'COLLECTION_OPERATOR',
+      permissions: Array.isArray(res.operator.permissions) ? res.operator.permissions : undefined,
+      amcEntitlement: res.amcEntitlement || null,
       sessionToken: res.token,
+      refreshToken: res.refreshToken,
     }
 
     setStoredOperatorAuth(res.token, res.operator.dairyId, op)
@@ -264,11 +286,90 @@ export const authApi = {
   },
 }
 
+export const timeApi = {
+  getServerTime: async (organizationId?: string, centerId?: string): Promise<{
+    serverTime: string
+    timezone: string
+    businessDate: string
+    shift: ShiftType
+  }> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
+    const params = new URLSearchParams()
+    if (organizationId || dairyId) params.set('organizationId', (organizationId || dairyId)!)
+    if (centerId || storedCenter) params.set('centerId', (centerId || storedCenter)!)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    const res = await apiRequest<{
+      success: boolean
+      data?: { serverTime: string; timezone: string; businessDate: string; shift: ShiftType }
+      serverTime?: string
+      timezone?: string
+      businessDate?: string
+      shift?: ShiftType
+    }>(`/auth/server-time${qs}`)
+    const payload = res.data || res
+    return {
+      serverTime: payload.serverTime || new Date().toISOString(),
+      timezone: payload.timezone || DEFAULT_DAIRY_TIMEZONE,
+      businessDate: payload.businessDate || formatDateInTimeZone(new Date(), payload.timezone || DEFAULT_DAIRY_TIMEZONE),
+      shift: (payload.shift as ShiftType) || 'MORNING',
+    }
+  },
+}
+
+export const amcApi = {
+  getEntitlement: async (organizationId?: string): Promise<DairyEntitlementStatusDTO | null> => {
+    const { dairyId } = getStoredOperatorAuth()
+    const targetOrg = organizationId || dairyId
+    if (!targetOrg) return null
+    const res = await apiRequest<{ success: boolean; data: DairyEntitlementStatusDTO }>(
+      `/dairies/${encodeURIComponent(targetOrg)}/entitlement`
+    )
+    return res.data || null
+  },
+}
+
+export type RfidLookupDetailedResult =
+  | { kind: 'FARMER'; reason: 'MATCHED_FARMER'; customer: CustomerIdentity }
+  | { kind: 'DAIRY_DEBIT'; reason: 'MATCHED_DAIRY_DEBIT'; card: DairyDebitCardSession }
+  | { kind: 'ERROR'; reason: string; message: string }
+
+function mapServerCustomerRow(c: any, fallbackOrgId?: string | null, fallbackCenterId?: string | null): CustomerIdentity {
+  const regStatus = (c.registrationStatus || c.registration_status || 'APPROVED') as any
+  let mappedStatus: CustomerIdentity['status'] = 'ACTIVE'
+  if (c.status === 'SUSPENDED') mappedStatus = 'SUSPENDED'
+  else if (c.status === 'INACTIVE' || c.status === 'DRAFT' || c.status === 'SOFT_DELETED') mappedStatus = 'INACTIVE'
+
+  return {
+    id: c.id,
+    customerCode: c.farmerCode || c.customerCode || '',
+    farmerCode: c.farmerCode,
+    fullName: c.fullName,
+    mobileNumber: c.mobileNumber || '',
+    village: c.village || '',
+    preferredCategory: (c.permittedCategories?.[0] as MilkCategory) || 'COW',
+    permittedCategories: c.permittedCategories || ['COW'],
+    dairyId: c.organizationId || fallbackOrgId || undefined,
+    centerId: c.centerId || fallbackCenterId || undefined,
+    status: mappedStatus,
+    registrationStatus: regStatus,
+    updatedAt: c.updatedAt,
+    balanceDue: Number(c.balanceDue || 0),
+    rfidCardUid: c.rfidCardUid,
+    biometric: {
+      templateVersion: 'v1.0',
+      qualityScore: c.qualityScore || 95.0,
+      modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
+      consentVerified: true,
+    },
+    lastDelivery: c.lastDelivery,
+  }
+}
+
 // ============================================================================
 // 2. Customer Directory & Lookup API (Dairy & Center Scoped)
 // ============================================================================
 export const customersApi = {
-  list: async (params: { search?: string; category?: MilkCategory; limit?: number; organizationId?: string; centerId?: string } = {}): Promise<CustomerIdentity[]> => {
+  list: async (params: { search?: string; category?: MilkCategory; limit?: number; offset?: number; organizationId?: string; centerId?: string } = {}): Promise<CustomerIdentity[]> => {
     const { dairyId, centerId: storedCenterId } = getStoredOperatorAuth()
     const targetOrgId = params.organizationId || dairyId
     const targetCenterId = params.centerId || storedCenterId
@@ -276,6 +377,7 @@ export const customersApi = {
     if (params.search) searchParams.append('search', params.search)
     if (params.category) searchParams.append('category', params.category)
     if (params.limit) searchParams.append('limit', String(params.limit))
+    if (params.offset !== undefined) searchParams.append('offset', String(params.offset))
     if (targetOrgId) searchParams.append('organizationId', targetOrgId)
     if (targetCenterId) searchParams.append('centerId', targetCenterId)
 
@@ -283,99 +385,246 @@ export const customersApi = {
     const endpoint = `/customers${queryString ? `?${queryString}` : ''}`
     const res = await apiRequest<{ success: boolean; data: any[] }>(endpoint)
 
-    return res.data.map((c: any) => ({
-      id: c.id,
-      customerCode: c.farmerCode || c.customerCode || '',
-      farmerCode: c.farmerCode,
-      fullName: c.fullName,
-      mobileNumber: c.mobileNumber,
-      village: c.village || '',
-      preferredCategory: (c.permittedCategories?.[0] as MilkCategory) || 'COW',
-      permittedCategories: c.permittedCategories || ['COW'],
-      dairyId: c.organizationId || targetOrgId || undefined,
-      centerId: c.centerId || targetCenterId || undefined,
-      status: c.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE',
-      balanceDue: Number(c.balanceDue || 0),
-      rfidCardUid: c.rfidCardUid,
-      biometric: {
-        templateVersion: 'v1.0',
-        qualityScore: c.qualityScore || 95.0,
-        modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-        consentVerified: true,
-      },
-      lastDelivery: c.lastDelivery,
-    }))
+    return (res.data || [])
+      .map((c: any) => mapServerCustomerRow(c, targetOrgId, targetCenterId))
+      .filter((c) => c.status === 'ACTIVE' && (!c.registrationStatus || c.registrationStatus === 'APPROVED'))
+  },
+
+  /**
+   * Downloads EVERY page of the authoritative dairy/center customer directory + tombstones.
+   * NEVER marks a partial download as a complete directory snapshot.
+   */
+  syncFullDirectory: async (dairyId: string, centerId?: string): Promise<{
+    customers: CustomerIdentity[]
+    tombstones: Array<{ customerId: string; reason: string; updatedAt: string }>
+    serverVersion: string
+    isComplete: boolean
+  }> => {
+    const pageLimit = 250
+    let offset = 0
+    let hasMore = true
+    let totalServerCount = 0
+    let serverVersion = new Date().toISOString()
+    const allCustomers: CustomerIdentity[] = []
+    const allTombstones: Array<{ customerId: string; reason: string; updatedAt: string }> = []
+
+    const metaBefore = await localDB.getDirectorySyncMeta(dairyId, centerId || null)
+
+    try {
+      while (hasMore) {
+        const sp = new URLSearchParams()
+        sp.set('organizationId', dairyId)
+        if (centerId) sp.set('centerId', centerId)
+        sp.set('limit', String(pageLimit))
+        sp.set('offset', String(offset))
+
+        const page = await apiRequest<{
+          success: boolean
+          organizationId: string
+          centerId: string | null
+          serverVersion: string
+          total: number
+          limit: number
+          offset: number
+          hasMore: boolean
+          nextOffset: number | null
+          customers: any[]
+          tombstones?: Array<{ customerId: string; reason: string; updatedAt: string }>
+        }>(`/customers/directory-sync?${sp.toString()}`)
+
+        if (page.organizationId && page.organizationId.toLowerCase() !== dairyId.toLowerCase()) {
+          throw new Error('Cross-dairy directory response rejected')
+        }
+        if (centerId && page.centerId && page.centerId.toLowerCase() !== centerId.toLowerCase()) {
+          throw new Error('Cross-center directory response rejected')
+        }
+
+        totalServerCount = Number(page.total || 0)
+        serverVersion = page.serverVersion || serverVersion
+        if (Array.isArray(page.tombstones) && page.tombstones.length > 0) {
+          allTombstones.push(...page.tombstones)
+        }
+
+        const mappedPage = (page.customers || [])
+          .map((c: any) => mapServerCustomerRow(c, dairyId, centerId))
+          .filter((c) => c.status === 'ACTIVE' && (!c.registrationStatus || c.registrationStatus === 'APPROVED'))
+
+        allCustomers.push(...mappedPage)
+        hasMore = Boolean(page.hasMore && page.nextOffset !== null && page.nextOffset > offset)
+        offset = page.nextOffset ?? offset + pageLimit
+      }
+
+      const nowIso = new Date().toISOString()
+      await localDB.replaceDirectorySnapshot({
+        dairyId,
+        centerId: centerId || null,
+        customers: allCustomers,
+        tombstones: allTombstones,
+        meta: {
+          key: `dir_${dairyId}_${centerId || 'ORG'}`,
+          dairyId,
+          centerId: centerId || null,
+          lastFullSyncAt: nowIso,
+          lastDeltaSyncAt: nowIso,
+          lastVerifiedAt: nowIso,
+          serverVersion,
+          totalServerCount,
+          cachedCount: allCustomers.length,
+          isCompleteSnapshot: true,
+          incompleteReason: null,
+          updatedAt: nowIso,
+        },
+      })
+
+      return { customers: allCustomers, tombstones: allTombstones, serverVersion, isComplete: true }
+    } catch (err: any) {
+      // Preserve incomplete state explicitly without overwriting verified full snapshot
+      const nowIso = new Date().toISOString()
+      await localDB.saveDirectorySyncMeta({
+        key: `dir_${dairyId}_${centerId || 'ORG'}`,
+        dairyId,
+        centerId: centerId || null,
+        lastFullSyncAt: metaBefore?.lastFullSyncAt || null,
+        lastDeltaSyncAt: metaBefore?.lastDeltaSyncAt || null,
+        lastVerifiedAt: metaBefore?.lastVerifiedAt || null,
+        serverVersion: metaBefore?.serverVersion || null,
+        totalServerCount: metaBefore?.totalServerCount || 0,
+        cachedCount: metaBefore?.cachedCount || 0,
+        isCompleteSnapshot: false,
+        incompleteReason: err?.message || 'Incomplete paginated customer sync',
+        updatedAt: nowIso,
+      }).catch(() => {})
+      throw err
+    }
+  },
+
+  reconcileProvisional: async (record: ProvisionalCustomerLocalRecord): Promise<{
+    reconciliationStatus: 'RECONCILED_EXISTING' | 'CREATED_NEW' | 'CONFLICT_REVIEW_REQUIRED'
+    resolvedCustomerId: string | null
+    conflictReason: string | null
+    customer: CustomerIdentity | null
+  }> => {
+    const res = await fetch(`${getApiBaseUrl()}/customers/reconcile-provisional`, {
+      method: 'POST',
+      headers: (() => {
+        const { token, dairyId, centerId } = getStoredOperatorAuth()
+        const h: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Request-Id': crypto.randomUUID(),
+        }
+        if (token) h['Authorization'] = `Bearer ${token}`
+        if (dairyId) {
+          h['X-Dairy-Id'] = dairyId
+          h['X-Dairy-Tenant-Id'] = dairyId
+          h['X-Organization-Id'] = dairyId
+        }
+        if (centerId) h['X-Center-Id'] = centerId
+        return h
+      })(),
+      body: JSON.stringify({
+        provisionalClientUuid: record.provisionalClientUuid,
+        idempotencyKey: record.idempotencyKey,
+        organizationId: record.dairyId,
+        centerId: record.centerId,
+        fullName: record.fullName,
+        mobileNumber: record.mobileNumber,
+        village: record.village,
+        permittedCategories: record.permittedCategories,
+        preferredCategory: record.preferredCategory,
+        rfidCardUid: record.rfidCardUid || null,
+        faceEmbedding: record.faceEmbedding || null,
+        faceConsentAccepted: record.faceConsentAccepted,
+        faceConsentCapturedAt: record.faceConsentCapturedAt || null,
+        faceModelVersion: record.faceModelVersion || null,
+        deviceId: record.deviceId,
+        createdAt: record.createdAt,
+      }),
+    })
+    const json = await res.json()
+    if (!json?.data) {
+      throw new Error(json?.error || `HTTP ${res.status} reconciling provisional customer`)
+    }
+    const d = json.data
+    return {
+      reconciliationStatus: d.reconciliationStatus,
+      resolvedCustomerId: d.resolvedCustomerId || null,
+      conflictReason: d.conflictReason || null,
+      customer: d.customer ? mapServerCustomerRow(d.customer, record.dairyId, record.centerId) : null,
+    }
   },
 
   getById: async (id: string): Promise<CustomerIdentity> => {
     const res = await apiRequest<{ success: boolean; data: any }>(`/customers/${id}`)
-    const c = res.data
-    return {
-      id: c.id,
-      customerCode: c.farmerCode || c.customerCode || '',
-      farmerCode: c.farmerCode,
-      fullName: c.fullName,
-      mobileNumber: c.mobileNumber,
-      village: c.village || '',
-      preferredCategory: (c.permittedCategories?.[0] as MilkCategory) || 'COW',
-      permittedCategories: c.permittedCategories || ['COW'],
-      dairyId: c.organizationId,
-      centerId: c.centerId || undefined,
-      status: c.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE',
-      balanceDue: Number(c.balanceDue || 0),
-      rfidCardUid: c.rfidCardUid,
-      biometric: {
-        templateVersion: 'v1.0',
-        qualityScore: c.qualityScore || 95.0,
-        modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-        consentVerified: true,
-      },
-      lastDelivery: c.lastDelivery,
+    return mapServerCustomerRow(res.data)
+  },
+
+  lookupRfidDetailed: async (
+    cardUid: string,
+    organizationId?: string,
+    centerId?: string
+  ): Promise<RfidLookupDetailedResult> => {
+    const normalizedUid = normalizeRfidUid(cardUid)
+    if (!normalizedUid) {
+      return { kind: 'ERROR', reason: 'NOT_FOUND', message: 'Invalid empty RFID card UID.' }
+    }
+    const sp = new URLSearchParams()
+    if (organizationId) sp.set('organizationId', organizationId)
+    if (centerId) sp.set('centerId', centerId)
+    const qs = sp.toString() ? `?${sp.toString()}` : ''
+
+    try {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/rfid/lookup/${encodeURIComponent(normalizedUid)}${qs}`
+      )
+      const d = res.data
+      if (!d) {
+        return { kind: 'ERROR', reason: 'NOT_FOUND', message: `RFID card ${normalizedUid} not found.` }
+      }
+      if (d.cardPurpose === 'DAIRY_MILK_DEBIT') {
+        return {
+          kind: 'DAIRY_DEBIT',
+          reason: 'MATCHED_DAIRY_DEBIT',
+          card: {
+            cardId: d.cardId,
+            cardUid: normalizeRfidUid(d.cardUid || normalizedUid),
+            dairyId: d.organizationId,
+            centerId: d.centerId || null,
+            issuedLabel: d.issuedLabel || 'Dairy Milk Debit Card',
+            holderName: d.holderName || null,
+            linkedCustomerId: d.linkedCustomerId || null,
+            linkedCustomerCode: d.linkedCustomerCode || null,
+            linkedCustomerName: d.linkedCustomerName || null,
+            maxDailyLiters: d.maxDailyLiters ?? null,
+            status: d.status || 'ACTIVE',
+            cardPurpose: 'DAIRY_MILK_DEBIT',
+          },
+        }
+      }
+
+      return {
+        kind: 'FARMER',
+        reason: 'MATCHED_FARMER',
+        customer: mapServerCustomerRow(
+          {
+            ...d,
+            rfidCardUid: d.rfidCardUid || normalizedUid,
+            permittedCategories: d.permittedCategories || [d.defaultMilkType || 'COW'],
+          },
+          organizationId,
+          centerId
+        ),
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'RFID lookup failed'
+      const code = String(err?.code || '')
+      const reason = code.replace(/^RFID_/, '') || (err?.status === 403 ? 'REJECTED' : 'NOT_FOUND')
+      return { kind: 'ERROR', reason, message: msg }
     }
   },
 
   getByRfid: async (cardUid: string): Promise<CustomerIdentity | null> => {
-    try {
-      const normalizedUid = cardUid.trim().toUpperCase()
-      const res = await apiRequest<{
-        success: boolean
-        data: {
-          id: string
-          farmerCode?: string
-          customerCode?: string
-          fullName: string
-          status: string
-          defaultMilkType?: string
-          organizationId: string
-          centerId: string
-          canDeliver?: boolean
-        }
-      }>(`/rfid/lookup/${encodeURIComponent(normalizedUid)}`)
-
-      if (!res.data) return null
-      const c = res.data
-      return {
-        id: c.id,
-        customerCode: c.farmerCode || c.customerCode || '',
-        farmerCode: c.farmerCode,
-        fullName: c.fullName,
-        mobileNumber: '', // Minimal privacy projection
-        village: '',
-        preferredCategory: (c.defaultMilkType as MilkCategory) || 'COW',
-        permittedCategories: [(c.defaultMilkType as MilkCategory) || 'COW'],
-        dairyId: c.organizationId,
-        centerId: c.centerId || undefined,
-        status: (c.status as any) || 'ACTIVE',
-        balanceDue: 0,
-        rfidCardUid: normalizedUid,
-        canDeliver: c.canDeliver !== false,
-      } as CustomerIdentity
-    } catch (err: any) {
-      if (err.message?.includes('404') || err.message?.includes('not found')) {
-        return null
-      }
-      return null
-    }
+    const detailed = await customersApi.lookupRfidDetailed(cardUid)
+    return detailed.kind === 'FARMER' ? detailed.customer : null
   },
 }
 
@@ -383,25 +632,31 @@ export const customersApi = {
 // 3. Biometric Face Templates & Matching API
 // ============================================================================
 export const identityApi = {
-  getFaceTemplates: async (organizationId?: string): Promise<any[]> => {
-    const { dairyId } = getStoredOperatorAuth()
+  getFaceTemplates: async (organizationId?: string, centerId?: string): Promise<any[]> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
     const targetOrgId = organizationId || dairyId
-    const query = targetOrgId ? `?organizationId=${encodeURIComponent(targetOrgId)}` : ''
+    const targetCenterId = centerId || storedCenter
+    const sp = new URLSearchParams()
+    if (targetOrgId) sp.set('organizationId', targetOrgId)
+    if (targetCenterId) sp.set('centerId', targetCenterId)
+    const query = sp.toString() ? `?${sp.toString()}` : ''
     const res = await apiRequest<{ success: boolean; data: any[] }>(`/identity/face/templates${query}`)
-    return res.data
+    return res.data || []
   },
 
   matchFace: async (
     embedding: number[],
-    organizationId?: string
+    organizationId?: string,
+    centerId?: string
   ): Promise<{
     isMatch: boolean
     matchedCustomer: CustomerIdentity | null
     similarity: number
     confidenceScore: number
   }> => {
-    const { dairyId } = getStoredOperatorAuth()
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
     const targetOrgId = organizationId || dairyId
+    const targetCenter = centerId || storedCenter
     const res = await apiRequest<{
       success: boolean
       matched?: boolean
@@ -419,6 +674,7 @@ export const identityApi = {
         embedding,
         organizationId: targetOrgId,
         dairyId: targetOrgId,
+        centerId: targetCenter || undefined,
       }),
     })
 
@@ -428,43 +684,8 @@ export const identityApi = {
 
     let matchedCustomer: CustomerIdentity | null = null
     const c = res.matchedCustomer
-
     if (c) {
-      matchedCustomer = {
-        id: c.id,
-        customerCode: c.farmerCode || c.customerCode || '',
-        farmerCode: c.farmerCode,
-        fullName: c.fullName,
-        mobileNumber: c.mobileNumber || '',
-        village: c.village || '',
-        preferredCategory: (c.permittedCategories?.[0] as MilkCategory) || 'COW',
-        permittedCategories: c.permittedCategories || ['COW'],
-        dairyId: c.organizationId || targetOrgId || '',
-        status: c.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE',
-        balanceDue: Number(c.balanceDue || 0),
-        rfidCardUid: c.rfidCardUid,
-        biometric: {
-          templateVersion: 'v1.0',
-          qualityScore: c.qualityScore || 95.0,
-          modelVersion: 'YuNet-v1.0 + SFace-INT8-v1.0',
-          consentVerified: true,
-        },
-        lastDelivery: c.lastDelivery,
-      }
-    } else if (isMatch && res.farmerId) {
-      matchedCustomer = {
-        id: res.farmerId,
-        customerCode: res.farmerCode || '',
-        farmerCode: res.farmerCode,
-        fullName: res.farmerName || 'Matched Farmer',
-        mobileNumber: '',
-        village: '',
-        preferredCategory: 'COW' as MilkCategory,
-        permittedCategories: ['COW' as MilkCategory],
-        dairyId: targetOrgId || '',
-        status: 'ACTIVE',
-        balanceDue: 0,
-      } as CustomerIdentity
+      matchedCustomer = mapServerCustomerRow(c, targetOrgId, targetCenter)
     }
 
     return {
@@ -648,12 +869,15 @@ export const transactionsApi = {
     weightLiters: number
     fat: number
     snf: number
-    clrDensity?: number
+    clrDensity?: number | null
+    temperatureC?: number | null
     identificationMethod: string
     operatorName?: string
     isOffline?: boolean
     idempotencyKey?: string
     clientIntakeUuid?: string
+    deviceCapturedAt?: string
+    provenance?: MeasurementProvenanceDTO
   }): Promise<CollectionTransaction> => {
     const res = await apiRequest<{
       success: boolean
@@ -670,11 +894,14 @@ export const transactionsApi = {
         weightLiters: data.weightLiters,
         fatPercentage: data.fat,
         snfPercentage: data.snf,
-        clrDensity: data.clrDensity,
+        clrDensity: data.clrDensity ?? null,
+        temperatureC: data.temperatureC ?? null,
         identificationMethod: data.identificationMethod,
         deviceId: 'KIOSK_MAIN',
         idempotencyKey: data.idempotencyKey || `TXN-${crypto.randomUUID()}`,
         clientIntakeUuid: data.clientIntakeUuid,
+        deviceCapturedAt: data.deviceCapturedAt || new Date().toISOString(),
+        provenance: data.provenance,
       }),
     })
 
@@ -687,25 +914,28 @@ export const transactionsApi = {
       customerId: t.customerId,
       customerCode: t.customerCode || 'C-100',
       customerName: t.customerName || 'Farmer',
-      timestamp: t.timestamp || new Date().toISOString(),
-      date: t.date || new Date().toISOString().split('T')[0],
+      timestamp: t.deviceCapturedAt || t.timestamp || new Date().toISOString(),
+      deviceCapturedAt: t.deviceCapturedAt || t.timestamp || new Date().toISOString(),
+      serverReceivedAt: t.serverReceivedAt || t.syncedAt || undefined,
+      date: t.date || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
       shift: t.shift as ShiftType,
       milkCategory: t.milkCategory as MilkCategory,
       weightLiters: Number(t.weightLiters),
       fatPercentage: Number(t.fatPercentage),
       snfPercentage: Number(t.snfPercentage),
-      clrDensity: Number(t.clrDensity || 28.0),
+      clrDensity: t.clrDensity != null ? Number(t.clrDensity) : null,
+      temperatureC: t.temperatureC != null ? Number(t.temperatureC) : null,
       appliedRatePerLiter: Number(t.appliedRatePerLiter),
       rateChartVersion: Number(t.rateChartVersion || 1),
+      rateChartVersionId: t.rateChartVersionId || null,
       totalAmount: Number(t.totalAmount),
       identificationMethod: t.identificationMethod || 'FACE_YUNET_SFACE',
       syncStatus: 'SYNCED_CLOUD',
       deviceId: t.deviceId || 'KIOSK_MAIN',
       operatorName: t.operatorName || 'Operator',
+      provenance: t.provenance,
     }
 
-    // Server submission acknowledgement only. Do NOT insert second row into completed_transactions.
-    // localDB.markTransactionSynced() remains the sole updater of the local canonical transaction row.
     return txn
   },
 
@@ -727,21 +957,26 @@ export const transactionsApi = {
           customerId: t.customerId,
           customerCode: t.customerCode || 'C-100',
           customerName: t.customerName || 'Farmer',
-          timestamp: t.timestamp || new Date().toISOString(),
-          date: t.date || new Date().toISOString().split('T')[0],
+          timestamp: t.deviceCapturedAt || t.timestamp || new Date().toISOString(),
+          deviceCapturedAt: t.deviceCapturedAt || t.timestamp || undefined,
+          serverReceivedAt: t.serverReceivedAt || t.syncedAt || undefined,
+          date: t.date || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
           shift: t.shift as ShiftType,
           milkCategory: t.milkCategory as MilkCategory,
           weightLiters: Number(t.weightLiters),
           fatPercentage: Number(t.fatPercentage),
           snfPercentage: Number(t.snfPercentage),
-          clrDensity: Number(t.clrDensity || 28.0),
+          clrDensity: t.clrDensity != null ? Number(t.clrDensity) : null,
+          temperatureC: t.temperatureC != null ? Number(t.temperatureC) : null,
           appliedRatePerLiter: Number(t.appliedRatePerLiter),
           rateChartVersion: Number(t.rateChartVersion || 1),
+          rateChartVersionId: t.rateChartId || t.rateChartVersionId || null,
           totalAmount: Number(t.totalAmount),
           identificationMethod: t.identificationMethod || 'FACE_YUNET_SFACE',
           syncStatus: 'SYNCED_CLOUD',
           deviceId: t.deviceId || 'KIOSK_MAIN',
           operatorName: t.operatorName || 'Operator',
+          provenance: t.provenance,
         }))
       }
     } catch {
@@ -794,8 +1029,8 @@ export const ratesApi = {
       }
     }
 
-    // Check expiration
-    const today = new Date().toISOString().split('T')[0]
+    // Check expiration in dairy timezone (IST)
+    const today = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
     if (chart.effectiveTo && chart.effectiveTo < today) {
       return {
         ratePerLiter: 0,
@@ -990,7 +1225,10 @@ export const ratesApi = {
       const baseUrl = getApiBaseUrl()
       const queryParams = new URLSearchParams()
       queryParams.set('scope', explicitScope)
-      if (centerId) queryParams.set('centerId', centerId)
+      if (centerId) {
+        queryParams.set('centerId', centerId)
+        queryParams.set('includeOrgWide', 'true')
+      }
       if (dairyId) queryParams.set('organizationId', dairyId)
       const qs = queryParams.toString() ? `?${queryParams.toString()}` : ''
       const url = `${baseUrl}/rates/sync${qs}`
@@ -1016,21 +1254,29 @@ export const ratesApi = {
         return [cowChart, bufChart].filter(Boolean) as RateChartCacheItem[]
       }
 
-      if (response.ok) {
-        const etag = response.headers?.get('ETag')
-        if (etag) {
-          await localDB.setMetadata(etagMetaKey, etag)
-        }
+      if (!response.ok) {
+        let errMsg = `HTTP ${response.status} syncing rate charts`
+        try {
+          const errJson = await response.json()
+          errMsg = errJson?.error || errJson?.message || errMsg
+        } catch {}
+        throw new Error(errMsg)
+      }
 
-        const res = await response.json()
-        const responseOrgId = res.data?.organizationId
-        if (responseOrgId && String(responseOrgId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
-          throw new Error(`[ratesApi] Cross-tenant rate sync mismatch: expected ${dairyId}, received ${responseOrgId}`)
-        }
+      const etag = response.headers?.get('ETag')
+      if (etag) {
+        await localDB.setMetadata(etagMetaKey, etag)
+      }
 
-        const rawCharts = res.data?.charts || (Array.isArray(res.data) ? res.data : [])
-        if (Array.isArray(rawCharts) && rawCharts.length > 0) {
-          const items: RateChartCacheItem[] = rawCharts.map((c: any) => {
+      const res = await response.json()
+      const responseOrgId = res.data?.organizationId
+      if (responseOrgId && String(responseOrgId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
+        throw new Error(`[ratesApi] Cross-tenant rate sync mismatch: expected ${dairyId}, received ${responseOrgId}`)
+      }
+
+      const rawCharts = res.data?.charts || (Array.isArray(res.data) ? res.data : [])
+      const items: RateChartCacheItem[] = Array.isArray(rawCharts)
+        ? rawCharts.map((c: any) => {
             if (c.organizationId && String(c.organizationId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
               throw new Error(`[ratesApi] Cross-tenant chart DTO rejected: chart=${c.chartId || c.id}`)
             }
@@ -1061,7 +1307,7 @@ export const ratesApi = {
               chartCenterId = String(c.centerId).trim()
             } else {
               throw new Error(
-                `[ratesApi] Rate chart missing explicit discriminated centerScope ('ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'). Missing centerId never implies organization-wide. Chart: ${c.chartId || c.id}`
+                `[ratesApi] Rate chart missing explicit discriminated centerScope ('ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'). Chart: ${c.chartId || c.id}`
               )
             }
 
@@ -1089,15 +1335,15 @@ export const ratesApi = {
               milkCategory: c.milkCategory,
               pricingType: c.pricingType || (c.gridMatrix || c.cells ? 'GRID' : 'TWO_AXIS_FORMULA'),
               version: vNum,
-              effectiveFrom: c.effectiveFrom || new Date().toISOString().split('T')[0],
+              effectiveFrom: c.effectiveFrom || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
               effectiveTo: c.effectiveTo,
               baseFat: typeof c.baseFat === 'number' ? c.baseFat : (c.milkCategory === 'COW' ? 3.5 : 6.0),
               baseSnf: typeof c.baseSnf === 'number' ? c.baseSnf : (c.milkCategory === 'COW' ? 8.5 : 9.0),
               baseRate: typeof c.baseRate === 'number' ? c.baseRate : Number(c.baseRatePerLiter || 0),
-              fatMin: typeof c.fatMin === 'number' ? c.fatMin : undefined,
-              fatMax: typeof c.fatMax === 'number' ? c.fatMax : undefined,
-              snfMin: typeof c.snfMin === 'number' ? c.snfMin : undefined,
-              snfMax: typeof c.snfMax === 'number' ? c.snfMax : undefined,
+              minFat: typeof c.minFat === 'number' ? c.minFat : typeof c.fatMin === 'number' ? c.fatMin : undefined,
+              maxFat: typeof c.maxFat === 'number' ? c.maxFat : typeof c.fatMax === 'number' ? c.fatMax : undefined,
+              minSnf: typeof c.minSnf === 'number' ? c.minSnf : typeof c.snfMin === 'number' ? c.snfMin : undefined,
+              maxSnf: typeof c.maxSnf === 'number' ? c.maxSnf : typeof c.snfMax === 'number' ? c.snfMax : undefined,
               ratePerFatUnit:
                 typeof c.ratePerFatUnit === 'number'
                   ? c.ratePerFatUnit
@@ -1128,19 +1374,103 @@ export const ratesApi = {
               updatedAt: new Date().toISOString(),
             }
           })
+        : []
 
-          for (const item of items) {
-            await localDB.saveRateChart(item)
-          }
-          await localDB.setMetadata(syncedMetaKey, new Date().toISOString())
-          await localDB.setMetadata(verifiedMetaKey, new Date().toISOString())
-          return items
-        }
+      for (const item of items) {
+        await localDB.saveRateChart(item)
       }
+      await localDB.setMetadata(syncedMetaKey, new Date().toISOString())
+      await localDB.setMetadata(verifiedMetaKey, new Date().toISOString())
+      return items
     } catch (err) {
       console.warn('[ratesApi] Failed to download rate charts from server:', err)
+      throw err
     }
-    return []
+  },
+}
+
+// ============================================================================
+// 6b. Dairy Milk Debit Cards, Sales Rates, Sales Transactions & SNF Formula API
+// ============================================================================
+export const rfidApi = {
+  listDairyDebitCards: async (organizationId?: string, centerId?: string): Promise<DairyDebitCardSession[]> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
+    const targetOrg = organizationId || dairyId
+    const targetCenter = centerId || storedCenter
+    const sp = new URLSearchParams()
+    sp.set('activeOnly', 'true')
+    if (targetOrg) sp.set('organizationId', targetOrg)
+    if (targetCenter) sp.set('centerId', targetCenter)
+    const res = await apiRequest<{ success: boolean; data: any[] }>(`/rfid/dairy-debit?${sp.toString()}`)
+    return (res.data || []).map((r: any) => ({
+      cardId: r.id,
+      cardUid: normalizeRfidUid(r.cardUid),
+      dairyId: r.organizationId || targetOrg || '',
+      centerId: r.assignedCenterId || null,
+      issuedLabel: r.issuedLabel || 'Dairy Milk Debit Card',
+      holderName: r.holderName || null,
+      linkedCustomerId: r.linkedCustomerId || null,
+      linkedCustomerCode: r.linkedCustomerCode || null,
+      linkedCustomerName: r.linkedCustomerName || null,
+      maxDailyLiters: r.maxDailyLiters ?? null,
+      status: r.status || 'ACTIVE',
+      cardPurpose: 'DAIRY_MILK_DEBIT',
+    }))
+  },
+}
+
+export const salesApi = {
+  getActiveRates: async (organizationId?: string, centerId?: string): Promise<DairySalesRateConfigDTO[]> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
+    const targetOrg = organizationId || dairyId
+    const targetCenter = centerId || storedCenter
+    const sp = new URLSearchParams()
+    if (targetOrg) sp.set('organizationId', targetOrg)
+    if (targetCenter) sp.set('centerId', targetCenter)
+    const qs = sp.toString() ? `?${sp.toString()}` : ''
+    const res = await apiRequest<{ success: boolean; data: DairySalesRateConfigDTO[] }>(`/sales/rates${qs}`)
+    return res.data || []
+  },
+
+  recordSale: async (payload: any): Promise<DairyMilkSaleDTO> => {
+    const res = await apiRequest<{ success: boolean; data: DairyMilkSaleDTO }>('/sales', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    return res.data
+  },
+
+  syncBulkSales: async (items: any[]): Promise<{
+    accepted: number
+    replayed: number
+    rejected: number
+    results: Array<{
+      idempotencyKey: string
+      clientSaleUuid?: string
+      status: 'ACCEPTED' | 'REPLAYED' | 'REJECTED'
+      serverSaleId?: string
+      saleCode?: string
+      error?: string
+    }>
+  }> => {
+    return apiRequest('/sales/sync/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ sales: items }),
+    })
+  },
+}
+
+export const snfFormulaApi = {
+  getActiveFormula: async (organizationId?: string, centerId?: string): Promise<SnfFormulaConfigDTO | null> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
+    const targetOrg = organizationId || dairyId
+    const targetCenter = centerId || storedCenter
+    const sp = new URLSearchParams()
+    if (targetOrg) sp.set('organizationId', targetOrg)
+    if (targetCenter) sp.set('centerId', targetCenter)
+    const qs = sp.toString() ? `?${sp.toString()}` : ''
+    const res = await apiRequest<{ success: boolean; data: SnfFormulaConfigDTO }>(`/collections/snf-formula${qs}`)
+    return res.data || null
   },
 }
 

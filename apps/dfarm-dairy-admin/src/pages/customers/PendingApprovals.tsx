@@ -2,19 +2,20 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
-import type { CustomerRegistrationRequest } from '@/types'
+import type { CustomerRegistrationRequest, ProvisionalConflictRecord } from '@/types'
 import {
   ClayCard,
   ClayButton,
   ClayBadge,
   ClayModal,
+  ClaySelect,
   ConfirmationModal,
   ClayAlert,
   ClayTable,
   Column,
 } from '@/components/ui'
 import { FaceBiometricVisual, CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { UserCheck, UserX, Shield, CheckCircle2, Clock, Smartphone, MapPin, Building, Eye } from 'lucide-react'
+import { UserCheck, UserX, Shield, CheckCircle2, Clock, Smartphone, MapPin, Building, Eye, AlertTriangle } from 'lucide-react'
 
 export const PendingApprovals: React.FC = () => {
   const queryClient = useQueryClient()
@@ -25,11 +26,41 @@ export const PendingApprovals: React.FC = () => {
   const [showApproveConfirm, setShowApproveConfirm] = useState(false)
   const [showRejectConfirm, setShowRejectConfirm] = useState(false)
   const [targetReqId, setTargetReqId] = useState<string | null>(null)
+  const [conflictModal, setConflictModal] = useState<ProvisionalConflictRecord | null>(null)
+  const [resolvedCustomerId, setResolvedCustomerId] = useState('')
   const [alertNotice, setAlertNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
 
   const { data: requests = [], isLoading } = useQuery({
     queryKey: ['pendingRegistrations', user?.dairyId],
     queryFn: () => api.customers.getPending(),
+  })
+
+  const { data: conflicts = [] } = useQuery({
+    queryKey: ['provisionalConflicts', user?.dairyId],
+    queryFn: () => api.reconciliations.getConflicts(),
+  })
+
+  const { data: customersList = [] } = useQuery({
+    queryKey: ['customers', user?.dairyId],
+    queryFn: () => api.customers.getAll(),
+  })
+
+  const resolveConflictMutation = useMutation({
+    mutationFn: ({ recId, customerId }: { recId: string; customerId: string }) =>
+      api.reconciliations.resolveConflict(recId, customerId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['provisionalConflicts', user?.dairyId] })
+      queryClient.invalidateQueries({ queryKey: ['customers', user?.dairyId] })
+      setConflictModal(null)
+      setResolvedCustomerId('')
+      setAlertNotice({
+        type: 'success',
+        message: 'Provisional offline customer conflict resolved and mapped to canonical customer record.',
+      })
+    },
+    onError: (err: any) => {
+      setAlertNotice({ type: 'danger', message: err.message || 'Failed resolving conflict' })
+    },
   })
 
   const pendingList = requests.filter((r) => r.status === 'PENDING')
@@ -234,6 +265,52 @@ export const PendingApprovals: React.FC = () => {
         </div>
       </div>
 
+      {/* Offline Provisional Reconciliation Conflicts Section */}
+      {conflicts.length > 0 && (
+        <ClayCard className="!p-4 border-amber-300 bg-amber-50 space-y-3">
+          <div className="flex items-center gap-2 text-amber-900">
+            <AlertTriangle size={18} className="text-amber-600" />
+            <h3 className="text-sm font-bold">
+              Offline Provisional Registration Conflicts ({conflicts.length})
+            </h3>
+          </div>
+          <p className="text-xs text-amber-800">
+            These customers were registered offline on a kiosk with details conflicting against existing patrons. Link each conflict to the true canonical farmer below so dependent milk intakes can complete syncing.
+          </p>
+          <div className="space-y-2">
+            {conflicts.map((c) => (
+              <div
+                key={c.id}
+                className="p-3 rounded-xl bg-white border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-[#211B18]">
+                      {c.submitted_payload?.fullName || 'Offline Provisional Customer'}
+                    </span>
+                    <ClayBadge variant="pending">{c.reconciliation_status}</ClayBadge>
+                  </div>
+                  <p className="text-[#817A75] font-mono mt-0.5">
+                    Mobile: +91 {c.normalized_mobile_number} • UUID: {c.provisional_client_uuid.slice(0, 14)}
+                  </p>
+                  {c.conflict_reason && <p className="text-rose-700 font-semibold mt-0.5">{c.conflict_reason}</p>}
+                </div>
+                <ClayButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setConflictModal(c)
+                    setResolvedCustomerId('')
+                  }}
+                >
+                  Resolve Conflict
+                </ClayButton>
+              </div>
+            ))}
+          </div>
+        </ClayCard>
+      )}
+
       {/* Table */}
       <ClayCard className="!p-0 overflow-hidden">
         <ClayTable
@@ -431,6 +508,57 @@ export const PendingApprovals: React.FC = () => {
         reasonPlaceholder="e.g. Village outside operational milk route; inaccurate bank documentation"
         isLoading={rejectMutation.isPending}
       />
+
+      {/* Provisional Conflict Resolution Modal */}
+      {conflictModal && (
+        <ClayModal
+          isOpen={Boolean(conflictModal)}
+          onClose={() => setConflictModal(null)}
+          title="Resolve Offline Provisional Identity Conflict"
+          subtitle={`Offline record ${conflictModal.provisional_client_uuid} (+91 ${conflictModal.normalized_mobile_number})`}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (resolvedCustomerId) {
+                resolveConflictMutation.mutate({ recId: conflictModal.id, customerId: resolvedCustomerId })
+              }
+            }}
+            className="space-y-4 text-left"
+          >
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+              <strong>Conflict Reason:</strong> {conflictModal.conflict_reason || 'Identity attribute conflict detected during offline sync.'}
+            </div>
+            <ClaySelect
+              label="Map to Canonical Dairy Customer *"
+              options={[
+                { label: '-- Select Authoritative Farmer Record --', value: '' },
+                ...customersList.map((cust) => ({
+                  label: `${cust.customerCode} — ${cust.fullName} (+91 ${cust.mobileNumber})`,
+                  value: cust.id,
+                })),
+              ]}
+              value={resolvedCustomerId}
+              onChange={(e) => setResolvedCustomerId(e.target.value)}
+              required
+            />
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+              <ClayButton variant="ghost" size="md" type="button" onClick={() => setConflictModal(null)}>
+                Cancel
+              </ClayButton>
+              <ClayButton
+                variant="primary"
+                size="md"
+                type="submit"
+                disabled={!resolvedCustomerId}
+                isLoading={resolveConflictMutation.isPending}
+              >
+                Confirm Canonical Mapping
+              </ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
     </div>
   )
 }

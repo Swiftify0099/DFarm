@@ -9,6 +9,7 @@ interface SaveTransactionButtonProps {
   totalAmount: number
   isSubmitting: boolean
   onSubmit: () => void
+  mode?: 'FARMER_INTAKE' | 'DAIRY_SALE_DEBIT'
 }
 
 export const SaveTransactionButton: React.FC<SaveTransactionButtonProps> = ({
@@ -17,7 +18,9 @@ export const SaveTransactionButton: React.FC<SaveTransactionButtonProps> = ({
   totalAmount,
   isSubmitting,
   onSubmit,
+  mode = 'FARMER_INTAKE',
 }) => {
+  const isSale = mode === 'DAIRY_SALE_DEBIT'
   return (
     <div className="space-y-2">
       <ClayButton
@@ -34,26 +37,29 @@ export const SaveTransactionButton: React.FC<SaveTransactionButtonProps> = ({
         {isSubmitting ? (
           <>
             <div className="w-5 h-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-            <span>Journaling Intake...</span>
+            <span>{isSale ? 'Recording Dairy Sale Debit...' : 'Journaling Intake...'}</span>
           </>
         ) : canSubmit ? (
           <>
             <ReceiptPrinterVisual size={24} />
-            <span>CONFIRM & RECORD INTAKE [Ctrl+Enter] (₹ {totalAmount.toFixed(2)})</span>
+            <span>
+              {isSale
+                ? `CONFIRM & RECORD DAIRY SALE DEBIT [Ctrl+Enter] (₹ ${totalAmount.toFixed(2)})`
+                : `CONFIRM & RECORD INTAKE [Ctrl+Enter] (₹ ${totalAmount.toFixed(2)})`}
+            </span>
             <CheckCircle2 className="w-5 h-5 ml-1" />
           </>
         ) : (
           <>
             <Lock className="w-4 h-4 text-stone-500" />
-            <span>RECORD INTAKE LOCKED</span>
+            <span>{isSale ? 'DAIRY SALE LOCKED' : 'RECORD INTAKE LOCKED'}</span>
           </>
         )}
       </ClayButton>
 
-      {/* Lock Feedback Sub-caption */}
       {!canSubmit && lockReason && (
         <p className="text-center text-xs text-amber-700 font-medium bg-amber-50 py-1.5 px-3 rounded-lg border border-amber-200">
-          ⚠️ {lockReason}
+          {lockReason}
         </p>
       )}
     </div>

@@ -11,6 +11,7 @@ import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
+import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { DomainError } from '../../domain/errors/index.js';
 const router = Router();
@@ -184,6 +185,7 @@ const DAIRY_DIRECTORY_SELECT = `
     o.country,
     o.business_phone,
     o.business_email,
+    o.timezone,
     o.created_at,
     o.updated_at,
     u.id AS primary_admin_id,
@@ -253,7 +255,7 @@ function mapOrganizationRowToDairyDto(row) {
             errorCountLast24h: 0,
         },
         configuration: {
-            timezone: 'Asia/Kolkata',
+            timezone: row.timezone || 'Asia/Kolkata',
             locale: 'en-IN',
             allowSelfRegistration: true,
             offlineSyncGracePeriodHours: 48,
@@ -750,6 +752,84 @@ router.get('/:id', authenticate, async (req, res, next) => {
             return;
         }
         res.status(404).json({ success: false, error: `Dairy with ID "${dairyId}" not found.` });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 3a. Authoritative AMC & Operational Entitlement Status for Dairy
+router.get('/:id/entitlement', authenticate, async (req, res, next) => {
+    try {
+        const id = req.params.id;
+        const dairyId = (Array.isArray(id) ? id[0] : id) || '';
+        const userRole = String(req.user?.role || '').trim().toUpperCase();
+        const isPlatformStaff = userRole === 'SUPER_ADMIN' || userRole === 'PLATFORM_OPERATOR';
+        if (!isPlatformStaff && req.user?.organizationId !== dairyId) {
+            res.status(403).json({ success: false, error: 'Cross-dairy entitlement query blocked.' });
+            return;
+        }
+        const entitlement = await amcEntitlementService.getDairyEntitlement(dairyId);
+        res.json({ success: true, data: entitlement });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 3b. Persist Dairy Configuration & Profile Metadata (Timezone, Contact, Dairy Name)
+router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER'), async (req, res, next) => {
+    try {
+        const id = req.params.id;
+        const dairyId = (Array.isArray(id) ? id[0] : id) || '';
+        const callerRole = String(req.user?.role || '').trim().toUpperCase();
+        if (callerRole !== 'SUPER_ADMIN' && req.user?.organizationId !== dairyId) {
+            res.status(403).json({ success: false, error: 'Forbidden: Cross-tenant dairy config update blocked.' });
+            return;
+        }
+        const body = req.body || {};
+        const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim() : null;
+        if (timezone) {
+            try {
+                new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date());
+            }
+            catch {
+                res.status(400).json({ success: false, error: `Invalid IANA timezone "${timezone}".` });
+                return;
+            }
+        }
+        const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : null;
+        const businessPhone = typeof body.businessPhone === 'string' && body.businessPhone.trim() ? body.businessPhone.trim() : null;
+        const businessEmail = typeof body.businessEmail === 'string' && body.businessEmail.trim() ? body.businessEmail.trim() : null;
+        const updRes = await db.query(`UPDATE organizations
+         SET timezone = COALESCE($2, timezone),
+             name = COALESCE($3, name),
+             business_phone = COALESCE($4, business_phone),
+             business_email = COALESCE($5, business_email),
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+        if (updRes.rows.length === 0) {
+            res.status(404).json({ success: false, error: `Dairy "${dairyId}" not found.` });
+            return;
+        }
+        // Mirror supported profile/timezone changes into dedicated tenant DB if provisioned
+        try {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(dairyId);
+            await tenantDb.query(`UPDATE organizations
+           SET timezone = COALESCE($2, timezone),
+               name = COALESCE($3, name),
+               business_phone = COALESCE($4, business_phone),
+               business_email = COALESCE($5, business_email),
+               updated_at = NOW()
+           WHERE id = $1;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+        }
+        catch {
+            // Control-plane persistence already succeeded cleanly
+        }
+        const refreshed = await db.query(`${DAIRY_DIRECTORY_SELECT} WHERE o.id = $1 LIMIT 1;`, [dairyId]);
+        res.json({
+            success: true,
+            data: refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone },
+        });
     }
     catch (err) {
         next(err);

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import {
   ICustomerRepository,
   IShiftSessionRepository,
@@ -8,6 +9,7 @@ import {
 import { MilkCollectionTransaction } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { MilkWeight, FatPercentage, SnfPercentage } from '../../../domain/value-objects/index.js';
 import { RateService } from '../../../modules/rates/rate.service.js';
+import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { offlineSessionAuthService } from '../../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
 import type {
@@ -39,6 +41,8 @@ export class BulkCollectionSyncUseCase {
 
     const orgId = organizationId.trim();
     const transactions = Array.isArray(batch.transactions) ? batch.transactions : [];
+    const batchArrivalIso = new Date().toISOString();
+    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
 
     // Enforce max batch size protection
     const MAX_BATCH_SIZE = 100;
@@ -54,17 +58,37 @@ export class BulkCollectionSyncUseCase {
     const results: BulkCollectionResultItemDTO[] = [];
     const batchSeenKeys = new Map<string, { item: any; result: BulkCollectionResultItemDTO }>();
 
+    const lookupDeviceRecord = async (devIdentifier: string) => {
+      try {
+        const tRes = await tenantDb.query(
+          `SELECT id, organization_id, status, is_blocked, revoked_at, public_key, device_token_hash
+           FROM devices
+           WHERE device_identifier = $1 OR id::text = $1
+           LIMIT 1;`,
+          [devIdentifier]
+        );
+        if (tRes.rows && tRes.rows.length > 0) return tRes.rows[0];
+      } catch {}
+      try {
+        const cRes = await db.query(
+          `SELECT id, organization_id, status, is_blocked, revoked_at, public_key, device_token_hash
+           FROM devices
+           WHERE device_identifier = $1 OR id::text = $1
+           LIMIT 1;`,
+          [devIdentifier]
+        );
+        if (cRes.rows && cRes.rows.length > 0) return cRes.rows[0];
+      } catch {}
+      return null;
+    };
+
     // Verify Station Status (BLOCKED or DECOMMISSIONED or REVOKED stations cannot sync)
     const targetDeviceId = authenticatedDeviceId || batch.deviceId;
     if (targetDeviceId && targetDeviceId.trim()) {
       try {
         const cleanDevId = targetDeviceId.trim();
-        const devRes = await db.query(
-          `SELECT id, organization_id, status, is_blocked, revoked_at, public_key, device_token_hash FROM devices WHERE device_identifier = $1 OR id::text = $1;`,
-          [cleanDevId]
-        );
-        if (devRes.rows && devRes.rows.length > 0) {
-          const dev = devRes.rows[0];
+        const dev = await lookupDeviceRecord(cleanDevId);
+        if (dev) {
           const isRevoked =
             dev.status === 'REVOKED' ||
             dev.status === 'DECOMMISSIONED' ||
@@ -203,15 +227,47 @@ export class BulkCollectionSyncUseCase {
           continue;
         }
 
+        // Guard: Never allow an unresolved provisional offline customer to pass directly through bulk sync
+        if ((item as any).isProvisionalCustomer === true) {
+          results.push({
+            clientIntakeUuid,
+            idempotencyKey,
+            status: 'REJECTED',
+            isIdempotentReplay: false,
+            errorCode: 'PROVISIONAL_CUSTOMER_UNRESOLVED',
+            errorMessage: 'Transaction references an unresolved provisional customer. Reconcile the offline registration first via POST /customers/reconcile-provisional.',
+          });
+          continue;
+        }
+        try {
+          const reconCheck = await tenantDb.query(
+            `SELECT reconciliation_status, resolved_customer_id
+             FROM customer_offline_reconciliations
+             WHERE organization_id = $1 AND provisional_client_uuid = $2
+             LIMIT 1;`,
+            [orgId, item.customerId]
+          );
+          if (
+            reconCheck.rows.length > 0 &&
+            !['CREATED_NEW', 'RECONCILED_EXISTING'].includes(String(reconCheck.rows[0].reconciliation_status))
+          ) {
+            results.push({
+              clientIntakeUuid,
+              idempotencyKey,
+              status: 'REJECTED',
+              isIdempotentReplay: false,
+              errorCode: 'PROVISIONAL_CUSTOMER_UNRESOLVED',
+              errorMessage: `Provisional customer reference ${item.customerId} has status ${reconCheck.rows[0].reconciliation_status} and cannot sync collections yet.`,
+            });
+            continue;
+          }
+        } catch {}
+
         // Check per-transaction device if distinct from targetDeviceId
         if (item.deviceId && item.deviceId.trim() && item.deviceId.trim() !== (targetDeviceId || '').trim()) {
           try {
-            const itemDevRes = await db.query(
-              `SELECT id, organization_id, status FROM devices WHERE device_identifier = $1 OR id::text = $1;`,
-              [item.deviceId.trim()]
-            );
-            if (itemDevRes.rows && itemDevRes.rows.length > 0) {
-              const itemDev = itemDevRes.rows[0];
+            const itemDev = await lookupDeviceRecord(item.deviceId.trim());
+            if (itemDev) {
               if (itemDev.status === 'BLOCKED' || itemDev.status === 'DECOMMISSIONED') {
                 results.push({
                   clientIntakeUuid,
@@ -539,9 +595,18 @@ export class BulkCollectionSyncUseCase {
           continue;
         }
 
-        // 5. Construct MilkCollectionTransaction Entity
+        // 5. Construct MilkCollectionTransaction Entity with measurement provenance & dual timestamps
         const transactionId = clientIntakeUuid;
         const transactionCode = `TXN-${transactionId.substring(0, 8).toUpperCase()}`;
+        const deviceCapturedAt = item.deviceCapturedAt || item.collectionTimestamp || batchArrivalIso;
+        const rawProv: Record<string, any> = item.provenance ? { ...item.provenance } : {};
+        if (rawProv.snfSource === 'DERIVED' && !rawProv.snfFormulaVersion) {
+          try {
+            const formula = await snfFormulaService.getActiveFormula(orgId, customer.centerId || session.centerId);
+            rawProv.snfFormulaVersion = formula.versionNumber;
+            rawProv.snfFormulaExpression = `${formula.formulaName} (CLR/${formula.clrDivisor} + ${formula.fatCoefficient}*FAT + ${formula.constantOffset})`;
+          } catch {}
+        }
 
         const transaction = new MilkCollectionTransaction({
           id: transactionId,
@@ -552,7 +617,7 @@ export class BulkCollectionSyncUseCase {
           customerId: customer.id,
           customerCode: customer.farmerCode,
           customerName: customer.fullName,
-          timestamp: item.collectionTimestamp || new Date().toISOString(),
+          timestamp: deviceCapturedAt,
           date: businessDate,
           shift: session.shift,
           milkCategory,
@@ -560,14 +625,33 @@ export class BulkCollectionSyncUseCase {
           fatPercentage: rawFat,
           snfPercentage: rawSnf,
           clrDensity: item.clrDensity ?? null,
+          temperatureC: item.temperatureC ?? null,
           appliedRatePerLiter: rateValidation.authoritativeRate,
           rateChartVersion: rateValidation.versionNumber,
+          rateChartVersionId: rateValidation.rateChartVersionId || item.rateChartVersionId || null,
           totalAmount: rateValidation.authoritativeTotal,
           identificationMethod: (item.identificationMethod as any) || 'MANUAL_SEARCH',
           syncStatus: 'SYNCED_CLOUD',
           deviceId: item.deviceId || session.deviceIdentifier || 'KIOSK_MAIN',
           operatorName: operatorName,
           idempotencyKey,
+          deviceCapturedAt,
+          serverReceivedAt: batchArrivalIso,
+          syncedAt: batchArrivalIso,
+          provenance: {
+            weightSource: rawProv.weightSource || 'MANUAL',
+            fatSource: rawProv.fatSource || 'MANUAL',
+            snfSource: rawProv.snfSource || 'MANUAL',
+            clrSource: rawProv.clrSource || 'MANUAL',
+            manualOverride: Boolean(rawProv.manualOverride),
+            overrideReason: rawProv.overrideReason || null,
+            rawScaleFrame: rawProv.rawScaleFrame || null,
+            rawAnalyzerFrame: rawProv.rawAnalyzerFrame || null,
+            scaleDeviceId: rawProv.scaleDeviceId || null,
+            analyzerDeviceId: rawProv.analyzerDeviceId || null,
+            snfFormulaVersion: rawProv.snfFormulaVersion ?? null,
+            snfFormulaExpression: rawProv.snfFormulaExpression ?? null,
+          },
         });
 
         // 6. Atomic Persistence (Atomic Insert + Session Tally + Farmer Ledger Credit)

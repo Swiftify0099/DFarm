@@ -2,36 +2,68 @@
 // Manages Dairy Admin operator session, permissions, and tenant binding
 
 import React, { createContext, useContext, useState, useEffect } from 'react'
-import type { DairyAdminUser, Permission } from '@/types'
+import type { DairyAdminUser, DairyAmcEntitlement, Permission } from '@/types'
 import { api } from '@/api'
 
 interface AuthContextType {
   user: DairyAdminUser | null
+  amcEntitlement: DairyAmcEntitlement | null
+  timezone: string
+  serverBusinessDate: string | null
   isAuthenticated: boolean
   isLoading: boolean
   sendOtp: (mobile: string) => Promise<{ success: boolean; message: string; previewOtp?: string }>
   loginWithOtp: (mobile: string, otp: string) => Promise<DairyAdminUser>
   logout: () => Promise<void>
   hasPermission: (permission: Permission) => boolean
+  refreshSession: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
+export const formatDateInTz = (dateInput: Date | string = new Date(), timeZone = 'Asia/Kolkata'): string => {
+  const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d)
+}
+
+const PERMISSION_ALIASES: Record<string, string[]> = {
+  VIEW_RATE_CHARTS: ['VIEW_RATE_CHARTS', 'rates:view', 'rate_charts:read', 'MANAGE_RATE_CHARTS'],
+  CREATE_RATE_CHART: ['CREATE_RATE_CHART', 'rates:create', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
+  EDIT_RATE_CHART: ['EDIT_RATE_CHART', 'rates:edit', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
+  SUBMIT_RATE_CHART: ['SUBMIT_RATE_CHART', 'rates:submit', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
+  APPROVE_RATE_CHART: ['APPROVE_RATE_CHART', 'rates:approve', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
+  PUBLISH_RATE_CHART: ['PUBLISH_RATE_CHART', 'rates:publish', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
+  MANAGE_RATE_CHART_PERMISSIONS: ['MANAGE_RATE_CHART_PERMISSIONS', 'rates:manage_permissions', 'dairy:manage_staff'],
+  MANAGE_STAFF: ['MANAGE_STAFF', 'dairy:manage_staff'],
+  MANAGE_RFID: ['MANAGE_RFID', 'rfid:manage', 'rfid:manage_dairy_debit_cards'],
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<DairyAdminUser | null>(null)
+  const [amcEntitlement, setAmcEntitlement] = useState<DairyAmcEntitlement | null>(null)
+  const [serverBusinessDate, setServerBusinessDate] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
+  const refreshSession = async () => {
+    const live = await api.auth.getMe()
+    if (live) {
+      setUser(live)
+      if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
+      if (live.businessDate) setServerBusinessDate(live.businessDate)
+    }
+  }
+
   useEffect(() => {
-    // Check local session
     const storedUser = api.auth.getCurrentUser()
     if (storedUser) {
       setUser(storedUser)
-      // Background verification with backend to ensure tenant binding and session are fresh
-      api.auth.getMe().then((liveUser) => {
-        if (liveUser) {
-          setUser(liveUser)
-        }
-      }).catch(() => {
+      if (storedUser.amcEntitlement) setAmcEntitlement(storedUser.amcEntitlement)
+      refreshSession().catch(() => {
         // Ignored, fallback to stored session or prompt re-login on 401
       })
     }
@@ -45,31 +77,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithOtp = async (mobile: string, otp: string) => {
     const authenticatedUser = await api.auth.verifyOtp(mobile, otp)
     setUser(authenticatedUser)
+    if (authenticatedUser.amcEntitlement) {
+      setAmcEntitlement(authenticatedUser.amcEntitlement)
+    }
     return authenticatedUser
   }
 
   const logout = async () => {
     await api.auth.logout()
     setUser(null)
+    setAmcEntitlement(null)
+    setServerBusinessDate(null)
   }
 
   const hasPermission = (permission: Permission): boolean => {
     if (!user) return false
-    if (user.role === 'PRIMARY_DAIRY_ADMIN' || (user.role as any) === 'SUPER_ADMIN') return true
-    if (user.permissions?.includes('ALL' as any)) return true
-    return user.permissions.includes(permission)
+    const perms = Array.isArray(user.permissions) ? user.permissions : []
+    if (perms.includes(permission)) return true
+    const aliases = PERMISSION_ALIASES[permission]
+    if (aliases && aliases.some((a) => perms.includes(a as Permission))) {
+      return true
+    }
+    return false
   }
 
   return (
     <AuthContext.Provider
       value={{
         user,
+        amcEntitlement,
+        timezone: user?.timezone || 'Asia/Kolkata',
+        serverBusinessDate,
         isAuthenticated: !!user,
         isLoading,
         sendOtp,
         loginWithOtp,
         logout,
         hasPermission,
+        refreshSession,
       }}
     >
       {children}

@@ -16,15 +16,34 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
   onClose,
   onSessionOpened,
 }) => {
-  const { openSession, refreshSession } = useHardware()
+  const { openSession, refreshSession, serverTimeContext } = useHardware()
   const { operator } = useAuth()
 
-  // Default to MORNING if current hour is < 14, else EVENING
-  const defaultShift: ShiftType = new Date().getHours() < 14 ? 'MORNING' : 'EVENING'
+  const dairyTimezone = serverTimeContext?.timezone || operator?.timezone || 'Asia/Kolkata'
+  const nowRef = serverTimeContext?.serverTime ? new Date(serverTimeContext.serverTime) : new Date()
+  const hourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: dairyTimezone,
+    hour: 'numeric',
+    hour12: false,
+  }).format(nowRef)
+  const localBusinessDate =
+    serverTimeContext?.businessDate ||
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: dairyTimezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(nowRef)
+
+  // Default to server-configured shift if available, else derive in dairy timezone (IST before 14:00 = MORNING)
+  const defaultShift: ShiftType =
+    serverTimeContext?.shift === 'MORNING' || serverTimeContext?.shift === 'EVENING'
+      ? serverTimeContext.shift
+      : Number(hourStr) < 14
+      ? 'MORNING'
+      : 'EVENING'
   const [shift, setShift] = useState<ShiftType>(defaultShift)
-  const [businessDate, setBusinessDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  )
+  const [businessDate, setBusinessDate] = useState<string>(localBusinessDate)
   const [deviceId] = useState<string>('KIOSK_MAIN')
   const [isOpening, setIsOpening] = useState(false)
   const [error, setError] = useState<string | null>(null)

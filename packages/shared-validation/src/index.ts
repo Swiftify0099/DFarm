@@ -40,17 +40,17 @@ export const E164PhoneSchema = z
   .regex(/^\+[1-9]\d{1,14}$/, 'Must be a valid E.164 normalized phone number (e.g. +919876543210)');
 
 /**
- * Normalizes an RFID UID into canonical uppercase hexadecimal string.
+ * Normalizes an RFID UID into canonical uppercase alphanumeric string.
  * Strips colons, hyphens, and whitespace.
- * e.g. "04:a1:b2:c3:d4" -> "04A1B2C3D4"
+ * e.g. "04:a1:b2:c3:d4" -> "04A1B2C3D4", "RFID-94A2B81C" -> "RFID94A2B81C"
  */
 export function normalizeRfidUid(rawUid: string): string {
   if (!rawUid || typeof rawUid !== 'string') {
     throw new Error('RFID UID must be a non-empty string');
   }
   const normalized = rawUid.trim().replace(/[:\s-]/g, '').toUpperCase();
-  if (!/^[0-9A-F]{4,64}$/.test(normalized)) {
-    throw new Error(`Invalid RFID UID format: "${rawUid}". Must be 4 to 64 hexadecimal characters.`);
+  if (!/^[0-9A-Z]{4,64}$/.test(normalized)) {
+    throw new Error(`Invalid RFID UID format: "${rawUid}". Must be 4 to 64 alphanumeric characters.`);
   }
   return normalized;
 }
@@ -985,6 +985,106 @@ export const WhatsAppWebhookVerificationSchema = z.object({
   'hub.challenge': z.string(),
   'hub.verify_token': z.string(),
 });
+
+// ==============================================================================
+// MASTER OFFLINE CUSTOMER RECONCILIATION, DAIRY DEBIT RFID, SNF, PERMISSIONS & AMC
+// ==============================================================================
+
+export const ProvisionalCustomerReconcileSchema = z.object({
+  provisionalClientUuid: z.string().uuid('Valid provisional UUID is required'),
+  idempotencyKey: z.string().min(4).max(128),
+  organizationId: z.string().uuid().optional(),
+  centerId: z.string().uuid('Valid centerId is required'),
+  fullName: z.string().trim().min(2, 'Customer full name is required').max(150),
+  mobileNumber: z.string().trim().min(10, 'Valid mobile number is required').max(20),
+  village: z.string().trim().min(1).max(120).optional().default('Local Center'),
+  permittedCategories: z.array(z.enum(['COW', 'BUFFALO'])).min(1).default(['COW']),
+  preferredCategory: z.enum(['COW', 'BUFFALO']).optional(),
+  rfidCardUid: RfidUidSchema.optional().nullable(),
+  faceEmbedding: z.array(z.number().finite()).length(128).optional().nullable(),
+  faceConsentAccepted: z.boolean().default(false),
+  faceConsentCapturedAt: z.string().optional().nullable(),
+  faceModelVersion: z.string().max(64).optional().nullable(),
+  deviceId: z.string().max(120).optional(),
+  createdAt: z.string().optional(),
+});
+
+export const DairyDebitCardCreateSchema = z.object({
+  cardUid: RfidUidSchema,
+  cardType: z.nativeEnum(RfidTechnology).default(RfidTechnology.MIFARE_CLASSIC_1K),
+  assignedCenterId: z.string().uuid().optional().nullable(),
+  issuedLabel: z.string().trim().min(2, 'Card label is required').max(120),
+  holderName: z.string().trim().max(150).optional().nullable(),
+  linkedCustomerId: z.string().uuid().optional().nullable(),
+  maxDailyLiters: z.number().positive().max(10000).optional().nullable(),
+});
+
+export const DairySalesRateConfigSchema = z.object({
+  centerId: z.string().uuid().optional().nullable(),
+  milkCategory: z.enum(['COW', 'BUFFALO']),
+  ratePerLiter: z.number().positive('Sale rate per liter must be positive').max(500),
+  pricingMode: z.enum(['FLAT_PER_LITER', 'QUALITY_FORMULA']).default('FLAT_PER_LITER'),
+  fatFactor: z.number().min(0).max(50).optional().default(0),
+  snfFactor: z.number().min(0).max(50).optional().default(0),
+  effectiveFrom: z.string().optional(),
+});
+
+export const DairyMilkSaleCreateSchema = z.object({
+  idempotencyKey: z.string().min(4).max(128),
+  clientSaleUuid: z.string().uuid().optional(),
+  centerId: z.string().uuid().optional(),
+  sessionId: z.string().uuid().optional().nullable(),
+  cardUid: RfidUidSchema,
+  milkCategory: z.enum(['COW', 'BUFFALO']),
+  quantityLiters: z.number().positive().max(5000),
+  fatPercentage: z.number().min(0).max(18).optional().nullable(),
+  snfPercentage: z.number().min(0).max(15).optional().nullable(),
+  clrDensity: z.number().min(10).max(50).optional().nullable(),
+  appliedRatePerLiter: z.number().positive().optional(),
+  totalAmount: z.number().positive().optional(),
+  businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  shift: z.enum(['MORNING', 'EVENING']).optional(),
+  deviceCapturedAt: z.string().optional(),
+  deviceId: z.string().max(120).optional(),
+  weightSource: z.enum(['MACHINE', 'MANUAL', 'DERIVED']).default('MANUAL'),
+  fatSource: z.enum(['MACHINE', 'MANUAL', 'DERIVED']).optional().default('MANUAL'),
+  snfSource: z.enum(['MACHINE', 'MANUAL', 'DERIVED']).optional().default('MANUAL'),
+  clrSource: z.enum(['MACHINE', 'MANUAL', 'DERIVED']).optional().default('MANUAL'),
+  rawScaleFrame: z.string().max(500).optional().nullable(),
+  rawAnalyzerFrame: z.string().max(500).optional().nullable(),
+});
+
+export const SnfFormulaConfigSchema = z.object({
+  centerId: z.string().uuid().optional().nullable(),
+  formulaName: z.string().trim().min(2).max(120).default('Standard Richmond Modified (IS 10083)'),
+  clrDivisor: z.number().positive().min(1).max(20).default(4.0),
+  fatCoefficient: z.number().min(0).max(5).default(0.21),
+  constantOffset: z.number().min(-5).max(5).default(0.36),
+  referenceTempC: z.number().min(0).max(60).default(27.0),
+  tempCorrectionPerC: z.number().min(0).max(2).default(0.2),
+  enableTempCorrection: z.boolean().default(false),
+  minValidClr: z.number().min(10).max(40).default(18.0),
+  maxValidClr: z.number().min(15).max(50).default(38.0),
+});
+
+export const StaffPermissionGrantSchema = z.object({
+  permissionKey: z.string().trim().min(2).max(100),
+  grantType: z.enum(['GRANT', 'REVOKE']),
+  reason: z.string().trim().min(3, 'Audit reason is required').max(500),
+  expiresAt: z.string().datetime().optional().nullable(),
+});
+
+export const AmcPlanPolicySchema = z.object({
+  gracePeriodDays: z.number().int().min(0).max(180).default(14),
+  renewalWarningDays: z.number().int().min(0).max(180).default(30),
+  collectionExpiryPolicy: z
+    .enum(['ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK'])
+    .default('ALLOW_WITH_WARNING'),
+  dairyAdminExpiryPolicy: z
+    .enum(['ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK'])
+    .default('ALLOW_WITH_WARNING'),
+});
+
 
 
 

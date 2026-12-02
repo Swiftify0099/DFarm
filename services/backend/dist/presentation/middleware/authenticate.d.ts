@@ -13,6 +13,7 @@ export interface AuthenticatedUser {
     jti?: string;
     exp?: number;
     centerIds?: string[];
+    permissions?: string[];
     registrationStatus?: string;
 }
 declare global {

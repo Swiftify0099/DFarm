@@ -183,3 +183,122 @@ export interface DeviceRegisterResponse {
   maxOfflineHours: number;
   registeredAt: string;
 }
+
+// ==============================================================================
+// Complete Offline Customer Directory & Provisional Reconciliation Contracts
+// ==============================================================================
+
+export interface OfflineCustomerDirectoryRecordDTO {
+  id: string;
+  organizationId: string;
+  centerId: string;
+  customerCode: string;
+  farmerCode: string;
+  fullName: string;
+  mobileNumber: string;
+  normalizedMobileNumber?: string;
+  village?: string;
+  permittedCategories: Array<'COW' | 'BUFFALO'>;
+  preferredCategory: 'COW' | 'BUFFALO';
+  status: string;
+  registrationStatus: string;
+  isDeleted: boolean;
+  canDeliver: boolean;
+  rfidCardUid?: string | null;
+  rfidCardPurpose?: 'FARMER_MILK_INTAKE' | 'DAIRY_MILK_DEBIT' | null;
+  faceEnrolled?: boolean;
+  version: number;
+  updatedAt: string;
+  balanceDue?: number;
+}
+
+export interface CustomerTombstoneDTO {
+  id: string;
+  entityId: string;
+  entityType: string;
+  reason: string;
+  tombstoneSequence: number;
+  deletedAt: string;
+}
+
+export interface DirectorySyncMetadataDTO {
+  organizationId: string;
+  centerId?: string | null;
+  serverVersion: number;
+  lastCursor?: string | null;
+  lastTombstoneSequence: number;
+  lastFullSyncAt?: string | null;
+  lastDeltaSyncAt?: string | null;
+  lastVerifiedAt?: string | null;
+  isComplete: boolean;
+  incompletePages: number;
+  totalSyncedRecords: number;
+}
+
+export type ProvisionalCustomerReconciliationStatus =
+  | 'PENDING_SERVER_RECONCILIATION'
+  | 'RECONCILED_EXISTING'
+  | 'CREATED_NEW'
+  | 'CONFLICT_REVIEW_REQUIRED'
+  | 'FAILED';
+
+export interface ProvisionalCustomerRegistrationDTO {
+  provisionalClientUuid: string;
+  organizationId: string;
+  centerId: string;
+  fullName: string;
+  mobileNumber: string;
+  normalizedMobileNumber: string;
+  village: string;
+  preferredCategory: 'COW' | 'BUFFALO';
+  permittedCategories: Array<'COW' | 'BUFFALO'>;
+  rfidCardUid?: string | null;
+  faceEmbedding?: number[] | null;
+  faceConsentAccepted: boolean;
+  faceConsentCapturedAt?: string | null;
+  faceModelVersion?: string | null;
+  operatorId: string;
+  operatorName?: string;
+  deviceId: string;
+  idempotencyKey: string;
+  reconciliationStatus: ProvisionalCustomerReconciliationStatus;
+  resolvedCustomerId?: string | null;
+  resolvedCustomerCode?: string | null;
+  conflictReason?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastAttemptAt?: string | null;
+}
+
+export interface ReconcileProvisionalCustomerInputDTO {
+  provisionalClientUuid: string;
+  idempotencyKey: string;
+  organizationId: string;
+  centerId: string;
+  fullName: string;
+  mobileNumber: string;
+  village: string;
+  permittedCategories: Array<'COW' | 'BUFFALO'>;
+  preferredCategory?: 'COW' | 'BUFFALO';
+  rfidCardUid?: string | null;
+  faceEmbedding?: number[] | null;
+  faceConsentAccepted: boolean;
+  faceConsentCapturedAt?: string | null;
+  faceModelVersion?: string | null;
+  deviceId?: string;
+  createdAt?: string;
+}
+
+export interface ReconcileProvisionalCustomerResultDTO {
+  provisionalClientUuid: string;
+  reconciliationStatus:
+    | 'RECONCILED_EXISTING'
+    | 'CREATED_NEW'
+    | 'CONFLICT_REVIEW_REQUIRED';
+  canonicalCustomerId?: string | null;
+  customerCode?: string | null;
+  customer?: OfflineCustomerDirectoryRecordDTO | null;
+  conflictReason?: string | null;
+  isIdempotentReplay: boolean;
+}
+

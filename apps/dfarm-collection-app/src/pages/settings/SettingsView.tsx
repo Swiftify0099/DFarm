@@ -1,22 +1,55 @@
 import React, { useState } from 'react'
+import type { DairySalesRateConfigDTO, RateChartCacheItem } from '@/types'
 import { useAuth } from '@/context/AuthContext'
+import { useHardware } from '@/context/HardwareContext'
 import { voiceAnnouncer } from '@/drivers/VoiceAnnouncerDriver'
 import { ClayCard, ClayButton, ClayBadge, ConfirmationModal } from '@/components/ui'
-import { Settings, Volume2, ShieldCheck, Database, Sliders, Check } from 'lucide-react'
+import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw } from 'lucide-react'
 
 export const SettingsView: React.FC = () => {
   const { operator } = useAuth()
+  const {
+    rateCharts,
+    dairySalesRates,
+    snfFormula,
+    directorySyncMeta,
+    rateSyncStatus,
+    amcEntitlement,
+    serverTimeContext,
+    storageQuota,
+    offlineQueueCount,
+    refreshRateCharts,
+    refreshCustomersAndTemplates,
+  } = useHardware()
+
+  const activeRateList = Object.values(rateCharts || {}).filter(
+    (rc): rc is RateChartCacheItem => Boolean(rc)
+  )
+  const activeSalesRateList = Object.values(dairySalesRates || {}).filter(
+    (sr): sr is DairySalesRateConfigDTO => Boolean(sr)
+  )
   const [testSpeechStatus, setTestSpeechStatus] = useState<string | null>(null)
   const [isResetModalOpen, setIsResetModalOpen] = useState(false)
+  const [isSyncingConfig, setIsSyncingConfig] = useState(false)
 
   const handleTestVoiceAnnouncer = () => {
-    const success = voiceAnnouncer.speakCustomerIdentified('Pandurang Mahadev Patil')
+    const label = operator?.dairyName || 'DFarm Dairy'
+    const success = voiceAnnouncer.speakCustomerIdentified(label)
     if (success) {
-      setTestSpeechStatus('Speech synthesis initiated: "Pandurang Mahadev Patil"')
+      setTestSpeechStatus(`Speech synthesis initiated: "${label}"`)
     } else {
       setTestSpeechStatus('Debounced: identical patron called within 8s lockout window.')
     }
     setTimeout(() => setTestSpeechStatus(null), 3000)
+  }
+
+  const handleForceRefreshConfig = async () => {
+    setIsSyncingConfig(true)
+    try {
+      await Promise.all([refreshRateCharts(), refreshCustomersAndTemplates()])
+    } finally {
+      setIsSyncingConfig(false)
+    }
   }
 
   const handleResetLocalDatabase = () => {
@@ -65,10 +98,41 @@ export const SettingsView: React.FC = () => {
               <span className="font-mono text-text-muted">{operator?.dairyId || 'Unassigned'}</span>
             </div>
             <div className="flex justify-between py-1 border-b border-border-subtle/50">
-              <span className="text-text-muted">Terminal Identifier:</span>
-              <span className="font-mono font-bold text-text-primary">DF-KIOSK-001</span>
+              <span className="text-text-muted">Timezone & Server Date:</span>
+              <span className="font-mono font-bold text-text-primary">
+                {serverTimeContext?.timezone || operator?.timezone || 'Asia/Kolkata'} •{' '}
+                {serverTimeContext?.businessDate || 'Synced on connect'}
+              </span>
+            </div>
+            <div className="flex justify-between py-1 border-b border-border-subtle/50">
+              <span className="text-text-muted">AMC Subscription State:</span>
+              <ClayBadge
+                variant={
+                  amcEntitlement?.collectionAccess === 'BLOCKED' || amcEntitlement?.collectionAccess === 'READ_ONLY'
+                    ? 'danger'
+                    : amcEntitlement?.amcStatus === 'GRACE_PERIOD' || amcEntitlement?.amcStatus === 'RENEWAL_DUE'
+                    ? 'warning'
+                    : 'success'
+                }
+                size="sm"
+              >
+                {amcEntitlement?.amcStatus || 'UNKNOWN'}
+              </ClayBadge>
+            </div>
+            <div className="flex justify-between py-1 border-b border-border-subtle/50">
+              <span className="text-text-muted">Offline Directory Cache:</span>
+              <span className="font-mono text-text-primary">
+                {directorySyncMeta
+                  ? `${directorySyncMeta.cachedCount} patrons (${directorySyncMeta.isCompleteSnapshot ? 'Complete' : 'Partial'})`
+                  : 'Not cached'}
+              </span>
             </div>
           </div>
+          {amcEntitlement?.warningBanner && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+              {amcEntitlement.warningBanner}
+            </div>
+          )}
         </ClayCard>
 
         {/* Voice Announcer Driver Testing */}
@@ -114,29 +178,69 @@ export const SettingsView: React.FC = () => {
           </ClayButton>
         </ClayCard>
 
-        {/* Rate Chart Formulas */}
+        {/* Live Rate Charts & SNF Formula */}
         <ClayCard className="p-5 bg-cream space-y-4">
-          <div className="flex items-center space-x-2 pb-3 border-b border-border-subtle">
-            <Sliders className="w-5 h-5 text-primary-orange" />
-            <h3 className="text-sm font-bold text-text-primary uppercase tracking-wide">
-              Two-Axis Rate Formulas
-            </h3>
+          <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
+            <div className="flex items-center space-x-2">
+              <Sliders className="w-5 h-5 text-primary-orange" />
+              <h3 className="text-sm font-bold text-text-primary uppercase tracking-wide">
+                Active Rate Charts & SNF Formula
+              </h3>
+            </div>
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              onClick={handleForceRefreshConfig}
+              disabled={isSyncingConfig}
+              className="flex items-center space-x-1 text-xs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingConfig ? 'animate-spin' : ''}`} />
+              <span>Sync Now</span>
+            </ClayButton>
           </div>
 
           <div className="space-y-2 text-xs">
             <div className="p-3 bg-cream-dark rounded-xl border border-border-subtle space-y-1">
-              <span className="font-bold text-text-primary block">Cow Milk Formula (Rate Chart v2):</span>
+              <span className="font-bold text-text-primary block">
+                SNF Derivation Formula {snfFormula ? `(v${snfFormula.versionNumber})` : ''}:
+              </span>
               <p className="font-mono text-[11px] text-text-secondary">
-                Rate = ₹38.50 + (Fat - 3.5) × 4.20 + (SNF - 8.5) × 3.50
+                {snfFormula
+                  ? `SNF = (CLR / ${snfFormula.clrDivisor}) + (${snfFormula.fatCoefficient} × Fat) + ${snfFormula.constantOffset}`
+                  : 'Default: SNF = (CLR / 4.0) + (0.21 × Fat) + 0.36'}
               </p>
             </div>
 
-            <div className="p-3 bg-cream-dark rounded-xl border border-border-subtle space-y-1">
-              <span className="font-bold text-text-primary block">Buffalo Milk Formula (Rate Chart v1):</span>
-              <p className="font-mono text-[11px] text-text-secondary">
-                Rate = ₹58.00 + (Fat - 3.5) × 4.20 + (SNF - 8.5) × 3.50
-              </p>
-            </div>
+            {activeRateList.length === 0 ? (
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-[11px] text-amber-800">
+                No verified rate chart cached yet ({rateSyncStatus.lastError || (rateSyncStatus.synced ? 'Synced' : 'Pending')}). Click Sync Now when online.
+              </div>
+            ) : (
+              activeRateList.map((rc) => (
+                <div key={rc.versionId || rc.id} className="p-3 bg-cream-dark rounded-xl border border-border-subtle space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-text-primary">
+                      {rc.milkCategory} ({rc.pricingType || 'FORMULA'}) • v{rc.versionNumber || rc.version}
+                    </span>
+                    <ClayBadge variant="success" size="sm">
+                      ACTIVE
+                    </ClayBadge>
+                  </div>
+                  <p className="font-mono text-[11px] text-text-secondary">
+                    Base ₹{rc.baseRate.toFixed(2)}/L • Ref Fat {rc.baseFat}% (+₹{(rc.ratePerFatUnit ?? rc.fatFactor ?? 0).toFixed(2)}) • Ref SNF {rc.baseSnf}% (+₹{(rc.ratePerSnfUnit ?? rc.snfFactor ?? 0).toFixed(2)})
+                  </p>
+                </div>
+              ))
+            )}
+
+            {activeSalesRateList.length > 0 && (
+              <div className="p-3 bg-peach/30 rounded-xl border border-border-subtle space-y-1">
+                <span className="font-bold text-text-primary block">Dairy Sales Rates (RFID Debit):</span>
+                <p className="font-mono text-[11px] text-text-secondary">
+                  {activeSalesRateList.map((sr) => `${sr.milkCategory}: ₹${sr.ratePerLiter.toFixed(2)}/L`).join(' • ')}
+                </p>
+              </div>
+            )}
           </div>
         </ClayCard>
 
@@ -150,9 +254,15 @@ export const SettingsView: React.FC = () => {
           </div>
 
           <p className="text-xs text-text-secondary">
-            Manage local datastore cache: patron biometric embeddings, completed transaction journal, and
-            offline sync queues.
+            Manage local datastore cache: encrypted patron biometric templates, provisional registrations, and
+            offline sync queues. {storageQuota ? `(${(storageQuota.usageBytes / (1024 * 1024)).toFixed(1)} MB used)` : ''}
           </p>
+
+          {offlineQueueCount > 0 && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold">
+              Warning: {offlineQueueCount} offline record(s) are currently pending upload. Sync before purging.
+            </div>
+          )}
 
           <div className="pt-2">
             <ClayButton

@@ -1,16 +1,16 @@
 import { Request, Response, NextFunction } from 'express';
+import { LEGACY_DEFAULT_ROLE_MAP_PROXY } from './authorizeHelpers.js';
+export { LEGACY_DEFAULT_ROLE_MAP_PROXY as ROLE_PERMISSIONS };
 /**
- * Authoritative DFarm Role-Permission Mapping (Default-Deny Model)
+ * Checks whether a given role (or resolved effective permissions array) satisfies requiredPermission.
  */
-export declare const ROLE_PERMISSIONS: Record<string, string[]>;
+export declare function hasPermission(role?: string, requiredPermission?: string, effectivePermissions?: readonly string[]): boolean;
 /**
- * Checks whether a given role holds the requested permission.
- */
-export declare function hasPermission(role?: string, requiredPermission?: string): boolean;
-/**
- * Granular Server-Side Permission Authorization Middleware
+ * Granular Server-Side Permission Authorization Middleware.
+ * Evaluates effective DB-backed permissions attached to req.user.permissions alongside role defaults.
  */
 export declare function authorizePermission(...requiredPermissions: string[]): (req: Request, _res: Response, next: NextFunction) => void;
+export declare const requirePermission: typeof authorizePermission;
 export declare function authorizeRoles(...allowedRoles: string[]): (req: Request, _res: Response, next: NextFunction) => void;
 export declare function authorizeActor(actorType: 'STAFF' | 'CUSTOMER'): (req: Request, _res: Response, next: NextFunction) => void;
 //# sourceMappingURL=authorize.d.ts.map

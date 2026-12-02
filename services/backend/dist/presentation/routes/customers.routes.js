@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { GetCustomersUseCase, GetCustomerByIdUseCase, RegisterCustomerUseCase, GetCustomerStatusUseCase, GetPendingCustomerRegistrationsUseCase, ApproveCustomerRegistrationUseCase, RejectCustomerRegistrationUseCase, UpdateCustomerBiometricsUseCase, SuspendCustomerUseCase, ReactivateCustomerUseCase, UpdateCustomerProfileUseCase, GetCustomerMembershipsUseCase, SelectDairyMembershipUseCase, } from '../../application/use-cases/index.js';
+import { GetCustomerByIdUseCase, RegisterCustomerUseCase, GetCustomerStatusUseCase, GetPendingCustomerRegistrationsUseCase, ApproveCustomerRegistrationUseCase, RejectCustomerRegistrationUseCase, UpdateCustomerBiometricsUseCase, SuspendCustomerUseCase, ReactivateCustomerUseCase, UpdateCustomerProfileUseCase, GetCustomerMembershipsUseCase, SelectDairyMembershipUseCase, ReconcileProvisionalCustomerUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, Aes256GcmBiometricEncryptor, HmacJwtTokenService, } from '../../infrastructure/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, optionalAuthenticate } from '../middleware/authenticate.js';
-import { authorizePermission, hasPermission } from '../middleware/authorize.js';
+import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
+import { ProvisionalCustomerReconcileSchema } from '@dfarm/shared-validation';
+import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import { CustomerNotFoundError } from '../../domain/errors/index.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
@@ -70,7 +72,6 @@ const customerRepo = new PostgresCustomerRepository();
 const membershipRepo = new PostgresCustomerMembershipRepository();
 const tokenService = new HmacJwtTokenService();
 const biometricEncryptor = new Aes256GcmBiometricEncryptor();
-const getCustomersUseCase = new GetCustomersUseCase(customerRepo);
 const getCustomerByIdUseCase = new GetCustomerByIdUseCase(customerRepo);
 const registerCustomerUseCase = new RegisterCustomerUseCase(customerRepo, membershipRepo);
 const getCustomerStatusUseCase = new GetCustomerStatusUseCase(customerRepo);
@@ -83,6 +84,7 @@ const reactivateCustomerUseCase = new ReactivateCustomerUseCase(customerRepo, me
 const updateProfileUseCase = new UpdateCustomerProfileUseCase(customerRepo);
 const getMembershipsUseCase = new GetCustomerMembershipsUseCase(membershipRepo, customerRepo);
 const selectDairyMembershipUseCase = new SelectDairyMembershipUseCase(membershipRepo, tokenService, customerRepo);
+const reconcileProvisionalCustomerUseCase = new ReconcileProvisionalCustomerUseCase(customerRepo, biometricEncryptor, membershipRepo);
 // 1. List / Search Customers (Kiosk and Admin)
 router.get('/', authenticate, authorizePermission('customers:read', 'customers:identify_face', 'customers:identify_rfid', 'customers:identify_manual'), async (req, res, next) => {
     try {
@@ -114,7 +116,7 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
         const limit = req.query['limit'] ? Number(req.query['limit']) : 100;
         const offset = req.query['offset'] ? Number(req.query['offset']) : 0;
         const includeSoftDeleted = req.query['includeSoftDeleted'] === 'true' || req.query['showDeleted'] === 'true';
-        const data = await getCustomersUseCase.execute({
+        const paged = await customerRepo.listPaginatedCustomers({
             organizationId,
             centerId,
             search,
@@ -123,7 +125,20 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
             offset,
             includeSoftDeleted,
         });
-        res.json({ success: true, count: data.length, data });
+        const data = paged.items.map((c) => c.toJSON());
+        const serverTime = await getAuthoritativeServerTimeContext({ organizationId, centerId }).catch(() => null);
+        res.json({
+            success: true,
+            count: data.length,
+            data,
+            total: paged.total,
+            limit: paged.limit,
+            offset: paged.offset,
+            hasMore: paged.hasMore,
+            nextOffset: paged.nextOffset,
+            serverTime: serverTime?.serverTime || new Date().toISOString(),
+            serverVersion: new Date().toISOString(),
+        });
     }
     catch (err) {
         next(err);
@@ -1217,6 +1232,239 @@ router.patch('/:id/biometrics/update', authenticate, handleBiometricsUpdate);
 router.patch('/:id/biometrics', authenticate, handleBiometricsUpdate);
 router.post('/:id/biometrics', authenticate, handleBiometricsUpdate);
 router.put('/:id/biometrics', authenticate, handleBiometricsUpdate);
+// 10.4 Paginated Authoritative Offline Customer Directory Sync + Tombstones
+router.get('/directory-sync', authenticate, authorizePermission('customers:read', 'customers:identify_face', 'customers:identify_rfid', 'customers:identify_manual'), async (req, res, next) => {
+    try {
+        let organizationId = req.user.organizationId;
+        const queryOrgId = req.query['organizationId'];
+        const headerOrgId = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'];
+        if (req.user?.role !== 'SUPER_ADMIN') {
+            if ((queryOrgId && queryOrgId !== organizationId) || (headerOrgId && headerOrgId !== organizationId)) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Cross-dairy customer directory sync blocked.',
+                });
+                return;
+            }
+        }
+        else {
+            organizationId = queryOrgId || headerOrgId || organizationId;
+        }
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const requestedCenterId = req.query['centerId'];
+        if (req.user?.centerId &&
+            requestedCenterId &&
+            requestedCenterId !== req.user.centerId &&
+            req.user.role !== 'SUPER_ADMIN' &&
+            req.user.role !== 'PRIMARY_DAIRY_ADMIN' &&
+            req.user.role !== 'DAIRY_ADMIN') {
+            res.status(403).json({
+                success: false,
+                error: 'Cross-center customer directory sync blocked for center-scoped user.',
+            });
+            return;
+        }
+        const effectiveCenterId = requestedCenterId || req.user?.centerId || undefined;
+        const limit = Math.min(500, Math.max(1, Number(req.query['limit'] || 250)));
+        const offset = Math.max(0, Number(req.query['offset'] || 0));
+        const sinceRaw = typeof req.query['since'] === 'string' ? req.query['since'].trim() : '';
+        const paged = await customerRepo.listPaginatedCustomers({
+            organizationId,
+            centerId: effectiveCenterId,
+            limit,
+            offset,
+            includeSoftDeleted: false,
+        });
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const tombstoneParams = [organizationId];
+        let tombstoneWhere = `
+        organization_id = $1
+        AND (
+          is_deleted = TRUE
+          OR status IN ('SUSPENDED', 'SOFT_DELETED', 'INACTIVE')
+          OR registration_status IN ('REJECTED')
+      `;
+        if (effectiveCenterId) {
+            tombstoneWhere += ` OR primary_center_id <> $${tombstoneParams.length + 1}`;
+            tombstoneParams.push(effectiveCenterId);
+        }
+        tombstoneWhere += `)`;
+        if (sinceRaw && !Number.isNaN(Date.parse(sinceRaw))) {
+            tombstoneWhere += ` AND updated_at >= $${tombstoneParams.length + 1}::timestamptz`;
+            tombstoneParams.push(sinceRaw);
+        }
+        const tombRes = offset === 0
+            ? await tenantDb.query(`SELECT id, primary_center_id, farmer_code, status, registration_status, is_deleted, deleted_at, updated_at
+               FROM customers
+               WHERE ${tombstoneWhere}
+               ORDER BY updated_at DESC
+               LIMIT 1000;`, tombstoneParams)
+            : { rows: [] };
+        const serverTimeCtx = await getAuthoritativeServerTimeContext({
+            organizationId,
+            centerId: effectiveCenterId,
+        }).catch(() => null);
+        const serverVersionRes = await tenantDb.query(`SELECT COALESCE(MAX(updated_at), NOW())::timestamptz AS latest_updated_at FROM customers WHERE organization_id = $1;`, [organizationId]);
+        const serverVersion = serverVersionRes.rows[0]?.latest_updated_at?.toISOString?.() || new Date().toISOString();
+        res.json({
+            success: true,
+            organizationId,
+            centerId: effectiveCenterId || null,
+            serverVersion,
+            serverTime: serverTimeCtx?.serverTime || new Date().toISOString(),
+            total: paged.total,
+            limit: paged.limit,
+            offset: paged.offset,
+            hasMore: paged.hasMore,
+            nextOffset: paged.nextOffset,
+            customers: paged.items.map((c) => c.toJSON()),
+            tombstones: tombRes.rows.map((r) => ({
+                customerId: r.id,
+                farmerCode: r.farmer_code,
+                reason: r.is_deleted
+                    ? 'DELETED'
+                    : r.status === 'SUSPENDED'
+                        ? 'SUSPENDED'
+                        : r.registration_status === 'REJECTED'
+                            ? 'REVOKED'
+                            : effectiveCenterId && r.primary_center_id !== effectiveCenterId
+                                ? 'REASSIGNED_CENTER'
+                                : 'REVOKED',
+                updatedAt: r.deleted_at?.toISOString?.() || r.updated_at?.toISOString?.() || new Date().toISOString(),
+            })),
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 10.5 Idempotent Offline Provisional Customer Reconciliation
+router.post('/reconcile-provisional', authenticate, requirePermission('customers:create', 'collections:create_milk_intake'), async (req, res, next) => {
+    try {
+        const parsed = ProvisionalCustomerReconcileSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                code: 'VALIDATION_ERROR',
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const payload = parsed.data;
+        const organizationId = req.user.organizationId || payload.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'Dairy organizationId context is required.' });
+            return;
+        }
+        if (payload.organizationId && payload.organizationId !== organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            res.status(403).json({ success: false, error: 'Cross-dairy provisional customer reconciliation blocked.' });
+            return;
+        }
+        if (req.user?.centerId &&
+            payload.centerId !== req.user.centerId &&
+            req.user.role !== 'SUPER_ADMIN' &&
+            req.user.role !== 'PRIMARY_DAIRY_ADMIN' &&
+            req.user.role !== 'DAIRY_ADMIN') {
+            res.status(403).json({
+                success: false,
+                error: 'Cross-center provisional customer reconciliation blocked.',
+            });
+            return;
+        }
+        const outcome = await reconcileProvisionalCustomerUseCase.execute({
+            ...payload,
+            organizationId,
+            actorId: req.user?.userId,
+        });
+        const statusCode = outcome.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED'
+            ? 409
+            : outcome.reconciliationStatus === 'CREATED_NEW' && !outcome.idempotentReplay
+                ? 201
+                : 200;
+        res.status(statusCode).json({
+            success: outcome.reconciliationStatus !== 'CONFLICT_REVIEW_REQUIRED',
+            data: outcome,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/reconciliations/conflicts', authenticate, requirePermission('customers:read', 'customers:create', 'customers:update'), async (req, res, next) => {
+    try {
+        const organizationId = req.user.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const centerId = req.query['centerId'] || req.user?.centerId;
+        const statusFilter = req.query['status'] || 'CONFLICT_REVIEW_REQUIRED';
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const params = [organizationId, statusFilter];
+        let sql = `
+        SELECT id, center_id, provisional_client_uuid, resolved_customer_id, reconciliation_status,
+               normalized_mobile_number, conflict_reason, submitted_payload, idempotency_key,
+               device_id, operator_id, created_at, reconciled_at
+        FROM customer_offline_reconciliations
+        WHERE organization_id = $1 AND reconciliation_status = $2
+      `;
+        if (centerId) {
+            sql += ` AND center_id = $3`;
+            params.push(centerId);
+        }
+        sql += ` ORDER BY created_at DESC LIMIT 200;`;
+        const result = await tenantDb.query(sql, params);
+        res.json({ success: true, count: result.rows.length, data: result.rows });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/reconciliations/:id/resolve', authenticate, requirePermission('customers:update', 'customers:approve'), async (req, res, next) => {
+    try {
+        const organizationId = req.user.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'organizationId is required.' });
+            return;
+        }
+        const recId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+        const { resolvedCustomerId } = req.body || {};
+        if (!resolvedCustomerId || !UUID_REGEX.test(String(resolvedCustomerId))) {
+            res.status(400).json({ success: false, error: 'Valid resolvedCustomerId UUID is required.' });
+            return;
+        }
+        const targetCustomer = await customerRepo.findById(resolvedCustomerId, organizationId);
+        if (!targetCustomer || targetCustomer.organizationId !== organizationId) {
+            res.status(404).json({ success: false, error: 'Target canonical customer not found in this dairy.' });
+            return;
+        }
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const upd = await tenantDb.query(`UPDATE customer_offline_reconciliations
+         SET resolved_customer_id = $1,
+             reconciliation_status = 'RECONCILED_EXISTING',
+             conflict_reason = NULL,
+             reconciled_at = NOW()
+         WHERE id = $2 AND organization_id = $3
+         RETURNING *;`, [resolvedCustomerId, recId, organizationId]);
+        if (upd.rows.length === 0) {
+            res.status(404).json({ success: false, error: 'Offline reconciliation record not found.' });
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                ...upd.rows[0],
+                customer: targetCustomer.toJSON(),
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 // 11. Get Customer By ID
 router.get('/:id', authenticate, async (req, res, next) => {
     try {

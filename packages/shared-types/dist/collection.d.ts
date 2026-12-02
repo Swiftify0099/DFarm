@@ -2,6 +2,23 @@ import { MilkCategory, IdentificationMethod, SessionType, ReadingSource } from '
 export type QualityValidationStatus = 'VALID' | 'OUT_OF_BOUNDS_OVERRIDDEN' | 'SUSPICIOUS' | 'PENDING';
 export type WeightValidationStatus = 'VALID' | 'OUT_OF_BOUNDS_OVERRIDDEN' | 'SUSPICIOUS' | 'PENDING';
 export type MeasurementUnit = 'KG' | 'LITERS';
+export type MeasurementFieldSource = 'MACHINE' | 'MANUAL' | 'DERIVED';
+export interface MeasurementProvenanceDTO {
+    weightSource: MeasurementFieldSource;
+    fatSource: MeasurementFieldSource;
+    snfSource: MeasurementFieldSource;
+    clrSource: MeasurementFieldSource;
+    manualOverride?: boolean;
+    overrideReason?: string | null;
+    rawScaleFrame?: string | null;
+    rawAnalyzerFrame?: string | null;
+    deviceId?: string | null;
+    scaleDeviceId?: string | null;
+    analyzerDeviceId?: string | null;
+    snfFormulaVersion?: number | null;
+    snfFormulaExpression?: string | null;
+    deviceCapturedAt?: string | null;
+}
 export interface MilkQualityMeasurement {
     fatPercentage: number;
     snfPercentage: number;
@@ -123,8 +140,10 @@ export interface BulkCollectionItemDTO {
     fatPercentage?: number;
     snf?: number;
     snfPercentage?: number;
-    clrDensity?: number;
+    clrDensity?: number | null;
+    temperatureC?: number | null;
     collectionTimestamp: string;
+    deviceCapturedAt?: string;
     businessDate: string;
     shift?: SessionType | string;
     rateChartId?: string;
@@ -135,6 +154,7 @@ export interface BulkCollectionItemDTO {
     identificationMethod?: IdentificationMethod | string;
     deviceId?: string;
     offlineAuthorizationToken?: string;
+    provenance?: MeasurementProvenanceDTO;
 }
 export interface BulkCollectionSyncRequestDTO {
     batchId: string;

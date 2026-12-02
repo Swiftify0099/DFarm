@@ -8,6 +8,7 @@ export * from './customers/CustomerDirectoryUseCases.js';
 export * from './customers/GetCustomerMembershipsUseCase.js';
 export * from './customers/SelectDairyMembershipUseCase.js';
 export * from './customers/BiometricUseCases.js';
+export * from './customers/ReconcileProvisionalCustomerUseCase.js';
 export * from './ledger/CustomerLedgerUseCases.js';
 export * from './telemetry/TelemetryAndSyncUseCases.js';
 export * from './dairies/GetNearbyDairiesUseCase.js';

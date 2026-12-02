@@ -139,4 +139,32 @@ export interface CustomerStatementSummary {
     items: MonthlyBillItem[];
     adjustments: MonthlyBillAdjustment[];
 }
+export type AmcLifecycleStatus = 'ACTIVE' | 'RENEWAL_DUE' | 'GRACE_PERIOD' | 'EXPIRED' | 'SUSPENDED' | 'PENDING_PAYMENT' | 'CANCELLED' | 'NONE';
+export type AmcCollectionExpiryPolicy = 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK';
+export type AmcDairyAdminExpiryPolicy = 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK';
+export interface AmcPolicyConfigDTO {
+    gracePeriodDays: number;
+    renewalWarningDays: number;
+    collectionExpiryPolicy: AmcCollectionExpiryPolicy;
+    dairyAdminExpiryPolicy: AmcDairyAdminExpiryPolicy;
+}
+export interface DairyEntitlementStatusDTO {
+    dairyId: string;
+    subscriptionId?: string | null;
+    planId?: string | null;
+    planName?: string | null;
+    amcStatus: AmcLifecycleStatus;
+    rawStatus?: string | null;
+    startDate?: string | null;
+    expiryDate?: string | null;
+    graceUntilDate?: string | null;
+    daysRemaining: number | null;
+    daysInGraceRemaining: number | null;
+    policy: AmcPolicyConfigDTO;
+    collectionAccess: 'FULL' | 'WARN' | 'READ_ONLY' | 'BLOCKED';
+    dairyAdminAccess: 'FULL' | 'WARN' | 'READ_ONLY' | 'BLOCKED';
+    warningBanner?: string | null;
+    suspensionReason?: string | null;
+    serverTime: string;
+}
 //# sourceMappingURL=billing.d.ts.map

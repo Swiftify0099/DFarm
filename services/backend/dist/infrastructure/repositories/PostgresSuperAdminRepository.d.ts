@@ -1,3 +1,4 @@
+import type { AmcCollectionExpiryPolicy, AmcDairyAdminExpiryPolicy } from '@dfarm/shared-types';
 export interface PlatformAuditLogParams {
     actorId: string;
     actorRole: string;
@@ -22,11 +23,19 @@ export interface CreateAmcPlanParams {
     durationMonths: number;
     priceInr: number;
     description?: string;
+    gracePeriodDays?: number;
+    renewalWarningDays?: number;
+    collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+    dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
 }
 export interface CreateAmcSubscriptionParams {
     dairyId: string;
     planId: string;
     startDate?: string;
+    gracePeriodDays?: number;
+    renewalWarningDays?: number;
+    collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+    dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
 }
 export interface SaveDairyBankDetailsParams {
     organizationId: string;
@@ -91,11 +100,34 @@ export declare class PostgresSuperAdminRepository {
     assignHardware(deviceId: string, dairyId: string, actorId?: string, notes?: string): Promise<any>;
     unassignHardware(deviceId: string, actorId?: string, notes?: string): Promise<any>;
     updateHardwareStatus(deviceId: string, status: string, actorId?: string, notes?: string): Promise<any>;
+    private logAmcAudit;
     listAmcPlans(): Promise<any[]>;
     createAmcPlan(params: CreateAmcPlanParams, actorId?: string): Promise<any>;
+    updateAmcPlanPolicy(planId: string, policy: {
+        gracePeriodDays?: number;
+        renewalWarningDays?: number;
+        collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+        dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+        reason?: string;
+    }, actorId?: string): Promise<any>;
     listAmcSubscriptions(dairyId?: string): Promise<any[]>;
     createAmcSubscription(params: CreateAmcSubscriptionParams, actorId?: string): Promise<any>;
     verifyAmcPayment(subscriptionId: string, razorpayPaymentId: string, razorpaySignature: string, actorId?: string): Promise<any>;
+    updateAmcSubscriptionPolicy(subscriptionId: string, params: {
+        gracePeriodDays?: number;
+        renewalWarningDays?: number;
+        collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
+        dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+        expiryDate?: string;
+        reason?: string;
+    }, actorId?: string): Promise<any>;
+    suspendAmcSubscription(subscriptionId: string, reason: string, actorId?: string): Promise<any>;
+    reactivateAmcSubscription(subscriptionId: string, params: {
+        extendExpiryDate?: string;
+        reason?: string;
+    }, actorId?: string): Promise<any>;
+    closeAmcSubscription(subscriptionId: string, reason: string, actorId?: string): Promise<any>;
+    listAmcAuditLogs(dairyId?: string): Promise<any[]>;
     listAlerts(params?: {
         status?: string;
         severity?: string;

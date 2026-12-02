@@ -4,6 +4,9 @@ import { PhoneNumber } from '../../../domain/value-objects/index.js';
 import { ALLOWED_ADMIN_ROLES, PLATFORM_ADMIN_ROLES } from '../../../infrastructure/otp/DoveOtpService.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { logger } from '../../../shared/logger/index.js';
+import { permissionService } from '../../services/PermissionService.js';
+import { amcEntitlementService } from '../../services/AmcEntitlementService.js';
+import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
 
 export interface ResolvedAdminRecord {
   id: string;
@@ -115,6 +118,11 @@ export class VerifyAdminOtpUseCase {
     token: string;
     refreshToken: string;
     expiresIn: number;
+    serverTime?: string;
+    timezone?: string;
+    businessDate?: string;
+    shift?: string;
+    amcEntitlement?: any;
     user: {
       id: string;
       phone: string;
@@ -122,6 +130,8 @@ export class VerifyAdminOtpUseCase {
       actorType: string;
       name?: string;
       fullName?: string;
+      isPrimaryAdmin?: boolean;
+      permissions?: string[];
       dairyId?: string;
       dairyName?: string;
       dairyCode?: string;
@@ -165,10 +175,32 @@ export class VerifyAdminOtpUseCase {
       tokenType: 'refresh',
     }, 30 * 86400); // 30 days
 
+    const permSummary = await permissionService.getUserEffectivePermissions({
+      userId: admin.id,
+      organizationId: dairyId,
+      role: admin.role,
+    });
+    const amcEntitlement = !isPlatformStaff
+      ? await amcEntitlementService.getDairyEntitlement(dairyId)
+      : undefined;
+    if (amcEntitlement && amcEntitlement.dairyAdminAccess === 'BLOCKED') {
+      throw new UnauthorizedError(
+        amcEntitlement.warningBanner || 'Dairy Admin access is blocked due to AMC or account policy.'
+      );
+    }
+    const timeCtx = await getAuthoritativeServerTimeContext({
+      organizationId: isPlatformStaff ? undefined : dairyId,
+    });
+
     return {
       token,
       refreshToken,
       expiresIn: 24 * 3600,
+      serverTime: timeCtx.serverTime,
+      timezone: timeCtx.timezone,
+      businessDate: timeCtx.businessDate,
+      shift: timeCtx.shift,
+      amcEntitlement,
       user: {
         id: admin.id,
         phone: phone.e164,
@@ -176,6 +208,8 @@ export class VerifyAdminOtpUseCase {
         actorType: 'STAFF',
         name: admin.fullName,
         fullName: admin.fullName,
+        isPrimaryAdmin: admin.role === 'PRIMARY_DAIRY_ADMIN' || admin.role === 'DAIRY_OWNER',
+        permissions: permSummary.effectivePermissions,
         dairyId,
         dairyName,
         dairyCode,

@@ -286,33 +286,33 @@ describe('Dairy Business & Tenant Lifecycle Management (Real apiClient)', () => 
     expect(refreshed.operationalReadiness.readinessScore).toBe(50)
   })
 
-  it('fails closed on missing dairy or unimplemented config endpoint instead of falling back to mocks', async () => {
+  it('persists dairy configuration via PATCH /dairies/:id/config and fails closed on missing resources', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(mockJsonResponse({ error: 'Dairy not found' }, 404))
       .mockResolvedValueOnce(mockJsonResponse({ error: 'Not Found' }, 404))
+      .mockResolvedValueOnce(mockJsonResponse({ success: true, data: { ...TEST_DAIRIES[0], configuration: { ...TEST_DAIRIES[0].configuration, timezone: 'Asia/Kolkata' } } }, 200))
 
     await expect(apiClient.getDairyById('nonexistent')).rejects.toThrow(/Dairy not found/i)
     await expect(apiClient.validateActivationToken('dead-token', 'DF-SAN-2813')).rejects.toThrow(
       /Not Found|Failed to validate/i
     )
-    await expect(
-      apiClient.updateDairyConfig(
-        {
-          dairyId: 'dairy_blr_0042',
-          configuration: {
-            timezone: 'Asia/Kolkata',
-            locale: 'en-IN',
-            allowSelfRegistration: false,
-            offlineSyncGracePeriodHours: 12,
-            featureFlags: {
-              automaticFatTestingIntegration: true,
-              smsAlertsEnabled: true,
-              chillingCenterSync: false,
-            },
+    const updated = await apiClient.updateDairyConfig(
+      {
+        dairyId: 'dairy_blr_0042',
+        configuration: {
+          timezone: 'Asia/Kolkata',
+          locale: 'en-IN',
+          allowSelfRegistration: false,
+          offlineSyncGracePeriodHours: 12,
+          featureFlags: {
+            automaticFatTestingIntegration: true,
+            smsAlertsEnabled: true,
+            chillingCenterSync: false,
           },
         },
-        TEST_SUPER_ADMIN_USER
-      )
-    ).rejects.toThrow(/not enabled on the backend/i)
+      },
+      TEST_SUPER_ADMIN_USER
+    )
+    expect(updated.configuration.timezone).toBe('Asia/Kolkata')
   })
 })

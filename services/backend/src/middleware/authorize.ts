@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { UserRole } from '@dfarm/shared-types';
 import { UnauthorizedError, ForbiddenError } from '../shared/errors/app-error.js';
+import { checkEffectivePermission } from '../application/services/PermissionService.js';
 
 export function requireAuthenticated(req: Request, _res: Response, next: NextFunction): void {
   if (!req.auth) {
@@ -19,8 +20,16 @@ export function requireRole(allowedRoles: UserRole[]) {
       return next();
     }
 
-    const effectiveRole = ((req.auth.role as any) === 'PRIMARY_DAIRY_ADMIN' ? UserRole.DAIRY_ADMIN : req.auth.role) as UserRole;
-    if (!allowedRoles.includes(req.auth.role) && !allowedRoles.includes(effectiveRole)) {
+    const rawRole = String(req.auth.role || '').trim().toUpperCase();
+    const ownerEquivalent =
+      rawRole === 'PRIMARY_DAIRY_ADMIN' || rawRole === 'DAIRY_OWNER'
+        ? [UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]
+        : rawRole === 'DAIRY_ADMIN'
+          ? [UserRole.DAIRY_ADMIN]
+          : [req.auth.role];
+
+    const matches = ownerEquivalent.some((r) => allowedRoles.includes(r));
+    if (!matches) {
       return next(
         new ForbiddenError(
           `Actor with role '${req.auth.role}' is not authorized to perform this operation. Required: [${allowedRoles.join(', ')}]`,
@@ -29,6 +38,27 @@ export function requireRole(allowedRoles: UserRole[]) {
       );
     }
 
+    next();
+  };
+}
+
+export function requirePermission(...requiredPermissions: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.auth) {
+      return next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
+    }
+    const role = String(req.auth.role || '').trim().toUpperCase();
+    const isAuthorized = requiredPermissions.some((p) =>
+      checkEffectivePermission(role, req.auth?.permissions, p)
+    );
+    if (!isAuthorized) {
+      return next(
+        new ForbiddenError(
+          `Actor with role '${role}' lacks required permission [${requiredPermissions.join(', ')}]`,
+          'FORBIDDEN'
+        )
+      );
+    }
     next();
   };
 }
@@ -67,7 +97,12 @@ export function requireCenterAccess(getCenterId: (req: Request) => string | unde
       return next(new UnauthorizedError('Authentication required', 'UNAUTHORIZED'));
     }
 
-    if (req.auth.role === UserRole.SUPER_ADMIN || req.auth.role === UserRole.DAIRY_OWNER) {
+    if (
+      req.auth.role === UserRole.SUPER_ADMIN ||
+      req.auth.role === UserRole.DAIRY_OWNER ||
+      req.auth.role === UserRole.PRIMARY_DAIRY_ADMIN ||
+      req.auth.role === UserRole.DAIRY_ADMIN
+    ) {
       return next();
     }
 

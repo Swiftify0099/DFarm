@@ -2,11 +2,15 @@
 // DFARM - SMART DAIRY MANAGEMENT SYSTEM
 // MILK RATE MANAGEMENT BUSINESS SERVICE (BACKEND AUTHORITATIVE)
 // ==============================================================================
-import { pool } from '../../config/db.js';
 import { AppError } from '../../shared/errors/app-error.js';
+import { formatDateInTimeZone } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { roundHalfUp } from '../../domain/services/FinancialPolicyResolutionService.js';
+import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
+async function getTenantRateDb(organizationId) {
+    return tenantDbManager.getStrictTenantDb(organizationId);
+}
 export class RateService {
     /**
      * List rate charts with center scope, version counts, and active version info.
@@ -31,7 +35,8 @@ export class RateService {
             sql += ` AND rc.milk_category = $${params.length}`;
         }
         sql += ` GROUP BY rc.id ORDER BY rc.center_id NULLS FIRST, rc.name ASC;`;
-        const res = await pool.query(sql, params);
+        const client = await getTenantRateDb(organizationId);
+        const res = await client.query(sql, params);
         return res.rows.map(r => ({
             id: r.id,
             organizationId: r.organization_id,
@@ -49,7 +54,8 @@ export class RateService {
      * Get single rate chart by ID.
      */
     static async getRateChartById(rateChartId, organizationId) {
-        const res = await pool.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
+        const client = await getTenantRateDb(organizationId);
+        const res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
               rc.pricing_type, rc.is_active, rc.created_at,
               CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope
        FROM rate_charts rc
@@ -96,7 +102,8 @@ export class RateService {
             // Missing centerId must NEVER automatically become organization-wide scope
             throw new AppError('Missing centerId requires explicit centerScope: ORGANIZATION_WIDE', 400, 'INVALID_RATE_CHART_SCOPE');
         }
-        const res = await pool.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
+        const client = await getTenantRateDb(organizationId);
+        const res = await client.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
        VALUES ($1, $2, $3, $4, $5, TRUE)
        RETURNING id, organization_id, center_id, name, milk_category, pricing_type, is_active, created_at;`, [
             organizationId,
@@ -107,7 +114,7 @@ export class RateService {
         ]);
         const r = res.rows[0];
         // Audit log
-        await pool.query(`INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
+        await client.query(`INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
        VALUES ($1, $2, $3, 'RATE_CHART_CREATED', 'RATE_CHART', $4, $5);`, [
             organizationId,
             resolvedCenterId,
@@ -133,7 +140,8 @@ export class RateService {
     static async listRateChartVersions(rateChartId, organizationId) {
         // Verify chart belongs to organization
         await this.getRateChartById(rateChartId, organizationId);
-        const res = await pool.query(`SELECT rcv.id, rcv.rate_chart_id, rcv.version_number, rcv.status,
+        const client = await getTenantRateDb(organizationId);
+        const res = await client.query(`SELECT rcv.id, rcv.rate_chart_id, rcv.version_number, rcv.status,
               rcv.effective_from, rcv.effective_to, rcv.pricing_unit, rcv.measurement_unit,
               rcv.fat_min, rcv.fat_max, rcv.snf_min, rcv.snf_max,
               rcv.is_approved, rcv.approved_by, rcv.approved_at,
@@ -176,7 +184,8 @@ export class RateService {
      */
     static async getRateChartVersion(rateChartId, versionId, organizationId) {
         await this.getRateChartById(rateChartId, organizationId);
-        const vRes = await pool.query(`SELECT rcv.*
+        const client = await getTenantRateDb(organizationId);
+        const vRes = await client.query(`SELECT rcv.*
        FROM rate_chart_versions rcv
        WHERE rcv.id = $1 AND rcv.rate_chart_id = $2;`, [versionId, rateChartId]);
         if (vRes.rows.length === 0) {
@@ -184,7 +193,7 @@ export class RateService {
         }
         const r = vRes.rows[0];
         // Fetch cells
-        const cellRes = await pool.query(`SELECT id, rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit
+        const cellRes = await client.query(`SELECT id, rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit
        FROM rate_chart_cells
        WHERE rate_chart_version_id = $1
        ORDER BY fat_percentage ASC, snf_percentage ASC;`, [versionId]);
@@ -227,12 +236,13 @@ export class RateService {
      */
     static async createRateChartVersion(rateChartId, organizationId, dto, createdBy) {
         await this.getRateChartById(rateChartId, organizationId);
+        const client = await getTenantRateDb(organizationId);
         // Calculate next version number
-        const numRes = await pool.query(`SELECT COALESCE(MAX(version_number), 0) + 1 as next_version
+        const numRes = await client.query(`SELECT COALESCE(MAX(version_number), 0) + 1 as next_version
        FROM rate_chart_versions
        WHERE rate_chart_id = $1;`, [rateChartId]);
         const nextVersionNumber = numRes.rows[0].next_version;
-        const res = await pool.query(`INSERT INTO rate_chart_versions (
+        const res = await client.query(`INSERT INTO rate_chart_versions (
          rate_chart_id, version_number, status, effective_from, effective_to,
          pricing_unit, measurement_unit, fat_min, fat_max, snf_min, snf_max,
          is_approved, notes, created_at, updated_at
@@ -252,7 +262,7 @@ export class RateService {
         ]);
         const r = res.rows[0];
         // Audit log
-        await pool.query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
+        await client.query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
        VALUES ($1, $2, 'RATE_CHART_VERSION_CREATED', 'RATE_CHART_VERSION', $3, $4);`, [
             organizationId,
             createdBy,
@@ -282,7 +292,8 @@ export class RateService {
      */
     static async updateMatrixCells(rateChartId, versionId, organizationId, cells, updatedBy) {
         const chart = await this.getRateChartById(rateChartId, organizationId);
-        const vRes = await pool.query(`SELECT id, status, version_number FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2 FOR UPDATE;`, [versionId, rateChartId]);
+        const tenantDb = await getTenantRateDb(organizationId);
+        const vRes = await tenantDb.query(`SELECT id, status, version_number FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`, [versionId, rateChartId]);
         if (vRes.rows.length === 0) {
             throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
         }
@@ -296,18 +307,13 @@ export class RateService {
         if (!validation.isValid) {
             throw new AppError(`Matrix validation failed: ${validation.errors.join('; ')}`, 400, 'MATRIX_VALIDATION_FAILED');
         }
-        const client = await pool.connect();
-        try {
-            await client.query('BEGIN;');
-            // Delete existing draft cells
+        return tenantDb.withTransaction(async (client) => {
             await client.query('DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;', [versionId]);
-            // Insert new cells batch
             for (const cell of cells) {
                 await client.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
            VALUES ($1, $2, $3, $4);`, [versionId, cell.fatPercentage, cell.snfPercentage, cell.ratePerUnit]);
             }
             await client.query('UPDATE rate_chart_versions SET updated_at = NOW() WHERE id = $1;', [versionId]);
-            // Audit log
             await client.query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
          VALUES ($1, $2, 'RATE_CHART_MATRIX_UPDATED', 'RATE_CHART_VERSION', $3, $4);`, [
                 organizationId,
@@ -315,28 +321,25 @@ export class RateService {
                 versionId,
                 JSON.stringify({ cellCount: cells.length, versionNumber: version.version_number }),
             ]);
-            await client.query('COMMIT;');
             return {
                 versionId,
                 cellCount: cells.length,
                 isValid: true,
             };
-        }
-        catch (err) {
-            await client.query('ROLLBACK;');
-            throw err;
-        }
-        finally {
-            client.release();
-        }
+        });
     }
     /**
      * Preview calculation against a specific version (DRAFT or published).
      */
-    static async previewCalculation(_rateChartId, versionId, dto) {
+    static async previewCalculation(rateChartId, versionId, dto, organizationId) {
         const roundedFat = Math.round(dto.fat * 10) / 10;
         const roundedSnf = Math.round(dto.snf * 10) / 10;
-        const cellRes = await pool.query(`SELECT rate_per_unit
+        if (!organizationId) {
+            throw new AppError('Organization context required for rate preview calculation', 400, 'MISSING_ORGANIZATION_ID');
+        }
+        await this.getRateChartById(rateChartId, organizationId);
+        const client = await getTenantRateDb(organizationId);
+        const cellRes = await client.query(`SELECT rate_per_unit
        FROM rate_chart_cells
        WHERE rate_chart_version_id = $1
          AND ROUND(fat_percentage::numeric, 1) = $2
@@ -363,7 +366,8 @@ export class RateService {
      */
     static async submitForApproval(rateChartId, versionId, organizationId, submittedBy) {
         await this.getRateChartById(rateChartId, organizationId);
-        const vRes = await pool.query(`SELECT rcv.*, COUNT(rcc.id)::int as cell_count
+        const client = await getTenantRateDb(organizationId);
+        const vRes = await client.query(`SELECT rcv.*, COUNT(rcc.id)::int as cell_count
        FROM rate_chart_versions rcv
        LEFT JOIN rate_chart_cells rcc ON rcc.rate_chart_version_id = rcv.id
        WHERE rcv.id = $1 AND rcv.rate_chart_id = $2
@@ -378,7 +382,7 @@ export class RateService {
         if (version.cell_count === 0) {
             throw new AppError('Cannot submit a rate chart version with 0 matrix cells for approval', 400, 'EMPTY_RATE_MATRIX');
         }
-        const updateRes = await pool.query(`UPDATE rate_chart_versions
+        const updateRes = await client.query(`UPDATE rate_chart_versions
        SET status = 'SUBMITTED',
            submitted_by = $1,
            submitted_at = NOW(),
@@ -408,22 +412,27 @@ export class RateService {
      */
     static async approveVersion(rateChartId, versionId, organizationId, approvedBy) {
         await this.getRateChartById(rateChartId, organizationId);
-        const vRes = await pool.query(`SELECT rcv.*, COUNT(rcc.id)::int as cell_count
+        const client = await getTenantRateDb(organizationId);
+        const vRes = await client.query(`SELECT rcv.*, rc.pricing_type, COUNT(rcc.id)::int as cell_count
        FROM rate_chart_versions rcv
+       JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
        LEFT JOIN rate_chart_cells rcc ON rcc.rate_chart_version_id = rcv.id
        WHERE rcv.id = $1 AND rcv.rate_chart_id = $2
-       GROUP BY rcv.id;`, [versionId, rateChartId]);
+       GROUP BY rcv.id, rc.pricing_type;`, [versionId, rateChartId]);
         if (vRes.rows.length === 0) {
             throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
         }
         const version = vRes.rows[0];
-        if (version.status !== 'SUBMITTED' && version.status !== 'DRAFT') {
-            throw new AppError(`Version cannot be approved in current status: ${version.status}`, 400, 'INVALID_STATUS_TRANSITION');
+        if (version.status !== 'SUBMITTED') {
+            throw new AppError(`Only SUBMITTED versions can be approved (current status: ${version.status}). Submit for approval first.`, 400, 'INVALID_STATUS_TRANSITION');
         }
-        if (version.cell_count === 0) {
-            throw new AppError('Cannot approve a version with 0 rate cells', 400, 'EMPTY_RATE_MATRIX');
+        if (version.submitted_by && approvedBy && version.submitted_by === approvedBy) {
+            throw new AppError('Maker-checker violation: the operator who submitted this rate chart cannot approve it.', 403, 'MAKER_CHECKER_SELF_APPROVAL_PROHIBITED');
         }
-        const updateRes = await pool.query(`UPDATE rate_chart_versions
+        if (version.pricing_type === 'GRID' && version.cell_count === 0) {
+            throw new AppError('Cannot approve a GRID version with 0 rate cells', 400, 'EMPTY_RATE_MATRIX');
+        }
+        const updateRes = await client.query(`UPDATE rate_chart_versions
        SET status = 'APPROVED',
            is_approved = TRUE,
            approved_by = $1,
@@ -456,19 +465,27 @@ export class RateService {
      */
     static async publishVersion(rateChartId, versionId, organizationId, publishedBy) {
         await this.getRateChartById(rateChartId, organizationId);
-        const rpcRes = await pool.query(`SELECT public.publish_rate_chart_version($1, $2, $3) as result;`, [rateChartId, versionId, publishedBy]);
+        const client = await getTenantRateDb(organizationId);
+        const vCheck = await client.query(`SELECT id, status, submitted_by, approved_by, is_approved
+       FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2 LIMIT 1;`, [versionId, rateChartId]);
+        if (vCheck.rows.length === 0) {
+            throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
+        }
+        const ver = vCheck.rows[0];
+        if (ver.status !== 'APPROVED' && !ver.is_approved) {
+            throw new AppError(`Version must be APPROVED before publishing (current status: ${ver.status}).`, 400, 'APPROVAL_REQUIRED_BEFORE_PUBLISH');
+        }
+        const rpcRes = await client.query(`SELECT public.publish_rate_chart_version($1, $2, $3) as result;`, [rateChartId, versionId, publishedBy]);
         return rpcRes.rows[0].result;
     }
-    /**
-     * Retrieves active approved rate chart and version for a given center and milk category.
-     * Priority:
-     * 1. rate_applicability_rules matching center_id
-     * 2. Center-specific chart
-     * 3. Organization-wide chart (center_id IS NULL)
-     */
     static async getActiveRateVersion(centerId, organizationId, milkCategory, effectiveDate) {
-        const targetDate = effectiveDate || new Date().toISOString();
-        const res = await pool.query(`SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
+        const client = await getTenantRateDb(organizationId);
+        const dairyTz = await resolveDairyTimezone(organizationId, centerId);
+        const cleanDate = effectiveDate && /^\d{4}-\d{2}-\d{2}/.test(effectiveDate)
+            ? effectiveDate.slice(0, 10)
+            : formatDateInTimeZone(effectiveDate || new Date(), dairyTz);
+        const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(cleanDate, dairyTz);
+        const res = await client.query(`SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
               rcv.id as version_id, rcv.version_number, rcv.status, rcv.effective_from, rcv.effective_to,
               rcv.pricing_unit, rcv.measurement_unit, rcv.is_approved
        FROM rate_charts rc
@@ -478,11 +495,11 @@ export class RateService {
          AND (rc.center_id = $2 OR rc.center_id IS NULL OR rar.id IS NOT NULL)
          AND rc.milk_category = $3
          AND rc.is_active = TRUE
-         AND (rcv.status = 'PUBLISHED' OR rcv.is_approved = TRUE)
-         AND rcv.effective_from <= $4
-         AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4)
+         AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+         AND rcv.effective_from <= $4::timestamptz
+         AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
        ORDER BY rar.priority NULLS LAST, (rc.center_id IS NOT NULL) DESC, rcv.version_number DESC
-       LIMIT 1;`, [organizationId, centerId, milkCategory, targetDate]);
+       LIMIT 1;`, [organizationId, centerId, milkCategory, endUtcIso, startUtcIso]);
         if (res.rows.length === 0) {
             throw new AppError(`No approved active rate chart found for center ${centerId} and milk category ${milkCategory}`, 404, 'RATE_CHART_NOT_FOUND');
         }
@@ -505,13 +522,14 @@ export class RateService {
         if (netWeight <= 0) {
             throw new AppError('Net weight must be greater than 0', 400, 'INVALID_NET_WEIGHT');
         }
+        const client = await getTenantRateDb(organizationId);
         let version;
         if (overrideVersionId) {
-            const vRes = await pool.query(`SELECT rcv.id as version_id, rcv.version_number, rcv.rate_chart_id, rc.name, rc.milk_category,
+            const vRes = await client.query(`SELECT rcv.id as version_id, rcv.version_number, rcv.rate_chart_id, rc.name, rc.milk_category,
                 rcv.status, rcv.is_approved, rcv.pricing_unit, rcv.measurement_unit
          FROM rate_chart_versions rcv
          JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1;`, [overrideVersionId]);
+         WHERE rcv.id = $1 AND rc.organization_id = $2;`, [overrideVersionId, organizationId]);
             if (vRes.rows.length === 0) {
                 throw new AppError(`Rate chart version ${overrideVersionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
             }
@@ -523,7 +541,7 @@ export class RateService {
         const roundedFat = Math.round(fat * 10) / 10;
         const roundedSnf = Math.round(snf * 10) / 10;
         // Strict exact cell query
-        const cellRes = await pool.query(`SELECT rate_per_unit 
+        const cellRes = await client.query(`SELECT rate_per_unit 
        FROM rate_chart_cells 
        WHERE rate_chart_version_id = $1 
          AND ROUND(fat_percentage::numeric, 1) = $2 
@@ -570,13 +588,17 @@ export class RateService {
      * Fetches full active rate charts with exact GRID matrix cells or FORMULA factors.
      * Priority: Center-specific override first, dairy-wide fallback second.
      */
-    static async getSyncRateCharts(organizationId, centerId, businessDate, scope) {
+    static async getSyncRateCharts(organizationId, centerId, businessDate, scope, includeOrgWide = false) {
         const normalizedCenterId = centerId && centerId.trim() ? centerId.trim() : null;
         if (normalizedCenterId &&
             !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(normalizedCenterId)) {
             throw new AppError('Invalid centerId UUID format', 400, 'INVALID_CENTER_ID');
         }
-        const targetDate = businessDate || new Date().toISOString();
+        const dairyTz = await resolveDairyTimezone(organizationId, normalizedCenterId);
+        const targetBusinessDate = businessDate && /^\d{4}-\d{2}-\d{2}/.test(businessDate)
+            ? businessDate.slice(0, 10)
+            : formatDateInTimeZone(businessDate || new Date(), dairyTz);
+        const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(targetBusinessDate, dairyTz);
         const categories = ['COW', 'BUFFALO'];
         const charts = [];
         const client = await tenantDbManager.getStrictTenantDb(organizationId);
@@ -585,7 +607,9 @@ export class RateService {
             centerCondition = 'rc.center_id IS NULL AND ($3::text IS NULL OR TRUE)';
         }
         else if (scope === 'CENTER_SPECIFIC') {
-            centerCondition = 'rc.center_id = $3 AND rc.center_id IS NOT NULL';
+            centerCondition = includeOrgWide
+                ? '(rc.center_id = $3 OR rc.center_id IS NULL)'
+                : 'rc.center_id = $3 AND rc.center_id IS NOT NULL';
         }
         for (const category of categories) {
             const chartQuery = `
@@ -617,14 +641,15 @@ export class RateService {
           AND rc.is_active = TRUE
           AND ${centerCondition}
           AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+          AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))
           AND rcv.effective_from <= $4::timestamptz
-          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4::timestamptz)
+          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
         ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
         LIMIT 1;
       `;
             let chartRes;
             try {
-                chartRes = await client.query(chartQuery, [organizationId, category, normalizedCenterId, targetDate]);
+                chartRes = await client.query(chartQuery, [organizationId, category, normalizedCenterId, endUtcIso, startUtcIso]);
             }
             catch (err) {
                 if (err?.message && err.message.includes('does not exist')) {
@@ -643,6 +668,7 @@ export class RateService {
               rcv.base_rate,
               rcv.base_fat,
               rcv.base_snf,
+              rcv.formula_definition,
               rcv.effective_from,
               rcv.effective_to
             FROM rate_charts rc
@@ -653,11 +679,11 @@ export class RateService {
               AND ${centerCondition}
               AND rcv.is_approved = TRUE
               AND rcv.effective_from <= $4::timestamptz
-              AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4::timestamptz)
+              AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
             ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
             LIMIT 1;
           `;
-                    chartRes = await client.query(fallbackChartQuery, [organizationId, category, normalizedCenterId, targetDate]);
+                    chartRes = await client.query(fallbackChartQuery, [organizationId, category, normalizedCenterId, endUtcIso, startUtcIso]);
                 }
                 else {
                     throw err;
@@ -665,14 +691,21 @@ export class RateService {
             }
             if (chartRes.rows.length > 0) {
                 const row = chartRes.rows[0];
-                // Strict scope assertion: fail closed if chart metadata is ambiguous or contradicts requested scope
                 if (scope === 'ORGANIZATION_WIDE' && (row.center_id !== null || row.center_scope !== 'ORGANIZATION_WIDE')) {
                     throw new AppError('Ambiguous chart metadata: non-null center_id in ORGANIZATION_WIDE scope', 500, 'AMBIGUOUS_SCOPE_METADATA');
                 }
                 if (scope === 'CENTER_SPECIFIC' &&
+                    !includeOrgWide &&
                     (!row.center_id ||
                         row.center_scope !== 'CENTER_SPECIFIC' ||
                         (normalizedCenterId && row.center_id.toLowerCase() !== normalizedCenterId.toLowerCase()))) {
+                    throw new AppError('Ambiguous chart metadata: mismatched center_id in CENTER_SPECIFIC scope', 500, 'AMBIGUOUS_SCOPE_METADATA');
+                }
+                if (scope === 'CENTER_SPECIFIC' &&
+                    includeOrgWide &&
+                    row.center_id &&
+                    normalizedCenterId &&
+                    row.center_id.toLowerCase() !== normalizedCenterId.toLowerCase()) {
                     throw new AppError('Ambiguous chart metadata: mismatched center_id in CENTER_SPECIFIC scope', 500, 'AMBIGUOUS_SCOPE_METADATA');
                 }
                 const cells = [];
@@ -883,11 +916,14 @@ export class RateService {
                 errorMessage: `Rate chart category ${version.milk_category} does not match collection category ${params.milkCategory}`,
             };
         }
-        // Verify effective dates against businessDate
-        const bDate = new Date(params.businessDate).getTime();
+        // Verify effective dates against businessDate inside dairy timezone (prevents midnight UTC rejection)
+        const dairyTz = await resolveDairyTimezone(params.organizationId, params.centerId);
+        const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(params.businessDate, dairyTz);
+        const dayStartMs = new Date(startUtcIso).getTime();
+        const dayEndMs = new Date(endUtcIso).getTime();
         const effFrom = new Date(version.effective_from).getTime();
         const effTo = version.effective_to ? new Date(version.effective_to).getTime() : Infinity;
-        if (bDate < effFrom || bDate > effTo) {
+        if (dayEndMs < effFrom || dayStartMs > effTo) {
             return {
                 isValid: false,
                 rateChartVersionId: version.id,
