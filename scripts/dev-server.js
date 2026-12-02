@@ -375,7 +375,9 @@ const server = http.createServer((req, res) => {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers':
-        'Content-Type, Authorization, X-Request-Id, Accept, X-Dairy-Id, X-Dairy-Tenant-ID, x-dairy-id, x-dairy-tenant-id, X-Client-App, x-client-app, X-Client-Version, x-client-version, X-Device-Id, x-device-id, X-Idempotency-Key, x-idempotency-key, X-Access-Token, x-access-token',
+        'Content-Type, Authorization, X-Request-Id, Accept, X-Dairy-Id, X-Dairy-Tenant-ID, X-Dairy-Tenant-Id, x-dairy-id, x-dairy-tenant-id, X-Organization-Id, x-organization-id, X-Tenant-Id, x-tenant-id, X-Center-Id, x-center-id, X-Client-App, x-client-app, X-Client-Version, x-client-version, X-Device-Id, x-device-id, X-Idempotency-Key, x-idempotency-key, Idempotency-Key, idempotency-key, X-Access-Token, x-access-token, X-Device-Token, x-device-token, X-Rate-Scope, x-rate-scope, If-None-Match, if-none-match, X-Timezone, x-timezone',
+      'Access-Control-Expose-Headers':
+        'X-Request-Id, X-Dairy-Id, X-Dairy-Tenant-Id, X-Organization-Id, ETag, Retry-After',
     });
     res.end();
     return;

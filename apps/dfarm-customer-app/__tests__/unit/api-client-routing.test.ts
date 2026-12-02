@@ -80,4 +80,42 @@ describe('DFarm ApiClient Host & Emulator Resolution', () => {
     mockPlatform.OS = 'ios';
     expect(isAndroidEmulator()).toBe(false);
   });
+
+  test('resolves production HTTPS backend on HTTPS web origins without env override', () => {
+    const origWindow = (globalThis as any).window;
+    const origEnvUrl = process.env.EXPO_PUBLIC_API_URL;
+    const origEnvBase = process.env.EXPO_PUBLIC_API_BASE_URL;
+    try {
+      delete process.env.EXPO_PUBLIC_API_URL;
+      delete process.env.EXPO_PUBLIC_API_BASE_URL;
+      mockPlatform.OS = 'web';
+      (globalThis as any).window = {
+        location: {
+          protocol: 'https:',
+          hostname: 'dfarm-customer.pankajye5656.workers.dev',
+        },
+      };
+      jest.resetModules();
+      jest.doMock('react-native', () => ({ Platform: mockPlatform }));
+      jest.doMock('expo-constants', () => ({
+        __esModule: true,
+        default: { isDevice: undefined, expoConfig: {} },
+      }));
+      jest.doMock('../../src/services/secure-storage', () => ({
+        secureStorage: {
+          getAccessToken: jest.fn(),
+          getDairyId: jest.fn(),
+          getRefreshToken: jest.fn(),
+          saveSession: jest.fn(),
+          clearSession: jest.fn(),
+        },
+      }));
+      const { API_BASE_URL } = require('../../src/services/api-client');
+      expect(API_BASE_URL).toBe('https://dfarm-backend.onrender.com/api/v1');
+    } finally {
+      (globalThis as any).window = origWindow;
+      if (origEnvUrl !== undefined) process.env.EXPO_PUBLIC_API_URL = origEnvUrl;
+      if (origEnvBase !== undefined) process.env.EXPO_PUBLIC_API_BASE_URL = origEnvBase;
+    }
+  });
 });

@@ -16,6 +16,7 @@ export function createApp() {
     const app = express();
     app.use(helmet({
         crossOriginResourcePolicy: { policy: 'cross-origin' },
+        referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }));
     app.use(cors(corsOptions));
     app.use(express.json({

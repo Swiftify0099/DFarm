@@ -565,6 +565,39 @@ test('FIX-01: Production Authentication, OTP Security, Secret Validation & CORS 
         .set('Authorization', `Bearer ${adminToken}`)
         .set('Origin', 'https://attacker.pages.dev');
       assert.equal(sseRes.status, 403);
+
+      // Verify DFarm workers.dev origins are supported in fallback PRODUCTION_ALLOWED_ORIGINS
+      // and rate-sync preflight headers + Helmet policies are present
+      delete process.env.CORS_ALLOWED_ORIGINS;
+      const workerOrigins = [
+        'https://dfarm-collection.pankajye5656.workers.dev',
+        'https://dfarm-dairy-admin.pankajye5656.workers.dev',
+        'https://dfarm-super-admin.pankajye5656.workers.dev',
+        'https://dfarm.pankajye5656.workers.dev',
+        'https://superadmin.pankajye5656.workers.dev',
+      ];
+      for (const workerOrigin of workerOrigins) {
+        const preflight = await request(app)
+          .options('/api/v1/rates/sync')
+          .set('Origin', workerOrigin)
+          .set('Access-Control-Request-Method', 'GET')
+          .set('Access-Control-Request-Headers', 'content-type,authorization,x-rate-scope,if-none-match,x-request-id');
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers['access-control-allow-origin'], workerOrigin);
+        assert.equal(preflight.headers['access-control-allow-credentials'], 'true');
+        assert.match(preflight.headers['access-control-allow-headers'] || '', /X-Rate-Scope/i);
+        assert.match(preflight.headers['access-control-allow-headers'] || '', /If-None-Match/i);
+        assert.match(preflight.headers['access-control-expose-headers'] || '', /ETag/i);
+        assert.match(preflight.headers['access-control-expose-headers'] || '', /Retry-After/i);
+        assert.equal(preflight.headers['cross-origin-resource-policy'], 'cross-origin');
+        assert.equal(preflight.headers['referrer-policy'], 'strict-origin-when-cross-origin');
+      }
+
+      const attackerWorkerPreflight = await request(app)
+        .options('/api/v1/rates/sync')
+        .set('Origin', 'https://attacker.workers.dev')
+        .set('Access-Control-Request-Method', 'GET');
+      assert.equal(attackerWorkerPreflight.headers['access-control-allow-origin'], undefined);
     } finally {
       process.env.NODE_ENV = origEnv;
       if (origCors === undefined) {

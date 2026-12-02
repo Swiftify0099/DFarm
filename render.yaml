@@ -16,7 +16,7 @@ services:
       - key: PORT
         value: 10000
       - key: CORS_ALLOWED_ORIGINS
-        value: "https://collection.dfarm.in,https://dairy.dfarm.in,https://admin.dfarm.in,https://dfarm-collection.pages.dev,https://dfarm-dairy-admin.pages.dev,https://dfarm-super-admin.pages.dev"
+        value: "https://collection.dfarm.in,https://dairy.dfarm.in,https://admin.dfarm.in,https://dfarm-collection.pages.dev,https://dfarm-dairy-admin.pages.dev,https://dfarm-super-admin.pages.dev,https://dfarm-customer.pages.dev,https://dfarm-collection.pankajye5656.workers.dev,https://dfarm-dairy-admin.pankajye5656.workers.dev,https://dfarm-super-admin.pankajye5656.workers.dev,https://dfarm-customer.pankajye5656.workers.dev,https://dfarm.pankajye5656.workers.dev,https://superadmin.pankajye5656.workers.dev"
       # Supabase & Database Configuration
       - key: SUPABASE_URL
         sync: false

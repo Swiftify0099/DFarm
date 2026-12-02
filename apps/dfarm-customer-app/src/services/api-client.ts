@@ -77,13 +77,16 @@ const resolveDefaultBaseUrl = (): string => {
     return envUrl;
   }
 
-  // 1. Web platform: use browser hostname or localhost
+  // 1. Web platform: use browser hostname or production HTTPS backend
   if (Platform.OS === 'web') {
     if (envUrl && (envUrl.startsWith('https://') || (!envUrl.includes('10.') && !envUrl.includes('192.168.')))) {
       return envUrl;
     }
     if (typeof window !== 'undefined' && window.location?.hostname) {
       const hostname = window.location.hostname;
+      if (window.location.protocol === 'https:') {
+        return 'https://dfarm-backend.onrender.com/api/v1';
+      }
       if (hostname !== 'localhost' && hostname !== '127.0.0.1') {
         return `http://${hostname}:4000/api/v1`;
       }

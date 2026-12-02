@@ -261,6 +261,10 @@ describe('Prompt 3: PWA, Web App Manifest & Service Worker Test Suite', () => {
       // Immutable cache for versioned assets
       expect(headers).toContain('/assets/*')
       expect(headers).toContain('immutable')
+
+      // Cross-origin & worker policies
+      expect(headers).toContain('Referrer-Policy: strict-origin-when-cross-origin')
+      expect(headers).toContain("worker-src 'self' blob:")
     })
   })
 })

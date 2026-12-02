@@ -196,6 +196,21 @@ function validateMeasurementFields(merged: MilkMeasurements): { valid: boolean; 
   return { valid: errors.length === 0, errors }
 }
 
+/**
+ * Fetches the active shift collection session only when valid operator auth credentials exist.
+ * Prevents unauthenticated 401 calls when HardwareProvider mounts on public routes such as /login.
+ */
+export async function fetchAuthorizedActiveSession(
+  deviceId = 'KIOSK_MAIN',
+  centerIdOverride?: string
+): Promise<ActiveCollectionSession | null> {
+  const { token, dairyId, centerId } = getStoredOperatorAuth()
+  if (!token || !dairyId) {
+    return null
+  }
+  return sessionsApi.getActiveSession(deviceId, centerIdOverride || centerId || undefined)
+}
+
 export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [devices, setDevices] = useState<HardwareDevice[]>([])
   const [activeSession, setActiveSession] = useState<ActiveCollectionSession | null>(null)
@@ -497,9 +512,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [])
 
   const refreshSession = useCallback(async () => {
-    const { dairyId, centerId } = getStoredOperatorAuth()
+    const { token, dairyId, centerId } = getStoredOperatorAuth()
+    if (!token || !dairyId) {
+      setActiveSession(null)
+      return
+    }
     try {
-      const session = await sessionsApi.getActiveSession('KIOSK_MAIN', centerId || undefined)
+      const session = await fetchAuthorizedActiveSession('KIOSK_MAIN', centerId || undefined)
       if (session) {
         setActiveSession(session)
         await localDB.saveActiveSession(session)
@@ -876,9 +895,23 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsNetworkOnline(false)
       refreshDevices()
     }
+    const handleAuthChanged = () => {
+      const { token, dairyId } = getStoredOperatorAuth()
+      if (!token || !dairyId) {
+        setActiveSession(null)
+        setCustomersList([])
+        setEnrolledTemplates([])
+        setRateCharts({ COW: null, BUFFALO: null })
+        return
+      }
+      refreshSession()
+      refreshCustomersAndTemplates()
+      refreshRateCharts()
+    }
 
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
+    window.addEventListener('dfarm:operator-auth-changed', handleAuthChanged)
 
     rfidReaderDriver.startKeyboardListener()
     refreshDevices()
@@ -949,6 +982,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       networkManager.destroy()
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('dfarm:operator-auth-changed', handleAuthChanged)
     }
   }, [
     refreshDevices,

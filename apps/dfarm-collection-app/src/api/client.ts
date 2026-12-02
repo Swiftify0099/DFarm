@@ -1216,8 +1216,12 @@ export const ratesApi = {
 
       const { token, dairyId: storedDairyId } = getStoredOperatorAuth()
       if (token) headers['Authorization'] = `Bearer ${token}`
-      if (dairyId || storedDairyId) headers['X-Dairy-Tenant-Id'] = dairyId || storedDairyId || ''
-      if (dairyId || storedDairyId) headers['X-Organization-Id'] = dairyId || storedDairyId || ''
+      if (dairyId || storedDairyId) {
+        const resolvedDairyId = dairyId || storedDairyId || ''
+        headers['X-Dairy-Id'] = resolvedDairyId
+        headers['X-Dairy-Tenant-Id'] = resolvedDairyId
+        headers['X-Organization-Id'] = resolvedDairyId
+      }
       const explicitScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' = centerId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'
       headers['X-Rate-Scope'] = explicitScope
       if (centerId) headers['X-Center-Id'] = centerId

@@ -37,6 +37,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const session = await authApi.verifyOtp(mobileNumber, otp)
       setOperator(session)
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('dfarm:operator-auth-changed'))
+      }
     } finally {
       setIsLoading(false)
     }
@@ -45,6 +48,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     setOperator(null)
     clearStoredOperatorAuth()
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('dfarm:operator-auth-changed'))
+    }
   }
 
   return (
