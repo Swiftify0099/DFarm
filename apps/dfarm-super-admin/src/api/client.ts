@@ -23,6 +23,7 @@ import type {
   PlatformReportResult,
   ReportFilter,
   SuperAdminUser,
+  EmailDeliveryStatus,
 } from '@/types'
 import type { DashboardMetrics, GlobalAnalytics, DairyListQuery, AdminListQuery } from './contracts'
 
@@ -73,15 +74,28 @@ const getAuthHeaders = (): Record<string, string> => {
 // Resilient fast fetch with environment-aware timeouts (fast abort in tests, generous in production)
 const globalProc = (globalThis as any).process
 const isTestEnv = typeof globalProc !== 'undefined' && (globalProc?.env?.NODE_ENV === 'test' || Boolean(globalProc?.env?.VITEST))
-const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isTestEnv ? 400 : 10000): Promise<Response> => {
+const safeFetch = async (url: string, options: RequestInit = {}, timeoutMs = isTestEnv ? 400 : 15000): Promise<Response> => {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(
+      typeof DOMException !== 'undefined'
+        ? new DOMException(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, 'TimeoutError')
+        : undefined
+    )
+  }, timeoutMs)
   try {
     const res = await fetch(url, { ...options, signal: controller.signal })
     clearTimeout(timer)
     return res
   } catch (err) {
     clearTimeout(timer)
+    if (timedOut || controller.signal.aborted) {
+      throw new Error(
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s waiting for the server. Please check the directory or refresh before retrying.`
+      )
+    }
     throw err
   }
 }
@@ -110,8 +124,13 @@ function buildApiError(body: any, fallback: string, status?: number): Error {
   return err
 }
 
-async function fetchJsonOrThrow(url: string, options: RequestInit = {}, fallbackError = 'Request failed'): Promise<any> {
-  const res = await safeFetch(url, options)
+async function fetchJsonOrThrow(
+  url: string,
+  options: RequestInit = {},
+  fallbackError = 'Request failed',
+  timeoutMs?: number
+): Promise<any> {
+  const res = await safeFetch(url, options, timeoutMs)
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     throw buildApiError(body, fallbackError, res.status)
@@ -318,7 +337,12 @@ export const apiClient = {
   async createDairy(
     payload: CreateDairyPayload & { bankDetails?: { bankName: string; accountNumber: string; ifscCode: string; accountHolderName: string } },
     _actor: SuperAdminUser
-  ): Promise<{ dairy: DairyTenant; admin: DairyAdminAccount; inviteLink: string }> {
+  ): Promise<{
+    dairy: DairyTenant
+    admin: DairyAdminAccount
+    inviteLink: string
+    emailDelivery?: Partial<EmailDeliveryStatus> | null
+  }> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/dairies`,
       {
@@ -326,7 +350,8 @@ export const apiClient = {
         headers: getAuthHeaders(),
         body: JSON.stringify(payload),
       },
-      'Failed to create dairy tenant'
+      'Failed to create dairy tenant',
+      isTestEnv ? 400 : 60000
     )
     if (!body?.success || !body.data?.dairy || !body.data?.admin) {
       throw new Error(body?.error || 'Backend returned incomplete dairy creation response')
@@ -335,6 +360,7 @@ export const apiClient = {
       dairy: body.data.dairy,
       admin: body.data.admin,
       inviteLink: body.data.activationLink || body.data.inviteLink || body.data.activationPortalUrl || '',
+      emailDelivery: body.data.emailDelivery || null,
     }
   },
 
@@ -450,7 +476,22 @@ export const apiClient = {
         headers: getAuthHeaders(),
         body: JSON.stringify({ adminId: payload.adminId }),
       },
-      'Failed to resend invitation'
+      'Failed to resend invitation',
+      isTestEnv ? 400 : 25000
+    )
+    return body?.data || body
+  },
+
+  async directActivatePrimaryAdmin(dairyId: string, adminId?: string): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/activate-admin`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(adminId ? { adminId } : {}),
+      },
+      'Failed to directly activate Primary Dairy Admin',
+      isTestEnv ? 400 : 25000
     )
     return body?.data || body
   },

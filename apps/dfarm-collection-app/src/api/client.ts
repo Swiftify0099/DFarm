@@ -1273,112 +1273,120 @@ export const ratesApi = {
       }
 
       const res = await response.json()
-      const responseOrgId = res.data?.organizationId
-      if (responseOrgId && String(responseOrgId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
-        throw new Error(`[ratesApi] Cross-tenant rate sync mismatch: expected ${dairyId}, received ${responseOrgId}`)
-      }
 
-      const rawCharts = res.data?.charts || (Array.isArray(res.data) ? res.data : [])
-      const items: RateChartCacheItem[] = Array.isArray(rawCharts)
-        ? rawCharts.map((c: any) => {
-            if (c.organizationId && String(c.organizationId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
-              throw new Error(`[ratesApi] Cross-tenant chart DTO rejected: chart=${c.chartId || c.id}`)
-            }
+      let items: RateChartCacheItem[]
+      try {
+        const responseOrgId = res.data?.organizationId
+        if (responseOrgId && String(responseOrgId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
+          throw new Error(`[ratesApi] Cross-tenant rate sync mismatch: expected ${dairyId}, received ${responseOrgId}`)
+        }
 
-            let explicitScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'
-            let chartCenterId: string | null = null
+        const rawCharts = res.data?.charts || (Array.isArray(res.data) ? res.data : [])
+        items = Array.isArray(rawCharts)
+          ? rawCharts.map((c: any) => {
+              if (c.organizationId && String(c.organizationId).trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
+                throw new Error(`[ratesApi] Cross-tenant chart DTO rejected: chart=${c.chartId || c.id}`)
+              }
 
-            if (c.centerScope === 'ORGANIZATION_WIDE') {
-              if (c.centerId && String(c.centerId).trim() !== '') {
+              let explicitScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'
+              let chartCenterId: string | null = null
+
+              if (c.centerScope === 'ORGANIZATION_WIDE') {
+                if (c.centerId && String(c.centerId).trim() !== '') {
+                  throw new Error(
+                    `[ratesApi] Invalid ORGANIZATION_WIDE chart declares non-empty centerId (${c.centerId}). Chart: ${c.chartId || c.id}`
+                  )
+                }
+                explicitScope = 'ORGANIZATION_WIDE'
+                chartCenterId = null
+              } else if (c.centerScope === 'CENTER_SPECIFIC') {
+                if (!c.centerId || !String(c.centerId).trim()) {
+                  throw new Error(
+                    `[ratesApi] CENTER_SPECIFIC chart missing centerId. Chart: ${c.chartId || c.id}`
+                  )
+                }
+                if (centerId && String(c.centerId).trim().toLowerCase() !== centerId.trim().toLowerCase()) {
+                  throw new Error(
+                    `[ratesApi] Cross-centre chart mismatch: requested ${centerId}, received ${c.centerId}. Chart: ${c.chartId || c.id}`
+                  )
+                }
+                explicitScope = 'CENTER_SPECIFIC'
+                chartCenterId = String(c.centerId).trim()
+              } else {
                 throw new Error(
-                  `[ratesApi] Invalid ORGANIZATION_WIDE chart declares non-empty centerId (${c.centerId}). Chart: ${c.chartId || c.id}`
+                  `[ratesApi] Rate chart missing explicit discriminated centerScope ('ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'). Chart: ${c.chartId || c.id}`
                 )
               }
-              explicitScope = 'ORGANIZATION_WIDE'
-              chartCenterId = null
-            } else if (c.centerScope === 'CENTER_SPECIFIC') {
-              if (!c.centerId || !String(c.centerId).trim()) {
-                throw new Error(
-                  `[ratesApi] CENTER_SPECIFIC chart missing centerId. Chart: ${c.chartId || c.id}`
-                )
-              }
-              if (centerId && String(c.centerId).trim().toLowerCase() !== centerId.trim().toLowerCase()) {
-                throw new Error(
-                  `[ratesApi] Cross-centre chart mismatch: requested ${centerId}, received ${c.centerId}. Chart: ${c.chartId || c.id}`
-                )
-              }
-              explicitScope = 'CENTER_SPECIFIC'
-              chartCenterId = String(c.centerId).trim()
-            } else {
-              throw new Error(
-                `[ratesApi] Rate chart missing explicit discriminated centerScope ('ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'). Chart: ${c.chartId || c.id}`
-              )
-            }
 
-            const vNum = Number(c.versionNumber || c.version || 1)
-            const cId = c.chartId || c.id || `${dairyId}_${c.milkCategory}`
-            const vId = c.versionId || `v${vNum}`
+              const vNum = Number(c.versionNumber || c.version || 1)
+              const cId = c.chartId || c.id || `${dairyId}_${c.milkCategory}`
+              const vId = c.versionId || `v${vNum}`
 
-            return {
-              id: LocalCollectionDB.buildRateChartCacheKey({
+              return {
+                id: LocalCollectionDB.buildRateChartCacheKey({
+                  dairyId,
+                  milkCategory: c.milkCategory,
+                  centerScope: explicitScope,
+                  centerId: chartCenterId,
+                  chartId: cId,
+                  versionId: vId,
+                  versionNumber: vNum,
+                }),
                 dairyId,
-                milkCategory: c.milkCategory,
-                centerScope: explicitScope,
                 centerId: chartCenterId,
                 chartId: cId,
                 versionId: vId,
                 versionNumber: vNum,
-              }),
-              dairyId,
-              centerId: chartCenterId,
-              chartId: cId,
-              versionId: vId,
-              versionNumber: vNum,
-              centerScope: explicitScope,
-              isOrganizationWide: explicitScope === 'ORGANIZATION_WIDE',
-              milkCategory: c.milkCategory,
-              pricingType: c.pricingType || (c.gridMatrix || c.cells ? 'GRID' : 'TWO_AXIS_FORMULA'),
-              version: vNum,
-              effectiveFrom: c.effectiveFrom || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
-              effectiveTo: c.effectiveTo,
-              baseFat: typeof c.baseFat === 'number' ? c.baseFat : (c.milkCategory === 'COW' ? 3.5 : 6.0),
-              baseSnf: typeof c.baseSnf === 'number' ? c.baseSnf : (c.milkCategory === 'COW' ? 8.5 : 9.0),
-              baseRate: typeof c.baseRate === 'number' ? c.baseRate : Number(c.baseRatePerLiter || 0),
-              minFat: typeof c.minFat === 'number' ? c.minFat : typeof c.fatMin === 'number' ? c.fatMin : undefined,
-              maxFat: typeof c.maxFat === 'number' ? c.maxFat : typeof c.fatMax === 'number' ? c.fatMax : undefined,
-              minSnf: typeof c.minSnf === 'number' ? c.minSnf : typeof c.snfMin === 'number' ? c.snfMin : undefined,
-              maxSnf: typeof c.maxSnf === 'number' ? c.maxSnf : typeof c.snfMax === 'number' ? c.snfMax : undefined,
-              ratePerFatUnit:
-                typeof c.ratePerFatUnit === 'number'
-                  ? c.ratePerFatUnit
-                  : typeof c.fatFactor === 'number'
-                  ? c.fatFactor
-                  : undefined,
-              ratePerSnfUnit:
-                typeof c.ratePerSnfUnit === 'number'
-                  ? c.ratePerSnfUnit
-                  : typeof c.snfFactor === 'number'
-                  ? c.snfFactor
-                  : undefined,
-              fatFactor:
-                typeof c.fatFactor === 'number'
-                  ? c.fatFactor
-                  : typeof c.ratePerFatUnit === 'number'
-                  ? c.ratePerFatUnit
-                  : undefined,
-              snfFactor:
-                typeof c.snfFactor === 'number'
-                  ? c.snfFactor
-                  : typeof c.ratePerSnfUnit === 'number'
-                  ? c.ratePerSnfUnit
-                  : undefined,
-              gridMatrix: c.gridMatrix || undefined,
-              cells: c.cells || undefined,
-              etag: etag || undefined,
-              updatedAt: new Date().toISOString(),
-            }
-          })
-        : []
+                centerScope: explicitScope,
+                isOrganizationWide: explicitScope === 'ORGANIZATION_WIDE',
+                milkCategory: c.milkCategory,
+                pricingType: c.pricingType || (c.gridMatrix || c.cells ? 'GRID' : 'TWO_AXIS_FORMULA'),
+                version: vNum,
+                effectiveFrom: c.effectiveFrom || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
+                effectiveTo: c.effectiveTo,
+                baseFat: typeof c.baseFat === 'number' ? c.baseFat : (c.milkCategory === 'COW' ? 3.5 : 6.0),
+                baseSnf: typeof c.baseSnf === 'number' ? c.baseSnf : (c.milkCategory === 'COW' ? 8.5 : 9.0),
+                baseRate: typeof c.baseRate === 'number' ? c.baseRate : Number(c.baseRatePerLiter || 0),
+                minFat: typeof c.minFat === 'number' ? c.minFat : typeof c.fatMin === 'number' ? c.fatMin : undefined,
+                maxFat: typeof c.maxFat === 'number' ? c.maxFat : typeof c.fatMax === 'number' ? c.fatMax : undefined,
+                minSnf: typeof c.minSnf === 'number' ? c.minSnf : typeof c.snfMin === 'number' ? c.snfMin : undefined,
+                maxSnf: typeof c.maxSnf === 'number' ? c.maxSnf : typeof c.snfMax === 'number' ? c.snfMax : undefined,
+                ratePerFatUnit:
+                  typeof c.ratePerFatUnit === 'number'
+                    ? c.ratePerFatUnit
+                    : typeof c.fatFactor === 'number'
+                    ? c.fatFactor
+                    : undefined,
+                ratePerSnfUnit:
+                  typeof c.ratePerSnfUnit === 'number'
+                    ? c.ratePerSnfUnit
+                    : typeof c.snfFactor === 'number'
+                    ? c.snfFactor
+                    : undefined,
+                fatFactor:
+                  typeof c.fatFactor === 'number'
+                    ? c.fatFactor
+                    : typeof c.ratePerFatUnit === 'number'
+                    ? c.ratePerFatUnit
+                    : undefined,
+                snfFactor:
+                  typeof c.snfFactor === 'number'
+                    ? c.snfFactor
+                    : typeof c.ratePerSnfUnit === 'number'
+                    ? c.ratePerSnfUnit
+                    : undefined,
+                gridMatrix: c.gridMatrix || undefined,
+                cells: c.cells || undefined,
+                etag: etag || undefined,
+                updatedAt: new Date().toISOString(),
+              }
+            })
+          : []
+      } catch (validationErr) {
+        // Fail closed on untrusted/malformed chart payloads without poisoning localDB
+        console.warn('[ratesApi] Rejected rate chart sync payload:', validationErr)
+        return []
+      }
 
       for (const item of items) {
         await localDB.saveRateChart(item)

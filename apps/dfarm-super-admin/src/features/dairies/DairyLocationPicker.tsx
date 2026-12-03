@@ -38,7 +38,19 @@ interface AutocompletePrediction {
   description: string
   mainText: string
   secondaryText: string
+  placePrediction?: google.maps.places.PlacePrediction
 }
+
+type AddressComponentLike = {
+  types: string[]
+  long_name?: string
+  short_name?: string
+  longText?: string | null
+  shortText?: string | null
+}
+
+// Attribution ID for Google Maps Platform Agent Skills usage tracking
+const GMP_ATTRIBUTION_ID = 'gmp_git_agentskills_v1'
 
 // Default center: India (Pune / Maharashtra hub)
 const DEFAULT_LAT = 18.5204303
@@ -53,9 +65,12 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null)
   const mapInstanceRef = useRef<google.maps.Map | null>(null)
-  const markerInstanceRef = useRef<google.maps.Marker | null>(null)
+  const markerInstanceRef = useRef<google.maps.marker.AdvancedMarkerElement | null>(null)
   const geocoderRef = useRef<google.maps.Geocoder | null>(null)
-  const autocompleteServiceRef = useRef<google.maps.places.AutocompleteService | null>(null)
+  const autocompleteSuggestionRef = useRef<typeof google.maps.places.AutocompleteSuggestion | null>(null)
+  const sessionTokenClassRef = useRef<typeof google.maps.places.AutocompleteSessionToken | null>(null)
+  const sessionTokenRef = useRef<google.maps.places.AutocompleteSessionToken | null>(null)
+  const searchRequestIdRef = useRef(0)
 
   const [mapLoaded, setMapLoaded] = useState(false)
   const [loadingMap, setLoadingMap] = useState(false)
@@ -75,7 +90,17 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
     (import.meta as any).env?.VITE_GOOGLE_MAPS_API_KEY ||
     import.meta.env.VITE_GOOGLE_MAPS_API_KEY ||
     ''
+  const mapId =
+    (import.meta as any).env?.VITE_GOOGLE_MAPS_MAP_ID ||
+    import.meta.env.VITE_GOOGLE_MAPS_MAP_ID ||
+    'DEMO_MAP_ID'
 
+  const missingApiKeyError = !apiKey
+    ? 'Google Maps API key is not configured in environment (VITE_GOOGLE_MAPS_API_KEY). You can manually enter or adjust coordinates.'
+    : null
+  const effectiveLoadError = loadError || missingApiKeyError
+
+  const initialCoordsRef = useRef(currentCoords)
   const currentAddressRef = useRef<string>(currentAddress)
   useEffect(() => {
     currentAddressRef.current = currentAddress
@@ -86,9 +111,17 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
     onLocationSelectRef.current = onLocationSelect
   }, [onLocationSelect])
 
-  // Parse Google Address Components into clean DFarm fields
+  const setMarkerPosition = (coords: { lat: number; lng: number } | google.maps.LatLng) => {
+    if (markerInstanceRef.current) {
+      markerInstanceRef.current.position = coords
+    }
+  }
+
+  // Parse Google Address Components (supports both Places API (New) and Geocoder shapes)
   const parseAddressComponents = (
-    result: google.maps.GeocoderResult,
+    components: AddressComponentLike[],
+    formattedAddress: string,
+    placeId: string | undefined,
     lat: number,
     lng: number
   ): DairyLocationData => {
@@ -100,16 +133,17 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
     let state = ''
     let postalCode = ''
 
-    for (const comp of result.address_components) {
-      const types = comp.types
-      if (types.includes('street_number')) streetNumber = comp.long_name
-      if (types.includes('route')) route = comp.long_name
+    for (const comp of components) {
+      const types = comp.types || []
+      const longVal = comp.longText ?? comp.long_name ?? ''
+      if (types.includes('street_number')) streetNumber = longVal
+      if (types.includes('route')) route = longVal
       if (types.includes('sublocality') || types.includes('sublocality_level_1'))
-        sublocality = comp.long_name
-      if (types.includes('locality')) locality = comp.long_name
-      if (types.includes('administrative_area_level_2')) district = comp.long_name
-      if (types.includes('administrative_area_level_1')) state = comp.long_name
-      if (types.includes('postal_code')) postalCode = comp.long_name
+        sublocality = longVal
+      if (types.includes('locality')) locality = longVal
+      if (types.includes('administrative_area_level_2')) district = longVal
+      if (types.includes('administrative_area_level_1')) state = longVal
+      if (types.includes('postal_code')) postalCode = longVal
     }
 
     const addressLine1 = [streetNumber, route].filter(Boolean).join(' ') || sublocality || locality
@@ -118,9 +152,9 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
     return {
       latitude: Number(lat.toFixed(7)),
       longitude: Number(lng.toFixed(7)),
-      formattedAddress: result.formatted_address,
-      placeId: result.place_id,
-      addressLine1: addressLine1 || result.formatted_address,
+      formattedAddress,
+      placeId,
+      addressLine1: addressLine1 || formattedAddress,
       villageLocality,
       city: locality || district,
       district: district || locality || 'District',
@@ -148,7 +182,13 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
         (results: any, status: any) => {
           setIsGeocoding(false)
           if (status === 'OK' && results && results[0]) {
-            const parsed = parseAddressComponents(results[0], lat, lng)
+            const parsed = parseAddressComponents(
+              results[0].address_components || [],
+              results[0].formatted_address || '',
+              results[0].place_id,
+              lat,
+              lng
+            )
             setCurrentAddress(parsed.formattedAddress)
             onLocationSelectRef.current(parsed)
           } else {
@@ -167,14 +207,7 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
 
   // Initialize Google Maps with modern functional API
   useEffect(() => {
-    if (!mapContainerRef.current) return
-
-    if (!apiKey) {
-      setLoadError(
-        'Google Maps API key is not configured in environment (VITE_GOOGLE_MAPS_API_KEY). You can manually enter or adjust coordinates.'
-      )
-      return
-    }
+    if (!mapContainerRef.current || !apiKey) return
 
     let isMounted = true
     setLoadingMap(true)
@@ -187,46 +220,45 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
         })
 
         const { Map } = (await importLibrary('maps')) as google.maps.MapsLibrary
-        const { Marker } = (await importLibrary('marker')) as google.maps.MarkerLibrary
+        const { AdvancedMarkerElement } = (await importLibrary('marker')) as google.maps.MarkerLibrary
         const { Geocoder } = (await importLibrary('geocoding')) as google.maps.GeocodingLibrary
-        const { AutocompleteService } = (await importLibrary('places')) as google.maps.PlacesLibrary
+        const { AutocompleteSuggestion, AutocompleteSessionToken } = (await importLibrary('places')) as google.maps.PlacesLibrary
 
         if (!isMounted || !mapContainerRef.current) return
 
         const map = new Map(mapContainerRef.current, {
-          center: currentCoords,
+          center: initialCoordsRef.current,
           zoom: 14,
+          mapId,
           mapTypeControl: false,
           streetViewControl: false,
           fullscreenControl: true,
           zoomControl: true,
-          styles: [
-            {
-              featureType: 'poi',
-              elementType: 'labels',
-              stylers: [{ visibility: 'off' }],
-            },
-          ],
+          internalUsageAttributionIds: [GMP_ATTRIBUTION_ID],
         })
         mapInstanceRef.current = map
 
-        const marker = new Marker({
-          position: currentCoords,
+        const marker = new AdvancedMarkerElement({
+          position: initialCoordsRef.current,
           map,
-          draggable: !readOnly,
+          gmpDraggable: !readOnly,
           title: 'Dairy Location Pin (Drag to fine-tune)',
         })
         markerInstanceRef.current = marker
 
         geocoderRef.current = new Geocoder()
-        autocompleteServiceRef.current = new AutocompleteService()
+        autocompleteSuggestionRef.current = AutocompleteSuggestion
+        sessionTokenClassRef.current = AutocompleteSessionToken
 
         if (!readOnly) {
-          marker.addListener('dragend', () => {
-            const pos = marker.getPosition()
-            if (pos) {
-              const lat = pos.lat()
-              const lng = pos.lng()
+          marker.addEventListener('gmp-dragend', () => {
+            const pos = marker.position
+            if (!pos) return
+            const rawLat = (pos as any).lat
+            const rawLng = (pos as any).lng
+            const lat = typeof rawLat === 'function' ? rawLat.call(pos) : rawLat
+            const lng = typeof rawLng === 'function' ? rawLng.call(pos) : rawLng
+            if (typeof lat === 'number' && typeof lng === 'number') {
               setCurrentCoords({ lat, lng })
               reverseGeocode(lat, lng)
             }
@@ -236,7 +268,7 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
             if (e.latLng) {
               const lat = e.latLng.lat()
               const lng = e.latLng.lng()
-              marker.setPosition(e.latLng)
+              setMarkerPosition(e.latLng)
               setCurrentCoords({ lat, lng })
               reverseGeocode(lat, lng)
             }
@@ -256,52 +288,128 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
 
     return () => {
       isMounted = false
+      if (markerInstanceRef.current) {
+        markerInstanceRef.current.map = null
+      }
     }
-  }, [apiKey, readOnly, reverseGeocode])
+  }, [apiKey, mapId, readOnly, reverseGeocode])
 
-  // Handle Autocomplete Search Query with debouncing
+  // Handle Autocomplete Search Query with debouncing via Places API (New) AutocompleteSuggestion
   useEffect(() => {
-    if (!searchQuery.trim() || !autocompleteServiceRef.current) {
+    const trimmed = searchQuery.trim()
+    if (!trimmed || !autocompleteSuggestionRef.current) {
       setPredictions([])
+      setIsSearching(false)
       return
     }
 
-    const timer = setTimeout(() => {
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      const suggestionApi = autocompleteSuggestionRef.current
+      if (!suggestionApi) return
+
+      const requestId = ++searchRequestIdRef.current
       setIsSearching(true)
-      autocompleteServiceRef.current?.getPlacePredictions(
-        {
-          input: searchQuery,
-          componentRestrictions: { country: 'in' },
-        },
-        (results: any, status: any) => {
-          setIsSearching(false)
-          if (status === 'OK' && results) {
-            setPredictions(
-              results.map((r: any) => ({
-                placeId: r.place_id,
-                description: r.description,
-                mainText: r.structured_formatting.main_text,
-                secondaryText: r.structured_formatting.secondary_text,
-              }))
-            )
-          } else {
-            setPredictions([])
-          }
+
+      try {
+        if (!sessionTokenRef.current && sessionTokenClassRef.current) {
+          sessionTokenRef.current = new sessionTokenClassRef.current()
         }
-      )
+
+        const { suggestions } = await suggestionApi.fetchAutocompleteSuggestions({
+          input: trimmed,
+          includedRegionCodes: ['in'],
+          ...(sessionTokenRef.current ? { sessionToken: sessionTokenRef.current } : {}),
+          internalUsageAttributionIds: [GMP_ATTRIBUTION_ID],
+        })
+
+        if (cancelled || requestId !== searchRequestIdRef.current) return
+
+        const mapped: AutocompletePrediction[] = (suggestions || [])
+          .map((s) => s.placePrediction)
+          .filter((p): p is google.maps.places.PlacePrediction => Boolean(p))
+          .map((p) => {
+            const mainText = p.mainText?.text || p.text?.toString() || ''
+            const secondaryText = p.secondaryText?.text || ''
+            const description = p.text?.toString() || [mainText, secondaryText].filter(Boolean).join(', ')
+            return {
+              placeId: p.placeId,
+              description,
+              mainText,
+              secondaryText,
+              placePrediction: p,
+            }
+          })
+
+        setPredictions(mapped)
+      } catch {
+        if (!cancelled && requestId === searchRequestIdRef.current) {
+          setPredictions([])
+        }
+      } finally {
+        if (!cancelled && requestId === searchRequestIdRef.current) {
+          setIsSearching(false)
+        }
+      }
     }, 280)
 
-    return () => clearTimeout(timer)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [searchQuery])
 
-  // Select place from predictions
-  const handleSelectPrediction = (pred: AutocompletePrediction) => {
+  // Select place from predictions using Place.fetchFields (with Geocoder fallback)
+  const handleSelectPrediction = async (pred: AutocompletePrediction) => {
     setSearchQuery(pred.description)
     setPredictions([])
 
-    if (!geocoderRef.current || !mapInstanceRef.current || !markerInstanceRef.current) return
+    if (!mapInstanceRef.current || !markerInstanceRef.current) return
 
     setIsGeocoding(true)
+    try {
+      if (pred.placePrediction && typeof pred.placePrediction.toPlace === 'function') {
+        const place = pred.placePrediction.toPlace()
+        await place.fetchFields({
+          fields: ['location', 'formattedAddress', 'addressComponents'],
+        })
+        sessionTokenRef.current = null
+
+        if (place.location) {
+          const lat = place.location.lat()
+          const lng = place.location.lng()
+          const formatted = place.formattedAddress || pred.description
+
+          setCurrentCoords({ lat, lng })
+          setCurrentAddress(formatted)
+
+          mapInstanceRef.current.setCenter(place.location)
+          mapInstanceRef.current.setZoom(16)
+          setMarkerPosition(place.location)
+
+          const parsed = parseAddressComponents(
+            (place.addressComponents || []) as AddressComponentLike[],
+            formatted,
+            place.id || pred.placeId,
+            lat,
+            lng
+          )
+          onLocationSelectRef.current(parsed)
+          setIsGeocoding(false)
+          return
+        }
+      }
+    } catch {
+      // Fallback cleanly to Geocoder lookup below if Place.fetchFields fails
+    }
+
+    sessionTokenRef.current = null
+
+    if (!geocoderRef.current) {
+      setIsGeocoding(false)
+      return
+    }
+
     geocoderRef.current.geocode(
       { placeId: pred.placeId },
       (results: any, status: any) => {
@@ -317,9 +425,15 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
 
           mapInstanceRef.current?.setCenter(location)
           mapInstanceRef.current?.setZoom(16)
-          markerInstanceRef.current?.setPosition(location)
+          setMarkerPosition(location)
 
-          const parsed = parseAddressComponents(result, lat, lng)
+          const parsed = parseAddressComponents(
+            result.address_components || [],
+            result.formatted_address || pred.description,
+            result.place_id || pred.placeId,
+            lat,
+            lng
+          )
           onLocationSelectRef.current(parsed)
         }
       }
@@ -344,7 +458,7 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
           const latLng = { lat, lng }
           mapInstanceRef.current.setCenter(latLng)
           mapInstanceRef.current.setZoom(16)
-          markerInstanceRef.current.setPosition(latLng)
+          setMarkerPosition(latLng)
         }
 
         reverseGeocode(lat, lng)
@@ -366,7 +480,7 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
       if (mapInstanceRef.current && markerInstanceRef.current) {
         const latLng = { lat, lng }
         mapInstanceRef.current.setCenter(latLng)
-        markerInstanceRef.current.setPosition(latLng)
+        setMarkerPosition(latLng)
       }
       reverseGeocode(lat, lng)
     }
@@ -422,6 +536,9 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
                   </div>
                 </button>
               ))}
+              <div className="px-3.5 py-1.5 bg-gray-50/80 text-[10px] text-gray-400 text-right font-medium">
+                Powered by Google
+              </div>
             </div>
           )}
         </div>
@@ -440,11 +557,11 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
           </div>
         )}
 
-        {loadError && (
+        {effectiveLoadError && (
           <div className="absolute inset-0 bg-amber-50/90 p-4 flex flex-col items-center justify-center text-center">
             <AlertCircle className="w-8 h-8 text-amber-600 mb-2" />
             <div className="text-sm font-semibold text-gray-800 mb-1">Interactive Map Offline</div>
-            <div className="text-xs text-gray-600 max-w-sm mb-3">{loadError}</div>
+            <div className="text-xs text-gray-600 max-w-sm mb-3">{effectiveLoadError}</div>
             <ClayButton
               type="button"
               variant="outline"
@@ -512,7 +629,7 @@ export const DairyLocationPicker: React.FC<DairyLocationPickerProps> = ({
         )}
 
         {/* Manual coordinate entry when map SDK is offline */}
-        {loadError && (
+        {effectiveLoadError && (
           <div className="pt-2 border-t border-gray-100 flex gap-2">
             <input
               type="number"

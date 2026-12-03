@@ -1,8 +1,9 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { apiClient } from '@/api/client'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { ClayCard } from '@/components/ui/ClayCard'
 import { ClayTable, type ColumnDef } from '@/components/ui/ClayTable'
 import { ClayBadge } from '@/components/ui/ClayBadge'
@@ -36,8 +37,10 @@ export const DairyListPage: React.FC = () => {
   const navigate = useNavigate()
 
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, 500).trim()
   const [statusFilter, setStatusFilter] = useState('all')
   const [stateFilter, setStateFilter] = useState('all')
+  const [knownStates, setKnownStates] = useState<string[]>([])
 
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [selectedSuspendDairy, setSelectedSuspendDairy] = useState<DairyTenant | null>(null)
@@ -51,17 +54,29 @@ export const DairyListPage: React.FC = () => {
     error,
     refetch,
   } = useQuery({
-    queryKey: queryKeys.dairies.list({ search, status: statusFilter, state: stateFilter }),
+    queryKey: queryKeys.dairies.list({ search: debouncedSearch, status: statusFilter, state: stateFilter }),
     queryFn: () =>
       apiClient.getDairies({
-        search,
+        search: debouncedSearch,
         status: statusFilter,
         state: stateFilter,
       }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   })
 
-  // Extract distinct states
-  const statesList = Array.from(new Set(dairies.map((d) => d.location.state))).filter(Boolean)
+  // Preserve previously seen states so choosing a state filter does not hide other state options
+  useEffect(() => {
+    const incoming = dairies.map((d) => d.location.state).filter(Boolean)
+    if (incoming.length === 0) return
+    setKnownStates((prev) => {
+      const merged = Array.from(new Set([...prev, ...incoming])).sort()
+      return merged.length === prev.length && merged.every((s, idx) => s === prev[idx]) ? prev : merged
+    })
+  }, [dairies])
+
+  const statesList = knownStates
 
   const columns: ColumnDef<DairyTenant>[] = [
     {
@@ -323,7 +338,6 @@ export const DairyListPage: React.FC = () => {
       <CreateDairyModal
         isOpen={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
-        onSuccess={() => refetch()}
       />
 
       <SuspendDairyModal

@@ -56,6 +56,27 @@ export interface DairyConfig {
   }
 }
 
+export interface EmailDeliveryStatus {
+  success: boolean
+  provider: string
+  messageId?: string
+  status: 'ACCEPTED' | 'DELIVERED' | 'FAILED' | 'PENDING'
+  error?: string
+  recipient?: string
+  timestamp?: string
+  previewNote?: string
+}
+
+export interface DairyInvitationSummary {
+  id: string
+  status: string
+  deliveryStatus: 'PENDING' | 'ACCEPTED' | 'DELIVERED' | 'FAILED'
+  deliveryProvider?: string | null
+  deliveryError?: string | null
+  createdAt?: string
+  expiresAt?: string
+}
+
 export interface DairyTenant {
   id: string
   code: string // e.g. DF-BLR-0042
@@ -64,6 +85,7 @@ export interface DairyTenant {
   databaseName?: string
   provisioningStatus?: string
   provisioningError?: string
+  latestInvitation?: DairyInvitationSummary
   primaryAdminId: string
   primaryAdminName: string
   primaryAdminMobile: string

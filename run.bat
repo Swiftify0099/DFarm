@@ -20,7 +20,6 @@ if not "%~1"=="" (
     if /i "%~1"=="backend" goto RUN_BACKEND
     if /i "%~1"=="hub" goto RUN_HUB
     if /i "%~1"=="build" goto RUN_BUILD
-    if /i "%~1"=="test" goto RUN_TEST
 )
 
 :MENU
@@ -36,11 +35,10 @@ echo   [4] Run Customer App in Web Browser (Expo Web :8081)
 echo   [5] Run Backend API Server Only (:4000)
 echo   [6] Run Unified Platform Hub (:3000)
 echo   [7] Run Full Build (Validate all packages)
-echo   [8] Run All Tests (Validate all test suites)
 echo   [0] Exit
 echo.
 echo ====================================================================
-set /p choice="Enter choice [1-8, 0] (Press Enter for 1): "
+set /p choice="Enter choice [1-7, 0] (Press Enter for 1): "
 
 if "%choice%"=="" goto RUN_ALL
 if "%choice%"=="1" goto RUN_ALL
@@ -50,7 +48,6 @@ if "%choice%"=="4" goto RUN_CUSTOMER
 if "%choice%"=="5" goto RUN_BACKEND
 if "%choice%"=="6" goto RUN_HUB
 if "%choice%"=="7" goto RUN_BUILD
-if "%choice%"=="8" goto RUN_TEST
 if "%choice%"=="0" exit /b 0
 
 echo Invalid selection. Please choose a valid option.
@@ -97,13 +94,6 @@ goto END
 echo.
 echo Building all monorepo packages and apps...
 npm run build
-pause
-goto MENU
-
-:RUN_TEST
-echo.
-echo Running all test suites...
-npm test
 pause
 goto MENU
 

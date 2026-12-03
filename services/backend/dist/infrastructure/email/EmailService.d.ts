@@ -29,6 +29,7 @@ export declare class EmailService {
         html: string;
         text: string;
     };
+    private sendViaResendApi;
     /**
      * Dispatches an activation invitation email to the Primary Dairy Admin.
      */

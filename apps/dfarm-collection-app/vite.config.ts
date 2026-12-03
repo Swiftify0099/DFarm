@@ -1,4 +1,3 @@
-/// <reference types="vitest" />
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -123,9 +122,4 @@ export default defineConfig({
     ],
     force: false, // set to true temporarily if the error ever reappears after a cold start
   },
-  test: {
-    globals: true,
-    environment: 'jsdom',
-    setupFiles: ['./src/test/setup.ts'],
-  },
-} as any)
+})

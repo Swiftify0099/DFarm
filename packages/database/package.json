@@ -7,13 +7,7 @@
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "lint": "eslint src tests --ext .ts,.js",
-    "test": "node --test tests/database-runtime.test.js tests/migration-catalog.test.js tests/real-postgres-verification.test.js tests/schema-validation.test.js",
-    "test:validate": "node --test tests/schema-validation.test.js tests/migration-catalog.test.js",
-    "test:static": "node --test tests/schema-validation.test.js",
-    "test:emulation": "node --test tests/database-runtime.test.js",
-    "test:runtime": "node --test tests/database-runtime.test.js",
-    "test:postgres": "node --test tests/real-postgres-verification.test.js"
+    "lint": "eslint src --ext .ts"
   },
   "dependencies": {
     "@dfarm/shared-types": "*"

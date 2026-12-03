@@ -74,6 +74,10 @@ services:
         sync: false
       - key: SMTP_FROM
         value: "DFarm Platform <d.farm.expart@gmail.com>"
+      - key: RESEND_API_KEY
+        sync: false
+      - key: PUBLIC_WEB_URL
+        sync: false
       # Rate Limiting
       - key: RATE_LIMIT_WINDOW_MS
         value: "60000"

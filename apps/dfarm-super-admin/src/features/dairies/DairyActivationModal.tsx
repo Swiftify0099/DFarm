@@ -60,6 +60,12 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
 
   // Resend state
   const [isResending, setIsResending] = useState(false)
+  const [isDirectActivating, setIsDirectActivating] = useState(false)
+  const [lastEmailDelivery, setLastEmailDelivery] = useState<{
+    status: string
+    provider?: string | null
+    error?: string | null
+  } | null>(null)
 
   const isAlreadyActive =
     dairy?.operationalReadiness?.primaryAdminActivated ||
@@ -70,6 +76,20 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
     if (!isOpen || !dairy) return
 
     let isMounted = true
+    setOtpStep('initial')
+    setOtpCode('')
+    setDevOtpHint(null)
+    setActionSuccess(null)
+    if (dairy.latestInvitation) {
+      setLastEmailDelivery({
+        status: dairy.latestInvitation.deliveryStatus,
+        provider: dairy.latestInvitation.deliveryProvider,
+        error: dairy.latestInvitation.deliveryError,
+      })
+    } else {
+      setLastEmailDelivery(null)
+    }
+
     const fetchLink = async () => {
       setLoading(true)
       setActionError(null)
@@ -137,12 +157,27 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
       if (!user) throw new Error('Unauthenticated')
       const resendRes = await apiClient.resendInvitation({ adminId }, user)
 
-      if (resendRes?.activationLink || resendRes?.inviteLink || resendRes?.activationPortalUrl) {
-        setInviteLink(resendRes.activationLink || resendRes.inviteLink || resendRes.activationPortalUrl)
+      if (resendRes?.emailDelivery) {
+        setLastEmailDelivery({
+          status: resendRes.emailDelivery.status,
+          provider: resendRes.emailDelivery.provider,
+          error: resendRes.emailDelivery.error,
+        })
+      }
+
+      if (resendRes?.activationLink || resendRes?.inviteLink) {
+        setInviteLink(resendRes.activationLink || resendRes.inviteLink)
         setRawToken('')
       }
-      setActionSuccess('Fresh single-use cryptographic invitation link emailed to the Primary Dairy Admin!')
-      setTimeout(() => setActionSuccess(null), 5000)
+
+      if (resendRes?.emailDelivery?.status === 'FAILED' || resendRes?.emailDelivery?.success === false) {
+        setActionError(
+          `Fresh invitation recorded, but email delivery failed (${resendRes.emailDelivery.provider || 'SMTP'}): ${resendRes.emailDelivery.error || 'Please verify SMTP/Resend settings or use Direct Activate (Root Override).'}`
+        )
+      } else {
+        setActionSuccess('Fresh single-use cryptographic invitation link emailed to the Primary Dairy Admin!')
+        setTimeout(() => setActionSuccess(null), 5000)
+      }
     } catch (err: any) {
       setActionError(err.message || 'Failed to resend invitation.')
     } finally {
@@ -245,6 +280,36 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
     }
   }
 
+  // Authenticated Super Admin Root Override Activation (works even when SMTP/email delivery fails)
+  const handleDirectSuperAdminActivate = async () => {
+    if (!dairy) return
+    if (!user) {
+      setActionError('Super Administrator session required.')
+      return
+    }
+    setIsDirectActivating(true)
+    setActionError(null)
+    setActionSuccess(null)
+
+    try {
+      const adminId = primaryAdmin?.id || dairy.primaryAdminId || undefined
+      const result = await apiClient.directActivatePrimaryAdmin(dairy.id, adminId)
+      setOtpStep('completed')
+      setActionSuccess(result?.message || 'Primary Dairy Admin activated directly by Super Administrator!')
+
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.admins.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairy.id) })
+
+      if (onActivated) onActivated()
+    } catch (err: any) {
+      setActionError(err?.message || 'Direct Super Admin activation failed.')
+    } finally {
+      setIsDirectActivating(false)
+    }
+  }
+
   return (
     <ClayModal
       isOpen={isOpen}
@@ -341,44 +406,70 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
           </div>
         )}
 
-        {/* Activation Link Section */}
-        <div className="space-y-2">
-          <label className="block text-xs font-bold text-[#544E49]">
-            Genuine Activation Link (Single-Use Token):
-          </label>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              readOnly
-              value={loading ? 'Generating secure cryptographic link...' : inviteLink}
-              className="w-full text-xs font-mono bg-white p-2.5 rounded-xl border border-[#F1E7E0] text-[#211B18] select-all shadow-inner"
-            />
-            <ClayButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleCopyLink}
-              leftIcon={copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              className="shrink-0"
-            >
-              {copied ? 'Copied!' : 'Copy'}
-            </ClayButton>
-            <a
-              href={inviteLink || '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FF6A00] text-white font-bold text-xs hover:bg-[#E05D00] transition-colors shrink-0 shadow-sm"
-              title="Open Activation Page"
-            >
-              <span>Open</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+        {/* Activation Link Section (Only show copy/open links when a tokenized URL exists; never render broken # links) */}
+        {inviteLink && inviteLink.includes('token=') ? (
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-[#544E49]">
+              Genuine Activation Link (Single-Use Token):
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={loading ? 'Generating secure cryptographic link...' : inviteLink}
+                className="w-full text-xs font-mono bg-white p-2.5 rounded-xl border border-[#F1E7E0] text-[#211B18] select-all shadow-inner"
+              />
+              <ClayButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleCopyLink}
+                leftIcon={copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                className="shrink-0"
+              >
+                {copied ? 'Copied!' : 'Copy'}
+              </ClayButton>
+              <a
+                href={inviteLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FF6A00] text-white font-bold text-xs hover:bg-[#E05D00] transition-colors shrink-0 shadow-sm"
+                title="Open Activation Page"
+              >
+                <span>Open</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+            {copyError && <p className="text-[11px] text-amber-700">{copyError}</p>}
+            <p className="text-[11px] text-[#817A75]">
+              Share this genuine link with the Primary Admin, or open it directly in a new window/tab to proceed with OTP verification.
+            </p>
           </div>
-          {copyError && <p className="text-[11px] text-amber-700">{copyError}</p>}
-          <p className="text-[11px] text-[#817A75]">
-            Share this genuine link with the Primary Admin, or open it directly in a new window/tab to proceed with OTP verification.
-          </p>
-        </div>
+        ) : (
+          <div className="p-3.5 bg-[#FAF6F3] rounded-2xl border border-[#F1E7E0] space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-[#544E49]">Single-Use Email Token Delivery</span>
+              {lastEmailDelivery?.status === 'FAILED' ? (
+                <ClayBadge variant="critical" label="Email Delivery Failed" />
+              ) : lastEmailDelivery?.status === 'ACCEPTED' || lastEmailDelivery?.status === 'DELIVERED' ? (
+                <ClayBadge variant="active" label="Dispatched by Email" />
+              ) : (
+                <ClayBadge variant="warning" label="Email-Only Token" />
+              )}
+            </div>
+            {lastEmailDelivery?.status === 'FAILED' ? (
+              <p className="text-[11px] text-rose-700 leading-relaxed">
+                <strong>Delivery Failure ({lastEmailDelivery.provider || 'SMTP'}):</strong>{' '}
+                {lastEmailDelivery.error || 'Mail server rejected or timed out.'} Use{' '}
+                <strong>Direct Activate (Root Override)</strong> below to activate this dairy admin right away, or update SMTP/Resend settings on Render and click <strong>Resend Invite</strong>.
+              </p>
+            ) : (
+              <p className="text-[11px] text-[#817A75] leading-relaxed">
+                Single-use 256-bit activation links are hashed at rest and emailed exclusively to the Primary Admin — they are never returned directly to browser consoles. Use <strong>Resend Invite</strong> to email a new link or <strong>Direct Activate (Root Override)</strong> below.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Quick Activation Action for Super Admin */}
         {(!isAlreadyActive && otpStep !== 'completed') && (
@@ -395,9 +486,19 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
             </p>
 
             {otpStep === 'initial' ? (
-              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2 pt-1">
                 <ClayButton
                   variant="primary"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  isLoading={isDirectActivating}
+                  onClick={handleDirectSuperAdminActivate}
+                  leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
+                >
+                  Direct Activate (Root Override)
+                </ClayButton>
+                <ClayButton
+                  variant="secondary"
                   size="sm"
                   className="w-full sm:w-auto"
                   isLoading={isActivating}

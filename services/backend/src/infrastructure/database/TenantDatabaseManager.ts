@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { newDb } from 'pg-mem';
 import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
-import { db as defaultControlPlaneDb } from './PostgresPool.js';
+import { db as defaultControlPlaneDb, registerPgMemSqlFunctions } from './PostgresPool.js';
 import { CredentialEncryption } from '../security/CredentialEncryption.js';
 import { MigrationRunner } from './MigrationRunner.js';
 
@@ -1700,6 +1700,7 @@ export class TenantDatabaseManager {
       impure: true,
       implementation: () => crypto.randomUUID(),
     });
+    registerPgMemSqlFunctions(db);
     db.public.registerFunction({
       name: 'decode',
       args: [db.public.getType('text' as any), db.public.getType('text' as any)],
@@ -1796,6 +1797,9 @@ export class TenantDatabaseManager {
       '043_distributed_sse_tickets_and_retention.sql',
       '045_kiosk_shift_session_concurrency_and_ownership.sql',
       '051_platform_operator_role_and_nullable_org.sql',
+      '053_staff_granular_permissions_and_audit.sql',
+      '054_offline_customers_provisional_and_rfid_debit.sql',
+      '055_snf_formula_provenance_and_timestamps.sql',
     ];
 
     const possibleDirs = [

@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { apiClient } from '@/api/client'
+import { useDebouncedValue } from '@/hooks/useDebouncedValue'
 import { ClayCard } from '@/components/ui/ClayCard'
 import { ClayTable, type ColumnDef } from '@/components/ui/ClayTable'
 import { ClayBadge } from '@/components/ui/ClayBadge'
@@ -37,6 +38,7 @@ export const AdminListPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'dairy_admins' | 'platform_operators'>('dairy_admins')
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search, 500).trim()
   const [statusFilter, setStatusFilter] = useState('all')
   const [transferTarget, setTransferTarget] = useState<{
     dairy: DairyTenant | null
@@ -46,8 +48,11 @@ export const AdminListPage: React.FC = () => {
 
   // Fetch all Dairy admins
   const { data: admins = [], isLoading } = useQuery({
-    queryKey: queryKeys.admins.list({ search, status: statusFilter }),
-    queryFn: () => apiClient.getAdmins({ search, status: statusFilter }),
+    queryKey: queryKeys.admins.list({ search: debouncedSearch, status: statusFilter }),
+    queryFn: () => apiClient.getAdmins({ search: debouncedSearch, status: statusFilter }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   })
 
   // Fetch Platform Staff / Operators

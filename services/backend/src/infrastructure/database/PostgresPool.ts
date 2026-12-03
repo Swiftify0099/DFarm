@@ -12,6 +12,26 @@ const { Pool } = pg;
 // Ensure PostgreSQL DATE (type OID 1082) is parsed as string 'YYYY-MM-DD' without local timezone skew
 pg.types.setTypeParser(1082, (val: string) => val);
 
+/**
+ * Registers PostgreSQL SQL functions omitted by pg-mem so offline test doubles
+ * stay behaviorally aligned with PostgreSQL 17 queries.
+ */
+export function registerPgMemSqlFunctions(db: any): void {
+  const textType = db.public.getType('text' as any);
+  db.public.registerFunction({
+    name: 'replace',
+    args: [textType, textType, textType],
+    returns: textType,
+    implementation: (str: string | null, search: string | null, replacement: string | null) => {
+      if (str == null || search == null || replacement == null) return null;
+      const src = String(str);
+      const needle = String(search);
+      if (needle.length === 0) return src;
+      return src.split(needle).join(String(replacement));
+    },
+  });
+}
+
 export class PostgresDatabase {
   private static instance: PostgresDatabase;
   public readonly pool: pg.Pool;
@@ -187,6 +207,7 @@ export class PostgresDatabase {
       impure: true,
       implementation: () => crypto.randomUUID(),
     });
+    registerPgMemSqlFunctions(db);
     db.public.registerFunction({
       name: 'decode',
       args: [db.public.getType('text' as any), db.public.getType('text' as any)],
@@ -372,6 +393,10 @@ export class PostgresDatabase {
       '045_kiosk_shift_session_concurrency_and_ownership.sql',
       '050_durable_otp_challenges_and_rate_limits.sql',
       '051_platform_operator_role_and_nullable_org.sql',
+      '052_amc_policy_and_entitlement_rules.sql',
+      '053_staff_granular_permissions_and_audit.sql',
+      '054_offline_customers_provisional_and_rfid_debit.sql',
+      '055_snf_formula_provenance_and_timestamps.sql',
     ];
 
     const possibleDirs = [
