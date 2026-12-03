@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
@@ -22,7 +22,7 @@ const TIMEZONE_OPTIONS = [
 
 export const DairyProfilePage: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user, amcEntitlement, timezone, refreshSession } = useAuth()
+  const { user, amcEntitlement, timezone, refreshSession, setLiveAmcEntitlement } = useAuth()
   const dairyId = user?.dairyId || ''
 
   const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES'>('PROFILE')
@@ -39,6 +39,12 @@ export const DairyProfilePage: React.FC = () => {
     queryFn: () => api.dairyConfig.getEntitlement(dairyId),
     enabled: Boolean(dairyId),
   })
+
+  useEffect(() => {
+    if (liveEntitlement) {
+      setLiveAmcEntitlement(liveEntitlement)
+    }
+  }, [liveEntitlement, setLiveAmcEntitlement])
 
   const { data: snfData } = useQuery({
     queryKey: ['dairySnfFormula', dairyId],

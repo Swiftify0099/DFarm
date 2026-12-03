@@ -536,6 +536,20 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: MilkRateChart[] }>('/rate-charts')
       return Array.isArray(res.data) ? res.data : []
     },
+    getAllWithMeta: async (): Promise<{
+      charts: MilkRateChart[]
+      meta: { canSelfApprove: boolean; otherCheckersCount: number }
+    }> => {
+      const res = await apiRequest<{
+        success: boolean
+        data: MilkRateChart[]
+        meta?: { canSelfApprove: boolean; otherCheckersCount: number }
+      }>('/rate-charts')
+      return {
+        charts: Array.isArray(res.data) ? res.data : [],
+        meta: res.meta || { canSelfApprove: false, otherCheckersCount: 1 },
+      }
+    },
     createDraftVersion: async (
       params: {
         title: string

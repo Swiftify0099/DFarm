@@ -1542,7 +1542,14 @@ router.get(
 router.post(
   '/reconcile-provisional',
   authenticate,
-  requirePermission('customers:create', 'collections:create_milk_intake'),
+  requirePermission(
+    'customers:register_provisional',
+    'customers:reconcile',
+    'customers:approve',
+    'collections:intake',
+    'customers:create',
+    'collections:create_milk_intake'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const parsed = ProvisionalCustomerReconcileSchema.safeParse(req.body);
@@ -1605,7 +1612,13 @@ router.post(
 router.get(
   '/reconciliations/conflicts',
   authenticate,
-  requirePermission('customers:read', 'customers:create', 'customers:update'),
+  requirePermission(
+    'customers:read',
+    'customers:reconcile',
+    'customers:approve',
+    'customers:update',
+    'customers:create'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user!.organizationId;

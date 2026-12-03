@@ -1342,7 +1342,7 @@ router.get('/directory-sync', authenticate, authorizePermission('customers:read'
     }
 });
 // 10.5 Idempotent Offline Provisional Customer Reconciliation
-router.post('/reconcile-provisional', authenticate, requirePermission('customers:create', 'collections:create_milk_intake'), async (req, res, next) => {
+router.post('/reconcile-provisional', authenticate, requirePermission('customers:register_provisional', 'customers:reconcile', 'customers:approve', 'collections:intake', 'customers:create', 'collections:create_milk_intake'), async (req, res, next) => {
     try {
         const parsed = ProvisionalCustomerReconcileSchema.safeParse(req.body);
         if (!parsed.success) {
@@ -1393,7 +1393,7 @@ router.post('/reconcile-provisional', authenticate, requirePermission('customers
         next(err);
     }
 });
-router.get('/reconciliations/conflicts', authenticate, requirePermission('customers:read', 'customers:create', 'customers:update'), async (req, res, next) => {
+router.get('/reconciliations/conflicts', authenticate, requirePermission('customers:read', 'customers:reconcile', 'customers:approve', 'customers:update', 'customers:create'), async (req, res, next) => {
     try {
         const organizationId = req.user.organizationId;
         if (!organizationId) {

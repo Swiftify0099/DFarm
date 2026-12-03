@@ -113,6 +113,13 @@ export const DairyDetailPage: React.FC = () => {
     enabled: !!dairy?.id,
   })
 
+  // Fetch live AMC entitlement status for this dairy
+  const { data: amcEntitlement } = useQuery({
+    queryKey: ['dairyAmcEntitlement', dairy?.id],
+    queryFn: () => apiClient.getDairyEntitlement(dairy!.id),
+    enabled: !!dairy?.id,
+  })
+
   // Config form state
   const [configForm, setConfigForm] = useState({
     timezone: 'Asia/Kolkata',
@@ -561,6 +568,27 @@ export const DairyDetailPage: React.FC = () => {
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                 ) : (
                   <XCircle className="w-4 h-4 text-amber-500" />
+                )}
+              </div>
+              <div className="flex items-center justify-between p-2 rounded-xl bg-white/70">
+                <span className="font-medium text-[#211B18]">AMC Subscription</span>
+                {amcEntitlement?.amcStatus === 'ACTIVE' ? (
+                  <Link
+                    to={`/amc?dairyId=${encodeURIComponent(dairy.id)}`}
+                    className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs hover:underline"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Active</span>
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/amc?dairyId=${encodeURIComponent(dairy.id)}&action=assign`)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200 transition-colors text-[11px] font-bold cursor-pointer"
+                  >
+                    <Clock className="w-3 h-3 text-amber-600" />
+                    <span>{amcEntitlement?.amcStatus || 'NONE'} · Activate AMC</span>
+                  </button>
                 )}
               </div>
             </div>

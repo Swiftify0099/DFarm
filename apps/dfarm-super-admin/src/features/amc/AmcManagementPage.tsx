@@ -1,4 +1,5 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { apiClient } from '@/api/client'
@@ -42,6 +43,7 @@ const EXPIRY_POLICY_OPTIONS = [
 
 export const AmcManagementPage: React.FC = () => {
   const queryClient = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
 
@@ -69,6 +71,20 @@ export const AmcManagementPage: React.FC = () => {
   const [subDairyId, setSubDairyId] = useState('')
   const [subPlanId, setSubPlanId] = useState('')
   const [subStartDate, setSubStartDate] = useState(() => formatIstDate())
+  const [subActivateImmediately, setSubActivateImmediately] = useState(true)
+  const [subPaymentReference, setSubPaymentReference] = useState('')
+
+  useEffect(() => {
+    const paramDairyId = searchParams.get('dairyId')
+    const paramAction = searchParams.get('action')
+    if (paramDairyId) {
+      setSubDairyId(paramDairyId)
+      if (paramAction === 'assign') {
+        setCreateSubModalOpen(true)
+      }
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
   // Payment Verification Form (never prefill synthetic IDs)
   const [razorpayPaymentId, setRazorpayPaymentId] = useState('')
@@ -136,6 +152,8 @@ export const AmcManagementPage: React.FC = () => {
         dairyId: subDairyId,
         planId: subPlanId,
         startDate: subStartDate,
+        activateImmediately: subActivateImmediately,
+        paymentReference: subPaymentReference.trim() || undefined,
       })
     },
     onSuccess: () => {
@@ -144,9 +162,29 @@ export const AmcManagementPage: React.FC = () => {
       setCreateSubModalOpen(false)
       setSubDairyId('')
       setSubPlanId('')
+      setSubPaymentReference('')
+      setSubActivateImmediately(true)
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to create AMC subscription')
+    },
+  })
+
+  const activateManualMutation = useMutation({
+    mutationFn: (payload: { subscriptionId: string; paymentReference?: string; reason?: string }) =>
+      apiClient.activateAmcSubscription(payload.subscriptionId, {
+        paymentReference: payload.paymentReference,
+        reason: payload.reason,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.amc.subscriptions() })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard.metrics })
+      setVerifyTargetSub(null)
+      setRazorpayPaymentId('')
+      setRazorpaySignature('')
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to activate AMC subscription')
     },
   })
 
@@ -364,18 +402,35 @@ export const AmcManagementPage: React.FC = () => {
         const effStatus = s.amcLifecycleStatus || s.status
         return (
           <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {s.paymentStatus === 'UNPAID' ? (
-              <ClayButton
-                variant="primary"
-                size="sm"
-                leftIcon={<CreditCard className="w-3.5 h-3.5" />}
-                onClick={() => {
-                  setVerifyTargetSub(s)
-                  setRazorpayPaymentId('')
-                }}
-              >
-                Verify Payment
-              </ClayButton>
+            {s.paymentStatus === 'UNPAID' || effStatus === 'PENDING_PAYMENT' ? (
+              <div className="flex items-center gap-1">
+                <ClayButton
+                  variant="primary"
+                  size="sm"
+                  leftIcon={<PlayCircle className="w-3.5 h-3.5" />}
+                  disabled={activateManualMutation.isPending}
+                  onClick={() =>
+                    activateManualMutation.mutate({
+                      subscriptionId: s.id,
+                      reason: 'Direct activation by Super Admin',
+                    })
+                  }
+                >
+                  Activate Now
+                </ClayButton>
+                <ClayButton
+                  variant="outline"
+                  size="sm"
+                  leftIcon={<CreditCard className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    setVerifyTargetSub(s)
+                    setRazorpayPaymentId('')
+                    setRazorpaySignature('')
+                  }}
+                >
+                  Verify Payment
+                </ClayButton>
+              </div>
             ) : (
               <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1 mr-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -701,6 +756,28 @@ export const AmcManagementPage: React.FC = () => {
             value={subStartDate}
             onChange={(e) => setSubStartDate(e.target.value)}
           />
+          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FFF5EE] border border-[#FFE9DC] text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={subActivateImmediately}
+              onChange={(e) => setSubActivateImmediately(e.target.checked)}
+              className="mt-0.5 rounded border-[#F1E7E0] text-[#FF6A00]"
+            />
+            <div>
+              <span className="font-bold text-[#211B18] block">Activate AMC immediately</span>
+              <span className="text-[11px] text-[#817A75]">
+                Marks contract as ACTIVE & PAID right away (recommended for bank transfer, cash, or onboarding activation).
+              </span>
+            </div>
+          </label>
+          {subActivateImmediately && (
+            <ClayInput
+              label="Payment / Invoice Reference (Optional)"
+              placeholder="e.g. NEFT-123456 or INV-2026-001"
+              value={subPaymentReference}
+              onChange={(e) => setSubPaymentReference(e.target.value)}
+            />
+          )}
         </div>
       </ClayModal>
 
@@ -708,39 +785,53 @@ export const AmcManagementPage: React.FC = () => {
       <ClayModal
         isOpen={!!verifyTargetSub}
         onClose={() => setVerifyTargetSub(null)}
-        title="Verify Razorpay SaaS Payment"
-        subtitle="Confirm genuine payment receipt for this AMC contract."
+        title="Verify Razorpay Payment or Activate Manually"
+        subtitle="Confirm Razorpay receipt (HMAC) or approve direct/offline payment."
         size="md"
         footer={
-          <div className="flex justify-end gap-2 w-full">
+          <div className="flex flex-wrap justify-end gap-2 w-full">
             <ClayButton variant="ghost" onClick={() => setVerifyTargetSub(null)}>
               Cancel
             </ClayButton>
             <ClayButton
+              variant="outline"
+              disabled={activateManualMutation.isPending || verifyPaymentMutation.isPending}
+              onClick={() => {
+                if (!verifyTargetSub) return
+                activateManualMutation.mutate({
+                  subscriptionId: verifyTargetSub.id,
+                  paymentReference: razorpayPaymentId.trim() || undefined,
+                  reason: 'Manual payment confirmation by Super Admin',
+                })
+              }}
+            >
+              {activateManualMutation.isPending ? 'Activating...' : 'Activate Directly (Offline/Manual)'}
+            </ClayButton>
+            <ClayButton
               variant="primary"
-              disabled={verifyPaymentMutation.isPending || !razorpayPaymentId}
+              disabled={verifyPaymentMutation.isPending || activateManualMutation.isPending || !razorpayPaymentId || !razorpaySignature}
               onClick={() => verifyPaymentMutation.mutate()}
             >
-              {verifyPaymentMutation.isPending ? 'Verifying...' : 'Verify & Activate'}
+              {verifyPaymentMutation.isPending ? 'Verifying...' : 'Verify Razorpay HMAC'}
             </ClayButton>
           </div>
         }
       >
         <div className="space-y-4">
           <ClayInput
-            label="Razorpay Payment ID *"
-            placeholder="pay_..."
+            label="Payment / Transaction Reference ID"
+            placeholder="pay_... or offline UTR/receipt ref"
             value={razorpayPaymentId}
             onChange={(e) => setRazorpayPaymentId(e.target.value)}
           />
           <ClayInput
-            label="Razorpay Signature (Optional)"
+            label="Razorpay Signature (Required for Razorpay HMAC)"
             placeholder="HMAC-SHA256 signature token"
             value={razorpaySignature}
             onChange={(e) => setRazorpaySignature(e.target.value)}
           />
           <div className="p-3 rounded-xl bg-[#FAF6F3] border border-[#F1E7E0] text-xs text-[#817A75]">
-            Confirming payment automatically moves the subscription to <strong>ACTIVE</strong> status and enables warranty SLA tracking for all hardware assigned to this Dairy.
+            Activating immediately transitions this subscription to <strong>ACTIVE</strong> status across Dairy Admin and Collection terminals.
           </div>
         </div>
       </ClayModal>

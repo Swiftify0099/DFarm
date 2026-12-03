@@ -141,7 +141,7 @@ router.get('/', authenticate, authorizePermission('customers:read', 'rfid:manage
     }
 });
 // 1b. List Special Dairy Milk Debit RFID Cards (for Collection Kiosk Offline Cache & Dairy Admin)
-router.get('/dairy-debit', authenticate, requirePermission('customers:identify_rfid', 'rfid:manage_dairy_debit_cards', 'rfid:manage', 'collections:record_dairy_sale'), async (req, res, next) => {
+router.get('/dairy-debit', authenticate, requirePermission('customers:identify_rfid', 'rfid:manage_dairy_debit_cards', 'rfid:manage', 'sales:milk_debit', 'collections:intake', 'collections:record_dairy_sale'), async (req, res, next) => {
     try {
         const requestedOrgId = req.query['organizationId'] ||
             req.headers['x-dairy-tenant-id'] ||

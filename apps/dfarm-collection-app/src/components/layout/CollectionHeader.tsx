@@ -45,8 +45,8 @@ export const CollectionHeader: React.FC = () => {
           </div>
         </div>
 
-        {/* Shift Badge */}
-        {activeSession && (
+        {/* Shift Badge or Quick Open Shift Trigger */}
+        {activeSession ? (
           <div className="hidden md:flex items-center space-x-2 border-l border-border-subtle pl-3">
             <ClayBadge variant={activeSession.shift === 'MORNING' ? 'warning' : 'primary'} size="sm">
               <Layers className="w-3 h-3 mr-1" />
@@ -54,6 +54,16 @@ export const CollectionHeader: React.FC = () => {
             </ClayBadge>
             <span className="text-[11px] text-text-muted font-mono">{activeSession.sessionCode}</span>
           </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openOverlay('SESSIONS')}
+            className="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold hover:bg-amber-200 transition-colors cursor-pointer"
+            title="Open Shift Session (F3)"
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-700" />
+            <span>Open Shift (F3)</span>
+          </button>
         )}
       </div>
 

@@ -58,23 +58,69 @@ export const RateChartManagement: React.FC = () => {
   const [editSnfFactor, setEditSnfFactor] = useState('')
   const [editNotes, setEditNotes] = useState('')
 
-  const { data: rateCharts = [], isLoading } = useQuery({
+  const { data: rateChartsResponse, isLoading, isError, error: loadError, refetch } = useQuery({
     queryKey: ['rateCharts'],
-    queryFn: () => api.rateCharts.getAll(),
+    queryFn: () => api.rateCharts.getAllWithMeta(),
+  })
+
+  const rateCharts = rateChartsResponse?.charts || []
+  const canSelfApprove = Boolean(
+    rateChartsResponse?.meta?.canSelfApprove ||
+      user?.isPrimaryAdmin ||
+      user?.role === 'PRIMARY_DAIRY_ADMIN' ||
+      String(user?.role || '').toUpperCase() === 'DAIRY_OWNER'
+  )
+
+  const publishNowMutation = useMutation({
+    mutationFn: async (chart: MilkRateChart) => {
+      const versionId = chart.versionId || chart.id
+      const lifecycle = (chart.lifecycleStatus || chart.status || '').toUpperCase()
+      if (lifecycle === 'DRAFT') {
+        await api.rateCharts.submitVersion(versionId)
+        await api.rateCharts.approveVersion(versionId)
+      } else if (lifecycle === 'SUBMITTED') {
+        await api.rateCharts.approveVersion(versionId)
+      }
+      return api.rateCharts.activateVersion(versionId, user?.fullName || 'Dairy Admin')
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setShowCreateModal(false)
+      setNotice({
+        type: 'success',
+        message: 'Rate chart approved & published! Collection kiosks will now sync and apply this version.',
+      })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Quick publish failed' })
+    },
   })
 
   // Create mutation
   const createMutation = useMutation({
-    mutationFn: (params: any) => api.rateCharts.createDraftVersion(params, user?.fullName || 'Dairy Admin'),
-    onSuccess: (res: any) => {
+    mutationFn: async (params: any) => {
+      const { publishImmediately, ...draftParams } = params
+      const res: any = await api.rateCharts.createDraftVersion(draftParams, user?.fullName || 'Dairy Admin')
       const created = res?.data || res
+      if (publishImmediately && (created?.versionId || created?.id)) {
+        const vId = created.versionId || created.id
+        await api.rateCharts.submitVersion(vId)
+        await api.rateCharts.approveVersion(vId)
+        await api.rateCharts.activateVersion(vId, user?.fullName || 'Dairy Admin')
+        return { ...created, publishedImmediately: true }
+      }
+      return created
+    },
+    onSuccess: (created: any) => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
       setShowCreateModal(false)
       setTitle('')
       setChangeNotes('')
       setNotice({
         type: 'success',
-        message: `Draft rate chart version v${created?.version || created?.versionNumber || ''} successfully created.`,
+        message: created?.publishedImmediately
+          ? `Rate chart version v${created?.version || created?.versionNumber || ''} created & published for Collection Kiosks!`
+          : `Draft rate chart version v${created?.version || created?.versionNumber || ''} created. Submit -> Approve -> Publish to sync with Collection Kiosks.`,
       })
     },
     onError: (err: any) => {
@@ -279,18 +325,36 @@ export const RateChartManagement: React.FC = () => {
               <ClayButton
                 variant="primary"
                 size="sm"
-                disabled={isSelfMaker || approveMutation.isPending}
+                disabled={(isSelfMaker && !canSelfApprove) || approveMutation.isPending}
                 title={
-                  isSelfMaker
-                    ? 'Maker-Checker Rule: You cannot approve a rate chart you created or submitted'
+                  isSelfMaker && !canSelfApprove
+                    ? 'Maker-Checker Rule: Another checker in your dairy must approve a rate chart you created or submitted'
+                    : isSelfMaker
+                    ? 'Approve with Sole / Primary Admin Authority'
                     : 'Approve as Independent Checker'
                 }
                 onClick={() => approveMutation.mutate(r.versionId!)}
                 leftIcon={<ShieldCheck size={12} />}
               >
-                {isSelfMaker ? 'Own Submission' : 'Approve'}
+                {isSelfMaker && !canSelfApprove ? 'Own Submission' : 'Approve'}
               </ClayButton>
             )}
+
+            {(lifecycle === 'DRAFT' || lifecycle === 'SUBMITTED') &&
+              canSubmitRate &&
+              canApproveRate &&
+              canPublishRate &&
+              (!isSelfMaker || canSelfApprove) && (
+                <ClayButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => publishNowMutation.mutate(r)}
+                  isLoading={publishNowMutation.isPending}
+                  leftIcon={<CheckCircle2 size={12} />}
+                >
+                  Approve &amp; Publish
+                </ClayButton>
+              )}
 
             {(lifecycle === 'APPROVED' || r.status === 'APPROVED') && canPublishRate && (
               <ClayButton
@@ -353,11 +417,24 @@ export const RateChartManagement: React.FC = () => {
       <div className="p-4 bg-white rounded-xl border border-[#F1E7E0] flex items-start gap-3 shadow-xs text-xs text-[#817A75] leading-relaxed">
         <Shield size={18} className="text-[#FF6A00] shrink-0 mt-0.5" />
         <div>
-          <span className="font-bold text-[#211B18]">Strict Rate Versioning Guarantee: </span>
-          When activating a new rate version, previously recorded collections will continue referencing their original
-          rate version number. Retroactive alterations to historical collections are strictly prohibited.
+          <span className="font-bold text-[#211B18]">Strict Rate Versioning &amp; Kiosk Sync: </span>
+          Only <strong>ACTIVE / PUBLISHED</strong> versions sync to Collection Kiosks. After creating a draft, make sure to{' '}
+          {canSelfApprove ? 'click Approve & Publish (or Submit → Approve → Publish)' : 'Submit → Checker Approve → Publish'}{' '}
+          so Collection terminals see the live pricing chart.
         </div>
       </div>
+
+      {isError && (
+        <ClayAlert
+          type="danger"
+          message={`Failed to load rate charts: ${(loadError as any)?.message || 'Server error'}`}
+          action={
+            <button onClick={() => refetch()} className="text-xs underline font-bold cursor-pointer">
+              Retry
+            </button>
+          }
+        />
+      )}
 
       {/* Table */}
       <ClayCard className="!p-0 overflow-hidden">
@@ -538,13 +615,46 @@ export const RateChartManagement: React.FC = () => {
             required
           />
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
             <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowCreateModal(false)}>
               Cancel
             </ClayButton>
-            <ClayButton variant="primary" size="md" type="submit" isLoading={createMutation.isPending}>
-              Create Draft Version
+            <ClayButton variant="secondary" size="md" type="submit" isLoading={createMutation.isPending}>
+              Save Draft Only
             </ClayButton>
+            {canSubmitRate && canApproveRate && canPublishRate && canSelfApprove && (
+              <ClayButton
+                variant="primary"
+                size="md"
+                type="button"
+                isLoading={createMutation.isPending}
+                onClick={() => {
+                  setFormError('')
+                  if (!title.trim() || !baseRate || !changeNotes.trim()) {
+                    setFormError('Title, Base Rate, and Revision Notes are required.')
+                    return
+                  }
+                  createMutation.mutate({
+                    title,
+                    milkCategory,
+                    baseRatePerLiter: parseFloat(baseRate),
+                    minFat: parseFloat(minFat),
+                    maxFat: parseFloat(maxFat),
+                    fatStep: parseFloat(fatStep),
+                    minSnf: parseFloat(minSnf),
+                    maxSnf: parseFloat(maxSnf),
+                    snfStep: parseFloat(snfStep),
+                    fatFactor: parseFloat(fatFactor),
+                    snfFactor: parseFloat(snfFactor),
+                    effectiveDate,
+                    changeNotes,
+                    publishImmediately: true,
+                  })
+                }}
+              >
+                Create &amp; Publish Immediately
+              </ClayButton>
+            )}
           </div>
         </form>
       </ClayModal>

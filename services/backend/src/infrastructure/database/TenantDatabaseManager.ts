@@ -1783,6 +1783,7 @@ export class TenantDatabaseManager {
       '010_devices_sync_and_audit.sql',
       '012_sync_engine_enhancements.sql',
       '014_feed_inventory_procurement_and_sales.sql',
+      '018_milk_rate_management_system.sql',
       '020_automated_monthly_billing_and_settlements.sql',
       '021_customer_payouts_batches_and_reconciliation.sql',
       '022_customer_notifications.sql',
@@ -1878,6 +1879,14 @@ export class TenantDatabaseManager {
       db.public.none("ALTER TABLE bank_submissions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);");
       db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_by UUID;");
       db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS submitted_by UUID;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS fat_min NUMERIC(4,2) DEFAULT 2.00;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS fat_max NUMERIC(4,2) DEFAULT 12.00;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS snf_min NUMERIC(4,2) DEFAULT 5.00;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS snf_max NUMERIC(4,2) DEFAULT 12.00;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS notes TEXT;");
+      db.public.none("ALTER TABLE rate_chart_versions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();");
       db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_artifact_checksum VARCHAR(64) DEFAULT '2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a';");
       db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS preprocessing_version VARCHAR(50) DEFAULT 'opencv-yunet-120x120-sface';");
       db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_license VARCHAR(50) DEFAULT 'Apache-2.0';");

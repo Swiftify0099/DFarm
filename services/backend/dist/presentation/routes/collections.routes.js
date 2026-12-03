@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { GetActiveShiftSessionUseCase, OpenShiftSessionUseCase, CloseShiftSessionUseCase, ReopenShiftSessionUseCase, ProcessMilkIntakeUseCase, BulkCollectionSyncUseCase, GetCustomerCollectionHistoryUseCase, GetMonthlyMilkSummaryUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, PostgresShiftSessionRepository, PostgresCollectionTransactionRepository, PostgresRateChartRepository, PostgresLedgerRepository, } from '../../infrastructure/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { ensureStaffActorInTenantDb, resolveAuthoritativeTenantCenterId, } from '../../infrastructure/database/tenant-mirror.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { offlineSessionAuthService } from '../../infrastructure/security/OfflineSessionAuthorizationService.js';
@@ -122,17 +123,15 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
             return;
         }
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-        let centerId = req.user?.centerId ||
-            req.query['centerId'] ||
-            req.headers['x-center-id'];
-        if (!centerId) {
-            const cRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [organizationId]);
-            centerId = cRes.rows[0]?.id;
-        }
+        const preferredCenterId = req.query['centerId'] ||
+            req.headers['x-center-id'] ||
+            req.user?.centerId;
+        const centerId = await resolveAuthoritativeTenantCenterId(tenantDb, organizationId, preferredCenterId);
         if (!centerId) {
             res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
             return;
         }
+        await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
         const deviceId = req.user?.deviceId || req.query['deviceId'] || req.headers['x-device-id'] || 'KIOSK_MAIN';
         const timezone = req.headers['x-timezone'] || req.query['timezone'] || undefined;
         const session = await getActiveSessionUseCase.execute({
@@ -219,15 +218,15 @@ const handleOpenSession = async (req, res, next) => {
             return;
         }
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-        let centerId = req.user?.centerId || req.body?.centerId || req.headers['x-center-id'];
-        if (!centerId) {
-            const cRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [organizationId]);
-            centerId = cRes.rows[0]?.id;
-        }
+        const preferredCenterId = req.body?.centerId ||
+            req.headers['x-center-id'] ||
+            req.user?.centerId;
+        const centerId = await resolveAuthoritativeTenantCenterId(tenantDb, organizationId, preferredCenterId);
         if (!centerId) {
             res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
             return;
         }
+        await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
         const deviceId = req.user?.deviceId || req.body?.deviceId || 'KIOSK_MAIN';
         const shift = req.body?.shift || 'MORNING';
         const timezone = req.headers['x-timezone'] || req.body?.timezone || undefined;
@@ -451,6 +450,8 @@ const handleIntakeTransaction = async (req, res, next) => {
             snfFormulaVersion: body.snfFormulaVersion ?? null,
             snfFormulaExpression: body.snfFormulaExpression || null,
         };
+        const intakeTenantDb = await tenantDbManager.getStrictTenantDb(resolvedOrgId);
+        await ensureStaffActorInTenantDb(intakeTenantDb, resolvedOrgId, operatorId);
         const result = await processMilkIntakeUseCase.execute({
             organizationId: resolvedOrgId,
             sessionId: body.sessionId,

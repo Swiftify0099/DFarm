@@ -17,6 +17,7 @@ interface AuthContextType {
   logout: () => Promise<void>
   hasPermission: (permission: Permission) => boolean
   refreshSession: () => Promise<void>
+  setLiveAmcEntitlement: (entitlement: DairyAmcEntitlement) => void
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -60,25 +61,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [])
 
+  const setLiveAmcEntitlement = useCallback((entitlement: DairyAmcEntitlement) => {
+    setAmcEntitlement(entitlement)
+    setUser((prev) => (prev ? { ...prev, amcEntitlement: entitlement } : prev))
+  }, [])
+
   useEffect(() => {
     const storedUser = api.auth.getCurrentUser()
     if (!storedUser) return
 
     let isMounted = true
-    api.auth
-      .getMe()
-      .then((live) => {
-        if (!isMounted || !live) return
-        setUser(live)
-        if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
-        if (live.businessDate) setServerBusinessDate(live.businessDate)
-      })
-      .catch(() => {
-        // Ignored, fallback to stored session or prompt re-login on 401
-      })
+    let lastCheckedAt = 0
+
+    const syncMe = () => {
+      const now = Date.now()
+      if (now - lastCheckedAt < 15000) return
+      lastCheckedAt = now
+      api.auth
+        .getMe()
+        .then((live) => {
+          if (!isMounted || !live) return
+          setUser(live)
+          if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
+          if (live.businessDate) setServerBusinessDate(live.businessDate)
+        })
+        .catch(() => {
+          // Ignored, fallback to stored session or prompt re-login on 401
+        })
+    }
+
+    syncMe()
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncMe()
+      }
+    }
+    window.addEventListener('focus', handleVisibilityOrFocus)
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus)
 
     return () => {
       isMounted = false
+      window.removeEventListener('focus', handleVisibilityOrFocus)
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
     }
   }, [])
 
@@ -129,6 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       logout,
       hasPermission,
       refreshSession,
+      setLiveAmcEntitlement,
     }),
     [
       user,
@@ -140,6 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       logout,
       hasPermission,
       refreshSession,
+      setLiveAmcEntitlement,
     ]
   )
 

@@ -1,13 +1,23 @@
 import React, { useState, useCallback } from 'react'
 import { Outlet, Navigate } from 'react-router-dom'
-import { AlertTriangle, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
 import { useAuth } from '@/context/AuthContext'
 
 export const AdminLayout: React.FC = () => {
-  const { isAuthenticated, isLoading, amcEntitlement } = useAuth()
+  const { isAuthenticated, isLoading, amcEntitlement, refreshSession } = useAuth()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  const [isRefreshingAmc, setIsRefreshingAmc] = useState(false)
+
+  const handleRefreshAmc = useCallback(async () => {
+    setIsRefreshingAmc(true)
+    try {
+      await refreshSession()
+    } finally {
+      setIsRefreshingAmc(false)
+    }
+  }, [refreshSession])
 
   const handleCloseSidebar = useCallback(() => {
     setMobileSidebarOpen(false)
@@ -69,11 +79,22 @@ export const AdminLayout: React.FC = () => {
                   'Contact DFarm Super Admin to renew your Annual Maintenance Contract.'}
               </span>
             </div>
-            {amcEntitlement.expiryDate && (
-              <span className="font-mono font-semibold shrink-0">
-                Expiry: {amcEntitlement.expiryDate}
-              </span>
-            )}
+            <div className="flex items-center gap-3 shrink-0">
+              {amcEntitlement.expiryDate && (
+                <span className="font-mono font-semibold">
+                  Expiry: {amcEntitlement.expiryDate}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleRefreshAmc}
+                disabled={isRefreshingAmc}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white border border-current/20 font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={isRefreshingAmc ? 'animate-spin' : ''} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
         )}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">

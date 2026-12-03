@@ -6,7 +6,7 @@ import { dairyMilkSaleService } from '../../application/services/DairyMilkSaleSe
 import { snfFormulaService } from '../../application/services/SnfFormulaService.js';
 export const dairySalesRoutes = Router();
 // 1. Active & historical Dairy Milk Sales Rates (separate from farmer buy rates)
-dairySalesRoutes.get('/rates', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake', 'sales:manage_rates', 'rates:view'), async (req, res, next) => {
+dairySalesRoutes.get('/rates', authenticate, requirePermission('MANAGE_DAIRY_SALES_RATES', 'sales:milk_debit', 'sales:read', 'collections:intake', 'collections:read', 'VIEW_RATE_CHARTS', 'rate_charts:read', 'settings:manage', 'collections:record_dairy_sale', 'collections:create_milk_intake', 'sales:manage_rates', 'rates:view'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -27,7 +27,7 @@ dairySalesRoutes.get('/rates', authenticate, requirePermission('collections:reco
         next(err);
     }
 });
-dairySalesRoutes.post('/rates', authenticate, requirePermission('sales:manage_rates', 'rates:create'), async (req, res, next) => {
+dairySalesRoutes.post('/rates', authenticate, requirePermission('MANAGE_DAIRY_SALES_RATES', 'settings:manage', 'rate_charts:manage', 'sales:manage_rates', 'rates:create'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -60,7 +60,7 @@ dairySalesRoutes.post('/rates', authenticate, requirePermission('sales:manage_ra
     }
 });
 // 2. Record a single Dairy Milk Sale / Debit via DAIRY_MILK_DEBIT RFID card
-dairySalesRoutes.post('/', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake'), async (req, res, next) => {
+dairySalesRoutes.post('/', authenticate, requirePermission('sales:milk_debit', 'collections:intake', 'collections:record_dairy_sale', 'collections:create_milk_intake'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -115,7 +115,7 @@ dairySalesRoutes.post('/', authenticate, requirePermission('collections:record_d
     }
 });
 // 3. Bulk Idempotent Offline Dairy Milk Sales Sync
-dairySalesRoutes.post('/sync/bulk', authenticate, requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake', 'collections:sync_offline_batch'), async (req, res, next) => {
+dairySalesRoutes.post('/sync/bulk', authenticate, requirePermission('sales:milk_debit', 'collections:intake', 'collections:record_dairy_sale', 'collections:create_milk_intake', 'collections:sync_offline_batch'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -215,7 +215,7 @@ dairySalesRoutes.post('/sync/bulk', authenticate, requirePermission('collections
         next(err);
     }
 });
-dairySalesRoutes.get('/summary', authenticate, requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
+dairySalesRoutes.get('/summary', authenticate, requirePermission('sales:read', 'collections:read', 'reports:dairy_read', 'sales:milk_debit', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -231,7 +231,7 @@ dairySalesRoutes.get('/summary', authenticate, requirePermission('collections:re
         next(err);
     }
 });
-dairySalesRoutes.get('/', authenticate, requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
+dairySalesRoutes.get('/', authenticate, requirePermission('sales:read', 'collections:read', 'reports:dairy_read', 'sales:milk_debit', 'collections:record_dairy_sale', 'dashboard:view'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {
@@ -270,7 +270,7 @@ snfFormulaRoutes.get('/', authenticate, async (req, res, next) => {
         next(err);
     }
 });
-snfFormulaRoutes.put('/', authenticate, requirePermission('settings:manage_snf_formula', 'settings:update_dairy_profile', 'rates:create'), async (req, res, next) => {
+snfFormulaRoutes.put('/', authenticate, requirePermission('MANAGE_SNF_FORMULA', 'settings:manage', 'rate_charts:manage', 'settings:manage_snf_formula', 'settings:update_dairy_profile', 'rates:create'), async (req, res, next) => {
     try {
         const organizationId = req.user?.organizationId;
         if (!organizationId) {

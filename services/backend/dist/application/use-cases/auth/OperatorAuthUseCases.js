@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { DomainValidationError, UnauthorizedError } from '../../../domain/errors/index.js';
 import { PhoneNumber } from '../../../domain/value-objects/index.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { logger } from '../../../shared/logger/index.js';
 import { hashToken } from '../../../security.js';
 import { deviceChallengeService, DeviceChallengeService } from '../../../infrastructure/security/DeviceChallengeService.js';
@@ -159,14 +160,13 @@ export class VerifyOperatorOtpUseCase {
         if (row.org_status && row.org_status !== 'ACTIVE' && roleRaw !== 'SUPER_ADMIN') {
             throw new UnauthorizedError(`Assigned dairy cooperative (${row.dairy_name || 'Dairy'}) is currently inactive or suspended.`);
         }
-        // Resolve assigned center
-        let centerId = row.assigned_center_id || row.primary_center_id;
+        // Resolve assigned center (control-plane first, then tenant operational DB)
+        let centerId = row.assigned_center_id || row.primary_center_id || null;
         let centerName = row.assigned_center_name || row.primary_center_name || 'Main Collection Center';
         let centerCode = row.assigned_center_code || row.primary_center_code || 'C-01';
-        // If center ID is still missing, attempt fallback query on dairy_centers
         if (!centerId && row.organization_id) {
             try {
-                const centerRes = await db.query(`SELECT id, name, code FROM dairy_centers WHERE organization_id = $1 LIMIT 1;`, [row.organization_id]);
+                const centerRes = await db.query(`SELECT id, name, code FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [row.organization_id]);
                 if (centerRes.rows.length > 0) {
                     centerId = centerRes.rows[0].id;
                     centerName = centerRes.rows[0].name;
@@ -175,9 +175,17 @@ export class VerifyOperatorOtpUseCase {
             }
             catch { }
         }
-        // Fallback dummy center if still empty to ensure JWT validity
-        if (!centerId) {
-            centerId = '00000000-0000-0000-0000-000000000002';
+        if (!centerId && row.organization_id) {
+            try {
+                const tenantDb = await tenantDbManager.getStrictTenantDb(row.organization_id);
+                const tenantCenterRes = await tenantDb.query(`SELECT id, name, code FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [row.organization_id]);
+                if (tenantCenterRes.rows.length > 0) {
+                    centerId = tenantCenterRes.rows[0].id;
+                    centerName = tenantCenterRes.rows[0].name;
+                    centerCode = tenantCenterRes.rows[0].code;
+                }
+            }
+            catch { }
         }
         // Server-side Registered Station Identity & Proof-of-Possession Verification
         let verifiedDeviceId = undefined;
@@ -267,12 +275,12 @@ export class VerifyOperatorOtpUseCase {
         }
         const timeCtx = await getAuthoritativeServerTimeContext({
             organizationId: row.organization_id,
-            centerId,
+            centerId: centerId || undefined,
         });
         const token = this.tokenService.signToken({
             userId: row.id,
             organizationId: row.organization_id,
-            centerId: centerId,
+            ...(centerId ? { centerId } : {}),
             role: effectiveRole,
             actorType: 'STAFF',
             deviceId: verifiedDeviceId,
@@ -281,7 +289,7 @@ export class VerifyOperatorOtpUseCase {
         const refreshToken = this.tokenService.signToken({
             userId: row.id,
             organizationId: row.organization_id,
-            centerId: centerId,
+            ...(centerId ? { centerId } : {}),
             role: effectiveRole,
             actorType: 'STAFF',
             deviceId: verifiedDeviceId,

@@ -16,6 +16,14 @@ dairySalesRoutes.get(
   '/rates',
   authenticate,
   requirePermission(
+    'MANAGE_DAIRY_SALES_RATES',
+    'sales:milk_debit',
+    'sales:read',
+    'collections:intake',
+    'collections:read',
+    'VIEW_RATE_CHARTS',
+    'rate_charts:read',
+    'settings:manage',
     'collections:record_dairy_sale',
     'collections:create_milk_intake',
     'sales:manage_rates',
@@ -46,7 +54,13 @@ dairySalesRoutes.get(
 dairySalesRoutes.post(
   '/rates',
   authenticate,
-  requirePermission('sales:manage_rates', 'rates:create'),
+  requirePermission(
+    'MANAGE_DAIRY_SALES_RATES',
+    'settings:manage',
+    'rate_charts:manage',
+    'sales:manage_rates',
+    'rates:create'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
@@ -84,7 +98,12 @@ dairySalesRoutes.post(
 dairySalesRoutes.post(
   '/',
   authenticate,
-  requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake'),
+  requirePermission(
+    'sales:milk_debit',
+    'collections:intake',
+    'collections:record_dairy_sale',
+    'collections:create_milk_intake'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
@@ -144,7 +163,13 @@ dairySalesRoutes.post(
 dairySalesRoutes.post(
   '/sync/bulk',
   authenticate,
-  requirePermission('collections:record_dairy_sale', 'collections:create_milk_intake', 'collections:sync_offline_batch'),
+  requirePermission(
+    'sales:milk_debit',
+    'collections:intake',
+    'collections:record_dairy_sale',
+    'collections:create_milk_intake',
+    'collections:sync_offline_batch'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
@@ -250,7 +275,14 @@ dairySalesRoutes.post(
 dairySalesRoutes.get(
   '/summary',
   authenticate,
-  requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'),
+  requirePermission(
+    'sales:read',
+    'collections:read',
+    'reports:dairy_read',
+    'sales:milk_debit',
+    'collections:record_dairy_sale',
+    'dashboard:view'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
@@ -271,7 +303,14 @@ dairySalesRoutes.get(
 dairySalesRoutes.get(
   '/',
   authenticate,
-  requirePermission('collections:read', 'collections:record_dairy_sale', 'dashboard:view'),
+  requirePermission(
+    'sales:read',
+    'collections:read',
+    'reports:dairy_read',
+    'sales:milk_debit',
+    'collections:record_dairy_sale',
+    'dashboard:view'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
@@ -320,7 +359,14 @@ snfFormulaRoutes.get(
 snfFormulaRoutes.put(
   '/',
   authenticate,
-  requirePermission('settings:manage_snf_formula', 'settings:update_dairy_profile', 'rates:create'),
+  requirePermission(
+    'MANAGE_SNF_FORMULA',
+    'settings:manage',
+    'rate_charts:manage',
+    'settings:manage_snf_formula',
+    'settings:update_dairy_profile',
+    'rates:create'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const organizationId = req.user?.organizationId;
