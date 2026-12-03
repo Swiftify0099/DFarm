@@ -8,6 +8,7 @@ import { AppLayout } from '@/components/layout/AppLayout'
 // Public routes — small footprint, loaded eagerly
 import { LoginPage } from '@/features/auth/LoginPage'
 import { ActivationPage } from '@/features/auth/ActivationPage'
+import { PrivacyPolicyPage } from '@/features/legal/PrivacyPolicyPage'
 
 // Authenticated routes — lazy-loaded for smaller initial bundle
 const DashboardPage = lazy(() =>
@@ -106,9 +107,11 @@ export const App: React.FC = () => {
         <BrowserRouter>
           <Suspense fallback={<PageLoader />}>
             <Routes>
-              {/* Public Super Admin Login & Activation */}
+              {/* Public Super Admin Login, Activation & Legal */}
               <Route path="/login" element={<LoginPage />} />
               <Route path="/activate" element={<ActivationPage />} />
+              <Route path="/privacy" element={<PrivacyPolicyPage />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
 
               {/* Authenticated Platform Operator Routes */}
               <Route

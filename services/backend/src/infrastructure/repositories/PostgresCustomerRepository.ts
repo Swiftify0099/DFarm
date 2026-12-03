@@ -27,7 +27,8 @@ export class PostgresCustomerRepository implements ICustomerRepository {
   private async resolveTenantStaffOperator(
     dbClient: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
     organizationId: string,
-    explicitActorId?: string
+    explicitActorId?: string,
+    options?: { allowPendingPrimaryAdmin?: boolean }
   ): Promise<string | null> {
     if (explicitActorId !== undefined) {
       const trimmed = typeof explicitActorId === 'string' ? explicitActorId.trim() : '';
@@ -79,7 +80,27 @@ export class PostgresCustomerRepository implements ICustomerRepository {
        LIMIT 1;`,
       [organizationId]
     );
-    return staffRes.rows[0]?.id || null;
+    if (staffRes.rows[0]?.id) {
+      return staffRes.rows[0].id;
+    }
+
+    if (options?.allowPendingPrimaryAdmin) {
+      const pendingAdminRes = await dbClient.query(
+        `SELECT id
+         FROM users
+         WHERE organization_id = $1
+           AND status IN ('ACTIVE', 'INACTIVE')
+           AND role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'DAIRY_OWNER')
+         ORDER BY created_at ASC
+         LIMIT 1;`,
+        [organizationId]
+      );
+      if (pendingAdminRes.rows[0]?.id) {
+        return pendingAdminRes.rows[0].id;
+      }
+    }
+
+    return null;
   }
 
   private mapRowToCustomer(row: any, categories?: MilkCategory[], faceEnrolled?: boolean): Customer {
@@ -587,19 +608,26 @@ export class PostgresCustomerRepository implements ICustomerRepository {
         await dbClient.query(addressSql, [customer.id, customer.village]);
       }
 
-      // Save milk category permissions strictly attributed to an authorized staff user in this tenant DB
+      // Save milk category permissions strictly attributed to an authorized staff/admin user in this tenant DB
       if (customer.permittedCategories && customer.permittedCategories.length > 0) {
         const authUserId =
-          explicitAuthUserId ?? (await this.resolveTenantStaffOperator(dbClient, customer.organizationId));
-        if (authUserId) {
-          for (const cat of customer.permittedCategories) {
-            await dbClient.query(
-              `INSERT INTO customer_milk_categories (customer_id, milk_category, is_authorized, authorized_by)
-               VALUES ($1, $2, TRUE, $3)
-               ON CONFLICT (customer_id, milk_category) DO NOTHING;`,
-              [customer.id, cat, authUserId]
-            );
-          }
+          explicitAuthUserId ??
+          (await this.resolveTenantStaffOperator(dbClient, customer.organizationId, undefined, {
+            allowPendingPrimaryAdmin: true,
+          }));
+        if (!authUserId) {
+          throw new DomainValidationError(
+            `No authorized dairy staff or primary admin record found in tenant database '${customer.organizationId}' to authorize customer milk categories.`,
+            'NO_ACTIVE_OPERATOR'
+          );
+        }
+        for (const cat of customer.permittedCategories) {
+          await dbClient.query(
+            `INSERT INTO customer_milk_categories (customer_id, milk_category, is_authorized, authorized_by)
+             VALUES ($1, $2, TRUE, $3)
+             ON CONFLICT (customer_id, milk_category) DO NOTHING;`,
+            [customer.id, cat, authUserId]
+          );
         }
       }
 
@@ -693,7 +721,12 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     customerId: string,
     modelVersion: string,
     encryptedPayload: string,
-    organizationId?: string
+    organizationId?: string,
+    options?: {
+      qualityScore?: number;
+      deviceId?: string;
+      authorizedBy?: string;
+    }
   ): Promise<void> {
     let orgId = organizationId;
 
@@ -756,14 +789,29 @@ export class PostgresCustomerRepository implements ICustomerRepository {
     }
     const modelVersionId: string = modelRes.rows[0].id;
 
-    // Resolve authoritative active staff operator in tenant DB scoped strictly to organization_id (never fabricate or cross-query)
-    const enrolledBy = await this.resolveTenantStaffOperator(client, orgId);
+    // Resolve authoritative staff/admin operator in tenant DB scoped strictly to organization_id (never fabricate or cross-query)
+    const enrolledBy = await this.resolveTenantStaffOperator(
+      client,
+      orgId,
+      options?.authorizedBy,
+      { allowPendingPrimaryAdmin: options?.authorizedBy === undefined }
+    );
     if (!enrolledBy) {
       throw new DomainValidationError(
-        `No active staff user found in tenant database '${orgId}' to attribute biometric enrollment.`,
+        `No staff or dairy administrator user found in tenant database '${orgId}' to attribute biometric enrollment.`,
         'NO_ACTIVE_OPERATOR'
       );
     }
+
+    const rawQuality = options?.qualityScore;
+    const qualityScore =
+      typeof rawQuality === 'number' && Number.isFinite(rawQuality)
+        ? Number(Math.max(0.001, Math.min(1.0, rawQuality)).toFixed(3))
+        : 0.95;
+    const deviceId =
+      typeof options?.deviceId === 'string' && options.deviceId.trim().length > 0
+        ? options.deviceId.trim().slice(0, 100)
+        : 'CUSTOMER_APP';
 
     const payload = typeof encryptedPayload === 'string' ? JSON.parse(encryptedPayload) : encryptedPayload;
     const encDataB64 = payload.encryptedData || '';
@@ -798,10 +846,10 @@ export class PostgresCustomerRepository implements ICustomerRepository {
         ) VALUES (
           gen_random_uuid(), $1, $2,
           decode($3, 'base64'), decode($4, 'base64'), decode($5, 'base64'),
-          $6, 0.950, 'ACTIVE', NOW(),
-          $7, 'KIOSK_MAIN_01'
+          $6, $7, 'ACTIVE', NOW(),
+          $8, $9
         );
-      `, [customerId, modelVersionId, encDataB64, ivB64, authTagB64, keyRef, enrolledBy]);
+      `, [customerId, modelVersionId, encDataB64, ivB64, authTagB64, keyRef, qualityScore, enrolledBy, deviceId]);
 
       const activeConsent = await tx.query(
         `SELECT id FROM customer_consent_records

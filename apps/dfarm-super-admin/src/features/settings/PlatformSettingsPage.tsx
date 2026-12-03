@@ -185,20 +185,35 @@ export const PlatformSettingsPage: React.FC = () => {
             <div className="flex items-center justify-between border-b border-[#F1E7E0] pb-3">
               <div className="flex items-center gap-2">
                 <Mail className="w-5 h-5 text-blue-600" />
-                <h3 className="font-bold text-sm text-[#211B18]">SMTP Transactional Email Gateway</h3>
+                <h3 className="font-bold text-sm text-[#211B18]">Transactional Email Gateway</h3>
               </div>
-              <ClayBadge variant="active" label="Operational" />
+              <ClayBadge
+                variant={
+                  settings?.emailService?.status === 'DEGRADED'
+                    ? 'degraded'
+                    : settings?.emailService?.status === 'STANDBY'
+                      ? 'warning'
+                      : 'active'
+                }
+                label={
+                  settings?.emailService?.status === 'DEGRADED'
+                    ? 'SMTP Blocked on Render Free'
+                    : settings?.emailService?.status === 'STANDBY'
+                      ? 'Standby'
+                      : 'Operational'
+                }
+              />
             </div>
 
             <div className="space-y-2.5 text-xs">
               <div>
                 <span className="text-[#817A75] block">Provider Protocol</span>
-                <strong className="text-[#211B18]">{settings?.emailService?.provider || 'SMTP Transporter'}</strong>
+                <strong className="text-[#211B18]">{settings?.emailService?.provider || 'Transactional Email Gateway'}</strong>
               </div>
               <div>
-                <span className="text-[#817A75] block">SMTP Host & Port</span>
+                <span className="text-[#817A75] block">Gateway Endpoint / Host</span>
                 <strong className="text-[#211B18] font-mono">
-                  {settings?.emailService?.host || 'smtp.gmail.com:587 (TLS/STARTTLS)'}
+                  {settings?.emailService?.host || 'Configured via Render Environment'}
                 </strong>
               </div>
               <div>

@@ -59,18 +59,36 @@ export interface BiometricDetectionResult {
     modelVersion: string;
 }
 export declare function checkAlignmentQuality(landmarks: FaceLandmarks): AlignmentQuality;
+export interface BiometricReadinessSnapshot {
+    ready: boolean;
+    state: 'READY' | 'LOADING' | 'UNAVAILABLE';
+    statusCode: 200 | 503;
+    code: 'BIOMETRIC_READY' | 'BIOMETRIC_MODEL_LOADING' | 'BIOMETRIC_MODEL_UNAVAILABLE';
+    message: string;
+    models: string[];
+    initializedAt: string | null;
+}
 export declare class BiometricInferenceService {
     private static instance;
     private ort;
     private yunetSession;
     private sfaceSession;
     private isLoaded;
+    private isInitializing;
+    private initPromise;
     private loadError;
+    private publicLoadError;
+    private initializedAt;
     private readonly customModelDirs?;
     private readonly expectedChecksums;
     constructor(options?: BiometricInferenceServiceOptions);
     static getInstance(): BiometricInferenceService;
+    private releaseSessionSafely;
+    private disposeTensorSafely;
+    private disposeOutputTensorsSafely;
     initialize(): Promise<boolean>;
+    waitForReadiness(maxWaitMs?: number): Promise<BiometricReadinessSnapshot>;
+    getReadinessSnapshot(): BiometricReadinessSnapshot;
     isReady(): boolean;
     getLoadError(): string | null;
     private ensureReady;

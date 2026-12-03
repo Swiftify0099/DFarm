@@ -2,6 +2,7 @@ import http from 'node:http';
 import { app } from './app.js';
 import { config } from './config/env.js';
 import { tenantDbManager } from './infrastructure/database/TenantDatabaseManager.js';
+import { biometricInferenceService } from './infrastructure/services/BiometricInferenceService.js';
 import { logger } from './shared/logger/index.js';
 
 let server: http.Server | null = null;
@@ -34,6 +35,24 @@ export function startServer(): http.Server {
     void tenantDbManager.initialize().catch((err: unknown) => {
       logger.error({ err }, 'Deferred TenantDatabaseManager startup initialization failed');
     });
+    void biometricInferenceService
+      .initialize()
+      .then((ready) => {
+        if (ready) {
+          logger.info(
+            { models: ['YuNet-2023mar', 'SFace-2021dec-INT8'] },
+            'Biometric ONNX inference models warmed up and ready'
+          );
+        } else {
+          logger.warn(
+            { reason: biometricInferenceService.getLoadError() },
+            'Deferred biometric ONNX warm-up did not complete at startup'
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        logger.warn({ err }, 'Deferred biometric ONNX warm-up encountered an error');
+      });
   });
 
   return server;

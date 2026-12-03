@@ -21,7 +21,7 @@ export type CustomerRegistrationSubmission = CustomerRegistrationRequest & {
   idempotencyKey?: string;
 };
 
-export function useRegistration() {
+export function useRegistration(options?: { enableStatusPolling?: boolean }) {
   const registerMutation = useMutation({
     mutationFn: async (
       data: CustomerRegistrationSubmission
@@ -48,14 +48,16 @@ export function useRegistration() {
       const result = response.data;
       if (!result?.success || !result?.customerUuid || result.partialSuccess || result.biometricEnrolled === false) {
         const err: any = new Error(
-          result?.warning || 'Backend did not confirm complete customer and biometric enrollment.'
+          result?.biometricError?.message ||
+            result?.warning ||
+            'Backend did not confirm complete customer and biometric enrollment.'
         );
-        err.code = result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
+        err.code = result?.biometricError?.code || result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
         throw err;
       }
       await secureStorage.saveSession({
-        accessToken: (await secureStorage.getAccessToken()) || '',
-        refreshToken: (await secureStorage.getRefreshToken()) || '',
+        accessToken: result.accessToken || (await secureStorage.getAccessToken()) || '',
+        refreshToken: result.refreshToken || (await secureStorage.getRefreshToken()) || '',
         customerId: result.customerUuid,
         dairyId: data.selectedDairyId,
         status: 'PENDING_APPROVAL',
@@ -72,7 +74,8 @@ export function useRegistration() {
       const response = await apiClient.get<CustomerRegistrationStatusInfo>(`/customers/${customerId}/status`);
       return response.data;
     },
-    refetchInterval: 10000, // Poll every 10 seconds on pending screen
+    enabled: Boolean(options?.enableStatusPolling),
+    refetchInterval: options?.enableStatusPolling ? 10000 : false, // Poll every 10 seconds on pending screen
   });
 
   return {

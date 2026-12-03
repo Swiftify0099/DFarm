@@ -172,7 +172,7 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
 
       if (resendRes?.emailDelivery?.status === 'FAILED' || resendRes?.emailDelivery?.success === false) {
         setActionError(
-          `Fresh invitation recorded, but email delivery failed (${resendRes.emailDelivery.provider || 'SMTP'}): ${resendRes.emailDelivery.error || 'Please verify SMTP/Resend settings or use Direct Activate (Root Override).'}`
+          `Fresh invitation recorded, but email delivery failed (${resendRes.emailDelivery.provider || 'Email Gateway'}): ${resendRes.emailDelivery.error || 'Please configure an HTTPS email provider (BREVO_API_KEY, Gmail OAuth2, or RESEND_API_KEY) on Render or use Direct Activate (Root Override).'}`
         )
       } else {
         setActionSuccess('Fresh single-use cryptographic invitation link emailed to the Primary Dairy Admin!')
@@ -459,9 +459,9 @@ export const DairyActivationModal: React.FC<DairyActivationModalProps> = ({
             </div>
             {lastEmailDelivery?.status === 'FAILED' ? (
               <p className="text-[11px] text-rose-700 leading-relaxed">
-                <strong>Delivery Failure ({lastEmailDelivery.provider || 'SMTP'}):</strong>{' '}
+                <strong>Delivery Failure ({lastEmailDelivery.provider || 'Email Gateway'}):</strong>{' '}
                 {lastEmailDelivery.error || 'Mail server rejected or timed out.'} Use{' '}
-                <strong>Direct Activate (Root Override)</strong> below to activate this dairy admin right away, or update SMTP/Resend settings on Render and click <strong>Resend Invite</strong>.
+                <strong>Direct Activate (Root Override)</strong> below to activate this dairy admin right away, or configure an HTTPS email provider (Brevo, Gmail API, or Resend) in Render Environment and click <strong>Resend Invite</strong>.
               </p>
             ) : (
               <p className="text-[11px] text-[#817A75] leading-relaxed">

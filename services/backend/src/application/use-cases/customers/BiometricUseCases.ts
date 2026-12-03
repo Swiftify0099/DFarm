@@ -79,6 +79,10 @@ export class UpdateCustomerBiometricsUseCase {
     organizationId?: string;
     embedding: number[];
     modelVersion?: string;
+    qualityScore?: number;
+    sampleCount?: number;
+    deviceId?: string;
+    authorizedBy?: string;
   }) {
     const customer = await this.customerRepo.findById(params.customerId, params.organizationId);
     if (!customer) {
@@ -127,6 +131,19 @@ export class UpdateCustomerBiometricsUseCase {
       );
     }
 
+    if (
+      params.qualityScore !== undefined &&
+      (typeof params.qualityScore !== 'number' ||
+        !Number.isFinite(params.qualityScore) ||
+        params.qualityScore < 0.5 ||
+        params.qualityScore > 1.0)
+    ) {
+      throw new DomainValidationError(
+        'Biometric quality confidence score must be a finite number between 0.5 and 1.0.',
+        'LOW_BIOMETRIC_QUALITY'
+      );
+    }
+
     // Encrypt with AES-256-GCM + AAD (always bind to canonical customer.id)
     const encrypted = this.encryptor.encrypt128DimEmbedding(
       params.embedding,
@@ -138,13 +155,20 @@ export class UpdateCustomerBiometricsUseCase {
       customer.id,
       modelVersion,
       JSON.stringify(encrypted),
-      customer.organizationId
+      customer.organizationId,
+      {
+        qualityScore: params.qualityScore,
+        deviceId: params.deviceId,
+        authorizedBy: params.authorizedBy,
+      }
     );
 
     return {
       success: true,
       customerId: customer.id,
       modelVersion,
+      qualityScore:
+        params.qualityScore !== undefined ? Number(params.qualityScore.toFixed(3)) : undefined,
       status: 'ENROLLED',
       enrolledAt: new Date().toISOString(),
     };

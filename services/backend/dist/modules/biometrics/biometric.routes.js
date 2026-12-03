@@ -15,14 +15,13 @@ const CustomerIdParamSchema = z.object({
 });
 // Router for customer-specific biometric actions (/api/v1/customers/:customerId/...)
 export const customerBiometricRouter = Router({ mergeParams: true });
-customerBiometricRouter.use(authenticate);
-customerBiometricRouter.use(requireOrganizationAccess((req) => req.headers['x-dairy-tenant-id'] ||
+const requireCustomerBiometricOrgAccess = requireOrganizationAccess((req) => req.headers['x-dairy-tenant-id'] ||
     req.headers['x-dairy-id'] ||
     req.headers['x-organization-id'] ||
     req.body?.organizationId ||
-    req.query?.['organizationId']));
+    req.query?.['organizationId']);
 // 1. Face Enrollment
-customerBiometricRouter.post('/:customerId/face-enroll', requireRole([
+customerBiometricRouter.post('/:customerId/face-enroll', authenticate, requireCustomerBiometricOrgAccess, requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
@@ -33,11 +32,11 @@ customerBiometricRouter.post('/:customerId/face-enroll', requireRole([
     body: FaceEnrollmentInputSchema,
 }), BiometricController.enrollFace);
 // 2. Face Enrollment Status (Ordinary profile endpoints must never return templates)
-customerBiometricRouter.get('/:customerId/face-status', validateRequest({
+customerBiometricRouter.get('/:customerId/face-status', authenticate, requireCustomerBiometricOrgAccess, validateRequest({
     params: CustomerIdParamSchema,
 }), BiometricController.getFaceStatus);
 // 3. Face Revocation / Erasure
-customerBiometricRouter.post('/:customerId/face-revoke', requireRole([
+customerBiometricRouter.post('/:customerId/face-revoke', authenticate, requireCustomerBiometricOrgAccess, requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
@@ -49,7 +48,6 @@ customerBiometricRouter.post('/:customerId/face-revoke', requireRole([
 }), BiometricController.revokeFace);
 // Router for global identity endpoints (/api/v1/identity/...)
 export const identityBiometricRouter = Router();
-identityBiometricRouter.use(authenticate);
 // List active face models and calibration thresholds
-identityBiometricRouter.get('/face-models', BiometricController.listModels);
+identityBiometricRouter.get('/face-models', authenticate, BiometricController.listModels);
 //# sourceMappingURL=biometric.routes.js.map

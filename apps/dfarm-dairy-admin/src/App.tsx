@@ -10,6 +10,9 @@ import { Login } from '@/pages/auth/Login'
 const ActivationPage = lazy(() =>
   import('@/pages/auth/ActivationPage').then((m) => ({ default: m.ActivationPage }))
 )
+const PrivacyPolicyPage = lazy(() =>
+  import('@/pages/legal/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage }))
+)
 const AdminLayout = lazy(() =>
   import('@/components/layout/AdminLayout').then((m) => ({ default: m.AdminLayout }))
 )
@@ -106,9 +109,11 @@ export function App() {
         <BrowserRouter>
           <Suspense fallback={<PageLoader />}>
             <Routes>
-              {/* Public Auth Routes */}
+              {/* Public Auth & Legal Routes */}
               <Route path="/login" element={<Login />} />
               <Route path="/activate" element={<ActivationPage />} />
+              <Route path="/privacy" element={<PrivacyPolicyPage />} />
+              <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
 
               {/* Protected Dairy Admin Routes */}
               <Route path="/" element={<AdminLayout />}>

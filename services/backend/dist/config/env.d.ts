@@ -64,6 +64,13 @@ declare const envSchema: z.ZodObject<{
     FCM_PROJECT_ID: z.ZodOptional<z.ZodString>;
     FCM_CLIENT_EMAIL: z.ZodOptional<z.ZodString>;
     FCM_PRIVATE_KEY: z.ZodOptional<z.ZodString>;
+    EMAIL_PROVIDER: z.ZodOptional<z.ZodEnum<{
+        auto: "auto";
+        brevo: "brevo";
+        gmail: "gmail";
+        resend: "resend";
+        smtp: "smtp";
+    }>>;
     SMTP_HOST: z.ZodOptional<z.ZodString>;
     SMTP_PORT: z.ZodDefault<z.ZodCoercedNumber<unknown>>;
     SMTP_SECURE: z.ZodDefault<z.ZodPreprocess<z.ZodBoolean, unknown>>;
@@ -73,9 +80,16 @@ declare const envSchema: z.ZodObject<{
     SMTP_PASSWORD: z.ZodOptional<z.ZodString>;
     SMTP_FROM: z.ZodDefault<z.ZodString>;
     EMAIL_FROM: z.ZodOptional<z.ZodString>;
+    BREVO_API_KEY: z.ZodOptional<z.ZodString>;
+    BREVO_FROM: z.ZodOptional<z.ZodString>;
     RESEND_API_KEY: z.ZodOptional<z.ZodString>;
-    PUBLIC_WEB_URL: z.ZodDefault<z.ZodString>;
-    PUBLIC_ACTIVATION_URL: z.ZodDefault<z.ZodString>;
+    RESEND_FROM: z.ZodOptional<z.ZodString>;
+    GMAIL_CLIENT_ID: z.ZodOptional<z.ZodString>;
+    GMAIL_CLIENT_SECRET: z.ZodOptional<z.ZodString>;
+    GMAIL_REFRESH_TOKEN: z.ZodOptional<z.ZodString>;
+    GMAIL_FROM: z.ZodOptional<z.ZodString>;
+    PUBLIC_WEB_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
+    PUBLIC_ACTIVATION_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
 }, z.core.$strip>;
 export type EnvConfig = z.infer<typeof envSchema>;
 export declare function validateKeyEntropyAndByteLength(key: string, keyName?: string): void;

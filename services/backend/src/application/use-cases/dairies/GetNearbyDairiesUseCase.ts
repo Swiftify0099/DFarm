@@ -329,12 +329,16 @@ export class GetNearbyDairiesUseCase {
         const centerInfo = centerByDairyId.get(dairyKey);
         const provisioningStatus = persistedProv || tenantMapping?.provisioningStatus || 'PENDING';
         const isProvisionedActive = provisioningStatus === 'ACTIVE' || provisioningStatus === 'READY';
-        const isRegistrationEligible = isActive && status === 'ACTIVE' && isProvisionedActive;
+        const isProvFailed = provisioningStatus === 'FAILED' || provisioningStatus === 'RETRY_REQUIRED';
+        const hasCentralActiveCenter = Boolean(centerInfo?.id);
+        const isRegistrationEligible = isActive && status === 'ACTIVE' && isProvisionedActive && hasCentralActiveCenter;
         const registrationBlockReason = !isRegistrationEligible
-          ? (provisioningStatus === 'FAILED'
+          ? (isProvFailed
               ? 'Dairy database setup failed. Please contact dairy support.'
               : !isProvisionedActive
               ? 'Dairy database is currently initializing. Not ready for new registrations.'
+              : !hasCentralActiveCenter
+              ? 'Dairy has no active collection center configured yet.'
               : `Dairy status is ${status || 'INACTIVE'}.`)
           : undefined;
 
@@ -362,7 +366,7 @@ export class GetNearbyDairiesUseCase {
           distanceMeters: distMeters,
           distanceLabel,
           isActive,
-          discoveryStatus: provisioningStatus === 'FAILED' ? 'PROVISIONING_FAILED' : status,
+          discoveryStatus: isProvFailed ? 'PROVISIONING_FAILED' : status,
           provisioningStatus,
           isRegistrationEligible,
           registrationBlockReason,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { DfarmLogo } from '@/assets/illustrations'
 import { ClayCard } from '@/components/ui/ClayCard'
@@ -207,9 +207,14 @@ export const Login: React.FC = () => {
         )}
 
         {/* Security badge */}
-        <div className="mt-6 pt-4 border-t border-[#F1E7E0] flex items-center justify-center gap-2 text-[11px] text-[#817A75]">
-          <Shield size={14} className="text-[#FF6A00]" />
-          <span>One-Primary-Admin-Per-Dairy Enforced</span>
+        <div className="mt-6 pt-4 border-t border-[#F1E7E0] flex flex-col items-center justify-center gap-1.5 text-[11px] text-[#817A75]">
+          <div className="flex items-center gap-2">
+            <Shield size={14} className="text-[#FF6A00]" />
+            <span>One-Primary-Admin-Per-Dairy Enforced</span>
+          </div>
+          <Link to="/privacy" className="text-[#FF6A00] font-semibold hover:underline">
+            Privacy Policy
+          </Link>
         </div>
       </ClayCard>
     </div>

@@ -401,15 +401,36 @@ export const TenantDatabaseManagerPage: React.FC = () => {
             </div>
             <div>
               <span className="text-[#817A75] block text-[10px] uppercase font-bold">Provisioning Status</span>
-              <span
-                className={`inline-block font-mono font-extrabold text-[11px] px-2 py-0.5 rounded ${
-                  (dbOverview?.provisioningStatus || currentDairy.provisioningStatus) === 'FAILED'
-                    ? 'bg-rose-100 text-rose-800'
-                    : 'bg-emerald-100 text-emerald-800'
-                }`}
-              >
-                {dbOverview?.provisioningStatus || currentDairy.provisioningStatus || 'READY'}
-              </span>
+              {(() => {
+                const prov = String(
+                  dbOverview?.provisioningStatus || currentDairy.provisioningStatus || 'PENDING'
+                ).toUpperCase()
+                const isFailed =
+                  prov === 'FAILED' || prov === 'RETRY_REQUIRED' || prov === 'DEPROVISION_FAILED'
+                const isReady = prov === 'ACTIVE' || prov === 'READY'
+                const provError = dbOverview?.provisioningError || currentDairy.provisioningError
+                return (
+                  <div>
+                    <span
+                      title={provError || undefined}
+                      className={`inline-block font-mono font-extrabold text-[11px] px-2 py-0.5 rounded ${
+                        isFailed
+                          ? 'bg-rose-100 text-rose-800'
+                          : isReady
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {prov}
+                    </span>
+                    {provError && (
+                      <span className="block text-[10px] text-rose-700 font-mono mt-1 break-words">
+                        {provError}
+                      </span>
+                    )}
+                  </div>
+                )
+              })()}
             </div>
             <div>
               <span className="text-[#817A75] block text-[10px] uppercase font-bold">Connection Health</span>

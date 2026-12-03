@@ -1,3 +1,13 @@
+export interface EmailProviderStatus {
+    activeProvider: 'BREVO_HTTPS' | 'GMAIL_HTTPS_API' | 'RESEND_HTTPS' | 'SMTP' | 'STANDBY_GATEWAY';
+    transportType: 'HTTPS' | 'SMTP' | 'STANDBY';
+    isConfigured: boolean;
+    providerLabel: string;
+    hostOrEndpoint: string;
+    from: string;
+    statusLabel: string;
+    details: string;
+}
 export interface ActivationEmailPayload {
     recipientEmail: string;
     adminName: string;
@@ -20,7 +30,14 @@ export interface EmailDispatchResult {
 export declare class EmailService {
     private transporter;
     private isConfigured;
+    private transporterSignature;
     constructor();
+    private getSetting;
+    private isRenderRuntime;
+    private sanitizeHeaderValue;
+    private parseSenderAddress;
+    private resolveSenderForResend;
+    private getSmtpConfig;
     private initTransporter;
     /**
      * Renders a Claymorphic HTML template for Primary Dairy Admin activation.
@@ -29,7 +46,14 @@ export declare class EmailService {
         html: string;
         text: string;
     };
+    private getPreferredProvider;
+    getProviderStatus(): EmailProviderStatus;
+    private wrapBase64Lines;
+    private buildRawMimeMessage;
+    private sendViaBrevoApi;
+    private sendViaGmailApi;
     private sendViaResendApi;
+    private sendViaSmtp;
     /**
      * Dispatches an activation invitation email to the Primary Dairy Admin.
      */

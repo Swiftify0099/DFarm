@@ -22,21 +22,20 @@ const CustomerIdParamSchema = z.object({
 // Router for customer-specific biometric actions (/api/v1/customers/:customerId/...)
 export const customerBiometricRouter = Router({ mergeParams: true });
 
-customerBiometricRouter.use(authenticate);
-customerBiometricRouter.use(
-  requireOrganizationAccess(
-    (req) =>
-      (req.headers['x-dairy-tenant-id'] as string) ||
-      (req.headers['x-dairy-id'] as string) ||
-      (req.headers['x-organization-id'] as string) ||
-      (req.body?.organizationId as string) ||
-      (req.query?.['organizationId'] as string)
-  )
+const requireCustomerBiometricOrgAccess = requireOrganizationAccess(
+  (req) =>
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.headers['x-organization-id'] as string) ||
+    (req.body?.organizationId as string) ||
+    (req.query?.['organizationId'] as string)
 );
 
 // 1. Face Enrollment
 customerBiometricRouter.post(
   '/:customerId/face-enroll',
+  authenticate,
+  requireCustomerBiometricOrgAccess,
   requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
@@ -54,6 +53,8 @@ customerBiometricRouter.post(
 // 2. Face Enrollment Status (Ordinary profile endpoints must never return templates)
 customerBiometricRouter.get(
   '/:customerId/face-status',
+  authenticate,
+  requireCustomerBiometricOrgAccess,
   validateRequest({
     params: CustomerIdParamSchema,
   }),
@@ -63,6 +64,8 @@ customerBiometricRouter.get(
 // 3. Face Revocation / Erasure
 customerBiometricRouter.post(
   '/:customerId/face-revoke',
+  authenticate,
+  requireCustomerBiometricOrgAccess,
   requireRole([
     UserRole.SUPER_ADMIN,
     UserRole.DAIRY_OWNER,
@@ -80,10 +83,9 @@ customerBiometricRouter.post(
 // Router for global identity endpoints (/api/v1/identity/...)
 export const identityBiometricRouter = Router();
 
-identityBiometricRouter.use(authenticate);
-
 // List active face models and calibration thresholds
 identityBiometricRouter.get(
   '/face-models',
+  authenticate,
   BiometricController.listModels
 );

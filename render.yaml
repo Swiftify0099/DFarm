@@ -61,7 +61,29 @@ services:
         value: "1"
       - key: DOVE_SMS_TEMPLATE
         value: "Your Verification Code for login is {OTP}. - Expertskill Technology."
-      # Email SMTP Service Configuration
+      # Email Delivery Configuration
+      # NOTE: Render Free Tier blocks outbound SMTP ports (25, 465, 587).
+      # Configure one HTTPS provider below (Port 443) for reliable delivery on Render Free:
+      # 1) Brevo (recommended for Gmail sender, 300/day free): BREVO_API_KEY
+      # 2) Gmail REST API (direct from your Gmail via OAuth2 HTTPS): GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN
+      # 3) Resend (requires verified custom domain): RESEND_API_KEY + RESEND_FROM
+      - key: EMAIL_PROVIDER
+        value: "auto"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      # Legacy SMTP Fallback (works on local dev or paid Render tiers; blocked on Render Free)
       - key: SMTP_HOST
         value: "smtp.gmail.com"
       - key: SMTP_PORT
@@ -74,7 +96,7 @@ services:
         sync: false
       - key: SMTP_FROM
         value: "DFarm Platform <d.farm.expart@gmail.com>"
-      - key: RESEND_API_KEY
+      - key: PUBLIC_ACTIVATION_URL
         sync: false
       - key: PUBLIC_WEB_URL
         sync: false

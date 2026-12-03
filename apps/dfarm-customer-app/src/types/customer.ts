@@ -21,6 +21,7 @@ export const CustomerRegistrationSchema = z.object({
       .array(z.number())
       .length(128, 'Face embedding must be exactly 128 dimensions'),
     confidence: z.number().min(0).max(1),
+    sampleCount: z.number().int().min(1).max(10).optional(),
   }),
   bankDetails: z
     .object({
@@ -84,10 +85,17 @@ export interface RegistrationResponse {
   customerUuid: string;
   status: string;
   submissionTimestamp: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
   partialSuccess?: boolean;
   customerCreated?: boolean;
   biometricEnrolled?: boolean;
   code?: string;
   warning?: string;
+  biometricError?: {
+    code?: string;
+    message?: string;
+  };
   idempotentReplay?: boolean;
 }

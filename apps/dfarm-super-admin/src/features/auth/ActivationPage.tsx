@@ -52,11 +52,26 @@ export const ActivationPage: React.FC = () => {
   const [activationSuccess, setActivationSuccess] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
 
-  const dairyAdminPortalUrl =
-    (import.meta as any).env?.VITE_DAIRY_ADMIN_URL ||
-    (typeof window !== 'undefined' && window.location.hostname === 'localhost'
-      ? `http://localhost:${window.location.port === '5174' ? '5173' : '5174'}/login`
-      : 'https://dairy.dfarm.in/login')
+  const resolveDairyAdminLoginUrl = (): string => {
+    const configured = ((import.meta as any).env?.VITE_DAIRY_ADMIN_URL || '').trim()
+    if (configured) {
+      try {
+        const parsed = new URL(configured)
+        const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+        if (!normalizedPath || normalizedPath === '/') {
+          parsed.pathname = '/login'
+        }
+        return parsed.toString()
+      } catch {
+        return configured
+      }
+    }
+    if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
+      return `http://localhost:${window.location.port === '5174' ? '5173' : '5174'}/login`
+    }
+    return 'https://dfarm.pankajye5656.workers.dev/login'
+  }
+  const dairyAdminPortalUrl = resolveDairyAdminLoginUrl()
 
   useEffect(() => {
     let isMounted = true
@@ -81,7 +96,11 @@ export const ActivationPage: React.FC = () => {
         if (res.code === 'VALID' && res.data) {
           setStatus('valid')
           setInvitation(res.data)
-        } else if (res.code === 'EXPIRED') {
+        } else if (
+          res.code === 'INVITATION_EXPIRED' ||
+          res.code === 'EXPIRED' ||
+          res.code === 'TOKEN_EXPIRED'
+        ) {
           setStatus('expired')
           setErrorMessage(
             res.error ||

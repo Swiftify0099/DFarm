@@ -22,7 +22,17 @@ export interface ICustomerRepository {
   }): Promise<Customer[]>;
   save(customer: Customer, options?: { authorizedBy?: string }): Promise<void>;
   listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
-  updateFaceEnrollment(customerId: string, modelVersion: string, encryptedPayload: string, organizationId?: string): Promise<void>;
+  updateFaceEnrollment(
+    customerId: string,
+    modelVersion: string,
+    encryptedPayload: string,
+    organizationId?: string,
+    options?: {
+      qualityScore?: number;
+      deviceId?: string;
+      authorizedBy?: string;
+    }
+  ): Promise<void>;
   assignRfidCard(customerId: string, cardUid: string, organizationId?: string): Promise<void>;
 }
 

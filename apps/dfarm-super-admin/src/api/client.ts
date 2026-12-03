@@ -375,6 +375,17 @@ export const apiClient = {
     )
   },
 
+  async syncTenantFoundation(dairyId: string): Promise<any> {
+    return fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/sync-foundation`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      },
+      'Failed to synchronize tenant collection centers and configuration.'
+    )
+  },
+
   async suspendDairy(payload: SuspendDairyPayload, actor: SuperAdminUser): Promise<DairyTenant> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/suspend`,
@@ -516,7 +527,17 @@ export const apiClient = {
     if (res.ok && body && (body.code === 'VALID' || body.data)) {
       return body
     }
-    if (res.status === 400 && body && (body.code === 'ALREADY_CONSUMED' || body.code === 'INVITATION_REVOKED' || body.code === 'INVITATION_EXPIRED' || body.code === 'TOKEN_EXPIRED' || body.code === 'TOKEN_INVALID')) {
+    if (
+      res.status === 400 &&
+      body &&
+      (body.code === 'ALREADY_CONSUMED' ||
+        body.code === 'INVITATION_REVOKED' ||
+        body.code === 'INVITATION_EXPIRED' ||
+        body.code === 'EXPIRED' ||
+        body.code === 'TOKEN_EXPIRED' ||
+        body.code === 'TOKEN_INVALID' ||
+        body.code === 'INVALID_INVITATION_STATE')
+    ) {
       return body
     }
     throw new Error(body?.error || body?.message || `Failed to validate activation token (${res.status})`)

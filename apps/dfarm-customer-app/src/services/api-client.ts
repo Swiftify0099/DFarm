@@ -145,17 +145,72 @@ if (typeof __DEV__ !== 'undefined' && __DEV__) {
   console.log('[DFarm ApiClient] Resolved baseURL:', API_BASE_URL);
 }
 
+export const FACE_READINESS_TIMEOUT_MS = 20000;
+export const FACE_INFERENCE_TIMEOUT_MS = 60000;
+
+export type ApiFailureCategory =
+  | 'GATEWAY_502_503_504'
+  | 'BIOMETRIC_MODEL_LOADING'
+  | 'BIOMETRIC_MODEL_UNAVAILABLE'
+  | 'TIMEOUT'
+  | 'NETWORK'
+  | 'PAYLOAD_TOO_LARGE'
+  | 'AUTH'
+  | 'TENANT_UNAVAILABLE'
+  | 'CENTER_UNAVAILABLE'
+  | 'SERVER_ERROR'
+  | 'CLIENT_ERROR'
+  | 'UNKNOWN';
+
+export interface BiometricApiDiagnosticEvent {
+  timestamp: string;
+  correlationId: string;
+  method: string;
+  endpoint: string;
+  statusCode?: number;
+  latencyMs?: number;
+  code?: string;
+  backendCode?: string;
+  failureCategory?: ApiFailureCategory;
+  outcome: 'SUCCESS' | 'ERROR';
+}
+
+const MAX_DIAGNOSTIC_EVENTS = 50;
+const diagnosticEventsBuffer: BiometricApiDiagnosticEvent[] = [];
+
+export function createCorrelationId(prefix = 'dfarm'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${Date.now().toString(36)}-${rand}`;
+}
+
+function recordSafeApiDiagnostic(event: BiometricApiDiagnosticEvent): void {
+  diagnosticEventsBuffer.push(event);
+  if (diagnosticEventsBuffer.length > MAX_DIAGNOSTIC_EVENTS) {
+    diagnosticEventsBuffer.shift();
+  }
+}
+
+export function getRecentApiDiagnostics(): readonly BiometricApiDiagnosticEvent[] {
+  return [...diagnosticEventsBuffer];
+}
+
+export function clearApiDiagnostics(): void {
+  diagnosticEventsBuffer.length = 0;
+}
+
 export interface ApiClientError extends Error {
   code?: string;
   backendCode?: string;
   statusCode?: number;
+  correlationId?: string;
+  failureCategory?: ApiFailureCategory;
   isNetworkError?: boolean;
   isRetryable?: boolean;
   endpoint?: string;
   baseURL?: string;
 }
 
-const GATEWAY_WARMUP_PATTERNS = /waking up|cold[- ]?start|render.*standby|bad gateway|gateway time[- ]?out/i;
+const GATEWAY_WARMUP_PATTERNS = /waking up|cold[- ]?start|render.*standby|bad gateway|gateway time[- ]?out|service unavailable/i;
 
 function extractBackendErrorDetails(respData: any): {
   backendCode?: string;
@@ -183,7 +238,10 @@ function extractBackendErrorDetails(respData: any): {
       : undefined;
 
   const hasStructuredBackendError = Boolean(
-    rawCode || (respData.success === false && rawMsg) || (rawMsg && !GATEWAY_WARMUP_PATTERNS.test(rawMsg))
+    rawCode ||
+      respData.ready !== undefined ||
+      (respData.success === false && rawMsg) ||
+      (rawMsg && !GATEWAY_WARMUP_PATTERNS.test(rawMsg))
   );
 
   return {
@@ -199,17 +257,29 @@ export function normalizeApiClientError(error: any, defaultBaseUrl: string = API
   customError.baseURL = originalRequest?.baseURL || defaultBaseUrl;
   customError.endpoint = originalRequest?.url;
   customError.statusCode = error?.response?.status;
+  customError.correlationId =
+    error?.response?.headers?.['x-request-id'] ||
+    error?.response?.headers?.['X-Request-Id'] ||
+    originalRequest?.headers?.['X-Request-Id'] ||
+    customError.correlationId;
 
   if (!error?.response) {
     customError.isNetworkError = true;
-    if (error?.code === 'ECONNABORTED' || error?.code === 'REQUEST_TIMEOUT' || /timeout/i.test(error?.message || '')) {
+    if (
+      error?.code === 'ECONNABORTED' ||
+      error?.code === 'ETIMEDOUT' ||
+      error?.code === 'REQUEST_TIMEOUT' ||
+      /timeout/i.test(error?.message || '')
+    ) {
       customError.code = 'REQUEST_TIMEOUT';
+      customError.failureCategory = 'TIMEOUT';
       customError.isRetryable = false;
       customError.message = `Connection timed out (${customError.baseURL}${customError.endpoint || ''}). Please check your registration status before retrying.`;
     } else {
       customError.code = 'FACE_API_UNREACHABLE';
+      customError.failureCategory = 'NETWORK';
       customError.isRetryable = true;
-      customError.message = `Cannot reach DFarm backend at ${customError.baseURL}. The cloud server may be waking up from standby or network connectivity is limited. Please check your data connection and retry.`;
+      customError.message = `Cannot reach DFarm backend at ${customError.baseURL}. The server may be restarting or network connectivity is limited. Please check your data connection and retry.`;
     }
     return customError;
   }
@@ -222,54 +292,97 @@ export function normalizeApiClientError(error: any, defaultBaseUrl: string = API
 
   if (status === 401 || status === 403) {
     customError.code = backendCode || (status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN');
+    customError.failureCategory = 'AUTH';
     customError.isRetryable = false;
     if (backendMessage) {
       customError.message = backendMessage;
     }
   } else if (status === 404) {
     customError.code = backendCode || 'FACE_ROUTE_NOT_FOUND';
+    customError.failureCategory = 'CLIENT_ERROR';
     customError.isRetryable = false;
     if (backendMessage) {
       customError.message = backendMessage;
     }
   } else if (status === 413) {
     customError.code = backendCode || 'PAYLOAD_TOO_LARGE';
+    customError.failureCategory = 'PAYLOAD_TOO_LARGE';
     customError.isRetryable = false;
     customError.message =
       backendMessage || 'Camera capture payload exceeds maximum upload size (10MB). Image compression recommended.';
+  } else if (status === 422 || (status >= 400 && status < 500)) {
+    customError.code = backendCode || `HTTP_${status}`;
+    customError.failureCategory =
+      backendCode && backendCode.includes('CENTER') ? 'CENTER_UNAVAILABLE' : 'CLIENT_ERROR';
+    customError.isRetryable = false;
+    if (backendMessage) {
+      customError.message = backendMessage;
+    }
   } else if (status === 502 || status === 504) {
     if (hasStructuredBackendError && backendCode && backendCode !== 'SERVER_WARMING_UP') {
       customError.code = backendCode;
+      customError.failureCategory = 'SERVER_ERROR';
       customError.isRetryable = false;
       if (backendMessage) {
         customError.message = backendMessage;
       }
     } else {
       customError.code = 'SERVER_WARMING_UP';
+      customError.failureCategory = 'GATEWAY_502_503_504';
       customError.isRetryable = true;
       customError.message =
-        'DFarm cloud server is waking up from standby (HTTP 502/504). Please tap Retry in a few seconds.';
+        'DFarm cloud server is waking up or restarting (HTTP 502/504). Retrying shortly...';
     }
   } else if (status === 503) {
-    if (hasStructuredBackendError && backendCode !== 'SERVER_WARMING_UP') {
+    if (backendCode === 'BIOMETRIC_MODEL_LOADING') {
+      customError.code = 'BIOMETRIC_MODEL_LOADING';
+      customError.failureCategory = 'BIOMETRIC_MODEL_LOADING';
+      customError.isRetryable = true;
+      customError.message =
+        backendMessage || 'Face recognition models are loading on the server. Please wait and retry shortly.';
+    } else if (backendCode === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+      customError.code = 'BIOMETRIC_MODEL_UNAVAILABLE';
+      customError.failureCategory = 'BIOMETRIC_MODEL_UNAVAILABLE';
+      customError.isRetryable = false;
+      customError.message =
+        backendMessage || 'Face recognition models are temporarily unavailable on the server.';
+    } else if (backendCode === 'TENANT_DATABASE_UNAVAILABLE' || backendCode === 'TENANT_MAPPING_MISSING') {
+      customError.code = backendCode;
+      customError.failureCategory = 'TENANT_UNAVAILABLE';
+      customError.isRetryable = false;
+      if (backendMessage) {
+        customError.message = backendMessage;
+      }
+    } else if (backendCode === 'CENTER_DB_UNAVAILABLE') {
+      customError.code = backendCode;
+      customError.failureCategory = 'CENTER_UNAVAILABLE';
+      customError.isRetryable = false;
+      if (backendMessage) {
+        customError.message = backendMessage;
+      }
+    } else if (hasStructuredBackendError && backendCode !== 'SERVER_WARMING_UP') {
       customError.code = backendCode || 'SERVICE_UNAVAILABLE';
+      customError.failureCategory = 'SERVER_ERROR';
       customError.isRetryable = false;
       if (backendMessage) {
         customError.message = backendMessage;
       }
     } else {
       customError.code = 'SERVER_WARMING_UP';
+      customError.failureCategory = 'GATEWAY_502_503_504';
       customError.isRetryable = true;
       customError.message =
-        'DFarm cloud server is waking up from standby (HTTP 503). Please tap Retry in a few seconds.';
+        'DFarm cloud server is temporarily unavailable or restarting (HTTP 503). Retrying shortly...';
     }
   } else if (status === 500) {
     customError.code = backendCode || 'SERVER_INTERNAL_ERROR';
+    customError.failureCategory = 'SERVER_ERROR';
     customError.isRetryable = false;
     customError.message =
       backendMessage || 'DFarm server encountered a temporary processing error. Please tap Retry.';
   } else {
     customError.code = backendCode || `HTTP_${status}`;
+    customError.failureCategory = 'UNKNOWN';
     customError.isRetryable = false;
     if (backendMessage) {
       customError.message = backendMessage;
@@ -283,16 +396,14 @@ export function isTimeoutError(error: any): boolean {
   return (
     error?.code === 'REQUEST_TIMEOUT' ||
     error?.code === 'ECONNABORTED' ||
+    error?.code === 'ETIMEDOUT' ||
     (typeof error?.message === 'string' && /timeout/i.test(error.message))
   );
 }
 
 /**
- * Only transient gateway wake-up / unreachable socket errors are eligible for bounded
- * retry on idempotent endpoints (e.g. /identity/face/detect-and-embed).
- * Authorization failures (401/403), client validation errors (4xx), timeouts, 500s,
- * and structured backend 503 outages (e.g. TENANT_DATABASE_UNAVAILABLE, BIOMETRIC_MODEL_UNAVAILABLE)
- * are strictly non-retryable.
+ * Only transient gateway wake-up / model-loading / unreachable socket errors are eligible
+ * for warmup retry without retrying timeouts.
  */
 export function isRetryableWarmupError(error: any): boolean {
   if (!error) return false;
@@ -307,6 +418,58 @@ export function isRetryableWarmupError(error: any): boolean {
     return false;
   }
   return normalized.isRetryable === true;
+}
+
+const NON_RETRYABLE_FACE_CODES = new Set([
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'UNMAPPED_IDENTITY',
+  'INVALID_CENTER',
+  'INACTIVE_CENTER',
+  'CROSS_TENANT_CENTER',
+  'NO_ACTIVE_CENTER',
+  'NO_FACE_DETECTED',
+  'MULTIPLE_FACES_DETECTED',
+  'POOR_IMAGE_QUALITY',
+  'EMPTY_CAMERA_FRAME',
+  'PAYLOAD_TOO_LARGE',
+  'INVALID_EMBEDDING_OUTPUT',
+  'FACE_ROUTE_NOT_FOUND',
+  'TENANT_DATABASE_UNAVAILABLE',
+  'TENANT_MAPPING_MISSING',
+  'CENTER_DB_UNAVAILABLE',
+]);
+
+/**
+ * Retry classifier strictly for idempotent read-only face readiness & inference requests
+ * (/identity/face/readiness, /identity/face/detect-and-embed).
+ * Allows bounded retries on transient 502/503/504 proxy responses, BIOMETRIC_MODEL_LOADING,
+ * socket drops, and REQUEST_TIMEOUT — never on 4xx, validation errors, or face quality errors.
+ */
+export function isRetryableFaceInferenceError(error: any): boolean {
+  if (!error) return false;
+  const status = error?.statusCode ?? error?.response?.status;
+  if (typeof status === 'number') {
+    if (status >= 400 && status < 500) {
+      return false;
+    }
+    if (status === 500) {
+      return false;
+    }
+  }
+
+  const normalized = error?.code && error?.isRetryable !== undefined ? error : normalizeApiClientError(error);
+  if (normalized.code && NON_RETRYABLE_FACE_CODES.has(normalized.code)) {
+    return false;
+  }
+  if (normalized.backendCode && NON_RETRYABLE_FACE_CODES.has(normalized.backendCode)) {
+    return false;
+  }
+  if (normalized.code === 'BIOMETRIC_MODEL_UNAVAILABLE' || normalized.backendCode === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+    return false;
+  }
+
+  return isTimeoutError(normalized) || normalized.isRetryable === true;
 }
 
 class ApiClientService {
@@ -343,18 +506,43 @@ class ApiClientService {
           config.headers['X-Organization-Id'] = dairyId;
         }
 
+        const existingReqId =
+          config.headers['X-Request-Id'] || config.headers['x-request-id'];
+        if (!existingReqId) {
+          config.headers['X-Request-Id'] = createCorrelationId('cust');
+        }
+        (config as any)._startedAt = Date.now();
+
         return config;
       },
       (error) => Promise.reject(error)
     );
 
-    // Response Interceptor: Error categorization & token expiry
+    // Response Interceptor: Error categorization, safe diagnostics & token expiry
     this.client.interceptors.response.use(
-      (response: AxiosResponse) => response,
+      (response: AxiosResponse) => {
+        const startedAt = (response.config as any)?._startedAt;
+        const correlationId =
+          (response.headers?.['x-request-id'] as string) ||
+          (response.config?.headers?.['X-Request-Id'] as string) ||
+          '';
+        if (correlationId) {
+          recordSafeApiDiagnostic({
+            timestamp: new Date().toISOString(),
+            correlationId,
+            method: (response.config?.method || 'GET').toUpperCase(),
+            endpoint: response.config?.url || '',
+            statusCode: response.status,
+            latencyMs: typeof startedAt === 'number' ? Date.now() - startedAt : undefined,
+            outcome: 'SUCCESS',
+          });
+        }
+        return response;
+      },
       async (error) => {
         const originalRequest = error.config;
 
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
           originalRequest._retry = true;
           const refreshToken = await secureStorage.getRefreshToken();
 
@@ -381,7 +569,22 @@ class ApiClientService {
           }
         }
 
-        return Promise.reject(normalizeApiClientError(error, API_BASE_URL));
+        const normalized = normalizeApiClientError(error, API_BASE_URL);
+        const startedAt = (originalRequest as any)?._startedAt;
+        recordSafeApiDiagnostic({
+          timestamp: new Date().toISOString(),
+          correlationId: normalized.correlationId || '',
+          method: (originalRequest?.method || 'GET').toUpperCase(),
+          endpoint: normalized.endpoint || '',
+          statusCode: normalized.statusCode,
+          latencyMs: typeof startedAt === 'number' ? Date.now() - startedAt : undefined,
+          code: normalized.code,
+          backendCode: normalized.backendCode,
+          failureCategory: normalized.failureCategory,
+          outcome: 'ERROR',
+        });
+
+        return Promise.reject(normalized);
       }
     );
   }

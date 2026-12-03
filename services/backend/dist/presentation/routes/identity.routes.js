@@ -96,6 +96,44 @@ router.get('/face/templates', authenticate, authorizePermission('customers:read'
         next(err);
     }
 });
+// 1b. Biometric ONNX Model Readiness Endpoint (YuNet + SFace Warmup & Health)
+router.get('/face/readiness', authenticate, async (_req, res) => {
+    if (biometricInferenceService.isReady()) {
+        const snap = biometricInferenceService.getReadinessSnapshot();
+        res.status(200).json({
+            success: true,
+            ready: true,
+            status: snap.code,
+            code: snap.code,
+            models: snap.models,
+            initializedAt: snap.initializedAt,
+            message: snap.message,
+        });
+        return;
+    }
+    const snap = await biometricInferenceService.waitForReadiness(5000);
+    if (snap.ready) {
+        res.status(200).json({
+            success: true,
+            ready: true,
+            status: snap.code,
+            code: snap.code,
+            models: snap.models,
+            initializedAt: snap.initializedAt,
+            message: snap.message,
+        });
+        return;
+    }
+    res.status(503).json({
+        success: false,
+        ready: false,
+        status: snap.code,
+        code: snap.code,
+        retryable: true,
+        models: snap.models,
+        error: snap.message,
+    });
+});
 // 2. Real Neural Inference Endpoint for Mobile & Kiosk (OpenCV YuNet + SFace INT8)
 router.post('/face/detect-and-embed', authenticate, async (req, res, _next) => {
     try {

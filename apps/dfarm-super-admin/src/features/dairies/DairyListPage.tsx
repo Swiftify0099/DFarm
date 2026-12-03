@@ -44,6 +44,8 @@ export const DairyListPage: React.FC = () => {
 
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [selectedSuspendDairy, setSelectedSuspendDairy] = useState<DairyTenant | null>(null)
+  const [retryingDairyId, setRetryingDairyId] = useState<string | null>(null)
+  const [retryFeedback, setRetryFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
   const [selectedReactivateDairy, setSelectedReactivateDairy] = useState<DairyTenant | null>(null)
   const [selectedDeleteDairy, setSelectedDeleteDairy] = useState<DairyTenant | null>(null)
 
@@ -107,19 +109,29 @@ export const DairyListPage: React.FC = () => {
       key: 'database',
       header: 'Tenant Database & Health',
       render: (d) => {
-        const provStatus = d.provisioningStatus || 'READY'
-        const isFailed = provStatus === 'FAILED'
+        const provStatus = (d.provisioningStatus || 'PENDING').toUpperCase()
+        const isFailed =
+          provStatus === 'FAILED' ||
+          provStatus === 'RETRY_REQUIRED' ||
+          provStatus === 'DEPROVISION_FAILED'
         const isReady = provStatus === 'READY' || provStatus === 'ACTIVE'
         return (
           <div className="flex flex-col gap-1 text-xs">
             <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#211B18]">
               <Database className="w-3 h-3 text-[#FF6A00]" />
-              <span className="truncate max-w-[140px]" title={`dfarm_tenant_${d.code.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${d.id.slice(0, 8)}`}>
-                dfarm_tenant_{d.code.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 10)}
+              <span
+                className="truncate max-w-[140px]"
+                title={
+                  d.databaseName ||
+                  `dfarm_tenant_${d.code.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${d.id.slice(0, 8)}`
+                }
+              >
+                {d.databaseName || `dfarm_tenant_${d.code.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 10)}`}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
               <span
+                title={d.provisioningError || undefined}
                 className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
                   isFailed
                     ? 'bg-rose-100 text-rose-700'
@@ -130,9 +142,23 @@ export const DairyListPage: React.FC = () => {
               >
                 {provStatus}
               </span>
-              <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-0.5">
-                <CheckCircle className="w-2.5 h-2.5" /> Healthy
-              </span>
+              {isReady ? (
+                <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-0.5">
+                  <CheckCircle className="w-2.5 h-2.5" /> Operational
+                </span>
+              ) : isFailed ? (
+                <span
+                  title={d.provisioningError || 'Tenant setup failed'}
+                  className="text-[10px] text-rose-700 font-semibold flex items-center gap-0.5 truncate max-w-[150px]"
+                >
+                  <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                  {d.provisioningError ? d.provisioningError : 'Setup Failed'}
+                </span>
+              ) : (
+                <span className="text-[10px] text-amber-700 font-semibold flex items-center gap-0.5">
+                  <Activity className="w-2.5 h-2.5" /> Setup Pending
+                </span>
+              )}
             </div>
           </div>
         )
@@ -210,16 +236,37 @@ export const DairyListPage: React.FC = () => {
             <Eye className="w-3.5 h-3.5" />
           </button>
 
-          {d.provisioningStatus === 'FAILED' && (
+          {(d.provisioningStatus === 'FAILED' ||
+            d.provisioningStatus === 'RETRY_REQUIRED' ||
+            d.provisioningStatus === 'PENDING') && (
             <button
+              disabled={retryingDairyId === d.id}
               onClick={async () => {
+                setRetryingDairyId(d.id)
+                setRetryFeedback(null)
                 try {
-                  await apiClient.retryTenantProvisioning(d.id)
+                  const res = await apiClient.retryTenantProvisioning(d.id)
+                  setRetryFeedback({
+                    type: 'success',
+                    message: `${d.name} (${d.code}): ${res?.message || 'Tenant provisioning and center sync verified.'}`,
+                  })
                   refetch()
-                } catch {}
+                } catch (retryErr: any) {
+                  setRetryFeedback({
+                    type: 'error',
+                    message: `${d.name} (${d.code}) provisioning retry failed: ${retryErr?.message || 'Unknown error'}`,
+                  })
+                  refetch()
+                } finally {
+                  setRetryingDairyId(null)
+                }
               }}
-              className="p-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors"
-              title="Retry Tenant Database Provisioning"
+              className="p-1.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 transition-colors disabled:opacity-50"
+              title={
+                d.provisioningError
+                  ? `Retry Tenant Provisioning (${d.provisioningError})`
+                  : 'Retry Tenant Database Provisioning & Center Sync'
+              }
             >
               <Activity className="w-3.5 h-3.5" />
             </button>
@@ -278,6 +325,25 @@ export const DairyListPage: React.FC = () => {
       </div>
 
       {/* Filter and Search Bar */}
+      {retryFeedback && (
+        <div
+          className={`p-3 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
+            retryFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          <span className="font-medium break-words">{retryFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setRetryFeedback(null)}
+            className="text-[11px] font-bold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <ClayCard variant="flat" padding="sm" className="flex flex-col sm:flex-row items-center gap-3">
         <div className="flex-1 w-full">
           <ClayInput

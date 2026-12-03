@@ -20,13 +20,14 @@ import {
   ClayBadge,
   ClayHeader,
 } from '../../design-system';
-import { yuNetDetector } from '../../face-ai/yunet-detector';
-import { sFaceEmbedder } from '../../face-ai/sface-embedder';
 import { apiClient } from '../../services/api-client';
 import { useRegistration } from '../../features/registration/useRegistration';
 import {
+  clearFaceEnrollmentSessionSamples,
   createFaceEnrollmentSessionState,
   executeFaceEnrollmentRegistration,
+  REQUIRED_FACE_SAMPLES,
+  waitForBackendFaceReadiness,
 } from '../../features/registration/faceEnrollmentService';
 import { FaceOvalGuide, CameraPermissionIllustration } from '../../assets/vectors/BiometricAssets';
 
@@ -49,7 +50,9 @@ export default function FaceEnrollScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const { register, isRegistering } = useRegistration();
 
-  const [modelReady, setModelReady] = useState(false);
+  const [readinessState, setReadinessState] = useState<'checking' | 'ready' | 'loading' | 'unavailable'>('checking');
+  const [readinessError, setReadinessError] = useState<string | null>(null);
+  const [verifiedSampleCount, setVerifiedSampleCount] = useState(0);
   const [isCapturing, setIsCapturing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState('Center your face inside the oval reticle');
@@ -58,27 +61,57 @@ export default function FaceEnrollScreen() {
 
   const cameraRef = useRef<any>(null);
   const enrollmentSessionRef = useRef(createFaceEnrollmentSessionState());
+  const isMountedRef = useRef(true);
 
-  useEffect(() => {
-    // Pre-warm backend immediately when entering enrollment screen so Render instance is awake
+  const checkBackendModelReadiness = async () => {
+    setReadinessState('checking');
+    setReadinessError(null);
+    // Light health prewarm while verifying real ONNX readiness on backend
     apiClient.get('/health/live').catch(() => {});
 
-    async function loadModels() {
-      try {
-        await yuNetDetector.initialize();
-        await sFaceEmbedder.initialize();
-        setModelReady(true);
-      } catch {
-        setModelReady(true);
-      }
+    const result = await waitForBackendFaceReadiness(apiClient, {
+      maxAttempts: 2,
+      maxWaitMs: 12000,
+      baseDelayMs: 1000,
+    });
+
+    if (!isMountedRef.current) return;
+
+    if (result.ready) {
+      enrollmentSessionRef.current.readinessConfirmed = true;
+      setReadinessState('ready');
+      setReadinessError(null);
+    } else if (result.code === 'BIOMETRIC_MODEL_LOADING' || result.code === 'SERVER_WARMING_UP') {
+      enrollmentSessionRef.current.readinessConfirmed = false;
+      setReadinessState('loading');
+      setReadinessError(result.message);
+    } else {
+      enrollmentSessionRef.current.readinessConfirmed = false;
+      setReadinessState('unavailable');
+      setReadinessError(result.message);
     }
-    loadModels();
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    void checkBackendModelReadiness();
+    return () => {
+      isMountedRef.current = false;
+      clearFaceEnrollmentSessionSamples(enrollmentSessionRef.current);
+    };
   }, []);
+
+  useEffect(() => {
+    // Discard partial face samples whenever selected dairy changes
+    clearFaceEnrollmentSessionSamples(enrollmentSessionRef.current);
+    setVerifiedSampleCount(0);
+    setErrorMessage(null);
+  }, [params.dairyId]);
 
   const handleCaptureAndEnroll = async () => {
     setErrorMessage(null);
     setIsCapturing(true);
-    setProgress(10);
+    setProgress(Math.max(5, Math.round((enrollmentSessionRef.current.verifiedSamples.length / REQUIRED_FACE_SAMPLES) * 80)));
 
     try {
       const bankDetails =
@@ -105,11 +138,21 @@ export default function FaceEnrollScreen() {
           milkSupplyType: params.milkSupplyType,
           bankDetails,
         },
+        onProgressDetail: (detail) => {
+          setVerifiedSampleCount(detail.verifiedCount);
+          if (detail.phase === 'READINESS') {
+            setReadinessState('loading');
+          } else if (detail.phase !== 'COMPLETED') {
+            setReadinessState('ready');
+          }
+        },
         onStatus: (message, pct) => {
           setStatusMessage(message);
           setProgress(pct);
         },
       });
+
+      setVerifiedSampleCount(REQUIRED_FACE_SAMPLES);
 
       // Only transition on genuine server-confirmed registration + biometric success
       router.replace({
@@ -121,17 +164,30 @@ export default function FaceEnrollScreen() {
         },
       });
     } catch (err: any) {
+      setVerifiedSampleCount(enrollmentSessionRef.current.verifiedSamples.length);
+      if (err?.code === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+        setReadinessState('unavailable');
+      } else if (err?.code === 'BIOMETRIC_MODEL_LOADING' || err?.code === 'SERVER_WARMING_UP') {
+        setReadinessState('loading');
+      }
+
       const serverError =
         err?.response?.data?.error?.message ||
         err?.response?.data?.message ||
         (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null);
-      const msg =
+      const baseMsg =
         (typeof serverError === 'string' && serverError.trim()) ||
         err?.message ||
         'Face enrollment failed. Please ensure your face is well-lit and retry.';
+      const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
+      const msg = `${baseMsg}${refSuffix}`;
 
       setErrorMessage(msg);
-      setStatusMessage('Face capture failed. Please retry.');
+      setStatusMessage(
+        enrollmentSessionRef.current.verifiedSamples.length > 0
+          ? `${enrollmentSessionRef.current.verifiedSamples.length}/${REQUIRED_FACE_SAMPLES} samples saved. Tap Retry to resume.`
+          : 'Face capture failed. Please retry.'
+      );
       Alert.alert('Registration Error', msg, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Retry', onPress: () => handleCaptureAndEnroll() },
@@ -167,9 +223,32 @@ export default function FaceEnrollScreen() {
         {/* Model Status Pill */}
         <View style={styles.modelStatusRow}>
           <ClayBadge
-            label={modelReady ? 'OpenCV YuNet + SFace INT8 Active' : 'Loading Face Engine...'}
-            variant={modelReady ? 'success' : 'pending'}
+            label={
+              readinessState === 'ready'
+                ? `YuNet + SFace Active (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} verified)`
+                : readinessState === 'checking'
+                ? 'Checking Face Engine Readiness...'
+                : readinessState === 'loading'
+                ? 'Warming Up Face Models...'
+                : 'Face Engine Unavailable'
+            }
+            variant={
+              readinessState === 'ready'
+                ? 'success'
+                : readinessState === 'unavailable'
+                ? 'error'
+                : 'pending'
+            }
           />
+          {readinessState !== 'ready' && readinessState !== 'checking' && !isCapturing && (
+            <ClayButton
+              title="Retry Face Engine Check"
+              onPress={() => void checkBackendModelReadiness()}
+              variant="outline"
+              size="sm"
+              style={{ marginTop: 8 }}
+            />
+          )}
         </View>
 
         {/* Live Camera Viewport Frame with Tactile Clay Bezel */}
@@ -215,11 +294,17 @@ export default function FaceEnrollScreen() {
         </View>
 
         {/* Error Notification */}
-        {errorMessage && (
+        {(errorMessage || (readinessState === 'unavailable' && readinessError)) && (
           <View style={styles.errorContainer}>
-            <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
+            <Text style={styles.errorText}>
+              ⚠️ {errorMessage || readinessError}
+            </Text>
             <ClayButton
-              title="Retry Face Capture"
+              title={
+                verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
+                  ? `Resume Face Capture (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
+                  : 'Retry Face Capture'
+              }
               onPress={handleCaptureAndEnroll}
               variant="outline"
               size="sm"
@@ -272,8 +357,10 @@ export default function FaceEnrollScreen() {
                 ? 'Processing Biometrics...'
                 : !permission?.granted
                 ? 'Grant Camera Access'
-                : !modelReady
-                ? 'Loading Face Engine...'
+                : verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
+                ? `Resume Capture (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
+                : readinessState === 'checking' || readinessState === 'loading'
+                ? 'Capture & Submit (Wait for Engine)'
                 : 'Capture & Submit Registration'
             }
             onPress={
