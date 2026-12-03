@@ -4,6 +4,8 @@ import type { AuthenticatedUser } from '../../presentation/middleware/authentica
 import { db } from '../database/PostgresPool.js';
 import { validateKeyEntropyAndByteLength } from '../../config/env.js';
 
+export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse';
+
 export interface SseTicketClaims {
   jti: string;
   userId: string;
@@ -13,7 +15,7 @@ export interface SseTicketClaims {
   actorType: 'STAFF' | 'CUSTOMER';
   fullName?: string;
   purpose: 'SSE_STREAM';
-  aud: 'dairy-admin-sse';
+  aud: SseTicketAudience;
   iat: number;
   exp: number;
 }
@@ -112,9 +114,13 @@ export class SseTicketService {
 
   /**
    * Issues a short-lived (default 30s), purpose-specific SSE ticket.
-   * Scoped strictly to the authenticated user, tenant, role, and SSE streaming purpose.
+   * Scoped strictly to the authenticated user, tenant, role, audience, and SSE streaming purpose.
    */
-  public issueTicket(user: AuthenticatedUser, ttlSeconds = 30): string {
+  public issueTicket(
+    user: AuthenticatedUser,
+    ttlSeconds = 30,
+    audience: SseTicketAudience = 'dairy-admin-sse'
+  ): string {
     const now = Math.floor(Date.now() / 1000);
     const jti = crypto.randomUUID();
     const header = { alg: 'HS256', typ: 'SSE-TICKET' };
@@ -128,7 +134,7 @@ export class SseTicketService {
       actorType: user.actorType || 'STAFF',
       fullName: user.fullName,
       purpose: 'SSE_STREAM',
-      aud: 'dairy-admin-sse',
+      aud: audience,
       iat: now,
       exp: now + ttlSeconds,
     };
@@ -150,7 +156,10 @@ export class SseTicketService {
    * Two independent backend instances cannot accept the same ticket concurrently.
    * Restarting a backend node does NOT restore validity within its validity window.
    */
-  public async verifyAndConsumeTicket(ticketStr: string): Promise<AuthenticatedUser> {
+  public async verifyAndConsumeTicket(
+    ticketStr: string,
+    expectedAudience: SseTicketAudience = 'dairy-admin-sse'
+  ): Promise<AuthenticatedUser> {
     if (!ticketStr || typeof ticketStr !== 'string') {
       throw new UnauthorizedError('SSE ticket is required');
     }
@@ -199,8 +208,8 @@ export class SseTicketService {
     }
 
     // Audience check
-    if (payload.aud !== 'dairy-admin-sse') {
-      throw new ForbiddenError('Invalid token audience: not intended for dairy admin SSE');
+    if (payload.aud !== expectedAudience) {
+      throw new ForbiddenError(`Invalid token audience: expected '${expectedAudience}'`);
     }
 
     // 1. Local memory pre-check

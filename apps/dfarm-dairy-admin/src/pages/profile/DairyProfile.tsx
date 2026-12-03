@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
@@ -52,43 +52,39 @@ export const DairyProfilePage: React.FC = () => {
     enabled: Boolean(dairyId),
   })
 
-  // Profile / Timezone State
-  const [dairyNameInput, setDairyNameInput] = useState('')
-  const [phoneInput, setPhoneInput] = useState('')
-  const [emailInput, setEmailInput] = useState('')
-  const [tzInput, setTzInput] = useState(timezone || 'Asia/Kolkata')
+  // Profile / Timezone Draft Overrides (derived from server profile until edited)
+  const [dairyNameDraft, setDairyNameDraft] = useState<string | null>(null)
+  const [phoneDraft, setPhoneDraft] = useState<string | null>(null)
+  const [emailDraft, setEmailDraft] = useState<string | null>(null)
+  const [tzDraft, setTzDraft] = useState<string | null>(null)
 
-  useEffect(() => {
-    setDairyNameInput(liveProfile?.name || user?.dairyName || '')
-    setPhoneInput(liveProfile?.contact?.businessPhone || user?.mobileNumber || '')
-    setEmailInput(liveProfile?.contact?.businessEmail || '')
-    setTzInput(liveProfile?.timezone || user?.timezone || 'Asia/Kolkata')
-  }, [liveProfile, user])
+  const dairyNameInput = dairyNameDraft ?? liveProfile?.name ?? user?.dairyName ?? ''
+  const phoneInput = phoneDraft ?? liveProfile?.contact?.businessPhone ?? user?.mobileNumber ?? ''
+  const emailInput = emailDraft ?? liveProfile?.contact?.businessEmail ?? ''
+  const tzInput = tzDraft ?? liveProfile?.timezone ?? user?.timezone ?? 'Asia/Kolkata'
 
-  // SNF Formula State
-  const [formulaName, setFormulaName] = useState('Standard Richmond Modified (IS 10083)')
-  const [clrDivisor, setClrDivisor] = useState('4.0')
-  const [fatCoeff, setFatCoeff] = useState('0.21')
-  const [constOffset, setConstOffset] = useState('0.36')
-  const [enableTempCorr, setEnableTempCorr] = useState(false)
-  const [refTempC, setRefTempC] = useState('27.0')
-  const [tempCorrPerC, setTempCorrPerC] = useState('0.2')
-  const [minValidClr, setMinValidClr] = useState('18.0')
-  const [maxValidClr, setMaxValidClr] = useState('38.0')
+  // SNF Formula Draft Overrides
+  const [snfDrafts, setSnfDrafts] = useState<{
+    formulaName?: string
+    clrDivisor?: string
+    fatCoeff?: string
+    constOffset?: string
+    enableTempCorr?: boolean
+    refTempC?: string
+    tempCorrPerC?: string
+    minValidClr?: string
+    maxValidClr?: string
+  }>({})
 
-  useEffect(() => {
-    if (snfData?.active) {
-      setFormulaName(snfData.active.formulaName || 'Standard Richmond Modified')
-      setClrDivisor(String(snfData.active.clrDivisor ?? 4.0))
-      setFatCoeff(String(snfData.active.fatCoefficient ?? 0.21))
-      setConstOffset(String(snfData.active.constantOffset ?? 0.36))
-      setEnableTempCorr(Boolean(snfData.active.enableTempCorrection))
-      setRefTempC(String(snfData.active.referenceTempC ?? 27.0))
-      setTempCorrPerC(String(snfData.active.tempCorrectionPerC ?? 0.2))
-      setMinValidClr(String(snfData.active.minValidClr ?? 18.0))
-      setMaxValidClr(String(snfData.active.maxValidClr ?? 38.0))
-    }
-  }, [snfData])
+  const formulaName = snfDrafts.formulaName ?? snfData?.active?.formulaName ?? 'Standard Richmond Modified (IS 10083)'
+  const clrDivisor = snfDrafts.clrDivisor ?? String(snfData?.active?.clrDivisor ?? 4.0)
+  const fatCoeff = snfDrafts.fatCoeff ?? String(snfData?.active?.fatCoefficient ?? 0.21)
+  const constOffset = snfDrafts.constOffset ?? String(snfData?.active?.constantOffset ?? 0.36)
+  const enableTempCorr = snfDrafts.enableTempCorr ?? Boolean(snfData?.active?.enableTempCorrection ?? false)
+  const refTempC = snfDrafts.refTempC ?? String(snfData?.active?.referenceTempC ?? 27.0)
+  const tempCorrPerC = snfDrafts.tempCorrPerC ?? String(snfData?.active?.tempCorrectionPerC ?? 0.2)
+  const minValidClr = snfDrafts.minValidClr ?? String(snfData?.active?.minValidClr ?? 18.0)
+  const maxValidClr = snfDrafts.maxValidClr ?? String(snfData?.active?.maxValidClr ?? 38.0)
 
   // Sales Rate State
   const [saleCategory, setSaleCategory] = useState<'COW' | 'BUFFALO'>('COW')
@@ -105,8 +101,12 @@ export const DairyProfilePage: React.FC = () => {
         timezone: tzInput,
       }),
     onSuccess: async () => {
-      queryClient.invalidateQueries({ queryKey: ['dairyProfileConfig', dairyId] })
+      await queryClient.invalidateQueries({ queryKey: ['dairyProfileConfig', dairyId] })
       await refreshSession()
+      setDairyNameDraft(null)
+      setPhoneDraft(null)
+      setEmailDraft(null)
+      setTzDraft(null)
       setNotice({ type: 'success', message: `Dairy profile and timezone (${tzInput}) persisted across control-plane and tenant databases.` })
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Failed saving dairy config' }),
@@ -125,8 +125,9 @@ export const DairyProfilePage: React.FC = () => {
         minValidClr: Number(minValidClr),
         maxValidClr: Number(maxValidClr),
       }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['dairySnfFormula', dairyId] })
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['dairySnfFormula', dairyId] })
+      setSnfDrafts({})
       setNotice({ type: 'success', message: 'SNF derivation formula updated cleanly. Kiosks will sync on next handshake.' })
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Failed updating SNF formula' }),
@@ -237,12 +238,12 @@ export const DairyProfilePage: React.FC = () => {
               }}
               className="space-y-4"
             >
-              <ClayInput label="Dairy Cooperative Name" value={dairyNameInput} onChange={(e) => setDairyNameInput(e.target.value)} required />
+              <ClayInput label="Dairy Cooperative Name" value={dairyNameInput} onChange={(e) => setDairyNameDraft(e.target.value)} required />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <ClayInput label="Business Phone" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} />
-                <ClayInput label="Business Email" type="email" value={emailInput} onChange={(e) => setEmailInput(e.target.value)} />
+                <ClayInput label="Business Phone" value={phoneInput} onChange={(e) => setPhoneDraft(e.target.value)} />
+                <ClayInput label="Business Email" type="email" value={emailInput} onChange={(e) => setEmailDraft(e.target.value)} />
               </div>
-              <ClaySelect label="Authoritative Operational Timezone *" value={tzInput} onChange={(e) => setTzInput(e.target.value)} options={TIMEZONE_OPTIONS} />
+              <ClaySelect label="Authoritative Operational Timezone *" value={tzInput} onChange={(e) => setTzDraft(e.target.value)} options={TIMEZONE_OPTIONS} />
               <div className="flex justify-end pt-2">
                 <ClayButton type="submit" variant="primary" size="md" isLoading={updateProfileMutation.isPending} leftIcon={<Save size={15} />}>
                   Save Profile & Timezone
@@ -267,20 +268,20 @@ export const DairyProfilePage: React.FC = () => {
               }}
               className="space-y-4 text-xs"
             >
-              <ClayInput label="Formula Title" value={formulaName} onChange={(e) => setFormulaName(e.target.value)} required />
+              <ClayInput label="Formula Title" value={formulaName} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, formulaName: e.target.value }))} required />
               <div className="grid grid-cols-3 gap-3">
-                <ClayInput label="CLR Divisor" type="number" step="0.01" value={clrDivisor} onChange={(e) => setClrDivisor(e.target.value)} required />
-                <ClayInput label="Fat Coefficient" type="number" step="0.01" value={fatCoeff} onChange={(e) => setFatCoeff(e.target.value)} required />
-                <ClayInput label="Constant Offset" type="number" step="0.01" value={constOffset} onChange={(e) => setConstOffset(e.target.value)} required />
+                <ClayInput label="CLR Divisor" type="number" step="0.01" value={clrDivisor} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, clrDivisor: e.target.value }))} required />
+                <ClayInput label="Fat Coefficient" type="number" step="0.01" value={fatCoeff} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, fatCoeff: e.target.value }))} required />
+                <ClayInput label="Constant Offset" type="number" step="0.01" value={constOffset} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, constOffset: e.target.value }))} required />
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <ClayInput label="Min Valid CLR" type="number" step="0.5" value={minValidClr} onChange={(e) => setMinValidClr(e.target.value)} />
-                <ClayInput label="Max Valid CLR" type="number" step="0.5" value={maxValidClr} onChange={(e) => setMaxValidClr(e.target.value)} />
-                <ClayInput label="Ref Temp (°C)" type="number" step="0.5" value={refTempC} onChange={(e) => setRefTempC(e.target.value)} />
-                <ClayInput label="Temp Corr / °C" type="number" step="0.05" value={tempCorrPerC} onChange={(e) => setTempCorrPerC(e.target.value)} />
+                <ClayInput label="Min Valid CLR" type="number" step="0.5" value={minValidClr} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, minValidClr: e.target.value }))} />
+                <ClayInput label="Max Valid CLR" type="number" step="0.5" value={maxValidClr} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, maxValidClr: e.target.value }))} />
+                <ClayInput label="Ref Temp (°C)" type="number" step="0.5" value={refTempC} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, refTempC: e.target.value }))} />
+                <ClayInput label="Temp Corr / °C" type="number" step="0.05" value={tempCorrPerC} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, tempCorrPerC: e.target.value }))} />
               </div>
               <label className="flex items-center gap-2 font-semibold text-[#211B18] cursor-pointer">
-                <input type="checkbox" checked={enableTempCorr} onChange={(e) => setEnableTempCorr(e.target.checked)} />
+                <input type="checkbox" checked={enableTempCorr} onChange={(e) => setSnfDrafts((prev) => ({ ...prev, enableTempCorr: e.target.checked }))} />
                 <span>Apply temperature compensation when thermometer reading is present</span>
               </label>
               <div className="p-3 rounded-xl bg-[#FFF5EE] border border-[#FFE9DC] font-mono text-xs text-[#211B18]">

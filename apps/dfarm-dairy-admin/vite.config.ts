@@ -9,6 +9,63 @@ import { fileURLToPath } from 'url'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
+const MAX_INLINED_CSS_BYTES = 100 * 1024
+
+/**
+ * Inlines the compiled stylesheet directly into dist/index.html when compact
+ * so initial login render is never blocked by an external CSS network round-trip.
+ * Compliant with strict CSP (`style-src 'self' 'unsafe-inline'`, `script-src 'self'`).
+ */
+function inlineCriticalCssPlugin(): Plugin {
+  return {
+    name: 'dfarm-inline-critical-css',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const htmlAsset = bundle['index.html']
+      if (!htmlAsset || htmlAsset.type !== 'asset') return
+
+      let html =
+        typeof htmlAsset.source === 'string'
+          ? htmlAsset.source
+          : Buffer.from(htmlAsset.source).toString('utf-8')
+
+      const cssLinkRegex = /<link\s+rel="stylesheet"[^>]*href="([^"]+\.css)"[^>]*>\s*/gi
+      const inlinedStyles: string[] = []
+      const removedCssKeys: string[] = []
+
+      html = html.replace(cssLinkRegex, (fullTag, href: string) => {
+        const assetKey = href.replace(/^\/+/, '')
+        const cssAsset = bundle[assetKey]
+        if (!cssAsset || cssAsset.type !== 'asset') return fullTag
+
+        const cssText =
+          typeof cssAsset.source === 'string'
+            ? cssAsset.source
+            : Buffer.from(cssAsset.source).toString('utf-8')
+
+        if (Buffer.byteLength(cssText, 'utf-8') > MAX_INLINED_CSS_BYTES) {
+          return fullTag
+        }
+
+        const safeCss = cssText.replace(/<\/style/gi, '<\\/style')
+        inlinedStyles.push(`<style data-inlined-critical-css>${safeCss}</style>`)
+        removedCssKeys.push(assetKey)
+        return ''
+      })
+
+      if (inlinedStyles.length > 0) {
+        html = html.replace(/<style\s+data-critical-shell>[\s\S]*?<\/style>\s*/i, '')
+        html = html.replace('</head>', `    ${inlinedStyles.join('\n    ')}\n  </head>`)
+        htmlAsset.source = html
+        for (const key of removedCssKeys) {
+          delete bundle[key]
+        }
+      }
+    },
+  }
+}
+
 function cloudflareSpaFallbackPlugin(): Plugin {
   return {
     name: 'cloudflare-spa-fallback',
@@ -22,9 +79,17 @@ function cloudflareSpaFallbackPlugin(): Plugin {
   }
 }
 
+const rootReactDir = path.resolve(__dirname, '../../node_modules/react')
+const localReactDir = path.resolve(__dirname, './node_modules/react')
+const resolvedReactDir = fs.existsSync(rootReactDir) ? rootReactDir : localReactDir
+
+const rootReactDomDir = path.resolve(__dirname, '../../node_modules/react-dom')
+const localReactDomDir = path.resolve(__dirname, './node_modules/react-dom')
+const resolvedReactDomDir = fs.existsSync(rootReactDomDir) ? rootReactDomDir : localReactDomDir
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [cloudflareSpaFallbackPlugin(), react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), inlineCriticalCssPlugin(), cloudflareSpaFallbackPlugin()],
   server: {
     port: 5174,
     proxy: {
@@ -35,9 +100,13 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+      { find: /^react$/, replacement: resolvedReactDir },
+      { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
+      { find: /^react-dom$/, replacement: resolvedReactDomDir },
+      { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
+    ],
     dedupe: ['react', 'react-dom', 'react-dom/client'],
   },
   optimizeDeps: {
@@ -54,19 +123,16 @@ export default defineConfig({
       output: {
         manualChunks: (id: string) => {
           if (id.includes('node_modules')) {
-            if (id.includes('react') || id.includes('react-dom') || id.includes('react-router')) {
+            if (
+              /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/.test(
+                id
+              )
+            ) {
               return 'vendor-react'
             }
             if (id.includes('@tanstack')) {
               return 'vendor-query'
             }
-            if (id.includes('recharts') || id.includes('d3-') || id.includes('victory')) {
-              return 'vendor-charts'
-            }
-            if (id.includes('zod') || id.includes('react-hook-form') || id.includes('@hookform')) {
-              return 'vendor-forms'
-            }
-            return 'vendor'
           }
         },
       },
@@ -76,5 +142,10 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    server: {
+      deps: {
+        inline: [/react/],
+      },
+    },
   },
 } as any)

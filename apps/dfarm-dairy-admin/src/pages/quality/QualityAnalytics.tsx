@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
 import type { MilkQualityReading } from '@/types'
@@ -10,7 +10,6 @@ import {
   Column,
 } from '@/components/ui'
 import { QualityAnalyzerVisual, CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { Activity, AlertTriangle, CheckCircle2, Thermometer, Shield } from 'lucide-react'
 import {
   LineChart,
   Line,
@@ -20,8 +19,6 @@ import {
   Tooltip,
   Legend,
   ResponsiveContainer,
-  ScatterChart,
-  Scatter,
 } from 'recharts'
 
 export const QualityAnalytics: React.FC = () => {
@@ -32,21 +29,27 @@ export const QualityAnalytics: React.FC = () => {
     queryFn: () => api.quality.getReadings(),
   })
 
-  const filteredReadings = readings.filter(
-    (r) => filterCat === 'ALL' || r.category === filterCat
+  const filteredReadings = useMemo(
+    () => readings.filter((r) => filterCat === 'ALL' || r.category === filterCat),
+    [readings, filterCat]
   )
 
   // Chart data points directly from real readings
-  const chartData = readings.map((r) => ({
-    time: new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    fat: r.fat,
-    snf: r.snf,
-    clr: r.clrDensity,
-    category: r.category,
-    customer: r.customerName,
-  }))
+  const chartData = useMemo(
+    () =>
+      readings.map((r) => ({
+        time: new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        fat: r.fat,
+        snf: r.snf,
+        clr: r.clrDensity,
+        category: r.category,
+        customer: r.customerName,
+      })),
+    [readings]
+  )
 
-  const columns: Column<MilkQualityReading>[] = [
+  const columns = useMemo<Column<MilkQualityReading>[]>(
+    () => [
     {
       key: 'timestamp',
       header: 'Time / Shift',
@@ -111,7 +114,9 @@ export const QualityAnalytics: React.FC = () => {
         </ClayBadge>
       ),
     },
-  ]
+  ],
+  []
+)
 
   return (
     <div className="space-y-6 text-left">

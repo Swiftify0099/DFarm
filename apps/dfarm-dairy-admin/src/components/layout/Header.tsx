@@ -1,7 +1,7 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo, useCallback } from 'react'
 import { useAuth } from '@/context/AuthContext'
 import { DfarmLogo } from '@/assets/illustrations'
-import { Bell, LogOut, Shield, Wifi, WifiOff, User } from 'lucide-react'
+import { Bell, LogOut, Shield, Wifi, WifiOff } from 'lucide-react'
 import { ClayBadge } from '@/components/ui'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
@@ -11,24 +11,42 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
-  const { user, logout, timezone, serverBusinessDate } = useAuth()
+  const { user, logout, timezone, serverBusinessDate, isAuthenticated } = useAuth()
   const [showNotifications, setShowNotifications] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
 
+  const enabled = isAuthenticated && Boolean(user?.dairyId)
+
   const { data: notifications = [] } = useQuery({
-    queryKey: ['notifications'],
+    queryKey: ['notifications', user?.dairyId],
     queryFn: () => api.notifications.getAll(),
+    enabled,
     refetchInterval: 15000,
   })
 
   const { data: devices = [] } = useQuery({
-    queryKey: ['devices'],
+    queryKey: ['devices', user?.dairyId],
     queryFn: () => api.devices.getAll(),
+    enabled,
     refetchInterval: 15000,
   })
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length
-  const offlineDevices = devices.filter((d) => d.status === 'OFFLINE')
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  )
+  const offlineDevices = useMemo(
+    () => devices.filter((d) => d.status === 'OFFLINE'),
+    [devices]
+  )
+
+  const toggleNotifications = useCallback(() => {
+    setShowNotifications((prev) => !prev)
+  }, [])
+
+  const toggleUserMenu = useCallback(() => {
+    setShowUserMenu((prev) => !prev)
+  }, [])
 
   return (
     <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 sm:px-6 bg-white/90 backdrop-blur-md border-b border-[#F1E7E0] shadow-xs">
@@ -85,7 +103,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
         {/* Notifications Bell */}
         <div className="relative">
           <button
-            onClick={() => setShowNotifications(!showNotifications)}
+            onClick={toggleNotifications}
             className="relative p-2 rounded-xl text-[#817A75] hover:text-[#211B18] hover:bg-[#FFF5EE] transition-colors cursor-pointer"
           >
             <Bell size={20} />
@@ -123,7 +141,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
         {/* User Profile Dropdown */}
         <div className="relative">
           <button
-            onClick={() => setShowUserMenu(!showUserMenu)}
+            onClick={toggleUserMenu}
             className="flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border border-[#F1E7E0] hover:bg-[#FFF5EE] transition-colors cursor-pointer"
           >
             <div className="w-8 h-8 rounded-lg bg-[#FFE9DC] text-[#FF6A00] flex items-center justify-center font-bold text-xs">

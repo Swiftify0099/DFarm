@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { HmacJwtTokenService } from '../../infrastructure/security/HmacJwtTokenService.js';
 import { UnauthorizedError, ForbiddenError, DomainError } from '../../domain/errors/index.js';
-import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
+import { sseTicketService, type SseTicketAudience } from '../../infrastructure/security/SseTicketService.js';
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../infrastructure/security/AccountAuthorityService.js';
 import { permissionService } from '../../application/services/PermissionService.js';
@@ -139,18 +139,34 @@ export async function optionalAuthenticate(req: Request, _res: Response, next: N
   next();
 }
 
-/**
- * Dedicated authentication middleware for SSE streaming endpoints (/dairy-admin/events).
- * Rejects raw access tokens in URL query strings (400/401).
- */
-export async function authenticateSseStream(req: Request, res: Response, next: NextFunction): Promise<void> {
+const DAIRY_ADMIN_SSE_ROLES = [
+  'PRIMARY_DAIRY_ADMIN',
+  'DAIRY_ADMIN',
+  'SUPER_ADMIN',
+  'DAIRY_OWNER',
+  'BRANCH_MANAGER',
+  'CENTER_MANAGER',
+] as const;
+
+const SUPER_ADMIN_SSE_ROLES = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'] as const;
+
+async function authenticateSseRequest(
+  req: Request,
+  res: Response,
+  options: {
+    expectedAudience: SseTicketAudience;
+    allowedRoles: readonly string[];
+    requireStaffActor?: boolean;
+    streamLabel: string;
+  }
+): Promise<AuthenticatedUser | null> {
   if (req.query.token) {
     res.status(400).json({
       success: false,
       errorCode: 'EXPOSED_QUERY_TOKEN_FORBIDDEN',
       error: 'Long-lived access tokens are strictly forbidden in URL query parameters. Use an SSE ticket or Authorization header.',
     });
-    return;
+    return null;
   }
 
   const authHeader = req.headers.authorization || (req.headers['x-access-token'] as string);
@@ -163,7 +179,7 @@ export async function authenticateSseStream(req: Request, res: Response, next: N
       const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
       user = await resolveVerifiedPresentationUser(token);
     } else if (ticketQuery) {
-      user = await sseTicketService.verifyAndConsumeTicket(ticketQuery);
+      user = await sseTicketService.verifyAndConsumeTicket(ticketQuery, options.expectedAudience);
     } else {
       throw new UnauthorizedError('Authentication token or SSE ticket required');
     }
@@ -174,34 +190,63 @@ export async function authenticateSseStream(req: Request, res: Response, next: N
         errorCode: err.code || 'AUTH_DB_UNAVAILABLE',
         error: err.message,
       });
-      return;
+      return null;
     }
     if (err instanceof ForbiddenError) {
       res.status(403).json({ success: false, errorCode: err.code || 'FORBIDDEN', error: err.message });
-      return;
+      return null;
     }
     res.status(401).json({ success: false, errorCode: err?.code || 'UNAUTHORIZED', error: err?.message || 'Unauthorized' });
-    return;
+    return null;
   }
 
-  const allowedAdminRoles = [
-    'PRIMARY_DAIRY_ADMIN',
-    'DAIRY_ADMIN',
-    'SUPER_ADMIN',
-    'DAIRY_OWNER',
-    'BRANCH_MANAGER',
-    'CENTER_MANAGER',
-  ];
-
-  if (!allowedAdminRoles.includes(user.role)) {
+  const normalizedRole = (user.role || '').toUpperCase();
+  if (
+    (options.requireStaffActor && user.actorType !== 'STAFF') ||
+    !options.allowedRoles.includes(normalizedRole)
+  ) {
     res.status(403).json({
       success: false,
       errorCode: 'ROLE_UNAUTHORIZED',
-      error: `Role '${user.role}' is not authorized for dairy admin SSE streaming.`,
+      error: `Role '${user.role}' is not authorized for ${options.streamLabel}.`,
     });
-    return;
+    return null;
   }
 
+  return user;
+}
+
+/**
+ * Dedicated authentication middleware for Dairy Admin SSE streaming endpoints (/dairy-admin/events).
+ * Rejects raw access tokens in URL query strings (400/401).
+ */
+export async function authenticateSseStream(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const user = await authenticateSseRequest(req, res, {
+    expectedAudience: 'dairy-admin-sse',
+    allowedRoles: DAIRY_ADMIN_SSE_ROLES,
+    streamLabel: 'dairy admin SSE streaming',
+  });
+  if (!user) return;
+  req.user = user;
+  next();
+}
+
+/**
+ * Dedicated authentication middleware for Super Admin SSE streaming endpoints (/super-admin/events).
+ * Rejects raw access tokens in URL query strings and enforces platform staff roles + super-admin-sse audience.
+ */
+export async function authenticateSuperAdminSseStream(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const user = await authenticateSseRequest(req, res, {
+    expectedAudience: 'super-admin-sse',
+    allowedRoles: SUPER_ADMIN_SSE_ROLES,
+    requireStaffActor: true,
+    streamLabel: 'super admin SSE streaming',
+  });
+  if (!user) return;
   req.user = user;
   next();
 }

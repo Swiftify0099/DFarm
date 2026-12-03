@@ -13,6 +13,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
+import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 const router = Router();
@@ -524,6 +525,15 @@ router.post('/invitations/activate', async (req, res, next) => {
             logger.warn({ dairyId: invitation.dairyId, error: syncErr?.message }, 'Tenant user activation mirror skipped cleanly');
         }
         logger.info({ dairyId: invitation.dairyId, adminId: invitation.adminId }, 'Primary Dairy Admin account activated successfully');
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_ACTIVATED',
+            entityId: invitation.dairyId,
+            payload: {
+                dairyId: invitation.dairyId,
+                status: 'active',
+                primaryAdminActivated: true,
+            },
+        });
         res.json({
             success: true,
             message: 'Primary Dairy Admin account activated successfully! You can now log in to the Dairy Admin Portal.',
@@ -875,6 +885,11 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
             // Control-plane persistence already succeeded cleanly
         }
         const refreshed = await queryDairyDirectory(`WHERE o.id = $1 LIMIT 1;`, [dairyId]);
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_UPDATED',
+            entityId: dairyId,
+            payload: { dairyId },
+        });
         res.json({
             success: true,
             data: refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone },
@@ -1310,6 +1325,15 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             createdAt: now,
             updatedAt: now,
         };
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_CREATED',
+            entityId: orgId,
+            payload: {
+                dairyId: orgId,
+                status: dairyRecord.status,
+                primaryAdminActivated: false,
+            },
+        });
         res.status(201).json({
             success: true,
             data: {
@@ -1450,6 +1474,11 @@ router.patch('/:id/location', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY
         catch (syncErr) {
             logger.warn({ dairyId, error: syncErr?.message }, 'Tenant center location propagation skipped');
         }
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_UPDATED',
+            entityId: dairyId,
+            payload: { dairyId },
+        });
         res.json({
             success: true,
             message: 'Dairy location updated successfully across platform directory and collection centers.',
@@ -1506,6 +1535,11 @@ router.post('/:id/suspend', authenticate, authorizeRoles('SUPER_ADMIN'), async (
             });
         }
         catch { }
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_SUSPENDED',
+            entityId: dairyId,
+            payload: { id: dairyId, dairyId, status: 'suspended' },
+        });
         res.json({
             success: true,
             message: 'Dairy tenant suspended successfully.',
@@ -1551,6 +1585,11 @@ router.post('/:id/reactivate', authenticate, authorizeRoles('SUPER_ADMIN'), asyn
             });
         }
         catch { }
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_REACTIVATED',
+            entityId: dairyId,
+            payload: { id: dairyId, dairyId, status: 'active' },
+        });
         res.json({
             success: true,
             message: 'Dairy tenant reactivated successfully.',
@@ -1690,6 +1729,11 @@ const deprovisionDairyHandler = async (req, res, next) => {
             return;
         }
         const result = await tenantDbManager.deprovisionTenantDatabase(dairyId, { force: true });
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'DAIRY_DEPROVISIONED',
+            entityId: dairyId,
+            payload: { dairyId },
+        });
         res.json({
             success: true,
             message: `Dairy '${org.name}' (${org.code}) and physical database successfully deprovisioned.`,

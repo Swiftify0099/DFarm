@@ -1,7 +1,7 @@
 // DFarm Dairy Admin Web — Authentication Context
 // Manages Dairy Admin operator session, permissions, and tenant binding
 
-import React, { createContext, useContext, useState, useEffect } from 'react'
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import type { DairyAdminUser, DairyAmcEntitlement, Permission } from '@/types'
 import { api } from '@/api'
 
@@ -44,82 +44,106 @@ const PERMISSION_ALIASES: Record<string, string[]> = {
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<DairyAdminUser | null>(null)
-  const [amcEntitlement, setAmcEntitlement] = useState<DairyAmcEntitlement | null>(null)
+  const [user, setUser] = useState<DairyAdminUser | null>(() => api.auth.getCurrentUser())
+  const [amcEntitlement, setAmcEntitlement] = useState<DairyAmcEntitlement | null>(
+    () => api.auth.getCurrentUser()?.amcEntitlement ?? null
+  )
   const [serverBusinessDate, setServerBusinessDate] = useState<string | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const [isLoading] = useState(false)
 
-  const refreshSession = async () => {
+  const refreshSession = useCallback(async () => {
     const live = await api.auth.getMe()
     if (live) {
       setUser(live)
       if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
       if (live.businessDate) setServerBusinessDate(live.businessDate)
     }
-  }
+  }, [])
 
   useEffect(() => {
     const storedUser = api.auth.getCurrentUser()
-    if (storedUser) {
-      setUser(storedUser)
-      if (storedUser.amcEntitlement) setAmcEntitlement(storedUser.amcEntitlement)
-      refreshSession().catch(() => {
+    if (!storedUser) return
+
+    let isMounted = true
+    api.auth
+      .getMe()
+      .then((live) => {
+        if (!isMounted || !live) return
+        setUser(live)
+        if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
+        if (live.businessDate) setServerBusinessDate(live.businessDate)
+      })
+      .catch(() => {
         // Ignored, fallback to stored session or prompt re-login on 401
       })
+
+    return () => {
+      isMounted = false
     }
-    setIsLoading(false)
   }, [])
 
-  const sendOtp = async (mobile: string) => {
+  const sendOtp = useCallback(async (mobile: string) => {
     return api.auth.sendOtp(mobile)
-  }
+  }, [])
 
-  const loginWithOtp = async (mobile: string, otp: string) => {
+  const loginWithOtp = useCallback(async (mobile: string, otp: string) => {
     const authenticatedUser = await api.auth.verifyOtp(mobile, otp)
     setUser(authenticatedUser)
     if (authenticatedUser.amcEntitlement) {
       setAmcEntitlement(authenticatedUser.amcEntitlement)
     }
     return authenticatedUser
-  }
+  }, [])
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     await api.auth.logout()
     setUser(null)
     setAmcEntitlement(null)
     setServerBusinessDate(null)
-  }
+  }, [])
 
-  const hasPermission = (permission: Permission): boolean => {
-    if (!user) return false
-    const perms = Array.isArray(user.permissions) ? user.permissions : []
-    if (perms.includes(permission)) return true
-    const aliases = PERMISSION_ALIASES[permission]
-    if (aliases && aliases.some((a) => perms.includes(a as Permission))) {
-      return true
-    }
-    return false
-  }
-
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        amcEntitlement,
-        timezone: user?.timezone || 'Asia/Kolkata',
-        serverBusinessDate,
-        isAuthenticated: !!user,
-        isLoading,
-        sendOtp,
-        loginWithOtp,
-        logout,
-        hasPermission,
-        refreshSession,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const hasPermission = useCallback(
+    (permission: Permission): boolean => {
+      if (!user) return false
+      const perms = Array.isArray(user.permissions) ? user.permissions : []
+      if (perms.includes(permission)) return true
+      const aliases = PERMISSION_ALIASES[permission]
+      if (aliases && aliases.some((a) => perms.includes(a as Permission))) {
+        return true
+      }
+      return false
+    },
+    [user]
   )
+
+  const value = useMemo<AuthContextType>(
+    () => ({
+      user,
+      amcEntitlement,
+      timezone: user?.timezone || 'Asia/Kolkata',
+      serverBusinessDate,
+      isAuthenticated: !!user,
+      isLoading,
+      sendOtp,
+      loginWithOtp,
+      logout,
+      hasPermission,
+      refreshSession,
+    }),
+    [
+      user,
+      amcEntitlement,
+      serverBusinessDate,
+      isLoading,
+      sendOtp,
+      loginWithOtp,
+      logout,
+      hasPermission,
+      refreshSession,
+    ]
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export const useAuth = () => {

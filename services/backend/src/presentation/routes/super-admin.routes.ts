@@ -1,6 +1,13 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
-import { optionalAuthenticate } from '../middleware/authenticate.js';
+import {
+  authenticate,
+  authenticateSuperAdminSseStream,
+  optionalAuthenticate,
+} from '../middleware/authenticate.js';
+import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
+import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
+import { isOriginAllowed } from '../../config/cors.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { AmcPlanPolicySchema } from '@dfarm/shared-validation';
 
@@ -57,6 +64,74 @@ export function requireSuperAdminRole(req: Request, res: Response, next: NextFun
   }
   next();
 }
+
+// ============================================================================
+// 0. Super Admin Realtime SSE Event Stream & Ticket Issuance
+// Endpoint: POST /api/v1/super-admin/events/ticket
+// Endpoint: GET /api/v1/super-admin/events
+// ============================================================================
+// Registered prior to optionalAuthenticate so EventSource connections using short-lived
+// single-use SSE tickets are validated strictly by authenticateSuperAdminSseStream.
+router.post(
+  '/events/ticket',
+  authenticate,
+  requirePlatformStaffRole,
+  (req: Request, res: Response): void => {
+    const ticket = sseTicketService.issueTicket(req.user!, 30, 'super-admin-sse');
+    res.json({
+      success: true,
+      ticket,
+      expiresInSeconds: 30,
+      data: {
+        ticket,
+        expiresInSeconds: 30,
+      },
+    });
+  }
+);
+
+router.get(
+  '/events',
+  authenticateSuperAdminSseStream,
+  (req: Request, res: Response): void => {
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin && !isOriginAllowed(requestOrigin)) {
+      res.status(403).json({
+        success: false,
+        errorCode: 'CORS_ORIGIN_FORBIDDEN',
+        error: 'Origin is not allowed by CORS policy',
+      });
+      return;
+    }
+
+    const sseHeaders: Record<string, string> = {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    };
+    if (requestOrigin) {
+      sseHeaders['Access-Control-Allow-Origin'] = requestOrigin;
+      sseHeaders['Access-Control-Allow-Credentials'] = 'true';
+      sseHeaders['Vary'] = 'Origin';
+    }
+    res.writeHead(200, sseHeaders);
+    res.flushHeaders?.();
+
+    const lastEventId =
+      (req.headers['last-event-id'] as string) || (req.query['lastEventId'] as string);
+
+    const { unregister } = superAdminRealtimePublisher.registerClient({
+      userId: req.user!.userId,
+      role: req.user!.role,
+      res,
+      lastEventId,
+    });
+
+    req.on('close', unregister);
+    res.on('close', unregister);
+  }
+);
 
 // Phase 7 Classification: Preserve optionalAuthenticate followed immediately by requirePlatformStaffRole.
 // optionalAuthenticate runs full DB-backed JWT + revocation + AccountAuthorityService verification

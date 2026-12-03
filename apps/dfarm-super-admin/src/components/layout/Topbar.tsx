@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react'
 import { useAuth } from '@/context/AuthContext'
+import { useSuperAdminRealtimeStatus } from '@/context/SuperAdminRealtimeContext'
 import { apiClient } from '@/api/client'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { Link } from 'react-router-dom'
 import {
@@ -16,25 +17,46 @@ import {
 
 interface TopbarProps {
   onToggleMobileMenu: () => void
+  openAlertsCount?: number
 }
 
-export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu }) => {
+export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu, openAlertsCount }) => {
   const { session, user } = useAuth()
+  const { fallbackRefetchInterval } = useSuperAdminRealtimeStatus()
+  const queryClient = useQueryClient()
   const [sessionRemaining, setSessionRemaining] = useState<string>('')
 
-  // Fetch active support session
+  // Fetch active support session (updated via SSE; slow fallback only on stream error)
   const { data: activeSupportSession } = useQuery({
     queryKey: queryKeys.support.active,
     queryFn: () => apiClient.getActiveSupportSession(),
-    refetchInterval: 10000,
+    refetchInterval: fallbackRefetchInterval,
   })
 
-  // Fetch alerts count
-  const { data: alerts = [] } = useQuery({
+  // Fallback query only when Topbar is rendered standalone outside AppLayout
+  const { data: queriedAlerts = [] } = useQuery({
     queryKey: queryKeys.alerts.list({ status: 'open' }),
     queryFn: () => apiClient.getAlerts({ status: 'open' }),
-    refetchInterval: 15000,
+    enabled: openAlertsCount === undefined,
+    refetchInterval: openAlertsCount === undefined ? fallbackRefetchInterval : false,
   })
+  const resolvedOpenAlertsCount = openAlertsCount ?? queriedAlerts.length
+
+  // Single-shot local expiry refresh in case support session expires across a server restart
+  useEffect(() => {
+    if (!activeSupportSession?.id || !activeSupportSession.expiresAt) return
+    const expiresAtMs = new Date(activeSupportSession.expiresAt).getTime()
+    if (!Number.isFinite(expiresAtMs)) return
+
+    const delayMs = expiresAtMs - Date.now() + 500
+    if (delayMs <= 0) return
+
+    const timer = window.setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.support.active })
+    }, Math.min(2_147_483_647, delayMs))
+
+    return () => window.clearTimeout(timer)
+  }, [activeSupportSession?.id, activeSupportSession?.expiresAt, queryClient])
 
   // Session timer countdown
   useEffect(() => {
@@ -107,9 +129,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onToggleMobileMenu }) => {
           title="Platform Alerts"
         >
           <Bell className="w-4 h-4" />
-          {alerts.length > 0 && (
+          {resolvedOpenAlertsCount > 0 && (
             <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-black border-2 border-white">
-              {alerts.length}
+              {resolvedOpenAlertsCount}
             </span>
           )}
         </Link>

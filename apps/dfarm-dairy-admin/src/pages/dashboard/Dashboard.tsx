@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
@@ -18,31 +18,19 @@ import {
   MilkCanVisual,
   CowVisual,
   BuffaloVisual,
-  FaceBiometricVisual,
   IotMachineVisual,
-  LedgerShieldVisual,
 } from '@/assets/illustrations'
 import {
   Users,
   Clock,
-  ArrowRight,
-  TrendingUp,
-  AlertTriangle,
-  FileText,
   DollarSign,
-  Package,
   Activity,
   Radio,
   RefreshCw,
   Building,
-  CheckCircle2,
-  XCircle,
-  HelpCircle,
   ShieldAlert,
 } from 'lucide-react'
 import type {
-  DairyAdminMetrics,
-  CenterLiveMetric,
   LiveCollectionFeedItem,
   SessionMonitoringItem,
 } from '@/types'
@@ -58,8 +46,6 @@ export const Dashboard: React.FC = () => {
   const {
     connectionState,
     isLive,
-    lastEvent,
-    lastEventTime,
   } = useDairyAdminRealtimeEvents({
     centerId: selectedCenterId,
     enabled: Boolean(user?.dairyId),
@@ -69,13 +55,13 @@ export const Dashboard: React.FC = () => {
   const { data: centers = [] } = useQuery({
     queryKey: ['dairyCenters', user?.dairyId],
     queryFn: () => api.staff.getCenters(),
+    enabled: Boolean(user?.dairyId),
     staleTime: 60000,
   })
 
   // 1. Authoritative Overview Metrics
   const {
     data: metrics,
-    isLoading: isMetricsLoading,
     isError: isMetricsError,
     refetch: refetchMetrics,
     dataUpdatedAt,
@@ -86,13 +72,13 @@ export const Dashboard: React.FC = () => {
         centerId: selectedCenterId,
         businessDate: selectedDate,
       }),
+    enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
 
   // 2. Centre-Wise Live Metrics
   const {
     data: centerMetrics = [],
-    isLoading: isCentersLoading,
   } = useQuery({
     queryKey: ['dairyAdminCentersMetrics', user?.dairyId, selectedCenterId, selectedDate],
     queryFn: () =>
@@ -100,6 +86,7 @@ export const Dashboard: React.FC = () => {
         centerId: selectedCenterId,
         businessDate: selectedDate,
       }),
+    enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
 
@@ -114,6 +101,7 @@ export const Dashboard: React.FC = () => {
         centerId: selectedCenterId,
         limit: 15,
       }),
+    enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
 
@@ -128,6 +116,7 @@ export const Dashboard: React.FC = () => {
         centerId: selectedCenterId,
         businessDate: selectedDate,
       }),
+    enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
 
@@ -135,16 +124,25 @@ export const Dashboard: React.FC = () => {
   const { data: generalSummary } = useQuery({
     queryKey: ['dashboardSummary', user?.dairyId],
     queryFn: () => api.dashboard.getSummary(),
+    enabled: Boolean(user?.dairyId),
     refetchInterval: 30000,
   })
 
-  const centerOptions = [
-    { label: 'All Centers (Organization Wide)', value: 'ALL' },
-    ...centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id })),
-  ]
+  const centerOptions = useMemo(
+    () => [
+      { label: 'All Centers (Organization Wide)', value: 'ALL' },
+      ...centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id })),
+    ],
+    [centers]
+  )
+
+  const handleRefresh = useCallback(() => {
+    refetchMetrics()
+  }, [refetchMetrics])
 
   // Columns for Live Collection Activity Feed
-  const feedColumns: Column<LiveCollectionFeedItem>[] = [
+  const feedColumns = useMemo<Column<LiveCollectionFeedItem>[]>(
+    () => [
     {
       key: 'collectionReference',
       header: 'Reference',
@@ -247,10 +245,13 @@ export const Dashboard: React.FC = () => {
         </span>
       ),
     },
-  ]
+  ],
+  []
+)
 
   // Columns for Session Monitoring
-  const sessionColumns: Column<SessionMonitoringItem>[] = [
+  const sessionColumns = useMemo<Column<SessionMonitoringItem>[]>(
+    () => [
     {
       key: 'session',
       header: 'Session',
@@ -329,7 +330,9 @@ export const Dashboard: React.FC = () => {
         </span>
       ),
     },
-  ]
+  ],
+  []
+)
 
   return (
     <div className="space-y-6 text-left">
@@ -385,7 +388,7 @@ export const Dashboard: React.FC = () => {
             <ClayButton
               variant="secondary"
               size="sm"
-              onClick={() => refetchMetrics()}
+              onClick={handleRefresh}
               leftIcon={<RefreshCw size={14} />}
             >
               Refresh
