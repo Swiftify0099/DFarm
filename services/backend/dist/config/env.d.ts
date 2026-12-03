@@ -88,8 +88,8 @@ declare const envSchema: z.ZodObject<{
     GMAIL_CLIENT_SECRET: z.ZodOptional<z.ZodString>;
     GMAIL_REFRESH_TOKEN: z.ZodOptional<z.ZodString>;
     GMAIL_FROM: z.ZodOptional<z.ZodString>;
-    PUBLIC_WEB_URL: z.ZodDefault<z.ZodString>;
-    PUBLIC_ACTIVATION_URL: z.ZodDefault<z.ZodString>;
+    PUBLIC_WEB_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
+    PUBLIC_ACTIVATION_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
 }, z.core.$strip>;
 export type EnvConfig = z.infer<typeof envSchema>;
 export declare function validateKeyEntropyAndByteLength(key: string, keyName?: string): void;

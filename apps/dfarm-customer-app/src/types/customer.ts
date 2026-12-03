@@ -85,6 +85,9 @@ export interface RegistrationResponse {
   customerUuid: string;
   status: string;
   submissionTimestamp: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
   partialSuccess?: boolean;
   customerCreated?: boolean;
   biometricEnrolled?: boolean;

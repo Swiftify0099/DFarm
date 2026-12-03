@@ -61,76 +61,96 @@ function getAllowedCorsOrigins() {
         .filter(Boolean);
 }
 /**
- * Validates and resolves PUBLIC_WEB_URL for Dairy Admin activation emails.
- * In production, rejects explicit localhost/loopback URLs while falling back cleanly
- * to a verified allowlisted production portal origin when PUBLIC_WEB_URL is left unset.
+ * Validates and resolves the activation endpoint URL for Dairy Admin activation emails.
+ * Priority:
+ *  1. PUBLIC_ACTIVATION_URL (authoritative activation URL, e.g. https://superadmin.pankajye5656.workers.dev/activate)
+ *  2. PUBLIC_WEB_URL (portal base URL fallback if PUBLIC_ACTIVATION_URL is unset)
+ *  3. Verified non-loopback request Origin or CORS-allowlisted portal origin in production
+ *  4. Localhost dev default in non-production
  */
-function resolveInvitationWebBaseUrl(req) {
-    const explicitEnvUrl = (process.env['PUBLIC_WEB_URL'] || process.env['PUBLIC_ACTIVATION_URL'] || '')
-        .trim()
-        .replace(/\/activate\/?$/i, '');
-    let candidate = explicitEnvUrl || (config.PUBLIC_WEB_URL || '').trim();
-    if (isProductionRuntime()) {
-        let candidateIsLoopback = false;
-        if (candidate) {
-            try {
-                candidateIsLoopback = isLoopbackHost(new URL(candidate).hostname);
-            }
-            catch {
-                // Malformed URL handled below
-            }
+export function resolveInvitationActivationBaseUrl(req) {
+    const rawActivationUrl = (process.env['PUBLIC_ACTIVATION_URL'] || '').trim();
+    const rawWebUrl = (process.env['PUBLIC_WEB_URL'] || '').trim();
+    let source = 'FALLBACK';
+    let candidate = '';
+    if (rawActivationUrl) {
+        source = 'PUBLIC_ACTIVATION_URL';
+        candidate = rawActivationUrl;
+    }
+    else if (rawWebUrl) {
+        source = 'PUBLIC_WEB_URL';
+        candidate = rawWebUrl;
+    }
+    else if (!isProductionRuntime()) {
+        const cfgActivation = (config.PUBLIC_ACTIVATION_URL || '').trim();
+        const cfgWeb = (config.PUBLIC_WEB_URL || '').trim();
+        if (cfgActivation) {
+            source = 'CONFIG_ACTIVATION';
+            candidate = cfgActivation;
         }
-        if (!explicitEnvUrl && (!candidate || candidateIsLoopback)) {
-            const allowedOrigins = getAllowedCorsOrigins();
-            const rawOrigin = typeof req?.headers['origin'] === 'string' ? req.headers['origin'].trim() : '';
-            let verifiedReqOrigin = '';
-            if (rawOrigin) {
-                try {
-                    const parsedOrigin = new URL(rawOrigin);
-                    if (!isLoopbackHost(parsedOrigin.hostname) && allowedOrigins.includes(parsedOrigin.origin)) {
-                        verifiedReqOrigin = parsedOrigin.origin;
-                    }
-                }
-                catch {
-                    // Ignore malformed Origin header
-                }
-            }
-            const allowlistedPortalOrigin = verifiedReqOrigin ||
-                allowedOrigins.find((origin) => {
-                    try {
-                        const parsed = new URL(origin);
-                        return (parsed.protocol === 'https:' &&
-                            !isLoopbackHost(parsed.hostname) &&
-                            /(dairy|superadmin)/i.test(parsed.hostname));
-                    }
-                    catch {
-                        return false;
-                    }
-                }) ||
-                '';
-            if (allowlistedPortalOrigin) {
-                candidate = allowlistedPortalOrigin;
-            }
+        else if (cfgWeb) {
+            source = 'CONFIG_WEB';
+            candidate = cfgWeb;
         }
     }
-    const effective = candidate || (isProductionRuntime() ? '' : 'http://localhost:5173');
+    const hasExplicitEnv = Boolean(rawActivationUrl || rawWebUrl);
+    if (isProductionRuntime() && !hasExplicitEnv) {
+        const allowedOrigins = getAllowedCorsOrigins();
+        const rawOrigin = typeof req?.headers['origin'] === 'string' ? req.headers['origin'].trim() : '';
+        let verifiedReqOrigin = '';
+        if (rawOrigin) {
+            try {
+                const parsedOrigin = new URL(rawOrigin);
+                if (!isLoopbackHost(parsedOrigin.hostname) && allowedOrigins.includes(parsedOrigin.origin)) {
+                    verifiedReqOrigin = parsedOrigin.origin;
+                }
+            }
+            catch {
+                // Ignore malformed Origin header
+            }
+        }
+        const isPublicPortalOrigin = (origin, pattern) => {
+            try {
+                const parsed = new URL(origin);
+                return parsed.protocol === 'https:' && !isLoopbackHost(parsed.hostname) && pattern.test(parsed.hostname);
+            }
+            catch {
+                return false;
+            }
+        };
+        const allowlistedPortalOrigin = verifiedReqOrigin ||
+            allowedOrigins.find((origin) => isPublicPortalOrigin(origin, /superadmin/i)) ||
+            allowedOrigins.find((origin) => isPublicPortalOrigin(origin, /dairy/i)) ||
+            '';
+        if (allowlistedPortalOrigin) {
+            source = 'FALLBACK';
+            candidate = allowlistedPortalOrigin;
+        }
+    }
+    const effective = candidate || (isProductionRuntime() ? '' : 'http://localhost:5173/activate');
     if (!effective) {
-        throw new DomainError('PUBLIC_WEB_URL must be configured in production before dispatching Dairy Admin invitations.', 'PUBLIC_WEB_URL_MISSING', 503);
+        throw new DomainError('PUBLIC_ACTIVATION_URL must be configured in production before dispatching Dairy Admin invitations.', 'PUBLIC_ACTIVATION_URL_MISSING', 503);
     }
     let parsed;
     try {
         parsed = new URL(effective);
     }
     catch {
-        throw new DomainError('PUBLIC_WEB_URL is malformed and cannot be used to build invitation links.', 'PUBLIC_WEB_URL_INVALID', 503);
+        throw new DomainError('PUBLIC_ACTIVATION_URL is malformed and cannot be used to build invitation links.', 'PUBLIC_ACTIVATION_URL_INVALID', 503);
     }
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-        throw new DomainError('PUBLIC_WEB_URL must use http:// or https://.', 'PUBLIC_WEB_URL_INVALID', 503);
+        throw new DomainError('PUBLIC_ACTIVATION_URL must use http:// or https://.', 'PUBLIC_ACTIVATION_URL_INVALID', 503);
     }
     if (isProductionRuntime() && isLoopbackHost(parsed.hostname)) {
-        throw new DomainError('PUBLIC_WEB_URL must point to a public production origin (localhost/loopback is prohibited in production).', 'PUBLIC_WEB_URL_LOCALHOST_FORBIDDEN', 503);
+        throw new DomainError('PUBLIC_ACTIVATION_URL must point to a public production origin (localhost/loopback is prohibited in production).', 'PUBLIC_ACTIVATION_URL_LOCALHOST_FORBIDDEN', 503);
     }
-    return effective.replace(/\/+$/, '');
+    const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+    if (source === 'PUBLIC_ACTIVATION_URL' || source === 'CONFIG_ACTIVATION') {
+        const finalPath = normalizedPath && normalizedPath !== '/' ? normalizedPath : '/activate';
+        return `${parsed.origin}${finalPath}`;
+    }
+    const baseWithoutActivate = normalizedPath.replace(/\/activate$/i, '');
+    return `${parsed.origin}${baseWithoutActivate}/activate`;
 }
 function maskEmail(email) {
     const parts = email.split('@');
@@ -673,13 +693,13 @@ router.post('/invitations/resend', authenticate, authorizeRoles('SUPER_ADMIN'), 
             });
             return;
         }
-        const webBaseUrl = resolveInvitationWebBaseUrl(req);
+        const activationBaseUrl = resolveInvitationActivationBaseUrl(req);
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = sha256Hex(rawToken);
         const newInvitationId = crypto.randomUUID();
         const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
-        const activationUrlForEmail = `${webBaseUrl}/activate?token=${rawToken}&dairyCode=${encodeURIComponent(row.dairy_code)}`;
-        const portalUrl = `${webBaseUrl}/activate?dairyCode=${encodeURIComponent(row.dairy_code)}`;
+        const activationUrlForEmail = `${activationBaseUrl}?token=${encodeURIComponent(rawToken)}&dairyCode=${encodeURIComponent(row.dairy_code)}`;
+        const portalUrl = `${activationBaseUrl}?dairyCode=${encodeURIComponent(row.dairy_code)}`;
         // Atomic transaction FIRST: revoke previous pending invitations & persist fresh hashed token
         try {
             await db.withTransaction(async (client) => {
@@ -1216,7 +1236,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             });
             return;
         }
-        const webBaseUrl = resolveInvitationWebBaseUrl(req);
+        const activationBaseUrl = resolveInvitationActivationBaseUrl(req);
         // Authoritative duplicate checks in control-plane PostgreSQL
         try {
             const existingOrgRes = await db.query(`SELECT id, code, name, status FROM organizations WHERE LOWER(name) = LOWER($1) LIMIT 1;`, [name.trim()]);
@@ -1267,8 +1287,8 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
         const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = sha256Hex(rawToken);
-        const activationUrlForEmail = `${webBaseUrl}/activate?token=${rawToken}&dairyCode=${encodeURIComponent(orgCode)}`;
-        const portalUrl = `${webBaseUrl}/activate?dairyCode=${encodeURIComponent(orgCode)}`;
+        const activationUrlForEmail = `${activationBaseUrl}?token=${encodeURIComponent(rawToken)}&dairyCode=${encodeURIComponent(orgCode)}`;
+        const portalUrl = `${activationBaseUrl}?dairyCode=${encodeURIComponent(orgCode)}`;
         // 4. Transactional DB creation BEFORE dispatching invitation email
         try {
             await db.withTransaction(async (client) => {

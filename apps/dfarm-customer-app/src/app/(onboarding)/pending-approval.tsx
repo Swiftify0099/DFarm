@@ -32,7 +32,7 @@ export default function PendingApprovalScreen() {
     customerId?: string;
   }>();
 
-  const { status, isCheckingStatus, refetchStatus } = useRegistration();
+  const { status, isCheckingStatus, refetchStatus } = useRegistration({ enableStatusPolling: true });
 
   const isApproved = status?.status === 'APPROVED' || status?.registrationStatus === 'APPROVED';
   const isRejected = status?.status === 'REJECTED' || status?.registrationStatus === 'REJECTED';

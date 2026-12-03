@@ -311,14 +311,38 @@ export async function waitForBackendFaceReadiness(
       lastErr = err;
       const errCode = extractApiErrorCode(err) || 'BIOMETRIC_MODEL_UNAVAILABLE';
       const status = err?.statusCode ?? err?.response?.status;
-      if (status === 401 || status === 403 || errCode === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+      if (
+        status === 404 ||
+        errCode === 'FACE_ROUTE_NOT_FOUND' ||
+        (status === 403 && errCode === 'UNMAPPED_IDENTITY')
+      ) {
+        // Older backend deployments lack /identity/face/readiness and fall through to strict
+        // biometric router middleware. Confirm /health/live reachability, then proceed directly
+        // to /identity/face/detect-and-embed (which enforces customer/guest auth and ONNX inference).
+        try {
+          await api.get('/health/live', { timeout: FACE_READINESS_TIMEOUT_MS });
+          return {
+            ready: true,
+            code: 'BIOMETRIC_READINESS_FALLBACK',
+            message: 'Face engine endpoint active; proceeding to live face capture.',
+          };
+        } catch (healthErr: any) {
+          lastErr = healthErr;
+          if (!isRetryableFaceInferenceError(healthErr) || attempt >= maxAttempts || Date.now() >= deadline) {
+            return {
+              ready: false,
+              code: extractApiErrorCode(healthErr) || 'FACE_API_UNREACHABLE',
+              message: extractApiErrorMessage(healthErr, 'Unable to reach face recognition service.'),
+            };
+          }
+        }
+      } else if (status === 401 || status === 403 || errCode === 'BIOMETRIC_MODEL_UNAVAILABLE') {
         return {
           ready: false,
           code: errCode,
           message: extractApiErrorMessage(err, 'Face recognition service is unavailable.'),
         };
-      }
-      if (!isRetryableFaceInferenceError(err) || attempt >= maxAttempts || Date.now() >= deadline) {
+      } else if (!isRetryableFaceInferenceError(err) || attempt >= maxAttempts || Date.now() >= deadline) {
         return {
           ready: false,
           code: errCode,

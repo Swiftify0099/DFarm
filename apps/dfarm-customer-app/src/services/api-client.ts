@@ -423,6 +423,7 @@ export function isRetryableWarmupError(error: any): boolean {
 const NON_RETRYABLE_FACE_CODES = new Set([
   'UNAUTHORIZED',
   'FORBIDDEN',
+  'UNMAPPED_IDENTITY',
   'INVALID_CENTER',
   'INACTIVE_CENTER',
   'CROSS_TENANT_CENTER',

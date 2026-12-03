@@ -34,9 +34,9 @@ export class VerifyCustomerOtpUseCase {
         if (!isValid) {
             throw new DomainValidationError('Invalid or expired OTP.');
         }
-        // 1. Resolve or create canonical Global Customer Identity
+        // 1. Resolve or create canonical Global Customer Identity (and stamp phone_verified_at on OTP verify)
         let globalIdentity = await this.membershipRepo.findGlobalIdentityByPhone(phone.e164);
-        if (!globalIdentity) {
+        if (!globalIdentity || !globalIdentity.phoneVerifiedAt) {
             globalIdentity = await this.membershipRepo.createGlobalIdentity(phone.e164);
         }
         // 2. Discover all memberships registered to this identity

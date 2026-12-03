@@ -86,6 +86,19 @@ const updateProfileUseCase = new UpdateCustomerProfileUseCase(customerRepo);
 const getMembershipsUseCase = new GetCustomerMembershipsUseCase(membershipRepo, customerRepo);
 const selectDairyMembershipUseCase = new SelectDairyMembershipUseCase(membershipRepo, tokenService, customerRepo);
 const reconcileProvisionalCustomerUseCase = new ReconcileProvisionalCustomerUseCase(customerRepo, biometricEncryptor, membershipRepo);
+async function isCustomerSelfOrMember(req, targetCustomerId) {
+    if (!req.user)
+        return false;
+    if (targetCustomerId === req.user.userId)
+        return true;
+    if (req.user.globalCustomerId && targetCustomerId === req.user.globalCustomerId)
+        return true;
+    if (req.user.globalCustomerId) {
+        const memberships = await membershipRepo.listMembershipsByGlobalId(req.user.globalCustomerId).catch(() => []);
+        return memberships.some((m) => m.tenantCustomerId === targetCustomerId);
+    }
+    return false;
+}
 // 1. List / Search Customers (Kiosk and Admin)
 router.get('/', authenticate, authorizePermission('customers:read', 'customers:identify_face', 'customers:identify_rfid', 'customers:identify_manual'), async (req, res, next) => {
     try {
@@ -785,6 +798,28 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     };
                 }
             }
+            let issuedTokens;
+            if (req.user?.actorType !== 'STAFF' && data.id) {
+                const accessToken = tokenService.signToken({
+                    userId: data.id,
+                    organizationId: targetOrgId,
+                    centerId: data.centerId || centerId,
+                    globalCustomerId: data.globalCustomerId || req.user?.globalCustomerId,
+                    role: 'FARMER_CUSTOMER',
+                    actorType: 'CUSTOMER',
+                    tokenType: 'access',
+                });
+                const refreshToken = tokenService.signToken({
+                    userId: data.id,
+                    organizationId: targetOrgId,
+                    centerId: data.centerId || centerId,
+                    globalCustomerId: data.globalCustomerId || req.user?.globalCustomerId,
+                    role: 'FARMER_CUSTOMER',
+                    actorType: 'CUSTOMER',
+                    tokenType: 'refresh',
+                }, 30 * 86400);
+                issuedTokens = { accessToken, refreshToken, expiresIn: 86400 };
+            }
             return {
                 status: 201,
                 cacheable: true,
@@ -793,6 +828,7 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     partialSuccess: false,
                     customerCreated: true,
                     biometricEnrolled,
+                    ...(issuedTokens || {}),
                     data: {
                         ...data,
                         faceTemplateEnrolled: biometricEnrolled,
@@ -870,8 +906,7 @@ router.get('/:id/status', authenticate, async (req, res, next) => {
             customerId = req.user.userId;
         }
         if (req.user?.actorType === 'CUSTOMER' &&
-            customerId !== req.user.userId &&
-            (!req.user.globalCustomerId || customerId !== req.user.globalCustomerId)) {
+            !(await isCustomerSelfOrMember(req, customerId))) {
             res.status(403).json({
                 success: false,
                 error: 'Cross-customer access blocked: customer can only check their own status.',
@@ -1600,8 +1635,7 @@ router.get('/:id', authenticate, async (req, res, next) => {
         }
         // Farmer customer / guest can only view their own profile
         if ((req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER' || req.user?.role === 'GUEST_FARMER') &&
-            customerId !== req.user.userId &&
-            (!req.user.globalCustomerId || customerId !== req.user.globalCustomerId)) {
+            !(await isCustomerSelfOrMember(req, customerId))) {
             res.status(403).json({
                 success: false,
                 error: 'Cross-customer access blocked: customer can only access their own profile.',

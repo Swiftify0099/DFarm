@@ -96,6 +96,8 @@ services:
         sync: false
       - key: SMTP_FROM
         value: "DFarm Platform <d.farm.expart@gmail.com>"
+      - key: PUBLIC_ACTIVATION_URL
+        sync: false
       - key: PUBLIC_WEB_URL
         sync: false
       # Rate Limiting

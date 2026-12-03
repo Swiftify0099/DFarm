@@ -54,6 +54,12 @@ const parseStrictBoolean = (val) => {
     }
     return val;
 };
+const emptyStringToUndefined = (val) => {
+    if (typeof val !== 'string')
+        return val;
+    const trimmed = val.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+};
 const envSchema = z.object({
     NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
     PORT: z.coerce.number().int().positive().default(4000),
@@ -129,8 +135,8 @@ const envSchema = z.object({
     GMAIL_REFRESH_TOKEN: z.string().optional(),
     GMAIL_FROM: z.string().optional(),
     // Public Activation & Web URLs
-    PUBLIC_WEB_URL: z.string().url().default('http://localhost:5173'),
-    PUBLIC_ACTIVATION_URL: z.string().url().default('http://localhost:5173/activate'),
+    PUBLIC_WEB_URL: z.preprocess(emptyStringToUndefined, z.string().url().default('http://localhost:5173')),
+    PUBLIC_ACTIVATION_URL: z.preprocess(emptyStringToUndefined, z.string().url().default('http://localhost:5173/activate')),
 });
 const KNOWN_INSECURE_SECRETS = new Set([
     'super-secret-jwt-token-with-at-least-32-characters-long',

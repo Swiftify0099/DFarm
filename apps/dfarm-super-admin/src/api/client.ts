@@ -527,7 +527,17 @@ export const apiClient = {
     if (res.ok && body && (body.code === 'VALID' || body.data)) {
       return body
     }
-    if (res.status === 400 && body && (body.code === 'ALREADY_CONSUMED' || body.code === 'INVITATION_REVOKED' || body.code === 'INVITATION_EXPIRED' || body.code === 'TOKEN_EXPIRED' || body.code === 'TOKEN_INVALID')) {
+    if (
+      res.status === 400 &&
+      body &&
+      (body.code === 'ALREADY_CONSUMED' ||
+        body.code === 'INVITATION_REVOKED' ||
+        body.code === 'INVITATION_EXPIRED' ||
+        body.code === 'EXPIRED' ||
+        body.code === 'TOKEN_EXPIRED' ||
+        body.code === 'TOKEN_INVALID' ||
+        body.code === 'INVALID_INVITATION_STATE')
+    ) {
       return body
     }
     throw new Error(body?.error || body?.message || `Failed to validate activation token (${res.status})`)
