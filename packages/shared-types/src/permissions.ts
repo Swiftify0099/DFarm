@@ -284,9 +284,22 @@ const PERMISSION_ALIASES: Record<string, string[]> = {
   VIEW_RATE_CHARTS: ['rate_charts:read', 'rate_charts:manage'],
   'rate_charts:read': ['VIEW_RATE_CHARTS', 'CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'SUBMIT_RATE_CHART', 'APPROVE_RATE_CHART', 'PUBLISH_RATE_CHART', 'rate_charts:manage'],
   'rate_charts:manage': ['EDIT_RATE_CHART', 'APPROVE_RATE_CHART', 'PUBLISH_RATE_CHART'],
+  'rates:view': ['VIEW_RATE_CHARTS', 'rate_charts:read', 'rate_charts:manage'],
+  'rates:create': ['CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'],
   MANAGE_STAFF: ['dairy:manage_staff'],
   'dairy:manage_staff': ['MANAGE_STAFF'],
   'dairy:read_staff': ['dairy:manage_staff', 'MANAGE_STAFF', 'MANAGE_RATE_CHART_PERMISSIONS'],
+  MANAGE_DAIRY_SALES_RATES: ['sales:manage_rates', 'settings:manage'],
+  'sales:manage_rates': ['MANAGE_DAIRY_SALES_RATES', 'settings:manage'],
+  MANAGE_SNF_FORMULA: ['settings:manage_snf_formula', 'settings:manage'],
+  'settings:manage_snf_formula': ['MANAGE_SNF_FORMULA', 'settings:manage'],
+  'settings:update_dairy_profile': ['settings:manage', 'MANAGE_SNF_FORMULA'],
+  'sales:milk_debit': ['collections:record_dairy_sale'],
+  'collections:record_dairy_sale': ['sales:milk_debit'],
+  'collections:intake': ['collections:create_milk_intake', 'collections:sync_offline_batch'],
+  'collections:create_milk_intake': ['collections:intake'],
+  'collections:sync_offline_batch': ['collections:intake'],
+  'customers:create': ['customers:register_provisional', 'customers:approve', 'customers:update'],
 };
 
 const FULL_DAIRY_ADMIN_DEFAULTS: string[] = [

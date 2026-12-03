@@ -50,6 +50,9 @@ export interface CreateAmcSubscriptionParams {
   renewalWarningDays?: number;
   collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
   dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+  activateImmediately?: boolean;
+  paymentReference?: string;
+  activationNotes?: string;
 }
 
 export interface SaveDairyBankDetailsParams {
@@ -947,63 +950,89 @@ export class PostgresSuperAdminRepository {
     const warnDays = params.renewalWarningDays ?? plan.renewal_warning_days ?? 30;
     const collPolicy = params.collectionExpiryPolicy || plan.collection_expiry_policy || 'ALLOW_WITH_WARNING';
     const adminPolicy = params.dairyAdminExpiryPolicy || plan.dairy_admin_expiry_policy || 'ALLOW_WITH_WARNING';
+    const shouldActivate = params.activateImmediately === true;
+    const subStatus = shouldActivate ? 'ACTIVE' : 'PENDING_PAYMENT';
+    const paymentStatus = shouldActivate ? 'PAID' : 'UNPAID';
+    const paymentRef = shouldActivate
+      ? (params.paymentReference?.trim() || `MANUAL_SA_${crypto.randomBytes(4).toString('hex').toUpperCase()}`)
+      : null;
 
     try {
       await db.query(`
         INSERT INTO amc_subscriptions (
           id, dairy_id, plan_id, start_date, expiry_date,
-          status, payment_status, razorpay_order_id, amount_paid,
-          grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
-          created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, $8, $9, $10, $11, NOW(), NOW());
+          status, payment_status, razorpay_order_id, razorpay_payment_id, amount_paid,
+          activated_at, grace_period_days, renewal_warning_days, collection_expiry_policy, dairy_admin_expiry_policy,
+          notes, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW());
       `, [
         subId,
         params.dairyId,
         params.planId,
         startDate.toISOString().slice(0, 10),
         expiryDate.toISOString().slice(0, 10),
+        subStatus,
+        paymentStatus,
         razorpayOrderId,
+        paymentRef,
         plan.price_inr,
+        shouldActivate ? new Date().toISOString() : null,
         graceDays,
         warnDays,
         collPolicy,
         adminPolicy,
+        params.activationNotes?.trim() || null,
       ]);
     } catch (err: any) {
       if (!isMissingSchemaError(err)) throw err;
       await db.query(`
         INSERT INTO amc_subscriptions (
           id, dairy_id, plan_id, start_date, expiry_date,
-          status, payment_status, razorpay_order_id, amount_paid,
-          created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, 'PENDING_PAYMENT', 'UNPAID', $6, $7, NOW(), NOW());
+          status, payment_status, razorpay_order_id, razorpay_payment_id, amount_paid,
+          activated_at, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW());
       `, [
         subId,
         params.dairyId,
         params.planId,
         startDate.toISOString().slice(0, 10),
         expiryDate.toISOString().slice(0, 10),
+        subStatus,
+        paymentStatus,
         razorpayOrderId,
+        paymentRef,
         plan.price_inr,
+        shouldActivate ? new Date().toISOString() : null,
       ]);
     }
 
     await this.logAudit({
       actorId: actorId || '00000000-0000-0000-0000-000000000099',
       actorRole: 'SUPER_ADMIN',
-      action: 'AMC_SUBSCRIPTION_CREATED',
+      action: shouldActivate ? 'AMC_SUBSCRIPTION_ACTIVATED' : 'AMC_SUBSCRIPTION_CREATED',
       entityType: 'AMC_SUBSCRIPTION',
       entityId: subId,
-      details: { dairyName: dairy.name, planName: plan.name, amount: plan.price_inr, graceDays, collPolicy, adminPolicy },
+      details: {
+        dairyName: dairy.name,
+        planName: plan.name,
+        amount: plan.price_inr,
+        status: subStatus,
+        paymentStatus,
+        paymentRef,
+        graceDays,
+        collPolicy,
+        adminPolicy,
+      },
     });
     await this.logAmcAudit({
       subscriptionId: subId,
       planId: params.planId,
       dairyId: params.dairyId,
-      action: 'AMC_SUBSCRIPTION_CREATED',
-      newStatus: 'PENDING_PAYMENT',
+      action: shouldActivate ? 'AMC_SUBSCRIPTION_ACTIVATED' : 'AMC_SUBSCRIPTION_CREATED',
+      newStatus: subStatus,
       policySnapshot: { gracePeriodDays: graceDays, renewalWarningDays: warnDays, collectionExpiryPolicy: collPolicy, dairyAdminExpiryPolicy: adminPolicy },
       actorId,
+      reason: params.activationNotes?.trim() || (shouldActivate ? 'Assigned and activated directly by Super Admin' : undefined),
     });
 
     return {
@@ -1016,10 +1045,12 @@ export class PostgresSuperAdminRepository {
       amountPaid: Number(plan.price_inr),
       currency: 'INR',
       razorpayOrderId,
-      status: 'PENDING_PAYMENT',
-      paymentStatus: 'UNPAID',
+      razorpayPaymentId: paymentRef,
+      status: subStatus,
+      paymentStatus,
       startDate: startDate.toISOString().slice(0, 10),
       expiryDate: expiryDate.toISOString().slice(0, 10),
+      activatedAt: shouldActivate ? new Date().toISOString() : null,
       policy: {
         gracePeriodDays: graceDays,
         renewalWarningDays: warnDays,
@@ -1027,6 +1058,89 @@ export class PostgresSuperAdminRepository {
         dairyAdminExpiryPolicy: adminPolicy,
       },
     };
+  }
+
+  public async activateAmcSubscriptionManually(
+    subscriptionId: string,
+    params: {
+      paymentReference?: string;
+      reason?: string;
+      startDate?: string;
+      expiryDate?: string;
+    },
+    actorId?: string
+  ): Promise<any> {
+    const priorRes = await db.query('SELECT * FROM amc_subscriptions WHERE id = $1 LIMIT 1;', [subscriptionId]);
+    if (priorRes.rows.length === 0) {
+      throw new AppError(`AMC subscription "${subscriptionId}" not found.`, 404, 'AMC_SUBSCRIPTION_NOT_FOUND');
+    }
+    const prior = priorRes.rows[0];
+    const paymentRef =
+      params.paymentReference?.trim() ||
+      prior.razorpay_payment_id ||
+      `MANUAL_SA_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+    try {
+      await db.query(
+        `UPDATE amc_subscriptions
+         SET status = 'ACTIVE',
+             payment_status = 'PAID',
+             razorpay_payment_id = $1,
+             activated_at = COALESCE(activated_at, NOW()),
+             start_date = COALESCE($2::date, start_date),
+             expiry_date = COALESCE($3::date, expiry_date),
+             suspended_at = NULL,
+             suspended_reason = NULL,
+             closed_at = NULL,
+             closure_reason = NULL,
+             notes = COALESCE($4, notes),
+             updated_at = NOW()
+         WHERE id = $5;`,
+        [
+          paymentRef,
+          params.startDate || null,
+          params.expiryDate || null,
+          params.reason?.trim() || null,
+          subscriptionId,
+        ]
+      );
+    } catch (err: any) {
+      if (!isMissingSchemaError(err)) throw err;
+      await db.query(
+        `UPDATE amc_subscriptions
+         SET status = 'ACTIVE',
+             payment_status = 'PAID',
+             razorpay_payment_id = $1,
+             activated_at = COALESCE(activated_at, NOW()),
+             start_date = COALESCE($2::date, start_date),
+             expiry_date = COALESCE($3::date, expiry_date),
+             updated_at = NOW()
+         WHERE id = $4;`,
+        [paymentRef, params.startDate || null, params.expiryDate || null, subscriptionId]
+      );
+    }
+
+    await this.logAudit({
+      actorId: actorId || '00000000-0000-0000-0000-000000000099',
+      actorRole: 'SUPER_ADMIN',
+      action: 'AMC_SUBSCRIPTION_ACTIVATED',
+      entityType: 'AMC_SUBSCRIPTION',
+      entityId: subscriptionId,
+      details: { dairyId: prior.dairy_id, paymentRef, reason: params.reason || 'Manual Super Admin activation' },
+    });
+    await this.logAmcAudit({
+      subscriptionId,
+      planId: prior.plan_id,
+      dairyId: prior.dairy_id,
+      action: 'AMC_SUBSCRIPTION_ACTIVATED',
+      previousStatus: prior.status,
+      newStatus: 'ACTIVE',
+      actorId,
+      reason: params.reason?.trim() || `Manually activated by Super Admin (${paymentRef})`,
+    });
+
+    const list = await this.listAmcSubscriptions(prior.dairy_id);
+    return list.find((s) => s.id === subscriptionId);
   }
 
   public async verifyAmcPayment(

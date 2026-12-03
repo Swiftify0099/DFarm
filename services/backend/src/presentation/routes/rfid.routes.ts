@@ -170,7 +170,14 @@ router.get(
 router.get(
   '/dairy-debit',
   authenticate,
-  requirePermission('customers:identify_rfid', 'rfid:manage_dairy_debit_cards', 'rfid:manage', 'collections:record_dairy_sale'),
+  requirePermission(
+    'customers:identify_rfid',
+    'rfid:manage_dairy_debit_cards',
+    'rfid:manage',
+    'sales:milk_debit',
+    'collections:intake',
+    'collections:record_dairy_sale'
+  ),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const requestedOrgId =

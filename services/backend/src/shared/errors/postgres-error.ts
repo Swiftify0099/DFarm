@@ -63,7 +63,7 @@ export function isMissingSchemaError(err: any): boolean {
   return (
     code === '42P01' ||
     code === '42703' ||
-    /does not exist|ColumnNotFound|RelationNotFound/i.test(msg)
+    /does not exist|ColumnNotFound|RelationNotFound|Column\s+"[^"]+"\s+not found|Relation\s+"[^"]+"\s+does not exist/i.test(msg)
   );
 }
 

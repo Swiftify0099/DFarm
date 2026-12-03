@@ -8,10 +8,11 @@ import { localDB } from '@/services/local-storage'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import { storagePersistence } from '@/services/storage-persistence'
 import { roundHalfUp } from '@/utils/rounding'
-import { ClayCard, ClayBadge } from '@/components/ui'
+import { ClayCard, ClayBadge, ClayButton } from '@/components/ui'
+import { OpenSessionModal } from '@/pages/sessions/OpenSessionModal'
 import { MilkCategoryToggle } from './MilkCategoryToggle'
 import { SaveTransactionButton } from './SaveTransactionButton'
-import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw } from 'lucide-react'
+import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play } from 'lucide-react'
 
 interface TransactionSummaryPanelProps {
   customer: CustomerIdentity | null
@@ -26,11 +27,13 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 }) => {
   const {
     activeSession,
+    sessionError,
     measurements,
     measurementProvenance,
     updateMeasurements,
     isNetworkOnline,
     refreshSession,
+    openSession,
     reopenSession,
     refreshOfflineCount,
     resetIntakeCycle,
@@ -50,9 +53,28 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 
   const { operator } = useAuth()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isOpeningSession, setIsOpeningSession] = useState(false)
+  const [isOpenModalOpen, setIsOpenModalOpen] = useState(false)
+  const [sessionOpenError, setSessionOpenError] = useState<string | null>(null)
   const [isReopening, setIsReopening] = useState(false)
   const [isRefreshingRates, setIsRefreshingRates] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
+  const handleQuickOpenSession = async () => {
+    setIsOpeningSession(true)
+    setSessionOpenError(null)
+    try {
+      await openSession({
+        shift: serverTimeContext?.shift,
+        businessDate: serverTimeContext?.businessDate,
+      })
+      await refreshSession()
+    } catch (err: any) {
+      setSessionOpenError(err?.message || 'Failed to open shift session.')
+    } finally {
+      setIsOpeningSession(false)
+    }
+  }
 
   const handleReopen = async () => {
     if (!activeSession?.sessionCode) return
@@ -504,6 +526,48 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         </div>
       )}
 
+      {!activeSession && (
+        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5 text-amber-900 text-xs">
+          <div className="flex items-start space-x-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">No Active Shift Session</p>
+              <p className="text-[11px] text-amber-800">
+                Open a shift session ({serverTimeContext?.shift || 'MORNING'} • {serverTimeContext?.businessDate || 'Today'}) to record collections.
+              </p>
+              {(sessionOpenError || sessionError) && (
+                <p className="text-[11px] text-rose-700 font-semibold mt-1">
+                  {sessionOpenError || sessionError}
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ClayButton
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={handleQuickOpenSession}
+              disabled={isOpeningSession}
+              className="flex items-center space-x-1 text-xs"
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>{isOpeningSession ? 'Opening Shift...' : 'Open Shift Session Now'}</span>
+            </ClayButton>
+            <ClayButton
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsOpenModalOpen(true)}
+              disabled={isOpeningSession}
+              className="text-xs"
+            >
+              Choose Shift / Date
+            </ClayButton>
+          </div>
+        </div>
+      )}
+
       {activeSession?.status === 'CLOSED' && (
         <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex items-center justify-between text-amber-900 text-xs">
           <div className="flex items-center space-x-2">
@@ -533,6 +597,15 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
           mode={isDairyDebitMode ? 'DAIRY_SALE_DEBIT' : 'FARMER_INTAKE'}
         />
       </div>
+
+      <OpenSessionModal
+        isOpen={isOpenModalOpen}
+        onClose={() => setIsOpenModalOpen(false)}
+        onSessionOpened={() => {
+          setSessionOpenError(null)
+          refreshSession().catch(() => {})
+        }}
+      />
     </ClayCard>
   )
 }

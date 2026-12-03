@@ -1,6 +1,13 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'node:crypto';
-import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { tenantDbManager, type IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { isMissingSchemaError } from '../../shared/errors/postgres-error.js';
+import {
+  ensureOrganizationInTenantDb,
+  ensureStaffActorInTenantDb,
+  resolveAuthoritativeTenantCenterId,
+  SYNTHETIC_FALLBACK_CENTER_ID,
+} from '../../infrastructure/database/tenant-mirror.js';
 import { PostgresRateChartRepository } from '../../infrastructure/repositories/PostgresRateChartRepository.js';
 import { handleRateSync } from '../../modules/rates/rate.routes.js';
 import { financialPolicyResolutionService } from '../../domain/services/FinancialPolicyResolutionService.js';
@@ -23,6 +30,94 @@ const getStrictRateTenantDb = async (organizationId: string) => {
   }
   return tenantDbManager.getStrictTenantDb(organizationId);
 };
+
+async function batchInsertRateCells(
+  queryFn: Pick<IDatabaseClient, 'query'> | { query: (sql: string, params?: any[]) => Promise<any> },
+  versionId: string,
+  cells: Array<{ fat: number; snf: number; rate: number }>,
+  onConflictUpdate: boolean = false
+): Promise<void> {
+  if (cells.length === 0) return;
+  const CHUNK_SIZE = 250;
+  const conflictAction = onConflictUpdate
+    ? 'ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO UPDATE SET rate_per_unit = EXCLUDED.rate_per_unit'
+    : 'ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO NOTHING';
+
+  for (let i = 0; i < cells.length; i += CHUNK_SIZE) {
+    const chunk = cells.slice(i, i + CHUNK_SIZE);
+    const params: any[] = [versionId];
+    const placeholders: string[] = [];
+    for (const c of chunk) {
+      const fIdx = params.push(c.fat);
+      const sIdx = params.push(c.snf);
+      const rIdx = params.push(c.rate);
+      placeholders.push(`($1, $${fIdx}, $${sIdx}, $${rIdx})`);
+    }
+    await queryFn.query(
+      `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
+       VALUES ${placeholders.join(', ')}
+       ${conflictAction};`,
+      params
+    );
+  }
+}
+
+async function resolveCheckerCapability(
+  organizationId: string,
+  actorId?: string | null,
+  actorRole?: string | null,
+  tenantDb?: IDatabaseClient
+): Promise<{ otherCheckersCount: number; canSelfApprove: boolean }> {
+  const controlDb = tenantDbManager.getControlPlaneDb();
+  const normalizedRole = String(actorRole || '').trim().toUpperCase();
+  const isPrimaryOrPlatform =
+    normalizedRole === 'SUPER_ADMIN' ||
+    normalizedRole === 'PRIMARY_DAIRY_ADMIN' ||
+    normalizedRole === 'DAIRY_OWNER';
+
+  let otherCheckersCount = 0;
+  try {
+    const checkerIds = new Set<string>();
+    const cpCheckers = await controlDb.query<{ id: string }>(
+      `SELECT id FROM users
+       WHERE organization_id = $1
+         AND UPPER(COALESCE(status, 'ACTIVE')) = 'ACTIVE'
+         AND UPPER(COALESCE(user_role, role, '')) IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN')
+         AND ($2::text IS NULL OR id::text <> $2);`,
+      [organizationId, actorId || null]
+    );
+    for (const r of cpCheckers.rows) {
+      if (r.id) checkerIds.add(String(r.id));
+    }
+
+    if (tenantDb) {
+      const ovRes = await tenantDb
+        .query<{ user_id: string }>(
+          `SELECT DISTINCT user_id FROM staff_permission_overrides
+           WHERE organization_id = $1
+             AND grant_type = 'GRANT'
+             AND is_active = TRUE
+             AND (expires_at IS NULL OR expires_at > NOW())
+             AND permission_key IN ('APPROVE_RATE_CHART', 'rate_charts:manage')
+             AND ($2::text IS NULL OR user_id::text <> $2);`,
+          [organizationId, actorId || null]
+        )
+        .catch(() => ({ rows: [] as Array<{ user_id: string }> }));
+      for (const r of ovRes.rows) {
+        if (r.user_id) checkerIds.add(String(r.user_id));
+      }
+    }
+
+    otherCheckersCount = checkerIds.size;
+  } catch {
+    otherCheckersCount = 0;
+  }
+
+  return {
+    otherCheckersCount,
+    canSelfApprove: otherCheckersCount === 0 || isPrimaryOrPlatform,
+  };
+}
 
 function resolveRateOrganizationId(req: Request, res: Response): string | null {
   const requestedOrgId =
@@ -128,7 +223,7 @@ router.get(
       try {
         result = await client.query(richQuery, [organizationId]);
       } catch (err: any) {
-        if (err?.code === '42703' || String(err?.message || '').includes('does not exist')) {
+        if (isMissingSchemaError(err)) {
           result = await client.query(baseQuery, [organizationId]);
         } else {
           throw err;
@@ -149,7 +244,7 @@ router.get(
           title: formula?.versionTitle || row.name,
           name: row.name,
           milkCategory: row.milk_category,
-          pricingType: row.pricing_type,
+          pricingType: formula?.pricingType || row.pricing_type,
           centerScope: row.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
           centerId: row.center_id || null,
           version: row.version_number ?? null,
@@ -187,7 +282,19 @@ router.get(
         };
       });
 
-      res.json({ success: true, count: charts.length, data: charts });
+      const checkerCapability = await resolveCheckerCapability(
+        organizationId,
+        req.user?.userId,
+        req.user?.role,
+        client
+      );
+
+      res.json({
+        success: true,
+        count: charts.length,
+        data: charts,
+        meta: checkerCapability,
+      });
     } catch (err) {
       next(err);
     }
@@ -299,14 +406,15 @@ router.post(
       const creatorName = req.user?.fullName || 'Dairy Operator';
 
       const formulaMeta = {
+        pricingType,
         fatFactor: hasFormulaFactors ? Number(fatFactorVal) : (milkCategory === 'COW' ? 4.2 : 5.5),
         snfFactor: hasFormulaFactors ? Number(snfFactorVal) : (milkCategory === 'COW' ? 1.8 : 2.1),
         minFat,
         maxFat,
-        fatStep,
+        fatStep: Number.isFinite(fatStep) && fatStep > 0 ? fatStep : 0.1,
         minSnf,
         maxSnf,
-        snfStep,
+        snfStep: Number.isFinite(snfStep) && snfStep > 0 ? snfStep : 0.1,
         versionTitle: title || null,
         createdBy: creatorId,
         createdByName: creatorName,
@@ -314,7 +422,24 @@ router.post(
       const formulaJson = JSON.stringify(formulaMeta);
 
       const client = await getStrictRateTenantDb(organizationId);
-      const tz = await resolveDairyTimezone(organizationId, rawCenterId);
+      await ensureOrganizationInTenantDb(client, organizationId);
+      const mirroredCreator = creatorId ? await ensureStaffActorInTenantDb(client, organizationId, creatorId) : null;
+      const safeCreatorId = mirroredCreator?.id || null;
+
+      let targetCenterId: string | null = null;
+      if (typeof rawCenterId === 'string' && rawCenterId.trim()) {
+        const resolved = await resolveAuthoritativeTenantCenterId(client, organizationId, rawCenterId.trim());
+        if (!resolved) {
+          res.status(400).json({
+            success: false,
+            error: `Target collection center '${rawCenterId}' does not exist in this dairy.`,
+          });
+          return;
+        }
+        targetCenterId = resolved;
+      }
+
+      const tz = await resolveDairyTimezone(organizationId, targetCenterId);
       const effDateStr =
         typeof effectiveDate === 'string' && effectiveDate.trim()
           ? effectiveDate.trim()
@@ -325,7 +450,6 @@ router.post(
         : effDateStr;
 
       const created = await client.withTransaction(async (tx) => {
-        const targetCenterId = typeof rawCenterId === 'string' && rawCenterId.trim() ? rawCenterId.trim() : null;
         const existingChart = await tx.query(
           targetCenterId
             ? `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id = $3 LIMIT 1;`
@@ -397,6 +521,7 @@ router.post(
         const versionNum = versionRes.rows[0].version_number as number;
 
         if (hasCells) {
+          const parsedCells: Array<{ fat: number; snf: number; rate: number }> = [];
           for (const cell of rawCells) {
             const cFat = Number(cell.fatPercentage ?? cell.fat);
             const cSnf = Number(cell.snfPercentage ?? cell.snf);
@@ -408,18 +533,17 @@ router.post(
                 400
               );
             }
-            await tx.query(
-              `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO UPDATE SET rate_per_unit = EXCLUDED.rate_per_unit;`,
-              [versionId, cFat, cSnf, cRate]
-            );
+            parsedCells.push({ fat: cFat, snf: cSnf, rate: cRate });
           }
+          await batchInsertRateCells(tx, versionId, parsedCells, true);
         } else if (maxFat && maxSnf && maxFat >= minFat && maxSnf >= minSnf) {
-          // Persist deterministic grid cells matching configured step bounds
-          for (let f = minFat; f <= maxFat + 0.001; f += fatStep) {
+          // Persist deterministic grid cells in batches matching configured step bounds
+          const safeFatStep = formulaMeta.fatStep;
+          const safeSnfStep = formulaMeta.snfStep;
+          const generatedCells: Array<{ fat: number; snf: number; rate: number }> = [];
+          for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
             const rf = roundHalfUp(f, 1);
-            for (let s = minSnf; s <= maxSnf + 0.001; s += snfStep) {
+            for (let s = minSnf; s <= maxSnf + 0.001 && generatedCells.length < 5000; s += safeSnfStep) {
               const rs = roundHalfUp(s, 1);
               const computed = roundHalfUp(
                 Math.max(
@@ -428,24 +552,20 @@ router.post(
                 ),
                 2
               );
-              await tx.query(
-                `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-                 VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO NOTHING;`,
-                [versionId, rf, rs, computed]
-              );
+              generatedCells.push({ fat: rf, snf: rs, rate: computed });
             }
           }
+          await batchInsertRateCells(tx, versionId, generatedCells, false);
         }
 
-        if (creatorId) {
+        if (safeCreatorId) {
           await tx.query(
             `INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
              VALUES ($1, $2, $3, 'RATE_CHART_VERSION_DRAFTED', 'RATE_CHART_VERSION', $4, $5::jsonb);`,
             [
               organizationId,
               targetCenterId,
-              creatorId,
+              safeCreatorId,
               versionId,
               JSON.stringify({ chartId, versionNum, title, milkCategory, pricingType, changeNotes }),
             ]
@@ -527,27 +647,39 @@ router.put(
         ...(body.title ? { versionTitle: body.title } : {}),
       };
 
-      await client.query(
-        `UPDATE rate_chart_versions
-         SET base_rate = $2,
-             base_fat = $3,
-             base_snf = $4,
-             formula_definition = $5::jsonb,
-             notes = COALESCE($6, notes),
-             updated_at = NOW()
-         WHERE id = $1;`,
-        [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, JSON.stringify(nextFormula), body.changeNotes || null]
-      );
+      try {
+        await client.query(
+          `UPDATE rate_chart_versions
+           SET base_rate = $2,
+               base_fat = $3,
+               base_snf = $4,
+               formula_definition = $5::jsonb,
+               notes = COALESCE($6, notes),
+               updated_at = NOW()
+           WHERE id = $1;`,
+          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, JSON.stringify(nextFormula), body.changeNotes || null]
+        );
+      } catch (err: any) {
+        if (!isMissingSchemaError(err)) throw err;
+        await client.query(
+          `UPDATE rate_chart_versions
+           SET base_rate = $2,
+               base_fat = $3,
+               base_snf = $4,
+               formula_definition = $5::jsonb
+           WHERE id = $1;`,
+          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, JSON.stringify(nextFormula)]
+        );
+      }
 
       if (Array.isArray(body.cells) && body.cells.length > 0) {
         await client.query(`DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;`, [versionId]);
-        for (const cell of body.cells) {
-          await client.query(
-            `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-             VALUES ($1, $2, $3, $4);`,
-            [versionId, Number(cell.fatPercentage ?? cell.fat), Number(cell.snfPercentage ?? cell.snf), Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate)]
-          );
-        }
+        const updatedCells = body.cells.map((cell: any) => ({
+          fat: Number(cell.fatPercentage ?? cell.fat),
+          snf: Number(cell.snfPercentage ?? cell.snf),
+          rate: Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate),
+        }));
+        await batchInsertRateCells(client, versionId, updatedCells, true);
       }
 
       res.json({ success: true, message: 'Draft rate chart version updated.', data: { versionId } });
@@ -593,18 +725,35 @@ router.post(
         return;
       }
 
-      await client.query(
-        `UPDATE rate_chart_versions
-         SET status = 'SUBMITTED', submitted_by = $2, submitted_at = NOW(), updated_at = NOW()
-         WHERE id = $1;`,
-        [versionId, actorId || null]
-      );
+      const mirroredSubmitter = actorId ? await ensureStaffActorInTenantDb(client, organizationId, actorId) : null;
+      const safeSubmitterId = mirroredSubmitter?.id || null;
 
-      if (actorId) {
+      try {
+        await client.query(
+          `UPDATE rate_chart_versions
+           SET status = 'SUBMITTED', submitted_by = $2, submitted_at = NOW(), updated_at = NOW()
+           WHERE id = $1;`,
+          [versionId, safeSubmitterId]
+        );
+      } catch (err: any) {
+        if (!isMissingSchemaError(err)) throw err;
+        try {
+          await client.query(
+            `UPDATE rate_chart_versions
+             SET status = 'SUBMITTED'
+             WHERE id = $1;`,
+            [versionId]
+          );
+        } catch (err2: any) {
+          if (!isMissingSchemaError(err2)) throw err2;
+        }
+      }
+
+      if (safeSubmitterId) {
         await client.query(
           `INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
            VALUES ($1, $2, 'RATE_CHART_VERSION_SUBMITTED', 'RATE_CHART_VERSION', $3, $4::jsonb);`,
-          [organizationId, actorId, versionId, JSON.stringify({ versionNumber: ver.version_number })]
+          [organizationId, safeSubmitterId, versionId, JSON.stringify({ versionNumber: ver.version_number })]
         ).catch(() => {});
       }
 
@@ -632,14 +781,39 @@ router.post(
       const actorId = req.user?.userId;
       const client = await getStrictRateTenantDb(organizationId);
 
-      const existing = await client.query(
-        `SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.version_number, rcv.submitted_by, rcv.formula_definition
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1 AND rc.organization_id = $2
-         LIMIT 1;`,
-        [versionId, organizationId]
-      );
+      let existing: any;
+      try {
+        existing = await client.query(
+          `SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.version_number, rcv.submitted_by, rcv.formula_definition
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`,
+          [versionId, organizationId]
+        );
+      } catch (err: any) {
+        if (!isMissingSchemaError(err)) throw err;
+        try {
+          existing = await client.query(
+            `SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.version_number, NULL::uuid AS submitted_by, rcv.formula_definition
+             FROM rate_chart_versions rcv
+             JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+             WHERE rcv.id = $1 AND rc.organization_id = $2
+             LIMIT 1;`,
+            [versionId, organizationId]
+          );
+        } catch (err2: any) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          existing = await client.query(
+            `SELECT rcv.id, rcv.rate_chart_id, CASE WHEN COALESCE(rcv.is_approved, FALSE) THEN 'APPROVED' ELSE 'DRAFT' END AS status, rcv.version_number, NULL::uuid AS submitted_by, rcv.formula_definition
+             FROM rate_chart_versions rcv
+             JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+             WHERE rcv.id = $1 AND rc.organization_id = $2
+             LIMIT 1;`,
+            [versionId, organizationId]
+          );
+        }
+      }
 
       if (existing.rows.length === 0) {
         res.status(404).json({ success: false, error: 'Rate chart version not found.' });
@@ -656,34 +830,78 @@ router.post(
       }
 
       const creatorId = ver.formula_definition?.createdBy || null;
-      if (actorId && ((ver.submitted_by && ver.submitted_by === actorId) || (creatorId && creatorId === actorId))) {
+      const isSelfMaker = Boolean(
+        actorId && ((ver.submitted_by && ver.submitted_by === actorId) || (creatorId && creatorId === actorId))
+      );
+      const checkerCapability = await resolveCheckerCapability(
+        organizationId,
+        actorId,
+        req.user?.role,
+        client
+      );
+
+      if (isSelfMaker && !checkerCapability.canSelfApprove) {
         res.status(403).json({
           success: false,
           code: 'MAKER_CHECKER_SELF_APPROVAL_PROHIBITED',
-          error: 'Maker-checker violation: the operator who created or submitted this rate chart cannot approve it.',
+          error: 'Maker-checker violation: another authorized admin/checker must approve this submitted rate chart.',
         });
         return;
       }
 
-      await client.query(
-        `UPDATE rate_chart_versions
-         SET status = 'APPROVED', is_approved = TRUE, approved_by = $2, approved_at = NOW(), updated_at = NOW()
-         WHERE id = $1;`,
-        [versionId, actorId || null]
-      );
+      const mirroredApprover = actorId ? await ensureStaffActorInTenantDb(client, organizationId, actorId) : null;
+      const safeApproverId = mirroredApprover?.id || null;
 
-      if (actorId) {
+      try {
+        await client.query(
+          `UPDATE rate_chart_versions
+           SET status = 'APPROVED', is_approved = TRUE, approved_by = $2, approved_at = NOW(), updated_at = NOW()
+           WHERE id = $1;`,
+          [versionId, safeApproverId]
+        );
+      } catch (err: any) {
+        if (!isMissingSchemaError(err)) throw err;
+        try {
+          await client.query(
+            `UPDATE rate_chart_versions
+             SET status = 'APPROVED', is_approved = TRUE, approved_by = $2, approved_at = NOW()
+             WHERE id = $1;`,
+            [versionId, safeApproverId]
+          );
+        } catch (err2: any) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          await client.query(
+            `UPDATE rate_chart_versions
+             SET is_approved = TRUE, approved_by = $2, approved_at = NOW()
+             WHERE id = $1;`,
+            [versionId, safeApproverId]
+          );
+        }
+      }
+
+      const makerCheckerMode = !isSelfMaker
+        ? 'INDEPENDENT_CHECKER'
+        : checkerCapability.otherCheckersCount === 0
+        ? 'SOLE_ADMIN_ALLOWED'
+        : 'PRIMARY_ADMIN_OVERRIDE';
+
+      if (safeApproverId) {
         await client.query(
           `INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
            VALUES ($1, $2, 'RATE_CHART_VERSION_APPROVED', 'RATE_CHART_VERSION', $3, $4::jsonb);`,
-          [organizationId, actorId, versionId, JSON.stringify({ versionNumber: ver.version_number })]
+          [
+            organizationId,
+            safeApproverId,
+            versionId,
+            JSON.stringify({ versionNumber: ver.version_number, makerCheckerMode }),
+          ]
         ).catch(() => {});
       }
 
       res.json({
         success: true,
-        message: `Rate chart version v${ver.version_number} approved by checker.`,
-        data: { versionId, status: 'APPROVED', isApproved: true, approvedBy: actorId },
+        message: `Rate chart version v${ver.version_number} approved${makerCheckerMode !== 'INDEPENDENT_CHECKER' ? ' (Primary / Sole Admin authorization)' : ' by checker'}.`,
+        data: { versionId, status: 'APPROVED', isApproved: true, approvedBy: safeApproverId, makerCheckerMode },
       });
     } catch (err) {
       next(err);
@@ -703,6 +921,11 @@ router.post(
       if (!organizationId) return;
 
       const client = await getStrictRateTenantDb(organizationId);
+      const rawPublisherId = req.user?.userId || null;
+      const mirroredPublisher = rawPublisherId
+        ? await ensureStaffActorInTenantDb(client, organizationId, rawPublisherId)
+        : null;
+      const safePublisherId = mirroredPublisher?.id || null;
       const requestedVersionId =
         typeof req.body?.versionId === 'string' && req.body.versionId.trim() ? req.body.versionId.trim() : null;
 
@@ -778,14 +1001,16 @@ router.post(
 
         // Update pricing_type cleanly from formula metadata when activating
         const formula = versionRow.formula_definition;
-        if (formula?.fatFactor && formula?.snfFactor) {
-          const hasCells = await tx.query(
-            `SELECT 1 FROM rate_chart_cells WHERE rate_chart_version_id = $1 LIMIT 1;`,
-            [versionRow.id]
-          );
-          if (hasCells.rows.length === 0) {
-            await tx.query(`UPDATE rate_charts SET pricing_type = 'TWO_AXIS_FORMULA' WHERE id = $1;`, [targetChartId]);
-          }
+        const desiredPricingType =
+          formula?.pricingType ||
+          (formula?.fatFactor !== undefined && formula?.fatFactor !== null && formula?.snfFactor !== undefined && formula?.snfFactor !== null
+            ? 'TWO_AXIS_FORMULA'
+            : null);
+        if (desiredPricingType) {
+          await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
+        }
+        if (formula?.versionTitle && String(formula.versionTitle).trim()) {
+          await tx.query(`UPDATE rate_charts SET name = $2 WHERE id = $1;`, [targetChartId, String(formula.versionTitle).trim()]);
         }
 
         // Deactivate sibling active charts for same org + category + center scope
@@ -803,7 +1028,6 @@ router.post(
 
         await tx.query(`UPDATE rate_charts SET is_active = TRUE WHERE id = $1;`, [targetChartId]);
 
-        const publisherId = req.user?.userId || null;
         await tx.query(
           `UPDATE rate_chart_versions
            SET status = 'SUPERSEDED', updated_at = NOW()
@@ -819,7 +1043,7 @@ router.post(
                published_at = NOW(),
                updated_at = NOW()
            WHERE id = $1;`,
-          [versionRow.id, publisherId]
+          [versionRow.id, safePublisherId]
         ).catch(async () =>
           tx.query(`UPDATE rate_chart_versions SET is_approved = TRUE WHERE id = $1;`, [versionRow.id])
         );
@@ -836,14 +1060,14 @@ router.post(
           ]
         ).catch(() => {});
 
-        if (publisherId) {
+        if (safePublisherId) {
           await tx.query(
             `INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
              VALUES ($1, $2, $3, 'RATE_CHART_VERSION_PUBLISHED', 'RATE_CHART_VERSION', $4, $5::jsonb);`,
             [
               organizationId,
               versionRow.center_id || null,
-              publisherId,
+              safePublisherId,
               versionRow.id,
               JSON.stringify({ chartId: targetChartId, versionNumber: versionRow.version_number }),
             ]
@@ -946,9 +1170,11 @@ router.post(
         return;
       }
 
-      const targetCenterId = typeof centerId === 'string' && centerId.trim()
+      const requestedCenterId = typeof centerId === 'string' && centerId.trim()
         ? centerId.trim()
         : (req.user?.centerId || '');
+      const targetCenterId =
+        requestedCenterId === SYNTHETIC_FALLBACK_CENTER_ID ? '' : requestedCenterId;
       const dairyTz = await resolveDairyTimezone(organizationId, targetCenterId);
       const evalDate = typeof businessDate === 'string' && businessDate.trim()
         ? businessDate.trim()

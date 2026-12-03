@@ -874,6 +874,9 @@ export const apiClient = {
     renewalWarningDays?: number
     collectionExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
     dairyAdminExpiryPolicy?: 'ALLOW_WITH_WARNING' | 'READ_ONLY' | 'BLOCK'
+    activateImmediately?: boolean
+    paymentReference?: string
+    activationNotes?: string
   }): Promise<any> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/super-admin/amc/subscriptions`,
@@ -886,6 +889,34 @@ export const apiClient = {
     )
     if (!body?.data) throw new Error(body?.error || 'Backend did not return created AMC subscription')
     return body.data
+  },
+
+  async activateAmcSubscription(
+    subscriptionId: string,
+    payload: { paymentReference?: string; reason?: string; startDate?: string; expiryDate?: string } = {}
+  ): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/amc/subscriptions/${encodeURIComponent(subscriptionId)}/activate`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to activate AMC subscription'
+    )
+    if (!body?.data) throw new Error(body?.error || 'Backend did not confirm AMC activation')
+    return body.data
+  },
+
+  async getDairyEntitlement(dairyId: string): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/entitlement`,
+      {
+        headers: getAuthHeaders(),
+      },
+      'Failed to load dairy AMC entitlement'
+    )
+    return body?.data || null
   },
 
   async verifyAmcPayment(subscriptionId: string, razorpayPaymentId: string, razorpaySignature?: string): Promise<any> {

@@ -1,10 +1,11 @@
 import React, { useState } from 'react'
-import type { DairySalesRateConfigDTO, RateChartCacheItem } from '@/types'
+import type { DairySalesRateConfigDTO, MilkCategory, RateChartCacheItem } from '@/types'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
+import { ratesApi } from '@/api/client'
 import { voiceAnnouncer } from '@/drivers/VoiceAnnouncerDriver'
-import { ClayCard, ClayButton, ClayBadge, ConfirmationModal } from '@/components/ui'
-import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw } from 'lucide-react'
+import { ClayCard, ClayButton, ClayBadge, ClayInput, ClaySelect, ConfirmationModal } from '@/components/ui'
+import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw, PlusCircle } from 'lucide-react'
 
 export const SettingsView: React.FC = () => {
   const { operator } = useAuth()
@@ -14,6 +15,8 @@ export const SettingsView: React.FC = () => {
     snfFormula,
     directorySyncMeta,
     rateSyncStatus,
+    dairyRateChartsStatus,
+    rateGovernanceMeta,
     amcEntitlement,
     serverTimeContext,
     storageQuota,
@@ -31,6 +34,62 @@ export const SettingsView: React.FC = () => {
   const [testSpeechStatus, setTestSpeechStatus] = useState<string | null>(null)
   const [isResetModalOpen, setIsResetModalOpen] = useState(false)
   const [isSyncingConfig, setIsSyncingConfig] = useState(false)
+
+  const perms = operator?.permissions || []
+  const roleUpper = String(operator?.role || '').toUpperCase()
+  const canConfigureRates =
+    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'SUPER_ADMIN'].includes(roleUpper) ||
+    perms.includes('PUBLISH_RATE_CHART') ||
+    perms.includes('CREATE_RATE_CHART') ||
+    perms.includes('rate_charts:manage')
+
+  const [showQuickRateForm, setShowQuickRateForm] = useState(false)
+  const [cfgCategory, setCfgCategory] = useState<MilkCategory>('COW')
+  const [cfgBaseRate, setCfgBaseRate] = useState('38')
+  const [cfgBaseFat, setCfgBaseFat] = useState('3.5')
+  const [cfgBaseSnf, setCfgBaseSnf] = useState('8.5')
+  const [cfgFatFactor, setCfgFatFactor] = useState('4.2')
+  const [cfgSnfFactor, setCfgSnfFactor] = useState('3.5')
+  const [cfgSaving, setCfgSaving] = useState(false)
+  const [cfgNotice, setCfgNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  const handleQuickConfigureRate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setCfgSaving(true)
+    setCfgNotice(null)
+    try {
+      await ratesApi.configureAndPublishChart({
+        title: `${cfgCategory === 'COW' ? 'Cow' : 'Buffalo'} Milk Collection Rate`,
+        milkCategory: cfgCategory,
+        baseRatePerLiter: Number(cfgBaseRate),
+        baseFat: Number(cfgBaseFat),
+        baseSnf: Number(cfgBaseSnf),
+        minFat: 2.0,
+        maxFat: 12.0,
+        fatStep: 0.1,
+        minSnf: 6.0,
+        maxSnf: 11.5,
+        snfStep: 0.1,
+        fatFactor: Number(cfgFatFactor),
+        snfFactor: Number(cfgSnfFactor),
+        effectiveDate: serverTimeContext?.businessDate,
+        changeNotes: 'Configured and published from Collection Terminal Settings',
+      })
+      await refreshRateCharts()
+      setShowQuickRateForm(false)
+      setCfgNotice({
+        type: 'success',
+        text: `${cfgCategory} milk rate chart published and synced to kiosk!`,
+      })
+    } catch (err: any) {
+      setCfgNotice({
+        type: 'error',
+        text: err?.message || 'Failed to configure & publish rate chart',
+      })
+    } finally {
+      setCfgSaving(false)
+    }
+  }
 
   const handleTestVoiceAnnouncer = () => {
     const label = operator?.dairyName || 'DFarm Dairy'
@@ -212,8 +271,16 @@ export const SettingsView: React.FC = () => {
             </div>
 
             {activeRateList.length === 0 ? (
-              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-[11px] text-amber-800">
-                No verified rate chart cached yet ({rateSyncStatus.lastError || (rateSyncStatus.synced ? 'Synced' : 'Pending')}). Click Sync Now when online.
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-[11px] text-amber-800 space-y-1">
+                <p>
+                  No verified active rate chart synced yet ({rateSyncStatus.lastError || (rateSyncStatus.synced ? 'No active published version' : 'Pending')}). Click Sync Now when online.
+                </p>
+                {dairyRateChartsStatus.length > 0 && (
+                  <p className="font-semibold text-amber-900">
+                    Found {dairyRateChartsStatus.length} version(s) in Dairy Admin not yet active/published:{' '}
+                    {dairyRateChartsStatus.map((c: any) => `${c.milkCategory} v${c.version || c.versionNumber} (${c.status})`).join(', ')}.
+                  </p>
+                )}
               </div>
             ) : (
               activeRateList.map((rc) => (
@@ -231,6 +298,111 @@ export const SettingsView: React.FC = () => {
                   </p>
                 </div>
               ))
+            )}
+
+            {dairyRateChartsStatus.length > 0 && (
+              <div className="p-3 bg-white rounded-xl border border-border-subtle space-y-1.5">
+                <span className="font-bold text-text-primary block text-[11px] uppercase tracking-wide">
+                  Dairy Rate Chart Directory ({dairyRateChartsStatus.length})
+                </span>
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  {dairyRateChartsStatus.map((rc: any) => (
+                    <div key={rc.id || rc.versionId} className="flex items-center justify-between text-[11px] py-1 border-b border-border-subtle/50 last:border-b-0">
+                      <span className="font-medium text-text-primary">
+                        {rc.milkCategory} • v{rc.versionNumber || rc.version} ({rc.title || rc.name}) — ₹{Number(rc.baseRatePerLiter ?? rc.baseRate ?? 0).toFixed(2)}/L
+                      </span>
+                      <ClayBadge
+                        variant={rc.isActive || rc.status === 'ACTIVE' || rc.status === 'PUBLISHED' ? 'success' : 'warning'}
+                        size="sm"
+                      >
+                        {rc.status}
+                      </ClayBadge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {cfgNotice && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] font-semibold ${
+                  cfgNotice.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                {cfgNotice.text}
+              </div>
+            )}
+
+            {canConfigureRates && (rateGovernanceMeta === null || rateGovernanceMeta.canSelfApprove) && (
+              <div className="pt-1">
+                {!showQuickRateForm ? (
+                  <ClayButton
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowQuickRateForm(true)}
+                    className="w-full flex items-center justify-center space-x-1.5 text-xs"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>Configure &amp; Publish Rate Chart Here</span>
+                  </ClayButton>
+                ) : (
+                  <form onSubmit={handleQuickConfigureRate} className="p-3 bg-peach/20 rounded-xl border border-border-subtle space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-text-primary">Publish Active Rate Chart</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickRateForm(false)}
+                        className="text-[11px] text-text-muted underline"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <ClaySelect
+                        label="Milk Type"
+                        value={cfgCategory}
+                        onChange={(e) => {
+                          const cat = e.target.value as MilkCategory
+                          setCfgCategory(cat)
+                          if (cat === 'BUFFALO') {
+                            setCfgBaseRate('56')
+                            setCfgBaseFat('6.0')
+                            setCfgBaseSnf('9.0')
+                          } else {
+                            setCfgBaseRate('38')
+                            setCfgBaseFat('3.5')
+                            setCfgBaseSnf('8.5')
+                          }
+                        }}
+                        options={[
+                          { label: 'Cow Milk', value: 'COW' },
+                          { label: 'Buffalo Milk', value: 'BUFFALO' },
+                        ]}
+                      />
+                      <ClayInput
+                        label="Base Rate (₹/L)"
+                        type="number"
+                        step="0.1"
+                        value={cfgBaseRate}
+                        onChange={(e) => setCfgBaseRate(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <ClayInput label="Base Fat %" type="number" step="0.1" value={cfgBaseFat} onChange={(e) => setCfgBaseFat(e.target.value)} required />
+                      <ClayInput label="Base SNF %" type="number" step="0.1" value={cfgBaseSnf} onChange={(e) => setCfgBaseSnf(e.target.value)} required />
+                      <ClayInput label="Fat Factor" type="number" step="0.1" value={cfgFatFactor} onChange={(e) => setCfgFatFactor(e.target.value)} required />
+                      <ClayInput label="SNF Factor" type="number" step="0.1" value={cfgSnfFactor} onChange={(e) => setCfgSnfFactor(e.target.value)} required />
+                    </div>
+                    <ClayButton type="submit" variant="primary" size="sm" disabled={cfgSaving} className="w-full text-xs">
+                      {cfgSaving ? 'Publishing...' : 'Publish & Sync Rate Chart'}
+                    </ClayButton>
+                  </form>
+                )}
+              </div>
             )}
 
             {activeSalesRateList.length > 0 && (

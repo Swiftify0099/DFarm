@@ -35,6 +35,8 @@ const STORAGE_KEYS = {
   OPERATOR: 'dfarm_collection_operator',
 }
 
+export const SYNTHETIC_FALLBACK_CENTER_ID = '00000000-0000-0000-0000-000000000002'
+
 /**
  * Resolves the canonical API base URL with safe normalization.
  * Handles trailing slashes, ensures /api/v1 prefix, and protects against silent localhost fallbacks.
@@ -704,7 +706,9 @@ export const sessionsApi = {
   getActiveSession: async (deviceId = 'KIOSK_MAIN', centerId?: string): Promise<ActiveCollectionSession | null> => {
     // Throws on network/HTTP error so caller can distinguish network failure vs confirmed no-session
     const { centerId: storedCenterId } = getStoredOperatorAuth()
-    const targetCenter = centerId || storedCenterId
+    const rawCenter = centerId || storedCenterId
+    const targetCenter =
+      rawCenter && rawCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? rawCenter.trim() : undefined
     let query = `deviceId=${encodeURIComponent(deviceId)}`
     if (targetCenter) query += `&centerId=${encodeURIComponent(targetCenter)}`
 
@@ -1199,13 +1203,17 @@ export const ratesApi = {
    * Supports conditional HTTP 304 ETag caching to avoid redundant bandwidth overhead.
    */
   downloadRateCharts: async (dairyId: string, centerId?: string): Promise<RateChartCacheItem[] | null> => {
-    const scopeSuffix = `${dairyId.trim().toLowerCase()}_${(centerId || 'org_wide').trim().toLowerCase()}`
+    const cleanCenterId =
+      centerId && centerId.trim() && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID
+        ? centerId.trim()
+        : undefined
+    const scopeSuffix = `${dairyId.trim().toLowerCase()}_${(cleanCenterId || 'org_wide').trim().toLowerCase()}`
     const etagMetaKey = `rate_charts_etag_${scopeSuffix}`
     const verifiedMetaKey = `rate_charts_last_verified_at_${scopeSuffix}`
     const syncedMetaKey = `rate_charts_last_synced_at_${scopeSuffix}`
 
-    try {
-      const storedEtag = await localDB.getMetadata(etagMetaKey)
+    const fetchSyncForScope = async (targetCenterId?: string, allowEtag = true): Promise<{ status: number; response: Response }> => {
+      const storedEtag = allowEtag ? await localDB.getMetadata(etagMetaKey) : null
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Request-Id': crypto.randomUUID(),
@@ -1222,15 +1230,15 @@ export const ratesApi = {
         headers['X-Dairy-Tenant-Id'] = resolvedDairyId
         headers['X-Organization-Id'] = resolvedDairyId
       }
-      const explicitScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' = centerId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'
+      const explicitScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' = targetCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'
       headers['X-Rate-Scope'] = explicitScope
-      if (centerId) headers['X-Center-Id'] = centerId
+      if (targetCenterId) headers['X-Center-Id'] = targetCenterId
 
       const baseUrl = getApiBaseUrl()
       const queryParams = new URLSearchParams()
       queryParams.set('scope', explicitScope)
-      if (centerId) {
-        queryParams.set('centerId', centerId)
+      if (targetCenterId) {
+        queryParams.set('centerId', targetCenterId)
         queryParams.set('includeOrgWide', 'true')
       }
       if (dairyId) queryParams.set('organizationId', dairyId)
@@ -1239,22 +1247,32 @@ export const ratesApi = {
 
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 15000)
-      let response: Response
       try {
-        response = await fetch(url, {
+        const response = await fetch(url, {
           method: 'GET',
           headers,
           signal: controller.signal,
         })
+        return { status: response.status, response }
       } finally {
         clearTimeout(timeoutId)
+      }
+    }
+
+    try {
+      let activeScopeCenterId = cleanCenterId
+      let { response } = await fetchSyncForScope(activeScopeCenterId, true)
+
+      if (response.status === 403 && activeScopeCenterId) {
+        activeScopeCenterId = undefined
+        ;({ response } = await fetchSyncForScope(undefined, false))
       }
 
       if (response.status === 304) {
         console.info('[ratesApi] Rate charts unchanged (HTTP 304 Not Modified). Preserving verified cache.')
         await localDB.setMetadata(verifiedMetaKey, new Date().toISOString())
-        const cowChart = await localDB.getRateChart(dairyId, 'COW', centerId)
-        const bufChart = await localDB.getRateChart(dairyId, 'BUFFALO', centerId)
+        const cowChart = await localDB.getRateChart(dairyId, 'COW', activeScopeCenterId)
+        const bufChart = await localDB.getRateChart(dairyId, 'BUFFALO', activeScopeCenterId)
         return [cowChart, bufChart].filter(Boolean) as RateChartCacheItem[]
       }
 
@@ -1398,6 +1416,60 @@ export const ratesApi = {
       console.warn('[ratesApi] Failed to download rate charts from server:', err)
       throw err
     }
+  },
+
+  listDairyCharts: async (): Promise<{
+    charts: any[]
+    meta: { canSelfApprove: boolean; otherCheckersCount: number }
+  }> => {
+    const res = await apiRequest<{
+      success: boolean
+      data: any[]
+      meta?: { canSelfApprove: boolean; otherCheckersCount: number }
+    }>('/rate-charts')
+    return {
+      charts: Array.isArray(res.data) ? res.data : [],
+      meta: res.meta || { canSelfApprove: false, otherCheckersCount: 1 },
+    }
+  },
+
+  configureAndPublishChart: async (params: {
+    title: string
+    milkCategory: 'COW' | 'BUFFALO'
+    baseRatePerLiter: number
+    baseFat?: number
+    baseSnf?: number
+    minFat?: number
+    maxFat?: number
+    fatStep?: number
+    minSnf?: number
+    maxSnf?: number
+    snfStep?: number
+    fatFactor: number
+    snfFactor: number
+    effectiveDate?: string
+    changeNotes?: string
+  }) => {
+    const draftRes = await apiRequest<{ success: boolean; data: any }>('/rate-charts/draft', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+    const versionId = draftRes?.data?.versionId || draftRes?.data?.id
+    if (!versionId) {
+      throw new Error('Backend did not return created rate chart versionId')
+    }
+    await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+    await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+    return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/activate`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
   },
 }
 

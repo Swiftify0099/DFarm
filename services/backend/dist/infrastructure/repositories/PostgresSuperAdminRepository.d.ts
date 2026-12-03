@@ -36,6 +36,9 @@ export interface CreateAmcSubscriptionParams {
     renewalWarningDays?: number;
     collectionExpiryPolicy?: AmcCollectionExpiryPolicy;
     dairyAdminExpiryPolicy?: AmcDairyAdminExpiryPolicy;
+    activateImmediately?: boolean;
+    paymentReference?: string;
+    activationNotes?: string;
 }
 export interface SaveDairyBankDetailsParams {
     organizationId: string;
@@ -114,6 +117,12 @@ export declare class PostgresSuperAdminRepository {
     }, actorId?: string): Promise<any>;
     listAmcSubscriptions(dairyId?: string): Promise<any[]>;
     createAmcSubscription(params: CreateAmcSubscriptionParams, actorId?: string): Promise<any>;
+    activateAmcSubscriptionManually(subscriptionId: string, params: {
+        paymentReference?: string;
+        reason?: string;
+        startDate?: string;
+        expiryDate?: string;
+    }, actorId?: string): Promise<any>;
     verifyAmcPayment(subscriptionId: string, razorpayPaymentId: string, razorpaySignature: string, actorId?: string): Promise<any>;
     updateAmcSubscriptionPolicy(subscriptionId: string, params: {
         gracePeriodDays?: number;

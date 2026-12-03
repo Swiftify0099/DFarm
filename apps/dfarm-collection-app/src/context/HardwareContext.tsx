@@ -43,6 +43,7 @@ import {
   amcApi,
   timeApi,
   getStoredOperatorAuth,
+  SYNTHETIC_FALLBACK_CENTER_ID,
 } from '@/api/client'
 import { localDB } from '@/services/local-storage'
 import { biometricKeystore, type EncryptedEmbeddingRecord } from '@/services/biometric-keystore'
@@ -61,6 +62,7 @@ import { collectionStateMachine } from '@/services/CollectionStateMachine'
 interface HardwareContextType {
   devices: HardwareDevice[]
   activeSession: ActiveCollectionSession | null
+  sessionError: string | null
   faceState: FaceRecognitionState
   rfidState: RfidScanState
   rfidErrorReason: string | null
@@ -120,6 +122,8 @@ interface HardwareContextType {
   amcEntitlement: DairyEntitlementStatusDTO | null
   directorySyncMeta: DirectorySyncMetadata | null
   rateSyncStatus: { synced: boolean; lastSyncedAt: string | null; lastError: string | null }
+  dairyRateChartsStatus: any[]
+  rateGovernanceMeta: { canSelfApprove: boolean; otherCheckersCount: number } | null
   serverTimeContext: { serverTime: string; timezone: string; businessDate: string; shift: ShiftType }
   storageQuota: StorageQuotaStatus | null
   refreshRateCharts: (dairyIdOverride?: string, centerIdOverride?: string) => Promise<void>
@@ -214,6 +218,7 @@ export async function fetchAuthorizedActiveSession(
 export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [devices, setDevices] = useState<HardwareDevice[]>([])
   const [activeSession, setActiveSession] = useState<ActiveCollectionSession | null>(null)
+  const [sessionError, setSessionError] = useState<string | null>(null)
   const [manualCustomer, setManualCustomer] = useState<CustomerIdentity | null>(null)
   const [faceState, setFaceState] = useState<FaceRecognitionState>(defaultFaceState)
   const [rfidState, setRfidState] = useState<RfidScanState>(defaultRfidState)
@@ -250,6 +255,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     lastSyncedAt: string | null
     lastError: string | null
   }>({ synced: false, lastSyncedAt: null, lastError: null })
+  const [dairyRateChartsStatus, setDairyRateChartsStatus] = useState<any[]>([])
+  const [rateGovernanceMeta, setRateGovernanceMeta] = useState<{
+    canSelfApprove: boolean
+    otherCheckersCount: number
+  } | null>(null)
   const [serverTimeContext, setServerTimeContext] = useState<{
     serverTime: string
     timezone: string
@@ -463,7 +473,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const refreshRateCharts = useCallback(async (dairyIdOverride?: string, centerIdOverride?: string) => {
     const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
     const activeDairyId = dairyIdOverride || storedDairyId
-    const activeCenterId = centerIdOverride || storedCenterId
+    const rawCenter = centerIdOverride || storedCenterId
+    const activeCenterId =
+      rawCenter && rawCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? rawCenter.trim() : undefined
     if (!activeDairyId) return
 
     const scopeSuffix = `${activeDairyId.trim().toLowerCase()}_${(activeCenterId || 'org_wide').trim().toLowerCase()}`
@@ -472,8 +484,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     // 1. Hydrate from IndexedDB cache immediately
     try {
       const [cowChart, bufChart, cachedSyncAt] = await Promise.all([
-        localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined),
-        localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined),
+        localDB.getRateChart(activeDairyId, 'COW', activeCenterId),
+        localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId),
         localDB.getMetadata<string>(syncedMetaKey),
       ])
       setRateCharts({ COW: cowChart, BUFFALO: bufChart })
@@ -486,13 +498,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       console.warn('[HardwareContext] Failed loading cached rate charts:', err)
     }
 
-    // 2. Fetch and update from network if online
+    // 2. Fetch and update from network if online (rates, chart governance list, sales rates, SNF formula, AMC & server clock)
     if (navigator.onLine) {
       try {
-        await ratesApi.downloadRateCharts(activeDairyId, activeCenterId || undefined)
+        await ratesApi.downloadRateCharts(activeDairyId, activeCenterId)
         const [freshCow, freshBuf, freshSyncAt] = await Promise.all([
-          localDB.getRateChart(activeDairyId, 'COW', activeCenterId || undefined),
-          localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId || undefined),
+          localDB.getRateChart(activeDairyId, 'COW', activeCenterId),
+          localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId),
           localDB.getMetadata<string>(syncedMetaKey),
         ])
         setRateCharts({ COW: freshCow, BUFFALO: freshBuf })
@@ -508,35 +520,75 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           lastError: err?.message || 'Rate chart sync failed',
         }))
       }
+
+      try {
+        const [chartsListRes, salesRatesRes, snfCfgRes, entitlementRes, srvTimeRes] = await Promise.allSettled([
+          ratesApi.listDairyCharts(),
+          salesApi.getActiveRates(activeDairyId, activeCenterId),
+          snfFormulaApi.getActiveFormula(activeDairyId, activeCenterId),
+          amcApi.getEntitlement(activeDairyId),
+          timeApi.getServerTime(activeDairyId, activeCenterId),
+        ])
+
+        if (chartsListRes.status === 'fulfilled' && chartsListRes.value) {
+          setDairyRateChartsStatus(chartsListRes.value.charts)
+          setRateGovernanceMeta(chartsListRes.value.meta)
+        }
+        if (salesRatesRes.status === 'fulfilled' && Array.isArray(salesRatesRes.value)) {
+          await localDB.saveDairySalesRatesCache(activeDairyId, salesRatesRes.value)
+          setDairySalesRates({
+            COW: salesRatesRes.value.find((r) => r.milkCategory === 'COW') || null,
+            BUFFALO: salesRatesRes.value.find((r) => r.milkCategory === 'BUFFALO') || null,
+          })
+        }
+        if (snfCfgRes.status === 'fulfilled' && snfCfgRes.value) {
+          await localDB.saveSnfFormulaCache(snfCfgRes.value)
+          setSnfFormula(snfCfgRes.value)
+        }
+        if (entitlementRes.status === 'fulfilled' && entitlementRes.value) {
+          setAmcEntitlement(entitlementRes.value)
+          await localDB.setMetadata(`amc_entitlement_${activeDairyId}`, entitlementRes.value)
+        }
+        if (srvTimeRes.status === 'fulfilled' && srvTimeRes.value) {
+          setServerTimeContext(srvTimeRes.value)
+        }
+      } catch {}
     }
   }, [])
 
   const refreshSession = useCallback(async () => {
     const { token, dairyId, centerId } = getStoredOperatorAuth()
+    const cleanCenterId =
+      centerId && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? centerId.trim() : undefined
     if (!token || !dairyId) {
       setActiveSession(null)
+      setSessionError(null)
       return
     }
     try {
-      const session = await fetchAuthorizedActiveSession('KIOSK_MAIN', centerId || undefined)
+      const session = await fetchAuthorizedActiveSession('KIOSK_MAIN', cleanCenterId)
       if (session) {
         setActiveSession(session)
+        setSessionError(null)
         await localDB.saveActiveSession(session)
       } else {
         setActiveSession(null)
+        setSessionError(null)
         if (dairyId) {
-          await localDB.clearActiveSession(undefined, dairyId, centerId || undefined)
+          await localDB.clearActiveSession(undefined, dairyId, cleanCenterId)
         } else {
           await localDB.clearActiveSession()
         }
       }
-    } catch (networkErr) {
+    } catch (networkErr: any) {
       console.warn('[HardwareContext] Network error fetching active session, hydrating from IndexedDB:', networkErr)
-      const cached = await localDB.getActiveSession(dairyId || undefined, centerId || undefined, 'KIOSK_MAIN')
+      const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, 'KIOSK_MAIN')
       if (cached && cached.status === 'OPEN') {
         setActiveSession(cached)
+        setSessionError(null)
       } else {
         setActiveSession(null)
+        setSessionError(networkErr?.message || 'Unable to verify or auto-open shift session on server.')
       }
     }
   }, [])
@@ -545,6 +597,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     async (params?: { shift?: ShiftType; businessDate?: string }): Promise<ActiveCollectionSession> => {
       const newSession = await sessionsApi.openSession(params)
       setActiveSession(newSession)
+      setSessionError(null)
       await localDB.saveActiveSession(newSession)
       return newSession
     },
@@ -1281,6 +1334,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       value={{
         devices,
         activeSession,
+        sessionError,
         faceState,
         rfidState,
         rfidErrorReason,
@@ -1334,6 +1388,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         amcEntitlement,
         directorySyncMeta,
         rateSyncStatus,
+        dairyRateChartsStatus,
+        rateGovernanceMeta,
         serverTimeContext,
         storageQuota,
         refreshRateCharts,

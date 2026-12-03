@@ -19,6 +19,10 @@ import {
   PostgresLedgerRepository,
 } from '../../infrastructure/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import {
+  ensureStaffActorInTenantDb,
+  resolveAuthoritativeTenantCenterId,
+} from '../../infrastructure/database/tenant-mirror.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { offlineSessionAuthService } from '../../infrastructure/security/OfflineSessionAuthorizationService.js';
@@ -168,21 +172,20 @@ router.get(
         return;
       }
       const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      let centerId =
-        req.user?.centerId ||
+      const preferredCenterId =
         (req.query['centerId'] as string) ||
-        (req.headers['x-center-id'] as string);
-      if (!centerId) {
-        const cRes = await tenantDb.query(
-          `SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
-          [organizationId]
-        );
-        centerId = cRes.rows[0]?.id;
-      }
+        (req.headers['x-center-id'] as string) ||
+        req.user?.centerId;
+      const centerId = await resolveAuthoritativeTenantCenterId(
+        tenantDb,
+        organizationId,
+        preferredCenterId
+      );
       if (!centerId) {
         res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
         return;
       }
+      await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
       const deviceId = req.user?.deviceId || (req.query['deviceId'] as string) || (req.headers['x-device-id'] as string) || 'KIOSK_MAIN';
 
     const timezone = (req.headers['x-timezone'] as string) || (req.query['timezone'] as string) || undefined;
@@ -275,18 +278,20 @@ const handleOpenSession = async (req: Request, res: Response, next: NextFunction
       return;
     }
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-    let centerId = req.user?.centerId || (req.body?.centerId as string) || (req.headers['x-center-id'] as string);
-    if (!centerId) {
-      const cRes = await tenantDb.query(
-        `SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
-        [organizationId]
-      );
-      centerId = cRes.rows[0]?.id;
-    }
+    const preferredCenterId =
+      (req.body?.centerId as string) ||
+      (req.headers['x-center-id'] as string) ||
+      req.user?.centerId;
+    const centerId = await resolveAuthoritativeTenantCenterId(
+      tenantDb,
+      organizationId,
+      preferredCenterId
+    );
     if (!centerId) {
       res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
       return;
     }
+    await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
     const deviceId = req.user?.deviceId || (req.body?.deviceId as string) || 'KIOSK_MAIN';
     const shift = req.body?.shift || 'MORNING';
     const timezone = (req.headers['x-timezone'] as string) || (req.body?.timezone as string) || undefined;
@@ -525,6 +530,9 @@ const handleIntakeTransaction = async (req: Request, res: Response, next: NextFu
       snfFormulaVersion: body.snfFormulaVersion ?? null,
       snfFormulaExpression: body.snfFormulaExpression || null,
     };
+
+    const intakeTenantDb = await tenantDbManager.getStrictTenantDb(resolvedOrgId);
+    await ensureStaffActorInTenantDb(intakeTenantDb, resolvedOrgId, operatorId);
 
     const result = await processMilkIntakeUseCase.execute({
       organizationId: resolvedOrgId,

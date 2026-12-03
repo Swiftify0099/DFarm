@@ -1,5 +1,7 @@
 import { formatDateInTimeZone, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { isMissingSchemaError } from '../../shared/errors/postgres-error.js';
+import { logger } from '../../shared/logger/index.js';
 const DEFAULT_GRACE_DAYS = 14;
 const DEFAULT_WARNING_DAYS = 30;
 const DEFAULT_COLLECTION_POLICY = 'ALLOW_WITH_WARNING';
@@ -235,10 +237,20 @@ export class AmcEntitlementService {
         const controlDb = tenantDbManager.getControlPlaneDb();
         const orgRes = await controlDb.query(`SELECT id, status, suspension_reason, timezone
        FROM organizations
-       WHERE id = $1
-       LIMIT 1;`, [cleanDairyId]).catch(async () => controlDb.query(`SELECT id, status FROM organizations WHERE id = $1 LIMIT 1;`, [cleanDairyId]));
+       WHERE id::text = $1 OR UPPER(code) = UPPER($1)
+       LIMIT 1;`, [cleanDairyId]).catch(async () => controlDb.query(`SELECT id, status FROM organizations WHERE id::text = $1 OR UPPER(code) = UPPER($1) LIMIT 1;`, [cleanDairyId]));
         const orgRow = orgRes.rows[0] || { id: cleanDairyId, status: 'ACTIVE' };
+        const resolvedDairyId = String(orgRow.id || cleanDairyId).trim();
         let subRow = null;
+        const statusPriorityOrder = `
+      ORDER BY
+        CASE WHEN s.status IN ('SUSPENDED', 'ACTIVE', 'REACTIVATED', 'RENEWAL_DUE', 'GRACE_PERIOD') THEN 0
+             WHEN s.status = 'PENDING_PAYMENT' THEN 1
+             ELSE 2 END,
+        s.expiry_date DESC NULLS LAST,
+        s.created_at DESC
+      LIMIT 1
+    `;
         try {
             const subRes = await controlDb.query(`SELECT
            s.*,
@@ -249,26 +261,43 @@ export class AmcEntitlementService {
            p.dairy_admin_expiry_policy AS plan_dairy_admin_expiry_policy
          FROM amc_subscriptions s
          LEFT JOIN amc_plans p ON p.id = s.plan_id
-         WHERE s.dairy_id = $1
-         ORDER BY
-           CASE WHEN s.status IN ('SUSPENDED', 'ACTIVE', 'REACTIVATED', 'RENEWAL_DUE', 'GRACE_PERIOD') THEN 0 ELSE 1 END,
-           s.expiry_date DESC,
-           s.created_at DESC
-         LIMIT 1;`, [cleanDairyId]);
+         WHERE s.dairy_id::text = $1
+         ${statusPriorityOrder};`, [resolvedDairyId]);
             subRow = subRes.rows[0] || null;
         }
-        catch {
+        catch (primaryErr) {
+            if (!isMissingSchemaError(primaryErr)) {
+                logger.warn({ dairyId: resolvedDairyId, error: primaryErr?.message }, 'AMC primary entitlement query failed');
+                throw primaryErr;
+            }
             // Fallback for databases where 052 policy columns are not yet applied
-            const subRes = await controlDb.query(`SELECT s.*, p.name AS plan_name
-         FROM amc_subscriptions s
-         LEFT JOIN amc_plans p ON p.id = s.plan_id
-         WHERE s.dairy_id = $1
-         ORDER BY s.expiry_date DESC, s.created_at DESC
-         LIMIT 1;`, [cleanDairyId]).catch(() => ({ rows: [] }));
-            subRow = subRes.rows[0] || null;
+            try {
+                const subRes = await controlDb.query(`SELECT s.*, p.name AS plan_name
+           FROM amc_subscriptions s
+           LEFT JOIN amc_plans p ON p.id = s.plan_id
+           WHERE s.dairy_id::text = $1
+           ${statusPriorityOrder};`, [resolvedDairyId]);
+                subRow = subRes.rows[0] || null;
+            }
+            catch (fallbackErr) {
+                if (fallbackErr?.code === '42P01') {
+                    logger.warn({ dairyId: resolvedDairyId, pgCode: fallbackErr?.code }, 'amc_subscriptions table missing in control plane');
+                    subRow = null;
+                }
+                else if (isMissingSchemaError(fallbackErr)) {
+                    const bareRes = await controlDb
+                        .query(`SELECT s.* FROM amc_subscriptions s WHERE s.dairy_id::text = $1 ${statusPriorityOrder};`, [resolvedDairyId])
+                        .catch(() => ({ rows: [] }));
+                    subRow = bareRes.rows[0] || null;
+                }
+                else {
+                    logger.warn({ dairyId: resolvedDairyId, error: fallbackErr?.message }, 'AMC fallback entitlement query failed');
+                    throw fallbackErr;
+                }
+            }
         }
         return this.computeEntitlementFromRow({
-            dairyId: cleanDairyId,
+            dairyId: resolvedDairyId,
             orgStatus: orgRow.status,
             orgSuspensionReason: orgRow.suspension_reason || null,
             timezone: orgRow.timezone || DEFAULT_DAIRY_TIMEZONE,

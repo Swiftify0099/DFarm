@@ -32,7 +32,7 @@ export function isMissingSchemaError(err) {
     const msg = `${err.name || ''} ${err.message || ''}`;
     return (code === '42P01' ||
         code === '42703' ||
-        /does not exist|ColumnNotFound|RelationNotFound/i.test(msg));
+        /does not exist|ColumnNotFound|RelationNotFound|Column\s+"[^"]+"\s+not found|Relation\s+"[^"]+"\s+does not exist/i.test(msg));
 }
 export function classifyPostgresError(err, operation) {
     const anyErr = err;

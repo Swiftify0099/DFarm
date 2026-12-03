@@ -10,6 +10,7 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requirePermission } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
+import { SYNTHETIC_FALLBACK_CENTER_ID } from '../../infrastructure/database/tenant-mirror.js';
 import { MilkCategory } from '@dfarm/shared-types';
 import {
   CreateRateChartSchema,
@@ -36,7 +37,8 @@ const RateVersionIdParamSchema = z.object({
 // 1. GET /api/v1/rates/active - Get currently applicable rate chart version
 rateRouter.get('/active', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const centerId = (req.query['centerId'] as string) || req.auth?.primaryCenterId || '';
+    const rawCenterId = (req.query['centerId'] as string) || req.auth?.primaryCenterId || '';
+    const centerId = rawCenterId.trim() === SYNTHETIC_FALLBACK_CENTER_ID ? '' : rawCenterId.trim();
     const organizationId = req.auth?.organizationId || '';
     const milkCategory = (req.query['milkCategory'] as string) as MilkCategory;
     const businessDate = req.query['businessDate'] as string | undefined;
@@ -146,7 +148,7 @@ export const handleRateSync = async (req: Request, res: Response, next: NextFunc
       .map((c) => c.trim().toLowerCase());
 
     if (scope === 'CENTER_SPECIFIC' && !isOrgWideCaller) {
-      if (!callerCenterIds.includes(explicitCenterId.toLowerCase())) {
+      if (explicitCenterId.toLowerCase() !== SYNTHETIC_FALLBACK_CENTER_ID && !callerCenterIds.includes(explicitCenterId.toLowerCase())) {
         res.status(403).json({
           success: false,
           error: 'Cross-centre rate access forbidden: caller is not assigned to requested centerId',

@@ -1,6 +1,7 @@
 import { KioskShiftSession } from '../../domain/entities/KioskShiftSession.js';
 import { DomainValidationError, ForbiddenError, ForbiddenTenantError, SessionConflictError, } from '../../domain/errors/index.js';
 import { tenantDbManager, TenantDatabaseUnavailableError, } from '../database/TenantDatabaseManager.js';
+import { ensureStaffActorInTenantDb } from '../database/tenant-mirror.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CUSTOMER_ROLES = new Set(['FARMER_CUSTOMER', 'GUEST_FARMER', 'CUSTOMER']);
 const PLATFORM_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
@@ -147,10 +148,16 @@ export class PostgresShiftSessionRepository {
        FROM users
        WHERE id = $1
        LIMIT 1;`, [operatorId]);
-        if (userRes.rows.length === 0) {
+        let user = userRes.rows[0];
+        if (!user) {
+            const mirrored = await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
+            if (mirrored) {
+                user = mirrored;
+            }
+        }
+        if (!user) {
             throw new DomainValidationError(`Authoritative ${label} operator '${operatorId}' does not exist in tenant database.`, label === 'opening' ? 'INVALID_OPENING_OPERATOR' : 'INVALID_CLOSING_OPERATOR');
         }
-        const user = userRes.rows[0];
         const effectiveRole = String(user.role || '').trim().toUpperCase();
         if (!effectiveRole || CUSTOMER_ROLES.has(effectiveRole)) {
             throw new ForbiddenError(`User '${operatorId}' is not an authorized shift operator.`, 'UNAUTHORIZED_SHIFT_OPERATOR');

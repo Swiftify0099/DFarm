@@ -148,19 +148,24 @@ export class DairyMilkSaleService {
         if (uRes.rows.length > 0) validCreatedBy = uRes.rows[0].id;
       }
 
+      const centerFilter = params.centerId ? 'center_id = $3' : 'center_id IS NULL';
+      const scopeParams = params.centerId
+        ? [params.organizationId, params.milkCategory, params.centerId]
+        : [params.organizationId, params.milkCategory];
+
       const verRes = await tx.query(
         `SELECT COALESCE(MAX(version_number), 0)::int AS max_ver
          FROM dairy_sales_rate_configs
-         WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NOT DISTINCT FROM $3;`,
-        [params.organizationId, params.milkCategory, params.centerId || null]
+         WHERE organization_id = $1 AND milk_category = $2 AND ${centerFilter};`,
+        scopeParams
       );
       const nextVer = Number(verRes.rows[0]?.max_ver || 0) + 1;
 
       await tx.query(
         `UPDATE dairy_sales_rate_configs
          SET is_active = FALSE, effective_to = NOW()
-         WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NOT DISTINCT FROM $3 AND is_active = TRUE;`,
-        [params.organizationId, params.milkCategory, params.centerId || null]
+         WHERE organization_id = $1 AND milk_category = $2 AND ${centerFilter} AND is_active = TRUE;`,
+        scopeParams
       );
 
       const ins = await tx.query(

@@ -462,6 +462,9 @@ router.post('/amc/subscriptions', requireSuperAdminRole, async (req: Request, re
       renewalWarningDays,
       collectionExpiryPolicy,
       dairyAdminExpiryPolicy,
+      activateImmediately,
+      paymentReference,
+      activationNotes,
     } = req.body;
     if (!dairyId || !planId) {
       res.status(400).json({ success: false, error: 'dairyId and planId are required.' });
@@ -477,11 +480,33 @@ router.post('/amc/subscriptions', requireSuperAdminRole, async (req: Request, re
         renewalWarningDays: renewalWarningDays !== undefined ? Number(renewalWarningDays) : undefined,
         collectionExpiryPolicy,
         dairyAdminExpiryPolicy,
+        activateImmediately: activateImmediately === true,
+        paymentReference,
+        activationNotes,
       },
       req.user?.userId
     );
 
     res.status(201).json({ success: true, data: sub });
+  } catch (err: any) {
+    res.status(err?.statusCode || 400).json({
+      success: false,
+      code: err?.code,
+      error: err.message,
+    });
+  }
+});
+
+router.post('/amc/subscriptions/:id/activate', requireSuperAdminRole, async (req: Request, res: Response, _next: NextFunction) => {
+  try {
+    const id = getParamId(req);
+    const { paymentReference, reason, startDate, expiryDate } = req.body || {};
+    const result = await superAdminRepo.activateAmcSubscriptionManually(
+      id,
+      { paymentReference, reason, startDate, expiryDate },
+      req.user?.userId
+    );
+    res.json({ success: true, data: result });
   } catch (err: any) {
     res.status(err?.statusCode || 400).json({
       success: false,
