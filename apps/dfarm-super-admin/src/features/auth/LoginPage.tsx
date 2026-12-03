@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { useNavigate, useLocation, Link } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { apiClient } from '@/api/client'
 import { BrandLogo } from '@/components/ui/BrandLogo'
@@ -190,7 +190,10 @@ export const LoginPage: React.FC = () => {
               <span>Platform Super Administrator</span>
             </div>
             <p className="text-[11px] text-[#817A75] mt-1">
-              Provisioned Platform Administrators Only
+              Provisioned Platform Administrators Only •{' '}
+              <Link to="/privacy" className="text-[#FF6A00] font-semibold hover:underline">
+                Privacy Policy
+              </Link>
             </p>
           </div>
         </ClayCard>

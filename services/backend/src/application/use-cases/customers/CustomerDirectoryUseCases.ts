@@ -4,6 +4,7 @@ import { Customer, MilkCategory } from '../../../domain/entities/Customer.js';
 import { CustomerMembership } from '../../../domain/entities/CustomerMembership.js';
 import {
   CustomerNotFoundError,
+  DomainError,
   DomainValidationError,
   ForbiddenError,
   ForbiddenTenantError,
@@ -237,6 +238,40 @@ export class RegisterCustomerUseCase {
     const phone = new PhoneNumber(dto.mobileNumber);
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
+    // Verify selected tenant collection center strictly belongs to organizationId and is ACTIVE
+    const cleanCenterId = typeof dto.centerId === 'string' ? dto.centerId.trim() : '';
+    if (!cleanCenterId || !UUID_REGEX.test(cleanCenterId)) {
+      throw new DomainValidationError('Valid collection center identifier is required.', 'INVALID_CENTER');
+    }
+    let verifiedCenterRow: { id: string; organization_id: string; status: string; name?: string } | null = null;
+    try {
+      const centerCheckRes = await tenantDb.query(
+        `SELECT id, organization_id, status, name FROM dairy_centers WHERE id = $1 LIMIT 1;`,
+        [cleanCenterId]
+      );
+      verifiedCenterRow = centerCheckRes.rows[0] || null;
+    } catch {
+      throw new DomainError(
+        'Collection center lookup in tenant database is unavailable. Please retry.',
+        'CENTER_DB_UNAVAILABLE',
+        503
+      );
+    }
+    if (!verifiedCenterRow) {
+      throw new DomainValidationError(
+        'Selected collection center does not exist in the selected dairy.',
+        'INVALID_CENTER'
+      );
+    }
+    if (String(verifiedCenterRow.organization_id || '').toLowerCase() !== dto.organizationId.toLowerCase()) {
+      throw new ForbiddenTenantError(
+        'Selected collection center does not belong to the chosen dairy organization.'
+      );
+    }
+    if (String(verifiedCenterRow.status || '').toUpperCase() !== 'ACTIVE') {
+      throw new DomainValidationError('Selected collection center is inactive.', 'INACTIVE_CENTER');
+    }
+
     let saveOptions: { authorizedBy?: string } | undefined;
     if (dto.actorId !== undefined) {
       const actorCheck = await validateAuthorizedActor(tenantDb, dto.organizationId, dto.actorId);
@@ -280,7 +315,7 @@ export class RegisterCustomerUseCase {
       const updatedCustomer = new Customer({
         id: existing.id,
         organizationId: dto.organizationId,
-        centerId: dto.centerId || existing.centerId,
+        centerId: cleanCenterId,
         farmerCode: existing.farmerCode,
         fullName: dto.fullName.trim(),
         mobileNumber: phone.e164,
@@ -306,14 +341,7 @@ export class RegisterCustomerUseCase {
         dairyAddress = orgRes.rows[0].address_line1 || dairyAddress;
       }
 
-      let centerName: string | null = null;
-      if (updatedCustomer.centerId) {
-        const tenantDb = await tenantDbManager.getStrictTenantDb(dto.organizationId);
-        const centerRes = await tenantDb.query(`SELECT name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [updatedCustomer.centerId, dto.organizationId]);
-        if (centerRes.rows.length > 0 && centerRes.rows[0].name) {
-          centerName = centerRes.rows[0].name;
-        }
-      }
+      const centerName: string | null = verifiedCenterRow.name || null;
 
       const mem = new CustomerMembership({
         id: existingMembership?.id || crypto.randomUUID(),
@@ -334,15 +362,7 @@ export class RegisterCustomerUseCase {
       return updatedCustomer.toJSON();
     }
 
-    // Resolve authoritative center name from tenant DB
-    let centerName: string | null = null;
-    const centerNameRes = await tenantDb.query(
-      `SELECT name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-      [dto.centerId, dto.organizationId]
-    );
-    if (centerNameRes.rows.length > 0 && centerNameRes.rows[0].name) {
-      centerName = centerNameRes.rows[0].name;
-    }
+    const centerName: string | null = verifiedCenterRow.name || null;
 
     // Auto-generate farmer code based on count in center
     const countRes = await tenantDb.query(
@@ -421,7 +441,7 @@ export class RegisterCustomerUseCase {
     }
 
     const membership = new CustomerMembership({
-      id: crypto.randomUUID(),
+      id: existingMembership?.id || crypto.randomUUID(),
       globalCustomerId: globalIdentity.id,
       organizationId: dto.organizationId,
       tenantCustomerId: customer.id,
@@ -431,7 +451,7 @@ export class RegisterCustomerUseCase {
       dairyName,
       dairyCode,
       dairyAddress,
-      centerId: dto.centerId,
+      centerId: cleanCenterId,
       centerName,
     });
     await this.membershipRepo.saveMembership(membership);

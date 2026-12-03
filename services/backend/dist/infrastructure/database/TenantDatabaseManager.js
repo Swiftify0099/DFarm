@@ -555,16 +555,49 @@ export class TenantDatabaseManager {
         const params = typeof paramsOrDairyId === 'string'
             ? { dairyId: paramsOrDairyId, dairyCode: dairyCode || 'TEN', dairyName: dairyName || 'Cooperative Dairy' }
             : paramsOrDairyId;
-        const { dairyId, dairyCode: code, dairyName: name, adminConnectionString } = params;
-        const dbName = this.generateTenantDatabaseName(dairyId, code);
+        const { dairyId, dairyCode: code, dairyName: name, adminConnectionString, verifyFoundationIfActive, } = params;
+        const existing = this.tenantMappings.get(dairyId) ??
+            (await this.resolveTenantMapping(dairyId).catch(() => null));
+        const dbName = existing?.databaseName || this.generateTenantDatabaseName(dairyId, code);
         const now = new Date().toISOString();
         logger.info({ dairyId, dairyCode: code, dairyName: name, dbName }, 'Starting separate tenant database provisioning...');
         // 1. Check lifecycle availability before provisioning
         this.assertTenantLifecycleAvailable(dairyId);
         await this.awaitPendingTenantClose(dairyId);
-        // 2. Check idempotency: If already ACTIVE, return existing mapping
-        const existing = this.tenantMappings.get(dairyId);
+        // 2. Check idempotency: If already ACTIVE, optionally verify foundation sync or return existing mapping
         if (existing && existing.provisioningStatus === 'ACTIVE') {
+            if (verifyFoundationIfActive) {
+                const controlDb = this.getControlPlaneDb();
+                try {
+                    const { syncTenantFoundationData } = await import('../../application/services/TenantFoundationSyncService.js');
+                    await syncTenantFoundationData(dairyId, {
+                        syncUsers: true,
+                        ensureOperationalDefaults: true,
+                        requireActiveCenter: true,
+                        trigger: 'RETRY_PROVISIONING',
+                    });
+                    const verifiedMapping = {
+                        ...existing,
+                        lastVerifiedAt: new Date().toISOString(),
+                        provisioningError: undefined,
+                    };
+                    await this.persistMappingStatus(controlDb, verifiedMapping);
+                    this.tenantMappings.set(dairyId, verifiedMapping);
+                    logger.info({ dairyId, dbName }, 'Verified and synchronized tenant foundation data for already-ACTIVE mapping.');
+                    return verifiedMapping;
+                }
+                catch (syncErr) {
+                    const failedMapping = {
+                        ...existing,
+                        provisioningStatus: 'RETRY_REQUIRED',
+                        provisioningError: `Tenant center/foundation verification failed: ${syncErr?.message || String(syncErr)}`,
+                        lastVerifiedAt: new Date().toISOString(),
+                    };
+                    await this.persistMappingStatus(controlDb, failedMapping);
+                    this.tenantMappings.set(dairyId, failedMapping);
+                    throw syncErr;
+                }
+            }
             logger.info({ dairyId, dbName }, 'Tenant database already active and provisioned. Returning existing mapping.');
             return existing;
         }
@@ -653,6 +686,7 @@ export class TenantDatabaseManager {
             currentMapping.provisioningStatus = 'FAILED';
             currentMapping.provisioningError = err.message;
             await this.persistMappingStatus(controlDb, currentMapping);
+            this.tenantMappings.set(dairyId, currentMapping);
             throw err;
         }
         // 4. MIGRATING Phase
@@ -730,6 +764,16 @@ export class TenantDatabaseManager {
             if (!connectivityRes?.rows || connectivityRes.rows.length === 0) {
                 throw new Error('Tenant connectivity verification failed');
             }
+            // 6.4 Synchronize authoritative central organization, centers, operational defaults, users,
+            // and verify at least one ACTIVE collection center belongs strictly to dairyId BEFORE marking ACTIVE.
+            const { syncTenantFoundationData } = await import('../../application/services/TenantFoundationSyncService.js');
+            await syncTenantFoundationData(dairyId, {
+                tenantDb: tenantClient,
+                syncUsers: true,
+                ensureOperationalDefaults: true,
+                requireActiveCenter: true,
+                trigger: existing ? 'RETRY_PROVISIONING' : 'PROVISIONING',
+            });
             // 7. Mark ACTIVE
             currentMapping.provisioningStatus = 'ACTIVE';
             currentMapping.provisionedAt = new Date().toISOString();
@@ -757,6 +801,7 @@ export class TenantDatabaseManager {
                 ? `Tenant migration or verification failed: ${err.message}; pool cleanup failed: ${cleanupErr.message}`
                 : `Tenant migration or verification failed: ${err.message}`;
             await this.persistMappingStatus(controlDb, currentMapping);
+            this.tenantMappings.set(dairyId, currentMapping);
             if (cleanupErr) {
                 const origErr = err instanceof Error ? err : new Error(String(err));
                 throw new AggregateError([origErr, cleanupErr], `${origErr.message} (cleanup also failed: ${cleanupErr.message})`);

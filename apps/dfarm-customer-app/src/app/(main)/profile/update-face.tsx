@@ -20,13 +20,14 @@ import {
   ClayButton,
   ClayHeader,
 } from '../../../design-system';
-import { yuNetDetector } from '../../../face-ai/yunet-detector';
-import { sFaceEmbedder } from '../../../face-ai/sface-embedder';
 import { apiClient } from '../../../services/api-client';
 import { useProfile } from '../../../features/profile/useProfile';
 import {
+  clearFaceUpdateSessionSamples,
   createFaceUpdateSessionState,
   executeFaceBiometricUpdate,
+  REQUIRED_FACE_SAMPLES,
+  waitForBackendFaceReadiness,
 } from '../../../features/registration/faceEnrollmentService';
 import {
   FaceOvalGuide,
@@ -38,7 +39,8 @@ export default function UpdateFaceScreen() {
   const router = useRouter();
   const [permission, requestPermission] = useCameraPermissions();
   const { profile, updateFace, isUpdatingFace } = useProfile();
-  const [modelReady, setModelReady] = useState(false);
+  const [readinessState, setReadinessState] = useState<'checking' | 'ready' | 'loading' | 'unavailable'>('checking');
+  const [verifiedSampleCount, setVerifiedSampleCount] = useState(0);
   const [isCapturing, setIsCapturing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [success, setSuccess] = useState(false);
@@ -46,23 +48,34 @@ export default function UpdateFaceScreen() {
   const [statusMessage, setStatusMessage] = useState('Center your face inside the oval reticle');
   const cameraRef = useRef<any>(null);
   const updateSessionRef = useRef(createFaceUpdateSessionState());
+  const isMountedRef = useRef(true);
 
-  // FIX: Pre-load models on mount so they are ready before the user taps capture.
-  // Prevents the button from staying disabled due to model not ready.
+  // Verify real backend ONNX model readiness cleanly without faking ready state on failure
   useEffect(() => {
-    // Pre-warm backend immediately when opening face update screen
-    apiClient.get('/health/live').catch(() => {});
-
-    async function loadModels() {
-      try {
-        await yuNetDetector.initialize();
-        await sFaceEmbedder.initialize();
-        setModelReady(true);
-      } catch {
-        setModelReady(true); // Non-blocking — camera capture can still attempt
+    isMountedRef.current = true;
+    async function checkReadiness() {
+      // Pre-warm backend immediately when opening face update screen
+      apiClient.get('/health/live').catch(() => {});
+      const result = await waitForBackendFaceReadiness(apiClient, {
+        maxAttempts: 2,
+        maxWaitMs: 12000,
+        baseDelayMs: 1000,
+      });
+      if (!isMountedRef.current) return;
+      if (result.ready) {
+        updateSessionRef.current.readinessConfirmed = true;
+        setReadinessState('ready');
+      } else if (result.code === 'BIOMETRIC_MODEL_LOADING' || result.code === 'SERVER_WARMING_UP') {
+        setReadinessState('loading');
+      } else {
+        setReadinessState('unavailable');
       }
     }
-    loadModels();
+    void checkReadiness();
+    return () => {
+      isMountedRef.current = false;
+      clearFaceUpdateSessionSamples(updateSessionRef.current);
+    };
   }, []);
 
   const handleUpdate = async () => {
@@ -74,8 +87,8 @@ export default function UpdateFaceScreen() {
 
     setErrorMessage(null);
     setIsCapturing(true);
-    setProgress(10);
-    setStatusMessage('Initializing YuNet & SFace neural engines...');
+    setProgress(Math.max(5, Math.round((updateSessionRef.current.verifiedSamples.length / REQUIRED_FACE_SAMPLES) * 80)));
+    setStatusMessage('Verifying YuNet & SFace neural engines...');
 
     try {
       await executeFaceBiometricUpdate({
@@ -83,21 +96,43 @@ export default function UpdateFaceScreen() {
         camera: cameraRef.current,
         api: apiClient,
         updateFace,
+        onProgressDetail: (detail) => {
+          setVerifiedSampleCount(detail.verifiedCount);
+          if (detail.phase === 'READINESS') {
+            setReadinessState('loading');
+          } else if (detail.phase !== 'COMPLETED') {
+            setReadinessState('ready');
+          }
+        },
         onStatus: (message, pct) => {
           setStatusMessage(message);
           setProgress(pct);
         },
       });
+      setVerifiedSampleCount(REQUIRED_FACE_SAMPLES);
       setSuccess(true);
     } catch (err: any) {
+      setVerifiedSampleCount(updateSessionRef.current.verifiedSamples.length);
+      if (err?.code === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+        setReadinessState('unavailable');
+      } else if (err?.code === 'BIOMETRIC_MODEL_LOADING' || err?.code === 'SERVER_WARMING_UP') {
+        setReadinessState('loading');
+      }
+
       const backendMsg =
         err?.response?.data?.error?.message ||
         (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ||
         err?.response?.data?.message;
-      const msg = (typeof backendMsg === 'string' && backendMsg.trim()) || err?.message || 'Failed to update face biometrics. Please retry.';
+      const baseMsg = (typeof backendMsg === 'string' && backendMsg.trim()) || err?.message || 'Failed to update face biometrics. Please retry.';
+      const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
+      const msg = `${baseMsg}${refSuffix}`;
 
       setErrorMessage(msg);
-      setStatusMessage('Update failed: ' + msg);
+      setStatusMessage(
+        updateSessionRef.current.verifiedSamples.length > 0
+          ? `${updateSessionRef.current.verifiedSamples.length}/${REQUIRED_FACE_SAMPLES} samples saved. Tap Retry to resume.`
+          : 'Update failed: ' + msg
+      );
       Alert.alert('Update Failed', msg, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Retry', onPress: () => handleUpdate() },
@@ -218,8 +253,10 @@ export default function UpdateFaceScreen() {
                     ? 'Processing Biometrics...'
                     : !permission?.granted
                     ? 'Grant Camera Access'
-                    : !modelReady
-                    ? 'Loading Face Engine...'
+                    : verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
+                    ? `Resume Update (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
+                    : readinessState === 'checking' || readinessState === 'loading'
+                    ? 'Capture & Update (Wait for Engine)'
                     : 'Capture & Update Template'
                 }
                 onPress={handleUpdate}

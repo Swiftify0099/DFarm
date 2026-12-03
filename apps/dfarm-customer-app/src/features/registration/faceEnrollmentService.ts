@@ -1,11 +1,18 @@
 import { averageAndNormalizeEmbeddings, isFiniteEmbedding } from '../../face-ai/preprocessor';
-import { isRetryableWarmupError, isTimeoutError } from '../../services/api-client';
+import {
+  FACE_INFERENCE_TIMEOUT_MS,
+  FACE_READINESS_TIMEOUT_MS,
+  isRetryableFaceInferenceError,
+  isTimeoutError,
+} from '../../services/api-client';
 import { CustomerRegistrationSubmission } from './useRegistration';
 import { RegistrationResponse } from '../../types/customer';
 
 export const REQUIRED_FACE_SAMPLES = 5;
 export const DEFAULT_CAMERA_QUALITY = 0.65;
-export const MAX_WARMUP_DETECT_ATTEMPTS = 3;
+export const MAX_WARMUP_DETECT_ATTEMPTS = 4;
+export const MAX_READINESS_ATTEMPTS = 4;
+export const READINESS_DEADLINE_MS = 25000;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -13,7 +20,8 @@ export class FaceEnrollmentError extends Error {
   constructor(
     message: string,
     public readonly code: string,
-    public readonly statusCode?: number
+    public readonly statusCode?: number,
+    public readonly correlationId?: string
   ) {
     super(message);
     this.name = 'FaceEnrollmentError';
@@ -33,7 +41,25 @@ export interface FaceDetectionApiResponse {
   faceCount: number;
   isAligned: boolean;
   reason?: string;
+  confidence?: number;
+  boundingBox?: {
+    confidence?: number;
+  };
   embedding?: number[];
+  modelVersion?: string;
+  latencyMs?: number;
+}
+
+export interface FaceReadinessApiResponse {
+  success?: boolean;
+  ready?: boolean;
+  status?: string;
+  code?: string;
+  retryable?: boolean;
+  models?: string[];
+  initializedAt?: string | null;
+  message?: string;
+  error?: string;
 }
 
 export interface FaceEnrollmentApiTransport {
@@ -41,11 +67,44 @@ export interface FaceEnrollmentApiTransport {
   get: <T = any>(url: string, config?: any) => Promise<{ data: T }>;
 }
 
+export interface VerifiedFaceSample {
+  embedding: number[];
+  confidence?: number;
+}
+
+export interface ValidatedFaceTemplateResult {
+  embedding: number[];
+  confidence: number;
+  sampleCount: number;
+}
+
+export interface FaceCaptureProgressDetail {
+  phase:
+    | 'READINESS'
+    | 'CAPTURING'
+    | 'VERIFYING'
+    | 'RETRYING'
+    | 'COMPUTING'
+    | 'RECONCILING'
+    | 'REGISTERING'
+    | 'COMPLETED';
+  currentSample: number;
+  totalSamples: number;
+  verifiedCount: number;
+  attempt: number;
+  maxAttempts: number;
+  message: string;
+}
+
 export interface FaceEnrollmentSessionState {
   inFlight: boolean;
   pendingIdempotencyKey: string | null;
   cachedDairyId: string | null;
   cachedTemplate: number[] | null;
+  cachedConfidence: number | null;
+  verifiedSamples: VerifiedFaceSample[];
+  sampleDairyId: string | null;
+  readinessConfirmed: boolean;
   lastErrorWasTimeout: boolean;
   confirmedResult: RegistrationResponse | null;
 }
@@ -56,14 +115,40 @@ export function createFaceEnrollmentSessionState(): FaceEnrollmentSessionState {
     pendingIdempotencyKey: null,
     cachedDairyId: null,
     cachedTemplate: null,
+    cachedConfidence: null,
+    verifiedSamples: [],
+    sampleDairyId: null,
+    readinessConfirmed: false,
     lastErrorWasTimeout: false,
     confirmedResult: null,
   };
 }
 
+export function clearFaceEnrollmentSessionSamples(session: FaceEnrollmentSessionState): void {
+  session.verifiedSamples = [];
+  session.sampleDairyId = null;
+  session.cachedTemplate = null;
+  session.cachedConfidence = null;
+  if (!session.confirmedResult) {
+    session.pendingIdempotencyKey = null;
+    session.lastErrorWasTimeout = false;
+  }
+}
+
 export function createIdempotencyKey(prefix: string = 'FACE'): string {
   const randomPart = Math.random().toString(36).slice(2, 10).toUpperCase();
   return `${prefix}-${Date.now()}-${randomPart}`;
+}
+
+export function computeRetryDelayMs(
+  retryIndex: number,
+  baseDelayMs: number = 1200,
+  maxDelayMs: number = 8000
+): number {
+  if (baseDelayMs <= 0) return 0;
+  const exponential = baseDelayMs * Math.pow(2, Math.max(0, retryIndex - 1));
+  const jitter = Math.floor(Math.random() * Math.min(400, Math.max(100, Math.round(baseDelayMs * 0.35))));
+  return Math.min(maxDelayMs, exponential + jitter);
 }
 
 /**
@@ -125,19 +210,153 @@ function extractApiErrorCode(err: any): string | undefined {
   );
 }
 
+function extractValidConfidence(data: FaceDetectionApiResponse): number | undefined {
+  const raw =
+    typeof data?.confidence === 'number'
+      ? data.confidence
+      : typeof data?.boundingBox?.confidence === 'number'
+      ? data.boundingBox.confidence
+      : undefined;
+  if (raw !== undefined && Number.isFinite(raw) && raw > 0 && raw <= 1) {
+    return Number(raw.toFixed(4));
+  }
+  return undefined;
+}
+
+function computeAggregateConfidence(samples: VerifiedFaceSample[]): number {
+  const scores = samples
+    .map((s) => s.confidence)
+    .filter((c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0 && c <= 1);
+  if (scores.length === 0) {
+    return 0.85;
+  }
+  const sum = scores.reduce((acc, val) => acc + val, 0);
+  return Number((sum / scores.length).toFixed(4));
+}
+
+export interface BackendReadinessCheckResult {
+  ready: boolean;
+  code: 'BIOMETRIC_READY' | 'BIOMETRIC_MODEL_LOADING' | 'BIOMETRIC_MODEL_UNAVAILABLE' | string;
+  message: string;
+  models?: string[];
+}
+
 /**
- * Captures and verifies all REQUIRED_FACE_SAMPLES (5) real samples using the camera + backend YuNet/SFace API.
- * Strictly forbids synthetic/fallback embeddings or early termination with fewer than 5 valid samples.
+ * Verifies real backend YuNet + SFace ONNX model readiness via GET /identity/face/readiness.
+ * Uses bounded retries with exponential backoff + jitter on transient warmup / 503 loading states.
+ * Never fakes model readiness when the backend reports unavailable or unreachable.
  */
-export async function captureValidatedFaceTemplate(params: {
+export async function waitForBackendFaceReadiness(
+  api: Pick<FaceEnrollmentApiTransport, 'get'>,
+  options?: {
+    maxAttempts?: number;
+    maxWaitMs?: number;
+    baseDelayMs?: number;
+    onStatus?: (message: string, progress: number) => void;
+    onProgressDetail?: (detail: FaceCaptureProgressDetail) => void;
+  }
+): Promise<BackendReadinessCheckResult> {
+  const maxAttempts = options?.maxAttempts ?? MAX_READINESS_ATTEMPTS;
+  const maxWaitMs = options?.maxWaitMs ?? READINESS_DEADLINE_MS;
+  const baseDelayMs = options?.baseDelayMs ?? 1200;
+  const deadline = Date.now() + maxWaitMs;
+
+  let lastErr: any = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const attemptMsg =
+      attempt === 1
+        ? 'Checking YuNet + SFace face engine readiness...'
+        : `Waiting for YuNet + SFace models to warm up (${attempt}/${maxAttempts})...`;
+    options?.onStatus?.(attemptMsg, 4);
+    options?.onProgressDetail?.({
+      phase: 'READINESS',
+      currentSample: 0,
+      totalSamples: REQUIRED_FACE_SAMPLES,
+      verifiedCount: 0,
+      attempt,
+      maxAttempts,
+      message: attemptMsg,
+    });
+
+    try {
+      const res = await api.get<FaceReadinessApiResponse>('/identity/face/readiness', {
+        timeout: FACE_READINESS_TIMEOUT_MS,
+      });
+      const data = res?.data;
+      if (data?.ready === true || data?.code === 'BIOMETRIC_READY') {
+        return {
+          ready: true,
+          code: 'BIOMETRIC_READY',
+          message: data?.message || 'Face recognition models are ready.',
+          models: data?.models,
+        };
+      }
+
+      const code = data?.code || data?.status || 'BIOMETRIC_MODEL_LOADING';
+      lastErr = new FaceEnrollmentError(
+        data?.message || data?.error || 'Face recognition models are not ready yet.',
+        code,
+        503
+      );
+      if (code === 'BIOMETRIC_MODEL_UNAVAILABLE' || attempt >= maxAttempts || Date.now() >= deadline) {
+        return {
+          ready: false,
+          code,
+          message: lastErr.message,
+          models: data?.models,
+        };
+      }
+    } catch (err: any) {
+      lastErr = err;
+      const errCode = extractApiErrorCode(err) || 'BIOMETRIC_MODEL_UNAVAILABLE';
+      const status = err?.statusCode ?? err?.response?.status;
+      if (status === 401 || status === 403 || errCode === 'BIOMETRIC_MODEL_UNAVAILABLE') {
+        return {
+          ready: false,
+          code: errCode,
+          message: extractApiErrorMessage(err, 'Face recognition service is unavailable.'),
+        };
+      }
+      if (!isRetryableFaceInferenceError(err) || attempt >= maxAttempts || Date.now() >= deadline) {
+        return {
+          ready: false,
+          code: errCode,
+          message: extractApiErrorMessage(err, 'Unable to reach face recognition service.'),
+        };
+      }
+    }
+
+    const delay = computeRetryDelayMs(attempt, baseDelayMs, 6000);
+    if (delay > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  return {
+    ready: false,
+    code: extractApiErrorCode(lastErr) || 'BIOMETRIC_MODEL_UNAVAILABLE',
+    message: extractApiErrorMessage(lastErr, 'Face recognition models did not become ready in time.'),
+  };
+}
+
+/**
+ * Captures and verifies REQUIRED_FACE_SAMPLES (5) real samples using the camera + backend YuNet/SFace API.
+ * Preserves previously verified samples across transient failures and resumes from the failed sample index.
+ * Strictly forbids synthetic/fallback embeddings or completing with fewer than 5 valid samples.
+ */
+export async function captureValidatedFaceTemplateWithMetadata(params: {
   camera: CameraController | null | undefined;
   api: Pick<FaceEnrollmentApiTransport, 'post'>;
   totalSamples?: number;
   quality?: number;
   sampleDelayMs?: number;
   retryDelayMs?: number;
+  preservedSamples?: VerifiedFaceSample[];
+  onSampleVerified?: (sample: VerifiedFaceSample, verifiedCount: number, totalSamples: number) => void;
+  onProgressDetail?: (detail: FaceCaptureProgressDetail) => void;
   onStatus?: (message: string, progress: number) => void;
-}): Promise<number[]> {
+}): Promise<ValidatedFaceTemplateResult> {
   const totalSamples = params.totalSamples ?? REQUIRED_FACE_SAMPLES;
   if (totalSamples < REQUIRED_FACE_SAMPLES) {
     throw new FaceEnrollmentError(
@@ -156,18 +375,34 @@ export async function captureValidatedFaceTemplate(params: {
     );
   }
 
-  const sampleEmbeddings: number[][] = [];
+  const verifiedSamples: VerifiedFaceSample[] = Array.isArray(params.preservedSamples)
+    ? params.preservedSamples.filter((s) => Array.isArray(s?.embedding) && isNonZeroUnitEmbedding(s.embedding))
+    : [];
+
   const quality = params.quality ?? DEFAULT_CAMERA_QUALITY;
   const sampleDelayMs = params.sampleDelayMs ?? 150;
-  const retryDelayMs = params.retryDelayMs ?? 1500;
+  const baseRetryDelayMs = params.retryDelayMs ?? 1200;
 
-  for (let sampleIdx = 1; sampleIdx <= totalSamples; sampleIdx++) {
-    params.onStatus?.(
-      `Capturing sample ${sampleIdx} of ${totalSamples} with YuNet & SFace...`,
-      Math.round(((sampleIdx - 1) / totalSamples) * 80) + 5
-    );
+  if (verifiedSamples.length > 0 && verifiedSamples.length < totalSamples) {
+    const resumeMsg = `Resuming at sample ${verifiedSamples.length + 1} of ${totalSamples} (${verifiedSamples.length} preserved)...`;
+    params.onStatus?.(resumeMsg, Math.round((verifiedSamples.length / totalSamples) * 80) + 5);
+  }
 
-    if (sampleIdx > 1 && sampleDelayMs > 0) {
+  for (let sampleIdx = verifiedSamples.length + 1; sampleIdx <= totalSamples; sampleIdx++) {
+    const captureMsg = `Capturing sample ${sampleIdx} of ${totalSamples} with YuNet & SFace...`;
+    const basePct = Math.round(((sampleIdx - 1) / totalSamples) * 80) + 5;
+    params.onStatus?.(captureMsg, basePct);
+    params.onProgressDetail?.({
+      phase: 'CAPTURING',
+      currentSample: sampleIdx,
+      totalSamples,
+      verifiedCount: verifiedSamples.length,
+      attempt: 1,
+      maxAttempts: MAX_WARMUP_DETECT_ATTEMPTS,
+      message: captureMsg,
+    });
+
+    if (sampleIdx > verifiedSamples.length + 1 && sampleDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, sampleDelayMs));
     }
 
@@ -177,7 +412,8 @@ export async function captureValidatedFaceTemplate(params: {
       shutterSound: false,
     });
 
-    if (!photo?.base64 || photo.base64.trim().length === 0) {
+    let imagePayload: string | null = photo?.base64?.trim() || null;
+    if (!imagePayload) {
       throw new FaceEnrollmentError(
         `Sample ${sampleIdx}: Camera photo capture returned empty data.`,
         'EMPTY_CAMERA_FRAME',
@@ -188,35 +424,69 @@ export async function captureValidatedFaceTemplate(params: {
     let detectRes: { data: FaceDetectionApiResponse } | null = null;
     let lastErr: any = null;
 
-    for (let attempt = 1; attempt <= MAX_WARMUP_DETECT_ATTEMPTS; attempt++) {
-      try {
-        if (attempt > 1) {
-          params.onStatus?.(
-            `Cloud server is waking up, retrying sample ${sampleIdx} (${attempt}/${MAX_WARMUP_DETECT_ATTEMPTS})...`,
-            Math.round(((sampleIdx - 1) / totalSamples) * 80) + 5
-          );
-          if (retryDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    try {
+      for (let attempt = 1; attempt <= MAX_WARMUP_DETECT_ATTEMPTS; attempt++) {
+        try {
+          if (attempt > 1) {
+            const retryWaitMs = computeRetryDelayMs(attempt - 1, baseRetryDelayMs, 8000);
+            const retryMsg = `Transient issue on sample ${sampleIdx}/${totalSamples}, retrying verification (${attempt}/${MAX_WARMUP_DETECT_ATTEMPTS})...`;
+            params.onStatus?.(retryMsg, basePct);
+            params.onProgressDetail?.({
+              phase: 'RETRYING',
+              currentSample: sampleIdx,
+              totalSamples,
+              verifiedCount: verifiedSamples.length,
+              attempt,
+              maxAttempts: MAX_WARMUP_DETECT_ATTEMPTS,
+              message: retryMsg,
+            });
+            if (retryWaitMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, retryWaitMs));
+            }
+          } else {
+            params.onProgressDetail?.({
+              phase: 'VERIFYING',
+              currentSample: sampleIdx,
+              totalSamples,
+              verifiedCount: verifiedSamples.length,
+              attempt,
+              maxAttempts: MAX_WARMUP_DETECT_ATTEMPTS,
+              message: `Verifying sample ${sampleIdx} of ${totalSamples}...`,
+            });
           }
+
+          detectRes = await params.api.post<FaceDetectionApiResponse>(
+            '/identity/face/detect-and-embed',
+            { imageBase64: imagePayload },
+            { timeout: FACE_INFERENCE_TIMEOUT_MS }
+          );
+          lastErr = null;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (isRetryableFaceInferenceError(err) && attempt < MAX_WARMUP_DETECT_ATTEMPTS) {
+            continue;
+          }
+          break;
         }
-        detectRes = await params.api.post<FaceDetectionApiResponse>('/identity/face/detect-and-embed', {
-          imageBase64: photo.base64,
-        });
-        lastErr = null;
-        break;
-      } catch (err: any) {
-        lastErr = err;
-        if (isRetryableWarmupError(err) && attempt < MAX_WARMUP_DETECT_ATTEMPTS) {
-          continue;
-        }
-        break;
       }
+    } finally {
+      imagePayload = null;
     }
 
     if (lastErr || !detectRes) {
       const code = extractApiErrorCode(lastErr) || 'FACE_DETECTION_FAILED';
-      const msg = extractApiErrorMessage(lastErr, `Sample ${sampleIdx}: Biometric face verification failed.`);
-      throw new FaceEnrollmentError(`Sample ${sampleIdx}: ${msg}`, code, lastErr?.statusCode ?? lastErr?.response?.status);
+      const baseMsg = extractApiErrorMessage(lastErr, `Sample ${sampleIdx}: Biometric face verification failed.`);
+      const preservedNote =
+        verifiedSamples.length > 0
+          ? ` Samples 1–${verifiedSamples.length} are preserved; tap Retry to resume from sample ${sampleIdx}.`
+          : '';
+      throw new FaceEnrollmentError(
+        `Sample ${sampleIdx} of ${totalSamples}: ${baseMsg}${preservedNote}`,
+        code,
+        lastErr?.statusCode ?? lastErr?.response?.status,
+        lastErr?.correlationId
+      );
     }
 
     const data = detectRes.data;
@@ -249,22 +519,45 @@ export async function captureValidatedFaceTemplate(params: {
       );
     }
 
-    sampleEmbeddings.push(data.embedding);
-    params.onStatus?.(
-      `Verified sample ${sampleIdx} of ${totalSamples}`,
-      Math.round((sampleIdx / totalSamples) * 80)
-    );
+    const verifiedSample: VerifiedFaceSample = {
+      embedding: data.embedding,
+      confidence: extractValidConfidence(data),
+    };
+    verifiedSamples.push(verifiedSample);
+    params.onSampleVerified?.(verifiedSample, verifiedSamples.length, totalSamples);
+
+    const verifiedMsg = `Verified sample ${sampleIdx} of ${totalSamples}`;
+    params.onStatus?.(verifiedMsg, Math.round((sampleIdx / totalSamples) * 80));
+    params.onProgressDetail?.({
+      phase: 'VERIFYING',
+      currentSample: sampleIdx,
+      totalSamples,
+      verifiedCount: verifiedSamples.length,
+      attempt: 1,
+      maxAttempts: MAX_WARMUP_DETECT_ATTEMPTS,
+      message: verifiedMsg,
+    });
   }
 
-  if (sampleEmbeddings.length < REQUIRED_FACE_SAMPLES) {
+  if (verifiedSamples.length < REQUIRED_FACE_SAMPLES) {
     throw new FaceEnrollmentError(
-      `Insufficient face samples (${sampleEmbeddings.length}/${REQUIRED_FACE_SAMPLES}). Enrollment requires ${REQUIRED_FACE_SAMPLES} verified samples.`,
+      `Insufficient face samples (${verifiedSamples.length}/${REQUIRED_FACE_SAMPLES}). Enrollment requires ${REQUIRED_FACE_SAMPLES} verified samples.`,
       'INSUFFICIENT_FACE_SAMPLES',
       400
     );
   }
 
-  const finalTemplate = averageAndNormalizeEmbeddings(sampleEmbeddings);
+  params.onProgressDetail?.({
+    phase: 'COMPUTING',
+    currentSample: totalSamples,
+    totalSamples,
+    verifiedCount: verifiedSamples.length,
+    attempt: 1,
+    maxAttempts: 1,
+    message: 'Computing L2-normalized biometric template...',
+  });
+
+  const finalTemplate = averageAndNormalizeEmbeddings(verifiedSamples.map((s) => s.embedding));
   if (!isNonZeroUnitEmbedding(finalTemplate)) {
     throw new FaceEnrollmentError(
       'Unable to compute a valid L2-normalized biometric template from captured samples.',
@@ -273,7 +566,30 @@ export async function captureValidatedFaceTemplate(params: {
     );
   }
 
-  return finalTemplate;
+  return {
+    embedding: finalTemplate,
+    confidence: computeAggregateConfidence(verifiedSamples),
+    sampleCount: verifiedSamples.length,
+  };
+}
+
+/**
+ * Backward-compatible wrapper returning only the final L2-normalized 128-D vector.
+ */
+export async function captureValidatedFaceTemplate(params: {
+  camera: CameraController | null | undefined;
+  api: Pick<FaceEnrollmentApiTransport, 'post'>;
+  totalSamples?: number;
+  quality?: number;
+  sampleDelayMs?: number;
+  retryDelayMs?: number;
+  preservedSamples?: VerifiedFaceSample[];
+  onSampleVerified?: (sample: VerifiedFaceSample, verifiedCount: number, totalSamples: number) => void;
+  onProgressDetail?: (detail: FaceCaptureProgressDetail) => void;
+  onStatus?: (message: string, progress: number) => void;
+}): Promise<number[]> {
+  const result = await captureValidatedFaceTemplateWithMetadata(params);
+  return result.embedding;
 }
 
 async function tryReconcileTimedOutRegistration(
@@ -330,8 +646,8 @@ async function tryReconcileTimedOutRegistration(
 }
 
 /**
- * Orchestrates validated 5-sample capture + idempotent, single-flight customer registration.
- * Prevents duplicate submissions on double-tap and safely reconciles after REQUEST_TIMEOUT before retrying.
+ * Orchestrates readiness check, resilient 5-sample capture (with partial sample preservation),
+ * and idempotent single-flight customer registration.
  */
 export async function executeFaceEnrollmentRegistration(params: {
   session: FaceEnrollmentSessionState;
@@ -349,6 +665,7 @@ export async function executeFaceEnrollmentRegistration(params: {
   };
   sampleDelayMs?: number;
   retryDelayMs?: number;
+  onProgressDetail?: (detail: FaceCaptureProgressDetail) => void;
   onStatus?: (message: string, progress: number) => void;
 }): Promise<RegistrationResponse> {
   const { session } = params;
@@ -369,39 +686,82 @@ export async function executeFaceEnrollmentRegistration(params: {
     params.registrationInput.validDairyIds
   );
 
+  // Never carry partial face samples or idempotency keys across different dairy selections
+  if (
+    (session.sampleDairyId && session.sampleDairyId !== selectedDairyId) ||
+    (session.cachedDairyId && session.cachedDairyId !== selectedDairyId)
+  ) {
+    clearFaceEnrollmentSessionSamples(session);
+  }
+  session.sampleDairyId = selectedDairyId;
+
   session.inFlight = true;
   try {
-    // If previous registration attempt for this dairy timed out, first reconcile via read-only GET
-    // so a completed server-side write is never duplicated.
+    // 1. If previous registration attempt for this dairy timed out, first reconcile via read-only GET
     if (session.lastErrorWasTimeout && session.cachedDairyId === selectedDairyId) {
       params.onStatus?.('Verifying whether previous registration already succeeded...', 85);
+      params.onProgressDetail?.({
+        phase: 'RECONCILING',
+        currentSample: REQUIRED_FACE_SAMPLES,
+        totalSamples: REQUIRED_FACE_SAMPLES,
+        verifiedCount: session.verifiedSamples.length,
+        attempt: 1,
+        maxAttempts: 1,
+        message: 'Verifying whether previous registration already succeeded...',
+      });
       const reconciled = await tryReconcileTimedOutRegistration(params.api, selectedDairyId);
       if (reconciled) {
         session.lastErrorWasTimeout = false;
         session.confirmedResult = reconciled;
+        clearFaceEnrollmentSessionSamples(session);
         params.onStatus?.('Biometric enrollment confirmed!', 100);
         return reconciled;
       }
     }
 
     let finalTemplate =
-      session.lastErrorWasTimeout &&
-      session.cachedDairyId === selectedDairyId &&
-      session.cachedTemplate
-        ? session.cachedTemplate
+      session.cachedDairyId === selectedDairyId && session.cachedTemplate ? session.cachedTemplate : null;
+    let finalConfidence =
+      session.cachedDairyId === selectedDairyId && session.cachedConfidence !== null
+        ? session.cachedConfidence
         : null;
 
     if (!finalTemplate) {
-      finalTemplate = await captureValidatedFaceTemplate({
+      if (!session.readinessConfirmed && typeof params.api.get === 'function') {
+        const readiness = await waitForBackendFaceReadiness(params.api, {
+          baseDelayMs: params.retryDelayMs ?? 1200,
+          onStatus: params.onStatus,
+          onProgressDetail: params.onProgressDetail,
+        });
+        if (!readiness.ready) {
+          throw new FaceEnrollmentError(
+            readiness.message || 'Face recognition models are not ready yet. Please retry.',
+            readiness.code || 'BIOMETRIC_MODEL_UNAVAILABLE',
+            503
+          );
+        }
+        session.readinessConfirmed = true;
+      }
+
+      const captureResult = await captureValidatedFaceTemplateWithMetadata({
         camera: params.camera,
         api: params.api,
         totalSamples: REQUIRED_FACE_SAMPLES,
         quality: DEFAULT_CAMERA_QUALITY,
         sampleDelayMs: params.sampleDelayMs,
         retryDelayMs: params.retryDelayMs,
+        preservedSamples: session.verifiedSamples,
+        onSampleVerified: (sample) => {
+          session.verifiedSamples.push(sample);
+        },
+        onProgressDetail: params.onProgressDetail,
         onStatus: params.onStatus,
       });
+
+      finalTemplate = captureResult.embedding;
+      finalConfidence = captureResult.confidence;
       session.cachedTemplate = finalTemplate;
+      session.cachedConfidence = finalConfidence;
       session.cachedDairyId = selectedDairyId;
     }
 
@@ -410,7 +770,17 @@ export async function executeFaceEnrollmentRegistration(params: {
       session.cachedDairyId = selectedDairyId;
     }
 
-    params.onStatus?.('Encrypting & registering biometric template with backend...', 90);
+    const submitMsg = 'Encrypting & registering biometric template with backend...';
+    params.onStatus?.(submitMsg, 90);
+    params.onProgressDetail?.({
+      phase: 'REGISTERING',
+      currentSample: REQUIRED_FACE_SAMPLES,
+      totalSamples: REQUIRED_FACE_SAMPLES,
+      verifiedCount: REQUIRED_FACE_SAMPLES,
+      attempt: 1,
+      maxAttempts: 1,
+      message: submitMsg,
+    });
 
     const response = await params.register({
       selectedDairyId,
@@ -419,13 +789,14 @@ export async function executeFaceEnrollmentRegistration(params: {
       mobileNumber: params.registrationInput.mobileNumber,
       milkSupplyType: params.registrationInput.milkSupplyType || 'COW',
       biometricConsent: true,
-      bankDetails: params.registrationInput.bankDetails,
       idempotencyKey: session.pendingIdempotencyKey,
       faceTemplate: {
         modelVersion: 'sface_int8_2021dec',
         embedding: finalTemplate,
-        confidence: 0.98,
+        confidence: finalConfidence ?? computeAggregateConfidence(session.verifiedSamples),
+        sampleCount: REQUIRED_FACE_SAMPLES,
       },
+      bankDetails: params.registrationInput.bankDetails,
     });
 
     if (
@@ -435,15 +806,27 @@ export async function executeFaceEnrollmentRegistration(params: {
       response.biometricEnrolled === false
     ) {
       throw new FaceEnrollmentError(
-        response?.warning || 'Backend did not confirm complete customer and biometric enrollment.',
-        response?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE',
+        response?.biometricError?.message ||
+          response?.warning ||
+          'Backend did not confirm complete customer and biometric enrollment.',
+        response?.biometricError?.code || response?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE',
         500
       );
     }
 
     session.lastErrorWasTimeout = false;
     session.confirmedResult = response;
+    clearFaceEnrollmentSessionSamples(session);
     params.onStatus?.('Biometric enrollment complete!', 100);
+    params.onProgressDetail?.({
+      phase: 'COMPLETED',
+      currentSample: REQUIRED_FACE_SAMPLES,
+      totalSamples: REQUIRED_FACE_SAMPLES,
+      verifiedCount: REQUIRED_FACE_SAMPLES,
+      attempt: 1,
+      maxAttempts: 1,
+      message: 'Biometric enrollment complete!',
+    });
     return response;
   } catch (err: any) {
     if (isTimeoutError(err)) {
@@ -453,9 +836,9 @@ export async function executeFaceEnrollmentRegistration(params: {
       err?.statusCode !== 502 &&
       err?.statusCode !== 504 &&
       err?.code !== 'SERVER_WARMING_UP' &&
+      err?.code !== 'BIOMETRIC_MODEL_LOADING' &&
       err?.code !== 'FACE_API_UNREACHABLE'
     ) {
-      // Clear cached state on deterministic errors unless caused by capture/submission timeout or transient wake-up
       if (!session.cachedTemplate) {
         session.pendingIdempotencyKey = null;
       }
@@ -470,6 +853,9 @@ export interface FaceUpdateSessionState {
   inFlight: boolean;
   pendingIdempotencyKey: string | null;
   cachedTemplate: number[] | null;
+  cachedConfidence: number | null;
+  verifiedSamples: VerifiedFaceSample[];
+  readinessConfirmed: boolean;
   lastErrorWasTimeout: boolean;
 }
 
@@ -478,17 +864,29 @@ export function createFaceUpdateSessionState(): FaceUpdateSessionState {
     inFlight: false,
     pendingIdempotencyKey: null,
     cachedTemplate: null,
+    cachedConfidence: null,
+    verifiedSamples: [],
+    readinessConfirmed: false,
     lastErrorWasTimeout: false,
   };
 }
 
+export function clearFaceUpdateSessionSamples(session: FaceUpdateSessionState): void {
+  session.verifiedSamples = [];
+  session.cachedTemplate = null;
+  session.cachedConfidence = null;
+  session.pendingIdempotencyKey = null;
+  session.lastErrorWasTimeout = false;
+}
+
 /**
- * Orchestrates validated 5-sample capture + idempotent, single-flight biometric update for enrolled farmers.
+ * Orchestrates readiness check, validated 5-sample capture (with partial sample preservation),
+ * and idempotent single-flight biometric update for enrolled farmers.
  */
 export async function executeFaceBiometricUpdate(params: {
   session: FaceUpdateSessionState;
   camera: CameraController | null | undefined;
-  api: Pick<FaceEnrollmentApiTransport, 'post'>;
+  api: Pick<FaceEnrollmentApiTransport, 'post'> & Partial<Pick<FaceEnrollmentApiTransport, 'get'>>;
   updateFace: (payload: {
     embedding: number[];
     confidence: number;
@@ -496,6 +894,7 @@ export async function executeFaceBiometricUpdate(params: {
   }) => Promise<any>;
   sampleDelayMs?: number;
   retryDelayMs?: number;
+  onProgressDetail?: (detail: FaceCaptureProgressDetail) => void;
   onStatus?: (message: string, progress: number) => void;
 }): Promise<any> {
   const { session } = params;
@@ -509,20 +908,48 @@ export async function executeFaceBiometricUpdate(params: {
 
   session.inFlight = true;
   try {
-    let finalTemplate =
-      session.lastErrorWasTimeout && session.cachedTemplate ? session.cachedTemplate : null;
+    let finalTemplate = session.cachedTemplate;
+    let finalConfidence = session.cachedConfidence;
 
     if (!finalTemplate) {
-      finalTemplate = await captureValidatedFaceTemplate({
+      if (!session.readinessConfirmed && typeof params.api.get === 'function') {
+        const readiness = await waitForBackendFaceReadiness(
+          { get: params.api.get },
+          {
+            baseDelayMs: params.retryDelayMs ?? 1200,
+            onStatus: params.onStatus,
+            onProgressDetail: params.onProgressDetail,
+          }
+        );
+        if (!readiness.ready) {
+          throw new FaceEnrollmentError(
+            readiness.message || 'Face recognition models are not ready yet. Please retry.',
+            readiness.code || 'BIOMETRIC_MODEL_UNAVAILABLE',
+            503
+          );
+        }
+        session.readinessConfirmed = true;
+      }
+
+      const captureResult = await captureValidatedFaceTemplateWithMetadata({
         camera: params.camera,
         api: params.api,
         totalSamples: REQUIRED_FACE_SAMPLES,
         quality: DEFAULT_CAMERA_QUALITY,
         sampleDelayMs: params.sampleDelayMs,
         retryDelayMs: params.retryDelayMs,
+        preservedSamples: session.verifiedSamples,
+        onSampleVerified: (sample) => {
+          session.verifiedSamples.push(sample);
+        },
+        onProgressDetail: params.onProgressDetail,
         onStatus: params.onStatus,
       });
+
+      finalTemplate = captureResult.embedding;
+      finalConfidence = captureResult.confidence;
       session.cachedTemplate = finalTemplate;
+      session.cachedConfidence = finalConfidence;
     }
 
     if (!session.pendingIdempotencyKey) {
@@ -532,7 +959,7 @@ export async function executeFaceBiometricUpdate(params: {
     params.onStatus?.('Persisting biometric template to Dairy Tenant DB...', 95);
     const updateRes = await params.updateFace({
       embedding: finalTemplate,
-      confidence: 0.98,
+      confidence: finalConfidence ?? computeAggregateConfidence(session.verifiedSamples),
       idempotencyKey: session.pendingIdempotencyKey,
     });
 
@@ -545,6 +972,7 @@ export async function executeFaceBiometricUpdate(params: {
     }
 
     session.lastErrorWasTimeout = false;
+    clearFaceUpdateSessionSamples(session);
     params.onStatus?.('Biometric enrollment complete (5 quality samples verified)!', 100);
     return updateRes;
   } catch (err: any) {

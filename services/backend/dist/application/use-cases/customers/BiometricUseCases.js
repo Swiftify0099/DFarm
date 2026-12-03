@@ -95,13 +95,25 @@ export class UpdateCustomerBiometricsUseCase {
         if (params.embedding.length !== expectedDim) {
             throw new DomainValidationError(`Biometric vector dimension mismatch: expected ${expectedDim} for ${modelVersion}, received ${params.embedding.length}`);
         }
+        if (params.qualityScore !== undefined &&
+            (typeof params.qualityScore !== 'number' ||
+                !Number.isFinite(params.qualityScore) ||
+                params.qualityScore < 0.5 ||
+                params.qualityScore > 1.0)) {
+            throw new DomainValidationError('Biometric quality confidence score must be a finite number between 0.5 and 1.0.', 'LOW_BIOMETRIC_QUALITY');
+        }
         // Encrypt with AES-256-GCM + AAD (always bind to canonical customer.id)
         const encrypted = this.encryptor.encrypt128DimEmbedding(params.embedding, customer.id, modelId);
-        await this.customerRepo.updateFaceEnrollment(customer.id, modelVersion, JSON.stringify(encrypted), customer.organizationId);
+        await this.customerRepo.updateFaceEnrollment(customer.id, modelVersion, JSON.stringify(encrypted), customer.organizationId, {
+            qualityScore: params.qualityScore,
+            deviceId: params.deviceId,
+            authorizedBy: params.authorizedBy,
+        });
         return {
             success: true,
             customerId: customer.id,
             modelVersion,
+            qualityScore: params.qualityScore !== undefined ? Number(params.qualityScore.toFixed(3)) : undefined,
             status: 'ENROLLED',
             enrolledAt: new Date().toISOString(),
         };

@@ -48,9 +48,11 @@ export function useRegistration() {
       const result = response.data;
       if (!result?.success || !result?.customerUuid || result.partialSuccess || result.biometricEnrolled === false) {
         const err: any = new Error(
-          result?.warning || 'Backend did not confirm complete customer and biometric enrollment.'
+          result?.biometricError?.message ||
+            result?.warning ||
+            'Backend did not confirm complete customer and biometric enrollment.'
         );
-        err.code = result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
+        err.code = result?.biometricError?.code || result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
         throw err;
       }
       await secureStorage.saveSession({

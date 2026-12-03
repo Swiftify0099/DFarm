@@ -12,6 +12,7 @@ import { cleanApiRouter } from './presentation/routes/index.js';
 import { cleanErrorHandler } from './presentation/middleware/error-handler.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
+import { renderPrivacyPolicyHtml, renderPublicHomeHtml } from './presentation/pages/publicPages.js';
 
 export function createApp(): Express {
   const app = express();
@@ -45,15 +46,28 @@ export function createApp(): Express {
     );
   }
 
-  // Root welcome route for browser & platform checks
-  app.get('/', (_req, res) => {
+  // Root welcome route for browser, Google crawler, & platform API checks
+  app.get('/', (req, res) => {
+    const acceptHeader = String(req.headers['accept'] || '').toLowerCase();
+    const wantsHtml = acceptHeader.includes('text/html') && !acceptHeader.includes('application/json');
+    if (wantsHtml) {
+      res.type('html').send(renderPublicHomeHtml());
+      return;
+    }
+
     res.json({
       success: true,
       service: 'DFarm Smart Dairy API',
       status: 'UP',
       health: '/health/live',
+      privacyPolicy: '/privacy',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Public Privacy Policy route (for OAuth branding & compliance checks)
+  app.get(['/privacy', '/privacy-policy'], (_req, res) => {
+    res.type('html').send(renderPrivacyPolicyHtml());
   });
 
   // Health routes (no rate-limit to avoid blocking orchestrator liveness probes)

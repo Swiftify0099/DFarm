@@ -10,6 +10,7 @@ import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
 import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { syncTenantFoundationData } from '../../application/services/TenantFoundationSyncService.js';
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
@@ -1295,87 +1296,77 @@ router.post('/:id/retry-provisioning', authenticate, authorizeRoles('SUPER_ADMIN
     }
 
     try {
-      const mapping = await tenantDbManager.provisionTenantDatabase(dairy.id, dairy.code, dairy.name);
-      if (mapping && mapping.provisioningStatus === 'ACTIVE') {
-        const tenantDb = await tenantDbManager.getStrictTenantDb(dairy.id);
-        const centersRes = await db.query(
-          `SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code,
-                  contact_phone, contact_email, latitude, longitude, formatted_address, place_id, country, status
-           FROM dairy_centers WHERE organization_id = $1;`,
-          [dairy.id]
-        );
-        for (const c of centersRes.rows) {
-          await tenantDb.query(
-            `INSERT INTO dairy_centers (
-              id, organization_id, code, name, address_line1, village_town,
-              district, state, postal_code, contact_phone, contact_email,
-              latitude, longitude, formatted_address, place_id, country, location_updated_at, status
-            ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, COALESCE($16, 'India'), NOW(), COALESCE($17, 'ACTIVE')
-            ) ON CONFLICT (id) DO UPDATE SET
-              name = EXCLUDED.name,
-              status = EXCLUDED.status,
-              updated_at = NOW();`,
-            [
-              c.id,
-              c.organization_id,
-              c.code,
-              c.name,
-              c.address_line1 || 'Main Road',
-              c.village_town || c.district || 'Town',
-              c.district || 'District',
-              c.state || 'State',
-              c.postal_code || '000000',
-              c.contact_phone || '0000000000',
-              c.contact_email || null,
-              c.latitude ?? null,
-              c.longitude ?? null,
-              c.formatted_address || null,
-              c.place_id || null,
-              c.country || 'India',
-              c.status || 'ACTIVE',
-            ]
-          );
-        }
+      const mapping = await tenantDbManager.provisionTenantDatabase({
+        dairyId: dairy.id,
+        dairyCode: dairy.code,
+        dairyName: dairy.name,
+        verifyFoundationIfActive: true,
+      });
 
-        const usersRes = await db.query(
-          `SELECT id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at
-           FROM users WHERE organization_id = $1;`,
-          [dairy.id]
-        );
-        for (const u of usersRes.rows) {
-          await tenantDb.query(
-            `INSERT INTO users (
-              id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at
-            ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
-            ) ON CONFLICT (id) DO UPDATE SET
-              organization_id = EXCLUDED.organization_id,
-              status = EXCLUDED.status,
-              role = EXCLUDED.role,
-              user_role = EXCLUDED.user_role,
-              activated_at = EXCLUDED.activated_at;`,
-            [
-              u.id,
-              u.organization_id,
-              u.username,
-              u.full_name,
-              u.email,
-              u.phone_number,
-              u.mobile_number,
-              u.normalized_mobile_number,
-              u.role || 'DAIRY_ADMIN',
-              u.user_role || u.role || 'DAIRY_ADMIN',
-              u.status || 'ACTIVE',
-              u.activated_at || null,
-            ]
-          );
-        }
-      }
+      const syncSummary = await syncTenantFoundationData(dairy.id, {
+        trigger: 'RETRY_PROVISIONING',
+      });
 
-      res.json({ success: true, message: 'Tenant database provisioning completed.', data: mapping });
+      res.json({
+        success: true,
+        message: 'Tenant database provisioning and center synchronization completed.',
+        data: mapping,
+        foundationSync: syncSummary,
+      });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message, data: tenantDbManager.getTenantMapping(dairy.id) });
+      const currentMapping =
+        tenantDbManager.getTenantMapping(dairy.id) ||
+        (await tenantDbManager.resolveTenantMapping(dairy.id).catch(() => null));
+      const statusCode = err instanceof DomainError ? err.statusCode : 500;
+      res.status(statusCode).json({
+        success: false,
+        code: err instanceof DomainError ? err.code : 'TENANT_PROVISIONING_FAILED',
+        error: err?.message || 'Tenant database provisioning failed.',
+        data: currentMapping,
+      });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 3c. Re-initialize / Synchronize Authoritative Foundation Data for Tenant DB (Super Admin Only)
+router.post('/:id/sync-foundation', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = req.params.id;
+    const dairyId = (Array.isArray(id) ? id[0] : id) || '';
+
+    let dairy: any = null;
+    try {
+      const orgRes = await db.query(`SELECT id, code, name FROM organizations WHERE id = $1 LIMIT 1;`, [dairyId]);
+      dairy = orgRes.rows[0] || null;
+    } catch (err) {
+      throw wrapDbUnavailableError(err, 'sync-foundation dairy lookup');
+    }
+
+    if (!dairy) {
+      res.status(404).json({ success: false, error: `Dairy with ID "${dairyId}" not found.` });
+      return;
+    }
+
+    try {
+      const syncSummary = await syncTenantFoundationData(dairy.id, {
+        trigger: 'SUPER_ADMIN_REINIT',
+      });
+      res.json({
+        success: true,
+        message: 'Tenant foundation synchronization verified.',
+        data: tenantDbManager.getTenantMapping(dairy.id),
+        foundationSync: syncSummary,
+      });
+    } catch (err: any) {
+      const statusCode = err instanceof DomainError ? err.statusCode : 500;
+      res.status(statusCode).json({
+        success: false,
+        code: err instanceof DomainError ? err.code : 'TENANT_FOUNDATION_SYNC_FAILED',
+        error: err?.message || 'Tenant foundation synchronization failed.',
+        data: tenantDbManager.getTenantMapping(dairy.id),
+      });
     }
   } catch (err) {
     next(err);
@@ -1589,6 +1580,13 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
         );
 
         await client.query(
+          `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+           VALUES (gen_random_uuid(), $1, $2, TRUE)
+           ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+          [adminId, centerId]
+        );
+
+        await client.query(
           `INSERT INTO dairy_admin_invitations (
             id, dairy_id, admin_id, email, token_hash, status, delivery_status,
             created_by, created_at, expires_at
@@ -1600,64 +1598,30 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       throw wrapDbUnavailableError(err, 'dairy creation');
     }
 
-    // 5-7. Concurrently provision isolated tenant DB, save encrypted bank details, and dispatch email
+    // 5-7. Concurrently provision isolated tenant DB (with verified foundation sync), save encrypted bank details, and dispatch email
     const [tenantDbMapping, savedBankDetails, emailResult] = await Promise.all([
       (async () => {
         let mapping: any = null;
         try {
-          mapping = await tenantDbManager.provisionTenantDatabase(orgId, orgCode, name.trim());
-          if (mapping && mapping.provisioningStatus === 'ACTIVE') {
-            const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
-            await tenantDb.query(
-              `INSERT INTO dairy_centers (
-                id, organization_id, code, name, address_line1, village_town,
-                district, state, postal_code, contact_phone, contact_email,
-                latitude, longitude, formatted_address, place_id, country, location_updated_at, status
-              ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'India', NOW(), 'ACTIVE'
-              ) ON CONFLICT (id) DO UPDATE SET
-                name = EXCLUDED.name,
-                status = 'ACTIVE',
-                updated_at = NOW();`,
-              [
-                centerId,
-                orgId,
-                centerCode,
-                `${name.trim()} Main Center`,
-                addressLine1 || 'Main Road',
-                villageLocality || district || 'Main Center',
-                district || '',
-                state || '',
-                pincode || '',
-                businessPhone || cleanedMobile,
-                normalizedEmail,
-                latitude !== undefined ? latitude : null,
-                longitude !== undefined ? longitude : null,
-                formattedAddress || null,
-                placeId || null,
-              ]
-            );
-            await tenantDb.query(
-              `INSERT INTO users (
-                id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at
-              ) VALUES (
-                $1, $2, $3, $4, $5, $6, $6, $7, 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'INACTIVE', NULL
-              ) ON CONFLICT (id) DO UPDATE SET
-                organization_id = EXCLUDED.organization_id,
-                status = EXCLUDED.status,
-                role = EXCLUDED.role,
-                user_role = EXCLUDED.user_role;`,
-              [adminId, orgId, adminUsername, trimmedAdminName, normalizedEmail, `+91${cleanedMobile}`, `+91${cleanedMobile}`]
-            );
-            await tenantDb.query(
-              `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-               VALUES (gen_random_uuid(), $1, $2, TRUE)
-               ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
-              [adminId, centerId]
-            );
-          }
+          mapping = await tenantDbManager.provisionTenantDatabase({
+            dairyId: orgId,
+            dairyCode: orgCode,
+            dairyName: name.trim(),
+            verifyFoundationIfActive: true,
+          });
         } catch (err: any) {
-          logger.error({ error: err.message, orgId, orgCode }, 'Tenant database provisioning encountered an issue');
+          logger.error(
+            { error: err?.message, orgId, orgCode },
+            'Tenant database provisioning or center synchronization failed; keeping failed setup state for authorized retry'
+          );
+          mapping =
+            tenantDbManager.getTenantMapping(orgId) ||
+            (await tenantDbManager.resolveTenantMapping(orgId).catch(() => null)) || {
+              dairyId: orgId,
+              dairyCode: orgCode,
+              provisioningStatus: 'FAILED',
+              provisioningError: err?.message || 'Tenant database provisioning or center sync failed',
+            };
         }
         return mapping;
       })(),
@@ -1755,7 +1719,9 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       code: orgCode,
       name: name.trim(),
       status: 'active',
+      databaseName: tenantDbMapping?.databaseName || undefined,
       provisioningStatus: tenantDbMapping?.provisioningStatus || 'PENDING',
+      provisioningError: tenantDbMapping?.provisioningError || undefined,
       primaryAdminId: adminId,
       primaryAdminName: trimmedAdminName,
       primaryAdminMobile: cleanedMobile,

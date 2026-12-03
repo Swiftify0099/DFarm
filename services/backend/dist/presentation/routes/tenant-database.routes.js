@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { tenantDbControlService } from '../../infrastructure/database/TenantDatabaseControlService.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { syncTenantFoundationData } from '../../application/services/TenantFoundationSyncService.js';
+import { DomainError } from '../../domain/errors/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizeRoles } from '../middleware/authorize.js';
 const router = Router({ mergeParams: true });
@@ -191,14 +193,40 @@ router.get('/migrations', async (req, res, next) => {
 router.post('/actions/retry-provisioning', authorizeRoles('SUPER_ADMIN'), async (req, res) => {
     try {
         const dairyId = getParam(req, 'dairyId');
-        const mapping = tenantDbManager.getTenantMapping(dairyId);
-        const code = mapping?.dairyCode || 'DAIRY';
-        const name = `Cooperative Dairy ${code}`;
-        const newMapping = await tenantDbManager.provisionTenantDatabase(dairyId, code, name);
-        res.json({ success: true, message: 'Tenant database provisioning completed.', data: newMapping });
+        const controlDb = tenantDbManager.getControlPlaneDb();
+        const orgRes = await controlDb.query(`SELECT id, code, name FROM organizations WHERE id = $1 LIMIT 1;`, [dairyId]);
+        const dairy = orgRes.rows[0];
+        if (!dairy) {
+            res.status(404).json({ success: false, code: 'DAIRY_NOT_FOUND', error: `Dairy '${dairyId}' not found.` });
+            return;
+        }
+        const mapping = await tenantDbManager.provisionTenantDatabase({
+            dairyId: dairy.id,
+            dairyCode: dairy.code,
+            dairyName: dairy.name,
+            verifyFoundationIfActive: true,
+        });
+        const foundationSync = await syncTenantFoundationData(dairy.id, {
+            trigger: 'RETRY_PROVISIONING',
+        });
+        res.json({
+            success: true,
+            message: 'Tenant database provisioning and center synchronization completed.',
+            data: mapping,
+            foundationSync,
+        });
     }
     catch (err) {
-        res.status(500).json({ success: false, error: err.message });
+        const dairyId = getParam(req, 'dairyId');
+        const currentMapping = tenantDbManager.getTenantMapping(dairyId) ||
+            (await tenantDbManager.resolveTenantMapping(dairyId).catch(() => null));
+        const statusCode = err instanceof DomainError ? err.statusCode : 500;
+        res.status(statusCode).json({
+            success: false,
+            code: err instanceof DomainError ? err.code : 'TENANT_PROVISIONING_FAILED',
+            error: err?.message || 'Tenant provisioning retry failed.',
+            data: currentMapping,
+        });
     }
 });
 // 13. Actions: Reconcile Mapping (Super Admin Only)

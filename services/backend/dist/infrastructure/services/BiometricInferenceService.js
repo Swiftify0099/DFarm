@@ -89,7 +89,11 @@ export class BiometricInferenceService {
     yunetSession = null;
     sfaceSession = null;
     isLoaded = false;
+    isInitializing = false;
+    initPromise = null;
     loadError = null;
+    publicLoadError = null;
+    initializedAt = null;
     customModelDirs;
     expectedChecksums;
     constructor(options) {
@@ -102,88 +106,205 @@ export class BiometricInferenceService {
         }
         return BiometricInferenceService.instance;
     }
-    async initialize() {
-        if (this.isLoaded && this.yunetSession && this.sfaceSession)
-            return true;
+    async releaseSessionSafely(session) {
+        if (!session || typeof session.release !== 'function')
+            return;
         try {
-            this.ort = await import('onnxruntime-node');
-            if (this.ort.env) {
-                this.ort.env.logLevel = 'error';
-            }
-            const cwd = process.cwd();
-            let moduleDir = '';
+            await session.release();
+        }
+        catch {
+            // Ignore cleanup errors on partially initialized ONNX sessions
+        }
+    }
+    disposeTensorSafely(tensor) {
+        if (!tensor || typeof tensor.dispose !== 'function')
+            return;
+        try {
+            tensor.dispose();
+        }
+        catch {
+            // Ignore already-disposed tensor handles
+        }
+    }
+    disposeOutputTensorsSafely(outputs) {
+        if (!outputs || typeof outputs !== 'object')
+            return;
+        for (const value of Object.values(outputs)) {
+            this.disposeTensorSafely(value);
+        }
+    }
+    async initialize() {
+        if (this.isReady())
+            return true;
+        if (this.initPromise) {
+            return this.initPromise;
+        }
+        this.isInitializing = true;
+        this.initPromise = (async () => {
             try {
-                const { fileURLToPath } = await import('node:url');
-                moduleDir = path.dirname(fileURLToPath(import.meta.url));
-            }
-            catch { }
-            const possibleDirs = this.customModelDirs ?? [
-                path.resolve(cwd, 'services/backend/assets/models'),
-                path.resolve(cwd, 'assets/models'),
-                path.resolve(cwd, 'apps/dfarm-customer-app/assets/models'),
-                path.resolve(cwd, '../dfarm-customer-app/assets/models'),
-                path.resolve(cwd, 'apps/dfarm-collection-app/public/models'),
-                path.resolve(cwd, '../assets/models'),
-                path.resolve(cwd, '../../assets/models'),
-                ...(moduleDir
-                    ? [
-                        path.resolve(moduleDir, '../../../assets/models'),
-                        path.resolve(moduleDir, '../../../../assets/models'),
-                        path.resolve(moduleDir, '../../../../apps/dfarm-customer-app/assets/models'),
-                        path.resolve(moduleDir, '../../../../apps/dfarm-collection-app/public/models'),
-                    ]
-                    : []),
-            ];
-            let yunetPath = '';
-            let sfacePath = '';
-            for (const d of possibleDirs) {
-                const y = path.join(d, 'face_detection_yunet_2023mar.onnx');
-                const s = path.join(d, 'face_recognition_sface_2021dec_int8.onnx');
-                if (fs.existsSync(y) && fs.existsSync(s)) {
-                    yunetPath = y;
-                    sfacePath = s;
-                    break;
-                }
-            }
-            if (!yunetPath || !sfacePath) {
-                this.loadError = `ONNX model binaries not found in asset locations (checked: ${possibleDirs.join(', ')}).`;
-                console.warn(`[BiometricInferenceService] ${this.loadError}`);
+                await this.releaseSessionSafely(this.yunetSession);
+                await this.releaseSessionSafely(this.sfaceSession);
+                this.yunetSession = null;
+                this.sfaceSession = null;
                 this.isLoaded = false;
+                this.ort = await import('onnxruntime-node');
+                if (this.ort.env) {
+                    this.ort.env.logLevel = 'error';
+                }
+                const cwd = process.cwd();
+                let moduleDir = '';
+                try {
+                    const { fileURLToPath } = await import('node:url');
+                    moduleDir = path.dirname(fileURLToPath(import.meta.url));
+                }
+                catch { }
+                const possibleDirs = this.customModelDirs ?? [
+                    path.resolve(cwd, 'services/backend/assets/models'),
+                    path.resolve(cwd, 'assets/models'),
+                    path.resolve(cwd, 'apps/dfarm-customer-app/assets/models'),
+                    path.resolve(cwd, '../dfarm-customer-app/assets/models'),
+                    path.resolve(cwd, 'apps/dfarm-collection-app/public/models'),
+                    path.resolve(cwd, '../assets/models'),
+                    path.resolve(cwd, '../../assets/models'),
+                    ...(moduleDir
+                        ? [
+                            path.resolve(moduleDir, '../../../assets/models'),
+                            path.resolve(moduleDir, '../../../../assets/models'),
+                            path.resolve(moduleDir, '../../../../apps/dfarm-customer-app/assets/models'),
+                            path.resolve(moduleDir, '../../../../apps/dfarm-collection-app/public/models'),
+                        ]
+                        : []),
+                ];
+                let yunetPath = '';
+                let sfacePath = '';
+                for (const d of possibleDirs) {
+                    const y = path.join(d, 'face_detection_yunet_2023mar.onnx');
+                    const s = path.join(d, 'face_recognition_sface_2021dec_int8.onnx');
+                    if (fs.existsSync(y) && fs.existsSync(s)) {
+                        yunetPath = y;
+                        sfacePath = s;
+                        break;
+                    }
+                }
+                if (!yunetPath || !sfacePath) {
+                    this.loadError = `ONNX model binaries not found in asset locations (checked: ${possibleDirs.join(', ')}).`;
+                    this.publicLoadError = 'Face biometric ONNX models are missing or not deployed on the server.';
+                    console.warn(`[BiometricInferenceService] ${this.loadError}`);
+                    this.isLoaded = false;
+                    return false;
+                }
+                const verifySha256 = (filePath, expectedSha256, label) => {
+                    const digest = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
+                    if (digest !== expectedSha256.toLowerCase()) {
+                        throw new Error(`${label} ONNX integrity verification failed.`);
+                    }
+                };
+                verifySha256(yunetPath, this.expectedChecksums.yunet, 'YuNet');
+                verifySha256(sfacePath, this.expectedChecksums.sface, 'SFace');
+                const yunetSession = await this.ort.InferenceSession.create(yunetPath, { logSeverityLevel: 3 });
+                try {
+                    const sfaceSession = await this.ort.InferenceSession.create(sfacePath, { logSeverityLevel: 3 });
+                    this.yunetSession = yunetSession;
+                    this.sfaceSession = sfaceSession;
+                }
+                catch (sfaceErr) {
+                    await this.releaseSessionSafely(yunetSession);
+                    throw sfaceErr;
+                }
+                this.loadError = null;
+                this.publicLoadError = null;
+                this.initializedAt = new Date().toISOString();
+                this.isLoaded = true;
+                return true;
+            }
+            catch (err) {
+                await this.releaseSessionSafely(this.yunetSession);
+                await this.releaseSessionSafely(this.sfaceSession);
+                this.yunetSession = null;
+                this.sfaceSession = null;
+                this.initializedAt = null;
+                this.isLoaded = false;
+                this.loadError = err?.message || 'Failed to initialize ONNX Runtime inference sessions.';
+                this.publicLoadError = err?.message?.includes('integrity verification')
+                    ? 'Face biometric model integrity check failed on the server.'
+                    : 'Face biometric inference service failed to initialize. Please retry.';
+                console.warn(`[BiometricInferenceService] ONNX session initialization notice: ${this.loadError}`);
                 return false;
             }
-            const verifySha256 = (filePath, expectedSha256, label) => {
-                const digest = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toLowerCase();
-                if (digest !== expectedSha256.toLowerCase()) {
-                    throw new Error(`${label} ONNX checksum mismatch (expected ${expectedSha256}, computed ${digest}).`);
-                }
+            finally {
+                this.isInitializing = false;
+                this.initPromise = null;
+            }
+        })();
+        return this.initPromise;
+    }
+    async waitForReadiness(maxWaitMs = 5000) {
+        if (this.isReady()) {
+            return this.getReadinessSnapshot();
+        }
+        const activeInit = this.initialize();
+        if (maxWaitMs > 0) {
+            let timer = null;
+            await Promise.race([
+                activeInit,
+                new Promise((resolve) => {
+                    timer = setTimeout(resolve, maxWaitMs);
+                }),
+            ]);
+            if (timer)
+                clearTimeout(timer);
+        }
+        else {
+            await activeInit;
+        }
+        return this.getReadinessSnapshot();
+    }
+    getReadinessSnapshot() {
+        if (this.isReady()) {
+            return {
+                ready: true,
+                state: 'READY',
+                statusCode: 200,
+                code: 'BIOMETRIC_READY',
+                message: 'Biometric face detection and embedding models are ready.',
+                models: ['YuNet-2023mar', 'SFace-2021dec-INT8'],
+                initializedAt: this.initializedAt,
             };
-            verifySha256(yunetPath, this.expectedChecksums.yunet, 'YuNet');
-            verifySha256(sfacePath, this.expectedChecksums.sface, 'SFace');
-            this.yunetSession = await this.ort.InferenceSession.create(yunetPath, { logSeverityLevel: 3 });
-            this.sfaceSession = await this.ort.InferenceSession.create(sfacePath, { logSeverityLevel: 3 });
-            this.loadError = null;
-            this.isLoaded = true;
-            return true;
         }
-        catch (err) {
-            this.loadError = err.message || 'Failed to initialize ONNX Runtime inference sessions.';
-            console.warn(`[BiometricInferenceService] ONNX session initialization notice: ${this.loadError}`);
-            this.isLoaded = false;
-            return false;
+        if (this.isInitializing) {
+            return {
+                ready: false,
+                state: 'LOADING',
+                statusCode: 503,
+                code: 'BIOMETRIC_MODEL_LOADING',
+                message: 'Face biometric ONNX models are loading. Please wait and retry shortly.',
+                models: ['YuNet-2023mar', 'SFace-2021dec-INT8'],
+                initializedAt: null,
+            };
         }
+        return {
+            ready: false,
+            state: 'UNAVAILABLE',
+            statusCode: 503,
+            code: 'BIOMETRIC_MODEL_UNAVAILABLE',
+            message: this.publicLoadError ||
+                'Face biometric ONNX models are currently unavailable. Please retry shortly.',
+            models: ['YuNet-2023mar', 'SFace-2021dec-INT8'],
+            initializedAt: null,
+        };
     }
     isReady() {
         return this.isLoaded && this.yunetSession !== null && this.sfaceSession !== null;
     }
     getLoadError() {
-        return this.loadError;
+        return this.publicLoadError || this.loadError;
     }
     async ensureReady(unavailableMessage) {
         if (!this.isReady()) {
             await this.initialize();
         }
         if (!this.isReady()) {
-            throw new DomainError(this.loadError || unavailableMessage, 'BIOMETRIC_MODEL_UNAVAILABLE', 503);
+            throw new DomainError(this.publicLoadError || unavailableMessage, 'BIOMETRIC_MODEL_UNAVAILABLE', 503);
         }
     }
     async decodeAndNormalizeImage(buffer) {
@@ -245,43 +366,50 @@ export class BiometricInferenceService {
                 }
             }
             const tensor = new this.ort.Tensor('float32', tensorData, [1, 3, 640, 640]);
-            const results = await this.yunetSession.run({ [this.yunetSession.inputNames[0]]: tensor });
-            const scaleX = origW / 640;
-            const scaleY = origH / 640;
+            let results;
             const candidates = [];
-            for (const s of [8, 16, 32]) {
-                const cls = results[`cls_${s}`]?.data;
-                const obj = results[`obj_${s}`]?.data;
-                const bbox = results[`bbox_${s}`]?.data;
-                const kps = results[`kps_${s}`]?.data;
-                if (!cls || !obj || !bbox || !kps)
-                    continue;
-                const cols = 640 / s;
-                for (let i = 0; i < cls.length; i++) {
-                    const score = Math.sqrt(Math.max(0, cls[i]) * Math.max(0, obj[i]));
-                    if (score >= 0.6) {
-                        const row = Math.floor(i / cols);
-                        const col = i % cols;
-                        const px = col * s;
-                        const py = row * s;
-                        const cx = px + bbox[i * 4] * s;
-                        const cy = py + bbox[i * 4 + 1] * s;
-                        const bw = Math.exp(bbox[i * 4 + 2]) * s;
-                        const bh = Math.exp(bbox[i * 4 + 3]) * s;
-                        const left = (cx - bw / 2) * scaleX;
-                        const top = (cy - bh / 2) * scaleY;
-                        const width = bw * scaleX;
-                        const height = bh * scaleY;
-                        const landmarks = {
-                            rightEye: { x: (px + kps[i * 10] * s) * scaleX, y: (py + kps[i * 10 + 1] * s) * scaleY },
-                            leftEye: { x: (px + kps[i * 10 + 2] * s) * scaleX, y: (py + kps[i * 10 + 3] * s) * scaleY },
-                            noseTip: { x: (px + kps[i * 10 + 4] * s) * scaleX, y: (py + kps[i * 10 + 5] * s) * scaleY },
-                            rightMouthCorner: { x: (px + kps[i * 10 + 6] * s) * scaleX, y: (py + kps[i * 10 + 7] * s) * scaleY },
-                            leftMouthCorner: { x: (px + kps[i * 10 + 8] * s) * scaleX, y: (py + kps[i * 10 + 9] * s) * scaleY },
-                        };
-                        candidates.push({ x: left, y: top, w: width, h: height, score, landmarks });
+            try {
+                results = await this.yunetSession.run({ [this.yunetSession.inputNames[0]]: tensor });
+                const scaleX = origW / 640;
+                const scaleY = origH / 640;
+                for (const s of [8, 16, 32]) {
+                    const cls = results?.[`cls_${s}`]?.data;
+                    const obj = results?.[`obj_${s}`]?.data;
+                    const bbox = results?.[`bbox_${s}`]?.data;
+                    const kps = results?.[`kps_${s}`]?.data;
+                    if (!cls || !obj || !bbox || !kps)
+                        continue;
+                    const cols = 640 / s;
+                    for (let i = 0; i < cls.length; i++) {
+                        const score = Math.sqrt(Math.max(0, cls[i]) * Math.max(0, obj[i]));
+                        if (score >= 0.6) {
+                            const row = Math.floor(i / cols);
+                            const col = i % cols;
+                            const px = col * s;
+                            const py = row * s;
+                            const cx = px + bbox[i * 4] * s;
+                            const cy = py + bbox[i * 4 + 1] * s;
+                            const bw = Math.exp(bbox[i * 4 + 2]) * s;
+                            const bh = Math.exp(bbox[i * 4 + 3]) * s;
+                            const left = (cx - bw / 2) * scaleX;
+                            const top = (cy - bh / 2) * scaleY;
+                            const width = bw * scaleX;
+                            const height = bh * scaleY;
+                            const landmarks = {
+                                rightEye: { x: (px + kps[i * 10] * s) * scaleX, y: (py + kps[i * 10 + 1] * s) * scaleY },
+                                leftEye: { x: (px + kps[i * 10 + 2] * s) * scaleX, y: (py + kps[i * 10 + 3] * s) * scaleY },
+                                noseTip: { x: (px + kps[i * 10 + 4] * s) * scaleX, y: (py + kps[i * 10 + 5] * s) * scaleY },
+                                rightMouthCorner: { x: (px + kps[i * 10 + 6] * s) * scaleX, y: (py + kps[i * 10 + 7] * s) * scaleY },
+                                leftMouthCorner: { x: (px + kps[i * 10 + 8] * s) * scaleX, y: (py + kps[i * 10 + 9] * s) * scaleY },
+                            };
+                            candidates.push({ x: left, y: top, w: width, h: height, score, landmarks });
+                        }
                     }
                 }
+            }
+            finally {
+                this.disposeTensorSafely(tensor);
+                this.disposeOutputTensorsSafely(results);
             }
             const nmsResults = nonMaxSuppression(candidates, 0.4);
             return nmsResults.map((c) => ({
@@ -350,8 +478,16 @@ export class BiometricInferenceService {
                 }
             }
             const sfaceTensor = new this.ort.Tensor('float32', sfaceTensorData, [1, 3, 112, 112]);
-            const sfaceRes = await this.sfaceSession.run({ [this.sfaceSession.inputNames[0]]: sfaceTensor });
-            const rawVec = Array.from(sfaceRes[this.sfaceSession.outputNames[0]].data);
+            let sfaceRes;
+            let rawVec;
+            try {
+                sfaceRes = await this.sfaceSession.run({ [this.sfaceSession.inputNames[0]]: sfaceTensor });
+                rawVec = Array.from(sfaceRes[this.sfaceSession.outputNames[0]].data);
+            }
+            finally {
+                this.disposeTensorSafely(sfaceTensor);
+                this.disposeOutputTensorsSafely(sfaceRes);
+            }
             if (rawVec.length !== 128) {
                 throw new DomainError(`SFace ONNX produced unexpected embedding length ${rawVec.length} (expected 128).`, 'BIOMETRIC_MODEL_UNAVAILABLE', 503);
             }

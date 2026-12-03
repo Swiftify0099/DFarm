@@ -516,6 +516,28 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
               </div>
             )}
             <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
+              <span className="text-[#817A75]">Tenant DB & Center Setup:</span>
+              {createdResult.dairy.provisioningStatus === 'ACTIVE' || createdResult.dairy.provisioningStatus === 'READY' ? (
+                <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  {createdResult.dairy.provisioningStatus}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-bold text-rose-600">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                  {createdResult.dairy.provisioningStatus || 'PENDING'}
+                </span>
+              )}
+            </div>
+            {createdResult.dairy.provisioningStatus !== 'ACTIVE' &&
+              createdResult.dairy.provisioningStatus !== 'READY' && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] leading-relaxed">
+                  <strong>Tenant Provisioning Incomplete:</strong>{' '}
+                  {createdResult.dairy.provisioningError ||
+                    'Isolated tenant database or default Main Center synchronization did not finish. Open Dairy Detail and click Retry Provisioning before customer registration.'}
+                </div>
+              )}
+            <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
               <span className="text-[#817A75]">Initial Tenant Status:</span>
               <strong className="text-amber-700">Draft / Onboarding</strong>
             </div>

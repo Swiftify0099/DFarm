@@ -2,7 +2,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { GetCustomerByIdUseCase, RegisterCustomerUseCase, GetCustomerStatusUseCase, GetPendingCustomerRegistrationsUseCase, ApproveCustomerRegistrationUseCase, RejectCustomerRegistrationUseCase, UpdateCustomerBiometricsUseCase, SuspendCustomerUseCase, ReactivateCustomerUseCase, UpdateCustomerProfileUseCase, GetCustomerMembershipsUseCase, SelectDairyMembershipUseCase, ReconcileProvisionalCustomerUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresCustomerMembershipRepository, Aes256GcmBiometricEncryptor, HmacJwtTokenService, } from '../../infrastructure/index.js';
-import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { repairTenantCentersForRegistration, syncTenantFoundationData, TenantFoundationSyncError, } from '../../application/services/TenantFoundationSyncService.js';
 import { authenticate, optionalAuthenticate } from '../middleware/authenticate.js';
 import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
 import { ProvisionalCustomerReconcileSchema } from '@dfarm/shared-validation';
@@ -518,13 +519,15 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
             });
             return;
         }
-        // Phase 4C & DF-017: Resolve center EXCLUSIVELY from the selected dairy's authoritative tenant database
+        // Phase 4: Resolve center EXCLUSIVELY from the selected dairy's authoritative tenant database,
+        // using controlled active-tenant repair from central control plane only when missing.
         let centerId = body.centerId;
         if (centerId) {
+            centerId = centerId.trim();
             if (!UUID_REGEX.test(centerId)) {
                 res.status(400).json({
                     success: false,
-                    code: 'INVALID_CENTER_ID',
+                    code: 'INVALID_CENTER',
                     error: 'Invalid collection center identifier.',
                 });
                 return;
@@ -591,7 +594,11 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
         else {
             let centerRes;
             try {
-                centerRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [targetOrgId]);
+                centerRes = await tenantDb.query(`SELECT id, organization_id, status
+           FROM dairy_centers
+           WHERE organization_id = $1 AND status = 'ACTIVE'
+           ORDER BY CASE WHEN UPPER(code) = 'C-01' THEN 0 ELSE 1 END, created_at ASC, id ASC
+           LIMIT 1;`, [targetOrgId]);
             }
             catch {
                 res.status(503).json({
@@ -602,14 +609,84 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                 return;
             }
             if (centerRes.rows.length === 0) {
-                res.status(400).json({
-                    success: false,
-                    code: 'NO_ACTIVE_CENTER',
-                    error: 'No active collection center found for the selected dairy. Contact the dairy administrator.',
-                });
-                return;
+                // Phase 3: Controlled repair for an ACTIVE tenant whose default center was not yet mirrored
+                try {
+                    const repairResult = await repairTenantCentersForRegistration(targetOrgId);
+                    centerId = repairResult.centerId;
+                }
+                catch (repairErr) {
+                    if (repairErr instanceof TenantDatabaseUnavailableError) {
+                        res.status(503).json({
+                            success: false,
+                            code: 'TENANT_DATABASE_UNAVAILABLE',
+                            error: repairErr.message || 'Selected dairy tenant database is unavailable. Please retry.',
+                        });
+                        return;
+                    }
+                    if (repairErr instanceof TenantFoundationSyncError &&
+                        (repairErr.code === 'CENTRAL_NO_ACTIVE_CENTER' || repairErr.code === 'TENANT_NO_ACTIVE_CENTER')) {
+                        res.status(422).json({
+                            success: false,
+                            code: 'NO_ACTIVE_CENTER',
+                            detailCode: repairErr.code,
+                            error: 'No active collection center is configured for the selected dairy. Please ask the dairy administrator or Super Admin to configure an active collection center.',
+                        });
+                        return;
+                    }
+                    res.status(503).json({
+                        success: false,
+                        code: 'CENTER_DB_UNAVAILABLE',
+                        error: repairErr?.message || 'Collection center synchronization failed. Please retry.',
+                    });
+                    return;
+                }
             }
-            centerId = centerRes.rows[0].id;
+            else {
+                const verifiedDefault = centerRes.rows[0];
+                if (!verifiedDefault?.id ||
+                    String(verifiedDefault.organization_id || '').toLowerCase() !== targetOrgId.toLowerCase() ||
+                    String(verifiedDefault.status || '').toUpperCase() !== 'ACTIVE') {
+                    res.status(422).json({
+                        success: false,
+                        code: 'NO_ACTIVE_CENTER',
+                        error: 'No active collection center found for the selected dairy.',
+                    });
+                    return;
+                }
+                centerId = verifiedDefault.id;
+            }
+        }
+        if (!centerId || !UUID_REGEX.test(centerId)) {
+            res.status(422).json({
+                success: false,
+                code: 'NO_ACTIVE_CENTER',
+                error: 'Unable to resolve a valid active collection center for customer registration.',
+            });
+            return;
+        }
+        // Ensure tenant DB also has mirrored organization staff/admin user for milk category & biometric attribution
+        try {
+            const userCheck = await tenantDb.query(`SELECT id
+         FROM users
+         WHERE organization_id = $1
+           AND role IN (
+             'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER',
+             'CENTER_MANAGER', 'REGISTRATION_OFFICER', 'SUPERVISOR',
+             'COLLECTION_OPERATOR', 'ACCOUNTANT', 'INVENTORY_MANAGER', 'SUPER_ADMIN'
+           )
+         LIMIT 1;`, [targetOrgId]);
+            if (userCheck.rows.length === 0) {
+                await syncTenantFoundationData(targetOrgId, {
+                    tenantDb,
+                    syncUsers: true,
+                    ensureOperationalDefaults: true,
+                    requireActiveCenter: true,
+                    trigger: 'REGISTRATION_REPAIR',
+                });
+            }
+        }
+        catch (userSyncErr) {
+            logger.warn({ organizationId: targetOrgId, error: userSyncErr?.message }, 'Pre-registration tenant staff user sync check encountered an error');
         }
         const resolvedFullName = typeof (body.fullName ?? body.name) === 'string'
             ? String(body.fullName ?? body.name).trim()
@@ -656,6 +733,7 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                 bankDetails: body.bankDetails,
                 actorId: req.user?.actorType === 'STAFF' ? req.user.userId : undefined,
             });
+            let biometricEnrolled = Boolean(data.faceTemplateEnrolled);
             // If face biometric embedding is submitted, encrypt and save after registration succeeds
             if (body.faceTemplate?.embedding && Array.isArray(body.faceTemplate.embedding)) {
                 try {
@@ -664,7 +742,20 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                         organizationId: targetOrgId,
                         embedding: body.faceTemplate.embedding,
                         modelVersion: body.faceTemplate.modelVersion || 'sface_int8_2021dec',
+                        qualityScore: typeof body.faceTemplate.confidence === 'number'
+                            ? body.faceTemplate.confidence
+                            : undefined,
+                        sampleCount: typeof body.faceTemplate.sampleCount === 'number'
+                            ? body.faceTemplate.sampleCount
+                            : undefined,
+                        deviceId: typeof body.deviceId === 'string' && body.deviceId.trim()
+                            ? body.deviceId.trim()
+                            : typeof req.headers['x-device-id'] === 'string' && req.headers['x-device-id'].trim()
+                                ? req.headers['x-device-id'].trim()
+                                : 'CUSTOMER_APP',
+                        authorizedBy: req.user?.actorType === 'STAFF' ? req.user.userId : undefined,
                     });
+                    biometricEnrolled = true;
                 }
                 catch (bioErr) {
                     logger.warn({ customerId: data.id, err: bioErr?.message }, 'Biometric enrollment failed during /register after pending customer creation');
@@ -684,6 +775,7 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                             },
                             data: {
                                 ...data,
+                                faceTemplateEnrolled: false,
                                 isBiometricEnrolled: false,
                             },
                             customerUuid: data.id,
@@ -698,7 +790,14 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                 cacheable: true,
                 body: {
                     success: true,
-                    data,
+                    partialSuccess: false,
+                    customerCreated: true,
+                    biometricEnrolled,
+                    data: {
+                        ...data,
+                        faceTemplateEnrolled: biometricEnrolled,
+                        isBiometricEnrolled: biometricEnrolled,
+                    },
                     customerUuid: data.id,
                     status: data.registrationStatus,
                     submissionTimestamp: new Date().toISOString(),
@@ -1162,11 +1261,25 @@ const handleBiometricsUpdate = async (req, res, next) => {
             }
             let data = { success: true };
             if (embedding && Array.isArray(embedding)) {
+                const rawConfidence = typeof req.body?.confidence === 'number'
+                    ? req.body.confidence
+                    : typeof req.body?.qualityScore === 'number'
+                        ? req.body.qualityScore
+                        : typeof req.body?.faceTemplate?.confidence === 'number'
+                            ? req.body.faceTemplate.confidence
+                            : undefined;
                 data = await updateBiometricsUseCase.execute({
                     customerId: customer.id,
                     organizationId: customer.organizationId,
                     embedding,
                     modelVersion,
+                    qualityScore: rawConfidence,
+                    deviceId: typeof req.body?.deviceId === 'string' && req.body.deviceId.trim()
+                        ? req.body.deviceId.trim()
+                        : typeof req.headers['x-device-id'] === 'string' && req.headers['x-device-id'].trim()
+                            ? req.headers['x-device-id'].trim()
+                            : undefined,
+                    authorizedBy: req.user?.actorType === 'STAFF' ? req.user.userId : undefined,
                 });
             }
             const effectiveCustomerId = data?.customerId || customer.id;

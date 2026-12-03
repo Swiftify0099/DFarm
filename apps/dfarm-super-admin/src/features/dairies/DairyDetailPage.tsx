@@ -177,6 +177,34 @@ export const DairyDetailPage: React.FC = () => {
   })
 
   const [resendFeedback, setResendFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [provisioningFeedback, setProvisioningFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+
+  const retryProvisioningMutation = useMutation({
+    mutationFn: () => {
+      if (!dairy) throw new Error('Dairy not loaded')
+      setProvisioningFeedback(null)
+      return apiClient.retryTenantProvisioning(dairy.id)
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairyId || '') })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.all })
+      const syncedCenters = res?.foundationSync?.activeCenterCount ?? res?.foundationSync?.syncedCenterCount
+      setProvisioningFeedback({
+        type: 'success',
+        message: syncedCenters
+          ? `Tenant database & ${syncedCenters} active collection center(s) verified and synchronized.`
+          : 'Tenant database provisioning and center synchronization completed.',
+      })
+    },
+    onError: (err: unknown) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairyId || '') })
+      queryClient.invalidateQueries({ queryKey: queryKeys.dairies.all })
+      setProvisioningFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Tenant database retry or center synchronization failed.',
+      })
+    },
+  })
 
   // Resend invitation mutation
   const resendInviteMutation = useMutation({
@@ -191,7 +219,7 @@ export const DairyDetailPage: React.FC = () => {
       if (res?.emailDelivery?.status === 'FAILED' || res?.emailDelivery?.success === false) {
         setResendFeedback({
           type: 'error',
-          message: `Invitation regenerated, but email delivery failed (${res.emailDelivery.provider || 'SMTP'}): ${res.emailDelivery.error || 'Unknown SMTP failure'}. Open Activation Window to activate directly.`,
+          message: `Invitation regenerated, but email delivery failed (${res.emailDelivery.provider || 'Email Gateway'}): ${res.emailDelivery.error || 'Email delivery failed'}. Open Activation Window to activate directly.`,
         })
       } else {
         setResendFeedback({
@@ -323,6 +351,64 @@ export const DairyDetailPage: React.FC = () => {
           </ClayButton>
         </div>
       </div>
+
+      {/* Tenant Database / Center Provisioning Status Alert */}
+      {(() => {
+        const provStatus = (dairy.provisioningStatus || 'PENDING').toUpperCase()
+        const isProvFailed = provStatus === 'FAILED' || provStatus === 'RETRY_REQUIRED' || provStatus === 'DEPROVISION_FAILED'
+        const isProvPending = provStatus !== 'ACTIVE' && provStatus !== 'READY' && !isProvFailed
+        if (!isProvFailed && !isProvPending && !provisioningFeedback) return null
+
+        return (
+          <div
+            className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs ${
+              isProvFailed
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : isProvPending
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : provisioningFeedback?.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              {isProvFailed || provisioningFeedback?.type === 'error' ? (
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              ) : isProvPending ? (
+                <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <strong className="block text-sm font-bold">
+                  Tenant Database Status: {provStatus}
+                </strong>
+                {dairy.provisioningError && (
+                  <p className="mt-1 font-mono text-[11px] break-words">
+                    {dairy.provisioningError}
+                  </p>
+                )}
+                {provisioningFeedback && (
+                  <p className="mt-1 font-medium">
+                    {provisioningFeedback.message}
+                  </p>
+                )}
+              </div>
+            </div>
+            {(isProvFailed || isProvPending) && (
+              <ClayButton
+                variant="primary"
+                size="sm"
+                isLoading={retryProvisioningMutation.isPending}
+                onClick={() => retryProvisioningMutation.mutate()}
+                leftIcon={<Activity className="w-4 h-4" />}
+              >
+                Retry Provisioning & Sync Centers
+              </ClayButton>
+            )}
+          </div>
+        )
+      })()}
 
       {/* Suspension Alert Banner if suspended */}
       {dairy.status === 'suspended' && (
@@ -665,7 +751,9 @@ export const DairyDetailPage: React.FC = () => {
                 <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-900">
                   <div>
                     <strong className="block font-bold">
-                      Activation Pending: Primary Admin Invitation Dispatched
+                      {dairy.latestInvitation?.deliveryStatus === 'FAILED'
+                        ? 'Activation Pending: Invitation Recorded (Email Delivery Failed)'
+                        : 'Activation Pending: Primary Admin Invitation Dispatched'}
                     </strong>
                     <span>
                       Sent on {formatDate(primaryAdmin.invitationSentAt)} via {primaryAdmin.invitationChannel.toUpperCase()} to <strong>{primaryAdmin.email || dairy.contact.businessEmail}</strong>.

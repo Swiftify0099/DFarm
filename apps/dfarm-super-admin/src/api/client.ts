@@ -375,6 +375,17 @@ export const apiClient = {
     )
   },
 
+  async syncTenantFoundation(dairyId: string): Promise<any> {
+    return fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/sync-foundation`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      },
+      'Failed to synchronize tenant collection centers and configuration.'
+    )
+  },
+
   async suspendDairy(payload: SuspendDairyPayload, actor: SuperAdminUser): Promise<DairyTenant> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/dairies/${encodeURIComponent(payload.dairyId)}/suspend`,

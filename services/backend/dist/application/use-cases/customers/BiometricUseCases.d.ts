@@ -35,10 +35,15 @@ export declare class UpdateCustomerBiometricsUseCase {
         organizationId?: string;
         embedding: number[];
         modelVersion?: string;
+        qualityScore?: number;
+        sampleCount?: number;
+        deviceId?: string;
+        authorizedBy?: string;
     }): Promise<{
         success: boolean;
         customerId: string;
         modelVersion: string;
+        qualityScore: number | undefined;
         status: string;
         enrolledAt: string;
     }>;

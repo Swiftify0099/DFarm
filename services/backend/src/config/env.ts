@@ -111,7 +111,8 @@ const envSchema = z.object({
   FCM_PROJECT_ID: z.string().optional(),
   FCM_CLIENT_EMAIL: z.string().optional(),
   FCM_PRIVATE_KEY: z.string().optional(),
-  // Email / SMTP Service Configuration
+  // Email / Transactional Delivery Service Configuration (HTTPS APIs + SMTP fallback)
+  EMAIL_PROVIDER: z.enum(['auto', 'brevo', 'gmail', 'resend', 'smtp']).optional(),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
   SMTP_SECURE: z.preprocess((val) => val === 'true' || val === true || val === '1', z.boolean()).default(false),
@@ -121,7 +122,14 @@ const envSchema = z.object({
   SMTP_PASSWORD: z.string().optional(),
   SMTP_FROM: z.string().default('DFarm Platform <noreply@dfarm.in>'),
   EMAIL_FROM: z.string().optional(),
+  BREVO_API_KEY: z.string().optional(),
+  BREVO_FROM: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
+  RESEND_FROM: z.string().optional(),
+  GMAIL_CLIENT_ID: z.string().optional(),
+  GMAIL_CLIENT_SECRET: z.string().optional(),
+  GMAIL_REFRESH_TOKEN: z.string().optional(),
+  GMAIL_FROM: z.string().optional(),
   // Public Activation & Web URLs
   PUBLIC_WEB_URL: z.string().url().default('http://localhost:5173'),
   PUBLIC_ACTIVATION_URL: z.string().url().default('http://localhost:5173/activate'),

@@ -8,6 +8,7 @@ import { classifyPostgresError, isMissingSchemaError, isPostgresConnectionError 
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { getCombinedRoleDefaults } from '../../application/services/PermissionService.js';
 import { superAdminRealtimePublisher } from '../realtime/SuperAdminRealtimePublisher.js';
+import { emailService } from '../email/EmailService.js';
 import type { AmcCollectionExpiryPolicy, AmcDairyAdminExpiryPolicy } from '@dfarm/shared-types';
 
 export interface PlatformAuditLogParams {
@@ -1703,7 +1704,7 @@ export class PostgresSuperAdminRepository {
       process.env['DOVE_SMS_AUTHKEY'].trim().length > 0 &&
       !process.env['DOVE_SMS_AUTHKEY'].toLowerCase().includes('placeholder')
     );
-    const smtpConfigured = Boolean(process.env['SMTP_HOST'] && (process.env['SMTP_USER'] || process.env['SMTP_USERNAME']));
+    const emailStatus = emailService.getProviderStatus();
 
     return {
       overallStatus: dbConnected ? 'operational' : 'outage',
@@ -1744,12 +1745,17 @@ export class PostgresSuperAdminRepository {
           details: smsConfigured ? 'SMS gateway credentials configured.' : 'SMS gateway credentials not configured.',
         },
         {
-          name: 'SMTP Email Delivery Dispatcher',
-          status: smtpConfigured ? 'configured' : 'standby',
+          name: 'Transactional Email Delivery Dispatcher',
+          status:
+            emailStatus.statusLabel === 'DEGRADED'
+              ? 'degraded'
+              : emailStatus.isConfigured
+                ? 'configured'
+                : 'standby',
           uptime24h: null,
           responseTimeMs: null,
           lastCheckedAt: new Date().toISOString(),
-          details: smtpConfigured ? 'SMTP transporter configured.' : 'SMTP transporter in standby mode.',
+          details: emailStatus.details,
         },
       ],
       syncMetrics: {
@@ -2616,12 +2622,15 @@ export class PostgresSuperAdminRepository {
         senderId: 'EXTSKL',
         template: 'Your Verification Code for login is {OTP}. - Expertskill Technology.',
       },
-      emailService: {
-        provider: 'SMTP Mail Delivery',
-        host: 'smtp.gmail.com:587',
-        from: 'DFarm Platform <noreply@dfarm.in>',
-        status: 'OPERATIONAL',
-      },
+      emailService: (() => {
+        const status = emailService.getProviderStatus();
+        return {
+          provider: status.providerLabel,
+          host: status.hostOrEndpoint,
+          from: status.from,
+          status: status.statusLabel,
+        };
+      })(),
       whatsappService: {
         provider: 'Meta WhatsApp Business Cloud API',
         status: 'STANDBY / OPTIONAL',
