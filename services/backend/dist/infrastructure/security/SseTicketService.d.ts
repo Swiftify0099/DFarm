@@ -1,4 +1,5 @@
 import type { AuthenticatedUser } from '../../presentation/middleware/authenticate.js';
+export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse';
 export interface SseTicketClaims {
     jti: string;
     userId: string;
@@ -8,7 +9,7 @@ export interface SseTicketClaims {
     actorType: 'STAFF' | 'CUSTOMER';
     fullName?: string;
     purpose: 'SSE_STREAM';
-    aud: 'dairy-admin-sse';
+    aud: SseTicketAudience;
     iat: number;
     exp: number;
 }
@@ -29,16 +30,16 @@ export declare class SseTicketService {
     ensureRedemptionTable(): Promise<void>;
     /**
      * Issues a short-lived (default 30s), purpose-specific SSE ticket.
-     * Scoped strictly to the authenticated user, tenant, role, and SSE streaming purpose.
+     * Scoped strictly to the authenticated user, tenant, role, audience, and SSE streaming purpose.
      */
-    issueTicket(user: AuthenticatedUser, ttlSeconds?: number): string;
+    issueTicket(user: AuthenticatedUser, ttlSeconds?: number, audience?: SseTicketAudience): string;
     /**
      * Verifies and immediately consumes an SSE ticket across multiple distributed backend instances.
      * Atomic shared redemption: Uses PostgreSQL sse_ticket_redemptions table with PRIMARY KEY (jti).
      * Two independent backend instances cannot accept the same ticket concurrently.
      * Restarting a backend node does NOT restore validity within its validity window.
      */
-    verifyAndConsumeTicket(ticketStr: string): Promise<AuthenticatedUser>;
+    verifyAndConsumeTicket(ticketStr: string, expectedAudience?: SseTicketAudience): Promise<AuthenticatedUser>;
     private purgeExpiredTickets;
     destroy(): Promise<void>;
 }

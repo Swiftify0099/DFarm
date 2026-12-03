@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useMemo } from 'react'
 import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard,
@@ -43,149 +43,155 @@ interface NavSection {
   }[]
 }
 
+const NAV_SECTIONS: NavSection[] = [
+  {
+    title: 'Overview',
+    items: [
+      {
+        label: 'Dairy Dashboard',
+        path: '/dashboard',
+        icon: <LayoutDashboard size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Farmers & Identity',
+    items: [
+      {
+        label: 'Pending Approvals',
+        path: '/customers/approvals',
+        icon: <UserCheck size={18} />,
+        badgeQuery: true,
+      },
+      {
+        label: 'Customer Directory',
+        path: '/customers/directory',
+        icon: <Users size={18} />,
+      },
+      {
+        label: 'Face Biometrics (YuNet)',
+        path: '/biometrics/face-enrollment',
+        icon: <ScanFace size={18} />,
+      },
+      {
+        label: 'RFID Card Registry',
+        path: '/rfid/cards',
+        icon: <CreditCard size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Collection & Quality',
+    items: [
+      {
+        label: 'Collection Sessions',
+        path: '/collection/sessions',
+        icon: <Clock size={18} />,
+      },
+      {
+        label: 'Milk Collection Register',
+        path: '/collection/register',
+        icon: <Droplet size={18} />,
+      },
+      {
+        label: 'Quality Trends (Fat/SNF)',
+        path: '/quality/analytics',
+        icon: <Activity size={18} />,
+      },
+      {
+        label: 'Milk Rate Charts',
+        path: '/rate-charts',
+        icon: <TrendingUp size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Accounts & Settlement',
+    items: [
+      {
+        label: 'Customer Ledger',
+        path: '/ledger',
+        icon: <BookOpen size={18} />,
+      },
+      {
+        label: 'Billing & Settlement',
+        path: '/billing',
+        icon: <FileText size={18} />,
+      },
+      {
+        label: 'Payments & Receipts',
+        path: '/payments',
+        icon: <Receipt size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Inventory & Feed',
+    items: [
+      {
+        label: 'Feed Inventory',
+        path: '/feed/inventory',
+        icon: <Package size={18} />,
+      },
+      {
+        label: 'Customer Feed Sales',
+        path: '/feed/sales',
+        icon: <ShoppingCart size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Hardware & Sync',
+    items: [
+      {
+        label: 'Collection Devices',
+        path: '/devices',
+        icon: <Cpu size={18} />,
+      },
+    ],
+  },
+  {
+    title: 'Governance & Analytics',
+    items: [
+      {
+        label: 'Reports Hub (17 Reports)',
+        path: '/reports',
+        icon: <BarChart3 size={18} />,
+      },
+      {
+        label: 'Staff & Permissions',
+        path: '/staff',
+        icon: <ShieldCheck size={18} />,
+      },
+      {
+        label: 'Audit Trail',
+        path: '/audit',
+        icon: <History size={18} />,
+      },
+      {
+        label: 'Dairy Profile',
+        path: '/profile',
+        icon: <Building2 size={18} />,
+      },
+    ],
+  },
+]
+
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
-  const { user } = useAuth()
+  const { user, isAuthenticated } = useAuth()
   const { data: pendingRequests = [] } = useQuery({
     queryKey: ['pendingRegistrations', user?.dairyId],
     queryFn: () => api.customers.getPending(),
+    enabled: isAuthenticated && Boolean(user?.dairyId),
     refetchInterval: 10000,
   })
 
-  const pendingCount = pendingRequests.filter((r) => r.status === 'PENDING').length
+  const pendingCount = useMemo(
+    () => pendingRequests.filter((r) => r.status === 'PENDING').length,
+    [pendingRequests]
+  )
 
-  const sections: NavSection[] = [
-    {
-      title: 'Overview',
-      items: [
-        {
-          label: 'Dairy Dashboard',
-          path: '/dashboard',
-          icon: <LayoutDashboard size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Farmers & Identity',
-      items: [
-        {
-          label: 'Pending Approvals',
-          path: '/customers/approvals',
-          icon: <UserCheck size={18} />,
-          badgeQuery: true,
-        },
-        {
-          label: 'Customer Directory',
-          path: '/customers/directory',
-          icon: <Users size={18} />,
-        },
-        {
-          label: 'Face Biometrics (YuNet)',
-          path: '/biometrics/face-enrollment',
-          icon: <ScanFace size={18} />,
-        },
-        {
-          label: 'RFID Card Registry',
-          path: '/rfid/cards',
-          icon: <CreditCard size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Collection & Quality',
-      items: [
-        {
-          label: 'Collection Sessions',
-          path: '/collection/sessions',
-          icon: <Clock size={18} />,
-        },
-        {
-          label: 'Milk Collection Register',
-          path: '/collection/register',
-          icon: <Droplet size={18} />,
-        },
-        {
-          label: 'Quality Trends (Fat/SNF)',
-          path: '/quality/analytics',
-          icon: <Activity size={18} />,
-        },
-        {
-          label: 'Milk Rate Charts',
-          path: '/rate-charts',
-          icon: <TrendingUp size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Accounts & Settlement',
-      items: [
-        {
-          label: 'Customer Ledger',
-          path: '/ledger',
-          icon: <BookOpen size={18} />,
-        },
-        {
-          label: 'Billing & Settlement',
-          path: '/billing',
-          icon: <FileText size={18} />,
-        },
-        {
-          label: 'Payments & Receipts',
-          path: '/payments',
-          icon: <Receipt size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Inventory & Feed',
-      items: [
-        {
-          label: 'Feed Inventory',
-          path: '/feed/inventory',
-          icon: <Package size={18} />,
-        },
-        {
-          label: 'Customer Feed Sales',
-          path: '/feed/sales',
-          icon: <ShoppingCart size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Hardware & Sync',
-      items: [
-        {
-          label: 'Collection Devices',
-          path: '/devices',
-          icon: <Cpu size={18} />,
-        },
-      ],
-    },
-    {
-      title: 'Governance & Analytics',
-      items: [
-        {
-          label: 'Reports Hub (17 Reports)',
-          path: '/reports',
-          icon: <BarChart3 size={18} />,
-        },
-        {
-          label: 'Staff & Permissions',
-          path: '/staff',
-          icon: <ShieldCheck size={18} />,
-        },
-        {
-          label: 'Audit Trail',
-          path: '/audit',
-          icon: <History size={18} />,
-        },
-        {
-          label: 'Dairy Profile',
-          path: '/profile',
-          icon: <Building2 size={18} />,
-        },
-      ],
-    },
-  ]
+  const sections = NAV_SECTIONS
 
   return (
     <>

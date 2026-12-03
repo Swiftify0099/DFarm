@@ -7,6 +7,7 @@ import { DomainError } from '../../domain/errors/index.js';
 import { classifyPostgresError, isMissingSchemaError, isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { getCombinedRoleDefaults } from '../../application/services/PermissionService.js';
+import { superAdminRealtimePublisher } from '../realtime/SuperAdminRealtimePublisher.js';
 export class PostgresSuperAdminRepository {
     throwDashboardDbError(err, operation) {
         if (err instanceof DomainError) {
@@ -1108,6 +1109,11 @@ export class PostgresSuperAdminRepository {
       SET status = 'ACKNOWLEDGED', acknowledged_at = NOW(), acknowledged_by = $1
       WHERE id = $2;
     `, [actorId || null, alertId]);
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'ALERT_ACKNOWLEDGED',
+            entityId: alertId,
+            payload: { alertId, status: 'acknowledged' },
+        });
         return { success: true, alertId, status: 'acknowledged' };
     }
     async resolveAlert(alertId, actorId) {
@@ -1116,6 +1122,11 @@ export class PostgresSuperAdminRepository {
       SET status = 'RESOLVED', resolved_at = NOW(), resolved_by = $1
       WHERE id = $2;
     `, [actorId || null, alertId]);
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'ALERT_RESOLVED',
+            entityId: alertId,
+            payload: { alertId, status: 'resolved' },
+        });
         return { success: true, alertId, status: 'resolved' };
     }
     // ============================================================================
@@ -1587,6 +1598,18 @@ export class PostgresSuperAdminRepository {
                 ticket: params.supportTicketRef,
             },
         });
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'SUPPORT_SESSION_CREATED',
+            entityId: sessionId,
+            payload: {
+                sessionId,
+                dairyId: session.dairyId,
+                dairyName: session.dairyName,
+                status: 'active',
+                expiresAt: session.expiresAt,
+            },
+        });
+        superAdminRealtimePublisher.scheduleSupportSessionExpiry(sessionId, session.expiresAt, session.dairyId);
         return session;
     }
     async getActiveSupportSession() {
@@ -1669,6 +1692,12 @@ export class PostgresSuperAdminRepository {
             entityType: 'SUPPORT_SESSION',
             entityId: sessionId,
             details: { reason },
+        });
+        superAdminRealtimePublisher.clearSupportSessionExpiry(sessionId);
+        superAdminRealtimePublisher.broadcast({
+            eventType: 'SUPPORT_SESSION_REVOKED',
+            entityId: sessionId,
+            payload: { sessionId, status: 'revoked' },
         });
         return session || { id: sessionId, status: 'revoked', reason };
     }

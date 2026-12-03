@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
@@ -10,6 +10,7 @@ import { ClaySelect } from '@/components/ui/ClaySelect'
 import { ClayTextarea } from '@/components/ui/ClayTextarea'
 import { ClayBadge } from '@/components/ui/ClayBadge'
 import { useAuth } from '@/context/AuthContext'
+import { useSuperAdminRealtimeStatus } from '@/context/SuperAdminRealtimeContext'
 import type { SupportScope } from '@/types'
 import { formatDate } from '@/utils/formatters'
 import {
@@ -27,7 +28,9 @@ export const SupportAccessPage: React.FC = () => {
   const [searchParams] = useSearchParams()
   const initialDairyId = searchParams.get('dairyId') || ''
   const { user } = useAuth()
+  const { fallbackRefetchInterval } = useSuperAdminRealtimeStatus()
   const queryClient = useQueryClient()
+  const expiredInvalidatedSessionIdRef = useRef<string | null>(null)
 
   // Form states
   const [selectedDairyId, setSelectedDairyId] = useState(initialDairyId)
@@ -38,11 +41,11 @@ export const SupportAccessPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [timeLeft, setTimeLeft] = useState<string>('')
 
-  // Fetch active session
+  // Fetch active session (updated via SSE; slow fallback only on stream error)
   const { data: activeSession, isLoading: isActiveLoading } = useQuery({
     queryKey: queryKeys.support.active,
     queryFn: () => apiClient.getActiveSupportSession(),
-    refetchInterval: 5000,
+    refetchInterval: fallbackRefetchInterval,
   })
 
   // Fetch all sessions history
@@ -57,15 +60,27 @@ export const SupportAccessPage: React.FC = () => {
     queryFn: () => apiClient.getDairies(),
   })
 
-  // Timer countdown for active session
+  // Timer countdown for active session (invalidates at most once per session upon expiry)
   useEffect(() => {
-    if (!activeSession) return
+    if (!activeSession) {
+      setTimeLeft('')
+      return
+    }
+
+    let timer: ReturnType<typeof setInterval> | null = null
 
     const tick = () => {
       const remainingMs = new Date(activeSession.expiresAt).getTime() - Date.now()
       if (remainingMs <= 0) {
         setTimeLeft('00:00')
-        queryClient.invalidateQueries({ queryKey: queryKeys.support.active })
+        if (timer) {
+          clearInterval(timer)
+          timer = null
+        }
+        if (expiredInvalidatedSessionIdRef.current !== activeSession.id) {
+          expiredInvalidatedSessionIdRef.current = activeSession.id
+          void queryClient.invalidateQueries({ queryKey: queryKeys.support.active })
+        }
         return
       }
       const mins = Math.floor(remainingMs / 60000)
@@ -74,8 +89,12 @@ export const SupportAccessPage: React.FC = () => {
     }
 
     tick()
-    const timer = setInterval(tick, 1000)
-    return () => clearInterval(timer)
+    if (new Date(activeSession.expiresAt).getTime() > Date.now()) {
+      timer = setInterval(tick, 1000)
+    }
+    return () => {
+      if (timer) clearInterval(timer)
+    }
   }, [activeSession, queryClient])
 
   // Request session mutation

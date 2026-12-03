@@ -13,6 +13,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
+import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 
@@ -628,6 +629,15 @@ router.post('/invitations/activate', async (req: Request, res: Response, next: N
     }
 
     logger.info({ dairyId: invitation.dairyId, adminId: invitation.adminId }, 'Primary Dairy Admin account activated successfully');
+    superAdminRealtimePublisher.broadcast({
+      eventType: 'DAIRY_ACTIVATED',
+      entityId: invitation.dairyId,
+      payload: {
+        dairyId: invitation.dairyId,
+        status: 'active',
+        primaryAdminActivated: true,
+      },
+    });
 
     res.json({
       success: true,
@@ -1039,6 +1049,11 @@ router.patch(
       }
 
       const refreshed = await queryDairyDirectory(`WHERE o.id = $1 LIMIT 1;`, [dairyId]);
+      superAdminRealtimePublisher.broadcast({
+        eventType: 'DAIRY_UPDATED',
+        entityId: dairyId,
+        payload: { dairyId },
+      });
       res.json({
         success: true,
         data: refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone },
@@ -1557,6 +1572,16 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       updatedAt: now,
     };
 
+    superAdminRealtimePublisher.broadcast({
+      eventType: 'DAIRY_CREATED',
+      entityId: orgId,
+      payload: {
+        dairyId: orgId,
+        status: dairyRecord.status,
+        primaryAdminActivated: false,
+      },
+    });
+
     res.status(201).json({
       success: true,
       data: {
@@ -1716,6 +1741,12 @@ router.patch(
         logger.warn({ dairyId, error: syncErr?.message }, 'Tenant center location propagation skipped');
       }
 
+      superAdminRealtimePublisher.broadcast({
+        eventType: 'DAIRY_UPDATED',
+        entityId: dairyId,
+        payload: { dairyId },
+      });
+
       res.json({
         success: true,
         message: 'Dairy location updated successfully across platform directory and collection centers.',
@@ -1779,6 +1810,12 @@ router.post('/:id/suspend', authenticate, authorizeRoles('SUPER_ADMIN'), async (
       });
     } catch {}
 
+    superAdminRealtimePublisher.broadcast({
+      eventType: 'DAIRY_SUSPENDED',
+      entityId: dairyId,
+      payload: { id: dairyId, dairyId, status: 'suspended' },
+    });
+
     res.json({
       success: true,
       message: 'Dairy tenant suspended successfully.',
@@ -1829,6 +1866,12 @@ router.post('/:id/reactivate', authenticate, authorizeRoles('SUPER_ADMIN'), asyn
         ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
       });
     } catch {}
+
+    superAdminRealtimePublisher.broadcast({
+      eventType: 'DAIRY_REACTIVATED',
+      entityId: dairyId,
+      payload: { id: dairyId, dairyId, status: 'active' },
+    });
 
     res.json({
       success: true,
@@ -1990,6 +2033,12 @@ const deprovisionDairyHandler = async (req: Request, res: Response, next: NextFu
     }
 
     const result = await tenantDbManager.deprovisionTenantDatabase(dairyId, { force: true });
+
+    superAdminRealtimePublisher.broadcast({
+      eventType: 'DAIRY_DEPROVISIONED',
+      entityId: dairyId,
+      payload: { dairyId },
+    });
 
     res.json({
       success: true,

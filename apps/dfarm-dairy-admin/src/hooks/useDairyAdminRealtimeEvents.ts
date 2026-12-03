@@ -30,13 +30,19 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
   const [connectionState, setConnectionState] = useState<RealtimeConnectionState>('DISCONNECTED')
   const [lastEvent, setLastEvent] = useState<RealtimeEventPayload | null>(null)
   const [lastEventTime, setLastEventTime] = useState<Date | null>(null)
+  const [lastEventId, setLastEventId] = useState<string | null>(null)
   const [reconnectCount, setReconnectCount] = useState<number>(0)
 
   const eventSourceRef = useRef<EventSource | null>(null)
   const lastEventIdRef = useRef<string | null>(null)
+  const onEventRef = useRef(onEvent)
   const fallbackPollingTimerRef = useRef<number | null>(null)
   const reconnectTimeoutRef = useRef<number | null>(null)
   const isCancelledRef = useRef<boolean>(false)
+
+  useEffect(() => {
+    onEventRef.current = onEvent
+  }, [onEvent])
 
   // Consumer-side deduplication set to guarantee harmless at-least-once delivery
   const processedEventIdsRef = useRef<Set<string>>(new Set())
@@ -86,13 +92,11 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
         eventSourceRef.current.close()
         eventSourceRef.current = null
       }
-      setConnectionState('DISCONNECTED')
       return
     }
 
     const { token, dairyId } = getStoredAuth()
     if (!token || !dairyId) {
-      setConnectionState('DISCONNECTED')
       return
     }
 
@@ -177,6 +181,7 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
             setConnectionState('CONNECTED')
             if (data.eventId) {
               lastEventIdRef.current = data.eventId
+              setLastEventId(data.eventId)
             }
           } catch {
             // Handshake parse error ignored
@@ -210,6 +215,7 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
 
               if (stableEventId) {
                 lastEventIdRef.current = stableEventId
+                setLastEventId(stableEventId)
 
                 // Consumer-side deduplication: ignore duplicate network deliveries
                 if (processedEventIdsRef.current.has(stableEventId)) {
@@ -228,8 +234,8 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
               // Invalidate authoritative server queries to fetch real PostgreSQL aggregates
               invalidateAuthoritativeData(eventType)
 
-              if (onEvent) {
-                onEvent(eventData)
+              if (onEventRef.current) {
+                onEventRef.current(eventData)
               }
             } catch {
               // JSON parse error
@@ -259,19 +265,24 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
         eventSourceRef.current = null
       }
     }
-  }, [enabled, centerId, invalidateAuthoritativeData, onEvent])
+  }, [enabled, centerId, invalidateAuthoritativeData])
 
-  // Resilient fallback polling when disconnected or on error
+  const effectiveConnectionState: RealtimeConnectionState = enabled ? connectionState : 'DISCONNECTED'
+
+  // Resilient fallback polling when enabled and disconnected or on error
   useEffect(() => {
-    if (connectionState === 'DISCONNECTED' || connectionState === 'ERROR') {
+    const { token, dairyId } = getStoredAuth()
+    if (!enabled || !token || !dairyId) {
+      return
+    }
+
+    if (effectiveConnectionState === 'DISCONNECTED' || effectiveConnectionState === 'ERROR') {
       fallbackPollingTimerRef.current = window.setInterval(() => {
         invalidateAuthoritativeData('RESYNC_REQUIRED')
       }, 15000)
-    } else {
-      if (fallbackPollingTimerRef.current !== null) {
-        window.clearInterval(fallbackPollingTimerRef.current)
-        fallbackPollingTimerRef.current = null
-      }
+    } else if (fallbackPollingTimerRef.current !== null) {
+      window.clearInterval(fallbackPollingTimerRef.current)
+      fallbackPollingTimerRef.current = null
     }
 
     return () => {
@@ -280,14 +291,14 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
         fallbackPollingTimerRef.current = null
       }
     }
-  }, [connectionState, invalidateAuthoritativeData])
+  }, [enabled, effectiveConnectionState, invalidateAuthoritativeData])
 
   return {
-    connectionState,
-    isLive: connectionState === 'CONNECTED',
+    connectionState: effectiveConnectionState,
+    isLive: effectiveConnectionState === 'CONNECTED',
     lastEvent,
     lastEventTime,
     reconnectCount,
-    lastEventId: lastEventIdRef.current,
+    lastEventId,
   }
 }

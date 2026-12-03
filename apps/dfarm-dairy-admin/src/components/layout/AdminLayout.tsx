@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useCallback } from 'react'
 import { Outlet, Navigate } from 'react-router-dom'
 import { AlertTriangle, ShieldAlert } from 'lucide-react'
 import { Header } from './Header'
@@ -8,6 +8,14 @@ import { useAuth } from '@/context/AuthContext'
 export const AdminLayout: React.FC = () => {
   const { isAuthenticated, isLoading, amcEntitlement } = useAuth()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+
+  const handleCloseSidebar = useCallback(() => {
+    setMobileSidebarOpen(false)
+  }, [])
+
+  const handleToggleSidebar = useCallback(() => {
+    setMobileSidebarOpen((prev) => !prev)
+  }, [])
 
   if (isLoading) {
     return (
@@ -35,11 +43,11 @@ export const AdminLayout: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#FFF5EE] flex">
       {/* Sidebar Navigation */}
-      <Sidebar isOpen={mobileSidebarOpen} onClose={() => setMobileSidebarOpen(false)} />
+      <Sidebar isOpen={mobileSidebarOpen} onClose={handleCloseSidebar} />
 
       {/* Main Content Pane */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-72">
-        <Header onToggleMobileSidebar={() => setMobileSidebarOpen(!mobileSidebarOpen)} />
+        <Header onToggleMobileSidebar={handleToggleSidebar} />
         {showAmcBanner && amcEntitlement && (
           <div
             className={`px-4 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between gap-3 ${

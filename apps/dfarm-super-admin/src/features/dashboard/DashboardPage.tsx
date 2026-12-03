@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
 import { apiClient } from '@/api/client'
+import { useSuperAdminRealtimeStatus } from '@/context/SuperAdminRealtimeContext'
 import { ClayMetricCard } from '@/components/ui/ClayMetricCard'
 import { ClayCard } from '@/components/ui/ClayCard'
 import { ClayBadge } from '@/components/ui/ClayBadge'
@@ -40,9 +41,10 @@ import {
 
 export const DashboardPage: React.FC = () => {
   const navigate = useNavigate()
+  const { fallbackRefetchInterval } = useSuperAdminRealtimeStatus()
   const [createModalOpen, setCreateModalOpen] = useState(false)
 
-  // Fetch KPI Metrics
+  // Fetch KPI Metrics (invalidated via SSE; slow fallback only on stream error)
   const {
     data: metrics,
     isLoading: isMetricsLoading,
@@ -52,7 +54,7 @@ export const DashboardPage: React.FC = () => {
   } = useQuery({
     queryKey: queryKeys.dashboard.metrics,
     queryFn: () => apiClient.getDashboardMetrics(),
-    refetchInterval: 15000,
+    refetchInterval: fallbackRefetchInterval,
   })
 
   // Fetch Global Analytics

@@ -26,8 +26,13 @@ declare global {
 export declare function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void>;
 export declare function optionalAuthenticate(req: Request, _res: Response, next: NextFunction): Promise<void>;
 /**
- * Dedicated authentication middleware for SSE streaming endpoints (/dairy-admin/events).
+ * Dedicated authentication middleware for Dairy Admin SSE streaming endpoints (/dairy-admin/events).
  * Rejects raw access tokens in URL query strings (400/401).
  */
 export declare function authenticateSseStream(req: Request, res: Response, next: NextFunction): Promise<void>;
+/**
+ * Dedicated authentication middleware for Super Admin SSE streaming endpoints (/super-admin/events).
+ * Rejects raw access tokens in URL query strings and enforces platform staff roles + super-admin-sse audience.
+ */
+export declare function authenticateSuperAdminSseStream(req: Request, res: Response, next: NextFunction): Promise<void>;
 //# sourceMappingURL=authenticate.d.ts.map

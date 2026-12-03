@@ -1,8 +1,11 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { DfarmLogo } from '@/assets/illustrations'
-import { ClayCard, ClayButton, ClayInput, ClayAlert } from '@/components/ui'
+import { ClayCard } from '@/components/ui/ClayCard'
+import { ClayButton } from '@/components/ui/ClayButton'
+import { ClayInput } from '@/components/ui/ClayInput'
+import { ClayAlert } from '@/components/ui/ClayAlert'
 import { Phone, Shield, ArrowRight, CheckCircle2, Lock } from 'lucide-react'
 
 export const Login: React.FC = () => {
@@ -19,55 +22,75 @@ export const Login: React.FC = () => {
   const [error, setError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
 
-  const handleSendOtp = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setError('')
-    setSuccessMsg('')
+  useEffect(() => {
+    if (countdown <= 0) return
+    const timer = window.setTimeout(() => {
+      setCountdown((prev) => Math.max(0, prev - 1))
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [countdown])
 
-    if (!/^\d{10}$/.test(mobileNumber)) {
-      setError('Please enter a valid 10-digit mobile number')
-      return
-    }
+  const handleSendOtp = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      setError('')
+      setSuccessMsg('')
 
-    setIsLoading(true)
-    try {
-      const res = await sendOtp(mobileNumber)
-      setSuccessMsg(res.message)
-      if (res.previewOtp) {
-        setDispatchedOtpPreview(res.previewOtp)
-        setOtpCode(res.previewOtp)
-      } else {
-        setDispatchedOtpPreview(null)
-        setOtpCode('')
+      if (!/^\d{10}$/.test(mobileNumber)) {
+        setError('Please enter a valid 10-digit mobile number')
+        return
       }
-      setStep('OTP')
-      setCountdown(60)
-    } catch (err: any) {
-      setError(err.message || 'Failed to dispatch OTP')
-    } finally {
-      setIsLoading(false)
-    }
-  }
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault()
+      setIsLoading(true)
+      try {
+        const res = await sendOtp(mobileNumber)
+        setSuccessMsg(res.message)
+        if (res.previewOtp) {
+          setDispatchedOtpPreview(res.previewOtp)
+          setOtpCode(res.previewOtp)
+        } else {
+          setDispatchedOtpPreview(null)
+          setOtpCode('')
+        }
+        setStep('OTP')
+        setCountdown(60)
+      } catch (err: any) {
+        setError(err.message || 'Failed to dispatch OTP')
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [mobileNumber, sendOtp]
+  )
+
+  const handleVerifyOtp = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault()
+      setError('')
+
+      if (otpCode.length !== 6) {
+        setError('Please enter the 6-digit verification code')
+        return
+      }
+
+      setIsLoading(true)
+      try {
+        await loginWithOtp(mobileNumber, otpCode)
+        navigate('/dashboard', { replace: true })
+      } catch (err: any) {
+        setError(err.message || 'Verification failed')
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [loginWithOtp, mobileNumber, navigate, otpCode]
+  )
+
+  const handleBackToMobile = useCallback(() => {
+    setStep('MOBILE')
+    setCountdown(0)
     setError('')
-
-    if (otpCode.length !== 6) {
-      setError('Please enter the 6-digit verification code')
-      return
-    }
-
-    setIsLoading(true)
-    try {
-      await loginWithOtp(mobileNumber, otpCode)
-      navigate('/dashboard', { replace: true })
-    } catch (err: any) {
-      setError(err.message || 'Verification failed')
-    } finally {
-      setIsLoading(false)
-    }
-  }
+  }, [])
 
   return (
     <div className="min-h-screen bg-[#FFF5EE] flex flex-col justify-center items-center p-4 sm:p-6 text-center">
@@ -165,7 +188,7 @@ export const Login: React.FC = () => {
             <div className="flex items-center justify-between pt-3 text-xs text-[#817A75]">
               <button
                 type="button"
-                onClick={() => setStep('MOBILE')}
+                onClick={handleBackToMobile}
                 className="hover:text-[#211B18] underline font-semibold cursor-pointer"
               >
                 Change Mobile Number
