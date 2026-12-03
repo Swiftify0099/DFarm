@@ -58,13 +58,85 @@ function wrapDbUnavailableError(err: unknown, operation: string): DomainError {
   );
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]'
+  );
+}
+
+function getAllowedCorsOrigins(): string[] {
+  const raw = (process.env['CORS_ALLOWED_ORIGINS'] || config.CORS_ALLOWED_ORIGINS || '').trim();
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 /**
  * Validates and resolves PUBLIC_WEB_URL for Dairy Admin activation emails.
- * In production, rejects missing or localhost/loopback URLs.
+ * In production, rejects explicit localhost/loopback URLs while falling back cleanly
+ * to a verified allowlisted production portal origin when PUBLIC_WEB_URL is left unset.
  */
-function resolveInvitationWebBaseUrl(): string {
-  const raw = (process.env['PUBLIC_WEB_URL'] || config.PUBLIC_WEB_URL || '').trim();
-  const effective = raw || (isProductionRuntime() ? '' : 'http://localhost:5173');
+function resolveInvitationWebBaseUrl(req?: Request): string {
+  const explicitEnvUrl = (process.env['PUBLIC_WEB_URL'] || process.env['PUBLIC_ACTIVATION_URL'] || '')
+    .trim()
+    .replace(/\/activate\/?$/i, '');
+
+  let candidate = explicitEnvUrl || (config.PUBLIC_WEB_URL || '').trim();
+
+  if (isProductionRuntime()) {
+    let candidateIsLoopback = false;
+    if (candidate) {
+      try {
+        candidateIsLoopback = isLoopbackHost(new URL(candidate).hostname);
+      } catch {
+        // Malformed URL handled below
+      }
+    }
+
+    if (!explicitEnvUrl && (!candidate || candidateIsLoopback)) {
+      const allowedOrigins = getAllowedCorsOrigins();
+      const rawOrigin = typeof req?.headers['origin'] === 'string' ? req.headers['origin'].trim() : '';
+      let verifiedReqOrigin = '';
+      if (rawOrigin) {
+        try {
+          const parsedOrigin = new URL(rawOrigin);
+          if (!isLoopbackHost(parsedOrigin.hostname) && allowedOrigins.includes(parsedOrigin.origin)) {
+            verifiedReqOrigin = parsedOrigin.origin;
+          }
+        } catch {
+          // Ignore malformed Origin header
+        }
+      }
+
+      const allowlistedPortalOrigin =
+        verifiedReqOrigin ||
+        allowedOrigins.find((origin) => {
+          try {
+            const parsed = new URL(origin);
+            return (
+              parsed.protocol === 'https:' &&
+              !isLoopbackHost(parsed.hostname) &&
+              /(dairy|superadmin)/i.test(parsed.hostname)
+            );
+          } catch {
+            return false;
+          }
+        }) ||
+        '';
+
+      if (allowlistedPortalOrigin) {
+        candidate = allowlistedPortalOrigin;
+      }
+    }
+  }
+
+  const effective = candidate || (isProductionRuntime() ? '' : 'http://localhost:5173');
   if (!effective) {
     throw new DomainError(
       'PUBLIC_WEB_URL must be configured in production before dispatching Dairy Admin invitations.',
@@ -92,21 +164,12 @@ function resolveInvitationWebBaseUrl(): string {
     );
   }
 
-  if (isProductionRuntime()) {
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host === '[::1]'
-    ) {
-      throw new DomainError(
-        'PUBLIC_WEB_URL must point to a public production origin (localhost/loopback is prohibited in production).',
-        'PUBLIC_WEB_URL_LOCALHOST_FORBIDDEN',
-        503
-      );
-    }
+  if (isProductionRuntime() && isLoopbackHost(parsed.hostname)) {
+    throw new DomainError(
+      'PUBLIC_WEB_URL must point to a public production origin (localhost/loopback is prohibited in production).',
+      'PUBLIC_WEB_URL_LOCALHOST_FORBIDDEN',
+      503
+    );
   }
 
   return effective.replace(/\/+$/, '');
@@ -613,31 +676,7 @@ router.post('/invitations/activate', async (req: Request, res: Response, next: N
     }
 
     // Best-effort sync of activated admin status into active isolated tenant database
-    try {
-      const mapping = await tenantDbManager.resolveTenantMapping(invitation.dairyId);
-      if (mapping && mapping.provisioningStatus === 'ACTIVE') {
-        const tenantDb = await tenantDbManager.getStrictTenantDb(invitation.dairyId);
-        await tenantDb.query(
-          `UPDATE users
-           SET status = 'ACTIVE', activated_at = NOW(), updated_at = NOW()
-           WHERE id = $1 AND organization_id = $2;`,
-          [invitation.adminId, invitation.dairyId]
-        );
-      }
-    } catch (syncErr: any) {
-      logger.warn({ dairyId: invitation.dairyId, error: syncErr?.message }, 'Tenant user activation mirror skipped cleanly');
-    }
-
-    logger.info({ dairyId: invitation.dairyId, adminId: invitation.adminId }, 'Primary Dairy Admin account activated successfully');
-    superAdminRealtimePublisher.broadcast({
-      eventType: 'DAIRY_ACTIVATED',
-      entityId: invitation.dairyId,
-      payload: {
-        dairyId: invitation.dairyId,
-        status: 'active',
-        primaryAdminActivated: true,
-      },
-    });
+    await finalizePrimaryAdminActivation(invitation.dairyId, invitation.adminId);
 
     res.json({
       success: true,
@@ -656,6 +695,38 @@ router.post('/invitations/activate', async (req: Request, res: Response, next: N
     next(err);
   }
 });
+
+/**
+ * Mirrors Primary Admin activation to the isolated tenant DB (best-effort)
+ * and publishes the DAIRY_ACTIVATED realtime SSE event.
+ */
+async function finalizePrimaryAdminActivation(dairyId: string, adminId: string): Promise<void> {
+  try {
+    const mapping = await tenantDbManager.resolveTenantMapping(dairyId);
+    if (mapping && mapping.provisioningStatus === 'ACTIVE') {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(dairyId);
+      await tenantDb.query(
+        `UPDATE users
+         SET status = 'ACTIVE', activated_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND organization_id = $2;`,
+        [adminId, dairyId]
+      );
+    }
+  } catch (syncErr: any) {
+    logger.warn({ dairyId, error: syncErr?.message }, 'Tenant user activation mirror skipped cleanly');
+  }
+
+  logger.info({ dairyId, adminId }, 'Primary Dairy Admin account activated successfully');
+  superAdminRealtimePublisher.broadcast({
+    eventType: 'DAIRY_ACTIVATED',
+    entityId: dairyId,
+    payload: {
+      dairyId,
+      status: 'active',
+      primaryAdminActivated: true,
+    },
+  });
+}
 
 // Resend Primary Admin Activation Invitation (Super Admin Only)
 router.post('/invitations/resend', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -720,7 +791,7 @@ router.post('/invitations/resend', authenticate, authorizeRoles('SUPER_ADMIN'), 
       return;
     }
 
-    const webBaseUrl = resolveInvitationWebBaseUrl();
+    const webBaseUrl = resolveInvitationWebBaseUrl(req);
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = sha256Hex(rawToken);
     const newInvitationId = crypto.randomUUID();
@@ -794,6 +865,121 @@ router.post('/invitations/resend', authenticate, authorizeRoles('SUPER_ADMIN'), 
         recipientEmailMasked: maskEmail(email),
         emailDelivery: emailResult,
         expiresAt,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Direct Primary Admin Activation (Authenticated Root Super Admin Override)
+router.post('/:id/activate-admin', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const idParam = req.params.id;
+    const dairyLookupKey = (Array.isArray(idParam) ? idParam[0] : idParam) || '';
+    const requestedAdminId = typeof req.body?.adminId === 'string' ? req.body.adminId.trim() : null;
+
+    let row: any;
+    try {
+      const sql = `
+        SELECT
+          o.id AS dairy_id,
+          o.name AS dairy_name,
+          o.code AS dairy_code,
+          o.primary_admin_activated,
+          u.id AS admin_id,
+          u.full_name AS admin_name,
+          u.status AS admin_status,
+          u.activated_at AS admin_activated_at
+        FROM organizations o
+        JOIN users u ON u.organization_id = o.id
+        WHERE (o.id::text = $1 OR o.code = $1)
+          AND ($2::text IS NULL OR u.id::text = $2)
+          AND (u.user_role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN') OR u.role IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN'))
+        ORDER BY
+          (CASE WHEN UPPER(COALESCE(u.user_role, '')) = 'PRIMARY_DAIRY_ADMIN' THEN 1 ELSE 2 END),
+          u.created_at DESC
+        LIMIT 1;
+      `;
+      const lookupRes = await db.query(sql, [dairyLookupKey, requestedAdminId]);
+      row = lookupRes.rows[0] || null;
+    } catch (err) {
+      throw wrapDbUnavailableError(err, 'super admin direct activation lookup');
+    }
+
+    if (!row) {
+      res.status(404).json({ success: false, error: 'Matching Dairy or Primary Dairy Admin record not found.' });
+      return;
+    }
+
+    const alreadyActivated =
+      Boolean(row.primary_admin_activated) &&
+      String(row.admin_status || '').toUpperCase() === 'ACTIVE' &&
+      Boolean(row.admin_activated_at);
+
+    if (!alreadyActivated) {
+      try {
+        await db.withTransaction(async (client) => {
+          await client.query(
+            `UPDATE users
+             SET status = 'ACTIVE', activated_at = NOW(), updated_at = NOW()
+             WHERE id = $1 AND organization_id = $2;`,
+            [row.admin_id, row.dairy_id]
+          );
+
+          await client.query(
+            `UPDATE organizations
+             SET status = 'ACTIVE', primary_admin_activated = TRUE, activated_at = NOW(), updated_at = NOW()
+             WHERE id = $1;`,
+            [row.dairy_id]
+          );
+
+          await client.query(
+            `UPDATE dairy_admin_invitations
+             SET status = 'CONSUMED', consumed_at = NOW()
+             WHERE dairy_id = $1 AND admin_id = $2 AND status IN ('PENDING', 'DELIVERED');`,
+            [row.dairy_id, row.admin_id]
+          );
+        });
+      } catch (err) {
+        throw wrapDbUnavailableError(err, 'super admin direct activation');
+      }
+
+      try {
+        await superAdminRepo.logAudit({
+          actorId: req.user!.userId,
+          actorRole: req.user!.role,
+          actorName: req.user!.fullName || 'Super Administrator',
+          action: 'PRIMARY_ADMIN_ACTIVATED_BY_SUPER_ADMIN',
+          entityType: 'ORGANIZATION',
+          entityId: row.dairy_id,
+          details: {
+            dairyCode: row.dairy_code,
+            adminId: row.admin_id,
+            adminName: row.admin_name,
+          },
+          ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket?.remoteAddress || '127.0.0.1',
+        });
+      } catch (auditErr: any) {
+        logger.warn({ error: auditErr?.message, dairyId: row.dairy_id }, 'Failed recording direct activation audit log');
+      }
+    }
+
+    await finalizePrimaryAdminActivation(row.dairy_id, row.admin_id);
+
+    res.json({
+      success: true,
+      message: alreadyActivated
+        ? 'Primary Dairy Admin account is already active.'
+        : 'Primary Dairy Admin activated directly by Super Administrator!',
+      data: {
+        dairyId: row.dairy_id,
+        dairyName: row.dairy_name,
+        dairyCode: row.dairy_code,
+        adminId: row.admin_id,
+        adminName: row.admin_name,
+        primaryAdminActivated: true,
+        operationalReadinessScore: 50,
       },
     });
   } catch (err) {
@@ -926,9 +1112,34 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
     }
 
     if (result.rows.length > 0) {
+      const dto = mapOrganizationRowToDairyDto(result.rows[0]);
+      try {
+        const invRes = await db.query(
+          `SELECT id, status, delivery_status, delivery_provider, delivery_error, created_at, expires_at
+           FROM dairy_admin_invitations
+           WHERE dairy_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1;`,
+          [dto.id]
+        );
+        const inv = invRes.rows[0];
+        if (inv) {
+          dto.latestInvitation = {
+            id: inv.id,
+            status: inv.status,
+            deliveryStatus: inv.delivery_status || 'PENDING',
+            deliveryProvider: inv.delivery_provider || null,
+            deliveryError: inv.delivery_error || null,
+            createdAt: inv.created_at,
+            expiresAt: inv.expires_at,
+          };
+        }
+      } catch {
+        // Tolerate minimal schemas missing invitation telemetry columns
+      }
       res.json({
         success: true,
-        data: mapOrganizationRowToDairyDto(result.rows[0]),
+        data: dto,
       });
       return;
     }
@@ -1235,7 +1446,7 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       return;
     }
 
-    const webBaseUrl = resolveInvitationWebBaseUrl();
+    const webBaseUrl = resolveInvitationWebBaseUrl(req);
 
     // Authoritative duplicate checks in control-plane PostgreSQL
     try {
@@ -1389,93 +1600,96 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       throw wrapDbUnavailableError(err, 'dairy creation');
     }
 
-    // 5. Provision isolated tenant database for this newly created dairy
-    let tenantDbMapping: any = null;
-    try {
-      tenantDbMapping = await tenantDbManager.provisionTenantDatabase(orgId, orgCode, name.trim());
-      if (tenantDbMapping && tenantDbMapping.provisioningStatus === 'ACTIVE') {
-        const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
-        await tenantDb.query(
-          `INSERT INTO dairy_centers (
-            id, organization_id, code, name, address_line1, village_town,
-            district, state, postal_code, contact_phone, contact_email,
-            latitude, longitude, formatted_address, place_id, country, location_updated_at, status
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'India', NOW(), 'ACTIVE'
-          ) ON CONFLICT (id) DO UPDATE SET
-            name = EXCLUDED.name,
-            status = 'ACTIVE',
-            updated_at = NOW();`,
-          [
-            centerId,
-            orgId,
-            centerCode,
-            `${name.trim()} Main Center`,
-            addressLine1 || 'Main Road',
-            villageLocality || district || 'Main Center',
-            district || '',
-            state || '',
-            pincode || '',
-            businessPhone || cleanedMobile,
-            normalizedEmail,
-            latitude !== undefined ? latitude : null,
-            longitude !== undefined ? longitude : null,
-            formattedAddress || null,
-            placeId || null,
-          ]
-        );
-        await tenantDb.query(
-          `INSERT INTO users (
-            id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6, $6, $7, 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'INACTIVE', NULL
-          ) ON CONFLICT (id) DO UPDATE SET
-            organization_id = EXCLUDED.organization_id,
-            status = EXCLUDED.status,
-            role = EXCLUDED.role,
-            user_role = EXCLUDED.user_role;`,
-          [adminId, orgId, adminUsername, trimmedAdminName, normalizedEmail, `+91${cleanedMobile}`, `+91${cleanedMobile}`]
-        );
-        await tenantDb.query(
-          `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-           VALUES (gen_random_uuid(), $1, $2, TRUE)
-           ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
-          [adminId, centerId]
-        );
-      }
-    } catch (err: any) {
-      logger.error({ error: err.message, orgId, orgCode }, 'Tenant database provisioning encountered an issue');
-    }
-
-    // 6. Save encrypted bank details if provided
-    let savedBankDetails = null;
-    if (bankDetails && bankDetails.accountNumber && bankDetails.bankName) {
-      try {
-        savedBankDetails = await superAdminRepo.saveDairyBankDetails(
-          {
-            organizationId: orgId,
-            bankName: bankDetails.bankName,
-            accountNumber: bankDetails.accountNumber,
-            ifscCode: bankDetails.ifscCode || 'DFRM0001001',
-            accountHolderName: bankDetails.accountHolderName || name.trim(),
-          },
-          req.user?.userId
-        );
-      } catch (err: any) {
-        logger.warn({ error: err.message, orgId }, 'Failed to save bank details during dairy creation');
-      }
-    }
-
-    // 7. Post-commit Email Dispatch and Durable Delivery Status Recording
-    const emailResult = await emailService.sendActivationInvitation({
-      recipientEmail: normalizedEmail,
-      adminName: trimmedAdminName,
-      dairyName: name.trim(),
-      dairyCode: orgCode,
-      adminMobile: cleanedMobile,
-      activationUrl: activationUrlForEmail,
-      expiresInHours: 48,
-    });
+    // 5-7. Concurrently provision isolated tenant DB, save encrypted bank details, and dispatch email
+    const [tenantDbMapping, savedBankDetails, emailResult] = await Promise.all([
+      (async () => {
+        let mapping: any = null;
+        try {
+          mapping = await tenantDbManager.provisionTenantDatabase(orgId, orgCode, name.trim());
+          if (mapping && mapping.provisioningStatus === 'ACTIVE') {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+            await tenantDb.query(
+              `INSERT INTO dairy_centers (
+                id, organization_id, code, name, address_line1, village_town,
+                district, state, postal_code, contact_phone, contact_email,
+                latitude, longitude, formatted_address, place_id, country, location_updated_at, status
+              ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'India', NOW(), 'ACTIVE'
+              ) ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                status = 'ACTIVE',
+                updated_at = NOW();`,
+              [
+                centerId,
+                orgId,
+                centerCode,
+                `${name.trim()} Main Center`,
+                addressLine1 || 'Main Road',
+                villageLocality || district || 'Main Center',
+                district || '',
+                state || '',
+                pincode || '',
+                businessPhone || cleanedMobile,
+                normalizedEmail,
+                latitude !== undefined ? latitude : null,
+                longitude !== undefined ? longitude : null,
+                formattedAddress || null,
+                placeId || null,
+              ]
+            );
+            await tenantDb.query(
+              `INSERT INTO users (
+                id, organization_id, username, full_name, email, phone_number, mobile_number, normalized_mobile_number, role, user_role, status, activated_at
+              ) VALUES (
+                $1, $2, $3, $4, $5, $6, $6, $7, 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'INACTIVE', NULL
+              ) ON CONFLICT (id) DO UPDATE SET
+                organization_id = EXCLUDED.organization_id,
+                status = EXCLUDED.status,
+                role = EXCLUDED.role,
+                user_role = EXCLUDED.user_role;`,
+              [adminId, orgId, adminUsername, trimmedAdminName, normalizedEmail, `+91${cleanedMobile}`, `+91${cleanedMobile}`]
+            );
+            await tenantDb.query(
+              `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+               VALUES (gen_random_uuid(), $1, $2, TRUE)
+               ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+              [adminId, centerId]
+            );
+          }
+        } catch (err: any) {
+          logger.error({ error: err.message, orgId, orgCode }, 'Tenant database provisioning encountered an issue');
+        }
+        return mapping;
+      })(),
+      (async () => {
+        if (bankDetails && bankDetails.accountNumber && bankDetails.bankName) {
+          try {
+            return await superAdminRepo.saveDairyBankDetails(
+              {
+                organizationId: orgId,
+                bankName: bankDetails.bankName,
+                accountNumber: bankDetails.accountNumber,
+                ifscCode: bankDetails.ifscCode || 'DFRM0001001',
+                accountHolderName: bankDetails.accountHolderName || name.trim(),
+              },
+              req.user?.userId
+            );
+          } catch (err: any) {
+            logger.warn({ error: err.message, orgId }, 'Failed to save bank details during dairy creation');
+          }
+        }
+        return null;
+      })(),
+      emailService.sendActivationInvitation({
+        recipientEmail: normalizedEmail,
+        adminName: trimmedAdminName,
+        dairyName: name.trim(),
+        dairyCode: orgCode,
+        adminMobile: cleanedMobile,
+        activationUrl: activationUrlForEmail,
+        expiresInHours: 48,
+      }),
+    ]);
 
     try {
       await db.query(

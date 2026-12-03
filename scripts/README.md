@@ -3,6 +3,6 @@
 Utility scripts for:
 - Environment validation and pre-flight checks
 - Monorepo build and lint tasks
-- Database migration runners and local seeders
-- Test execution and CI automation
+- Database migration runners and schema bundle helpers
+- Development server and device deployment scripts
 

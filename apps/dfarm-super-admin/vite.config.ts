@@ -1,5 +1,4 @@
-import { defineConfig } from 'vitest/config'
-import { loadEnv, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -28,17 +27,12 @@ export default defineConfig(({ mode }) => {
   const rootEnv = loadEnv(mode, path.resolve(__dirname, '../../'), '')
   const localEnv = loadEnv(mode, __dirname, '')
   const env = { ...rootEnv, ...localEnv }
-  const isTestMode = mode === 'test' || process.env['VITEST'] === 'true'
 
   return {
     define: {
-      ...(isTestMode
-        ? {}
-        : {
-            'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
-              env.VITE_GOOGLE_MAPS_API_KEY || ''
-            ),
-          }),
+      'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
+        env.VITE_GOOGLE_MAPS_API_KEY || ''
+      ),
       'import.meta.env.VITE_API_BASE_URL': JSON.stringify(
         env.VITE_API_BASE_URL || env.VITE_API_URL || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
       ),
@@ -103,16 +97,6 @@ export default defineConfig(({ mode }) => {
               return 'vendor'
             }
           },
-        },
-      },
-    },
-    test: {
-      globals: true,
-      environment: 'jsdom',
-      setupFiles: ['./src/test/setup.ts'],
-      server: {
-        deps: {
-          inline: [/react/],
         },
       },
     },

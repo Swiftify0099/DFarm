@@ -119,6 +119,7 @@ const envSchema = z.object({
     SMTP_PASSWORD: z.string().optional(),
     SMTP_FROM: z.string().default('DFarm Platform <noreply@dfarm.in>'),
     EMAIL_FROM: z.string().optional(),
+    RESEND_API_KEY: z.string().optional(),
     // Public Activation & Web URLs
     PUBLIC_WEB_URL: z.string().url().default('http://localhost:5173'),
     PUBLIC_ACTIVATION_URL: z.string().url().default('http://localhost:5173/activate'),

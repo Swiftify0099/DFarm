@@ -73,6 +73,7 @@ declare const envSchema: z.ZodObject<{
     SMTP_PASSWORD: z.ZodOptional<z.ZodString>;
     SMTP_FROM: z.ZodDefault<z.ZodString>;
     EMAIL_FROM: z.ZodOptional<z.ZodString>;
+    RESEND_API_KEY: z.ZodOptional<z.ZodString>;
     PUBLIC_WEB_URL: z.ZodDefault<z.ZodString>;
     PUBLIC_ACTIVATION_URL: z.ZodDefault<z.ZodString>;
 }, z.core.$strip>;

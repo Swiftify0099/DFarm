@@ -12,7 +12,7 @@ import { useAuth } from '@/context/AuthContext'
 import { apiClient } from '@/api/client'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
-import type { DairyTenant, DairyAdminAccount } from '@/types'
+import type { DairyTenant, DairyAdminAccount, EmailDeliveryStatus } from '@/types'
 import {
   Building2,
   UserCheck,
@@ -91,6 +91,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
     dairy: DairyTenant
     admin: DairyAdminAccount
     inviteLink: string
+    emailDelivery?: Partial<EmailDeliveryStatus> | null
   } | null>(null)
   const [copiedLink, setCopiedLink] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
@@ -182,7 +183,9 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
   }
 
   const onSubmit = (data: CreateDairyFormData) => {
+    if (mutation.isPending) return
     setApiError(null)
+    setDuplicateExistingId(null)
     mutation.mutate(data)
   }
 
@@ -493,11 +496,25 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             </div>
             <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
               <span className="text-[#817A75]">Invitation Delivery:</span>
-              <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                Dispatched to Email
-              </span>
+              {createdResult.emailDelivery?.status === 'FAILED' || createdResult.emailDelivery?.success === false ? (
+                <span className="inline-flex items-center gap-1 font-bold text-rose-600">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                  Email Delivery Failed
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  Dispatched to Email
+                </span>
+              )}
             </div>
+            {(createdResult.emailDelivery?.status === 'FAILED' || createdResult.emailDelivery?.success === false) && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] leading-relaxed">
+                <strong>SMTP / Email Notice ({createdResult.emailDelivery.provider || 'Email Gateway'}):</strong>{' '}
+                {createdResult.emailDelivery.error || 'Unable to deliver activation email.'}{' '}
+                You can verify credentials or activate the Primary Admin directly from the Dairy Detail Activation modal.
+              </div>
+            )}
             <div className="flex justify-between border-b border-[#F1E7E0] pb-1.5">
               <span className="text-[#817A75]">Initial Tenant Status:</span>
               <strong className="text-amber-700">Draft / Onboarding</strong>
@@ -521,7 +538,7 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
                 ? 'Genuine Activation Link:'
                 : 'Activation Portal (Single-Use Cryptographic Link Sent Exclusively by Email):'}
             </span>
-            {createdResult.inviteLink && (
+            {createdResult.inviteLink?.includes('token=') ? (
               <div className="flex items-center gap-2">
                 <input
                   readOnly
@@ -538,6 +555,10 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
                   {copiedLink ? 'Copied!' : 'Copy'}
                 </ClayButton>
               </div>
+            ) : (
+              <p className="text-[11px] text-[#544E49] leading-relaxed">
+                For security, the single-use 256-bit activation token is hashed at rest and sent only to the Primary Admin&apos;s inbox. If email delivery failed, open the dairy directory entry to inspect delivery status or perform direct Super Admin activation.
+              </p>
             )}
           </div>
 

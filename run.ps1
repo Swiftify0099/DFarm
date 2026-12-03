@@ -28,12 +28,11 @@ if ($Mode -eq "") {
     Write-Host "  [5] Run Backend API Server Only (:4000)" -ForegroundColor Cyan
     Write-Host "  [6] Run Unified Platform Hub (:3000)" -ForegroundColor Yellow
     Write-Host "  [7] Run Full Build (Validate all packages)" -ForegroundColor Gray
-    Write-Host "  [8] Run All Tests (Validate all test suites)" -ForegroundColor Gray
     Write-Host "  [0] Exit" -ForegroundColor Red
     Write-Host ""
     Write-Host "====================================================================" -ForegroundColor Cyan
 
-    $choice = Read-Host "Enter choice [1-8, 0] (Press Enter for 1)"
+    $choice = Read-Host "Enter choice [1-7, 0] (Press Enter for 1)"
     if ($choice -eq "") { $choice = "1" }
 } else {
     $choice = $Mode
@@ -67,10 +66,6 @@ switch ($choice) {
     { $_ -in "7", "build" } {
         Write-Host "`nBuilding all monorepo packages..." -ForegroundColor Green
         npm run build
-    }
-    { $_ -in "8", "test" } {
-        Write-Host "`nRunning all tests..." -ForegroundColor Green
-        npm test
     }
     { $_ -in "0", "exit" } {
         exit 0

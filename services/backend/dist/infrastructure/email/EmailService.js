@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import nodemailer from 'nodemailer';
 import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
+const SMTP_CONNECTION_TIMEOUT_MS = 6000;
+const SMTP_GREETING_TIMEOUT_MS = 5000;
+const SMTP_SOCKET_TIMEOUT_MS = 8000;
+const SMTP_DNS_TIMEOUT_MS = 3000;
+const EMAIL_DISPATCH_DEADLINE_MS = 10000;
 export class EmailService {
     transporter = null;
     isConfigured = false;
@@ -9,6 +15,13 @@ export class EmailService {
         this.initTransporter();
     }
     initTransporter() {
+        // Prefer IPv4 first on cloud runtimes (e.g. Render) where outbound IPv6 to smtp.gmail.com can stall TCP handshakes
+        try {
+            dns.setDefaultResultOrder?.('ipv4first');
+        }
+        catch {
+            // Ignore if unsupported in restricted runtimes
+        }
         const host = config.SMTP_HOST?.trim();
         const user = (config.SMTP_USER || config.SMTP_USERNAME)?.trim();
         const pass = (config.SMTP_PASS || config.SMTP_PASSWORD)?.replace(/\s+/g, '').trim();
@@ -21,6 +34,10 @@ export class EmailService {
                     port,
                     secure: isSecure,
                     auth: { user, pass },
+                    connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+                    greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+                    socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
+                    dnsTimeout: SMTP_DNS_TIMEOUT_MS,
                     tls: {
                         rejectUnauthorized: false, // Compatibility for corporate relays and test gateways
                     },
@@ -300,26 +317,101 @@ DFarm Enterprise Multi-Tenant Dairy System • Automated Security Service
     `.trim();
         return { html, text };
     }
+    async sendViaResendApi(resendApiKey, fromAddress, payload, subject, text, html, timestamp) {
+        try {
+            const response = await fetch('https://api.resend.com/emails', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${resendApiKey}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    from: fromAddress,
+                    to: [payload.recipientEmail],
+                    subject,
+                    text,
+                    html,
+                }),
+                signal: AbortSignal.timeout(8000),
+            });
+            const body = (await response.json().catch(() => null));
+            if (!response.ok || !body?.id) {
+                const errMsg = body?.message || body?.error?.message || `Resend HTTP ${response.status}`;
+                logger.error({ status: response.status, error: errMsg, recipient: payload.recipientEmail }, 'Resend HTTPS email dispatch failed');
+                return {
+                    success: false,
+                    provider: 'RESEND_HTTPS',
+                    status: 'FAILED',
+                    error: errMsg,
+                    recipient: payload.recipientEmail,
+                    timestamp,
+                };
+            }
+            logger.info({ recipient: payload.recipientEmail, messageId: body.id }, 'Activation invitation email dispatched via Resend HTTPS API');
+            return {
+                success: true,
+                provider: 'RESEND_HTTPS',
+                messageId: body.id,
+                status: 'ACCEPTED',
+                recipient: payload.recipientEmail,
+                timestamp,
+            };
+        }
+        catch (err) {
+            const message = err?.message || 'Resend HTTPS email request failed';
+            logger.error({ error: message, recipient: payload.recipientEmail }, 'Resend HTTPS dispatch exception');
+            return {
+                success: false,
+                provider: 'RESEND_HTTPS',
+                status: 'FAILED',
+                error: message,
+                recipient: payload.recipientEmail,
+                timestamp,
+            };
+        }
+    }
     /**
      * Dispatches an activation invitation email to the Primary Dairy Admin.
      */
     async sendActivationInvitation(payload) {
         const timestamp = new Date().toISOString();
         const { html, text } = this.renderClaymorphicActivationTemplate(payload);
+        const subject = `Action Required: Activate Your Primary Dairy Admin Account — ${payload.dairyName}`;
+        const fromAddress = config.EMAIL_FROM || config.SMTP_FROM || 'DFarm Platform <noreply@dfarm.in>';
+        const resendApiKey = (process.env['RESEND_API_KEY'] || config.RESEND_API_KEY)?.trim();
+        if (resendApiKey) {
+            const resendResult = await this.sendViaResendApi(resendApiKey, fromAddress, payload, subject, text, html, timestamp);
+            if (resendResult.success) {
+                return resendResult;
+            }
+            // If SMTP is also configured, try SMTP before failing; otherwise surface Resend failure
+            if (!this.isConfigured) {
+                this.initTransporter();
+            }
+            if (!this.isConfigured || !this.transporter) {
+                return resendResult;
+            }
+        }
         // Re-verify if SMTP was added in runtime
         if (!this.isConfigured) {
             this.initTransporter();
         }
         if (this.isConfigured && this.transporter) {
+            let timeoutHandle;
             try {
-                const fromAddress = config.EMAIL_FROM || config.SMTP_FROM || 'DFarm Platform <noreply@dfarm.in>';
-                const info = await this.transporter.sendMail({
+                const sendPromise = this.transporter.sendMail({
                     from: fromAddress,
                     to: payload.recipientEmail,
-                    subject: `Action Required: Activate Your Primary Dairy Admin Account — ${payload.dairyName}`,
+                    subject,
                     text,
                     html,
                 });
+                const timeoutPromise = new Promise((_resolve, reject) => {
+                    timeoutHandle = setTimeout(() => {
+                        reject(new Error(`SMTP connection timed out after ${EMAIL_DISPATCH_DEADLINE_MS / 1000}s`));
+                    }, EMAIL_DISPATCH_DEADLINE_MS);
+                });
+                const info = await Promise.race([sendPromise, timeoutPromise]);
                 logger.info({
                     recipient: payload.recipientEmail,
                     messageId: info.messageId,
@@ -347,6 +439,10 @@ DFarm Enterprise Multi-Tenant Dairy System • Automated Security Service
                     recipient: payload.recipientEmail,
                     timestamp,
                 };
+            }
+            finally {
+                if (timeoutHandle)
+                    clearTimeout(timeoutHandle);
             }
         }
         // Standby / Local Preview Mode when SMTP credentials are not yet populated

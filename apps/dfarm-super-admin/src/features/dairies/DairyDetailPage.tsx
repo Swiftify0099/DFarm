@@ -169,15 +169,35 @@ export const DairyDetailPage: React.FC = () => {
     },
   })
 
+  const [resendFeedback, setResendFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+
   // Resend invitation mutation
   const resendInviteMutation = useMutation({
     mutationFn: (adminId: string) => {
       if (!user) throw new Error('Unauthenticated')
+      setResendFeedback(null)
       return apiClient.resendInvitation({ adminId }, user)
     },
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.admins.all })
       queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairyId || '') })
+      if (res?.emailDelivery?.status === 'FAILED' || res?.emailDelivery?.success === false) {
+        setResendFeedback({
+          type: 'error',
+          message: `Invitation regenerated, but email delivery failed (${res.emailDelivery.provider || 'SMTP'}): ${res.emailDelivery.error || 'Unknown SMTP failure'}. Open Activation Window to activate directly.`,
+        })
+      } else {
+        setResendFeedback({
+          type: 'success',
+          message: `Fresh single-use activation email dispatched to ${res?.recipientEmailMasked || 'Primary Admin'}.`,
+        })
+      }
+    },
+    onError: (err: unknown) => {
+      setResendFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to resend invitation email.',
+      })
     },
   })
 
@@ -613,37 +633,56 @@ export const DairyDetailPage: React.FC = () => {
 
             {/* Invitation Status & Resend */}
             {primaryAdmin && primaryAdmin.verificationStatus === 'unverified' && (
-              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-900 mt-4">
-                <div>
-                  <strong className="block font-bold">
-                    Activation Pending: Primary Admin Invitation Dispatched
-                  </strong>
-                  <span>
-                    Sent on {formatDate(primaryAdmin.invitationSentAt)} via {primaryAdmin.invitationChannel.toUpperCase()} to <strong>{primaryAdmin.email || dairy.contact.businessEmail}</strong>.
-                    {primaryAdmin.invitationExpiresAt && (
-                      <span className="ml-2 font-semibold text-amber-800">Expires: {formatDate(primaryAdmin.invitationExpiresAt)}</span>
+              <div className="space-y-3 mt-4">
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-amber-900">
+                  <div>
+                    <strong className="block font-bold">
+                      Activation Pending: Primary Admin Invitation Dispatched
+                    </strong>
+                    <span>
+                      Sent on {formatDate(primaryAdmin.invitationSentAt)} via {primaryAdmin.invitationChannel.toUpperCase()} to <strong>{primaryAdmin.email || dairy.contact.businessEmail}</strong>.
+                      {primaryAdmin.invitationExpiresAt && (
+                        <span className="ml-2 font-semibold text-amber-800">Expires: {formatDate(primaryAdmin.invitationExpiresAt)}</span>
+                      )}
+                    </span>
+                    {dairy.latestInvitation?.deliveryStatus === 'FAILED' && (
+                      <div className="mt-1.5 text-rose-700 font-semibold">
+                        Last Email Attempt Failed ({dairy.latestInvitation.deliveryProvider || 'SMTP'}):{' '}
+                        {dairy.latestInvitation.deliveryError || 'Mail delivery failed'}
+                      </div>
                     )}
-                  </span>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <ClayButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setActivationModalOpen(true)}
+                      leftIcon={<KeyRound className="w-3.5 h-3.5" />}
+                    >
+                      Open Activation Window
+                    </ClayButton>
+                    <ClayButton
+                      variant="secondary"
+                      size="sm"
+                      isLoading={resendInviteMutation.isPending}
+                      onClick={() => resendInviteMutation.mutate(primaryAdmin.id)}
+                      leftIcon={<Send className="w-3.5 h-3.5" />}
+                    >
+                      Resend Email
+                    </ClayButton>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <ClayButton
-                    variant="primary"
-                    size="sm"
-                    onClick={() => setActivationModalOpen(true)}
-                    leftIcon={<KeyRound className="w-3.5 h-3.5" />}
+                {resendFeedback && (
+                  <div
+                    className={`p-3 rounded-xl text-xs border ${
+                      resendFeedback.type === 'error'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    }`}
                   >
-                    Open Activation Window
-                  </ClayButton>
-                  <ClayButton
-                    variant="secondary"
-                    size="sm"
-                    isLoading={resendInviteMutation.isPending}
-                    onClick={() => resendInviteMutation.mutate(primaryAdmin.id)}
-                    leftIcon={<Send className="w-3.5 h-3.5" />}
-                  >
-                    Resend Email
-                  </ClayButton>
-                </div>
+                    {resendFeedback.message}
+                  </div>
+                )}
               </div>
             )}
           </ClayCard>

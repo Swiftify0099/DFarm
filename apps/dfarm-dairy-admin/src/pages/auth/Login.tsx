@@ -140,13 +140,13 @@ export const Login: React.FC = () => {
           <form onSubmit={handleSendOtp} className="space-y-4">
             <ClayInput
               label="Registered Mobile Number"
-              placeholder="e.g. 7755995615"
+              placeholder="Enter 10-digit mobile number"
               type="tel"
               maxLength={10}
               value={mobileNumber}
               onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, ''))}
               leftIcon={<Phone size={18} />}
-              hint="Authorized Primary Admin: Pankaj Popat Yewale (+91 7755995615)"
+              hint="Enter your registered 10-digit primary or staff admin mobile number"
               required
             />
 

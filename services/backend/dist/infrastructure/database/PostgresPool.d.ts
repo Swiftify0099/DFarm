@@ -1,4 +1,9 @@
 import pg from 'pg';
+/**
+ * Registers PostgreSQL SQL functions omitted by pg-mem so offline test doubles
+ * stay behaviorally aligned with PostgreSQL 17 queries.
+ */
+export declare function registerPgMemSqlFunctions(db: any): void;
 export declare class PostgresDatabase {
     private static instance;
     readonly pool: pg.Pool;

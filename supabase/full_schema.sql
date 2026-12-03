@@ -946,6 +946,7 @@ CREATE TABLE IF NOT EXISTS devices (
     device_identifier VARCHAR(100) NOT NULL UNIQUE,
     device_type VARCHAR(30) NOT NULL,
     public_key TEXT,
+    device_token_hash TEXT,
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     last_seen_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -5747,6 +5748,10 @@ BEGIN
         USING ERRCODE = '22000';
     END IF;
 
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -10458,145 +10463,6 @@ ALTER TABLE organizations ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ;
 INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('029', '029_dairy_admin_activation_tokens.sql') ON CONFLICT (version) DO NOTHING;
 
 -- ========================================================
--- Migration: 030_super_admin_pankaj_popat_yewale.sql
--- ========================================================
--- ==============================================================================
--- DFARM - SMART DAIRY MANAGEMENT SYSTEM
--- MIGRATION 030: PROVISION SUPER ADMIN PANKAJ POPAT YEWALE
--- ==============================================================================
-
--- 1. Ensure table constraints support SUPER_ADMIN role with normalized mobile
-DO $$
-BEGIN
-    -- Check if users table has normalized_mobile_number or phone_number column
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'normalized_mobile_number'
-    ) THEN
-        ALTER TABLE users ADD COLUMN normalized_mobile_number VARCHAR(20);
-    END IF;
-
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'mobile_number'
-    ) THEN
-        ALTER TABLE users ADD COLUMN mobile_number VARCHAR(20);
-    END IF;
-
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'user_role'
-    ) THEN
-        ALTER TABLE users ADD COLUMN user_role VARCHAR(30);
-    END IF;
-END $$;
-
--- 2. Insert or update Super Admin Pankaj Popat Yewale (+917755995615)
-DO $$
-DECLARE
-    v_org_id UUID;
-    v_center_id UUID;
-BEGIN
-    -- Pick primary organization or default
-    SELECT id INTO v_org_id FROM organizations ORDER BY created_at ASC LIMIT 1;
-    IF v_org_id IS NULL THEN
-        v_org_id := '00000000-0000-0000-0000-000000000001';
-        INSERT INTO organizations (id, name, code, status)
-        VALUES (v_org_id, 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
-        ON CONFLICT (id) DO UPDATE SET status = 'ACTIVE';
-    END IF;
-
-    -- Pick primary center or default
-    SELECT id INTO v_center_id FROM dairy_centers WHERE organization_id = v_org_id LIMIT 1;
-    IF v_center_id IS NULL THEN
-        v_center_id := '00000000-0000-0000-0000-000000000002';
-        INSERT INTO dairy_centers (
-            id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-        )
-        VALUES (
-            v_center_id, v_org_id, 'C-HQ', 'DFarm Central Platform Hub',
-            'Main Office, DFarm Center', 'Kavathe Piran', 'Sangli', 'Maharashtra', '416417',
-            '+917755995615', 'ACTIVE'
-        )
-        ON CONFLICT (id) DO UPDATE SET status = 'ACTIVE';
-    END IF;
-
-    -- Remove any conflicting duplicate user records with different IDs for this phone or username
-    DELETE FROM users 
-    WHERE (phone_number LIKE '%7755995615' OR normalized_mobile_number LIKE '%7755995615' OR username = 'pankaj.yewale')
-      AND id != '00000000-0000-0000-0000-000000000099';
-
-    -- Provision Super Administrator account
-    IF EXISTS (
-        SELECT 1 FROM information_schema.columns 
-        WHERE table_name = 'users' AND column_name = 'username'
-    ) THEN
-        INSERT INTO users (
-            id, organization_id, username, full_name, email, 
-            phone_number, mobile_number, normalized_mobile_number, role, user_role, status
-        )
-        VALUES (
-            '00000000-0000-0000-0000-000000000099',
-            v_org_id,
-            'pankaj.yewale',
-            'Pankaj Popat Yewale',
-            'pankaj.yewale@dfarm.in',
-            '+917755995615',
-            '+917755995615',
-            '+917755995615',
-            'SUPER_ADMIN',
-            'SUPER_ADMIN',
-            'ACTIVE'
-        )
-        ON CONFLICT (id) DO UPDATE SET
-            organization_id = EXCLUDED.organization_id,
-            username = 'pankaj.yewale',
-            full_name = 'Pankaj Popat Yewale',
-            email = 'pankaj.yewale@dfarm.in',
-            phone_number = '+917755995615',
-            mobile_number = '+917755995615',
-            normalized_mobile_number = '+917755995615',
-            role = 'SUPER_ADMIN',
-            user_role = 'SUPER_ADMIN',
-            status = 'ACTIVE',
-            updated_at = NOW();
-    ELSE
-        INSERT INTO users (
-            id, organization_id, full_name, 
-            phone_number, mobile_number, normalized_mobile_number, user_role, role, status
-        )
-        VALUES (
-            '00000000-0000-0000-0000-000000000099',
-            v_org_id,
-            'Pankaj Popat Yewale',
-            '+917755995615',
-            '+917755995615',
-            '+917755995615',
-            'SUPER_ADMIN',
-            'SUPER_ADMIN',
-            'ACTIVE'
-        )
-        ON CONFLICT (id) DO UPDATE SET
-            full_name = 'Pankaj Popat Yewale',
-            phone_number = '+917755995615',
-            mobile_number = '+917755995615',
-            normalized_mobile_number = '+917755995615',
-            role = 'SUPER_ADMIN',
-            user_role = 'SUPER_ADMIN',
-            status = 'ACTIVE';
-    END IF;
-
-    -- Assign center mapping
-    IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'user_center_assignments') THEN
-        INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
-        VALUES (gen_random_uuid(), '00000000-0000-0000-0000-000000000099', v_center_id, TRUE)
-        ON CONFLICT (user_id, center_id) DO NOTHING;
-    END IF;
-END $$;
-
-INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('030', '030_super_admin_pankaj_popat_yewale.sql') ON CONFLICT (version) DO NOTHING;
-
--- ========================================================
 -- Migration: 031_dairy_database_mappings.sql
 -- ========================================================
 -- ==============================================================================
@@ -10991,91 +10857,6 @@ END $$;
 INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('035', '035_customer_lifecycle_and_registration_hardening.sql') ON CONFLICT (version) DO NOTHING;
 
 -- ========================================================
--- Migration: 036_seed_warna_dairy_admin.sql
--- ========================================================
--- ==============================================================================
--- DFARM - SMART DAIRY MANAGEMENT SYSTEM
--- MIGRATION 036: PROVISION WARNA DAIRY ADMIN (+917507495615) & EXPAND ROLE CONSTRAINT
--- ==============================================================================
-
--- 1. Ensure federation root organization exists for control plane
-INSERT INTO organizations (id, name, code, status)
-VALUES ('00000000-0000-0000-0000-000000000001', 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
-ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, status = 'ACTIVE';
-
--- 2. Expand chk_user_role to allow PRIMARY_DAIRY_ADMIN as well
-ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_user_role;
-ALTER TABLE users ADD CONSTRAINT chk_user_role CHECK (role IN (
-    'SUPER_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'CENTER_MANAGER',
-    'SUPERVISOR', 'COLLECTION_OPERATOR', 'ACCOUNTANT', 'INVENTORY_MANAGER',
-    'REGISTRATION_OFFICER', 'FARMER_CUSTOMER'
-));
-
--- 3. Provision or update Warna Milk's Primary Dairy Admin (+917507495615)
-DO $$
-DECLARE
-    v_dairy_id UUID;
-BEGIN
-    SELECT id INTO v_dairy_id FROM organizations WHERE id = 'd66b2d9a-daa2-4193-b973-0ad9d164d35d' OR code = 'DF-SAN-3857';
-    IF v_dairy_id IS NULL THEN
-        SELECT id INTO v_dairy_id FROM organizations WHERE id != '00000000-0000-0000-0000-000000000001' AND status = 'ACTIVE' ORDER BY created_at DESC LIMIT 1;
-    END IF;
-
-    IF v_dairy_id IS NOT NULL THEN
-        INSERT INTO users (
-            id, organization_id, username, full_name, email,
-            phone_number, mobile_number, normalized_mobile_number,
-            role, user_role, status, activated_at
-        ) VALUES (
-            '272d8a02-b1c8-4a70-b23a-da5565ea77b3',
-            v_dairy_id,
-            'admin_7507495615',
-            'Warna Dairy Admin',
-            'dairy.admin@dfarm.in',
-            '+917507495615',
-            '+917507495615',
-            '+917507495615',
-            'DAIRY_ADMIN',
-            'PRIMARY_DAIRY_ADMIN',
-            'ACTIVE',
-            NOW()
-        )
-        ON CONFLICT (id) DO UPDATE SET
-            organization_id = EXCLUDED.organization_id,
-            status = 'ACTIVE',
-            role = 'DAIRY_ADMIN',
-            user_role = 'PRIMARY_DAIRY_ADMIN',
-            phone_number = '+917507495615',
-            mobile_number = '+917507495615',
-            normalized_mobile_number = '+917507495615',
-            activated_at = NOW();
-
-        UPDATE organizations
-        SET primary_admin_activated = TRUE, activated_at = NOW(), status = 'ACTIVE'
-        WHERE id = v_dairy_id;
-
-        -- Ensure dairy center exists
-        INSERT INTO dairy_centers (
-            id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-        ) VALUES (
-            '00000000-0000-0000-0000-000000000036',
-            v_dairy_id,
-            'WARNA-MAIN',
-            'Warna Main Center',
-            'Warna Nagar',
-            'Kolhapur',
-            'Kolhapur',
-            'Maharashtra',
-            '416113',
-            '+917507495615',
-            'ACTIVE'
-        ) ON CONFLICT (id) DO UPDATE SET status = 'ACTIVE';
-    END IF;
-END $$;
-
-INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('036', '036_seed_warna_dairy_admin.sql') ON CONFLICT (version) DO NOTHING;
-
--- ========================================================
 -- Migration: 037_multi_dairy_customer_identity_and_membership.sql
 -- ========================================================
 -- ==============================================================================
@@ -11265,3 +11046,2386 @@ BEGIN
 END $$;
 
 INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('037', '037_multi_dairy_customer_identity_and_membership.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 038_platform_federation_database_mapping.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MULTI-TENANT ARCHITECTURE
+-- MIGRATION 038: PLATFORM FEDERATION CONTROL PLANE DATABASE MAPPING
+-- ==============================================================================
+
+-- 1. Ensure platform federation root organization exists
+INSERT INTO organizations (id, name, code, status)
+VALUES ('00000000-0000-0000-0000-000000000001', 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
+ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, code = EXCLUDED.code, status = 'ACTIVE';
+
+-- 2. Ensure platform federation database mapping is registered and active
+INSERT INTO dairy_database_mappings (
+    id,
+    dairy_id,
+    dairy_code,
+    database_name,
+    resource_type,
+    schema_version,
+    provisioning_status,
+    provisioned_at,
+    last_verified_at
+) VALUES (
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000001',
+    'DF-PLATFORM',
+    'postgres',
+    'PHYSICAL_DATABASE',
+    'v1.0.0',
+    'ACTIVE',
+    NOW(),
+    NOW()
+)
+ON CONFLICT (dairy_id) DO UPDATE SET
+    provisioning_status = 'ACTIVE',
+    last_verified_at = NOW();
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('038', '038_platform_federation_database_mapping.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 039_milk_collections_organization_idempotency.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MULTI-TENANT ARCHITECTURE
+-- MIGRATION 039: MILK COLLECTIONS ORGANIZATION IDEMPOTENCY & FINANCIAL ATOMICITY
+-- ==============================================================================
+
+-- 1. Add organization_id column to milk_collections if not present
+ALTER TABLE milk_collections
+ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES organizations(id) ON DELETE RESTRICT;
+
+-- 2. Backfill organization_id from dairy_centers
+UPDATE milk_collections mc
+SET organization_id = dc.organization_id
+FROM dairy_centers dc
+WHERE mc.center_id = dc.id AND mc.organization_id IS NULL;
+
+-- 3. Backfill any remaining null organization_id from customers
+UPDATE milk_collections mc
+SET organization_id = c.organization_id
+FROM customers c
+WHERE mc.customer_id = c.id AND mc.organization_id IS NULL;
+
+-- 4. Fail-closed safety check: ensure zero unresolved NULL organization IDs remain
+DO $$
+DECLARE
+    unresolved_count INT;
+BEGIN
+    SELECT COUNT(*) INTO unresolved_count
+    FROM milk_collections
+    WHERE organization_id IS NULL;
+
+    IF unresolved_count > 0 THEN
+        RAISE EXCEPTION 'MIGRATION 039 HALTED: % milk_collections records have unresolved organization_id. Manual audit required before enforcing NOT NULL.', unresolved_count;
+    END IF;
+END $$;
+
+-- 5. Safe constraint enforcement: enforce NOT NULL on organization_id and idempotency_key
+ALTER TABLE milk_collections 
+ALTER COLUMN organization_id SET NOT NULL;
+
+ALTER TABLE milk_collections 
+ALTER COLUMN idempotency_key SET NOT NULL;
+
+-- 6. Drop previous obsolete global unique constraint on idempotency_key if present
+ALTER TABLE milk_collections DROP CONSTRAINT IF EXISTS milk_collections_idempotency_key_key;
+
+-- 7. Create composite unique index on (organization_id, idempotency_key)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_milk_collections_org_idempotency
+ON milk_collections (organization_id, idempotency_key);
+
+-- 8. Add index on organization_id for fast tenant-partitioned queries
+CREATE INDEX IF NOT EXISTS idx_milk_collections_org_id
+ON milk_collections (organization_id);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('039', '039_milk_collections_organization_idempotency.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 040_device_auth_challenges.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 040: DISTRIBUTED DEVICE AUTH CHALLENGES (P0 REPLAY PROTECTION)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS device_auth_challenges (
+    challenge VARCHAR(64) PRIMARY KEY,
+    device_identifier VARCHAR(100) NOT NULL,
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    purpose VARCHAR(30) NOT NULL DEFAULT 'OPERATOR_LOGIN',
+    failed_attempts INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ
+);
+
+-- Ensure failed_attempts column exists if table was previously created
+ALTER TABLE device_auth_challenges ADD COLUMN IF NOT EXISTS failed_attempts INT NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_device_challenges_dev_org ON device_auth_challenges (device_identifier, organization_id);
+CREATE INDEX IF NOT EXISTS idx_device_challenges_expiry ON device_auth_challenges (expires_at);
+
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('040', '040_device_auth_challenges.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 041_dairy_admin_realtime_and_station_monitoring.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 041: DAIRY ADMIN REALTIME MONITORING, STATION HEARTBEATS & OUTBOX
+-- ==============================================================================
+
+-- 1. Enhance Devices & Sync State Tables for Station Monitoring
+ALTER TABLE devices 
+    ADD COLUMN IF NOT EXISTS name VARCHAR(100),
+    ADD COLUMN IF NOT EXISTS is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS revocation_reason TEXT;
+
+ALTER TABLE device_sync_state
+    ADD COLUMN IF NOT EXISTS pending_queue_count INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_sync_error TEXT,
+    ADD COLUMN IF NOT EXISTS sync_failure_category VARCHAR(50),
+    ADD COLUMN IF NOT EXISTS battery_level INT,
+    ADD COLUMN IF NOT EXISTS network_mode VARCHAR(20),
+    ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ;
+
+-- 2. Transactional Dashboard Event Outbox
+-- Every operational collection, session, and station lifecycle event
+-- is committed transactionally before publication to the SSE transport.
+CREATE TABLE IF NOT EXISTS dashboard_events_outbox (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    event_id VARCHAR(100) NOT NULL UNIQUE,
+    event_type VARCHAR(50) NOT NULL,
+    schema_version INT NOT NULL DEFAULT 1,
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    center_id UUID REFERENCES dairy_centers(id) ON DELETE SET NULL,
+    entity_id VARCHAR(100) NOT NULL,
+    aggregate_version BIGINT NOT NULL DEFAULT 1,
+    occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    published_at TIMESTAMPTZ,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_outbox_status CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_org_created ON dashboard_events_outbox (organization_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_outbox_org_center ON dashboard_events_outbox (organization_id, center_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_outbox_status_created ON dashboard_events_outbox (status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_outbox_event_id ON dashboard_events_outbox (event_id);
+
+-- Enable Row Level Security
+ALTER TABLE dashboard_events_outbox ENABLE ROW LEVEL SECURITY;
+
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'rls_dashboard_events_outbox_isolation') THEN
+        CREATE POLICY rls_dashboard_events_outbox_isolation ON dashboard_events_outbox
+            FOR ALL
+            USING (
+                organization_id = NULLIF(current_setting('app.current_organization_id', true), '')::UUID
+            );
+    END IF;
+END $$;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('041', '041_dairy_admin_realtime_and_station_monitoring.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 042_union_bank_farmer_payout_and_settlement_system.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 042: FARMER MILK PAYMENT, SETTLEMENT & UNION BANK PAYOUT SYSTEM
+-- ==============================================================================
+
+-- 1. Extend customers table with bank verification & beneficiary status
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS beneficiary_status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_verification_status VARCHAR(30) NOT NULL DEFAULT 'UNVERIFIED';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_verified_at TIMESTAMPTZ;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_verified_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS bank_verification_notes TEXT;
+
+ALTER TABLE customers DROP CONSTRAINT IF EXISTS chk_customer_beneficiary_status;
+ALTER TABLE customers ADD CONSTRAINT chk_customer_beneficiary_status 
+CHECK (beneficiary_status IN ('ACTIVE', 'SUSPENDED', 'BLOCKED', 'INACTIVE'));
+
+ALTER TABLE customers DROP CONSTRAINT IF EXISTS chk_customer_bank_verification_status;
+ALTER TABLE customers ADD CONSTRAINT chk_customer_bank_verification_status 
+CHECK (bank_verification_status IN ('VERIFIED', 'UNVERIFIED', 'PENDING_VERIFICATION', 'REJECTED'));
+
+-- 2. Beneficiary Bank Details Audit Log Table
+CREATE TABLE IF NOT EXISTS beneficiary_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    customer_id UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    previous_bank_name VARCHAR(100),
+    new_bank_name VARCHAR(100),
+    previous_account_mask VARCHAR(30),
+    new_account_mask VARCHAR(30),
+    previous_ifsc VARCHAR(20),
+    new_ifsc VARCHAR(20),
+    previous_holder_name VARCHAR(150),
+    new_holder_name VARCHAR(150),
+    previous_verification_status VARCHAR(30),
+    new_verification_status VARCHAR(30),
+    changed_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    reason TEXT,
+    ip_address VARCHAR(45),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_beneficiary_audit_cust ON beneficiary_audit_logs(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_beneficiary_audit_org ON beneficiary_audit_logs(organization_id);
+
+-- 3. Extend payment_batches table with calculation snapshot & Union Bank metadata
+ALTER TABLE payment_batches DROP CONSTRAINT IF EXISTS chk_batch_status;
+ALTER TABLE payment_batches ADD CONSTRAINT chk_batch_status CHECK (status IN (
+    'DRAFT', 'CALCULATED', 'UNDER_REVIEW', 'APPROVED', 'SUBMITTED', 
+    'SUBMITTED_TO_BANK', 'PROCESSING', 'SETTLED', 'PAID', 
+    'PARTIALLY_SETTLED', 'PARTIALLY_PAID', 'FAILED', 'UNKNOWN', 'CANCELLED', 'RECONCILED'
+));
+
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS calculation_snapshot_hash VARCHAR(128);
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS calculation_snapshot_json JSONB;
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS calculation_approved_at TIMESTAMPTZ;
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS calculation_approved_by UUID REFERENCES users(id) ON DELETE RESTRICT;
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS bank_name VARCHAR(100) DEFAULT 'Union Bank of India';
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS bank_channel VARCHAR(50) DEFAULT 'UNION_BANK_BULK_NEFT';
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS bank_batch_reference VARCHAR(100);
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS bank_submission_id UUID;
+ALTER TABLE payment_batches ADD COLUMN IF NOT EXISTS last_status_inquiry_at TIMESTAMPTZ;
+
+-- 4. Extend payment_batch_items table with granular bank status, UTR, and calculation traces
+ALTER TABLE payment_batch_items DROP CONSTRAINT IF EXISTS chk_batch_item_status;
+ALTER TABLE payment_batch_items ADD CONSTRAINT chk_batch_item_status CHECK (status IN (
+    'PENDING', 'CALCULATED', 'APPROVED', 'SUBMITTED', 'SUBMITTED_TO_BANK', 
+    'PROCESSING', 'SETTLED', 'PAID', 'FAILED', 'UNKNOWN', 'CANCELLED', 'RECONCILED'
+));
+
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS bank_utr VARCHAR(100);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS bank_reference_number VARCHAR(100);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS bank_status_code VARCHAR(50);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS bank_status_description TEXT;
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS settlement_period_start DATE;
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS settlement_period_end DATE;
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS gross_payable NUMERIC(12,2);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS total_deductions NUMERIC(12,2);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS net_payable NUMERIC(12,2);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS remaining_balance NUMERIC(12,2);
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS calculation_details JSONB;
+ALTER TABLE payment_batch_items ADD COLUMN IF NOT EXISTS last_inquiry_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_batch_items_bank_utr ON payment_batch_items(bank_utr);
+CREATE INDEX IF NOT EXISTS idx_batch_items_status ON payment_batch_items(status);
+
+-- 5. Bank Submissions Master Table (Union Bank Transmission Log)
+CREATE TABLE IF NOT EXISTS bank_submissions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    batch_id UUID NOT NULL REFERENCES payment_batches(id) ON DELETE RESTRICT,
+    bank_name VARCHAR(100) NOT NULL DEFAULT 'Union Bank of India',
+    submission_type VARCHAR(50) NOT NULL, -- 'BULK_FILE_EXPORT', 'HOST_TO_HOST_API', 'CAPS_PORTAL_EXPORT'
+    file_format VARCHAR(50) NOT NULL,     -- 'UNION_BANK_BULK_NEFT_CSV', 'UNION_BANK_CAPS_TXT', 'UNION_BANK_API'
+    file_name VARCHAR(200),
+    file_hash_sha256 VARCHAR(128) NOT NULL,
+    file_checksum VARCHAR(128),
+    total_records INT NOT NULL,
+    total_amount NUMERIC(12,2) NOT NULL,
+    submission_reference VARCHAR(100) NOT NULL UNIQUE,
+    status VARCHAR(30) NOT NULL DEFAULT 'GENERATED',
+    bank_acknowledgement_ref VARCHAR(100),
+    bank_response_payload JSONB,
+    submitted_by UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reconciled_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_submission_status CHECK (status IN (
+        'GENERATED', 'SUBMITTED_TO_BANK', 'ACKNOWLEDGED', 'PROCESSING', 
+        'COMPLETED', 'FAILED', 'TIMEOUT_UNKNOWN'
+    )),
+    CONSTRAINT chk_submission_type CHECK (submission_type IN (
+        'BULK_FILE_EXPORT', 'HOST_TO_HOST_API', 'CAPS_PORTAL_EXPORT'
+    ))
+);
+
+DROP TRIGGER IF EXISTS set_bank_submissions_updated_at ON bank_submissions;
+CREATE TRIGGER set_bank_submissions_updated_at
+BEFORE UPDATE ON bank_submissions
+FOR EACH ROW EXECUTE FUNCTION trigger_set_updated_at();
+
+CREATE INDEX IF NOT EXISTS idx_bank_sub_org ON bank_submissions(organization_id);
+CREATE INDEX IF NOT EXISTS idx_bank_sub_batch ON bank_submissions(batch_id);
+CREATE INDEX IF NOT EXISTS idx_bank_sub_ref ON bank_submissions(submission_reference);
+
+-- 6. Payment Settlement Snapshots (Immutable Audit Traceability Table)
+CREATE TABLE IF NOT EXISTS payment_settlement_snapshots (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    batch_id UUID NOT NULL REFERENCES payment_batches(id) ON DELETE CASCADE,
+    batch_item_id UUID NOT NULL REFERENCES payment_batch_items(id) ON DELETE CASCADE,
+    customer_id UUID NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+    period_start DATE NOT NULL,
+    period_end DATE NOT NULL,
+    opening_balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    milk_collection_credit NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    milk_quantity_liters NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    collection_count INT NOT NULL DEFAULT 0,
+    deductions_total NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    advances_recovered NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    adjustments_total NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    previous_payments NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    net_payable NUMERIC(12,2) NOT NULL,
+    paid_amount NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    remaining_balance NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    source_ledger_transaction_ids JSONB DEFAULT '[]'::jsonb,
+    source_collection_ids JSONB DEFAULT '[]'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_settlement_snapshots_batch ON payment_settlement_snapshots(batch_id);
+CREATE INDEX IF NOT EXISTS idx_settlement_snapshots_cust ON payment_settlement_snapshots(customer_id);
+CREATE INDEX IF NOT EXISTS idx_settlement_snapshots_item ON payment_settlement_snapshots(batch_item_id);
+
+-- 7. Add foreign key linking payment_batches to bank_submissions
+ALTER TABLE payment_batches DROP CONSTRAINT IF EXISTS fk_batch_submission;
+ALTER TABLE payment_batches 
+ADD CONSTRAINT fk_batch_submission 
+FOREIGN KEY (bank_submission_id) REFERENCES bank_submissions(id) ON DELETE SET NULL;
+
+-- 8. Add check constraint for Indian Bank IFSC format on customers if not already present
+-- Union Bank IFSC prefix: UBIN, other valid banks: 4 letters + '0' + 6 letters/digits
+-- (Allow null if unverified, but when present enforce format)
+ALTER TABLE customers DROP CONSTRAINT IF EXISTS chk_customer_bank_ifsc_format;
+ALTER TABLE customers ADD CONSTRAINT chk_customer_bank_ifsc_format
+CHECK (bank_ifsc_code IS NULL OR bank_ifsc_code ~* '^[A-Z]{4}0[A-Z0-9]{6}$');
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('042', '042_union_bank_farmer_payout_and_settlement_system.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 043_distributed_sse_tickets_and_retention.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 043: DISTRIBUTED SSE TICKET REDEMPTIONS & OUTBOX RETENTION CLEANUP
+-- ==============================================================================
+
+-- 1. Distributed Single-Use SSE Ticket Redemptions Table
+-- Enforces atomic, deployment-wide single-use redemption across all backend instances.
+-- Replaying a ticket against any backend instance triggers a primary key conflict.
+CREATE TABLE IF NOT EXISTS sse_ticket_redemptions (
+    jti VARCHAR(64) PRIMARY KEY,
+    user_id UUID,
+    organization_id UUID,
+    expires_at TIMESTAMPTZ NOT NULL,
+    redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sse_ticket_redemptions_exp ON sse_ticket_redemptions (expires_at);
+
+-- 2. Stored Procedure for Bounded Non-Blocking Outbox Retention Cleanup
+-- Purges only PUBLISHED events older than the specified retention days.
+-- Never purges PENDING, FAILED, or worker-claimed events.
+CREATE OR REPLACE FUNCTION cleanup_dashboard_events_outbox(
+    p_retention_days INT DEFAULT 7,
+    p_batch_size INT DEFAULT 500
+) RETURNS INT AS $$
+DECLARE
+    v_purged_count INT := 0;
+BEGIN
+    WITH candidate_rows AS (
+        SELECT id FROM dashboard_events_outbox
+        WHERE status = 'PUBLISHED'
+          AND published_at < NOW() - (p_retention_days || ' days')::INTERVAL
+        ORDER BY created_at ASC
+        LIMIT p_batch_size
+        FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM dashboard_events_outbox
+    WHERE id IN (SELECT id FROM candidate_rows);
+
+    GET DIAGNOSTICS v_purged_count = ROW_COUNT;
+    RETURN v_purged_count;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 3. Optional pg_cron Scheduling (Operational Status: Active if pg_cron is enabled, else PENDING)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
+        PERFORM cron.schedule(
+            'dfarm_outbox_hourly_retention_cleanup',
+            '0 * * * *',
+            'SELECT cleanup_dashboard_events_outbox(7, 500);'
+        );
+    END IF;
+EXCEPTION
+    WHEN OTHERS THEN
+        -- pg_cron not active or insufficient privileges; in-process Node.js scheduler acts as primary
+        NULL;
+END;
+$$;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('043', '043_distributed_sse_tickets_and_retention.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 044_revoked_tokens_durable_revocation.sql
+-- ========================================================
+-- Migration 044: Durable token revocation table (control-plane)
+-- Phase: RESTART-02.1 — DF-011 / DF-009
+-- Target: CONTROL_PLANE (central database that stores revoked JTI/token-hash entries)
+-- Applied to: Supabase/PostgreSQL central database
+-- Idempotent: Yes (IF NOT EXISTS, CREATE INDEX IF NOT EXISTS, CREATE OR REPLACE FUNCTION)
+
+-- Core revocation table: stores token_key (JTI UUID or SHA-256 hex of raw token)
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  token_key     TEXT        PRIMARY KEY,
+  revoked_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at    TIMESTAMPTZ NOT NULL,
+  reason        TEXT
+);
+
+-- Index for efficient cleanup and lookup of unexpired entries
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at
+  ON revoked_tokens (expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_revoked_at
+  ON revoked_tokens (revoked_at);
+
+-- Bounded non-blocking retention cleanup for expired revocation records only.
+-- Unexpired records (expires_at > NOW()) are never deleted.
+CREATE OR REPLACE FUNCTION cleanup_revoked_tokens(
+  p_batch_size INT DEFAULT 500
+) RETURNS INT AS $$
+DECLARE
+  v_purged_count INT := 0;
+BEGIN
+  WITH expired_batch AS (
+    SELECT token_key FROM revoked_tokens
+    WHERE expires_at <= NOW()
+    ORDER BY expires_at ASC
+    LIMIT p_batch_size
+    FOR UPDATE SKIP LOCKED
+  )
+  DELETE FROM revoked_tokens
+  WHERE token_key IN (SELECT token_key FROM expired_batch);
+
+  GET DIAGNOSTICS v_purged_count = ROW_COUNT;
+  RETURN v_purged_count;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Row-level security: prevent anon/authenticated roles from reading or mutating revoked_tokens
+ALTER TABLE revoked_tokens ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE tablename = 'revoked_tokens' AND policyname = 'deny_all_non_service'
+  ) THEN
+    CREATE POLICY deny_all_non_service ON revoked_tokens
+      FOR ALL
+      TO PUBLIC
+      USING (false);
+  END IF;
+END $$;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('044', '044_revoked_tokens_durable_revocation.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 045_kiosk_shift_session_concurrency_and_ownership.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MULTI-TENANT ARCHITECTURE
+-- MIGRATION 045: KIOSK SHIFT SESSION CONCURRENCY & OWNERSHIP INTEGRITY
+-- ==============================================================================
+-- Target: TENANT_OPERATIONAL
+-- Purpose:
+--   1. Prevent concurrent duplicate OPEN shift sessions for the same
+--      (organization_id, center_id, device_identifier) atomically in PostgreSQL.
+--   2. Add tenant-scoped lookup indexes for session_code and (center, date, shift).
+--   3. Preserves historical CLOSED sessions and existing session_code uniqueness.
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_kiosk_shift_sessions_active_open
+ON kiosk_shift_sessions (organization_id, center_id, device_identifier)
+WHERE (status = 'OPEN');
+
+CREATE INDEX IF NOT EXISTS idx_kiosk_shift_sessions_org_code
+ON kiosk_shift_sessions (organization_id, session_code);
+
+CREATE INDEX IF NOT EXISTS idx_kiosk_shift_sessions_org_center_date_shift
+ON kiosk_shift_sessions (organization_id, center_id, business_date, shift);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('045', '045_kiosk_shift_session_concurrency_and_ownership.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 046_complete_milk_collection_session_organization_id.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MULTI-TENANT ARCHITECTURE
+-- MIGRATION 046: ALIGN complete_milk_collection_session WITH 039 organization_id NOT NULL
+-- ==============================================================================
+-- Target: TENANT_OPERATIONAL
+-- Purpose:
+--   Migration 039 added NOT NULL on milk_collections.organization_id and replaced
+--   global idempotency uniqueness with (organization_id, idempotency_key).
+--   Update public.complete_milk_collection_session to populate organization_id
+--   from the verified center and scope idempotency lookups by organization_id.
+
+CREATE OR REPLACE FUNCTION public.complete_milk_collection_session(
+    p_session_id UUID,
+    p_operator_id UUID,
+    p_device_id VARCHAR(100),
+    p_net_weight NUMERIC(6,2),
+    p_fat_percentage NUMERIC(3,1),
+    p_snf_percentage NUMERIC(3,1),
+    p_measurement_unit VARCHAR(10) DEFAULT 'KG',
+    p_reading_source VARCHAR(30) DEFAULT 'MANUAL_ENTRY',
+    p_client_intake_uuid UUID DEFAULT NULL,
+    p_idempotency_key VARCHAR(128) DEFAULT NULL
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_session RECORD;
+    v_customer RECORD;
+    v_center RECORD;
+    v_center_settings RECORD;
+    v_rate_chart_version_id UUID;
+    v_version_number INT;
+    v_rate_per_unit NUMERIC(6,2);
+    v_total_amount NUMERIC(10,2);
+    v_existing_collection RECORD;
+    v_collection_id UUID;
+    v_ledger_account RECORD;
+    v_customer_ledger_account_id UUID;
+    v_prev_balance NUMERIC(12,2);
+    v_new_balance NUMERIC(12,2);
+    v_ledger_txn_id UUID;
+    v_receipt_number VARCHAR(60);
+    v_intake_uuid UUID;
+    v_idempotency_key VARCHAR(128);
+    v_fat_min NUMERIC(3,1);
+    v_fat_max NUMERIC(3,1);
+    v_snf_min NUMERIC(3,1);
+    v_snf_max NUMERIC(3,1);
+    v_cat_auth BOOLEAN;
+    v_result JSONB;
+BEGIN
+    v_intake_uuid := COALESCE(p_client_intake_uuid, gen_random_uuid());
+    v_idempotency_key := COALESCE(p_idempotency_key, 'IDEM-' || p_session_id::text || '-' || v_intake_uuid::text);
+
+    -- 1. Fetch session FOR UPDATE
+    SELECT * INTO v_session FROM collection_sessions WHERE id = p_session_id FOR UPDATE;
+    IF v_session.id IS NULL THEN
+        RAISE EXCEPTION 'Collection session % does not exist', p_session_id USING ERRCODE = 'P0002';
+    END IF;
+
+    -- 2. Verify Center & Organization early for tenant-scoped idempotency
+    SELECT * INTO v_center FROM dairy_centers WHERE id = v_session.center_id;
+    IF v_center.id IS NULL OR v_center.status <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'Center % is not active', v_session.center_id USING ERRCODE = '22000';
+    END IF;
+
+    -- 3. Idempotency Check: Return already committed collection if identical (organization_id, idempotency_key)
+    SELECT mc.*, lt.balance_after, lt.id AS ledger_txn_id
+    INTO v_existing_collection
+    FROM milk_collections mc
+    JOIN ledger_transactions lt ON lt.reference_id = mc.id AND lt.reference_entity = 'MILK_COLLECTION'
+    WHERE mc.organization_id = v_center.organization_id
+      AND mc.idempotency_key = v_idempotency_key;
+
+    IF v_existing_collection.id IS NOT NULL THEN
+        SELECT jsonb_build_object(
+            'collectionId', v_existing_collection.id,
+            'sessionId', v_existing_collection.session_id,
+            'centerId', v_existing_collection.center_id,
+            'customerId', v_existing_collection.customer_id,
+            'businessDate', v_existing_collection.business_date,
+            'shiftType', v_existing_collection.shift_type,
+            'milkCategory', v_existing_collection.milk_category,
+            'netWeight', v_existing_collection.net_weight,
+            'measurementUnit', v_existing_collection.measurement_unit,
+            'fatPercentage', v_existing_collection.fat_percentage,
+            'snfPercentage', v_existing_collection.snf_percentage,
+            'appliedRatePerUnit', v_existing_collection.applied_rate_per_unit,
+            'totalAmount', v_existing_collection.total_amount,
+            'transactionStatus', v_existing_collection.transaction_status,
+            'clientIntakeUuid', v_existing_collection.client_intake_uuid,
+            'idempotencyKey', v_existing_collection.idempotency_key,
+            'ledgerTransactionId', v_existing_collection.ledger_txn_id,
+            'customerBalanceAfter', v_existing_collection.balance_after,
+            'receiptNumber', 'RCP-' || UPPER(SUBSTRING(v_existing_collection.id::text, 1, 8)),
+            'isIdempotentReplay', TRUE,
+            'completedAt', v_existing_collection.created_at
+        ) INTO v_result;
+        RETURN v_result;
+    END IF;
+
+    IF v_session.session_state = 'COMPLETED' THEN
+        RAISE EXCEPTION 'Collection session % has already been completed', p_session_id USING ERRCODE = '22000';
+    END IF;
+
+    IF v_session.session_state = 'CANCELLED' THEN
+        RAISE EXCEPTION 'Collection session % has been cancelled', p_session_id USING ERRCODE = '22000';
+    END IF;
+
+    -- 4. Verify Customer
+    SELECT * INTO v_customer FROM customers WHERE id = v_session.customer_id;
+    IF v_customer.id IS NULL OR v_customer.is_deleted = TRUE OR v_customer.status <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'Customer % is not active or is deleted', v_session.customer_id USING ERRCODE = '22000';
+    END IF;
+
+    -- 5. Verify Milk Category permission
+    SELECT EXISTS (
+        SELECT 1 FROM customer_milk_categories
+        WHERE customer_id = v_session.customer_id
+          AND milk_category = v_session.selected_milk_category
+          AND is_authorized = TRUE
+    ) INTO v_cat_auth;
+
+    IF NOT v_cat_auth THEN
+        RAISE EXCEPTION 'Customer % is not authorized for category %', v_session.customer_id, v_session.selected_milk_category USING ERRCODE = '22023';
+    END IF;
+
+    -- 6. Validate measurements against center_settings
+    SELECT * INTO v_center_settings FROM center_settings WHERE center_id = v_session.center_id;
+
+    IF v_session.selected_milk_category = 'COW' THEN
+        v_fat_min := COALESCE(v_center_settings.cow_fat_min, 2.8);
+        v_fat_max := COALESCE(v_center_settings.cow_fat_max, 6.0);
+        v_snf_min := COALESCE(v_center_settings.cow_snf_min, 7.8);
+        v_snf_max := COALESCE(v_center_settings.cow_snf_max, 10.2);
+    ELSE
+        v_fat_min := COALESCE(v_center_settings.buffalo_fat_min, 5.0);
+        v_fat_max := COALESCE(v_center_settings.buffalo_fat_max, 12.0);
+        v_snf_min := COALESCE(v_center_settings.buffalo_snf_min, 8.2);
+        v_snf_max := COALESCE(v_center_settings.buffalo_snf_max, 11.5);
+    END IF;
+
+    IF p_net_weight <= 0.00 OR p_net_weight > 500.00 THEN
+        RAISE EXCEPTION 'Invalid net weight %: must be between 0.01 and 500.00 kg', p_net_weight USING ERRCODE = '22003';
+    END IF;
+
+    IF p_fat_percentage < v_fat_min OR p_fat_percentage > v_fat_max THEN
+        RAISE EXCEPTION 'Invalid % Fat %: allowed bounds are % to %', v_session.selected_milk_category, p_fat_percentage, v_fat_min, v_fat_max USING ERRCODE = '22003';
+    END IF;
+
+    IF p_snf_percentage < v_snf_min OR p_snf_percentage > v_snf_max THEN
+        RAISE EXCEPTION 'Invalid % SNF %: allowed bounds are % to %', v_session.selected_milk_category, p_snf_percentage, v_snf_min, v_snf_max USING ERRCODE = '22003';
+    END IF;
+
+    -- 7. Insert Quality & Weight Readings into session audit tables
+    INSERT INTO collection_quality_readings (
+        session_id, fat_percentage, snf_percentage, validation_status, reading_source, recorded_at
+    ) VALUES (
+        p_session_id, p_fat_percentage, p_snf_percentage, 'VALID', p_reading_source, NOW()
+    );
+
+    INSERT INTO collection_weight_readings (
+        session_id, measured_weight, measurement_unit, tare_weight, net_weight, validation_status, reading_source, recorded_at
+    ) VALUES (
+        p_session_id, p_net_weight, p_measurement_unit, 0.00, p_net_weight, 'VALID', p_reading_source, NOW()
+    );
+
+    -- 8. Rate Resolution
+    SELECT rcv.id, rcv.version_number
+    INTO v_rate_chart_version_id, v_version_number
+    FROM rate_applicability_rules rar
+    JOIN rate_charts rc ON rc.id = rar.rate_chart_id
+    JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+    WHERE rar.center_id = v_session.center_id
+      AND rar.is_active = TRUE
+      AND rc.milk_category = v_session.selected_milk_category
+      AND rc.is_active = TRUE
+      AND rcv.is_approved = TRUE
+      AND rcv.effective_from <= NOW()
+      AND (rcv.effective_to IS NULL OR rcv.effective_to >= NOW())
+    ORDER BY rar.priority ASC, rcv.effective_from DESC, rcv.version_number DESC
+    LIMIT 1;
+
+    IF v_rate_chart_version_id IS NULL THEN
+        SELECT rcv.id, rcv.version_number
+        INTO v_rate_chart_version_id, v_version_number
+        FROM rate_charts rc
+        JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+        WHERE (rc.center_id = v_session.center_id OR (rc.center_id IS NULL AND rc.organization_id = v_center.organization_id))
+          AND rc.milk_category = v_session.selected_milk_category
+          AND rc.is_active = TRUE
+          AND rcv.is_approved = TRUE
+          AND rcv.effective_from <= NOW()
+          AND (rcv.effective_to IS NULL OR rcv.effective_to >= NOW())
+        ORDER BY (rc.center_id IS NOT NULL) DESC, rcv.effective_from DESC, rcv.version_number DESC
+        LIMIT 1;
+    END IF;
+
+    IF v_rate_chart_version_id IS NULL THEN
+        RAISE EXCEPTION 'No active approved rate chart found for center % and category %', v_session.center_id, v_session.selected_milk_category USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT rate_per_unit INTO v_rate_per_unit
+    FROM rate_chart_cells
+    WHERE rate_chart_version_id = v_rate_chart_version_id
+      AND fat_percentage = p_fat_percentage
+      AND snf_percentage = p_snf_percentage;
+
+    IF v_rate_per_unit IS NULL THEN
+        RAISE EXCEPTION 'RATE_CELL_NOT_FOUND: No approved rate cell found for version % at Fat: %, SNF: %', v_rate_chart_version_id, p_fat_percentage, p_snf_percentage USING ERRCODE = '22000';
+    END IF;
+
+    v_total_amount := ROUND(p_net_weight * v_rate_per_unit, 2);
+
+    -- 9. Insert into milk_collections including organization_id (required by migration 039)
+    v_collection_id := gen_random_uuid();
+    INSERT INTO milk_collections (
+        id,
+        session_id,
+        organization_id,
+        center_id,
+        customer_id,
+        business_date,
+        shift_type,
+        milk_category,
+        net_weight,
+        measurement_unit,
+        fat_percentage,
+        snf_percentage,
+        rate_chart_version_id,
+        applied_rate_per_unit,
+        total_amount,
+        transaction_status,
+        client_intake_uuid,
+        idempotency_key,
+        created_at,
+        synced_at
+    ) VALUES (
+        v_collection_id,
+        p_session_id,
+        v_center.organization_id,
+        v_session.center_id,
+        v_session.customer_id,
+        v_session.business_date,
+        v_session.shift_type,
+        v_session.selected_milk_category,
+        p_net_weight,
+        p_measurement_unit,
+        p_fat_percentage,
+        p_snf_percentage,
+        v_rate_chart_version_id,
+        v_rate_per_unit,
+        v_total_amount,
+        'COMPLETED',
+        v_intake_uuid,
+        v_idempotency_key,
+        NOW(),
+        NOW()
+    );
+
+    -- 10. Customer Ledger Account: Atomic balance update with row lock
+    SELECT * INTO v_ledger_account
+    FROM customer_ledger_accounts
+    WHERE customer_id = v_session.customer_id
+    FOR UPDATE;
+
+    IF v_ledger_account.id IS NULL THEN
+        INSERT INTO customer_ledger_accounts (
+            customer_id, organization_id, currency, current_balance, last_transaction_at, updated_at
+        ) VALUES (
+            v_session.customer_id, v_center.organization_id, 'INR', v_total_amount, NOW(), NOW()
+        ) RETURNING id, current_balance INTO v_customer_ledger_account_id, v_new_balance;
+        v_prev_balance := 0.00;
+    ELSE
+        v_customer_ledger_account_id := v_ledger_account.id;
+        v_prev_balance := v_ledger_account.current_balance;
+        v_new_balance := v_prev_balance + v_total_amount;
+
+        UPDATE customer_ledger_accounts
+        SET current_balance = v_new_balance,
+            last_transaction_at = NOW(),
+            updated_at = NOW()
+        WHERE id = v_customer_ledger_account_id;
+    END IF;
+
+    -- 11. Insert Ledger Transaction (Credit)
+    v_ledger_txn_id := gen_random_uuid();
+    INSERT INTO ledger_transactions (
+        id, organization_id, center_id, customer_id, transaction_type,
+        direction, amount, balance_after, reference_entity, reference_id,
+        description, idempotency_key, created_by, created_at
+    ) VALUES (
+        v_ledger_txn_id, v_center.organization_id, v_session.center_id, v_session.customer_id, 'MILK_COLLECTION_CREDIT',
+        'CREDIT', v_total_amount, v_new_balance, 'MILK_COLLECTION', v_collection_id,
+        'Milk Collection ' || v_session.selected_milk_category || ': ' || p_net_weight || ' ' || p_measurement_unit || ' @ Rs ' || v_rate_per_unit,
+        v_idempotency_key, p_operator_id, NOW()
+    );
+
+    -- 12. Insert Balanced Double-Entry Journal Entries
+    INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+    VALUES (v_ledger_txn_id, v_session.center_id, 'MILK_PURCHASE_EXPENSE', 'DEBIT', v_total_amount);
+
+    INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+    VALUES (v_ledger_txn_id, v_customer_ledger_account_id, 'CUSTOMER_PAYABLE', 'CREDIT', v_total_amount);
+
+    -- 13. Update Collection Session state to COMPLETED
+    UPDATE collection_sessions
+    SET session_state = 'COMPLETED',
+        completed_at = NOW()
+    WHERE id = p_session_id;
+
+    -- 14. Create Sync Event & Audit Log
+    v_receipt_number := 'RCP-' || UPPER(SUBSTRING(v_collection_id::text, 1, 8));
+
+    INSERT INTO sync_events (organization_id, center_id, entity_type, entity_id, action, payload)
+    VALUES (
+        v_center.organization_id,
+        v_session.center_id,
+        'MILK_COLLECTION',
+        v_collection_id,
+        'INSERT',
+        jsonb_build_object(
+            'collectionId', v_collection_id,
+            'sessionId', p_session_id,
+            'customerId', v_session.customer_id,
+            'totalAmount', v_total_amount,
+            'receiptNumber', v_receipt_number,
+            'idempotencyKey', v_idempotency_key
+        )
+    );
+
+    INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
+    VALUES (
+        v_center.organization_id,
+        v_session.center_id,
+        p_operator_id,
+        'MILK_COLLECTION_COMPLETED',
+        'MILK_COLLECTION',
+        v_collection_id,
+        jsonb_build_object(
+            'netWeight', p_net_weight,
+            'fatPercentage', p_fat_percentage,
+            'snfPercentage', p_snf_percentage,
+            'rate', v_rate_per_unit,
+            'amount', v_total_amount,
+            'balanceAfter', v_new_balance
+        )
+    );
+
+    SELECT jsonb_build_object(
+        'collectionId', v_collection_id,
+        'sessionId', p_session_id,
+        'centerId', v_session.center_id,
+        'centerName', v_center.name,
+        'centerCode', v_center.code,
+        'customerId', v_session.customer_id,
+        'customerName', v_customer.full_name,
+        'farmerCode', v_customer.farmer_code,
+        'businessDate', v_session.business_date,
+        'shiftType', v_session.shift_type,
+        'milkCategory', v_session.selected_milk_category,
+        'netWeight', p_net_weight,
+        'measurementUnit', p_measurement_unit,
+        'fatPercentage', p_fat_percentage,
+        'snfPercentage', p_snf_percentage,
+        'rateChartVersionId', v_rate_chart_version_id,
+        'appliedRatePerUnit', v_rate_per_unit,
+        'totalAmount', v_total_amount,
+        'previousBalance', v_prev_balance,
+        'newBalance', v_new_balance,
+        'transactionStatus', 'COMPLETED',
+        'clientIntakeUuid', v_intake_uuid,
+        'idempotencyKey', v_idempotency_key,
+        'ledgerTransactionId', v_ledger_txn_id,
+        'receiptNumber', v_receipt_number,
+        'isIdempotentReplay', FALSE,
+        'completedAt', NOW()
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public;
+
+ALTER FUNCTION public.complete_milk_collection_session(UUID, UUID, VARCHAR, NUMERIC, NUMERIC, NUMERIC, VARCHAR, VARCHAR, UUID, VARCHAR) OWNER TO postgres;
+GRANT EXECUTE ON FUNCTION public.complete_milk_collection_session(UUID, UUID, VARCHAR, NUMERIC, NUMERIC, NUMERIC, VARCHAR, VARCHAR, UUID, VARCHAR) TO authenticated, service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('046', '046_complete_milk_collection_session_organization_id.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 047_advance_response_contract_balanceAfter.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 047: ADVANCE RESPONSE CONTRACT — ADD balanceAfter ALIAS
+-- ==============================================================================
+-- Target: TENANT_OPERATIONAL
+-- Reason: post_customer_advance() returns 'newBalance' for new execution but
+--         'balanceAfter' for idempotent replay. The test suite (and all API
+--         consumers documented in RESTART-03.5) reads data.balanceAfter.
+--         This additive patch makes the new-execution path also return
+--         'balanceAfter' (alias of 'newBalance'), while keeping 'newBalance'
+--         as a backwards-compatible field.
+--         Migration 019 is already applied and must NOT be edited in place.
+-- ==============================================================================
+
+-- Re-create post_customer_advance with consistent balanceAfter field on both
+-- new-execution and idempotent-replay paths.
+CREATE OR REPLACE FUNCTION public.post_customer_advance(
+    p_customer_id UUID,
+    p_center_id UUID,
+    p_actor_id UUID,
+    p_amount NUMERIC(10,2),
+    p_reason TEXT,
+    p_recovery_type VARCHAR(30) DEFAULT 'MONTHLY_BILL_DEDUCTION',
+    p_idempotency_key VARCHAR(128) DEFAULT NULL,
+    p_advance_date DATE DEFAULT CURRENT_DATE
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_customer RECORD;
+    v_center RECORD;
+    v_actor RECORD;
+    v_existing_txn RECORD;
+    v_ledger_account RECORD;
+    v_prev_balance NUMERIC(12,2);
+    v_new_balance NUMERIC(12,2);
+    v_advance_id UUID;
+    v_advance_date DATE;
+    v_ledger_txn_id UUID;
+    v_idempotency_key VARCHAR(128);
+    v_result JSONB;
+BEGIN
+    v_advance_date := COALESCE(p_advance_date, CURRENT_DATE);
+    v_idempotency_key := COALESCE(p_idempotency_key, 'ADV-' || p_customer_id::text || '-' || CURRENT_DATE::text || '-' || ROUND(p_amount, 2)::text);
+
+    -- 1. Idempotency check: Return existing transaction if duplicate.
+    --    Returns BOTH balanceAfter AND newBalance for consistency.
+    SELECT lt.*, ca.id AS advance_id, ca.status AS advance_status
+    INTO v_existing_txn
+    FROM ledger_transactions lt
+    JOIN customer_advances ca ON ca.id = lt.reference_id
+    WHERE lt.idempotency_key = v_idempotency_key;
+
+    IF v_existing_txn.id IS NOT NULL THEN
+        SELECT jsonb_build_object(
+            'advanceId', v_existing_txn.advance_id,
+            'ledgerTransactionId', v_existing_txn.id,
+            'customerId', v_existing_txn.customer_id,
+            'centerId', v_existing_txn.center_id,
+            'principalAmount', v_existing_txn.amount,
+            'balanceAfter', v_existing_txn.balance_after,
+            'newBalance', v_existing_txn.balance_after,
+            'status', v_existing_txn.advance_status,
+            'isIdempotentReplay', TRUE,
+            'createdAt', v_existing_txn.created_at
+        ) INTO v_result;
+        RETURN v_result;
+    END IF;
+
+    -- 2. Validation
+    IF p_amount <= 0.00 THEN
+        RAISE EXCEPTION 'Advance amount must be strictly greater than 0.00' USING ERRCODE = '22003';
+    END IF;
+
+    IF p_reason IS NULL OR LENGTH(TRIM(p_reason)) < 3 THEN
+        RAISE EXCEPTION 'A valid advance reason is mandatory (minimum 3 characters)' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO v_customer FROM customers WHERE id = p_customer_id;
+    IF v_customer.id IS NULL OR v_customer.is_deleted = TRUE OR v_customer.status <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'Customer % is not active or has been soft-deleted', p_customer_id USING ERRCODE = '22000';
+    END IF;
+
+    SELECT * INTO v_center FROM dairy_centers WHERE id = p_center_id;
+    IF v_center.id IS NULL OR v_center.status <> 'ACTIVE' THEN
+        RAISE EXCEPTION 'Center % is not active', p_center_id USING ERRCODE = '22000';
+    END IF;
+
+    IF v_customer.organization_id <> v_center.organization_id THEN
+        RAISE EXCEPTION 'Cross-organization advance disbursement is strictly prohibited' USING ERRCODE = '22000';
+    END IF;
+
+    SELECT * INTO v_actor FROM users WHERE id = p_actor_id;
+    IF v_actor.id IS NULL THEN
+        RAISE EXCEPTION 'Actor % does not exist', p_actor_id USING ERRCODE = 'P0002';
+    END IF;
+
+    -- 3. Lock Customer Ledger Account with FOR UPDATE
+    SELECT * INTO v_ledger_account 
+    FROM customer_ledger_accounts 
+    WHERE customer_id = p_customer_id 
+    FOR UPDATE;
+
+    IF v_ledger_account.id IS NULL THEN
+        v_prev_balance := 0.00;
+        v_new_balance := 0.00 - p_amount;
+        INSERT INTO customer_ledger_accounts (
+            customer_id, organization_id, currency, current_balance, last_transaction_at, updated_at
+        ) VALUES (
+            p_customer_id, v_center.organization_id, 'INR', v_new_balance, NOW(), NOW()
+        ) RETURNING * INTO v_ledger_account;
+    ELSE
+        v_prev_balance := v_ledger_account.current_balance;
+        v_new_balance := v_prev_balance - p_amount; -- DEBIT decreases dairy liability to customer
+        UPDATE customer_ledger_accounts
+        SET current_balance = v_new_balance,
+            last_transaction_at = NOW(),
+            updated_at = NOW()
+        WHERE id = v_ledger_account.id;
+    END IF;
+
+    -- 4. Insert Customer Advance
+    v_advance_id := gen_random_uuid();
+    INSERT INTO customer_advances (
+        id, customer_id, center_id, advance_date, principal_amount,
+        requested_amount, approved_amount, reason, recovery_type,
+        total_recovered_amount, outstanding_amount, status,
+        approved_by, approved_at, disbursed_by, disbursed_at
+    ) VALUES (
+        v_advance_id, p_customer_id, p_center_id, v_advance_date, p_amount,
+        p_amount, p_amount, p_reason, p_recovery_type,
+        0.00, p_amount, 'ACTIVE',
+        p_actor_id, NOW(), p_actor_id, NOW()
+    );
+
+    -- 5. Insert Ledger Transaction (Debit)
+    v_ledger_txn_id := gen_random_uuid();
+    INSERT INTO ledger_transactions (
+        id, organization_id, center_id, customer_id, transaction_type,
+        direction, amount, balance_after, reference_entity, reference_id,
+        description, idempotency_key, created_by, created_at
+    ) VALUES (
+        v_ledger_txn_id, v_center.organization_id, p_center_id, p_customer_id, 'CUSTOMER_ADVANCE_DEBIT',
+        'DEBIT', p_amount, v_new_balance, 'CUSTOMER_ADVANCE', v_advance_id,
+        'Customer Advance: ' || p_reason, v_idempotency_key, p_actor_id, NOW()
+    );
+
+    -- 6. Insert Balanced Double-Entry Journal Entries
+    -- Entry 1: Debit Customer Payable (Liability decreases)
+    INSERT INTO ledger_entries (
+        transaction_id, account_id, account_type, entry_type, amount
+    ) VALUES (
+        v_ledger_txn_id, v_ledger_account.id, 'CUSTOMER_PAYABLE', 'DEBIT', p_amount
+    );
+
+    -- Entry 2: Credit Cash/Bank (Asset decreases)
+    INSERT INTO ledger_entries (
+        transaction_id, account_id, account_type, entry_type, amount
+    ) VALUES (
+        v_ledger_txn_id, p_center_id, 'CASH_BANK', 'CREDIT', p_amount
+    );
+
+    -- 7. Audit Log
+    INSERT INTO audit_logs (
+        organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+    ) VALUES (
+        v_center.organization_id, p_center_id, p_actor_id, 'CUSTOMER_ADVANCE_DISBURSED',
+        'CUSTOMER_ADVANCE', v_advance_id,
+        jsonb_build_object(
+            'amount', p_amount,
+            'previousBalance', v_prev_balance,
+            'newBalance', v_new_balance,
+            'reason', p_reason
+        )
+    );
+
+    -- 8. Return Receipt
+    -- BOTH 'balanceAfter' and 'newBalance' are returned for a stable contract:
+    --   • 'balanceAfter'  — authoritative field, always present (new execution + replay)
+    --   • 'newBalance'    — backwards-compatible alias kept for existing consumers
+    SELECT jsonb_build_object(
+        'advanceId', v_advance_id,
+        'ledgerTransactionId', v_ledger_txn_id,
+        'customerId', p_customer_id,
+        'customerName', v_customer.full_name,
+        'farmerCode', v_customer.farmer_code,
+        'centerId', p_center_id,
+        'principalAmount', p_amount,
+        'outstandingAmount', p_amount,
+        'recoveredAmount', 0.00,
+        'previousBalance', v_prev_balance,
+        'newBalance', v_new_balance,
+        'balanceAfter', v_new_balance,
+        'reason', p_reason,
+        'status', 'ACTIVE',
+        'recoveryType', p_recovery_type,
+        'disbursedBy', p_actor_id,
+        'receiptNumber', 'ADV-' || UPPER(SUBSTRING(v_advance_id::text, 1, 8)),
+        'isIdempotentReplay', FALSE,
+        'disbursedAt', NOW()
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public;
+
+ALTER FUNCTION public.post_customer_advance(UUID, UUID, UUID, NUMERIC, TEXT, VARCHAR, VARCHAR, DATE) OWNER TO postgres;
+GRANT EXECUTE ON FUNCTION public.post_customer_advance(UUID, UUID, UUID, NUMERIC, TEXT, VARCHAR, VARCHAR, DATE) TO authenticated, service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('047', '047_advance_response_contract_balanceAfter.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 048_union_bank_reconciliation_idempotency_hardening.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 048: UNION BANK RECONCILIATION IDEMPOTENCY & TENANT RLS HARDENING
+-- (DF-022 / RESTART-10)
+-- ==============================================================================
+
+-- 1. Allow 'REVERSED' status on payment_batch_items for Reverse MIS compensations
+ALTER TABLE payment_batch_items DROP CONSTRAINT IF EXISTS chk_batch_item_status;
+ALTER TABLE payment_batch_items ADD CONSTRAINT chk_batch_item_status CHECK (status IN (
+    'PENDING', 'CALCULATED', 'APPROVED', 'SUBMITTED', 'SUBMITTED_TO_BANK',
+    'PROCESSING', 'SETTLED', 'PAID', 'FAILED', 'REVERSED', 'UNKNOWN', 'CANCELLED', 'RECONCILED'
+));
+
+-- 2. Durable idempotency key on payment_adjustments for exact replay vs conflict checks
+ALTER TABLE payment_adjustments ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_adjustments_org_idempotency
+    ON payment_adjustments(organization_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+-- 2b. Durable idempotency key on bank_submissions & tenant webhook event uniqueness (DF-022)
+ALTER TABLE bank_submissions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bank_submissions_org_idempotency
+    ON bank_submissions(organization_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recon_org_external_event
+    ON payment_reconciliation_records(organization_id, external_event_id)
+    WHERE external_event_id IS NOT NULL;
+
+-- 2c. Per-dairy optional authorized corporate debit account metadata (DF-024 fail-closed support)
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_encrypted TEXT;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS bank_debit_account_mask VARCHAR(30);
+
+-- 3. Prevent duplicate MATCHED reconciliation records for the same payout, action & bank ref
+--    (Preserves DUPLICATE_REFERENCE audit rows where matched_payout_id IS NULL)
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recon_org_payout_action_ref_matched
+    ON payment_reconciliation_records(
+        organization_id,
+        matched_payout_id,
+        resolution_action,
+        external_reference
+    )
+    WHERE reconciliation_status = 'MATCHED'
+      AND matched_payout_id IS NOT NULL
+      AND resolution_action IS NOT NULL
+      AND external_reference IS NOT NULL;
+
+-- 4. Harden fail_customer_payout for idempotency and reversal safety
+CREATE OR REPLACE FUNCTION public.fail_customer_payout(
+    p_payout_id UUID,
+    p_actor_id UUID,
+    p_failure_reason TEXT
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_payout RECORD;
+    v_result JSONB;
+BEGIN
+    SELECT * INTO v_payout
+    FROM customer_payouts
+    WHERE id = p_payout_id
+    FOR UPDATE;
+
+    IF v_payout.id IS NULL THEN
+        RAISE EXCEPTION 'Payout % does not exist', p_payout_id USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_payout.status = 'SETTLED' THEN
+        RAISE EXCEPTION 'CANNOT_FAIL_SETTLED_PAYOUT: Payout is already settled; use reversal instead' USING ERRCODE = '22000';
+    END IF;
+
+    IF v_payout.status = 'REVERSED' THEN
+        RAISE EXCEPTION 'CANNOT_FAIL_REVERSED_PAYOUT: Payout is already reversed' USING ERRCODE = '22000';
+    END IF;
+
+    -- Idempotent replay: do not increment batch failure aggregates a second time
+    IF v_payout.status = 'FAILED' THEN
+        SELECT jsonb_build_object(
+            'payoutId', p_payout_id,
+            'status', 'FAILED',
+            'failureReason', COALESCE(v_payout.failure_reason, p_failure_reason),
+            'failedAt', v_payout.failed_at,
+            'isIdempotentReplay', TRUE
+        ) INTO v_result;
+        RETURN v_result;
+    END IF;
+
+    UPDATE customer_payouts
+    SET status = 'FAILED',
+        failed_at = NOW(),
+        failure_reason = p_failure_reason,
+        updated_at = NOW()
+    WHERE id = p_payout_id;
+
+    IF v_payout.batch_id IS NOT NULL THEN
+        UPDATE payment_batch_items
+        SET status = 'FAILED',
+            failure_reason = p_failure_reason,
+            updated_at = NOW()
+        WHERE batch_id = v_payout.batch_id AND payout_id = p_payout_id;
+
+        UPDATE payment_batches
+        SET failed_count = failed_count + 1,
+            failed_amount = failed_amount + v_payout.amount,
+            pending_count = GREATEST(0, pending_count - 1),
+            pending_amount = GREATEST(0.00, pending_amount - v_payout.amount),
+            updated_at = NOW()
+        WHERE id = v_payout.batch_id;
+    END IF;
+
+    SELECT jsonb_build_object(
+        'payoutId', p_payout_id,
+        'status', 'FAILED',
+        'failureReason', p_failure_reason,
+        'failedAt', NOW(),
+        'isIdempotentReplay', FALSE
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public;
+
+-- 5. Harden reverse_customer_payout for replay idempotency, conflict detection & batch item update
+CREATE OR REPLACE FUNCTION public.reverse_customer_payout(
+    p_payout_id UUID,
+    p_actor_id UUID,
+    p_reason TEXT,
+    p_idempotency_key VARCHAR(128)
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_payout RECORD;
+    v_ledger_account RECORD;
+    v_existing_txn RECORD;
+    v_existing_adj RECORD;
+    v_stored_key VARCHAR(128);
+    v_prev_balance NUMERIC(12,2);
+    v_new_balance NUMERIC(12,2);
+    v_ledger_txn_id UUID;
+    v_result JSONB;
+BEGIN
+    SELECT * INTO v_payout
+    FROM customer_payouts
+    WHERE id = p_payout_id
+    FOR UPDATE;
+
+    IF v_payout.id IS NULL THEN
+        RAISE EXCEPTION 'Payout % does not exist', p_payout_id USING ERRCODE = 'P0002';
+    END IF;
+
+    -- Handle already-REVERSED payouts BEFORE checking <> 'SETTLED'
+    IF v_payout.status = 'REVERSED' THEN
+        SELECT id, idempotency_key, balance_after, created_at
+        INTO v_existing_txn
+        FROM ledger_transactions
+        WHERE reference_entity = 'CUSTOMER_PAYMENT'
+          AND reference_id = v_payout.id
+          AND transaction_type = 'PAYOUT_REVERSAL_CREDIT'
+        ORDER BY created_at DESC
+        LIMIT 1;
+
+        SELECT id, idempotency_key, reason, created_at
+        INTO v_existing_adj
+        FROM payment_adjustments
+        WHERE payout_id = v_payout.id
+          AND adjustment_type = 'REVERSAL_CREDIT'
+        ORDER BY created_at DESC
+        LIMIT 1;
+
+        v_stored_key := COALESCE(v_existing_adj.idempotency_key, v_existing_txn.idempotency_key);
+
+        IF p_idempotency_key IS NOT NULL
+           AND v_stored_key IS NOT NULL
+           AND v_stored_key <> p_idempotency_key THEN
+            RAISE EXCEPTION 'CONFLICTING_REVERSAL_REFERENCE: Payout % is already reversed under key %',
+                p_payout_id, v_stored_key USING ERRCODE = '22000';
+        END IF;
+
+        SELECT current_balance INTO v_new_balance
+        FROM customer_ledger_accounts
+        WHERE customer_id = v_payout.customer_id;
+
+        SELECT jsonb_build_object(
+            'payoutId', p_payout_id,
+            'status', 'REVERSED',
+            'reversalReason', COALESCE(v_existing_adj.reason, p_reason),
+            'ledgerTransactionId', v_existing_txn.id,
+            'customerBalanceAfter', COALESCE(v_new_balance, v_existing_txn.balance_after, 0.00),
+            'reversedAt', COALESCE(v_existing_txn.created_at, v_payout.updated_at),
+            'isIdempotentReplay', TRUE
+        ) INTO v_result;
+
+        RETURN v_result;
+    END IF;
+
+    IF v_payout.status <> 'SETTLED' THEN
+        RAISE EXCEPTION 'Only SETTLED payouts can be reversed (current: %)', v_payout.status USING ERRCODE = '22000';
+    END IF;
+
+    -- Fetch customer ledger account FOR UPDATE
+    SELECT * INTO v_ledger_account
+    FROM customer_ledger_accounts
+    WHERE customer_id = v_payout.customer_id
+    FOR UPDATE;
+
+    IF v_ledger_account.id IS NULL THEN
+        RAISE EXCEPTION 'LEDGER_ACCOUNT_NOT_FOUND: Customer ledger account missing for customer %',
+            v_payout.customer_id USING ERRCODE = 'P0002';
+    END IF;
+
+    v_prev_balance := v_ledger_account.current_balance;
+    v_new_balance := v_prev_balance + v_payout.amount; -- Restore farmer payable liability
+
+    -- Update running balance
+    UPDATE customer_ledger_accounts
+    SET current_balance = v_new_balance,
+        last_transaction_at = NOW(),
+        updated_at = NOW()
+    WHERE id = v_ledger_account.id;
+
+    -- Insert Reversal Ledger Transaction
+    v_ledger_txn_id := gen_random_uuid();
+    INSERT INTO ledger_transactions (
+        id,
+        organization_id,
+        center_id,
+        customer_id,
+        transaction_type,
+        direction,
+        amount,
+        balance_after,
+        reference_entity,
+        reference_id,
+        description,
+        idempotency_key,
+        created_by,
+        created_at
+    ) VALUES (
+        v_ledger_txn_id,
+        v_payout.organization_id,
+        v_payout.center_id,
+        v_payout.customer_id,
+        'PAYOUT_REVERSAL_CREDIT',
+        'CREDIT',
+        v_payout.amount,
+        v_new_balance,
+        'CUSTOMER_PAYMENT',
+        v_payout.id,
+        'Reversal of payout ' || v_payout.id || ': ' || p_reason,
+        p_idempotency_key,
+        p_actor_id,
+        NOW()
+    );
+
+    -- Insert Balanced Journal Entries
+    INSERT INTO ledger_entries (
+        transaction_id, account_id, account_type, entry_type, amount
+    ) VALUES (
+        v_ledger_txn_id, v_payout.center_id, 'CASH_BANK', 'DEBIT', v_payout.amount
+    );
+
+    INSERT INTO ledger_entries (
+        transaction_id, account_id, account_type, entry_type, amount
+    ) VALUES (
+        v_ledger_txn_id, v_ledger_account.id, 'CUSTOMER_PAYABLE', 'CREDIT', v_payout.amount
+    );
+
+    -- Insert payment adjustment record
+    INSERT INTO payment_adjustments (
+        organization_id,
+        center_id,
+        customer_id,
+        payout_id,
+        adjustment_type,
+        amount,
+        reason,
+        idempotency_key,
+        approved_by,
+        ledger_transaction_id
+    ) VALUES (
+        v_payout.organization_id,
+        v_payout.center_id,
+        v_payout.customer_id,
+        v_payout.id,
+        'REVERSAL_CREDIT',
+        v_payout.amount,
+        p_reason,
+        p_idempotency_key,
+        p_actor_id,
+        v_ledger_txn_id
+    );
+
+    -- Mark payout REVERSED
+    UPDATE customer_payouts
+    SET status = 'REVERSED',
+        failure_reason = p_reason,
+        updated_at = NOW()
+    WHERE id = p_payout_id;
+
+    -- Keep batch item synchronized if attached to a payment batch
+    IF v_payout.batch_id IS NOT NULL THEN
+        UPDATE payment_batch_items
+        SET status = 'REVERSED',
+            failure_reason = p_reason,
+            updated_at = NOW()
+        WHERE batch_id = v_payout.batch_id AND payout_id = p_payout_id;
+    END IF;
+
+    SELECT jsonb_build_object(
+        'payoutId', p_payout_id,
+        'status', 'REVERSED',
+        'reversalReason', p_reason,
+        'ledgerTransactionId', v_ledger_txn_id,
+        'customerBalanceAfter', v_new_balance,
+        'reversedAt', NOW(),
+        'isIdempotentReplay', FALSE
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public;
+
+GRANT EXECUTE ON FUNCTION public.fail_customer_payout TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.reverse_customer_payout TO authenticated, service_role;
+
+-- 6. Tenant database transaction-local session RLS helper & policies
+--    Only applies when Supabase request.jwt.claims is absent (direct TenantDatabaseManager connections).
+CREATE OR REPLACE FUNCTION public.current_app_org_id()
+RETURNS UUID AS $$
+DECLARE
+    v_jwt TEXT;
+    v_org TEXT;
+BEGIN
+    v_jwt := NULLIF(pg_catalog.current_setting('request.jwt.claims', true), '');
+    IF v_jwt IS NOT NULL THEN
+        RETURN NULL;
+    END IF;
+
+    v_org := NULLIF(pg_catalog.current_setting('app.current_organization_id', true), '');
+    IF v_org IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_org ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+        RETURN v_org::UUID;
+    END IF;
+
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql
+STABLE
+SET search_path = pg_catalog, public;
+
+GRANT EXECUTE ON FUNCTION public.current_app_org_id() TO PUBLIC;
+
+ALTER TABLE beneficiary_audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bank_submissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE payment_settlement_snapshots ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS service_role_beneficiary_audit_logs ON beneficiary_audit_logs;
+CREATE POLICY service_role_beneficiary_audit_logs ON beneficiary_audit_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS service_role_bank_submissions ON bank_submissions;
+CREATE POLICY service_role_bank_submissions ON bank_submissions FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS service_role_payment_settlement_snapshots ON payment_settlement_snapshots;
+CREATE POLICY service_role_payment_settlement_snapshots ON payment_settlement_snapshots FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS tenant_session_organizations ON organizations;
+CREATE POLICY tenant_session_organizations ON organizations
+    FOR ALL TO PUBLIC
+    USING (id = public.current_app_org_id())
+    WITH CHECK (id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_dairy_centers ON dairy_centers;
+CREATE POLICY tenant_session_dairy_centers ON dairy_centers
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_customers ON customers;
+CREATE POLICY tenant_session_customers ON customers
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_customer_ledger_accounts ON customer_ledger_accounts;
+CREATE POLICY tenant_session_customer_ledger_accounts ON customer_ledger_accounts
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_ledger_transactions ON ledger_transactions;
+CREATE POLICY tenant_session_ledger_transactions ON ledger_transactions
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_ledger_entries ON ledger_entries;
+CREATE POLICY tenant_session_ledger_entries ON ledger_entries
+    FOR ALL TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1 FROM ledger_transactions lt
+            WHERE lt.id = ledger_entries.transaction_id
+              AND lt.organization_id = public.current_app_org_id()
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM ledger_transactions lt
+            WHERE lt.id = ledger_entries.transaction_id
+              AND lt.organization_id = public.current_app_org_id()
+        )
+    );
+
+DROP POLICY IF EXISTS tenant_session_customer_payouts ON customer_payouts;
+CREATE POLICY tenant_session_customer_payouts ON customer_payouts
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_customer_receipts ON customer_receipts;
+CREATE POLICY tenant_session_customer_receipts ON customer_receipts
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_milk_collections ON milk_collections;
+CREATE POLICY tenant_session_milk_collections ON milk_collections
+    FOR ALL TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1 FROM dairy_centers dc
+            WHERE dc.id = milk_collections.center_id
+              AND dc.organization_id = public.current_app_org_id()
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM dairy_centers dc
+            WHERE dc.id = milk_collections.center_id
+              AND dc.organization_id = public.current_app_org_id()
+        )
+    );
+
+DROP POLICY IF EXISTS tenant_session_payment_batches ON payment_batches;
+CREATE POLICY tenant_session_payment_batches ON payment_batches
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_payment_batch_items ON payment_batch_items;
+CREATE POLICY tenant_session_payment_batch_items ON payment_batch_items
+    FOR ALL TO PUBLIC
+    USING (
+        EXISTS (
+            SELECT 1 FROM payment_batches pb
+            WHERE pb.id = payment_batch_items.batch_id
+              AND pb.organization_id = public.current_app_org_id()
+        )
+    )
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM payment_batches pb
+            WHERE pb.id = payment_batch_items.batch_id
+              AND pb.organization_id = public.current_app_org_id()
+        )
+    );
+
+DROP POLICY IF EXISTS tenant_session_payment_recon_records ON payment_reconciliation_records;
+CREATE POLICY tenant_session_payment_recon_records ON payment_reconciliation_records
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_payment_adjustments ON payment_adjustments;
+CREATE POLICY tenant_session_payment_adjustments ON payment_adjustments
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_payment_approvals ON payment_approvals;
+CREATE POLICY tenant_session_payment_approvals ON payment_approvals
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_bank_submissions ON bank_submissions;
+CREATE POLICY tenant_session_bank_submissions ON bank_submissions
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_payment_settlement_snapshots ON payment_settlement_snapshots;
+CREATE POLICY tenant_session_payment_settlement_snapshots ON payment_settlement_snapshots
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_beneficiary_audit_logs ON beneficiary_audit_logs;
+CREATE POLICY tenant_session_beneficiary_audit_logs ON beneficiary_audit_logs
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_sync_events ON sync_events;
+CREATE POLICY tenant_session_sync_events ON sync_events
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+DROP POLICY IF EXISTS tenant_session_audit_logs ON audit_logs;
+CREATE POLICY tenant_session_audit_logs ON audit_logs
+    FOR ALL TO PUBLIC
+    USING (organization_id = public.current_app_org_id())
+    WITH CHECK (organization_id = public.current_app_org_id());
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('048', '048_union_bank_reconciliation_idempotency_hardening.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 049_customer_beneficiary_bank_encryption_and_mask.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 049: CUSTOMER BENEFICIARY BANK SCHEMA, ENCRYPTION CAPACITY & MASK
+-- TARGET: TENANT_OPERATIONAL (RESTART-10.4 / DF-022 / DF-024)
+-- ==============================================================================
+-- Preserves all historical customer rows and bank values without truncation,
+-- table drops, or exposing raw beneficiary account numbers.
+-- ==============================================================================
+
+-- 1. Widen customers.bank_account_number from VARCHAR(50) to TEXT so AES-256-GCM
+--    envelope ciphertext (iv:authTag:ciphertext, ~76-94+ chars) fits without truncation.
+ALTER TABLE public.customers
+    ALTER COLUMN bank_account_number TYPE TEXT;
+
+-- 2. Add customer-level masked bank account storage column.
+ALTER TABLE public.customers
+    ADD COLUMN IF NOT EXISTS bank_account_mask VARCHAR(30);
+
+-- 3. Backfill bank_account_mask ONLY for recognizable legacy numeric plaintext accounts
+--    (strictly 9-18 ASCII digits, not all zeroes). Ciphertext (iv:authTag:ciphertext) and
+--    malformed/ambiguous values are intentionally skipped and never tail-sliced.
+UPDATE public.customers
+SET bank_account_mask = 'XXXX-XXXX-' || RIGHT(BTRIM(bank_account_number), 4)
+WHERE (bank_account_mask IS NULL OR BTRIM(bank_account_mask) = '')
+  AND bank_account_number IS NOT NULL
+  AND BTRIM(bank_account_number) ~ '^[0-9]{9,18}$'
+  AND BTRIM(bank_account_number) !~ '^0+$';
+
+-- 4. Update public.create_customer_payout(...) using the exact existing 12-arg signature.
+--    Preserves all financial invariants and return contract fields from migrations 021/026,
+--    deriving payout bank_account_mask solely from v_customer.bank_account_mask rather than
+--    RIGHT(v_customer.bank_account_number, 4) (which is unsafe on AES ciphertext).
+CREATE OR REPLACE FUNCTION public.create_customer_payout(
+    p_organization_id UUID,
+    p_center_id UUID,
+    p_customer_id UUID,
+    p_amount NUMERIC(12,2),
+    p_payment_method VARCHAR(30),
+    p_reference_number VARCHAR(100),
+    p_source_transaction_type VARCHAR(50),
+    p_source_transaction_id UUID,
+    p_idempotency_key VARCHAR(128),
+    p_allow_overpayment_advance BOOLEAN,
+    p_notes TEXT,
+    p_created_by UUID
+)
+RETURNS JSONB AS $$
+DECLARE
+    v_customer RECORD;
+    v_ledger_account RECORD;
+    v_payout_id UUID;
+    v_existing_payout RECORD;
+    v_eligible_balance NUMERIC(12,2);
+    v_mask VARCHAR(30);
+    v_result JSONB;
+BEGIN
+    -- 1. Idempotency Check
+    SELECT * INTO v_existing_payout
+    FROM customer_payouts
+    WHERE idempotency_key = p_idempotency_key;
+
+    IF v_existing_payout.id IS NOT NULL THEN
+        SELECT jsonb_build_object(
+            'payoutId', v_existing_payout.id,
+            'organizationId', v_existing_payout.organization_id,
+            'centerId', v_existing_payout.center_id,
+            'customerId', v_existing_payout.customer_id,
+            'amount', v_existing_payout.amount,
+            'currency', v_existing_payout.currency,
+            'paymentMethod', v_existing_payout.payment_method,
+            'status', v_existing_payout.status,
+            'referenceNumber', v_existing_payout.reference_number,
+            'bankAccountMask', v_existing_payout.bank_account_mask,
+            'idempotencyKey', v_existing_payout.idempotency_key,
+            'isIdempotentReplay', TRUE
+        ) INTO v_result;
+        RETURN v_result;
+    END IF;
+
+    -- 2. Verify Customer (organization ownership + deletion protection)
+    SELECT * INTO v_customer
+    FROM customers
+    WHERE id = p_customer_id AND organization_id = p_organization_id;
+
+    IF v_customer.id IS NULL THEN
+        RAISE EXCEPTION 'Customer % does not exist in organization %', p_customer_id, p_organization_id USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_customer.is_deleted = TRUE THEN
+        RAISE EXCEPTION 'Customer % is deleted and cannot receive payouts', p_customer_id USING ERRCODE = '22000';
+    END IF;
+
+    -- 3. Check Customer Ledger Balance with Row Locking for Concurrency Safety
+    INSERT INTO customer_ledger_accounts (customer_id, organization_id, currency, current_balance)
+    VALUES (p_customer_id, p_organization_id, 'INR', 0.00)
+    ON CONFLICT (customer_id) DO NOTHING;
+
+    SELECT * INTO v_ledger_account
+    FROM customer_ledger_accounts
+    WHERE customer_id = p_customer_id
+    FOR UPDATE;
+
+    v_eligible_balance := COALESCE(v_ledger_account.current_balance, 0.00);
+
+    -- 4. Overpayment Protection
+    IF p_allow_overpayment_advance = FALSE AND p_amount > v_eligible_balance THEN
+        RAISE EXCEPTION 'OVERPAYMENT_NOT_PERMITTED: Payout amount % exceeds eligible payable balance %',
+            p_amount, v_eligible_balance USING ERRCODE = '22003';
+    END IF;
+
+    -- 5. Mask Bank Details: consume precomputed customer-level mask only (never slice ciphertext)
+    v_mask := NULLIF(BTRIM(v_customer.bank_account_mask), '');
+
+    v_payout_id := gen_random_uuid();
+
+    -- 6. Insert Payout in PENDING_APPROVAL status
+    INSERT INTO customer_payouts (
+        id,
+        organization_id,
+        center_id,
+        customer_id,
+        direction,
+        amount,
+        currency,
+        payment_method,
+        status,
+        reference_number,
+        source_transaction_type,
+        source_transaction_id,
+        idempotency_key,
+        bank_account_mask,
+        bank_ifsc,
+        recipient_name,
+        notes,
+        created_by,
+        created_at,
+        updated_at
+    ) VALUES (
+        v_payout_id,
+        p_organization_id,
+        p_center_id,
+        p_customer_id,
+        'DAIRY_PAYS_CUSTOMER',
+        p_amount,
+        'INR',
+        p_payment_method,
+        'PENDING_APPROVAL',
+        p_reference_number,
+        COALESCE(p_source_transaction_type, 'MANUAL_PAYOUT'),
+        p_source_transaction_id,
+        p_idempotency_key,
+        v_mask,
+        v_customer.bank_ifsc_code,
+        v_customer.full_name,
+        p_notes,
+        p_created_by,
+        NOW(),
+        NOW()
+    );
+
+    -- 7. Audit Log
+    INSERT INTO audit_logs (
+        organization_id,
+        center_id,
+        user_id,
+        action,
+        entity_type,
+        entity_id,
+        new_values
+    ) VALUES (
+        p_organization_id,
+        p_center_id,
+        p_created_by,
+        'PAYOUT_CREATED',
+        'CUSTOMER_PAYOUT',
+        v_payout_id,
+        jsonb_build_object('amount', p_amount, 'status', 'PENDING_APPROVAL', 'payment_method', p_payment_method)
+    );
+
+    -- 8. Return masked payout summary preserving both 021 and 026 contract fields
+    SELECT jsonb_build_object(
+        'payoutId', v_payout_id,
+        'organizationId', p_organization_id,
+        'centerId', p_center_id,
+        'customerId', p_customer_id,
+        'customerName', v_customer.full_name,
+        'farmerCode', v_customer.farmer_code,
+        'amount', p_amount,
+        'eligibleBalance', v_eligible_balance,
+        'remainingPayable', v_eligible_balance - p_amount,
+        'eligibleBalanceBefore', v_eligible_balance,
+        'eligibleBalanceAfter', v_eligible_balance - p_amount,
+        'currency', 'INR',
+        'paymentMethod', p_payment_method,
+        'status', 'PENDING_APPROVAL',
+        'referenceNumber', p_reference_number,
+        'sourceTransactionType', COALESCE(p_source_transaction_type, 'MANUAL_PAYOUT'),
+        'bankAccountMask', v_mask,
+        'idempotencyKey', p_idempotency_key,
+        'isIdempotentReplay', FALSE,
+        'createdAt', NOW()
+    ) INTO v_result;
+
+    RETURN v_result;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public;
+
+ALTER FUNCTION public.create_customer_payout(UUID, UUID, UUID, NUMERIC, VARCHAR, VARCHAR, VARCHAR, UUID, VARCHAR, BOOLEAN, TEXT, UUID) OWNER TO postgres;
+GRANT EXECUTE ON FUNCTION public.create_customer_payout(UUID, UUID, UUID, NUMERIC, VARCHAR, VARCHAR, VARCHAR, UUID, VARCHAR, BOOLEAN, TEXT, UUID) TO authenticated, service_role;
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('049', '049_customer_beneficiary_bank_encryption_and_mask.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 050_durable_otp_challenges_and_rate_limits.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 050: DURABLE OTP CHALLENGES & PURPOSE-SCOPED RATE LIMITS
+-- TARGET: CONTROL_PLANE (dfarm_central)
+-- ==============================================================================
+
+CREATE TABLE IF NOT EXISTS admin_otp_challenges (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    phone VARCHAR(30) NOT NULL,
+    purpose VARCHAR(50) NOT NULL DEFAULT 'ADMIN_LOGIN',
+    otp_hash VARCHAR(128) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    used_at TIMESTAMPTZ,
+    ip_address VARCHAR(50),
+    verified_invitation_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_otp_challenges_lookup
+    ON admin_otp_challenges (phone, purpose, is_used, expires_at DESC);
+
+CREATE TABLE IF NOT EXISTS customer_otp_challenges (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    phone VARCHAR(30) NOT NULL,
+    purpose VARCHAR(50) NOT NULL DEFAULT 'CUSTOMER_AUTH',
+    otp_hash VARCHAR(128) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    max_attempts INTEGER NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+    is_used BOOLEAN NOT NULL DEFAULT FALSE,
+    used_at TIMESTAMPTZ,
+    ip_address VARCHAR(50),
+    verified_invitation_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_customer_otp_challenges_lookup
+    ON customer_otp_challenges (phone, purpose, is_used, expires_at DESC);
+
+ALTER TABLE otp_rate_limits DROP CONSTRAINT IF EXISTS otp_rate_limits_pkey;
+ALTER TABLE otp_rate_limits ADD PRIMARY KEY (phone, purpose);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('050', '050_durable_otp_challenges_and_rate_limits.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 051_platform_operator_role_and_nullable_org.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 051: PLATFORM_OPERATOR ROLE & NULLABLE PLATFORM USER ORGANIZATION
+-- ==============================================================================
+-- Platform-scoped control-plane accounts (SUPER_ADMIN, PLATFORM_OPERATOR) do not
+-- belong to an individual dairy organization and must be persistable directly in
+-- PostgreSQL without synthetic organization bindings or constraint violations.
+
+ALTER TABLE users ALTER COLUMN organization_id DROP NOT NULL;
+
+ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_user_role;
+ALTER TABLE users ADD CONSTRAINT chk_user_role CHECK (role IN (
+    'SUPER_ADMIN', 'PLATFORM_OPERATOR', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN',
+    'CENTER_MANAGER', 'SUPERVISOR', 'COLLECTION_OPERATOR', 'ACCOUNTANT',
+    'INVENTORY_MANAGER', 'REGISTRATION_OFFICER', 'FARMER_CUSTOMER'
+));
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('051', '051_platform_operator_role_and_nullable_org.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 052_amc_policy_and_entitlement_rules.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 052: AMC POLICY, GRACE PERIOD, SUSPENSION & ENTITLEMENT AUDIT RULES
+-- ==============================================================================
+-- Target: CONTROL_PLANE (Control-plane SaaS AMC tables only)
+
+-- 1. Extend amc_plans with configurable grace period, renewal warning, and expiry policies
+ALTER TABLE amc_plans ADD COLUMN IF NOT EXISTS grace_period_days INTEGER NOT NULL DEFAULT 14;
+ALTER TABLE amc_plans ADD COLUMN IF NOT EXISTS renewal_warning_days INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE amc_plans ADD COLUMN IF NOT EXISTS collection_expiry_policy VARCHAR(40) NOT NULL DEFAULT 'ALLOW_WITH_WARNING';
+ALTER TABLE amc_plans ADD COLUMN IF NOT EXISTS dairy_admin_expiry_policy VARCHAR(40) NOT NULL DEFAULT 'ALLOW_WITH_WARNING';
+ALTER TABLE amc_plans ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE amc_plans DROP CONSTRAINT IF EXISTS chk_amc_plan_grace_days;
+ALTER TABLE amc_plans ADD CONSTRAINT chk_amc_plan_grace_days CHECK (grace_period_days >= 0 AND grace_period_days <= 365);
+
+ALTER TABLE amc_plans DROP CONSTRAINT IF EXISTS chk_amc_plan_warning_days;
+ALTER TABLE amc_plans ADD CONSTRAINT chk_amc_plan_warning_days CHECK (renewal_warning_days >= 0 AND renewal_warning_days <= 365);
+
+ALTER TABLE amc_plans DROP CONSTRAINT IF EXISTS chk_amc_plan_collection_policy;
+ALTER TABLE amc_plans ADD CONSTRAINT chk_amc_plan_collection_policy CHECK (
+    collection_expiry_policy IN ('ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK')
+);
+
+ALTER TABLE amc_plans DROP CONSTRAINT IF EXISTS chk_amc_plan_admin_policy;
+ALTER TABLE amc_plans ADD CONSTRAINT chk_amc_plan_admin_policy CHECK (
+    dairy_admin_expiry_policy IN ('ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK')
+);
+
+-- 2. Extend amc_subscriptions with GRACE_PERIOD, SUSPENDED, per-subscription policy overrides & closure metadata
+ALTER TABLE amc_subscriptions DROP CONSTRAINT IF EXISTS chk_amc_status;
+ALTER TABLE amc_subscriptions ADD CONSTRAINT chk_amc_status CHECK (
+    status IN ('PENDING_PAYMENT', 'ACTIVE', 'RENEWAL_DUE', 'GRACE_PERIOD', 'EXPIRED', 'REACTIVATED', 'CANCELLED', 'SUSPENDED')
+);
+
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS grace_period_days INTEGER;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS renewal_warning_days INTEGER;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS collection_expiry_policy VARCHAR(40);
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS dairy_admin_expiry_policy VARCHAR(40);
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS suspended_at TIMESTAMPTZ;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS suspended_reason TEXT;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS suspended_by UUID;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS closed_by UUID;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS closure_reason TEXT;
+ALTER TABLE amc_subscriptions ADD COLUMN IF NOT EXISTS notes TEXT;
+
+ALTER TABLE amc_subscriptions DROP CONSTRAINT IF EXISTS chk_amc_sub_collection_policy;
+ALTER TABLE amc_subscriptions ADD CONSTRAINT chk_amc_sub_collection_policy CHECK (
+    collection_expiry_policy IS NULL OR collection_expiry_policy IN ('ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK')
+);
+
+ALTER TABLE amc_subscriptions DROP CONSTRAINT IF EXISTS chk_amc_sub_admin_policy;
+ALTER TABLE amc_subscriptions ADD CONSTRAINT chk_amc_sub_admin_policy CHECK (
+    dairy_admin_expiry_policy IS NULL OR dairy_admin_expiry_policy IN ('ALLOW_WITH_WARNING', 'READ_ONLY', 'BLOCK')
+);
+
+-- 3. Immutable AMC policy & lifecycle audit history
+CREATE TABLE IF NOT EXISTS amc_policy_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    subscription_id UUID REFERENCES amc_subscriptions(id) ON DELETE SET NULL,
+    plan_id UUID REFERENCES amc_plans(id) ON DELETE SET NULL,
+    dairy_id UUID REFERENCES organizations(id) ON DELETE SET NULL,
+    action VARCHAR(60) NOT NULL,
+    previous_status VARCHAR(40),
+    new_status VARCHAR(40),
+    policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    actor_id UUID,
+    actor_role VARCHAR(50),
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_amc_policy_audit_dairy ON amc_policy_audit_logs (dairy_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_amc_policy_audit_sub ON amc_policy_audit_logs (subscription_id, created_at DESC);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('052', '052_amc_policy_and_entitlement_rules.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 053_staff_granular_permissions_and_audit.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 053: GRANULAR STAFF PERMISSIONS, AUDIT TRAIL & DAIRY TIMEZONE
+-- ==============================================================================
+-- Target: SHARED (Applies cleanly across control-plane and tenant operational DBs)
+
+-- 1. Organization-level timezone config & user counter assignment
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS timezone VARCHAR(60) NOT NULL DEFAULT 'Asia/Kolkata';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS counter_name VARCHAR(120);
+
+-- 2. Durable Staff Permission Overrides (Grant / Revoke on top of Role Defaults)
+CREATE TABLE IF NOT EXISTS staff_permission_grants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    permission_key VARCHAR(100) NOT NULL,
+    grant_type VARCHAR(20) NOT NULL,
+    scope_center_id UUID,
+    reason TEXT,
+    granted_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    revoked_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    revoked_at TIMESTAMPTZ,
+    revocation_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_staff_perm_grant_type CHECK (grant_type IN ('GRANT', 'REVOKE'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_staff_permission_override
+    ON staff_permission_grants (organization_id, user_id, permission_key)
+    WHERE (is_active = TRUE);
+
+CREATE INDEX IF NOT EXISTS idx_staff_perm_grants_user
+    ON staff_permission_grants (organization_id, user_id, is_active);
+
+-- 3. Immutable Staff & Rate Chart Permission Audit Trail
+CREATE TABLE IF NOT EXISTS staff_permission_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    target_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    actor_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    actor_role VARCHAR(60),
+    action VARCHAR(40) NOT NULL,
+    permission_key VARCHAR(100) NOT NULL,
+    previous_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    new_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_staff_perm_audit_action CHECK (action IN ('GRANTED', 'REVOKED', 'RESTORED_DEFAULT'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_staff_perm_audit_org_created
+    ON staff_permission_audit_logs (organization_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_staff_perm_audit_target
+    ON staff_permission_audit_logs (target_user_id, created_at DESC);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('053', '053_staff_granular_permissions_and_audit.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 054_offline_customers_provisional_and_rfid_debit.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 054: OFFLINE CUSTOMER RECONCILIATION, DAIRY DEBIT RFID & MILK SALES
+-- ==============================================================================
+-- Target: TENANT_OPERATIONAL
+
+-- 1. Idempotent Provisional Offline Customer Registration & Conflict Reconciliation
+CREATE TABLE IF NOT EXISTS customer_offline_reconciliations (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    center_id UUID NOT NULL REFERENCES dairy_centers(id) ON DELETE RESTRICT,
+    provisional_client_uuid UUID NOT NULL,
+    resolved_customer_id UUID REFERENCES customers(id) ON DELETE SET NULL,
+    reconciliation_status VARCHAR(40) NOT NULL DEFAULT 'PENDING_SERVER_RECONCILIATION',
+    normalized_mobile_number VARCHAR(20),
+    conflict_reason TEXT,
+    submitted_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    idempotency_key VARCHAR(128) NOT NULL,
+    device_id VARCHAR(120),
+    operator_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reconciled_at TIMESTAMPTZ,
+    CONSTRAINT chk_offline_recon_status CHECK (
+        reconciliation_status IN (
+            'PENDING_SERVER_RECONCILIATION',
+            'RECONCILED_EXISTING',
+            'CREATED_NEW',
+            'CONFLICT_REVIEW_REQUIRED'
+        )
+    ),
+    CONSTRAINT uq_offline_recon_provisional_uuid UNIQUE (organization_id, provisional_client_uuid),
+    CONSTRAINT uq_offline_recon_idempotency UNIQUE (organization_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_offline_recon_org_status
+    ON customer_offline_reconciliations (organization_id, reconciliation_status, created_at DESC);
+
+-- 2. Distinct RFID Card Classification: FARMER_MILK_INTAKE vs DAIRY_MILK_DEBIT
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS card_purpose VARCHAR(40) NOT NULL DEFAULT 'FARMER_MILK_INTAKE';
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS assigned_center_id UUID REFERENCES dairy_centers(id) ON DELETE SET NULL;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS issued_label VARCHAR(120);
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS holder_name VARCHAR(150);
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS linked_customer_id UUID REFERENCES customers(id) ON DELETE SET NULL;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS max_daily_liters NUMERIC(10, 2);
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS issued_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS revoked_by UUID REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+ALTER TABLE rfid_cards ADD COLUMN IF NOT EXISTS revocation_reason TEXT;
+
+ALTER TABLE rfid_cards DROP CONSTRAINT IF EXISTS chk_rfid_card_purpose;
+ALTER TABLE rfid_cards ADD CONSTRAINT chk_rfid_card_purpose CHECK (
+    card_purpose IN ('FARMER_MILK_INTAKE', 'DAIRY_MILK_DEBIT')
+);
+
+CREATE INDEX IF NOT EXISTS idx_rfid_cards_purpose
+    ON rfid_cards (organization_id, card_purpose, status);
+
+-- 3. Immutable RFID Card Lifecycle & Security Audit Logs
+CREATE TABLE IF NOT EXISTS rfid_card_audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    rfid_card_id UUID REFERENCES rfid_cards(id) ON DELETE SET NULL,
+    card_uid VARCHAR(64) NOT NULL,
+    card_purpose VARCHAR(40) NOT NULL DEFAULT 'FARMER_MILK_INTAKE',
+    action VARCHAR(50) NOT NULL,
+    previous_status VARCHAR(30),
+    new_status VARCHAR(30),
+    customer_id UUID REFERENCES customers(id) ON DELETE SET NULL,
+    center_id UUID REFERENCES dairy_centers(id) ON DELETE SET NULL,
+    actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    reason TEXT,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_rfid_audit_org_created
+    ON rfid_card_audit_logs (organization_id, created_at DESC);
+
+-- 4. Separate Dairy Milk Sales Rate Configs (Never mixed with Farmer Procurement Buy Rates)
+CREATE TABLE IF NOT EXISTS dairy_sales_rate_configs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    center_id UUID REFERENCES dairy_centers(id) ON DELETE SET NULL,
+    milk_category VARCHAR(20) NOT NULL,
+    rate_per_liter NUMERIC(10, 2) NOT NULL CHECK (rate_per_liter > 0),
+    pricing_mode VARCHAR(30) NOT NULL DEFAULT 'FLAT_PER_LITER',
+    fat_factor NUMERIC(8, 2) NOT NULL DEFAULT 0.00,
+    snf_factor NUMERIC(8, 2) NOT NULL DEFAULT 0.00,
+    effective_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    effective_to TIMESTAMPTZ,
+    version_number INTEGER NOT NULL DEFAULT 1,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_dairy_sales_milk_cat CHECK (milk_category IN ('COW', 'BUFFALO')),
+    CONSTRAINT chk_dairy_sales_pricing_mode CHECK (pricing_mode IN ('FLAT_PER_LITER', 'QUALITY_FORMULA'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_dairy_sales_rates_org_cat
+    ON dairy_sales_rate_configs (organization_id, milk_category, is_active, effective_from DESC);
+
+-- 5. Dairy Milk Sales / Debit Register (Special DAIRY_MILK_DEBIT RFID Mode)
+CREATE TABLE IF NOT EXISTS dairy_milk_sales (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sale_code VARCHAR(64) NOT NULL,
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    center_id UUID NOT NULL REFERENCES dairy_centers(id) ON DELETE RESTRICT,
+    session_id UUID REFERENCES kiosk_shift_sessions(id) ON DELETE SET NULL,
+    rfid_card_id UUID NOT NULL REFERENCES rfid_cards(id) ON DELETE RESTRICT,
+    card_uid VARCHAR(64) NOT NULL,
+    holder_name VARCHAR(150),
+    issued_label VARCHAR(120),
+    linked_customer_id UUID REFERENCES customers(id) ON DELETE SET NULL,
+    milk_category VARCHAR(20) NOT NULL CHECK (milk_category IN ('COW', 'BUFFALO')),
+    quantity_liters NUMERIC(10, 3) NOT NULL CHECK (quantity_liters > 0),
+    fat_percentage NUMERIC(5, 2),
+    snf_percentage NUMERIC(5, 2),
+    clr_density NUMERIC(6, 2),
+    applied_rate_per_liter NUMERIC(10, 2) NOT NULL CHECK (applied_rate_per_liter > 0),
+    total_amount NUMERIC(12, 2) NOT NULL CHECK (total_amount > 0),
+    sales_rate_config_id UUID REFERENCES dairy_sales_rate_configs(id) ON DELETE SET NULL,
+    business_date DATE NOT NULL,
+    shift_type VARCHAR(20) NOT NULL CHECK (shift_type IN ('MORNING', 'EVENING')),
+    weight_source VARCHAR(20) NOT NULL DEFAULT 'MANUAL',
+    fat_source VARCHAR(20) DEFAULT 'MANUAL',
+    snf_source VARCHAR(20) DEFAULT 'MANUAL',
+    clr_source VARCHAR(20) DEFAULT 'MANUAL',
+    raw_scale_frame TEXT,
+    raw_analyzer_frame TEXT,
+    device_id VARCHAR(120) NOT NULL DEFAULT 'KIOSK_MAIN',
+    operator_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    operator_name VARCHAR(150) NOT NULL DEFAULT 'Operator',
+    device_captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    server_received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    client_sale_uuid UUID,
+    idempotency_key VARCHAR(128) NOT NULL,
+    transaction_status VARCHAR(40) NOT NULL DEFAULT 'COMPLETED',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_dairy_milk_sale_status CHECK (transaction_status IN ('COMPLETED', 'REVERSED')),
+    CONSTRAINT uq_dairy_milk_sale_idempotency UNIQUE (organization_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dairy_milk_sales_org_date
+    ON dairy_milk_sales (organization_id, business_date DESC, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_dairy_milk_sales_card
+    ON dairy_milk_sales (rfid_card_id, business_date DESC);
+
+-- 6. Balanced Double-Entry Accounting Journal for Dairy Milk Sales / Debits
+CREATE TABLE IF NOT EXISTS dairy_sales_ledger_journals (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    center_id UUID NOT NULL REFERENCES dairy_centers(id) ON DELETE RESTRICT,
+    dairy_milk_sale_id UUID NOT NULL UNIQUE REFERENCES dairy_milk_sales(id) ON DELETE RESTRICT,
+    rfid_card_id UUID NOT NULL REFERENCES rfid_cards(id) ON DELETE RESTRICT,
+    card_uid VARCHAR(64) NOT NULL,
+    linked_customer_id UUID REFERENCES customers(id) ON DELETE SET NULL,
+    direction VARCHAR(20) NOT NULL DEFAULT 'DEBIT',
+    amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+    idempotency_key VARCHAR(128) NOT NULL,
+    description TEXT,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_dairy_sale_journal_dir CHECK (direction IN ('DEBIT', 'CREDIT')),
+    CONSTRAINT uq_dairy_sales_journal_idem UNIQUE (organization_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS dairy_sales_ledger_entries (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    journal_id UUID NOT NULL REFERENCES dairy_sales_ledger_journals(id) ON DELETE CASCADE,
+    account_id UUID NOT NULL,
+    account_type VARCHAR(40) NOT NULL,
+    entry_type VARCHAR(10) NOT NULL CHECK (entry_type IN ('DEBIT', 'CREDIT')),
+    amount NUMERIC(12, 2) NOT NULL CHECK (amount > 0),
+    CONSTRAINT chk_dairy_sale_entry_acct CHECK (
+        account_type IN ('DAIRY_DEBIT_RECEIVABLE', 'MILK_SALES_REVENUE', 'CASH_BANK', 'CUSTOMER_PAYABLE')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_dairy_sales_entries_journal ON dairy_sales_ledger_entries (journal_id);
+
+-- 7. Extend customer ledger constraints safely for linked buyer DAIRY_MILK_SALE_DEBIT postings
+ALTER TABLE ledger_transactions DROP CONSTRAINT IF EXISTS chk_ledger_txn_type;
+ALTER TABLE ledger_transactions ADD CONSTRAINT chk_ledger_txn_type CHECK (transaction_type IN (
+    'MILK_COLLECTION_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT',
+    'LEDGER_ADJUSTMENT_CREDIT', 'OPENING_BALANCE_CREDIT', 'ADVANCE_RECOVERY_CREDIT',
+    'CUSTOMER_RECEIPT_CREDIT', 'PAYOUT_REVERSAL_CREDIT',
+    'CUSTOMER_ADVANCE_DEBIT', 'ADVANCE_DEBIT', 'FEED_PURCHASE_DEBIT',
+    'AUTHORIZED_DEDUCTION_DEBIT', 'DEDUCTION_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT',
+    'PAYMENT_PAYOUT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT',
+    'COLLECTION_REVERSAL_DEBIT', 'RECEIPT_REVERSAL_DEBIT', 'OPENING_BALANCE_DEBIT',
+    'DAIRY_MILK_SALE_DEBIT'
+));
+
+ALTER TABLE ledger_transactions DROP CONSTRAINT IF EXISTS chk_ledger_ref_entity;
+ALTER TABLE ledger_transactions ADD CONSTRAINT chk_ledger_ref_entity CHECK (reference_entity IN (
+    'MILK_COLLECTION', 'FEED_SALE', 'CUSTOMER_ADVANCE',
+    'CUSTOMER_DEDUCTION', 'CUSTOMER_PAYMENT', 'MANUAL_ADJUSTMENT',
+    'CUSTOMER_PAYOUT', 'CUSTOMER_RECEIPT', 'PAYMENT_BATCH',
+    'ADVANCE_RECOVERY', 'OPENING_BALANCE', 'DAIRY_MILK_SALE'
+));
+
+ALTER TABLE ledger_entries DROP CONSTRAINT IF EXISTS chk_entry_account_type;
+ALTER TABLE ledger_entries ADD CONSTRAINT chk_entry_account_type CHECK (account_type IN (
+    'CUSTOMER_PAYABLE',
+    'MILK_PURCHASE_EXPENSE',
+    'FEED_INVENTORY',
+    'CASH_BANK',
+    'ADVANCE_RECEIVABLE',
+    'DEDUCTION_INCOME',
+    'INCENTIVE_EXPENSE',
+    'OPENING_BALANCE_EQUITY',
+    'RECONCILIATION_SUSPENSE',
+    'MILK_SALES_REVENUE',
+    'DAIRY_DEBIT_RECEIVABLE'
+));
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('054', '054_offline_customers_provisional_and_rfid_debit.sql') ON CONFLICT (version) DO NOTHING;
+
+-- ========================================================
+-- Migration: 055_snf_formula_provenance_and_timestamps.sql
+-- ========================================================
+-- ==============================================================================
+-- DFARM - SMART DAIRY MANAGEMENT SYSTEM
+-- MIGRATION 055: CONFIGURABLE SNF FORMULA, MEASUREMENT PROVENANCE & TIMESTAMPS
+-- ==============================================================================
+-- Target: TENANT_OPERATIONAL
+
+-- 1. Configurable SNF Derivation Formula per Dairy / Collection Center
+CREATE TABLE IF NOT EXISTS snf_formula_configs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
+    center_id UUID REFERENCES dairy_centers(id) ON DELETE CASCADE,
+    formula_name VARCHAR(120) NOT NULL DEFAULT 'Standard Richmond Modified (IS 10083)',
+    clr_divisor NUMERIC(8, 4) NOT NULL DEFAULT 4.0000 CHECK (clr_divisor > 0),
+    fat_coefficient NUMERIC(8, 4) NOT NULL DEFAULT 0.2100 CHECK (fat_coefficient >= 0),
+    constant_offset NUMERIC(8, 4) NOT NULL DEFAULT 0.3600,
+    reference_temp_c NUMERIC(6, 2) NOT NULL DEFAULT 27.00,
+    temp_correction_per_c NUMERIC(6, 4) NOT NULL DEFAULT 0.2000,
+    enable_temp_correction BOOLEAN NOT NULL DEFAULT FALSE,
+    min_valid_clr NUMERIC(6, 2) NOT NULL DEFAULT 18.00,
+    max_valid_clr NUMERIC(6, 2) NOT NULL DEFAULT 38.00,
+    version_number INTEGER NOT NULL DEFAULT 1,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_snf_formula_org_center
+    ON snf_formula_configs (organization_id, center_id, is_active, version_number DESC);
+
+-- 2. Extend milk_collections with measurement provenance, CLR/temp, kiosk shift link & authoritative timestamps
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS clr_density NUMERIC(6, 2);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS temperature_c NUMERIC(6, 2);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS kiosk_shift_session_id UUID REFERENCES kiosk_shift_sessions(id) ON DELETE SET NULL;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS weight_source VARCHAR(20) NOT NULL DEFAULT 'MACHINE';
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS fat_source VARCHAR(20) NOT NULL DEFAULT 'MACHINE';
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS snf_source VARCHAR(20) NOT NULL DEFAULT 'MACHINE';
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS clr_source VARCHAR(20) NOT NULL DEFAULT 'MACHINE';
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS manual_override BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS override_reason TEXT;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS raw_scale_frame TEXT;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS raw_analyzer_frame TEXT;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS device_id VARCHAR(120);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS scale_device_id VARCHAR(120);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS analyzer_device_id VARCHAR(120);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS snf_formula_version INTEGER;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS snf_formula_expression VARCHAR(200);
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS device_captured_at TIMESTAMPTZ;
+ALTER TABLE milk_collections ADD COLUMN IF NOT EXISTS server_received_at TIMESTAMPTZ;
+
+ALTER TABLE milk_collections DROP CONSTRAINT IF EXISTS chk_mc_weight_source;
+ALTER TABLE milk_collections ADD CONSTRAINT chk_mc_weight_source CHECK (weight_source IN ('MACHINE', 'MANUAL', 'DERIVED'));
+
+ALTER TABLE milk_collections DROP CONSTRAINT IF EXISTS chk_mc_fat_source;
+ALTER TABLE milk_collections ADD CONSTRAINT chk_mc_fat_source CHECK (fat_source IN ('MACHINE', 'MANUAL', 'DERIVED'));
+
+ALTER TABLE milk_collections DROP CONSTRAINT IF EXISTS chk_mc_snf_source;
+ALTER TABLE milk_collections ADD CONSTRAINT chk_mc_snf_source CHECK (snf_source IN ('MACHINE', 'MANUAL', 'DERIVED'));
+
+ALTER TABLE milk_collections DROP CONSTRAINT IF EXISTS chk_mc_clr_source;
+ALTER TABLE milk_collections ADD CONSTRAINT chk_mc_clr_source CHECK (clr_source IN ('MACHINE', 'MANUAL', 'DERIVED'));
+
+CREATE INDEX IF NOT EXISTS idx_milk_collections_kiosk_shift
+    ON milk_collections (organization_id, kiosk_shift_session_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_milk_collections_device_captured
+    ON milk_collections (organization_id, device_captured_at DESC);
+
+INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('055', '055_snf_formula_provenance_and_timestamps.sql') ON CONFLICT (version) DO NOTHING;

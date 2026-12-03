@@ -157,7 +157,11 @@ self.addEventListener('fetch', (event) => {
             try {
               await wasmCache.put(url.pathname, response.clone());
             } catch (cacheErr) {
-              console.warn(`[DFarm SW] Failed to cache WASM/model asset: ${cacheErr.message}`);
+              if (cacheErr && cacheErr.name === 'QuotaExceededError') {
+                console.warn(`[DFarm SW] Storage QuotaExceededError caching WASM/model asset: ${url.pathname}`);
+              } else {
+                console.warn(`[DFarm SW] Failed to cache WASM/model asset: ${cacheErr.message}`);
+              }
             }
           }
           return response;

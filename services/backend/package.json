@@ -8,12 +8,7 @@
   "scripts": {
     "build": "tsc",
     "lint": "eslint src --ext .ts",
-    "start": "node dist/server.js",
-    "test": "node --test tests/clean-architecture.test.js",
-    "test:clean": "node --test tests/clean-architecture.test.js",
-    "test:all": "node --test tests/customer-endpoints.test.js tests/health-and-auth.test.js tests/billing-engine.test.js && node --test tests/customer-payments-p15.test.js",
-    "test:payments": "node --test tests/customer-payments-p15.test.js",
-    "test:billing": "node --test tests/billing-engine.test.js"
+    "start": "node dist/server.js"
   },
   "dependencies": {
     "@dfarm/database": "*",

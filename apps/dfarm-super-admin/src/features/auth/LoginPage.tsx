@@ -14,7 +14,7 @@ export const LoginPage: React.FC = () => {
   const { login } = useAuth()
 
   const [step, setStep] = useState<'mobile' | 'otp'>('mobile')
-  const [mobile, setMobile] = useState('7755995615')
+  const [mobile, setMobile] = useState('')
   const [otp, setOtp] = useState('')
   const [requestId, setRequestId] = useState('')
   const [devOtpHint, setDevOtpHint] = useState<string | null>(null)
@@ -107,7 +107,7 @@ export const LoginPage: React.FC = () => {
               <ClayInput
                 label="Provisioned Mobile Number"
                 type="tel"
-                placeholder="e.g. 7755995615"
+                placeholder="Enter 10-digit mobile number"
                 value={mobile}
                 onChange={(e) => setMobile(e.target.value)}
                 leftIcon={<Phone className="w-4 h-4" />}
@@ -190,7 +190,7 @@ export const LoginPage: React.FC = () => {
               <span>Platform Super Administrator</span>
             </div>
             <p className="text-[11px] text-[#817A75] mt-1">
-              Authorized Authority: <strong className="text-[#211B18]">Pankaj Popat Yewale</strong> • <code className="font-mono text-[#211B18] font-bold">+91 77559 95615</code>
+              Provisioned Platform Administrators Only
             </p>
           </div>
         </ClayCard>
