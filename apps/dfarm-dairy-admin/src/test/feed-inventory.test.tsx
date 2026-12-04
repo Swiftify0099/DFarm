@@ -381,4 +381,96 @@ describe('FeedInventory Dairy Admin Flow', () => {
       expect(screen.getByText(/FS-9901 recorded for Mahesh Yadav/i)).toBeTruthy()
     })
   })
+
+  it('generates bounded idempotency keys (<= 128 chars) for feed sales and restocks with UUID IDs', async () => {
+    const dairyUuid = '11111111-1111-4111-8111-111111111111'
+    const customerUuid = '22222222-2222-4222-8222-222222222222'
+    const productUuid = '33333333-3333-4333-8333-333333333333'
+
+    localStorage.setItem('dfarm_admin_tenant_id', dairyUuid)
+    localStorage.setItem('dfarm_admin_session_token', 'tok-test')
+
+    const capturedBodies: Array<{ url: string; body: any }> = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: RequestInit) => {
+      const url = String(input)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      capturedBodies.push({ url, body })
+
+      if (url.endsWith('/feed/sales')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              id: 'sale-uuid-1',
+              dairyId: dairyUuid,
+              saleId: 'FS-123456',
+              customerId: customerUuid,
+              customerCode: 'C-101',
+              customerName: 'Pankaj',
+              productId: productUuid,
+              productName: 'P1',
+              quantity: 1,
+              unit: 'BAG',
+              unitPrice: 1710,
+              totalAmount: 1710,
+              purchaseDate: '2026-12-04',
+              paymentMode: 'LEDGER_DEBIT',
+              remainingStock: 19,
+              recordedBy: 'Dairy Admin',
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            id: productUuid,
+            dairyId: dairyUuid,
+            sku: 'P1',
+            name: 'P1',
+            unit: 'BAG',
+            purchaseRate: 1500,
+            sellingRate: 1710,
+            availableStock: 20,
+            minStockAlertLevel: 5,
+            status: 'ACTIVE',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    })
+
+    try {
+      await api.feed.recordSale(
+        {
+          customerId: customerUuid,
+          productId: productUuid,
+          quantity: 1,
+          paymentMode: 'LEDGER_DEBIT',
+        },
+        'Dairy Admin'
+      )
+
+      await api.feed.addStock(productUuid, 5, 'Restock test', 'Dairy Admin')
+
+      expect(capturedBodies).toHaveLength(2)
+      const saleBody = capturedBodies[0].body
+      const restockBody = capturedBodies[1].body
+
+      expect(typeof saleBody.idempotencyKey).toBe('string')
+      expect(saleBody.idempotencyKey.length).toBeLessThanOrEqual(119)
+      expect(saleBody.idempotencyKey.startsWith('FS-')).toBe(true)
+
+      expect(typeof restockBody.idempotencyKey).toBe('string')
+      expect(restockBody.idempotencyKey.length).toBeLessThanOrEqual(119)
+      expect(restockBody.idempotencyKey.startsWith('STK-')).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+      localStorage.removeItem('dfarm_admin_tenant_id')
+      localStorage.removeItem('dfarm_admin_session_token')
+    }
+  })
 })

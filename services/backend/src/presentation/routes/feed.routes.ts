@@ -8,6 +8,7 @@ import {
   getStrictPaymentTenantDb,
 } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { buildBoundedIdempotencyKey } from '../../shared/utils/idempotency.js';
 
 const router = Router();
 
@@ -658,7 +659,7 @@ router.post('/stock', authenticate, authorizePermission('feed:manage'), async (r
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
     const effectiveIdempKey =
       typeof bodyIdempotencyKey === 'string' && bodyIdempotencyKey.trim().length > 0
-        ? bodyIdempotencyKey.trim()
+        ? buildBoundedIdempotencyKey(bodyIdempotencyKey.trim(), 'STK-IN')
         : `STK-IN-${crypto.randomUUID()}`;
 
     const outcome = await tenantDb.withTransaction(async (tx) => {
@@ -835,11 +836,16 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
       rawMode === 'ONLINE' ? 'ONLINE' : rawMode === 'CASH' ? 'CASH' : 'LEDGER_DEBIT';
 
     const tenantDb = await getStrictPaymentTenantDb(organizationId);
-    const callerIdempKey =
+    const rawCallerIdempKey =
       typeof bodyIdempotencyKey === 'string' && bodyIdempotencyKey.trim().length > 0
         ? bodyIdempotencyKey.trim()
         : null;
+    const callerIdempKey = rawCallerIdempKey
+      ? buildBoundedIdempotencyKey(rawCallerIdempKey, 'FEED-SALE')
+      : null;
     const effectiveIdempKey = callerIdempKey || `FEED-SALE-${crypto.randomUUID()}`;
+    const ledgerIdempKey = buildBoundedIdempotencyKey(`FEED-TXN-${effectiveIdempKey}`, 'FEED-TXN');
+    const stockMovementIdempKey = buildBoundedIdempotencyKey(`SM-${effectiveIdempKey}`, 'SM');
     const saleNumber = `FS-${Date.now().toString().slice(-6)}`;
 
     const outcome = await tenantDb.withTransaction(async (tx) => {
@@ -1057,7 +1063,7 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
             balanceAfter,
             saleId,
             `Feed purchase: ${qty}x ${product.name} (${saleNumber})`,
-            `FEED-TXN-${effectiveIdempKey}`,
+            ledgerIdempKey,
             req.user!.userId,
           ]
         );
@@ -1134,7 +1140,7 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
           unitPrice,
           saleId,
           req.user!.userId,
-          `SM-${effectiveIdempKey}`,
+          stockMovementIdempKey,
           movementNote,
         ]
       );

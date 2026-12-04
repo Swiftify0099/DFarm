@@ -59,6 +59,14 @@ const normalizeRfidUid = (raw: string): string =>
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, '')
 
+const buildFeedIdempotencyKey = (prefix: string): string => {
+  const uniquePart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}-${uniquePart}`.slice(0, 128)
+}
+
 const isNetworkError = (err: unknown): boolean => {
   if (err instanceof ApiError) return false
   if (err instanceof TypeError) return true
@@ -924,7 +932,7 @@ export const api = {
       centerId?: string,
     ): Promise<FeedProduct> => {
       const { dairyId } = getStoredAuth()
-      const idempotencyKey = `STK-${dairyId || 'ORG'}-${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const idempotencyKey = buildFeedIdempotencyKey('STK')
       const res = await apiRequest<any>('/feed/stock', {
         method: 'POST',
         body: JSON.stringify({
@@ -960,9 +968,7 @@ export const api = {
       operatorName: string,
     ): Promise<CustomerFeedSale> => {
       const { dairyId } = getStoredAuth()
-      const idempotencyKey =
-        params.idempotencyKey ||
-        `FS-${dairyId || 'ORG'}-${params.customerId}-${params.productId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const idempotencyKey = params.idempotencyKey || buildFeedIdempotencyKey('FS')
       const res = await apiRequest<any>('/feed/sales', {
         method: 'POST',
         body: JSON.stringify({
