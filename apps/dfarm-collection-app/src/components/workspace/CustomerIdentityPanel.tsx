@@ -10,11 +10,13 @@ import {
   CheckCircle,
   AlertTriangle,
   RefreshCw,
-  Video,
   VideoOff,
-  CornerDownLeft,
   UserPlus,
   CreditCard,
+  ScanFace,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react'
 import type { CustomerIdentity } from '@/types'
 import { useCamera } from '@/hooks/useCamera'
@@ -57,6 +59,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
   const [searchResults, setSearchResults] = useState<CustomerIdentity[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const [showRegisterModal, setShowRegisterModal] = useState(false)
+  const [isScannerExpanded, setIsScannerExpanded] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   const { dairyId: authDairyId } = useAuth()
@@ -159,7 +162,10 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
   const handleFarmerLookup = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
     const query = searchInput.trim()
-    if (!query) return
+    if (!query) {
+      document.getElementById('farmer-code-input')?.focus()
+      return
+    }
 
     setIsSearching(true)
     setSearchError(null)
@@ -286,41 +292,39 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
       ? cameraStatus
       : faceState.status
 
+  const isCameraStartingOrActive =
+    isCameraActive ||
+    Boolean(cameraError) ||
+    !['IDLE', 'WAITING_FOR_FACE', 'CUSTOMER_MATCHED', 'MODELS_READY'].includes(cameraStatus)
+
+  const showScannerViewport =
+    isScannerExpanded ||
+    isCameraStartingOrActive ||
+    effectiveStatus === 'MATCHING_CUSTOMER' ||
+    faceState.status === 'EMBEDDING_GENERATED' ||
+    effectiveStatus === 'UNKNOWN_PERSON'
+
+  const showResetAction =
+    effectiveStatus !== 'WAITING_FOR_FACE' ||
+    rfidState.status !== 'IDLE' ||
+    Boolean(activeCustomer) ||
+    Boolean(activeDairyDebitCard)
+
   return (
     <>
-      <ClayCard className="flex flex-col h-full overflow-hidden p-3 md:p-4 bg-cream">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-2.5 border-b border-border-subtle">
-          <div className="flex items-center space-x-2">
-            <FaceScannerReticle size={22} />
-            <div>
-              <h2 className="text-sm font-bold text-text-primary leading-tight">
-                Customer Identification
-              </h2>
-              <p className="text-[10px] text-text-muted">YuNet + SFace INT8 • RFID Wedge • Code Input</p>
+      <ClayCard className="flex flex-col overflow-hidden p-3.5 sm:p-4 bg-dfarm-surface">
+        {/* Compact Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-dfarm-peach/70 flex items-center justify-center shrink-0">
+              <FaceScannerReticle size={18} />
             </div>
+            <h2 className="text-sm font-bold text-dfarm-text leading-tight">
+              Customer Identification
+            </h2>
           </div>
 
-          <div className="flex items-center space-x-1.5">
-            <ClayButton
-              variant={isCameraActive ? 'danger' : 'secondary'}
-              size="sm"
-              onClick={isCameraActive ? stopCamera : startCamera}
-              className="flex items-center space-x-1 text-xs py-1 px-2"
-            >
-              {isCameraActive ? (
-                <>
-                  <VideoOff className="w-3.5 h-3.5" />
-                  <span>Stop Cam</span>
-                </>
-              ) : (
-                <>
-                  <Video className="w-3.5 h-3.5 text-primary-orange" />
-                  <span>Start Cam</span>
-                </>
-              )}
-            </ClayButton>
-
+          <div className="flex items-center gap-1.5 shrink-0">
             <ClayBadge
               variant={
                 effectiveStatus === 'CUSTOMER_MATCHED'
@@ -329,146 +333,233 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
                     effectiveStatus === 'MODEL_INITIALIZATION_FAILED'
                   ? 'danger'
                   : effectiveStatus === 'WAITING_FOR_FACE'
-                  ? 'primary'
-                  : 'secondary'
+                  ? 'neutral'
+                  : 'primary'
               }
               size="sm"
+              className="text-[10px] whitespace-nowrap"
             >
-              {effectiveStatus.replace(/_/g, ' ')}
+              {effectiveStatus === 'WAITING_FOR_FACE' && !isCameraActive
+                ? 'Ready'
+                : effectiveStatus.replace(/_/g, ' ')}
             </ClayBadge>
+
+            <button
+              type="button"
+              onClick={() => setIsScannerExpanded((prev) => !prev)}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-dfarm-text-muted hover:text-dfarm-text hover:bg-dfarm-peach/50 transition-colors cursor-pointer"
+              title={showScannerViewport ? 'Collapse camera preview' : 'Expand camera preview'}
+              aria-label={showScannerViewport ? 'Collapse camera preview' : 'Expand camera preview'}
+              aria-expanded={showScannerViewport}
+            >
+              {showScannerViewport ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
           </div>
         </div>
 
-        {/* Fast Lookup Input Bar */}
-        <div className="mt-2.5">
-          <form onSubmit={handleFarmerLookup} className="flex items-center gap-1.5">
-            <div className="relative flex-1">
-              <input
-                id="farmer-code-input"
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    handleFarmerLookup()
-                  }
-                }}
-                placeholder="Enter Farmer Code (F-001), Mobile, or RFID UID & [Enter]..."
-                className="w-full bg-cream-dark border-2 border-border-subtle focus:border-primary-orange rounded-xl px-3 py-2 text-xs font-semibold text-text-primary placeholder:text-text-muted focus:outline-none transition-colors shadow-inner"
-                autoFocus
-              />
-              {searchInput && (
-                <button
-                  type="button"
-                  onClick={() => setSearchInput('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary text-xs"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
+        {/* Search Input + Identify & Camera Action Buttons */}
+        <form onSubmit={handleFarmerLookup} className="space-y-2.5">
+          <div className="relative flex items-center">
+            <Search className="w-4 h-4 text-dfarm-text-muted absolute left-3 pointer-events-none" />
+            <input
+              id="farmer-code-input"
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleFarmerLookup()
+                }
+              }}
+              placeholder="Search farmer code / mobile / RFID"
+              className="w-full min-h-[42px] bg-dfarm-surface-alt border border-dfarm-border focus:border-dfarm-orange focus:bg-dfarm-surface rounded-xl pl-9 pr-9 py-2 text-base sm:text-xs font-semibold text-dfarm-text placeholder:text-dfarm-text-muted focus:outline-none focus:ring-2 focus:ring-dfarm-orange/15 transition-all"
+              autoFocus
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput('')}
+                className="absolute right-2 min-w-[32px] min-h-[32px] flex items-center justify-center text-dfarm-text-muted hover:text-dfarm-text rounded-lg"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
+          <div className="flex items-stretch gap-2">
             <ClayButton
               type="submit"
               variant="primary"
-              size="sm"
-              disabled={isSearching || !searchInput.trim()}
-              className="shrink-0 px-3 py-2 text-xs flex items-center space-x-1"
+              size="md"
+              disabled={isSearching}
+              leftIcon={
+                isSearching ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ScanFace className="w-4 h-4" />
+                )
+              }
+              className="flex-1 min-h-[44px] py-2.5 text-sm font-bold rounded-xl"
             >
-              {isSearching ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <CornerDownLeft className="w-3.5 h-3.5" />
-              )}
-              <span>Lookup</span>
+              {isSearching ? 'Searching...' : 'Identify'}
             </ClayButton>
-          </form>
 
-          {/* RFID Specific Rejection / Failure Reason Banner */}
-          {rfidErrorMessage && (
-            <div className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-center justify-between">
-              <span className="flex items-center space-x-1.5">
-                <Radio className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span>
-                  <strong>{rfidErrorReason || 'RFID_ERROR'}:</strong> {rfidErrorMessage}
-                </span>
+            <ClayButton
+              type="button"
+              variant={isCameraActive ? 'danger' : 'secondary'}
+              size="md"
+              onClick={isCameraActive ? stopCamera : startCamera}
+              leftIcon={isCameraActive ? <VideoOff className="w-4 h-4" /> : undefined}
+              className="min-w-[48px] min-h-[44px] px-3 py-2 rounded-xl"
+              title={isCameraActive ? 'Stop Face Camera' : 'Start Face Camera'}
+              aria-label={isCameraActive ? 'Stop Face Camera' : 'Start Face Camera'}
+            >
+              {isCameraActive ? (
+                <span className="text-xs font-bold">Stop</span>
+              ) : (
+                <Camera className="w-4 h-4 text-dfarm-text" />
+              )}
+            </ClayButton>
+          </div>
+        </form>
+
+        {/* Register New Customer + Directory (F2) + Reset */}
+        <div className="mt-2.5 space-y-2">
+          <button
+            type="button"
+            onClick={() => setShowRegisterModal(true)}
+            className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-dfarm-peach/70 hover:bg-dfarm-peach border border-dfarm-orange/15 text-dfarm-orange-hover text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            <span>Register New Customer</span>
+          </button>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <button
+              type="button"
+              onClick={onOpenManualSearch}
+              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-dfarm-surface-alt hover:bg-dfarm-peach/40 border border-dfarm-border text-dfarm-text font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Search className="w-3 h-3 text-dfarm-orange shrink-0" />
+              <span>Directory (F2)</span>
+            </button>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <span className="text-[10px] font-mono text-dfarm-text-muted whitespace-nowrap">
+                {enrolledTemplates.length} face IDs • {modelsReady ? 'ONNX Ready' : 'Standby'}
               </span>
-              <button
-                onClick={resetRfidState}
-                className="text-xs text-rose-700 font-bold hover:underline shrink-0 ml-2"
-              >
-                Clear
-              </button>
+              {showResetAction && (
+                <button
+                  type="button"
+                  onClick={handleResetAll}
+                  className="min-h-[30px] px-2 py-0.5 rounded-lg text-dfarm-text-muted hover:text-dfarm-text hover:bg-dfarm-surface-alt border border-transparent hover:border-dfarm-border text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
             </div>
-          )}
-
-          {/* Dairy Debit Card Active Pill */}
-          {activeDairyDebitCard && (
-            <div className="mt-1.5 p-2 rounded-lg bg-indigo-50 border border-indigo-300 text-indigo-900 text-xs flex items-center justify-between">
-              <span className="flex items-center space-x-1.5">
-                <CreditCard className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                <span>
-                  <strong>DAIRY MILK DEBIT MODE:</strong> {activeDairyDebitCard.issuedLabel} ({activeDairyDebitCard.cardUid})
-                </span>
-              </span>
-              <button
-                onClick={clearDairyDebitMode}
-                className="text-xs text-indigo-700 font-bold hover:underline shrink-0 ml-2"
-              >
-                Exit
-              </button>
-            </div>
-          )}
-
-          {searchError && (
-            <div className="mt-1.5 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between">
-              <span className="flex items-center space-x-1">
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mr-1" />
-                <span>{searchError}</span>
-              </span>
-              <button
-                onClick={() => setSearchError(null)}
-                className="text-xs text-rose-600 font-bold hover:underline shrink-0 ml-2"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {searchResults.length > 0 && (
-            <div className="mt-2 p-2 bg-peach/40 border border-primary-orange/30 rounded-xl space-y-1.5">
-              <p className="text-[11px] font-bold text-text-secondary">
-                Matches found ({searchResults.length}) — click to select:
-              </p>
-              <div className="max-h-28 overflow-y-auto space-y-1">
-                {searchResults.map((cust) => (
-                  <div
-                    key={cust.id}
-                    onClick={() => handleSelectSearchResult(cust)}
-                    className="px-2 py-1 bg-cream rounded-lg border border-border-subtle hover:border-primary-orange flex items-center justify-between text-xs cursor-pointer hover:bg-peach/30 transition-colors"
-                  >
-                    <span className="font-semibold text-text-primary">
-                      {cust.fullName}{' '}
-                      <span className="text-[11px] font-mono text-primary-orange">
-                        ({cust.customerCode || cust.farmerCode})
-                      </span>
-                      {cust.isProvisional && (
-                        <span className="ml-1.5 text-[9px] bg-amber-100 text-amber-800 px-1 py-0.5 rounded">
-                          PROVISIONAL
-                        </span>
-                      )}
-                    </span>
-                    <span className="text-[10px] text-text-muted">{cust.village}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          </div>
         </div>
 
-        {/* Scanner Viewport */}
-        <div className="mt-2.5 relative h-[190px] bg-stone-900 rounded-2xl overflow-hidden flex flex-col items-center justify-center border-2 border-stone-800 shadow-inner shrink-0">
+        {/* RFID Specific Rejection / Failure Reason Banner */}
+        {rfidErrorMessage && (
+          <div className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Radio className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              <span className="break-words">
+                <strong>{rfidErrorReason || 'RFID_ERROR'}:</strong> {rfidErrorMessage}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={resetRfidState}
+              className="text-xs text-rose-700 font-bold hover:underline shrink-0 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
+        {/* Dairy Debit Card Active Pill */}
+        {activeDairyDebitCard && (
+          <div className="mt-2.5 p-2.5 rounded-xl bg-indigo-50 border border-indigo-300 text-indigo-900 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 min-w-0">
+              <CreditCard className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="truncate">
+                <strong>DAIRY MILK DEBIT:</strong> {activeDairyDebitCard.issuedLabel} ({activeDairyDebitCard.cardUid})
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={clearDairyDebitMode}
+              className="text-xs text-indigo-700 font-bold hover:underline shrink-0 cursor-pointer"
+            >
+              Exit
+            </button>
+          </div>
+        )}
+
+        {/* Search Error Banner */}
+        {searchError && (
+          <div className="mt-2.5 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start justify-between gap-2">
+            <span className="flex items-start gap-1.5 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+              <span>{searchError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSearchError(null)}
+              className="text-xs text-rose-600 font-bold hover:underline shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Multi-Match Search Results */}
+        {searchResults.length > 0 && (
+          <div className="mt-2.5 p-2.5 bg-dfarm-peach/35 border border-dfarm-orange/30 rounded-xl space-y-1.5">
+            <p className="text-[11px] font-bold text-dfarm-text-secondary">
+              Matches found ({searchResults.length}) — tap to select:
+            </p>
+            <div className="max-h-36 overflow-y-auto space-y-1.5">
+              {searchResults.map((cust) => (
+                <button
+                  type="button"
+                  key={cust.id}
+                  onClick={() => handleSelectSearchResult(cust)}
+                  className="w-full min-h-[42px] px-2.5 py-1.5 bg-dfarm-surface rounded-xl border border-dfarm-border hover:border-dfarm-orange flex items-center justify-between text-xs cursor-pointer hover:bg-dfarm-peach/30 transition-colors text-left"
+                >
+                  <span className="font-semibold text-dfarm-text truncate pr-2">
+                    {cust.fullName}{' '}
+                    <span className="text-[11px] font-mono text-dfarm-orange">
+                      ({cust.customerCode || cust.farmerCode})
+                    </span>
+                    {cust.isProvisional && (
+                      <span className="ml-1.5 text-[9px] bg-amber-100 text-amber-800 px-1 py-0.5 rounded">
+                        PROVISIONAL
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] text-dfarm-text-muted shrink-0">{cust.village}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Scanner Viewport (Always mounted in DOM so videoRef stays bound; compactly hidden when standby & collapsed) */}
+        <div
+          className={`relative bg-stone-900 rounded-2xl overflow-hidden flex flex-col items-center justify-center transition-all duration-200 ${
+            showScannerViewport
+              ? 'mt-2.5 h-[205px] sm:h-[220px] border-2 border-stone-800 shadow-inner opacity-100'
+              : 'h-0 border-0 opacity-0 pointer-events-none mt-0'
+          }`}
+          aria-hidden={!showScannerViewport}
+        >
           <video
             ref={videoRef}
             autoPlay
@@ -515,7 +606,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
                 {cameraError || 'YuNet/SFace ONNX runtime failed to initialize. Use RFID or manual search.'}
               </p>
               <ClayButton variant="secondary" size="sm" onClick={retryCamera} className="text-xs mt-1">
-                Retry Camera & Models
+                Retry Camera &amp; Models
               </ClayButton>
             </div>
           )}
@@ -525,8 +616,8 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
             (effectiveStatus === 'WAITING_FOR_FACE' ||
               (!isCameraActive && faceState.status === 'WAITING_FOR_FACE')) && (
               <div className="relative z-10 flex flex-col items-center space-y-2 p-3 text-center">
-                <div className="w-14 h-14 rounded-full border-2 border-dashed border-primary-orange/60 flex items-center justify-center animate-pulse">
-                  <Camera className="w-6 h-6 text-primary-orange/80" />
+                <div className="w-12 h-12 rounded-full border-2 border-dashed border-dfarm-orange/70 flex items-center justify-center animate-pulse">
+                  <Camera className="w-5 h-5 text-dfarm-orange" />
                 </div>
                 <p className="text-xs text-stone-200 font-medium tracking-wide">
                   {isCameraActive
@@ -577,7 +668,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
 
           {rfidState.status === 'MATCHED' && rfidState.matchedCustomer && (
             <div className="relative z-20 flex flex-col items-center p-2.5 text-center space-y-1.5 bg-stone-900/85 rounded-xl border border-orange-500/50 backdrop-blur-sm max-w-xs">
-              <div className="w-9 h-9 rounded-full bg-orange-500/20 border-2 border-primary-orange flex items-center justify-center text-primary-orange">
+              <div className="w-9 h-9 rounded-full bg-orange-500/20 border-2 border-dfarm-orange flex items-center justify-center text-dfarm-orange">
                 <Radio className="w-5 h-5" />
               </div>
               <div>
@@ -592,47 +683,6 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
           <div className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-black/70 text-[10px] text-stone-300 font-mono border border-stone-700 z-20">
             {isCameraActive ? 'LIVE CAM' : 'STANDBY'} •{' '}
             {modelsReady ? `Latency: ${isCameraActive ? cameraLatency : faceState.latencyMs}ms` : 'Models Standby'}
-          </div>
-        </div>
-
-        {/* Bottom Action Buttons (Explicit Offline Registration + Directory Lookup) */}
-        <div className="mt-2.5 space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-bold text-text-secondary uppercase tracking-wider">
-            <span>Operator Identification Actions:</span>
-            {(effectiveStatus !== 'WAITING_FOR_FACE' ||
-              rfidState.status !== 'IDLE' ||
-              activeCustomer ||
-              activeDairyDebitCard) && (
-              <button
-                onClick={handleResetAll}
-                className="text-text-muted hover:text-text-primary text-[10px] flex items-center"
-              >
-                <RefreshCw className="w-2.5 h-2.5 mr-1" />
-                Reset
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5">
-            <ClayButton
-              variant="secondary"
-              size="sm"
-              onClick={() => setShowRegisterModal(true)}
-              className="flex items-center justify-center space-x-1 text-xs py-1.5 font-bold"
-            >
-              <UserPlus className="w-3.5 h-3.5 text-primary-orange" />
-              <span>REGISTER NEW CUSTOMER</span>
-            </ClayButton>
-
-            <ClayButton
-              variant="outline"
-              size="sm"
-              onClick={onOpenManualSearch}
-              className="flex items-center justify-center space-x-1 text-xs py-1.5"
-            >
-              <Search className="w-3 h-3 text-primary-orange" />
-              <span>Directory (F2)</span>
-            </ClayButton>
           </div>
         </div>
       </ClayCard>

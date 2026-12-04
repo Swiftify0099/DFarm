@@ -5,13 +5,14 @@ import { useHardware } from '@/context/HardwareContext'
 import { pwaService } from '@/services/pwa-service'
 import { CollectionHeader } from './CollectionHeader'
 import { MachineHealthBar } from './MachineHealthBar'
+import { MobileBottomNav } from './MobileBottomNav'
 import { CustomerLookup } from '@/pages/customers/CustomerLookup'
 import { SessionManagement } from '@/pages/sessions/SessionManagement'
 import { DeviceDiagnostics } from '@/pages/devices/DeviceDiagnostics'
 import { OfflineQueueView } from '@/pages/sync/OfflineQueueView'
 import { SettingsView } from '@/pages/settings/SettingsView'
 import { X, Users, Clock, Cpu, RefreshCw, Settings } from 'lucide-react'
-import { ClayCard, ClayButton } from '@/components/ui'
+import { ClayButton } from '@/components/ui'
 
 export type KioskOverlayType = 'CUSTOMERS' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS' | null
 
@@ -78,11 +79,12 @@ export const CollectionAppShell: React.FC = () => {
       if (['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].includes(e.key)) {
         e.preventDefault()
         switch (e.key) {
-          case 'F1':
+          case 'F1': {
             closeOverlay()
             const farmerInput = document.getElementById('farmer-code-input')
             farmerInput?.focus()
             break
+          }
           case 'F2':
             setActiveOverlay((prev) => (prev === 'CUSTOMERS' ? null : 'CUSTOMERS'))
             break
@@ -108,9 +110,9 @@ export const CollectionAppShell: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-cream flex flex-col items-center justify-center space-y-4">
-        <div className="w-12 h-12 rounded-full border-4 border-peach border-t-primary-orange animate-spin" />
-        <p className="text-sm font-semibold text-text-secondary tracking-wide">
+      <div className="min-h-[100dvh] bg-dfarm-cream flex flex-col items-center justify-center space-y-4">
+        <div className="w-12 h-12 rounded-full border-4 border-dfarm-peach border-t-dfarm-orange animate-spin" />
+        <p className="text-sm font-semibold text-dfarm-text-muted tracking-wide">
           Initializing DFarm Collection Terminal...
         </p>
       </div>
@@ -123,58 +125,66 @@ export const CollectionAppShell: React.FC = () => {
 
   return (
     <KioskOverlayContext.Provider value={{ activeOverlay, openOverlay, closeOverlay }}>
-      <div className="min-h-screen bg-cream flex flex-col text-text-primary antialiased font-sans select-none overflow-hidden h-screen">
-        {/* 1. Kiosk Top Bar */}
+      <div className="min-h-[100dvh] lg:h-[100dvh] bg-dfarm-cream flex flex-col text-dfarm-text antialiased font-sans lg:overflow-hidden">
+        {/* 1. Responsive Sticky / Kiosk Top Header */}
         <CollectionHeader />
 
         {/* PWA Background Update Available Notification */}
         {isUpdateAvailable && (
-          <div className="bg-primary-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between shadow-md z-30 shrink-0">
+          <div className="bg-dfarm-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between shadow-md z-30 shrink-0">
             <div className="flex items-center space-x-2">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
               <span>A new version of DFarm is available.</span>
             </div>
             <button
               onClick={handleApplyUpdate}
-              className="bg-white text-primary-orange hover:bg-cream px-3 py-1 rounded-lg font-bold text-xs transition-colors shadow-sm cursor-pointer"
+              className="bg-white text-dfarm-orange hover:bg-dfarm-cream px-3 py-1 rounded-lg font-bold text-xs transition-colors shadow-sm cursor-pointer shrink-0"
             >
               Update App
             </button>
           </div>
         )}
 
-        {/* 2. Full-Width Main Workstation Area (Permanent Left Sidebar Removed) */}
-        <div className="flex-1 flex overflow-hidden w-full">
-          {/* Dynamic Operational Content (Full available screen width) */}
-          <main className="flex-1 overflow-y-auto bg-cream-dark p-3 md:p-5 w-full">
+        {/* 2. Main Workstation Scrollable Container + Telemetry Strip */}
+        <div className="flex-1 flex flex-col lg:overflow-hidden w-full">
+          <main className="flex-1 lg:overflow-y-auto bg-dfarm-cream px-2.5 py-2.5 sm:px-4 sm:py-3.5 lg:px-5 lg:py-3.5 w-full">
             <Outlet />
           </main>
+
+          {/* 3. Live Hardware Telemetry Strip (compact horizontal strip on mobile above bottom nav; footer on desktop) */}
+          <MachineHealthBar />
         </div>
 
-        {/* 3. Live Hardware Telemetry Strip */}
-        <MachineHealthBar />
+        {/* 4. Fixed Mobile Bottom Navigation (< lg only) */}
+        <MobileBottomNav />
 
-        {/* 4. Non-Destructive Secondary Module Overlays (F2-F6) */}
+        {/* 5. Non-Destructive Secondary Module Overlays (F2-F6) */}
         {activeOverlay && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-sm animate-fade-in">
-            <div className="relative w-full max-w-6xl max-h-[90vh] bg-cream rounded-2xl shadow-2xl border border-border-subtle flex flex-col overflow-hidden">
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-[#211B18]/55 backdrop-blur-xs"
+            onClick={closeOverlay}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-6xl max-h-[calc(100dvh-1rem)] sm:max-h-[90dvh] bg-dfarm-cream rounded-2xl shadow-2xl border border-dfarm-border flex flex-col overflow-hidden"
+            >
               {/* Overlay Modal Header */}
-              <div className="px-6 py-4 bg-cream border-b border-border-subtle flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  {activeOverlay === 'CUSTOMERS' && <Users className="w-6 h-6 text-primary-orange" />}
-                  {activeOverlay === 'SESSIONS' && <Clock className="w-6 h-6 text-primary-orange" />}
-                  {activeOverlay === 'DEVICES' && <Cpu className="w-6 h-6 text-primary-orange" />}
-                  {activeOverlay === 'SYNC' && <RefreshCw className="w-6 h-6 text-primary-orange" />}
-                  {activeOverlay === 'SETTINGS' && <Settings className="w-6 h-6 text-primary-orange" />}
-                  <div>
-                    <h2 className="text-lg font-bold text-text-primary">
+              <div className="px-4 py-3 sm:px-6 sm:py-4 bg-dfarm-surface border-b border-dfarm-border flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+                  {activeOverlay === 'CUSTOMERS' && <Users className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  {activeOverlay === 'SESSIONS' && <Clock className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  {activeOverlay === 'DEVICES' && <Cpu className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  {activeOverlay === 'SYNC' && <RefreshCw className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  {activeOverlay === 'SETTINGS' && <Settings className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-lg font-bold text-dfarm-text truncate">
                       {activeOverlay === 'CUSTOMERS' && 'Customer Directory (F2)'}
                       {activeOverlay === 'SESSIONS' && 'Shift Sessions (F3)'}
                       {activeOverlay === 'DEVICES' && 'Hardware Telemetry & Diagnostics (F4)'}
                       {activeOverlay === 'SYNC' && 'Offline Queue & Batch Sync (F5)'}
                       {activeOverlay === 'SETTINGS' && 'Kiosk Terminal Settings (F6)'}
                     </h2>
-                    <p className="text-xs text-text-secondary">
+                    <p className="text-[11px] sm:text-xs text-dfarm-text-muted truncate hidden sm:block">
                       {activeOverlay === 'CUSTOMERS' && 'Search and select patrons to load them directly into the collection counter.'}
                       {activeOverlay === 'SESSIONS' && 'Manage shift sessions, monitor throughput, and reconcile intakes.'}
                       {activeOverlay === 'DEVICES' && 'Real-time port polling, camera configuration, and hardware reconnect.'}
@@ -184,15 +194,15 @@ export const CollectionAppShell: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center space-x-2">
-                  <span className="text-[11px] font-mono font-semibold px-2 py-1 rounded bg-cream-dark text-text-muted border border-border-subtle">
+                <div className="flex items-center space-x-2 shrink-0">
+                  <span className="hidden sm:inline-block text-[11px] font-mono font-semibold px-2 py-1 rounded bg-dfarm-surface-alt text-dfarm-text-muted border border-dfarm-border">
                     ESC to close
                   </span>
                   <ClayButton
                     variant="ghost"
                     size="sm"
                     onClick={closeOverlay}
-                    className="p-1.5 text-text-muted hover:text-rose-600 rounded-lg"
+                    className="min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] p-1.5 text-dfarm-text-muted hover:text-rose-600 rounded-xl"
                     title="Close Overlay (Esc)"
                   >
                     <X className="w-5 h-5" />
@@ -201,7 +211,7 @@ export const CollectionAppShell: React.FC = () => {
               </div>
 
               {/* Overlay Content Body */}
-              <div className="flex-1 overflow-y-auto p-6 bg-cream-dark">
+              <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-dfarm-cream">
                 {activeOverlay === 'CUSTOMERS' && (
                   <CustomerLookup
                     onSelectCustomer={(cust) => {

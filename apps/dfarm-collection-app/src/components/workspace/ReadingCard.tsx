@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react'
-import { ClayCard } from '@/components/ui'
+import React, { useState, useRef } from 'react'
 
 interface ReadingCardProps {
   orderNumber?: number
@@ -17,6 +16,7 @@ interface ReadingCardProps {
   min?: number
   max?: number
   allowEmpty?: boolean
+  decimals?: number
   footerAction?: React.ReactNode
 }
 
@@ -36,18 +36,26 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
   min = 0,
   max = 100,
   allowEmpty = false,
+  decimals,
   footerAction,
 }) => {
-  const [draftStr, setDraftStr] = useState<string>(value === null ? '' : String(value))
+  const inputRef = useRef<HTMLInputElement | null>(null)
 
-  useEffect(() => {
-    setDraftStr(value === null || Number.isNaN(value) ? '' : String(value))
-  }, [value])
+  const resolvedDecimals =
+    decimals !== undefined ? decimals : unit === 'L' || unit === 'Liters' ? 2 : 1
 
-  const statusColors = {
-    valid: 'text-text-primary border-border-subtle focus-within:border-primary-orange',
-    warning: 'text-amber-700 border-amber-300 bg-amber-50/40',
-    error: 'text-rose-700 border-rose-300 bg-rose-50/40',
+  const formatNumericValue = (num: number | null) => {
+    if (num === null || !Number.isFinite(num)) return ''
+    return num.toFixed(resolvedDecimals)
+  }
+
+  const [isFocused, setIsFocused] = useState(false)
+  const [draftStr, setDraftStr] = useState<string>(() => formatNumericValue(value))
+
+  const statusStyles = {
+    valid: 'border-dfarm-border bg-dfarm-surface focus-within:border-dfarm-orange focus-within:ring-2 focus-within:ring-dfarm-orange/15',
+    warning: 'border-amber-300 bg-amber-50/30 focus-within:border-dfarm-orange focus-within:ring-2 focus-within:ring-dfarm-orange/15',
+    error: 'border-rose-300 bg-rose-50/35 focus-within:border-rose-500 focus-within:ring-2 focus-within:ring-rose-500/15',
   }
 
   const indicatorColors = {
@@ -58,10 +66,10 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
 
   const sourceBadge =
     source === 'MACHINE'
-      ? { text: 'MACHINE', cls: 'bg-emerald-100 text-emerald-800 border-emerald-300' }
+      ? { text: 'Machine', dot: 'bg-emerald-500', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
       : source === 'DERIVED'
-      ? { text: 'DERIVED', cls: 'bg-indigo-100 text-indigo-800 border-indigo-300' }
-      : { text: 'MANUAL', cls: 'bg-amber-100 text-amber-800 border-amber-300' }
+      ? { text: 'Derived', dot: 'bg-indigo-500', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' }
+      : { text: 'Manual', dot: 'bg-amber-500', cls: 'bg-amber-50 text-amber-800 border-amber-200' }
 
   const handleInputChange = (raw: string) => {
     setDraftStr(raw)
@@ -76,66 +84,96 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
     }
   }
 
+  const displayText = isFocused ? draftStr : formatNumericValue(value)
+  const placeholderText = allowEmpty ? '--.-' : '0.0'
+
   return (
-    <ClayCard className={`p-4 flex flex-col justify-between border ${statusColors[status]} transition-all`}>
-      {/* Top Header */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center space-x-2 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-peach/70 flex items-center justify-center text-primary-orange flex-shrink-0 font-bold text-xs">
-            {orderNumber ? orderNumber : <Icon className="w-4 h-4" />}
-          </div>
-          <div className="min-w-0">
-            <span className="text-xs font-extrabold text-text-secondary uppercase tracking-wider block truncate">
-              {label}
-            </span>
-          </div>
+    <div
+      className={`h-full rounded-2xl border px-2.5 py-3 sm:p-4 min-[1200px]:px-3 min-[1200px]:py-3.5 min-[1360px]:p-4 shadow-[0_6px_18px_-6px_rgba(33,27,24,0.06)] flex flex-col justify-between gap-2 transition-all min-w-0 ${statusStyles[status]}`}
+    >
+      {/* Top Header: Aligned Icon Tile + Readable Card Label */}
+      <div className="flex items-center gap-2 sm:gap-2.5 min-h-[36px] min-w-0">
+        <div
+          className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-dfarm-peach/70 border border-dfarm-orange/15 flex items-center justify-center text-dfarm-orange shrink-0"
+          title={orderNumber ? `Reading #${orderNumber}` : undefined}
+        >
+          <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
         </div>
-        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${sourceBadge.cls}`}>
-          {sourceBadge.text}
+
+        <span className="reading-label-size text-dfarm-text-secondary uppercase tracking-wide">
+          {label}
         </span>
       </div>
 
-      {/* Large High-Contrast Digital Inset LCD / Touch Input */}
-      <div className="my-2.5 py-2.5 px-3 bg-stone-900 rounded-xl border border-stone-800 shadow-inner flex items-baseline justify-between">
+      {/* Primary Measurement Row: Large Bold Number + Clear Separated Unit */}
+      <div
+        onClick={() => {
+          if (editable) inputRef.current?.focus()
+        }}
+        className={`py-1 flex items-baseline gap-1.5 sm:gap-2 min-w-0 ${editable ? 'cursor-text' : ''}`}
+      >
         {editable ? (
-          <input
-            type="number"
-            inputMode="decimal"
-            step={step}
-            min={min}
-            max={max}
-            value={draftStr}
-            placeholder={allowEmpty ? '--.-' : '0.0'}
-            onChange={(e) => handleInputChange(e.target.value)}
-            aria-label={label}
-            className="w-full bg-transparent text-emerald-400 font-mono font-bold text-2xl sm:text-3xl tracking-wider focus:outline-none placeholder:text-stone-600"
-          />
+          <div className="relative inline-block max-w-full align-baseline">
+            <span
+              aria-hidden="true"
+              className="invisible whitespace-pre pointer-events-none select-none reading-value-size block"
+            >
+              {displayText || placeholderText}
+            </span>
+            <input
+              ref={inputRef}
+              type="number"
+              inputMode="decimal"
+              step={step}
+              min={min}
+              max={max}
+              value={displayText}
+              placeholder={placeholderText}
+              onFocus={() => {
+                setIsFocused(true)
+                setDraftStr(value === null || Number.isNaN(value) ? '' : String(value))
+              }}
+              onBlur={() => {
+                setIsFocused(false)
+                setDraftStr(formatNumericValue(value))
+              }}
+              onChange={(e) => handleInputChange(e.target.value)}
+              aria-label={label}
+              className="absolute inset-0 w-full h-full reading-number-input reading-value-size bg-transparent text-dfarm-text focus:outline-none placeholder:text-dfarm-text-muted/50"
+            />
+          </div>
         ) : (
-          <span className="text-2xl sm:text-3xl font-mono font-bold text-emerald-400 tracking-wider">
+          <span className="reading-value-size text-dfarm-text truncate">
             {value !== null && Number.isFinite(value)
-              ? value.toFixed(step >= 0.5 && unit === 'Liters' ? 2 : 1)
+              ? value.toFixed(resolvedDecimals)
               : '--.-'}
           </span>
         )}
-        <span className="text-xs font-mono font-semibold text-stone-400 ml-2 flex-shrink-0">{unit}</span>
+        <span className="reading-unit-size text-dfarm-text-muted shrink-0">
+          {unit}
+        </span>
       </div>
 
-      {/* Honest Telemetry & Validation Footer */}
-      <div className="text-[10px] text-text-muted flex justify-between items-center gap-1.5">
-        <div className="flex items-center space-x-1.5 min-w-0">
-          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${indicatorColors[status]}`} />
-          <span className="truncate font-medium">
+      {/* Bottom Status Area: Readable Supporting Text + Status Badge + Derive/Calc Action */}
+      <div className="pt-2.5 border-t border-dfarm-border/80 flex flex-col gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${indicatorColors[status]}`} />
+          <span className="reading-note-size text-dfarm-text-secondary">
             {statusNote || (hardwareConnected ? 'Web Serial Active' : 'Device Not Connected')}
           </span>
         </div>
-        {footerAction ? (
-          footerAction
-        ) : (
-          <span className="font-mono text-[9px] text-text-secondary flex-shrink-0">
-            {hardwareConnected ? 'SER-OK' : 'OFFLINE/MAN'}
+
+        <div className="flex flex-wrap items-center justify-between gap-1.5 min-h-[26px]">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-bold border shrink-0 ${sourceBadge.cls}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${sourceBadge.dot}`} />
+            <span>{sourceBadge.text}</span>
           </span>
-        )}
+
+          {footerAction && <span className="shrink-0">{footerAction}</span>}
+        </div>
       </div>
-    </ClayCard>
+    </div>
   )
 }
