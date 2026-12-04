@@ -33,7 +33,8 @@ export function useLedger(params?: { page?: number; pageSize?: number }) {
       const normalized: CustomerLedgerEntry[] = list.map(normalizeLedgerEntry);
       return normalized;
     },
-    staleTime: 30000,
+    staleTime: 5000,
+    refetchOnMount: 'always',
   });
 
   const khataSummaryQuery = useQuery({
@@ -49,17 +50,18 @@ export function useLedger(params?: { page?: number; pageSize?: number }) {
         lastUpdated: String(raw.lastUpdated || new Date().toISOString()),
       };
     },
-    staleTime: 30000,
+    staleTime: 5000,
+    refetchOnMount: 'always',
   });
 
   return {
     entries: ledgerEntriesQuery.data || [],
     isLoadingEntries: ledgerEntriesQuery.isLoading,
+    isRefetching: ledgerEntriesQuery.isRefetching || khataSummaryQuery.isRefetching,
     summary: khataSummaryQuery.data,
     isLoadingSummary: khataSummaryQuery.isLoading,
-    refetch: () => {
-      ledgerEntriesQuery.refetch();
-      khataSummaryQuery.refetch();
+    refetch: async () => {
+      await Promise.all([ledgerEntriesQuery.refetch(), khataSummaryQuery.refetch()]);
     },
   };
 }

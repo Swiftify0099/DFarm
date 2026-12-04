@@ -9,8 +9,11 @@ import {
   NavBillsIcon,
   NavProfileIcon,
 } from '../../assets/vectors/NavAssets';
+import { useCustomerRealtimeSync } from '../../features/realtime/useCustomerRealtimeSync';
 
 export default function MainTabsLayout() {
+  useCustomerRealtimeSync();
+
   return (
     <Tabs
       screenOptions={{

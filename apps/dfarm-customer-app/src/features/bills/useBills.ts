@@ -23,12 +23,14 @@ export function useBills() {
       const normalized: BillStatement[] = list.map(normalizeBillStatement);
       return normalized;
     },
-    staleTime: 60000,
+    staleTime: 10000,
+    refetchOnMount: 'always',
   });
 
   return {
     bills: billsQuery.data || [],
     isLoadingBills: billsQuery.isLoading,
+    isRefetching: billsQuery.isRefetching,
     refetch: billsQuery.refetch,
   };
 }

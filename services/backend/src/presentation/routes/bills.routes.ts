@@ -7,6 +7,7 @@ import {
   ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
 } from '../../modules/payments/tenant-payment-context.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 
 const router = Router();
 const getBillsUseCase = new GetCustomerBillsUseCase();
@@ -332,6 +333,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       return {
         ok: true,
         id: billRes.rows[0].id as string,
+        centerId,
         customerCode: (customer.farmer_code as string) || null,
         customerName: customer.full_name as string,
         customerId: resolvedTenantCustomerId,
@@ -350,6 +352,27 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
       return;
     }
+
+    try {
+      realtimePublisher.broadcast({
+        eventId: `EVT-BILL-${outcome.id}`,
+        eventType: 'BILL_GENERATED',
+        schemaVersion: 1,
+        organizationId,
+        centerId: outcome.centerId || null,
+        entityId: outcome.id,
+        aggregateVersion: 1,
+        occurredAt: new Date().toISOString(),
+        publishedAt: new Date().toISOString(),
+        payload: {
+          billId: outcome.id,
+          billNumber,
+          customerId: outcome.customerId,
+          totalMilkWeight: outcome.totalMilkWeight,
+          netPayableAmount: outcome.netPayableAmount,
+        },
+      });
+    } catch {}
 
     res.status(201).json({
       success: true,

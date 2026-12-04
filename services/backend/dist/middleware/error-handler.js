@@ -65,7 +65,9 @@ export function errorHandler(err, req, res, _next) {
         if (pgErr.code === '23514' ||
             pgErr.code === '22023' ||
             pgErr.code === '22000' ||
+            pgErr.code === '22001' ||
             pgErr.code === '22003' ||
+            pgErr.code === '22P02' ||
             pgErr.code === 'P0001') {
             logger.warn({ reqId: req.id, code: pgErr.code, message: pgErr.message }, 'Database check constraint or business rule violation');
             return ApiResponse.error(res, 'INVALID_DATA_CONSTRAINT', pgErr.message || 'Data violates business validation constraints', 400);

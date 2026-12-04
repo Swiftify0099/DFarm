@@ -8,6 +8,7 @@ import {
   ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
 } from '../../modules/payments/tenant-payment-context.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 
 const router = Router();
 
@@ -241,6 +242,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
         ok: true,
         isReplay: false,
         id: paymentId,
+        centerId,
         customerId: effectiveCustomerId,
         amount: roundedAmount,
         balanceAfter,
@@ -250,6 +252,30 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
     if (!outcome.ok) {
       res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
       return;
+    }
+
+    if (!outcome.isReplay) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-PAY-${outcome.id}`,
+          eventType: 'PAYMENT_RECORDED',
+          schemaVersion: 1,
+          organizationId,
+          centerId: (outcome as any).centerId || null,
+          entityId: outcome.id,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            paymentId: outcome.id,
+            customerId: outcome.customerId,
+            amount: outcome.amount,
+            balanceAfter: outcome.balanceAfter,
+            paymentMethod: paymentMethod || 'BANK_TRANSFER',
+            transactionReference: transactionReference || `PAY-${outcome.id.slice(0, 8)}`,
+          },
+        });
+      } catch {}
     }
 
     res.status(outcome.isReplay ? 200 : 201).json({

@@ -7,8 +7,15 @@ import {
   ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
 } from '../../modules/payments/tenant-payment-context.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 
 const router = Router();
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
 
 function resolveStrictFeedOrgId(req: Request, res: Response, bodyOrgId?: string): string | null {
   const requestedOrgId =
@@ -141,7 +148,7 @@ router.get('/categories', authenticate, authorizePermission('feed:read', 'feed:m
 
 router.post('/categories', authenticate, authorizePermission('feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { code, name, description, organizationId: bodyOrganizationId } = req.body;
+    const { code, name, description, organizationId: bodyOrganizationId } = req.body || {};
     const organizationId = resolveStrictFeedOrgId(req, res, bodyOrganizationId);
     if (!organizationId) return;
 
@@ -187,6 +194,10 @@ router.get('/products', authenticate, authorizePermission('feed:read', 'feed:man
     const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
       ? req.query['centerId'].trim()
       : null;
+    if (centerId && !isValidUuid(centerId)) {
+      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
+      return;
+    }
 
     const client = await getStrictPaymentTenantDb(organizationId);
     if (centerId) {
@@ -265,7 +276,7 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
       categoryId,
       categoryName,
       organizationId: bodyOrganizationId,
-    } = req.body;
+    } = req.body || {};
     const organizationId = resolveStrictFeedOrgId(req, res, bodyOrganizationId);
     if (!organizationId) return;
 
@@ -273,6 +284,10 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
     const parsedSellingPrice = Number(sellingPrice ?? sellingRate);
     if (!cleanName || cleanName.length < 2 || !Number.isFinite(parsedSellingPrice) || parsedSellingPrice <= 0) {
       res.status(400).json({ success: false, error: 'Product name (min 2 chars) and positive selling price are required.' });
+      return;
+    }
+    if (cleanName.length > 150) {
+      res.status(400).json({ success: false, error: 'Product name must be 150 characters or fewer.' });
       return;
     }
 
@@ -287,6 +302,10 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
     }
 
     const resolvedBaseUnit = normalizeBaseUnit(baseUnit ?? unit) ?? 'BAG';
+    const resolvedPackUnit =
+      typeof packUnit === 'string' && packUnit.trim()
+        ? packUnit.trim().toUpperCase().slice(0, 20)
+        : resolvedBaseUnit;
     const parsedPackSize = packSize !== undefined && packSize !== null && packSize !== '' ? Number(packSize) : 1;
     if (!Number.isFinite(parsedPackSize) || parsedPackSize <= 0) {
       res.status(400).json({ success: false, error: 'Pack size must be greater than zero.' });
@@ -311,14 +330,31 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
       return;
     }
 
-    const tenantDb = await getStrictPaymentTenantDb(organizationId);
+    const cleanCategoryId = typeof categoryId === 'string' && categoryId.trim() ? categoryId.trim() : undefined;
+    if (cleanCategoryId && !isValidUuid(cleanCategoryId)) {
+      res.status(400).json({ success: false, error: 'Invalid categoryId format.' });
+      return;
+    }
+
+    const cleanCenterId = typeof centerId === 'string' && centerId.trim() ? centerId.trim() : undefined;
+    if (cleanCenterId && !isValidUuid(cleanCenterId)) {
+      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
+      return;
+    }
+
     const rawCode = typeof (code ?? sku) === 'string' ? String(code ?? sku).trim() : '';
     const prodCode = (rawCode || `FEED-${Date.now().toString().slice(-6)}`).toUpperCase();
+    if (prodCode.length > 50) {
+      res.status(400).json({ success: false, error: 'Product code/SKU must be 50 characters or fewer.' });
+      return;
+    }
+
+    const tenantDb = await getStrictPaymentTenantDb(organizationId);
 
     const product = await tenantDb.withTransaction(async (tx) => {
       await ensureAuthorizedSuperAdminInTenantDb(tx, organizationId, req.user as any);
 
-      let catId = typeof categoryId === 'string' && categoryId.trim() ? categoryId.trim() : undefined;
+      let catId = cleanCategoryId;
       let resolvedCategoryName = 'General Cattle Feed';
 
       if (catId) {
@@ -331,10 +367,14 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
         }
         resolvedCategoryName = catCheck.rows[0].name;
       } else {
-        const catCode = categoryName
-          ? String(categoryName).trim().replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase().slice(0, 50)
-          : 'GENERAL';
-        const catLabel = categoryName ? String(categoryName).trim() : 'General Cattle Feed';
+        const rawCatCode = categoryName
+          ? String(categoryName).trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase().slice(0, 50)
+          : '';
+        const catCode = rawCatCode || 'GENERAL';
+        const catLabel =
+          typeof categoryName === 'string' && categoryName.trim()
+            ? categoryName.trim().slice(0, 150)
+            : 'General Cattle Feed';
         const catRes = await tx.query(
           `SELECT id, name FROM feed_categories WHERE organization_id = $1 AND code = $2 LIMIT 1;`,
           [organizationId, catCode]
@@ -359,7 +399,7 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
         `INSERT INTO feed_products (
            organization_id, category_id, code, name, description, base_unit, pack_size, pack_unit,
            default_purchase_price, selling_price, minimum_stock_level, weighted_avg_cost, status
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $9, 'ACTIVE')
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'ACTIVE')
          RETURNING id, organization_id, category_id, code, name, description, base_unit, pack_size, pack_unit,
                    default_purchase_price, selling_price, minimum_stock_level, status, updated_at;`,
         [
@@ -370,16 +410,17 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
           typeof description === 'string' ? description.trim() : '',
           resolvedBaseUnit,
           parsedPackSize,
-          typeof packUnit === 'string' && packUnit.trim() ? packUnit.trim().toUpperCase() : resolvedBaseUnit,
+          resolvedPackUnit,
           parsedPurchasePrice,
           parsedSellingPrice,
           resolvedMinStock,
+          parsedPurchasePrice,
         ]
       );
       const created = insertRes.rows[0];
 
       // Initialize center inventory in the associated dairy tenant DB
-      let effectiveCenterId = typeof centerId === 'string' && centerId.trim() ? centerId.trim() : undefined;
+      let effectiveCenterId = cleanCenterId;
       if (effectiveCenterId) {
         const centerCheck = await tx.query(
           `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
@@ -397,11 +438,12 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
       }
 
       if (effectiveCenterId) {
+        const initialMovementAt = parsedInitialStock > 0 ? new Date().toISOString() : null;
         const invRes = await tx.query(
           `INSERT INTO center_product_inventory (organization_id, center_id, product_id, current_stock, reorder_threshold, last_movement_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, CASE WHEN $4 > 0 THEN NOW() ELSE NULL END, NOW())
+           VALUES ($1, $2, $3, $4, $5, $6::timestamptz, NOW())
            RETURNING id, current_stock;`,
-          [organizationId, effectiveCenterId, created.id, parsedInitialStock, resolvedMinStock]
+          [organizationId, effectiveCenterId, created.id, parsedInitialStock, resolvedMinStock, initialMovementAt]
         );
 
         if (parsedInitialStock > 0) {
@@ -412,15 +454,17 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
                reference_transaction_type, reference_id, actor_id, idempotency_key, notes
              ) VALUES (
                $1, $2, $3, 'PURCHASE_RECEIPT', 'IN',
-               $4, $4, $5, $4, $6,
-               'INVENTORY_ADJUSTMENT', $7, $8, $9, $10
+               $4, $5, $6, $7, $8,
+               'INVENTORY_ADJUSTMENT', $9, $10, $11, $12
              );`,
             [
               organizationId,
               effectiveCenterId,
               created.id,
               parsedInitialStock,
+              parsedInitialStock,
               resolvedBaseUnit,
+              parsedInitialStock,
               parsedPurchasePrice,
               invRes.rows[0].id,
               req.user!.userId,
@@ -466,6 +510,10 @@ router.post('/products', authenticate, authorizePermission('feed:manage'), async
 router.patch('/products/:productId', authenticate, authorizePermission('feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const productId = req.params['productId'] as string;
+    if (!isValidUuid(productId)) {
+      res.status(400).json({ success: false, error: 'Invalid productId format.' });
+      return;
+    }
     const organizationId = resolveStrictFeedOrgId(req, res, req.body?.organizationId);
     if (!organizationId) return;
 
@@ -481,7 +529,7 @@ router.patch('/products/:productId', authenticate, authorizePermission('feed:man
       minimumStockLevel,
       minStockAlertLevel,
       status,
-    } = req.body;
+    } = req.body || {};
 
     const sets: string[] = [];
     const values: any[] = [productId, organizationId];
@@ -593,13 +641,17 @@ router.post('/stock', authenticate, authorizePermission('feed:manage'), async (r
       reason,
       idempotencyKey: bodyIdempotencyKey,
       organizationId: bodyOrganizationId,
-    } = req.body;
+    } = req.body || {};
     const organizationId = resolveStrictFeedOrgId(req, res, bodyOrganizationId);
     if (!organizationId) return;
 
     const qty = Number(quantity);
-    if (!productId || !Number.isFinite(qty) || qty <= 0) {
+    if (!isValidUuid(productId) || !Number.isFinite(qty) || qty <= 0) {
       res.status(400).json({ success: false, error: 'Valid productId and positive quantity are required.' });
+      return;
+    }
+    if (centerId && !isValidUuid(centerId)) {
+      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
       return;
     }
 
@@ -762,13 +814,17 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
       notes,
       idempotencyKey: bodyIdempotencyKey,
       organizationId: bodyOrganizationId,
-    } = req.body;
+    } = req.body || {};
     const organizationId = resolveStrictFeedOrgId(req, res, bodyOrganizationId);
     if (!organizationId) return;
 
     const qty = Number(quantity);
-    if (!customerId || !productId || !Number.isFinite(qty) || qty <= 0) {
-      res.status(400).json({ success: false, error: 'customerId, productId, and positive quantity are required.' });
+    if (!isValidUuid(customerId) || !isValidUuid(productId) || !Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({ success: false, error: 'Valid customerId, productId, and positive quantity are required.' });
+      return;
+    }
+    if (centerId && !isValidUuid(centerId)) {
+      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
       return;
     }
 
@@ -1088,6 +1144,7 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
         isReplay: false,
         id: saleId,
         dairyId: organizationId,
+        centerId: effectiveCenterId,
         saleId: saleNumber,
         saleNumber,
         customerId,
@@ -1118,6 +1175,33 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
     }
 
     const { ok: _ok, ...saleData } = outcome;
+    if (!outcome.isReplay) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-FEED-${outcome.id}`,
+          eventType: 'FEED_SALE_RECORDED',
+          schemaVersion: 1,
+          organizationId,
+          centerId: (outcome as any).centerId || null,
+          entityId: outcome.id,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            saleId: outcome.id,
+            saleNumber: outcome.saleNumber,
+            customerId: outcome.customerId,
+            productName: outcome.productName,
+            quantity: outcome.quantity,
+            totalAmount: outcome.totalAmount,
+            paymentMode: outcome.paymentMode,
+            ledgerReference: outcome.ledgerReference,
+            balanceAfter: (outcome as any).balanceAfter ?? null,
+          },
+        });
+      } catch {}
+    }
+
     res.status(outcome.isReplay ? 200 : 201).json({
       success: true,
       message: outcome.isReplay
@@ -1134,6 +1218,10 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
 router.get('/sales', authenticate, authorizePermission('feed:read', 'feed:manage', 'feed:sell', 'feed:sale', 'feed:view_own'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     let customerId = req.query['customerId'] as string | undefined;
+    if (customerId && !isValidUuid(customerId)) {
+      res.status(400).json({ success: false, error: 'Invalid customerId format.' });
+      return;
+    }
 
     if (req.user?.role === 'FARMER_CUSTOMER') {
       if (customerId && customerId !== req.user.userId) {

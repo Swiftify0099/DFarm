@@ -64,20 +64,50 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
   const debitAmount = Number(raw.debitAmount ?? (!isCredit ? amount : 0));
   const runningBalance = Number(raw.runningBalance ?? raw.balanceAfter ?? 0);
 
+  const sourceRef = String(raw.sourceModule || raw.source || raw.referenceType || '').toUpperCase();
+  const rawTxnType = String(raw.transactionType || '').toUpperCase();
+
   let type: CustomerLedgerEntry['type'] = 'ADJUSTMENT';
   if (
+    rawTxnType === 'PAYMENT_PAYOUT_DEBIT' ||
+    rawTxnType === 'PAYOUT' ||
+    rawTxnType === 'BANK_TRANSFER' ||
+    sourceRef === 'CUSTOMER_PAYMENT' ||
+    sourceRef === 'CUSTOMER_PAYOUT' ||
+    sourceRef === 'PAYMENT_BATCH' ||
+    raw.type === 'BANK_PAYOUT'
+  ) {
+    type = 'BANK_PAYOUT';
+  } else if (
+    rawTxnType === 'ADVANCE_DEBIT' ||
+    rawTxnType === 'CUSTOMER_ADVANCE_DEBIT' ||
+    sourceRef === 'CUSTOMER_ADVANCE' ||
+    raw.type === 'CASH_ADVANCE_DEBIT'
+  ) {
+    type = 'CASH_ADVANCE_DEBIT';
+  } else if (
+    sourceRef === 'MANUAL_ADJUSTMENT' ||
+    rawTxnType.includes('ADJUSTMENT') ||
+    raw.type === 'ADJUSTMENT'
+  ) {
+    type = 'ADJUSTMENT';
+  } else if (rawTxnType === 'MILK_COLLECTION' || rawTxnType === 'MILK_COLLECTION_CREDIT' || isCredit) {
+    type = 'MILK_CREDIT';
+  } else if (
+    rawTxnType === 'FEED_PURCHASE' ||
+    rawTxnType === 'FEED_PURCHASE_DEBIT' ||
+    sourceRef === 'FEED_SALE' ||
+    sourceRef === 'FEED_PURCHASE' ||
+    raw.type === 'FEED_DEBIT'
+  ) {
+    type = 'FEED_DEBIT';
+  } else if (
     raw.type &&
     ['MILK_CREDIT', 'FEED_DEBIT', 'CASH_ADVANCE_DEBIT', 'BANK_PAYOUT', 'ADJUSTMENT'].includes(
       raw.type
     )
   ) {
     type = raw.type;
-  } else if (raw.transactionType === 'MILK_COLLECTION' || isCredit) {
-    type = 'MILK_CREDIT';
-  } else if (raw.transactionType === 'FEED_PURCHASE') {
-    type = 'FEED_DEBIT';
-  } else if (raw.transactionType === 'PAYOUT' || raw.transactionType === 'BANK_TRANSFER') {
-    type = 'BANK_PAYOUT';
   }
 
   return {

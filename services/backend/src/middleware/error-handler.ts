@@ -92,7 +92,9 @@ export function errorHandler(
       pgErr.code === '23514' ||
       pgErr.code === '22023' ||
       pgErr.code === '22000' ||
+      pgErr.code === '22001' ||
       pgErr.code === '22003' ||
+      pgErr.code === '22P02' ||
       pgErr.code === 'P0001'
     ) {
       logger.warn({ reqId: req.id, code: pgErr.code, message: pgErr.message }, 'Database check constraint or business rule violation');

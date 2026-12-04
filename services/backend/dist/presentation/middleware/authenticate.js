@@ -109,6 +109,7 @@ const DAIRY_ADMIN_SSE_ROLES = [
     'CENTER_MANAGER',
 ];
 const SUPER_ADMIN_SSE_ROLES = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'];
+const CUSTOMER_SSE_ROLES = ['FARMER_CUSTOMER', 'GUEST_FARMER'];
 async function authenticateSseRequest(req, res, options) {
     if (req.query.token) {
         res.status(400).json({
@@ -186,6 +187,21 @@ export async function authenticateSuperAdminSseStream(req, res, next) {
         allowedRoles: SUPER_ADMIN_SSE_ROLES,
         requireStaffActor: true,
         streamLabel: 'super admin SSE streaming',
+    });
+    if (!user)
+        return;
+    req.user = user;
+    next();
+}
+/**
+ * Dedicated authentication middleware for Customer App SSE streaming endpoints (/customers/events).
+ * Supports short-lived customer-sse tickets (web EventSource) or Bearer token header (React Native XHR/fetch).
+ */
+export async function authenticateCustomerSseStream(req, res, next) {
+    const user = await authenticateSseRequest(req, res, {
+        expectedAudience: 'customer-sse',
+        allowedRoles: CUSTOMER_SSE_ROLES,
+        streamLabel: 'customer SSE streaming',
     });
     if (!user)
         return;

@@ -66,13 +66,19 @@ export interface AtomicMilkIntakeResult {
     customerBalanceAfter: number;
     isIdempotentReplay: boolean;
 }
+export interface CustomerCollectionHistoryFilters {
+    startDate?: string;
+    endDate?: string;
+    shift?: 'MORNING' | 'EVENING';
+    milkCategory?: 'COW' | 'BUFFALO';
+}
 export interface ICollectionTransactionRepository {
     save(transaction: MilkCollectionTransaction): Promise<void>;
     saveAtomicIntake(params: AtomicMilkIntakeParams): Promise<AtomicMilkIntakeResult>;
     findById(id: string, organizationId: string): Promise<MilkCollectionTransaction | null>;
     findByIdempotencyKey(key: string, organizationId: string): Promise<MilkCollectionTransaction | null>;
     listRecentBySession(sessionId: string, limit: number, organizationId: string): Promise<MilkCollectionTransaction[]>;
-    listByCustomer(customerId: string, limit: number, offset: number, organizationId: string): Promise<MilkCollectionTransaction[]>;
+    listByCustomer(customerId: string, limit: number, offset: number, organizationId: string, filters?: CustomerCollectionHistoryFilters): Promise<MilkCollectionTransaction[]>;
     getMonthlySummary(customerId: string, monthYear: string, organizationId: string): Promise<{
         monthYear: string;
         totalLiters: number;

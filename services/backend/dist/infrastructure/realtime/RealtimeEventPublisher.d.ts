@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import pg from 'pg';
-export type DashboardEventType = 'COLLECTION_ACCEPTED' | 'COLLECTION_SYNCED' | 'COLLECTION_REJECTED' | 'COLLECTION_MANUAL_REVIEW' | 'SESSION_OPENED' | 'SESSION_CLOSED' | 'STATION_HEARTBEAT' | 'STATION_STATUS_CHANGED' | 'DEVICE_BLOCKED' | 'DEVICE_REVOKED';
+export type DashboardEventType = 'COLLECTION_ACCEPTED' | 'COLLECTION_SYNCED' | 'COLLECTION_ADJUSTED' | 'COLLECTION_REJECTED' | 'COLLECTION_MANUAL_REVIEW' | 'LEDGER_UPDATED' | 'FEED_SALE_RECORDED' | 'PAYMENT_RECORDED' | 'BILL_GENERATED' | 'CUSTOMER_UPDATED' | 'SESSION_OPENED' | 'SESSION_CLOSED' | 'STATION_HEARTBEAT' | 'STATION_STATUS_CHANGED' | 'DEVICE_BLOCKED' | 'DEVICE_REVOKED';
 export interface DashboardEvent {
     eventId: string;
     eventType: DashboardEventType;
@@ -130,6 +130,8 @@ export declare class RealtimeEventPublisher {
     registerClient(params: {
         organizationId: string;
         centerId?: string | null;
+        customerId?: string | null;
+        globalCustomerId?: string | null;
         res: Response;
         lastEventId?: string;
     }): {
@@ -160,6 +162,7 @@ export declare class RealtimeEventPublisher {
      * Also persists/marks the outbox record PUBLISHED in the event's strict tenant DB for replay & cross-instance sync.
      */
     broadcast(event: DashboardEvent): void;
+    private shouldDeliverToClient;
     /**
      * Internal helper to dispatch an event to local connected SSE subscribers.
      */

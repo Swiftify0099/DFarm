@@ -3,6 +3,7 @@ import {
   ICollectionTransactionRepository,
   AtomicMilkIntakeParams,
   AtomicMilkIntakeResult,
+  CustomerCollectionHistoryFilters,
 } from '../../application/ports/index.js';
 import { MilkCollectionTransaction, MilkCollectionTransactionProps } from '../../domain/entities/MilkCollectionTransaction.js';
 import {
@@ -941,6 +942,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
       const outboxEventId = `EVT-COLL-${t.id}`;
       const outboxPayload = {
         collectionId: t.id,
+        customerId: t.customerId,
         transactionCode: `TXN-${t.id.substring(0, 8).toUpperCase()}`,
         receiptNumber: `RCP-${t.id.substring(0, 8).toUpperCase()}`,
         clientIntakeUuid: t.id,
@@ -1028,11 +1030,40 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
     return result.rows.map((row: any) => this.mapRowToTransaction(row));
   }
 
-  public async listByCustomer(customerId: string, limit = 50, offset = 0, organizationId?: string): Promise<MilkCollectionTransaction[]> {
+  public async listByCustomer(
+    customerId: string,
+    limit = 50,
+    offset = 0,
+    organizationId?: string,
+    filters?: CustomerCollectionHistoryFilters
+  ): Promise<MilkCollectionTransaction[]> {
     const { orgId, tenantDb } = await this.getAuthorizedTenantDb(organizationId);
     if (!customerId || !UUID_REGEX.test(customerId.trim())) {
       return [];
     }
+
+    const params: any[] = [customerId.trim(), limit, offset, orgId];
+    const extraClauses: string[] = [];
+    const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+
+    if (filters?.startDate && isoDateRegex.test(filters.startDate.trim())) {
+      params.push(filters.startDate.trim());
+      extraClauses.push(`mc.business_date >= $${params.length}::date`);
+    }
+    if (filters?.endDate && isoDateRegex.test(filters.endDate.trim())) {
+      params.push(filters.endDate.trim());
+      extraClauses.push(`mc.business_date <= $${params.length}::date`);
+    }
+    if (filters?.shift === 'MORNING' || filters?.shift === 'EVENING') {
+      params.push(filters.shift);
+      extraClauses.push(`mc.shift_type = $${params.length}`);
+    }
+    if (filters?.milkCategory === 'COW' || filters?.milkCategory === 'BUFFALO') {
+      params.push(filters.milkCategory);
+      extraClauses.push(`mc.milk_category = $${params.length}`);
+    }
+
+    const extraWhere = extraClauses.length > 0 ? `AND ${extraClauses.join(' AND ')}` : '';
 
     const sql = `
       SELECT 
@@ -1050,11 +1081,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
       WHERE (mc.customer_id = $1 OR c.global_customer_id = $1)
         AND mc.organization_id = $4
         AND c.organization_id = $4
-      ORDER BY mc.business_date DESC, mc.created_at DESC
+        AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+        ${extraWhere}
+      ORDER BY mc.business_date DESC, CASE WHEN mc.shift_type = 'EVENING' THEN 0 ELSE 1 END ASC, mc.created_at DESC
       LIMIT $2 OFFSET $3;
     `;
 
-    const result = await this.queryTenant(tenantDb, orgId, sql, [customerId.trim(), limit, offset, orgId]);
+    const result = await this.queryTenant(tenantDb, orgId, sql, params);
     return result.rows.map((row: any) => this.mapRowToTransaction(row));
   }
 
@@ -1062,6 +1095,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
     memberships: AuthorizedMembershipRef[];
     limit?: number;
     offset?: number;
+    filters?: CustomerCollectionHistoryFilters;
   }): Promise<ConsolidatedHistoryResult> {
     const limit = Math.max(1, Math.min(200, Number(params.limit || 50)));
     const offset = Math.max(0, Number(params.offset || 0));
@@ -1088,6 +1122,26 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
 
       try {
         const tenantDb = await tenantDbManager.getStrictTenantDb(cleanOrgId);
+        const qParams: any[] = [cleanCustId, cleanOrgId, perTenantLimit];
+        const extraClauses: string[] = [];
+        const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+        if (params.filters?.startDate && isoDateRegex.test(params.filters.startDate.trim())) {
+          qParams.push(params.filters.startDate.trim());
+          extraClauses.push(`mc.business_date >= $${qParams.length}::date`);
+        }
+        if (params.filters?.endDate && isoDateRegex.test(params.filters.endDate.trim())) {
+          qParams.push(params.filters.endDate.trim());
+          extraClauses.push(`mc.business_date <= $${qParams.length}::date`);
+        }
+        if (params.filters?.shift === 'MORNING' || params.filters?.shift === 'EVENING') {
+          qParams.push(params.filters.shift);
+          extraClauses.push(`mc.shift_type = $${qParams.length}`);
+        }
+        if (params.filters?.milkCategory === 'COW' || params.filters?.milkCategory === 'BUFFALO') {
+          qParams.push(params.filters.milkCategory);
+          extraClauses.push(`mc.milk_category = $${qParams.length}`);
+        }
+        const extraWhere = extraClauses.length > 0 ? `AND ${extraClauses.join(' AND ')}` : '';
         const sql = `
           SELECT 
             mc.*,
@@ -1104,10 +1158,12 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
           WHERE mc.customer_id = $1
             AND mc.organization_id = $2
             AND c.organization_id = $2
-          ORDER BY mc.business_date DESC, mc.created_at DESC
+            AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+            ${extraWhere}
+          ORDER BY mc.business_date DESC, CASE WHEN mc.shift_type = 'EVENING' THEN 0 ELSE 1 END ASC, mc.created_at DESC
           LIMIT $3;
         `;
-        const res = await this.queryTenant(tenantDb, cleanOrgId, sql, [cleanCustId, cleanOrgId, perTenantLimit]);
+        const res = await this.queryTenant(tenantDb, cleanOrgId, sql, qParams);
         for (const row of res.rows) {
           allTransactions.push(this.mapRowToTransaction(row));
         }

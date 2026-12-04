@@ -1,10 +1,11 @@
 import type { AuthenticatedUser } from '../../presentation/middleware/authenticate.js';
-export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse';
+export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse' | 'customer-sse';
 export interface SseTicketClaims {
     jti: string;
     userId: string;
     organizationId?: string;
     centerId?: string;
+    globalCustomerId?: string;
     role: string;
     actorType: 'STAFF' | 'CUSTOMER';
     fullName?: string;

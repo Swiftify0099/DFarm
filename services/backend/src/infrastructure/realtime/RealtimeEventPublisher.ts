@@ -26,8 +26,14 @@ const MAX_RECENT_DISPATCHED_IDS_PER_TENANT = 1000;
 export type DashboardEventType =
   | 'COLLECTION_ACCEPTED'
   | 'COLLECTION_SYNCED'
+  | 'COLLECTION_ADJUSTED'
   | 'COLLECTION_REJECTED'
   | 'COLLECTION_MANUAL_REVIEW'
+  | 'LEDGER_UPDATED'
+  | 'FEED_SALE_RECORDED'
+  | 'PAYMENT_RECORDED'
+  | 'BILL_GENERATED'
+  | 'CUSTOMER_UPDATED'
   | 'SESSION_OPENED'
   | 'SESSION_CLOSED'
   | 'STATION_HEARTBEAT'
@@ -133,6 +139,8 @@ interface SseClient {
   id: string;
   organizationId: string;
   centerId?: string | null;
+  customerId?: string | null;
+  globalCustomerId?: string | null;
   res: Response;
   connectedAt: Date;
 }
@@ -528,6 +536,8 @@ export class RealtimeEventPublisher {
   public registerClient(params: {
     organizationId: string;
     centerId?: string | null;
+    customerId?: string | null;
+    globalCustomerId?: string | null;
     res: Response;
     lastEventId?: string;
   }): { clientId: string; unregister: () => void } {
@@ -536,14 +546,24 @@ export class RealtimeEventPublisher {
       id: clientId,
       organizationId: params.organizationId,
       centerId: params.centerId || null,
+      customerId: params.customerId || null,
+      globalCustomerId: params.globalCustomerId || null,
       res: params.res,
       connectedAt: new Date(),
     };
 
     this.clients.set(clientId, client);
     logger.info(
-      { clientId, orgId: params.organizationId, centerId: params.centerId, totalClients: this.clients.size },
-      '[SSE] Dairy admin realtime subscriber connected'
+      {
+        clientId,
+        orgId: params.organizationId,
+        centerId: params.centerId,
+        customerScoped: Boolean(params.customerId || params.globalCustomerId),
+        totalClients: this.clients.size,
+      },
+      params.customerId
+        ? '[SSE] Customer realtime subscriber connected'
+        : '[SSE] Dairy admin realtime subscriber connected'
     );
 
     // Write initial connected handshake with watermark
@@ -693,17 +713,47 @@ export class RealtimeEventPublisher {
     this.dispatchToClients(sanitizedEvent);
   }
 
+  private shouldDeliverToClient(client: SseClient, event: DashboardEvent): boolean {
+    if (client.organizationId !== event.organizationId) {
+      return false;
+    }
+
+    // If client is filtered by center, skip events belonging to other centers
+    if (client.centerId && event.centerId && client.centerId !== event.centerId) {
+      return false;
+    }
+
+    // Customer-scoped SSE streams must strictly receive only their own customer events
+    if (client.customerId || client.globalCustomerId) {
+      const eventCustomerId = event.payload?.customerId
+        ? String(event.payload.customerId).trim().toLowerCase()
+        : '';
+      const eventGlobalCustomerId = event.payload?.globalCustomerId
+        ? String(event.payload.globalCustomerId).trim().toLowerCase()
+        : '';
+      if (!eventCustomerId && !eventGlobalCustomerId) {
+        return false;
+      }
+      const matchesCustomer =
+        Boolean(client.customerId) &&
+        (eventCustomerId === client.customerId!.trim().toLowerCase() ||
+          eventGlobalCustomerId === client.customerId!.trim().toLowerCase());
+      const matchesGlobal =
+        Boolean(client.globalCustomerId) &&
+        (eventCustomerId === client.globalCustomerId!.trim().toLowerCase() ||
+          eventGlobalCustomerId === client.globalCustomerId!.trim().toLowerCase());
+      return matchesCustomer || matchesGlobal;
+    }
+
+    return true;
+  }
+
   /**
    * Internal helper to dispatch an event to local connected SSE subscribers.
    */
   protected dispatchToClients(event: DashboardEvent): void {
     for (const [clientId, client] of this.clients.entries()) {
-      if (client.organizationId !== event.organizationId) {
-        continue;
-      }
-
-      // If client is filtered by center, skip events belonging to other centers
-      if (client.centerId && event.centerId && client.centerId !== event.centerId) {
+      if (!this.shouldDeliverToClient(client, event)) {
         continue;
       }
 
@@ -1063,11 +1113,9 @@ export class RealtimeEventPublisher {
 
       if (ringIdx >= 0 && ringState) {
         ringState.lastAccessedAt = Date.now();
-        missedEvents = ringState.events.slice(ringIdx + 1).filter((e) => {
-          if (e.organizationId !== client.organizationId) return false;
-          if (client.centerId && e.centerId && client.centerId !== e.centerId) return false;
-          return true;
-        });
+        missedEvents = ringState.events
+          .slice(ringIdx + 1)
+          .filter((e) => this.shouldDeliverToClient(client, e));
       } else {
         // 2. Fallback: Query THIS tenant's durable outbox via strict tenant resolution
         try {
@@ -1137,8 +1185,8 @@ export class RealtimeEventPublisher {
           }
 
           missedEvents = replayRows
-            .filter((r: any) => !client.centerId || !r.center_id || client.centerId === r.center_id)
-            .map((r: any) => this.mapOutboxRowToEvent(r));
+            .map((r: any) => this.mapOutboxRowToEvent(r))
+            .filter((evt: DashboardEvent) => this.shouldDeliverToClient(client, evt));
         } catch (err: any) {
           if (this.isDestroyed) return;
           const classified = this.recordTenantFailure(client.organizationId, 'replayMissedEvents', err);

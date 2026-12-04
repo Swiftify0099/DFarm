@@ -7,6 +7,7 @@ import { PostgresLedgerRepository } from '../../infrastructure/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 
 const router = Router();
 const ledgerRepo = new PostgresLedgerRepository();
@@ -179,7 +180,7 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
       return;
     }
 
-    await ledgerRepo.appendEntry({
+    const ledgerOutcome = await ledgerRepo.appendEntry({
       organizationId,
       customerId: custRes.rows[0].id,
       operatorId: req.user.userId,
@@ -190,9 +191,36 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
       description: `${description || reason || 'Manual adjustment'} by ${operatorName || req.user?.fullName || 'Admin'}`,
     });
 
+    if (!ledgerOutcome.isIdempotentReplay) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-LEDGER-${ledgerOutcome.ledgerTransactionId}`,
+          eventType: 'LEDGER_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          entityId: ledgerOutcome.ledgerTransactionId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            customerId: custRes.rows[0].id,
+            ledgerTransactionId: ledgerOutcome.ledgerTransactionId,
+            entryType: type,
+            amount: Number(amount),
+            balanceAfter: ledgerOutcome.balanceAfter,
+            sourceModule: 'MANUAL_ADJUSTMENT',
+          },
+        });
+      } catch {}
+    }
+
     res.json({
       success: true,
       message: 'Ledger adjustment posted successfully',
+      data: {
+        ledgerTransactionId: ledgerOutcome.ledgerTransactionId,
+        balanceAfter: ledgerOutcome.balanceAfter,
+      },
     });
   } catch (err) {
     next(err);

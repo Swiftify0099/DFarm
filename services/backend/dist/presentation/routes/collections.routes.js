@@ -8,6 +8,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { offlineSessionAuthService } from '../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { MilkDiaryPdfGenerator } from '../../modules/collections/milk-diary-pdf.generator.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
@@ -471,6 +472,42 @@ const handleIntakeTransaction = async (req, res, next) => {
             deviceCapturedAt: body.deviceCapturedAt || body.collectionTimestamp || undefined,
             provenance: provenanceInput,
         });
+        if (!result.isIdempotentReplay) {
+            try {
+                const txnJson = result.transaction.toJSON();
+                realtimePublisher.broadcast({
+                    eventId: `EVT-COLL-${result.transaction.id}`,
+                    eventType: 'COLLECTION_ACCEPTED',
+                    schemaVersion: 1,
+                    organizationId: resolvedOrgId,
+                    centerId: txnJson.centerId || customer.centerId || null,
+                    entityId: result.transaction.id,
+                    aggregateVersion: 1,
+                    occurredAt: txnJson.deviceCapturedAt || txnJson.timestamp || new Date().toISOString(),
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        collectionId: result.transaction.id,
+                        customerId: customer.id,
+                        transactionCode: txnJson.transactionCode,
+                        receiptNumber: result.receiptNumber,
+                        centerId: txnJson.centerId || customer.centerId || null,
+                        sessionId: txnJson.sessionId,
+                        shift: txnJson.shift,
+                        milkCategory: txnJson.milkCategory,
+                        quantityLiters: txnJson.weightLiters,
+                        fatPercentage: txnJson.fatPercentage,
+                        snfPercentage: txnJson.snfPercentage,
+                        appliedRate: txnJson.appliedRatePerLiter,
+                        totalAmount: txnJson.totalAmount,
+                        farmerCode: customer.farmerCode,
+                        farmerMaskedName: customer.fullName ? `${customer.fullName.charAt(0)}***` : 'Farmer',
+                        customerBalanceAfter: result.customerBalanceAfter,
+                        status: 'ACCEPTED',
+                    },
+                });
+            }
+            catch { }
+        }
         res.status(201).json({
             success: true,
             data: result.transaction.toJSON(),
@@ -883,6 +920,8 @@ router.post('/transactions/:id/adjust', authenticate, authorizePermission('colle
             return {
                 ok: true,
                 isReplay: false,
+                customerId: txn.customer_id,
+                centerId: (txn.center_id || txn.primary_center_id || null),
                 weightLiters: parsedWeight,
                 totalAmount: newAmount,
                 status: 'ADJUSTED',
@@ -893,6 +932,31 @@ router.post('/transactions/:id/adjust', authenticate, authorizePermission('colle
         if (!outcome.ok) {
             res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
             return;
+        }
+        if (!outcome.isReplay) {
+            try {
+                realtimePublisher.broadcast({
+                    eventId: `EVT-COLL-ADJ-${collectionId}-${Date.now()}`,
+                    eventType: 'COLLECTION_ADJUSTED',
+                    schemaVersion: 1,
+                    organizationId,
+                    centerId: outcome.centerId || null,
+                    entityId: collectionId,
+                    aggregateVersion: 1,
+                    occurredAt: new Date().toISOString(),
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        collectionId,
+                        customerId: outcome.customerId,
+                        weightLiters: outcome.weightLiters,
+                        totalAmount: outcome.totalAmount,
+                        ledgerTransactionId: outcome.ledgerTransactionId,
+                        balanceAfter: outcome.balanceAfter,
+                        status: outcome.status,
+                    },
+                });
+            }
+            catch { }
         }
         res.json({
             success: true,
@@ -973,6 +1037,44 @@ router.get('/quality/readings', authenticate, authorizePermission('collections:v
         next(err);
     }
 });
+function parseCustomerCollectionFilters(query) {
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const rawStart = typeof query['startDate'] === 'string' ? query['startDate'].trim() : '';
+    const rawEnd = typeof query['endDate'] === 'string' ? query['endDate'].trim() : '';
+    const rawShift = typeof query['shift'] === 'string' ? query['shift'].trim().toUpperCase() : '';
+    const rawAnimal = String(query['animalType'] || query['milkCategory'] || '').trim().toUpperCase();
+    const preset = typeof query['preset'] === 'string' ? query['preset'].trim().toLowerCase() : '';
+    const filters = {};
+    if (isoDateRe.test(rawStart)) {
+        filters.startDate = rawStart;
+    }
+    if (isoDateRe.test(rawEnd)) {
+        filters.endDate = rawEnd;
+    }
+    if (rawShift === 'MORNING' || rawShift === 'EVENING') {
+        filters.shift = rawShift;
+    }
+    if (rawAnimal === 'COW' || rawAnimal === 'BUFFALO') {
+        filters.milkCategory = rawAnimal;
+    }
+    let rangeLabel = 'All Records';
+    if (preset === '7d') {
+        rangeLabel = 'Last 7 Days';
+    }
+    else if (preset === '30d') {
+        rangeLabel = 'Last 30 Days';
+    }
+    else if (filters.startDate && filters.endDate) {
+        rangeLabel = `${filters.startDate} to ${filters.endDate}`;
+    }
+    else if (filters.startDate) {
+        rangeLabel = `From ${filters.startDate}`;
+    }
+    else if (filters.endDate) {
+        rangeLabel = `Up to ${filters.endDate}`;
+    }
+    return { filters, rangeLabel };
+}
 // 5. Customer Delivery History (Farmer App)
 router.get('/history', authenticate, authorizePermission('passbook:view_own', 'collections:view_all', 'collections:view_session'), async (req, res, next) => {
     try {
@@ -991,9 +1093,10 @@ router.get('/history', authenticate, authorizePermission('passbook:view_own', 'c
             customerId = req.query['customerId'] || req.user?.userId;
         }
         const page = Math.max(1, Number(req.query['page'] || 1));
-        const limit = Math.max(1, Number(req.query['limit'] || req.query['pageSize'] || 50));
+        const limit = Math.min(1000, Math.max(1, Number(req.query['limit'] || req.query['pageSize'] || 50)));
         const offset = req.query['offset'] !== undefined ? Number(req.query['offset']) : (page - 1) * limit;
         const scope = String(req.query['scope'] || '').toLowerCase();
+        const { filters } = parseCustomerCollectionFilters(req.query);
         // Explicit consolidated multi-dairy history via authoritative central membership index only
         if (scope === 'consolidated' && req.user?.role === 'FARMER_CUSTOMER') {
             if (!req.user.globalCustomerId) {
@@ -1016,6 +1119,7 @@ router.get('/history', authenticate, authorizePermission('passbook:view_own', 'c
                 memberships: authorizedMemberships,
                 limit,
                 offset,
+                filters,
             });
             res.json({
                 success: true,
@@ -1041,8 +1145,122 @@ router.get('/history', authenticate, authorizePermission('passbook:view_own', 'c
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
-        const data = await getHistoryUseCase.execute(customerId, limit, offset, organizationId);
+        const data = await getHistoryUseCase.execute(customerId, limit, offset, organizationId, filters);
         res.json({ success: true, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 5b. Export Filtered Customer Milk Collection Dairy Book as PDF
+router.get('/export/pdf', authenticate, authorizePermission('passbook:view_own', 'collections:view_all', 'collections:view_session'), async (req, res, next) => {
+    try {
+        let customerId = req.user?.userId;
+        if (req.user?.role === 'FARMER_CUSTOMER') {
+            const queryId = req.query['customerId'];
+            if (queryId && queryId !== req.user.userId && (!req.user.globalCustomerId || queryId !== req.user.globalCustomerId)) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Cross-customer export blocked: customer can only export their own milk diary.',
+                });
+                return;
+            }
+        }
+        else {
+            customerId = req.query['customerId'] || req.user?.userId;
+        }
+        const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
+            req.headers['x-organization-id'] ||
+            req.query['organizationId'] ||
+            req.query['dairyId'];
+        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            res.status(403).json({ success: false, error: 'Cross-dairy PDF export blocked.' });
+            return;
+        }
+        const organizationId = req.user?.role === 'SUPER_ADMIN'
+            ? (requestedOrgId || req.user?.organizationId)
+            : req.user?.organizationId;
+        if (!organizationId || !customerId) {
+            res.status(400).json({ success: false, error: 'Dairy organization and customer context are required.' });
+            return;
+        }
+        const { filters, rangeLabel } = parseCustomerCollectionFilters(req.query);
+        const records = await getHistoryUseCase.execute(customerId, 1000, 0, organizationId, filters);
+        // Fetch farmer & dairy metadata safely
+        let customerName = req.user?.fullName || 'DFarm Producer';
+        let farmerCode = null;
+        let maskedMobile = null;
+        let centerName = null;
+        let dairyName = 'DFarm Dairy Cooperative';
+        let dairyCode = null;
+        try {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+            const custRes = await tenantDb.query(`SELECT c.full_name, c.farmer_code, c.mobile_number, dc.name AS center_name
+           FROM customers c
+           LEFT JOIN dairy_centers dc ON dc.id = c.primary_center_id
+           WHERE (c.id = $1 OR c.global_customer_id = $1) AND c.organization_id = $2
+           LIMIT 1;`, [customerId, organizationId]);
+            if (custRes.rows.length > 0) {
+                const c = custRes.rows[0];
+                customerName = c.full_name || customerName;
+                farmerCode = c.farmer_code || null;
+                centerName = c.center_name || null;
+                if (c.mobile_number) {
+                    const mob = String(c.mobile_number);
+                    maskedMobile = mob.length >= 4 ? `XXXXXX${mob.slice(-4)}` : mob;
+                }
+            }
+        }
+        catch { }
+        try {
+            const controlDb = tenantDbManager.getControlPlaneDb();
+            const orgRes = await controlDb.query(`SELECT name, code FROM organizations WHERE id = $1 LIMIT 1;`, [organizationId]);
+            if (orgRes.rows.length > 0) {
+                dairyName = orgRes.rows[0].name || dairyName;
+                dairyCode = orgRes.rows[0].code || null;
+            }
+        }
+        catch { }
+        const entries = records.map((r) => {
+            const ts = String(r.deviceCapturedAt || r.timestamp || '');
+            const timePart = ts.includes('T') ? ts.split('T')[1]?.slice(0, 5) || '' : '';
+            return {
+                collectionDate: String(r.date || ''),
+                collectionTime: timePart || (r.shift === 'EVENING' ? '18:00' : '07:00'),
+                shift: (r.shift === 'EVENING' ? 'EVENING' : 'MORNING'),
+                animalType: (r.milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW'),
+                quantityLiters: Number(r.weightLiters || 0),
+                fatPercentage: Number(r.fatPercentage || 0),
+                snfPercentage: Number(r.snfPercentage || 0),
+                ratePerLiter: Number(r.appliedRatePerLiter || 0),
+                totalAmount: Number(r.totalAmount || 0),
+                receiptNumber: String(r.transactionCode || `TXN-${String(r.id || '').slice(0, 8)}`),
+                operatorName: r.operatorName || undefined,
+            };
+        });
+        const pdfBuffer = await MilkDiaryPdfGenerator.generate({
+            dairyName,
+            dairyCode,
+            centerName,
+            customerName,
+            farmerCode,
+            maskedMobile,
+            filterSummary: {
+                rangeLabel,
+                startDate: filters.startDate,
+                endDate: filters.endDate,
+                shift: filters.shift || 'ALL',
+                animalType: filters.milkCategory || 'ALL',
+            },
+            entries,
+        });
+        const safeCode = (farmerCode || 'farmer').replace(/[^a-zA-Z0-9_-]/g, '');
+        const dateStamp = new Date().toISOString().split('T')[0];
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="dfarm-milk-diary-${safeCode}-${dateStamp}.pdf"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(pdfBuffer);
     }
     catch (err) {
         next(err);

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../../services/api-client';
 import {
   MilkCollectionRecord,
@@ -9,26 +9,40 @@ import { useAuth } from '../auth/useAuth';
 
 export { normalizeMilkCollectionRecord };
 
-export function useCollection(filters?: {
+export interface CollectionFilterParams {
   startDate?: string;
   endDate?: string;
+  shift?: 'ALL' | 'MORNING' | 'EVENING';
   animalType?: 'ALL' | 'COW' | 'BUFFALO';
   page?: number;
   pageSize?: number;
-}) {
+}
+
+export function useCollection(filters?: CollectionFilterParams) {
   const { session } = useAuth();
-  const boundedFilters = {
-    page: 1,
-    pageSize: 30,
-    ...filters,
+  const queryClient = useQueryClient();
+  const page = filters?.page ?? 1;
+  const pageSize = filters?.pageSize ?? 200;
+
+  const queryParams: Record<string, string | number> = {
+    page,
+    pageSize,
+    limit: pageSize,
   };
+  if (filters?.startDate) queryParams.startDate = filters.startDate;
+  if (filters?.endDate) queryParams.endDate = filters.endDate;
+  if (filters?.shift && filters.shift !== 'ALL') queryParams.shift = filters.shift;
+  if (filters?.animalType && filters.animalType !== 'ALL') {
+    queryParams.animalType = filters.animalType;
+    queryParams.milkCategory = filters.animalType;
+  }
 
   const collectionListQuery = useQuery({
-    queryKey: ['collection', 'list', session?.dairyId, session?.customerId, boundedFilters],
+    queryKey: ['collection', 'list', session?.dairyId, session?.customerId, queryParams],
     queryFn: async (): Promise<MilkCollectionRecord[]> => {
       const response = await apiClient.get<any>(
         '/collection/history',
-        { params: boundedFilters }
+        { params: queryParams }
       );
       const list = Array.isArray(response.data)
         ? response.data
@@ -37,13 +51,17 @@ export function useCollection(filters?: {
         : Array.isArray(response.data?.data?.items)
         ? response.data.data.items
         : [];
-      const normalized: MilkCollectionRecord[] = list.map(normalizeMilkCollectionRecord);
-      if (boundedFilters.animalType && boundedFilters.animalType !== 'ALL') {
-        return normalized.filter((item: MilkCollectionRecord) => item.animalType === boundedFilters.animalType);
+      let normalized: MilkCollectionRecord[] = list.map(normalizeMilkCollectionRecord);
+      if (filters?.shift && filters.shift !== 'ALL') {
+        normalized = normalized.filter((item) => item.shift === filters.shift);
+      }
+      if (filters?.animalType && filters.animalType !== 'ALL') {
+        normalized = normalized.filter((item) => item.animalType === filters.animalType);
       }
       return normalized;
     },
-    staleTime: 30000,
+    staleTime: 5000,
+    refetchOnMount: 'always',
   });
 
   const monthlySummaryQuery = useQuery({
@@ -66,14 +84,22 @@ export function useCollection(filters?: {
         transactionCount: Number(raw.transactionCount ?? 0),
       };
     },
-    staleTime: 60000,
+    staleTime: 10000,
+    refetchOnMount: 'always',
   });
+
+  const refetchAll = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['collection'] });
+  };
 
   return {
     collections: collectionListQuery.data || [],
     isLoadingCollections: collectionListQuery.isLoading,
+    isRefetchingCollections: collectionListQuery.isRefetching,
     refetchCollections: collectionListQuery.refetch,
     monthlySummary: monthlySummaryQuery.data,
     isLoadingSummary: monthlySummaryQuery.isLoading,
+    refetchSummary: monthlySummaryQuery.refetch,
+    refetchAll,
   };
 }

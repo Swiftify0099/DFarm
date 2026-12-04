@@ -4,6 +4,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 const router = Router();
 const getBillsUseCase = new GetCustomerBillsUseCase();
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -288,6 +289,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
             return {
                 ok: true,
                 id: billRes.rows[0].id,
+                centerId,
                 customerCode: customer.farmer_code || null,
                 customerName: customer.full_name,
                 customerId: resolvedTenantCustomerId,
@@ -305,6 +307,27 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
             res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
             return;
         }
+        try {
+            realtimePublisher.broadcast({
+                eventId: `EVT-BILL-${outcome.id}`,
+                eventType: 'BILL_GENERATED',
+                schemaVersion: 1,
+                organizationId,
+                centerId: outcome.centerId || null,
+                entityId: outcome.id,
+                aggregateVersion: 1,
+                occurredAt: new Date().toISOString(),
+                publishedAt: new Date().toISOString(),
+                payload: {
+                    billId: outcome.id,
+                    billNumber,
+                    customerId: outcome.customerId,
+                    totalMilkWeight: outcome.totalMilkWeight,
+                    netPayableAmount: outcome.netPayableAmount,
+                },
+            });
+        }
+        catch { }
         res.status(201).json({
             success: true,
             message: `Bill ${billNumber} generated for ${outcome.customerName}`,

@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
+  RefreshControl,
 } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -16,9 +18,27 @@ import {
   ClayEmptyState,
 } from '../../design-system';
 import { useLedger } from '../../features/ledger/useLedger';
+import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
 
 export default function LedgerScreen() {
-  const { entries, summary, isLoadingEntries } = useLedger();
+  const { entries, summary, refetch } = useLedger();
+  const [refreshing, setRefreshing] = useState(false);
+  const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refetch]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refetch();
+    }, [refetch])
+  );
 
   const currentBalance = summary?.currentBalance ?? 0;
   const totalCredits = summary?.totalMilkEarnings ?? 0;
@@ -29,6 +49,12 @@ export default function LedgerScreen() {
       <ClayHeader
         title="Customer Khata"
         subtitle="अधिकृत दुग्ध खाते व ताळेबंद"
+        rightElement={
+          <ClayBadge
+            label={realtimeState === 'CONNECTED' ? 'Live Sync' : 'Auto Sync'}
+            variant={realtimeState === 'CONNECTED' ? 'success' : 'pending'}
+          />
+        }
       />
 
       {/* Top Ledger Summary Card */}
@@ -93,16 +119,30 @@ export default function LedgerScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={DFARM_COLORS.primaryOrange}
+              colors={[DFARM_COLORS.primaryOrange]}
+            />
+          }
           renderItem={({ item }) => {
-            const isCredit = item.type === 'MILK_CREDIT';
+            const isCredit =
+              item.type === 'MILK_CREDIT' ||
+              (item.creditAmount ?? 0) > (item.debitAmount ?? 0);
             const categoryLabel =
               item.type === 'MILK_CREDIT'
                 ? 'Milk Intake Credit'
                 : item.type === 'FEED_DEBIT'
                 ? 'Cattle Feed Debit'
+                : item.type === 'CASH_ADVANCE_DEBIT'
+                ? 'Advance Debit'
                 : item.type === 'BANK_PAYOUT'
                 ? 'Bank Disbursal'
-                : 'Adjustment';
+                : isCredit
+                ? 'Ledger Credit'
+                : 'Ledger Adjustment';
 
             return (
               <ClayCard variant="raised" style={styles.entryCard}>

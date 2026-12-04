@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   FlatList,
   Pressable,
+  RefreshControl,
 } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -23,8 +25,24 @@ import { BillStatement } from '../../types/bills';
 import { NavBillsIcon } from '../../assets/vectors/NavAssets';
 
 export default function BillsScreen() {
-  const { bills, isLoadingBills } = useBills();
+  const { bills, refetch } = useBills();
   const [selectedBill, setSelectedBill] = useState<BillStatement | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refetch]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refetch();
+    }, [refetch])
+  );
 
   return (
     <SafeAreaView style={styles.container}>
@@ -44,6 +62,14 @@ export default function BillsScreen() {
           keyExtractor={(item) => item.billId}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={DFARM_COLORS.primaryOrange}
+              colors={[DFARM_COLORS.primaryOrange]}
+            />
+          }
           renderItem={({ item }) => (
             <Pressable
               onPress={() => setSelectedBill(item)}

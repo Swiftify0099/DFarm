@@ -152,11 +152,11 @@ export class GetCustomerCollectionHistoryUseCase {
     constructor(transactionRepo) {
         this.transactionRepo = transactionRepo;
     }
-    async execute(customerId, limit = 50, offset = 0, organizationId) {
+    async execute(customerId, limit = 50, offset = 0, organizationId, filters) {
         if (!organizationId || !organizationId.trim()) {
             throw new DomainValidationError('Authenticated organization ID is required for collection history lookup.', 'MISSING_ORGANIZATION_ID');
         }
-        const records = await this.transactionRepo.listByCustomer(customerId, limit, offset, organizationId);
+        const records = await this.transactionRepo.listByCustomer(customerId, limit, offset, organizationId, filters);
         return records.map((r) => r.toJSON());
     }
 }

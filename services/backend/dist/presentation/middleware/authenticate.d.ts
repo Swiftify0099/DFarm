@@ -35,4 +35,9 @@ export declare function authenticateSseStream(req: Request, res: Response, next:
  * Rejects raw access tokens in URL query strings and enforces platform staff roles + super-admin-sse audience.
  */
 export declare function authenticateSuperAdminSseStream(req: Request, res: Response, next: NextFunction): Promise<void>;
+/**
+ * Dedicated authentication middleware for Customer App SSE streaming endpoints (/customers/events).
+ * Supports short-lived customer-sse tickets (web EventSource) or Bearer token header (React Native XHR/fetch).
+ */
+export declare function authenticateCustomerSseStream(req: Request, res: Response, next: NextFunction): Promise<void>;
 //# sourceMappingURL=authenticate.d.ts.map

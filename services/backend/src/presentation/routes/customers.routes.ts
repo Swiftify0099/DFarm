@@ -27,8 +27,11 @@ import {
   syncTenantFoundationData,
   TenantFoundationSyncError,
 } from '../../application/services/TenantFoundationSyncService.js';
-import { authenticate, optionalAuthenticate } from '../middleware/authenticate.js';
+import { authenticate, authenticateCustomerSseStream, optionalAuthenticate } from '../middleware/authenticate.js';
 import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
+import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { isOriginAllowed } from '../../config/cors.js';
 import { ProvisionalCustomerReconcileSchema } from '@dfarm/shared-validation';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import { CustomerNotFoundError } from '../../domain/errors/index.js';
@@ -261,6 +264,126 @@ router.get('/me', authenticate, async (req: Request, res: Response, next: NextFu
   } catch (err) {
     next(err);
   }
+});
+
+// 2a. Customer App Realtime SSE Ticket & Event Stream
+router.post('/events/ticket', authenticate, async (req: Request, res: Response): Promise<void> => {
+  const role = String(req.user?.role || '').toUpperCase();
+  if (!req.user || (role !== 'FARMER_CUSTOMER' && role !== 'GUEST_FARMER')) {
+    res.status(403).json({
+      success: false,
+      errorCode: 'ROLE_UNAUTHORIZED',
+      error: 'Only authenticated customer accounts can obtain a customer SSE streaming ticket.',
+    });
+    return;
+  }
+
+  const organizationId =
+    req.user.organizationId ||
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.headers['x-organization-id'] as string);
+
+  if (!organizationId || !UUID_REGEX.test(organizationId)) {
+    res.status(400).json({
+      success: false,
+      errorCode: 'MISSING_ORGANIZATION_ID',
+      error: 'Active dairy organization context is required for customer realtime updates.',
+    });
+    return;
+  }
+
+  const ticket = sseTicketService.issueTicket(
+    { ...req.user, organizationId },
+    30,
+    'customer-sse'
+  );
+  res.json({
+    success: true,
+    ticket,
+    expiresInSeconds: 30,
+    organizationId,
+    data: {
+      ticket,
+      expiresInSeconds: 30,
+      organizationId,
+    },
+  });
+});
+
+router.get('/events', authenticateCustomerSseStream, async (req: Request, res: Response): Promise<void> => {
+  const requestOrigin = req.headers.origin;
+  if (requestOrigin && !isOriginAllowed(requestOrigin)) {
+    res.status(403).json({
+      success: false,
+      errorCode: 'CORS_ORIGIN_FORBIDDEN',
+      error: 'Origin is not allowed by CORS policy',
+    });
+    return;
+  }
+
+  const requestedOrgId =
+    (req.query['organizationId'] as string) ||
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.headers['x-organization-id'] as string);
+  const organizationId = req.user?.organizationId || requestedOrgId;
+
+  if (!organizationId || !UUID_REGEX.test(organizationId)) {
+    res.status(400).json({
+      success: false,
+      errorCode: 'MISSING_ORGANIZATION_ID',
+      error: 'Dairy organization context is required for customer SSE stream.',
+    });
+    return;
+  }
+
+  if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
+    res.status(403).json({
+      success: false,
+      errorCode: 'CROSS_TENANT_ACCESS_DENIED',
+      error: 'Cross-dairy customer SSE stream access blocked.',
+    });
+    return;
+  }
+
+  try {
+    await tenantDbManager.getStrictTenantDb(organizationId);
+  } catch (err: any) {
+    res.status(503).json({
+      success: false,
+      errorCode: err?.code || 'TENANT_DATABASE_UNAVAILABLE',
+      error: err?.message || 'Tenant database is unavailable.',
+    });
+    return;
+  }
+
+  const sseHeaders: Record<string, string> = {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  };
+  if (requestOrigin) {
+    sseHeaders['Access-Control-Allow-Origin'] = requestOrigin;
+    sseHeaders['Access-Control-Allow-Credentials'] = 'true';
+    sseHeaders['Vary'] = 'Origin';
+  }
+  res.writeHead(200, sseHeaders);
+  res.flushHeaders?.();
+
+  const lastEventId = (req.headers['last-event-id'] as string) || (req.query['lastEventId'] as string);
+  const { unregister } = realtimePublisher.registerClient({
+    organizationId,
+    customerId: req.user!.userId,
+    globalCustomerId: req.user?.globalCustomerId || null,
+    res,
+    lastEventId,
+  });
+
+  req.on('close', () => {
+    unregister();
+  });
 });
 
 // 2b. Multi-Dairy Customer Memberships Discovery
@@ -1094,6 +1217,26 @@ const handleApprove = async (req: Request, res: Response, next: NextFunction): P
     const customCode = req.body?.customerCode || req.body?.farmerCode;
     const organizationId = req.user?.organizationId || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string);
     const data = await approveRegistrationUseCase.execute(customerId, operatorName, customCode, organizationId, req.user?.userId);
+    if (organizationId) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-CUST-APP-${customerId}-${Date.now()}`,
+          eventType: 'CUSTOMER_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          entityId: customerId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            customerId: data.id || customerId,
+            globalCustomerId: (data as any).globalCustomerId || null,
+            status: data.status,
+            action: 'APPROVED',
+          },
+        });
+      } catch {}
+    }
     res.json({
       success: true,
       status: data.status,
@@ -1124,6 +1267,26 @@ const handleReject = async (req: Request, res: Response, next: NextFunction): Pr
       ? (req.user?.organizationId || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string))
       : req.user?.organizationId;
     const data = await rejectRegistrationUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
+    if (organizationId) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-CUST-REJ-${customerId}-${Date.now()}`,
+          eventType: 'CUSTOMER_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          entityId: customerId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            customerId: data.id || customerId,
+            globalCustomerId: (data as any).globalCustomerId || null,
+            status: data.status,
+            action: 'REJECTED',
+          },
+        });
+      } catch {}
+    }
     res.json({
       success: true,
       message: 'Registration request successfully rejected with audit reason.',
@@ -1152,6 +1315,26 @@ router.post('/:id/suspend', authenticate, authorizePermission('customers:update'
       : req.user?.organizationId;
 
     const data = await suspendCustomerUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
+    if (organizationId) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-CUST-SUSP-${customerId}-${Date.now()}`,
+          eventType: 'CUSTOMER_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          entityId: customerId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            customerId: data.id || customerId,
+            globalCustomerId: (data as any).globalCustomerId || null,
+            status: data.status,
+            action: 'SUSPENDED',
+          },
+        });
+      } catch {}
+    }
     res.json({
       success: true,
       message: `Customer ${data.fullName} (${data.farmerCode}) suspended successfully.`,
@@ -1177,6 +1360,26 @@ router.post('/:id/reactivate', authenticate, authorizePermission('customers:upda
       : req.user?.organizationId;
 
     const data = await reactivateCustomerUseCase.execute(customerId, operatorName, organizationId, req.user?.userId);
+    if (organizationId) {
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-CUST-REACT-${customerId}-${Date.now()}`,
+          eventType: 'CUSTOMER_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          entityId: customerId,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            customerId: data.id || customerId,
+            globalCustomerId: (data as any).globalCustomerId || null,
+            status: data.status,
+            action: 'REACTIVATED',
+          },
+        });
+      } catch {}
+    }
     res.json({
       success: true,
       message: `Customer ${data.fullName} (${data.farmerCode}) reactivated successfully.`,

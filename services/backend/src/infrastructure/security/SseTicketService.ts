@@ -4,13 +4,14 @@ import type { AuthenticatedUser } from '../../presentation/middleware/authentica
 import { db } from '../database/PostgresPool.js';
 import { validateKeyEntropyAndByteLength } from '../../config/env.js';
 
-export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse';
+export type SseTicketAudience = 'dairy-admin-sse' | 'super-admin-sse' | 'customer-sse';
 
 export interface SseTicketClaims {
   jti: string;
   userId: string;
   organizationId?: string;
   centerId?: string;
+  globalCustomerId?: string;
   role: string;
   actorType: 'STAFF' | 'CUSTOMER';
   fullName?: string;
@@ -130,6 +131,7 @@ export class SseTicketService {
       userId: user.userId,
       organizationId: user.organizationId,
       centerId: user.centerId,
+      globalCustomerId: user.globalCustomerId,
       role: user.role,
       actorType: user.actorType || 'STAFF',
       fullName: user.fullName,
@@ -276,6 +278,7 @@ export class SseTicketService {
       userId: payload.userId,
       organizationId: payload.organizationId,
       centerId: payload.centerId,
+      globalCustomerId: payload.globalCustomerId,
       role: payload.role,
       actorType: payload.actorType,
       fullName: payload.fullName,

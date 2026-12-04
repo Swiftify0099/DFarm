@@ -5,6 +5,7 @@ import {
   ICollectionTransactionRepository,
   IRateChartRepository,
   ILedgerRepository,
+  CustomerCollectionHistoryFilters,
 } from '../../ports/index.js';
 import { MilkCollectionTransaction, IdentificationMethod } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { MilkCategory } from '../../../domain/entities/Customer.js';
@@ -208,14 +209,20 @@ export class ProcessMilkIntakeUseCase {
 export class GetCustomerCollectionHistoryUseCase {
   constructor(private readonly transactionRepo: ICollectionTransactionRepository) {}
 
-  public async execute(customerId: string, limit = 50, offset = 0, organizationId?: string) {
+  public async execute(
+    customerId: string,
+    limit = 50,
+    offset = 0,
+    organizationId?: string,
+    filters?: CustomerCollectionHistoryFilters
+  ) {
     if (!organizationId || !organizationId.trim()) {
       throw new DomainValidationError(
         'Authenticated organization ID is required for collection history lookup.',
         'MISSING_ORGANIZATION_ID'
       );
     }
-    const records = await this.transactionRepo.listByCustomer(customerId, limit, offset, organizationId);
+    const records = await this.transactionRepo.listByCustomer(customerId, limit, offset, organizationId, filters);
     return records.map((r) => r.toJSON());
   }
 }

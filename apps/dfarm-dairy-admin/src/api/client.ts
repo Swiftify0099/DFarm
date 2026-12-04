@@ -121,7 +121,10 @@ export const apiRequest = async <T = any>(endpoint: string, options: RequestInit
     let errMessage = `HTTP ${res.status}: ${res.statusText}`
     try {
       const data = await res.json()
-      errMessage = data.error || data.message || errMessage
+      errMessage =
+        (typeof data.error === 'string' ? data.error : data.error?.message) ||
+        data.message ||
+        errMessage
     } catch {
       // json parse failed
     }

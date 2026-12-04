@@ -648,6 +648,7 @@ export class BulkCollectionSyncUseCase {
                         publishedAt: new Date().toISOString(),
                         payload: {
                             collectionId: atomicResult.transaction.id,
+                            customerId: customer.id,
                             transactionCode: atomicResult.transaction.transactionCode,
                             receiptNumber: atomicResult.receiptNumber,
                             clientIntakeUuid,

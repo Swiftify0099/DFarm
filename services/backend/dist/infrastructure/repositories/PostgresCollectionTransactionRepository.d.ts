@@ -1,4 +1,4 @@
-import { ICollectionTransactionRepository, AtomicMilkIntakeParams, AtomicMilkIntakeResult } from '../../application/ports/index.js';
+import { ICollectionTransactionRepository, AtomicMilkIntakeParams, AtomicMilkIntakeResult, CustomerCollectionHistoryFilters } from '../../application/ports/index.js';
 import { MilkCollectionTransaction } from '../../domain/entities/MilkCollectionTransaction.js';
 export interface AuthorizedMembershipRef {
     organizationId: string;
@@ -29,11 +29,12 @@ export declare class PostgresCollectionTransactionRepository implements ICollect
     private resolveExistingReplay;
     saveAtomicIntake(params: AtomicMilkIntakeParams): Promise<AtomicMilkIntakeResult>;
     listRecentBySession(sessionId: string, limit?: number, organizationId?: string): Promise<MilkCollectionTransaction[]>;
-    listByCustomer(customerId: string, limit?: number, offset?: number, organizationId?: string): Promise<MilkCollectionTransaction[]>;
+    listByCustomer(customerId: string, limit?: number, offset?: number, organizationId?: string, filters?: CustomerCollectionHistoryFilters): Promise<MilkCollectionTransaction[]>;
     listConsolidatedForMemberships(params: {
         memberships: AuthorizedMembershipRef[];
         limit?: number;
         offset?: number;
+        filters?: CustomerCollectionHistoryFilters;
     }): Promise<ConsolidatedHistoryResult>;
     getMonthlySummary(customerId: string, monthYear: string, organizationId?: string): Promise<{
         monthYear: string;

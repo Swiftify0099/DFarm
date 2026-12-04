@@ -1,4 +1,4 @@
-import { ICustomerRepository, IShiftSessionRepository, ICollectionTransactionRepository, IRateChartRepository, ILedgerRepository } from '../../ports/index.js';
+import { ICustomerRepository, IShiftSessionRepository, ICollectionTransactionRepository, IRateChartRepository, ILedgerRepository, CustomerCollectionHistoryFilters } from '../../ports/index.js';
 import { MilkCollectionTransaction, IdentificationMethod } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { MilkCategory } from '../../../domain/entities/Customer.js';
 import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
@@ -38,7 +38,7 @@ export declare class ProcessMilkIntakeUseCase {
 export declare class GetCustomerCollectionHistoryUseCase {
     private readonly transactionRepo;
     constructor(transactionRepo: ICollectionTransactionRepository);
-    execute(customerId: string, limit?: number, offset?: number, organizationId?: string): Promise<{
+    execute(customerId: string, limit?: number, offset?: number, organizationId?: string, filters?: CustomerCollectionHistoryFilters): Promise<{
         quantityLiters: number;
         ratePerLiter: number;
         animalType: "COW" | "BUFFALO";

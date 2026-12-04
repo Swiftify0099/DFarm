@@ -5,6 +5,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { paymentRouter } from '../../modules/payments/payment.routes.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 const router = Router();
 function resolveStrictPaymentsOrgId(req, res, bodyOrgId) {
     const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
@@ -185,6 +186,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                 ok: true,
                 isReplay: false,
                 id: paymentId,
+                centerId,
                 customerId: effectiveCustomerId,
                 amount: roundedAmount,
                 balanceAfter,
@@ -193,6 +195,30 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
         if (!outcome.ok) {
             res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
             return;
+        }
+        if (!outcome.isReplay) {
+            try {
+                realtimePublisher.broadcast({
+                    eventId: `EVT-PAY-${outcome.id}`,
+                    eventType: 'PAYMENT_RECORDED',
+                    schemaVersion: 1,
+                    organizationId,
+                    centerId: outcome.centerId || null,
+                    entityId: outcome.id,
+                    aggregateVersion: 1,
+                    occurredAt: new Date().toISOString(),
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        paymentId: outcome.id,
+                        customerId: outcome.customerId,
+                        amount: outcome.amount,
+                        balanceAfter: outcome.balanceAfter,
+                        paymentMethod: paymentMethod || 'BANK_TRANSFER',
+                        transactionReference: transactionReference || `PAY-${outcome.id.slice(0, 8)}`,
+                    },
+                });
+            }
+            catch { }
         }
         res.status(outcome.isReplay ? 200 : 201).json({
             success: true,

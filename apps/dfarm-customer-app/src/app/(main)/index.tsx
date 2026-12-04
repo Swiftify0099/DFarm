@@ -1,12 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   Pressable,
+  RefreshControl,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -19,6 +20,7 @@ import { useAuth } from '../../features/auth/useAuth';
 import { useCollection } from '../../features/collection/useCollection';
 import { useLedger } from '../../features/ledger/useLedger';
 import { useProfile } from '../../features/profile/useProfile';
+import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
 import { ShiftSunIcon, ShiftMoonIcon, NavBillsIcon, NavMilkIcon } from '../../assets/vectors/NavAssets';
 import { DairyCenterIcon } from '../../assets/vectors/LocationAssets';
 import { CowIcon } from '../../assets/vectors/CowIcon';
@@ -30,9 +32,27 @@ export default function DashboardScreen() {
   const router = useRouter();
   const { session } = useAuth();
   const [switchModalVisible, setSwitchModalVisible] = useState(false);
-  const { collections, monthlySummary } = useCollection();
-  const { summary: khata } = useLedger();
+  const [refreshing, setRefreshing] = useState(false);
+  const { collections, monthlySummary, refetchAll: refetchCollections } = useCollection();
+  const { summary: khata, refetch: refetchLedger } = useLedger();
   const { profile } = useProfile();
+  const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([refetchCollections(), refetchLedger()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refetchCollections, refetchLedger]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refetchCollections();
+      refetchLedger();
+    }, [refetchCollections, refetchLedger])
+  );
 
   const todayRecord = collections[0];
 
@@ -59,17 +79,38 @@ export default function DashboardScreen() {
           </Pressable>
         </View>
 
-        <Pressable
-          onPress={() => router.push('/(main)/profile/diagnostics')}
-          style={({ pressed }) => [styles.diagBadgeBtn, pressed && styles.pressed]}
-        >
-          <ClayBadge label="Test Face" variant="orange" />
-        </Pressable>
+        <View style={styles.topActionsCol}>
+          <View style={styles.liveSyncPill}>
+            <View
+              style={[
+                styles.liveSyncDot,
+                realtimeState === 'CONNECTED' ? styles.liveSyncDotOn : styles.liveSyncDotPoll,
+              ]}
+            />
+            <Text style={styles.liveSyncText}>
+              {realtimeState === 'CONNECTED' ? 'Live Sync' : 'Auto Sync'}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => router.push('/(main)/profile/diagnostics')}
+            style={({ pressed }) => [styles.diagBadgeBtn, pressed && styles.pressed]}
+          >
+            <ClayBadge label="Test Face" variant="orange" />
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={DFARM_COLORS.primaryOrange}
+            colors={[DFARM_COLORS.primaryOrange]}
+          />
+        }
       >
         {/* Biometric Enrollment Action Banner (When Approved but not yet enrolled) */}
         {profile && !profile?.biometricStatus?.isEnrolled && (
@@ -368,6 +409,37 @@ const styles = StyleSheet.create({
   },
   diagBadgeBtn: {
     alignSelf: 'center',
+  },
+  topActionsCol: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  liveSyncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: DFARM_RADIUS.pill,
+  },
+  liveSyncDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
+  liveSyncDotOn: {
+    backgroundColor: '#16A34A',
+  },
+  liveSyncDotPoll: {
+    backgroundColor: '#F59E0B',
+  },
+  liveSyncText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
   },
   scrollContent: {
     paddingHorizontal: 16,
