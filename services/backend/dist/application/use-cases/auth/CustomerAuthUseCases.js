@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { CustomerMembership } from '../../../domain/entities/CustomerMembership.js';
-import { DomainValidationError, UnauthorizedError } from '../../../domain/errors/index.js';
+import { DomainValidationError, ForbiddenError, UnauthorizedError } from '../../../domain/errors/index.js';
 import { PhoneNumber } from '../../../domain/value-objects/index.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
@@ -208,6 +208,48 @@ export class RefreshTokenUseCase {
             }
             resolvedRole = staff.role;
             resolvedOrgId = staff.organizationId || resolvedOrgId;
+            if (claims.deviceId && resolvedOrgId) {
+                const cleanDeviceId = String(claims.deviceId).trim();
+                const checkDeviceActive = async (client) => {
+                    try {
+                        const res = await client.query(`SELECT status, is_blocked, revoked_at, device_token_hash
+               FROM devices
+               WHERE device_identifier = $1 AND organization_id = $2
+               LIMIT 1;`, [cleanDeviceId, resolvedOrgId]);
+                        return res.rows[0] || null;
+                    }
+                    catch (err) {
+                        if (err?.code === '42703' || /column\s+"?(?:is_blocked|revoked_at)"?\s+does not exist/i.test(String(err?.message || ''))) {
+                            const fallback = await client.query(`SELECT status, device_token_hash
+                 FROM devices
+                 WHERE device_identifier = $1 AND organization_id = $2
+                 LIMIT 1;`, [cleanDeviceId, resolvedOrgId]);
+                            return fallback.rows[0] || null;
+                        }
+                        if (err?.code === '42P01' || /relation\s+"?devices"?\s+does not exist/i.test(String(err?.message || ''))) {
+                            return null;
+                        }
+                        throw err;
+                    }
+                };
+                let dev = null;
+                try {
+                    const tenantDb = await tenantDbManager.getStrictTenantDb(resolvedOrgId);
+                    dev = await checkDeviceActive(tenantDb);
+                }
+                catch { }
+                if (!dev) {
+                    dev = await checkDeviceActive(db).catch(() => null);
+                }
+                if (dev) {
+                    if (dev.is_blocked === true || dev.status === 'BLOCKED') {
+                        throw new ForbiddenError(`Station '${cleanDeviceId}' is blocked. Token refresh denied.`, 'DEVICE_BLOCKED');
+                    }
+                    if (dev.status === 'REVOKED' || dev.status === 'DECOMMISSIONED' || dev.revoked_at != null || dev.status !== 'ACTIVE') {
+                        throw new ForbiddenError(`Station '${cleanDeviceId}' is revoked or inactive. Token refresh denied.`, 'DEVICE_REVOKED');
+                    }
+                }
+            }
         }
         else {
             const customer = await accountAuthorityService.verifyCustomer({

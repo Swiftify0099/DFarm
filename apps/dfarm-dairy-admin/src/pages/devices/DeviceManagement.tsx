@@ -12,6 +12,8 @@ import {
   ClayTable,
   Column,
   ClaySelect,
+  ClayInput,
+  ClayModal,
   ConfirmationModal,
 } from '@/components/ui'
 import { IotMachineVisual } from '@/assets/illustrations'
@@ -26,11 +28,13 @@ import {
   CheckCircle2,
   Lock,
   Unlock,
-  Radio,
   Clock,
   Battery,
   Signal,
   HelpCircle,
+  Plus,
+  KeyRound,
+  Copy,
 } from 'lucide-react'
 
 export const DeviceManagement: React.FC = () => {
@@ -44,6 +48,18 @@ export const DeviceManagement: React.FC = () => {
   // Modal state for blocking/unblocking station
   const [blockingStation, setBlockingStation] = useState<StationMonitoringItem | null>(null)
   const [unblockingStation, setUnblockingStation] = useState<StationMonitoringItem | null>(null)
+
+  // Modal state for station registration / re-authorization
+  const [isProvisionModalOpen, setIsProvisionModalOpen] = useState(false)
+  const [provisionDeviceIdentifier, setProvisionDeviceIdentifier] = useState('KIOSK_MAIN')
+  const [provisionCenterId, setProvisionCenterId] = useState('')
+  const [provisionDeviceType, setProvisionDeviceType] = useState<'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR'>('COUNTER_TERMINAL')
+  const [provisionResult, setProvisionResult] = useState<{
+    deviceIdentifier: string
+    centerId: string
+    token: string
+  } | null>(null)
+  const [copiedField, setCopiedField] = useState<'id' | 'token' | null>(null)
 
   // Realtime SSE event subscription for instant device health reflection
   const { isLive } = useDairyAdminRealtimeEvents({
@@ -104,6 +120,57 @@ export const DeviceManagement: React.FC = () => {
       setNotice({ type: 'danger', message: err.message || 'Failed to unblock station' })
     },
   })
+
+  // Register / Re-authorize Station Mutation
+  const registerMutation = useMutation({
+    mutationFn: (payload: {
+      centerId: string
+      deviceIdentifier: string
+      deviceType: 'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR'
+    }) => api.devices.register(payload),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['dairyAdminStations'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyAdminMetrics'] })
+      setProvisionResult({
+        deviceIdentifier: data.deviceIdentifier,
+        centerId: data.centerId,
+        token: data.token,
+      })
+      setNotice({
+        type: 'success',
+        message: `Station '${data.deviceIdentifier}' provisioned. Copy the one-time token into the Collection Kiosk.`,
+      })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed to register station' })
+    },
+  })
+
+  const openProvisionModal = (prefill?: { deviceIdentifier?: string; centerId?: string }) => {
+    setProvisionResult(null)
+    setCopiedField(null)
+    setProvisionDeviceIdentifier(prefill?.deviceIdentifier || 'KIOSK_MAIN')
+    setProvisionCenterId(
+      prefill?.centerId ||
+        (selectedCenterId !== 'ALL' ? selectedCenterId : centers[0]?.id || '')
+    )
+    setProvisionDeviceType('COUNTER_TERMINAL')
+    setIsProvisionModalOpen(true)
+  }
+
+  const closeProvisionModal = () => {
+    setProvisionResult(null)
+    setCopiedField(null)
+    setIsProvisionModalOpen(false)
+  }
+
+  const handleCopyText = async (text: string, field: 'id' | 'token') => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedField(field)
+      setTimeout(() => setCopiedField(null), 2000)
+    } catch {}
+  }
 
   const centerOptions = [
     { label: 'All Centers', value: 'ALL' },
@@ -283,6 +350,21 @@ export const DeviceManagement: React.FC = () => {
       align: 'right',
       render: (r) => (
         <div className="flex items-center justify-end gap-1.5">
+          {!(r.isBlocked || r.statusClassification === 'BLOCKED') && (
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                openProvisionModal({
+                  deviceIdentifier: r.deviceId,
+                  centerId: r.centerId || undefined,
+                })
+              }
+              leftIcon={<KeyRound size={12} className="text-[#FF6A00]" />}
+            >
+              Re-authorize
+            </ClayButton>
+          )}
           {r.isBlocked || r.statusClassification === 'BLOCKED' ? (
             <ClayButton
               variant="secondary"
@@ -341,6 +423,14 @@ export const DeviceManagement: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <ClayButton
+            variant="primary"
+            size="sm"
+            onClick={() => openProvisionModal()}
+            leftIcon={<Plus size={14} />}
+          >
+            Register / Authorize Station
+          </ClayButton>
           <ClayButton
             variant="secondary"
             size="sm"
@@ -452,6 +542,138 @@ export const DeviceManagement: React.FC = () => {
           emptyMessage="No collection stations match the selected filters."
         />
       </ClayCard>
+
+      {/* Register / Re-authorize Station Modal */}
+      <ClayModal
+        isOpen={isProvisionModalOpen}
+        onClose={closeProvisionModal}
+        title={provisionResult ? 'One-Time Station Provisioning Credentials' : 'Register / Authorize Collection Station'}
+        subtitle="Authorized Dairy Admin provisioning via POST /api/v1/devices/register"
+        maxWidth="lg"
+      >
+        {provisionResult ? (
+          <div className="space-y-4 text-left">
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
+              <strong>One-Time Security Credential:</strong> Copy these credentials into the Collection Kiosk&apos;s Station Commissioning screen now. The raw token is stored only as a cryptographic hash on the server and will not be displayed again after closing this dialog.
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-[#817A75] uppercase tracking-wider block mb-1">
+                  Station Device Identifier
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={provisionResult.deviceIdentifier}
+                    className="clay-input w-full font-mono text-xs bg-stone-50"
+                  />
+                  <ClayButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleCopyText(provisionResult.deviceIdentifier, 'id')}
+                    leftIcon={<Copy size={12} />}
+                  >
+                    {copiedField === 'id' ? 'Copied' : 'Copy'}
+                  </ClayButton>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-[#817A75] uppercase tracking-wider block mb-1">
+                  One-Time Station Token
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    readOnly
+                    value={provisionResult.token}
+                    className="clay-input w-full font-mono text-xs bg-stone-50"
+                  />
+                  <ClayButton
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleCopyText(provisionResult.token, 'token')}
+                    leftIcon={<Copy size={12} />}
+                  >
+                    {copiedField === 'token' ? 'Copied' : 'Copy Token'}
+                  </ClayButton>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-[#F1E7E0]">
+              <ClayButton type="button" variant="primary" size="sm" onClick={closeProvisionModal}>
+                Done
+              </ClayButton>
+            </div>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!provisionCenterId) {
+                setNotice({ type: 'danger', message: 'Select a collection center before registering a station.' })
+                return
+              }
+              registerMutation.mutate({
+                centerId: provisionCenterId,
+                deviceIdentifier: provisionDeviceIdentifier,
+                deviceType: provisionDeviceType,
+              })
+            }}
+            className="space-y-4 text-left"
+          >
+            <ClayInput
+              label="Station Device Identifier"
+              value={provisionDeviceIdentifier}
+              onChange={(e) => setProvisionDeviceIdentifier(e.target.value)}
+              placeholder="e.g. KIOSK_MAIN"
+              hint="Must match the station identifier used on the Collection Kiosk (e.g. KIOSK_MAIN)."
+              required
+            />
+
+            <ClaySelect
+              label="Assigned Collection Center"
+              value={provisionCenterId}
+              onChange={(e) => setProvisionCenterId(e.target.value)}
+              options={
+                centers.length > 0
+                  ? centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
+                  : [{ label: 'No active centers available', value: '' }]
+              }
+            />
+
+            <ClaySelect
+              label="Device Type"
+              value={provisionDeviceType}
+              onChange={(e) => setProvisionDeviceType(e.target.value as any)}
+              options={[
+                { label: 'Counter Terminal (Collection Kiosk)', value: 'COUNTER_TERMINAL' },
+                { label: 'Registration Tablet', value: 'REGISTRATION_TABLET' },
+                { label: 'Mobile Collector', value: 'MOBILE_COLLECTOR' },
+              ]}
+            />
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+              <ClayButton type="button" variant="secondary" size="sm" onClick={closeProvisionModal}>
+                Cancel
+              </ClayButton>
+              <ClayButton
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={registerMutation.isPending || !provisionCenterId || provisionDeviceIdentifier.trim().length < 3}
+              >
+                {registerMutation.isPending ? 'Provisioning...' : 'Issue Station Credentials'}
+              </ClayButton>
+            </div>
+          </form>
+        )}
+      </ClayModal>
 
       {/* Block Station Confirmation Modal */}
       {blockingStation && (

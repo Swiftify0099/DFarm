@@ -160,10 +160,149 @@ export class VerifyOperatorOtpUseCase {
         if (row.org_status && row.org_status !== 'ACTIVE' && roleRaw !== 'SUPER_ADMIN') {
             throw new UnauthorizedError(`Assigned dairy cooperative (${row.dairy_name || 'Dairy'}) is currently inactive or suspended.`);
         }
-        // Resolve assigned center (control-plane first, then tenant operational DB)
-        let centerId = row.assigned_center_id || row.primary_center_id || null;
-        let centerName = row.assigned_center_name || row.primary_center_name || 'Main Collection Center';
-        let centerCode = row.assigned_center_code || row.primary_center_code || 'C-01';
+        const effectiveRole = normalizeRoleKey(roleRaw) || 'COLLECTION_OPERATOR';
+        const requiresDeviceAuth = Boolean(deviceProofParams?.requireDeviceAuth) || effectiveRole === 'COLLECTION_OPERATOR';
+        if (requiresDeviceAuth && (!deviceIdentifier || !deviceIdentifier.trim())) {
+            throw new UnauthorizedError('Collection terminal login requires provisioned station credentials and device authentication.', 'OFFLINE_DEVICE_AUTH_REQUIRED');
+        }
+        // Server-side Registered Station Identity & Proof-of-Possession Verification
+        let verifiedDeviceId = undefined;
+        let verifiedDeviceCenterId = null;
+        if (deviceIdentifier && deviceIdentifier.trim()) {
+            const cleanDeviceId = deviceIdentifier.trim();
+            const queryDeviceFromClient = async (client) => {
+                try {
+                    const r = await client.query(`SELECT id, organization_id, center_id, device_identifier, status, is_blocked, revoked_at, device_token_hash, public_key
+             FROM devices
+             WHERE device_identifier = $1
+             LIMIT 1;`, [cleanDeviceId]);
+                    return r.rows[0] || null;
+                }
+                catch (err) {
+                    if (err?.code === '42703' || /column\s+"?(?:is_blocked|revoked_at)"?\s+does not exist/i.test(String(err?.message || ''))) {
+                        const fallback = await client.query(`SELECT id, organization_id, center_id, device_identifier, status, device_token_hash, public_key
+               FROM devices
+               WHERE device_identifier = $1
+               LIMIT 1;`, [cleanDeviceId]);
+                        return fallback.rows[0] || null;
+                    }
+                    if (err?.code === '42P01' || /relation\s+"?devices"?\s+does not exist/i.test(String(err?.message || ''))) {
+                        return null;
+                    }
+                    throw err;
+                }
+            };
+            let dev = null;
+            let deviceDb = db;
+            if (row.organization_id) {
+                try {
+                    const tenantDb = await tenantDbManager.getStrictTenantDb(row.organization_id);
+                    const tenantDev = await queryDeviceFromClient(tenantDb);
+                    if (tenantDev) {
+                        dev = tenantDev;
+                        deviceDb = tenantDb;
+                    }
+                }
+                catch {
+                    // Fall back to control-plane lookup below if tenant DB lookup is unavailable
+                }
+            }
+            if (!dev) {
+                const controlDev = await queryDeviceFromClient(db);
+                if (controlDev) {
+                    dev = controlDev;
+                    deviceDb = db;
+                }
+            }
+            if (!dev) {
+                throw new UnauthorizedError(`Station '${cleanDeviceId}' is not registered with any dairy cooperative. Operational station registration required.`, 'DEVICE_NOT_REGISTERED');
+            }
+            if (dev.status === 'BLOCKED' || dev.is_blocked === true || dev.status === 'DECOMMISSIONED' || dev.status === 'REVOKED' || dev.revoked_at != null) {
+                throw new UnauthorizedError(`Station '${cleanDeviceId}' status is ${dev.status}. Access from revoked or blocked station is strictly blocked.`, dev.status === 'BLOCKED' || dev.is_blocked === true ? 'DEVICE_BLOCKED' : 'DEVICE_REVOKED');
+            }
+            if (dev.status !== 'ACTIVE') {
+                throw new UnauthorizedError(`Station '${cleanDeviceId}' is not in ACTIVE state (current: ${dev.status}). Operational station login denied.`, 'DEVICE_INACTIVE');
+            }
+            if (dev.organization_id !== row.organization_id) {
+                throw new UnauthorizedError(`Station '${cleanDeviceId}' belongs to a different dairy organization. Cross-organization station access is strictly blocked.`, 'CROSS_TENANT_DEVICE_BLOCKED');
+            }
+            // Cryptographic Proof of Possession Verification
+            let proofVerified = false;
+            // Method 1: Challenge-Response Proof (Replay-Resistant Single-Use Nonce)
+            if (deviceProofParams?.challenge && deviceProofParams?.deviceProof) {
+                if (!dev.device_token_hash) {
+                    throw new UnauthorizedError(`Station '${cleanDeviceId}' has no provisioned credential in registry. Re-provisioning required.`, 'STATION_CREDENTIAL_MISSING');
+                }
+                // Canonical verifier key is strictly the persisted device_token_hash (= SHA-256(deviceToken)).
+                // If the client also supplied a raw deviceToken, it must match the persisted hash.
+                if (deviceProofParams.deviceToken) {
+                    const candidateDerived = DeviceChallengeService.deriveProofKey(deviceProofParams.deviceToken);
+                    if (candidateDerived !== dev.device_token_hash) {
+                        throw new UnauthorizedError(`Invalid device credential provided for station '${cleanDeviceId}'. Proof of possession rejected.`, 'INVALID_DEVICE_PROOF');
+                    }
+                }
+                const verifierKey = dev.device_token_hash;
+                // Atomically verify bindings, row-lock, verify cryptographic proof, and consume
+                const verification = await deviceChallengeService.verifyAndConsumeProof({
+                    challenge: deviceProofParams.challenge,
+                    deviceIdentifier: cleanDeviceId,
+                    organizationId: row.organization_id,
+                    purpose: 'OPERATOR_LOGIN',
+                    candidateProof: deviceProofParams.deviceProof,
+                    proofKeyOrToken: verifierKey,
+                });
+                if (!verification.valid) {
+                    throw new UnauthorizedError(`Device challenge verification failed: ${verification.reason}`, 'INVALID_DEVICE_PROOF');
+                }
+                proofVerified = true;
+            }
+            // Method 2: Direct Device Provisioning Token Verification (Bearer Credential)
+            else if (deviceProofParams?.deviceToken) {
+                if (!dev.device_token_hash) {
+                    throw new UnauthorizedError(`Station '${cleanDeviceId}' has no provisioned credential in registry. Re-provisioning required.`, 'STATION_CREDENTIAL_MISSING');
+                }
+                const candidateHash = hashToken(deviceProofParams.deviceToken);
+                const expectedHash = dev.device_token_hash;
+                if (candidateHash.length === expectedHash.length &&
+                    crypto.timingSafeEqual(Buffer.from(candidateHash), Buffer.from(expectedHash))) {
+                    proofVerified = true;
+                }
+                else {
+                    throw new UnauthorizedError(`Invalid device credential provided for station '${cleanDeviceId}'. Proof of possession rejected.`, 'INVALID_DEVICE_PROOF');
+                }
+            }
+            if (!proofVerified) {
+                throw new UnauthorizedError(`Station identity '${cleanDeviceId}' requires valid device credential or single-use challenge proof. Plain deviceIdentifier claiming is strictly prohibited.`, 'OFFLINE_DEVICE_AUTH_REQUIRED');
+            }
+            // Update last seen timestamp for the active device
+            try {
+                await deviceDb.query(`UPDATE devices SET last_seen_at = NOW() WHERE id = $1;`, [dev.id]);
+            }
+            catch { }
+            verifiedDeviceId = dev.device_identifier;
+            verifiedDeviceCenterId = dev.center_id || null;
+        }
+        // Resolve assigned center (operator assignment -> station center -> control-plane primary -> tenant operational DB)
+        let centerId = row.assigned_center_id || null;
+        let centerName = row.assigned_center_name || 'Main Collection Center';
+        let centerCode = row.assigned_center_code || 'C-01';
+        if (!centerId && verifiedDeviceCenterId && row.organization_id) {
+            try {
+                const tenantDb = await tenantDbManager.getStrictTenantDb(row.organization_id);
+                const devCenterRes = await tenantDb.query(`SELECT id, name, code FROM dairy_centers WHERE id = $1 AND organization_id = $2 AND status = 'ACTIVE' LIMIT 1;`, [verifiedDeviceCenterId, row.organization_id]);
+                if (devCenterRes.rows.length > 0) {
+                    centerId = devCenterRes.rows[0].id;
+                    centerName = devCenterRes.rows[0].name;
+                    centerCode = devCenterRes.rows[0].code;
+                }
+            }
+            catch { }
+        }
+        if (!centerId) {
+            centerId = row.primary_center_id || null;
+            centerName = row.primary_center_name || centerName;
+            centerCode = row.primary_center_code || centerCode;
+        }
         if (!centerId && row.organization_id) {
             try {
                 const centerRes = await db.query(`SELECT id, name, code FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [row.organization_id]);
@@ -187,82 +326,6 @@ export class VerifyOperatorOtpUseCase {
             }
             catch { }
         }
-        // Server-side Registered Station Identity & Proof-of-Possession Verification
-        let verifiedDeviceId = undefined;
-        if (deviceIdentifier && deviceIdentifier.trim()) {
-            const cleanDeviceId = deviceIdentifier.trim();
-            const devRes = await db.query(`SELECT id, organization_id, center_id, device_identifier, status, device_token_hash, public_key
-         FROM devices
-         WHERE device_identifier = $1;`, [cleanDeviceId]);
-            if (devRes.rows.length === 0) {
-                throw new UnauthorizedError(`Station '${cleanDeviceId}' is not registered with any dairy cooperative. Operational station registration required.`);
-            }
-            const dev = devRes.rows[0];
-            if (dev.status === 'BLOCKED' || dev.status === 'DECOMMISSIONED') {
-                throw new UnauthorizedError(`Station '${cleanDeviceId}' status is ${dev.status}. Access from revoked station is strictly blocked.`);
-            }
-            if (dev.status !== 'ACTIVE') {
-                throw new UnauthorizedError(`Station '${cleanDeviceId}' is not in ACTIVE state (current: ${dev.status}). Operational station login denied.`);
-            }
-            if (dev.organization_id !== row.organization_id) {
-                throw new UnauthorizedError(`Station '${cleanDeviceId}' belongs to a different dairy organization. Cross-organization station access is strictly blocked.`);
-            }
-            // Cryptographic Proof of Possession Verification
-            let proofVerified = false;
-            // Method 1: Challenge-Response Proof (Replay-Resistant Single-Use Nonce)
-            if (deviceProofParams?.challenge && deviceProofParams?.deviceProof) {
-                if (!dev.device_token_hash) {
-                    throw new UnauthorizedError(`Station '${cleanDeviceId}' has no provisioned credential in registry. Re-provisioning required.`);
-                }
-                // Canonical verifier key is strictly the persisted device_token_hash (= SHA-256(deviceToken)).
-                // If the client also supplied a raw deviceToken, it must match the persisted hash.
-                if (deviceProofParams.deviceToken) {
-                    const candidateDerived = DeviceChallengeService.deriveProofKey(deviceProofParams.deviceToken);
-                    if (candidateDerived !== dev.device_token_hash) {
-                        throw new UnauthorizedError(`Invalid device credential provided for station '${cleanDeviceId}'. Proof of possession rejected.`);
-                    }
-                }
-                const verifierKey = dev.device_token_hash;
-                // Atomically verify bindings, row-lock, verify cryptographic proof, and consume
-                const verification = await deviceChallengeService.verifyAndConsumeProof({
-                    challenge: deviceProofParams.challenge,
-                    deviceIdentifier: cleanDeviceId,
-                    organizationId: row.organization_id,
-                    purpose: 'OPERATOR_LOGIN',
-                    candidateProof: deviceProofParams.deviceProof,
-                    proofKeyOrToken: verifierKey,
-                });
-                if (!verification.valid) {
-                    throw new UnauthorizedError(`Device challenge verification failed: ${verification.reason}`);
-                }
-                proofVerified = true;
-            }
-            // Method 2: Direct Device Provisioning Token Verification (Bearer Credential)
-            else if (deviceProofParams?.deviceToken) {
-                if (!dev.device_token_hash) {
-                    throw new UnauthorizedError(`Station '${cleanDeviceId}' has no provisioned credential in registry. Re-provisioning required.`);
-                }
-                const candidateHash = hashToken(deviceProofParams.deviceToken);
-                const expectedHash = dev.device_token_hash;
-                if (candidateHash.length === expectedHash.length &&
-                    crypto.timingSafeEqual(Buffer.from(candidateHash), Buffer.from(expectedHash))) {
-                    proofVerified = true;
-                }
-                else {
-                    throw new UnauthorizedError(`Invalid device credential provided for station '${cleanDeviceId}'. Proof of possession rejected.`);
-                }
-            }
-            if (!proofVerified) {
-                throw new UnauthorizedError(`Station identity '${cleanDeviceId}' requires valid device credential or single-use challenge proof. Plain deviceIdentifier claiming is strictly prohibited.`);
-            }
-            // Update last seen timestamp for the active device
-            try {
-                await db.query(`UPDATE devices SET last_seen_at = NOW() WHERE id = $1;`, [dev.id]);
-            }
-            catch { }
-            verifiedDeviceId = dev.device_identifier;
-        }
-        const effectiveRole = normalizeRoleKey(roleRaw) || 'COLLECTION_OPERATOR';
         const permSummary = await permissionService.getUserEffectivePermissions({
             userId: row.id,
             organizationId: row.organization_id,

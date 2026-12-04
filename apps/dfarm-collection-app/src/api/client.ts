@@ -27,12 +27,38 @@ import {
 } from '@dfarm/shared-types'
 import { localDB, LocalCollectionDB } from '@/services/local-storage'
 import { roundHalfUp } from '@/utils/rounding'
-import { generateStationLoginProof } from '@/services/device-crypto'
+import { generateStationLoginProof, stationCredentialStore } from '@/services/device-crypto'
 
 const STORAGE_KEYS = {
   TOKEN: 'dfarm_collection_token',
   DAIRY_ID: 'dfarm_collection_dairy_id',
   OPERATOR: 'dfarm_collection_operator',
+}
+
+/**
+ * Non-authoritative client-side JWT payload inspection to verify presence of deviceId claim.
+ * Backend remains the sole cryptographic verifier of all tokens.
+ */
+export function decodeJwtClaimsUnsafe(
+  token: string | null | undefined
+): { deviceId?: string; organizationId?: string; exp?: number } | null {
+  try {
+    if (!token || typeof token !== 'string') return null
+    const clean = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim()
+    const parts = clean.split('.')
+    if (parts.length !== 3 || !parts[1]) return null
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const parsed = JSON.parse(atob(padded))
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      deviceId: typeof parsed.deviceId === 'string' ? parsed.deviceId : undefined,
+      organizationId: typeof parsed.organizationId === 'string' ? parsed.organizationId : undefined,
+      exp: typeof parsed.exp === 'number' ? parsed.exp : undefined,
+    }
+  } catch {
+    return null
+  }
 }
 
 export const SYNTHETIC_FALLBACK_CENTER_ID = '00000000-0000-0000-0000-000000000002'
@@ -63,6 +89,8 @@ export const getStoredOperatorAuth = (): {
   dairyId: string | null
   centerId: string | null
   centerCode: string | null
+  deviceId: string | null
+  refreshToken: string | null
   operator: OperatorSession | null
   isAuthenticated: boolean
   dairyCode: string | null
@@ -73,12 +101,17 @@ export const getStoredOperatorAuth = (): {
     const dairyId = localStorage.getItem(STORAGE_KEYS.DAIRY_ID)
     const operatorStr = localStorage.getItem(STORAGE_KEYS.OPERATOR)
     const operator = operatorStr ? JSON.parse(operatorStr) : null
+    const jwtClaims = decodeJwtClaimsUnsafe(token)
+    const deviceId = operator?.deviceId || jwtClaims?.deviceId || null
+    const refreshToken = operator?.refreshToken || null
     return {
       token,
       dairyId,
       centerId: operator?.centerId || null,
       centerCode: operator?.centerCode || null,
-      operator,
+      deviceId,
+      refreshToken,
+      operator: operator && deviceId && !operator.deviceId ? { ...operator, deviceId } : operator,
       isAuthenticated: !!token && (!!operator || !!dairyId),
       dairyCode: operator?.dairyCode || null,
       operatorRole: operator?.role || operator?.operatorRole || null,
@@ -89,6 +122,8 @@ export const getStoredOperatorAuth = (): {
       dairyId: null,
       centerId: null,
       centerCode: null,
+      deviceId: null,
+      refreshToken: null,
       operator: null,
       isAuthenticated: false,
       dairyCode: null,
@@ -115,6 +150,8 @@ export const setStoredOperatorAuth = (
       dairyCode: obj.dairyCode,
       centerId: obj.centerId,
       centerCode: obj.centerCode,
+      deviceId: obj.deviceId,
+      refreshToken: obj.refreshToken,
     }
     localStorage.setItem(STORAGE_KEYS.OPERATOR, JSON.stringify(op))
   } else {
@@ -130,12 +167,62 @@ export const clearStoredOperatorAuth = () => {
   localStorage.removeItem(STORAGE_KEYS.OPERATOR)
 }
 
+let inFlightTokenRefresh: Promise<string | null> | null = null
+
+async function refreshAccessTokenOnce(): Promise<string | null> {
+  if (inFlightTokenRefresh) return inFlightTokenRefresh
+
+  inFlightTokenRefresh = (async () => {
+    const { refreshToken, dairyId, deviceId, operator } = getStoredOperatorAuth()
+    if (!refreshToken) return null
+
+    const baseUrl = getApiBaseUrl()
+    const res = await fetch(`${baseUrl}/auth/refresh-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    })
+
+    if (!res.ok) {
+      return null
+    }
+
+    const data = await res.json()
+    const nextToken: string | undefined = data?.token || data?.accessToken
+    const nextRefreshToken: string | undefined = data?.refreshToken || refreshToken
+    if (!nextToken) return null
+
+    const nextClaims = decodeJwtClaimsUnsafe(nextToken)
+    if (!nextClaims?.deviceId || (deviceId && nextClaims.deviceId !== deviceId)) {
+      return null
+    }
+
+    const updatedOperator: OperatorSession | null = operator
+      ? {
+          ...operator,
+          deviceId: nextClaims.deviceId,
+          sessionToken: nextToken,
+          refreshToken: nextRefreshToken,
+        }
+      : null
+
+    setStoredOperatorAuth(nextToken, dairyId || undefined, updatedOperator)
+    return nextToken
+  })()
+
+  try {
+    return await inFlightTokenRefresh
+  } finally {
+    inFlightTokenRefresh = null
+  }
+}
+
 async function apiRequest<T = any>(
   endpoint: string,
-  options: RequestInit & { timeoutMs?: number } = {}
+  options: RequestInit & { timeoutMs?: number; _retriedAfterRefresh?: boolean } = {}
 ): Promise<T> {
   const { token, dairyId, centerId } = getStoredOperatorAuth()
-  const { timeoutMs = 30000, ...fetchOptions } = options
+  const { timeoutMs = 30000, _retriedAfterRefresh = false, ...fetchOptions } = options
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -184,6 +271,16 @@ async function apiRequest<T = any>(
     if (timer) clearTimeout(timer)
   }
 
+  if (response.status === 401 && !_retriedAfterRefresh && !cleanEndpoint.startsWith('/auth/')) {
+    const refreshedToken = await refreshAccessTokenOnce().catch(() => null)
+    if (refreshedToken) {
+      return apiRequest<T>(endpoint, {
+        ...options,
+        _retriedAfterRefresh: true,
+      })
+    }
+  }
+
   if (!response.ok) {
     let errMessage = `HTTP ${response.status} ${response.statusText}`
     let errJson: any = null
@@ -200,8 +297,11 @@ async function apiRequest<T = any>(
     err.statusCode = response.status
     err.status = response.status
     err.retryAfter = response.headers?.get('Retry-After') || null
-    if (errJson?.code) err.code = errJson.code
-    if (errJson?.errorCode) err.errorCode = errJson.errorCode
+    const resolvedCode = errJson?.code || errJson?.errorCode || errJson?.error?.code
+    if (resolvedCode) err.code = resolvedCode
+    if (errJson?.errorCode || errJson?.error?.code) {
+      err.errorCode = errJson?.errorCode || errJson?.error?.code
+    }
     throw err
   }
 
@@ -221,24 +321,35 @@ export const authApi = {
   },
 
   verifyOtp: async (mobileNumber: string, otp: string): Promise<OperatorSession> => {
-    let deviceProofBody: {
-      deviceIdentifier?: string
-      challenge?: string
-      deviceProof?: string
-    } = {}
+    if (!stationCredentialStore.hasCredentials()) {
+      const err: any = new Error(
+        'Station credentials are not commissioned on this terminal. Complete authorized station setup before logging in.'
+      )
+      err.code = 'STATION_CREDENTIALS_MISSING'
+      err.statusCode = 401
+      throw err
+    }
 
+    const baseUrl = getApiBaseUrl()
+    let proofParams: { deviceIdentifier: string; challenge: string; deviceProof: string } | null
     try {
-      const baseUrl = getApiBaseUrl()
-      const proofParams = await generateStationLoginProof(baseUrl)
-      if (proofParams) {
-        deviceProofBody = {
-          deviceIdentifier: proofParams.deviceIdentifier,
-          challenge: proofParams.challenge,
-          deviceProof: proofParams.deviceProof,
-        }
-      }
+      proofParams = await generateStationLoginProof(baseUrl, { mobileNumber })
     } catch (err: any) {
-      console.warn('[authApi] Station device challenge proof bypassed or failed:', err.message)
+      const challengeErr: any = new Error(
+        err?.message || 'Station challenge or cryptographic proof generation failed. Verify station authorization.'
+      )
+      challengeErr.code = err?.code || 'STATION_CHALLENGE_FAILED'
+      challengeErr.statusCode = err?.statusCode || 401
+      throw challengeErr
+    }
+
+    if (!proofParams) {
+      const err: any = new Error(
+        'Station credentials are missing. Complete authorized station provisioning before logging in.'
+      )
+      err.code = 'STATION_CREDENTIALS_MISSING'
+      err.statusCode = 401
+      throw err
     }
 
     const res = await apiRequest<{
@@ -259,11 +370,34 @@ export const authApi = {
         centerId: string
         centerName?: string
         centerCode?: string
+        deviceId?: string
       }
     }>('/auth/operator/otp/verify', {
       method: 'POST',
-      body: JSON.stringify({ mobileNumber, otp, ...deviceProofBody }),
+      headers: {
+        'X-Client-App': 'dfarm-collection-app',
+      },
+      body: JSON.stringify({
+        mobileNumber,
+        otp,
+        deviceIdentifier: proofParams.deviceIdentifier,
+        challenge: proofParams.challenge,
+        deviceProof: proofParams.deviceProof,
+        requireDeviceAuth: true,
+      }),
     })
+
+    const jwtClaims = decodeJwtClaimsUnsafe(res.token)
+    const verifiedDeviceId = res.operator?.deviceId || jwtClaims?.deviceId || null
+    if (!verifiedDeviceId || !jwtClaims?.deviceId) {
+      clearStoredOperatorAuth()
+      const err: any = new Error(
+        'Server did not return a station-bound session token (missing verified deviceId). Collection terminal access denied.'
+      )
+      err.code = 'OFFLINE_DEVICE_AUTH_REQUIRED'
+      err.statusCode = 401
+      throw err
+    }
 
     const op: OperatorSession = {
       id: res.operator.id,
@@ -281,6 +415,7 @@ export const authApi = {
       amcEntitlement: res.amcEntitlement || null,
       sessionToken: res.token,
       refreshToken: res.refreshToken,
+      deviceId: verifiedDeviceId,
     }
 
     setStoredOperatorAuth(res.token, res.operator.dairyId, op)
@@ -703,13 +838,14 @@ export const identityApi = {
 // 4. Shift Collection Sessions API
 // ============================================================================
 export const sessionsApi = {
-  getActiveSession: async (deviceId = 'KIOSK_MAIN', centerId?: string): Promise<ActiveCollectionSession | null> => {
+  getActiveSession: async (deviceId?: string, centerId?: string): Promise<ActiveCollectionSession | null> => {
     // Throws on network/HTTP error so caller can distinguish network failure vs confirmed no-session
-    const { centerId: storedCenterId } = getStoredOperatorAuth()
+    const { centerId: storedCenterId, deviceId: storedDeviceId } = getStoredOperatorAuth()
+    const targetDevice = deviceId || storedDeviceId || 'KIOSK_MAIN'
     const rawCenter = centerId || storedCenterId
     const targetCenter =
       rawCenter && rawCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? rawCenter.trim() : undefined
-    let query = `deviceId=${encodeURIComponent(deviceId)}`
+    let query = `deviceId=${encodeURIComponent(targetDevice)}`
     if (targetCenter) query += `&centerId=${encodeURIComponent(targetCenter)}`
 
     const res = await apiRequest<{ success: boolean; data: any }>(
@@ -901,7 +1037,7 @@ export const transactionsApi = {
         clrDensity: data.clrDensity ?? null,
         temperatureC: data.temperatureC ?? null,
         identificationMethod: data.identificationMethod,
-        deviceId: 'KIOSK_MAIN',
+        deviceId: getStoredOperatorAuth().deviceId || 'KIOSK_MAIN',
         idempotencyKey: data.idempotencyKey || `TXN-${crypto.randomUUID()}`,
         clientIntakeUuid: data.clientIntakeUuid,
         deviceCapturedAt: data.deviceCapturedAt || new Date().toISOString(),

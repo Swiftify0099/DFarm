@@ -1669,13 +1669,9 @@ export class LocalCollectionDB {
     })
   }
 
-  /**
-   * Pauses a queued transaction due to HTTP 401 authentication expiration.
-   * Preserves all retry metadata (retryCount, nextAttemptAt, lastError) without incrementing retryCount,
-   * and excludes the item from automatic sync attempts until re-authentication.
-   */
-  public async markTransactionAuthRequired(
+  private async markTransactionPausedForAuth(
     clientIntakeUuid: string,
+    targetStatus: 'AUTH_REQUIRED' | 'DEVICE_AUTH_REQUIRED',
     authData: {
       errorReason: string
       errorCode?: string | null
@@ -1690,25 +1686,26 @@ export class LocalCollectionDB {
 
         tx.oncomplete = () => resolve()
         tx.onerror = () =>
-          reject(abortReason || tx.error || new Error('Failed to mark transaction AUTH_REQUIRED'))
+          reject(abortReason || tx.error || new Error(`Failed to mark transaction ${targetStatus}`))
         tx.onabort = (e: any) =>
           reject(
             abortReason ||
               tx.error ||
               (e?.target as any)?.error ||
-              new Error('Auth-required status update aborted')
+              new Error(`${targetStatus} status update aborted`)
           )
 
         const completedStore = tx.objectStore('completed_transactions')
         const queueStore = tx.objectStore('offline_queue')
         const nowIso = new Date().toISOString()
+        const resolvedCode = authData.errorCode || targetStatus
 
         const getReq = completedStore.get(clientIntakeUuid)
         getReq.onsuccess = () => {
           const existing = getReq.result as CollectionTransaction | undefined
           if (existing && existing.syncStatus !== 'SYNCED_CLOUD') {
-            existing.syncStatus = 'AUTH_REQUIRED'
-            existing.syncErrorCode = authData.errorCode || 'AUTH_REQUIRED'
+            existing.syncStatus = targetStatus
+            existing.syncErrorCode = resolvedCode
             existing.syncErrorMessage = authData.errorReason
             completedStore.put(existing)
           }
@@ -1717,9 +1714,9 @@ export class LocalCollectionDB {
           qReq.onsuccess = () => {
             let item = qReq.result as OfflineQueueItem | undefined
             const applyAuthPause = (targetItem: OfflineQueueItem) => {
-              targetItem.status = 'AUTH_REQUIRED'
-              targetItem.syncQueueStatus = 'AUTH_REQUIRED'
-              targetItem.errorCode = authData.errorCode || 'AUTH_REQUIRED'
+              targetItem.status = targetStatus
+              targetItem.syncQueueStatus = targetStatus
+              targetItem.errorCode = resolvedCode
               targetItem.errorReason = authData.errorReason
               targetItem.lastError = authData.errorReason
               targetItem.lastAttemptedAt = nowIso
@@ -1744,6 +1741,268 @@ export class LocalCollectionDB {
           try {
             tx.abort()
           } catch {}
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  /**
+   * Pauses a queued transaction due to HTTP 401 authentication expiration.
+   * Preserves all retry metadata (retryCount, nextAttemptAt, lastError) without incrementing retryCount,
+   * and excludes the item from automatic sync attempts until re-authentication.
+   */
+  public async markTransactionAuthRequired(
+    clientIntakeUuid: string,
+    authData: {
+      errorReason: string
+      errorCode?: string | null
+    }
+  ): Promise<void> {
+    return this.markTransactionPausedForAuth(clientIntakeUuid, 'AUTH_REQUIRED', authData)
+  }
+
+  /**
+   * Pauses a queued transaction due to missing or unverified station device authentication
+   * (e.g. OFFLINE_DEVICE_AUTH_REQUIRED), preserving the complete transaction and original signed lease.
+   */
+  public async markTransactionDeviceAuthRequired(
+    clientIntakeUuid: string,
+    authData: {
+      errorReason: string
+      errorCode?: string | null
+    }
+  ): Promise<void> {
+    return this.markTransactionPausedForAuth(clientIntakeUuid, 'DEVICE_AUTH_REQUIRED', {
+      errorReason: authData.errorReason,
+      errorCode: authData.errorCode || 'OFFLINE_DEVICE_AUTH_REQUIRED',
+    })
+  }
+
+  /**
+   * Narrow, idempotent recovery for transactions rejected or paused specifically with
+   * OFFLINE_DEVICE_AUTH_REQUIRED after a valid station-bound login.
+   * Updates both offline_queue and completed_transactions atomically while preserving
+   * original UUIDs, idempotency keys, signed offline leases, measurements, and financials.
+   */
+  public async resumeDeviceAuthRejectedTransactions(params: {
+    dairyId: string
+    verifiedDeviceId: string
+  }): Promise<number> {
+    const cleanDairyId = (params?.dairyId || '').trim().toLowerCase()
+    const cleanDeviceId = (params?.verifiedDeviceId || '').trim()
+    if (!cleanDairyId || !cleanDeviceId) {
+      return 0
+    }
+
+    await this.init()
+
+    const decodeLeasePayloadUnsafe = (
+      token: string
+    ): { organizationId?: string; deviceIdentifier?: string; sessionId?: string } | null => {
+      try {
+        const parts = token.trim().split('.')
+        if (parts.length !== 3 || !parts[1]) return null
+        const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+        const parsed = JSON.parse(atob(padded))
+        return parsed && typeof parsed === 'object' ? parsed : null
+      } catch {
+        return null
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      try {
+        let resumedCount = 0
+        const tx = this.getTransaction(
+          ['completed_transactions', 'offline_queue', 'sync_metadata', 'pending_customer_registrations'],
+          'readwrite'
+        )
+
+        tx.oncomplete = () => resolve(resumedCount)
+        tx.onerror = () =>
+          reject(tx.error || new Error('Failed to recover OFFLINE_DEVICE_AUTH_REQUIRED entries'))
+        tx.onabort = () =>
+          reject(tx.error || new Error('Device auth recovery transaction aborted'))
+
+        const completedStore = tx.objectStore('completed_transactions')
+        const queueStore = tx.objectStore('offline_queue')
+        const metaStore = tx.objectStore('sync_metadata')
+        const provStore = tx.objectStore('pending_customer_registrations')
+
+        const qReq = queueStore.getAll()
+        const cReq = completedStore.getAll()
+        const mReq = metaStore.getAll()
+        const pReq = provStore.getAll()
+
+        let queueItems: OfflineQueueItem[] | null = null
+        let completedTxns: CollectionTransaction[] | null = null
+        let metaItems: SyncMetadataItem[] | null = null
+        let provItems: ProvisionalCustomerLocalRecord[] | null = null
+
+        const tryProcess = () => {
+          if (!queueItems || !completedTxns || !metaItems || !provItems) return
+
+          const completedMap = new Map<string, CollectionTransaction>()
+          for (const ct of completedTxns) {
+            if (ct.id) completedMap.set(ct.id, ct)
+            if (ct.clientIntakeUuid) completedMap.set(ct.clientIntakeUuid, ct)
+          }
+
+          const metaMap = new Map<string, any>()
+          for (const m of metaItems) {
+            metaMap.set(m.key, m.value)
+          }
+
+          const unresolvedProvisionalIds = new Set<string>()
+          for (const p of provItems) {
+            if (
+              p.reconciliationStatus !== 'CREATED_NEW' &&
+              p.reconciliationStatus !== 'RECONCILED_EXISTING'
+            ) {
+              unresolvedProvisionalIds.add(p.provisionalClientUuid)
+            }
+          }
+
+          const nowIso = new Date().toISOString()
+
+          for (const item of queueItems) {
+            const st = item.syncQueueStatus || item.status
+            // Only inspect records rejected or paused for device auth (never requeue SYNCED, DEVICE_BLOCKED, MANUAL_REVIEW, etc.)
+            if (st !== 'REJECTED' && st !== 'DEVICE_AUTH_REQUIRED') {
+              continue
+            }
+
+            const uuid = item.clientIntakeUuid || item.transactionId || item.transaction?.id
+            const completedTxn = uuid ? completedMap.get(uuid) : undefined
+            const txn = item.transaction || completedTxn
+            if (!uuid || !txn) {
+              continue
+            }
+
+            // 1. Error code must be exactly OFFLINE_DEVICE_AUTH_REQUIRED
+            if (item.errorCode !== 'OFFLINE_DEVICE_AUTH_REQUIRED') {
+              continue
+            }
+            if (completedTxn?.syncErrorCode && completedTxn.syncErrorCode !== 'OFFLINE_DEVICE_AUTH_REQUIRED') {
+              continue
+            }
+
+            // 8. Must not already be SYNCED_CLOUD
+            if (completedTxn?.syncStatus === 'SYNCED_CLOUD' || txn.syncStatus === 'SYNCED_CLOUD') {
+              continue
+            }
+
+            // 2. Organization ID must match authenticated dairy
+            if (!txn.dairyId || txn.dairyId.trim().toLowerCase() !== cleanDairyId) {
+              continue
+            }
+
+            // 3. Original transaction deviceId must match server-verified station identity
+            if (!txn.deviceId || txn.deviceId.trim() !== cleanDeviceId) {
+              continue
+            }
+
+            // 5. Original sessionId must exist (not synthetic offline placeholder)
+            if (!txn.sessionId || !txn.sessionId.trim() || txn.sessionId.trim() === 'offline-session') {
+              continue
+            }
+
+            // 6. Original centerId must exist
+            if (!txn.centerId || !txn.centerId.trim()) {
+              continue
+            }
+
+            // 7. Original business date and timestamp must be preserved
+            if (!txn.date || !txn.date.trim() || !txn.timestamp || !txn.timestamp.trim()) {
+              continue
+            }
+
+            // 9. Must not contain an unresolved provisional customer
+            if (txn.isProvisionalCustomer || unresolvedProvisionalIds.has(txn.customerId)) {
+              continue
+            }
+
+            // 4. Original offlineAuthorizationToken must exist and structurally bind to same dairy & device
+            const storedSessionAuth = metaMap.get(`session_offline_auth_${txn.sessionId}`)
+            const originalLease =
+              txn.offlineAuthorizationToken?.trim() ||
+              item.offlineAuthorizationToken?.trim() ||
+              storedSessionAuth?.token?.trim() ||
+              ''
+
+            if (!originalLease) {
+              continue
+            }
+
+            const leasePayload = decodeLeasePayloadUnsafe(originalLease)
+            if (!leasePayload) {
+              continue
+            }
+            if (
+              leasePayload.organizationId &&
+              leasePayload.organizationId.trim().toLowerCase() !== cleanDairyId
+            ) {
+              continue
+            }
+            if (
+              leasePayload.deviceIdentifier &&
+              leasePayload.deviceIdentifier.trim() !== cleanDeviceId
+            ) {
+              continue
+            }
+
+            // All 9 conditions verified: atomically move both stores to RETRYABLE
+            // Preserve all original transaction fields, UUID, idempotencyKey, and signed lease.
+            const prevErrorReason = item.errorReason || item.lastError || completedTxn?.syncErrorMessage || null
+            const prevRejectionTs = item.rejectionTimestamp || null
+
+            ;(item as any).previousRejection = {
+              errorCode: 'OFFLINE_DEVICE_AUTH_REQUIRED',
+              errorReason: prevErrorReason,
+              rejectionTimestamp: prevRejectionTs,
+              requeuedAt: nowIso,
+            }
+            item.status = 'RETRYABLE'
+            item.syncQueueStatus = 'RETRYABLE'
+            item.errorCode = null
+            item.errorReason = 'Recovered from OFFLINE_DEVICE_AUTH_REQUIRED after verified station authentication'
+            item.lastError = item.errorReason
+            item.nextRetryAt = null
+            item.nextAttemptAt = null
+            queueStore.put(item)
+
+            if (completedTxn) {
+              ;(completedTxn as any).previousSyncErrorCode =
+                completedTxn.syncErrorCode || 'OFFLINE_DEVICE_AUTH_REQUIRED'
+              ;(completedTxn as any).previousSyncErrorMessage = prevErrorReason
+              completedTxn.syncStatus = 'RETRYABLE'
+              completedTxn.syncErrorCode = null
+              completedTxn.syncErrorMessage = item.errorReason
+              completedStore.put(completedTxn)
+            }
+
+            resumedCount++
+          }
+        }
+
+        qReq.onsuccess = () => {
+          queueItems = qReq.result || []
+          tryProcess()
+        }
+        cReq.onsuccess = () => {
+          completedTxns = cReq.result || []
+          tryProcess()
+        }
+        mReq.onsuccess = () => {
+          metaItems = mReq.result || []
+          tryProcess()
+        }
+        pReq.onsuccess = () => {
+          provItems = pReq.result || []
+          tryProcess()
         }
       } catch (err) {
         reject(err)
@@ -2074,6 +2333,7 @@ export class LocalCollectionDB {
     rejected: number
     manualReview: number
     authRequired: number
+    deviceAuthRequired: number
     deviceBlocked: number
     total: number
   }> {
@@ -2094,6 +2354,7 @@ export class LocalCollectionDB {
           let rejected = 0
           let manualReview = 0
           let authRequired = 0
+          let deviceAuthRequired = 0
           let deviceBlocked = 0
 
           for (const item of items) {
@@ -2123,6 +2384,9 @@ export class LocalCollectionDB {
               case 'AUTH_REQUIRED':
                 authRequired++
                 break
+              case 'DEVICE_AUTH_REQUIRED':
+                deviceAuthRequired++
+                break
               case 'DEVICE_BLOCKED':
                 deviceBlocked++
                 break
@@ -2139,6 +2403,7 @@ export class LocalCollectionDB {
             rejected,
             manualReview,
             authRequired,
+            deviceAuthRequired,
             deviceBlocked,
             total: items.length,
           })

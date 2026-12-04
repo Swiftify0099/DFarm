@@ -32,6 +32,7 @@ import {
 } from '@dfarm/shared-types'
 import { syncEngine } from '@/services/sync-engine'
 import { networkManager } from '@/services/network-manager'
+import { stationCredentialStore } from '@/services/device-crypto'
 import {
   sessionsApi,
   customersApi,
@@ -205,14 +206,15 @@ function validateMeasurementFields(merged: MilkMeasurements): { valid: boolean; 
  * Prevents unauthenticated 401 calls when HardwareProvider mounts on public routes such as /login.
  */
 export async function fetchAuthorizedActiveSession(
-  deviceId = 'KIOSK_MAIN',
+  deviceId?: string,
   centerIdOverride?: string
 ): Promise<ActiveCollectionSession | null> {
-  const { token, dairyId, centerId } = getStoredOperatorAuth()
+  const { token, dairyId, centerId, deviceId: authDeviceId } = getStoredOperatorAuth()
   if (!token || !dairyId) {
     return null
   }
-  return sessionsApi.getActiveSession(deviceId, centerIdOverride || centerId || undefined)
+  const resolvedDeviceId = deviceId || authDeviceId || stationCredentialStore.getCredentials().stationId || 'KIOSK_MAIN'
+  return sessionsApi.getActiveSession(resolvedDeviceId, centerIdOverride || centerId || undefined)
 }
 
 export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -557,7 +559,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [])
 
   const refreshSession = useCallback(async () => {
-    const { token, dairyId, centerId } = getStoredOperatorAuth()
+    const { token, dairyId, centerId, deviceId } = getStoredOperatorAuth()
+    const resolvedDeviceId = deviceId || stationCredentialStore.getCredentials().stationId || 'KIOSK_MAIN'
     const cleanCenterId =
       centerId && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? centerId.trim() : undefined
     if (!token || !dairyId) {
@@ -566,7 +569,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return
     }
     try {
-      const session = await fetchAuthorizedActiveSession('KIOSK_MAIN', cleanCenterId)
+      const session = await fetchAuthorizedActiveSession(resolvedDeviceId, cleanCenterId)
       if (session) {
         setActiveSession(session)
         setSessionError(null)
@@ -582,7 +585,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     } catch (networkErr: any) {
       console.warn('[HardwareContext] Network error fetching active session, hydrating from IndexedDB:', networkErr)
-      const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, 'KIOSK_MAIN')
+      const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, resolvedDeviceId)
       if (cached && cached.status === 'OPEN') {
         setActiveSession(cached)
         setSessionError(null)
@@ -886,13 +889,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   )
 
   useEffect(() => {
-    const { dairyId, centerId } = getStoredOperatorAuth()
+    const { dairyId, centerId, deviceId } = getStoredOperatorAuth()
+    const resolvedDeviceId = deviceId || stationCredentialStore.getCredentials().stationId || 'KIOSK_MAIN'
     storagePersistence.requestPersistentStorage().catch(() => {})
     checkStorageQuota().catch(() => {})
 
     ;(async () => {
       try {
-        const cachedSession = await localDB.getActiveSession(dairyId || undefined, centerId || undefined, 'KIOSK_MAIN', {
+        const cachedSession = await localDB.getActiveSession(dairyId || undefined, centerId || undefined, resolvedDeviceId, {
           isDairyWideAuthorized: false,
         })
         if (cachedSession && cachedSession.status === 'OPEN') {
@@ -949,8 +953,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshDevices()
     }
     const handleAuthChanged = () => {
-      const { token, dairyId } = getStoredOperatorAuth()
-      if (!token || !dairyId) {
+      const { token, dairyId, deviceId } = getStoredOperatorAuth()
+      if (!token || !dairyId || !deviceId) {
         setActiveSession(null)
         setCustomersList([])
         setEnrolledTemplates([])
@@ -960,6 +964,10 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshSession()
       refreshCustomersAndTemplates()
       refreshRateCharts()
+      syncEngine
+        .resumeAfterDeviceAuthentication()
+        .then(() => refreshOfflineCount())
+        .catch((err) => console.warn('[HardwareContext] Post-auth sync resume failed:', err))
     }
 
     window.addEventListener('online', handleOnline)
@@ -1242,7 +1250,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         resolvedCustomerId: null,
         resolvedFarmerCode: null,
         conflictReason: null,
-        deviceId: activeSession?.deviceId || 'KIOSK_MAIN',
+        deviceId: activeSession?.deviceId || getStoredOperatorAuth().deviceId || 'KIOSK_MAIN',
         createdAt: nowIso,
         updatedAt: nowIso,
       }

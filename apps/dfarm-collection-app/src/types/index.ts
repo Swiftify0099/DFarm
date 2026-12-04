@@ -43,6 +43,7 @@ export interface OperatorSession {
   amcEntitlement?: DairyEntitlementStatusDTO | null
   sessionToken: string
   refreshToken?: string
+  deviceId?: string
   activeSessionId?: string
 }
 
@@ -275,6 +276,7 @@ export type TransactionSyncStatus =
   | 'RETRYABLE'
   | 'REJECTED'
   | 'AUTH_REQUIRED'
+  | 'DEVICE_AUTH_REQUIRED'
   | 'DEVICE_BLOCKED'
   | 'MANUAL_REVIEW'
   | 'SYNC_FAILED'
@@ -352,6 +354,7 @@ export type SyncQueueStatus =
   | 'RETRYABLE'
   | 'REJECTED'
   | 'AUTH_REQUIRED'
+  | 'DEVICE_AUTH_REQUIRED'
   | 'DEVICE_BLOCKED'
   | 'MANUAL_REVIEW'
   | 'QUEUED' // backwards-compatibility alias for PENDING
@@ -389,6 +392,7 @@ export interface QueueSummary {
   rejected: number
   manualReview: number
   authRequired?: number
+  deviceAuthRequired?: number
   deviceBlocked?: number
 }
 
@@ -401,13 +405,14 @@ export type NetworkStatus =
 
 export interface SyncEngineStatus {
   isSyncing: boolean
-  state: 'IDLE' | 'SYNCING' | 'BACKOFF' | 'PAUSED' | 'AUTH_REQUIRED' | 'DEVICE_BLOCKED'
+  state: 'IDLE' | 'SYNCING' | 'BACKOFF' | 'PAUSED' | 'AUTH_REQUIRED' | 'DEVICE_AUTH_REQUIRED' | 'DEVICE_BLOCKED'
   pendingCount: number
   syncingCount: number
   syncedCount: number
   retryableCount: number
   rejectedCount: number
   manualReviewCount: number
+  deviceAuthRequiredCount?: number
   lastSyncTime: string | null
   lastSyncError: string | null
   lastSyncErrorCode: string | null

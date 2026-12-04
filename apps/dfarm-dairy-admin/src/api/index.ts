@@ -850,6 +850,35 @@ export const api = {
         body: JSON.stringify({ operatorName }),
       })
     },
+    register: async (params: {
+      centerId: string
+      deviceIdentifier: string
+      deviceType?: 'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR'
+      appVersion?: string
+    }): Promise<{
+      deviceId: string
+      deviceIdentifier: string
+      organizationId: string
+      centerId: string
+      deviceType: string
+      status: string
+      token: string
+      registeredAt: string
+    }> => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/devices/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          centerId: params.centerId,
+          deviceIdentifier: params.deviceIdentifier.trim(),
+          deviceType: params.deviceType || 'COUNTER_TERMINAL',
+          appVersion: params.appVersion || '1.0.0',
+        }),
+      })
+      if (!res?.data?.token) {
+        throw new Error('Backend did not return station provisioning credentials.')
+      }
+      return res.data
+    },
   },
 
   // Centers

@@ -7,6 +7,8 @@ import { PostgresCustomerRepository } from '../../infrastructure/repositories/Po
 import { PostgresCustomerMembershipRepository } from '../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { db } from '../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { deviceChallengeService } from '../../infrastructure/security/DeviceChallengeService.js';
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
 export function serializeOtpResponse(result) {
@@ -60,25 +62,135 @@ const otpVerifyLimiter = rateLimit({
 router.get('/health', (_req, res) => {
     res.status(200).json({ success: true, status: 'healthy', timestamp: new Date().toISOString() });
 });
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function findDeviceForChallenge(params) {
+    const cleanDeviceId = params.deviceIdentifier.trim();
+    const queryClient = async (client) => {
+        try {
+            const r = await client.query(`SELECT id, organization_id, status, is_blocked, revoked_at, device_token_hash
+         FROM devices
+         WHERE device_identifier = $1
+         LIMIT 1;`, [cleanDeviceId]);
+            return r.rows[0] || null;
+        }
+        catch (err) {
+            if (err?.code === '42703' || /column\s+"?(?:is_blocked|revoked_at)"?\s+does not exist/i.test(String(err?.message || ''))) {
+                const fallback = await client.query(`SELECT id, organization_id, status, device_token_hash
+           FROM devices
+           WHERE device_identifier = $1
+           LIMIT 1;`, [cleanDeviceId]);
+                return fallback.rows[0] || null;
+            }
+            if (err?.code === '42P01' || /relation\s+"?devices"?\s+does not exist/i.test(String(err?.message || ''))) {
+                return null;
+            }
+            throw err;
+        }
+    };
+    if (params.organizationId && UUID_REGEX.test(params.organizationId.trim())) {
+        try {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId.trim());
+            const dev = await queryClient(tenantDb);
+            if (dev)
+                return dev;
+        }
+        catch { }
+    }
+    if (params.mobileNumber && params.mobileNumber.trim()) {
+        try {
+            const phone = new PhoneNumber(params.mobileNumber);
+            const clean10 = phone.e164.replace(/\D/g, '').slice(-10);
+            const userRes = await db.query(`SELECT organization_id
+         FROM users
+         WHERE (phone_number = $1 OR mobile_number = $1 OR normalized_mobile_number = $1
+                OR phone_number LIKE $2 OR mobile_number LIKE $2 OR normalized_mobile_number LIKE $2)
+           AND organization_id IS NOT NULL
+         ORDER BY (CASE WHEN status = 'ACTIVE' THEN 1 ELSE 2 END)
+         LIMIT 1;`, [phone.e164, `%${clean10}`]);
+            const userOrgId = userRes.rows[0]?.organization_id;
+            if (userOrgId) {
+                const tenantDb = await tenantDbManager.getStrictTenantDb(userOrgId);
+                const dev = await queryClient(tenantDb);
+                if (dev)
+                    return dev;
+            }
+        }
+        catch { }
+    }
+    // Fallback to control-plane DB (e.g., single-DB test/dev setup)
+    const controlDev = await queryClient(db).catch(() => null);
+    if (controlDev)
+        return controlDev;
+    // Fallback to bounded scan across active tenant DBs
+    try {
+        let afterDairyId = null;
+        for (let page = 0; page < 10; page++) {
+            const orgIds = await tenantDbManager.listActiveTenantOrganizationIds({ afterDairyId, limit: 100 });
+            if (orgIds.length === 0)
+                break;
+            for (const orgId of orgIds) {
+                try {
+                    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+                    const dev = await queryClient(tenantDb);
+                    if (dev)
+                        return dev;
+                }
+                catch { }
+            }
+            if (orgIds.length < 100)
+                break;
+            afterDairyId = orgIds[orgIds.length - 1];
+        }
+    }
+    catch { }
+    for (const tenantClient of tenantDbManager.getAllTenantDbs()) {
+        try {
+            const dev = await queryClient(tenantClient);
+            if (dev)
+                return dev;
+        }
+        catch { }
+    }
+    return null;
+}
 // ============================================================================
 // 1. Operator OTP & Device Challenge (Collection App Kiosk)
 // ============================================================================
 router.post('/device/challenge', otpRequestLimiter, async (req, res, next) => {
     try {
-        const { deviceIdentifier } = req.body;
+        const { deviceIdentifier, organizationId, mobileNumber, phone } = req.body;
         if (!deviceIdentifier || !deviceIdentifier.trim()) {
             res.status(400).json({ success: false, error: 'deviceIdentifier is required to generate challenge' });
             return;
         }
         const cleanDeviceId = deviceIdentifier.trim();
-        const devRes = await db.query(`SELECT id, organization_id, status FROM devices WHERE device_identifier = $1;`, [cleanDeviceId]);
-        if (devRes.rows.length === 0) {
+        const dev = await findDeviceForChallenge({
+            deviceIdentifier: cleanDeviceId,
+            organizationId: typeof organizationId === 'string' ? organizationId : undefined,
+            mobileNumber: typeof (mobileNumber || phone) === 'string' ? (mobileNumber || phone) : undefined,
+        });
+        if (!dev) {
             res.status(404).json({ success: false, error: `Station '${cleanDeviceId}' is not registered` });
             return;
         }
-        const dev = devRes.rows[0];
+        if (dev.is_blocked === true || dev.revoked_at != null || dev.status === 'BLOCKED' || dev.status === 'REVOKED' || dev.status === 'DECOMMISSIONED') {
+            res.status(403).json({
+                success: false,
+                errorCode: dev.is_blocked === true || dev.status === 'BLOCKED' ? 'DEVICE_BLOCKED' : 'DEVICE_REVOKED',
+                error: `Station '${cleanDeviceId}' status is ${dev.status}. Challenge generation denied.`,
+            });
+            return;
+        }
         if (dev.status !== 'ACTIVE') {
             res.status(403).json({ success: false, error: `Station '${cleanDeviceId}' status is ${dev.status}. Challenge generation denied.` });
+            return;
+        }
+        if (!dev.device_token_hash) {
+            res.status(403).json({
+                success: false,
+                errorCode: 'STATION_CREDENTIAL_MISSING',
+                error: `Station '${cleanDeviceId}' has no provisioned credential in registry. Re-provisioning required.`,
+            });
             return;
         }
         const challenge = await deviceChallengeService.createChallenge(cleanDeviceId, dev.organization_id);
@@ -100,14 +212,17 @@ router.post('/operator/otp/request', otpRequestLimiter, async (req, res, next) =
 });
 router.post('/operator/otp/verify', otpVerifyLimiter, async (req, res, next) => {
     try {
-        const { mobileNumber, phone, otp, deviceIdentifier, deviceId, deviceToken, deviceProof, challenge, } = req.body;
+        const { mobileNumber, phone, otp, deviceIdentifier, deviceId, deviceToken, deviceProof, challenge, requireDeviceAuth, } = req.body;
         const headerToken = req.headers['x-device-token'] ||
             req.headers['x-device-credential'];
         const activeToken = deviceToken || headerToken;
+        const isCollectionKiosk = Boolean(requireDeviceAuth) ||
+            String(req.headers['x-client-app'] || '').trim().toLowerCase() === 'dfarm-collection-app';
         const result = await verifyOperatorOtp.execute(mobileNumber || phone, otp, deviceIdentifier || deviceId, {
             deviceToken: activeToken,
             challenge,
             deviceProof,
+            requireDeviceAuth: isCollectionKiosk,
         });
         res.json({ success: true, ...result });
     }

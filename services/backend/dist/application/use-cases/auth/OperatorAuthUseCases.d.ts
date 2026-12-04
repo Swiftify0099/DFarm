@@ -16,6 +16,7 @@ export declare class VerifyOperatorOtpUseCase {
         deviceToken?: string;
         challenge?: string;
         deviceProof?: string;
+        requireDeviceAuth?: boolean;
     }): Promise<{
         token: string;
         refreshToken?: string;

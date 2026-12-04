@@ -44,7 +44,7 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
       : 'EVENING'
   const [shift, setShift] = useState<ShiftType>(defaultShift)
   const [businessDate, setBusinessDate] = useState<string>(localBusinessDate)
-  const [deviceId] = useState<string>('KIOSK_MAIN')
+  const deviceId = operator?.deviceId || 'KIOSK_MAIN'
   const [isOpening, setIsOpening] = useState(false)
   const [error, setError] = useState<string | null>(null)
 

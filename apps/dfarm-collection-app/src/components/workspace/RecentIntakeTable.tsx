@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import type { CollectionTransaction } from '@/types'
 import { localDB } from '@/services/local-storage'
 import { ClayCard, ClayBadge, ClayTable } from '@/components/ui'
-import { Milk, CheckCircle2, Clock, CloudOff } from 'lucide-react'
+import { Milk, CheckCircle2, Clock, CloudOff, AlertTriangle, RefreshCw, XCircle } from 'lucide-react'
 
 interface RecentIntakeTableProps {
   refreshTrigger?: number
@@ -104,18 +104,66 @@ export const RecentIntakeTable: React.FC<RecentIntakeTableProps> = ({ refreshTri
     {
       key: 'sync',
       header: 'Sync',
-      render: (txn: CollectionTransaction) =>
-        txn.syncStatus === 'SYNCED_CLOUD' ? (
-          <div className="flex items-center space-x-1 text-emerald-600 text-xs">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span className="text-[10px] font-medium">Synced</span>
-          </div>
-        ) : (
+      render: (txn: CollectionTransaction) => {
+        if (txn.syncStatus === 'SYNCED_CLOUD') {
+          return (
+            <div className="flex flex-col items-start text-emerald-600 text-xs">
+              <div className="flex items-center space-x-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span className="text-[10px] font-semibold">SYNCED_CLOUD</span>
+              </div>
+              {(txn.receiptNumber || txn.serverTransactionId) && (
+                <span className="font-mono text-[9px] text-emerald-700">
+                  {txn.receiptNumber || txn.serverTransactionId?.slice(0, 8)}
+                </span>
+              )}
+            </div>
+          )
+        }
+        if (txn.syncStatus === 'SYNCING') {
+          return (
+            <div className="flex items-center space-x-1 text-sky-600 text-xs">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span className="text-[10px] font-medium">SYNCING</span>
+            </div>
+          )
+        }
+        if (txn.syncStatus === 'DEVICE_AUTH_REQUIRED' || txn.syncStatus === 'AUTH_REQUIRED') {
+          return (
+            <div className="flex items-center space-x-1 text-amber-700 text-xs" title={txn.syncErrorMessage || 'Station authentication required'}>
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span className="text-[10px] font-semibold">{txn.syncStatus}</span>
+            </div>
+          )
+        }
+        if (txn.syncStatus === 'REJECTED' || txn.syncStatus === 'MANUAL_REVIEW' || txn.syncStatus === 'DEVICE_BLOCKED') {
+          return (
+            <div className="flex flex-col items-start text-rose-600 text-xs" title={txn.syncErrorMessage || txn.syncErrorCode || ''}>
+              <div className="flex items-center space-x-1">
+                <XCircle className="w-3.5 h-3.5" />
+                <span className="text-[10px] font-semibold">{txn.syncStatus}</span>
+              </div>
+              {txn.syncErrorCode && (
+                <span className="font-mono text-[9px] text-rose-700">{txn.syncErrorCode}</span>
+              )}
+            </div>
+          )
+        }
+        if (txn.syncStatus === 'RETRYABLE') {
+          return (
+            <div className="flex items-center space-x-1 text-amber-600 text-xs">
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="text-[10px] font-medium">RETRYABLE</span>
+            </div>
+          )
+        }
+        return (
           <div className="flex items-center space-x-1 text-amber-600 text-xs">
             <CloudOff className="w-3.5 h-3.5" />
-            <span className="text-[10px] font-medium">Queued</span>
+            <span className="text-[10px] font-medium">QUEUED</span>
           </div>
-        ),
+        )
+      },
     },
   ]
 

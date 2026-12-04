@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
 import type { OperatorSession } from '@/types'
-import { authApi, getStoredOperatorAuth, setStoredOperatorAuth, clearStoredOperatorAuth } from '@/api/client'
+import { authApi, getStoredOperatorAuth, clearStoredOperatorAuth } from '@/api/client'
+import { stationCredentialStore } from '@/services/device-crypto'
+import { networkManager } from '@/services/network-manager'
 
 interface AuthContextType {
   operator: OperatorSession | null
@@ -19,10 +21,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState<boolean>(true)
 
   useEffect(() => {
-    // Restore session from client storage
-    const { token, dairyId, operator: storedOperator } = getStoredOperatorAuth()
-    if (token && dairyId && storedOperator) {
+    // Restore session from client storage ONLY if bound to a verified station identity
+    const { token, dairyId, deviceId, operator: storedOperator } = getStoredOperatorAuth()
+    if (token && dairyId && storedOperator && deviceId && stationCredentialStore.hasCredentials()) {
       setOperator(storedOperator)
+    } else if (token || storedOperator) {
+      // Never clear IndexedDB; only clear unbound auth session tokens so operator re-authenticates with station proof
+      clearStoredOperatorAuth()
     }
     setIsLoading(false)
   }, [])
@@ -37,6 +42,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const session = await authApi.verifyOtp(mobileNumber, otp)
       setOperator(session)
+      networkManager.reportApiResult(200)
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('dfarm:operator-auth-changed'))
       }

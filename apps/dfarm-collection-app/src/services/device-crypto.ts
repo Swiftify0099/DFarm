@@ -101,7 +101,112 @@ export const stationCredentialStore = {
     localStorage.removeItem(STORAGE_KEYS.STATION_ID);
     localStorage.removeItem(STORAGE_KEYS.STATION_TOKEN);
   },
+
+  hasCredentials(): boolean {
+    const { stationId, stationToken } = this.getCredentials();
+    return Boolean(stationId && stationId.trim() && stationToken && stationToken.trim());
+  },
 };
+
+/**
+ * Non-authoritative client-side inspection of JWT device token metadata
+ * (used strictly for UI display and tenant routing hints, never as authentication).
+ */
+export function decodeDeviceTokenMetadata(
+  stationToken: string
+): { deviceIdentifier?: string; organizationId?: string; centerId?: string; exp?: number } | null {
+  try {
+    const parts = stationToken.trim().split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const json = atob(padded);
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      deviceIdentifier: typeof parsed.deviceIdentifier === 'string' ? parsed.deviceIdentifier : undefined,
+      organizationId: typeof parsed.organizationId === 'string' ? parsed.organizationId : undefined,
+      centerId: typeof parsed.centerId === 'string' ? parsed.centerId : undefined,
+      exp: typeof parsed.exp === 'number' ? parsed.exp : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractChallengeErrorMessage(rawText: string, status: number): string {
+  try {
+    const parsed = JSON.parse(rawText);
+    const msg =
+      parsed?.error?.message ||
+      (typeof parsed?.error === 'string' ? parsed.error : null) ||
+      parsed?.message;
+    if (msg) return String(msg);
+  } catch {}
+  return rawText || `HTTP ${status} requesting station challenge`;
+}
+
+/**
+ * Validates station commissioning inputs against WebCrypto and the backend station registry
+ * before storing credentials locally. Never logs or transmits the raw token.
+ */
+export async function probeStationChallenge(
+  apiBaseUrl: string,
+  stationId: string,
+  stationToken: string
+): Promise<{ stationId: string; organizationId: string | null; centerId: string | null }> {
+  const cleanId = stationId.trim();
+  const cleanToken = stationToken.trim();
+  if (!cleanId) {
+    throw new Error('Station Device Identifier is required.');
+  }
+  if (!cleanToken) {
+    throw new Error('One-time Station Provisioning Token is required.');
+  }
+
+  const meta = decodeDeviceTokenMetadata(cleanToken);
+  if (meta?.deviceIdentifier && meta.deviceIdentifier.trim() !== cleanId) {
+    throw new Error(
+      `Provisioning token belongs to station '${meta.deviceIdentifier}', not '${cleanId}'. Verify the Station Identifier.`
+    );
+  }
+  if (typeof meta?.exp === 'number' && Number.isFinite(meta.exp) && meta.exp * 1000 <= Date.now()) {
+    throw new Error('Station provisioning token has expired. Re-authorize this station in Dairy Admin to issue a new token.');
+  }
+
+  // Ensure WebCrypto SHA-256 derivation works in this browser context
+  await deriveProofKeyWebCrypto(cleanToken);
+
+  const challengeRes = await fetch(`${apiBaseUrl}/auth/device/challenge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      deviceIdentifier: cleanId,
+      ...(meta?.organizationId ? { organizationId: meta.organizationId } : {}),
+    }),
+  });
+
+  const rawText = await challengeRes.text();
+  if (!challengeRes.ok) {
+    throw new Error(extractChallengeErrorMessage(rawText, challengeRes.status));
+  }
+
+  let challengeData: any = {};
+  try {
+    challengeData = JSON.parse(rawText);
+  } catch {
+    throw new Error('Invalid challenge response from backend.');
+  }
+  if (!challengeData?.success || !challengeData?.challenge) {
+    throw new Error(challengeData?.error || 'Backend did not issue a valid station challenge.');
+  }
+
+  return {
+    stationId: cleanId,
+    organizationId: meta?.organizationId || null,
+    centerId: meta?.centerId || null,
+  };
+}
 
 /**
  * Generates single-use device proof parameters for operator login:
@@ -114,23 +219,32 @@ export const stationCredentialStore = {
  * GUARANTEE: Raw stationToken is NEVER transmitted over the network!
  */
 export async function generateStationLoginProof(
-  apiBaseUrl: string
+  apiBaseUrl: string,
+  options?: { mobileNumber?: string; organizationId?: string }
 ): Promise<{ deviceIdentifier: string; challenge: string; deviceProof: string } | null> {
   const { stationId, stationToken } = stationCredentialStore.getCredentials();
   if (!stationId || !stationToken) {
     return null; // Unprovisioned station
   }
 
+  const cleanStationId = stationId.trim();
+  const meta = decodeDeviceTokenMetadata(stationToken);
+  const orgHint = options?.organizationId || meta?.organizationId;
+
   // 1. Request single-use challenge from backend
   const challengeRes = await fetch(`${apiBaseUrl}/auth/device/challenge`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deviceIdentifier: stationId }),
+    body: JSON.stringify({
+      deviceIdentifier: cleanStationId,
+      ...(orgHint ? { organizationId: orgHint } : {}),
+      ...(options?.mobileNumber ? { mobileNumber: options.mobileNumber } : {}),
+    }),
   });
 
   if (!challengeRes.ok) {
     const errText = await challengeRes.text();
-    throw new Error(`Failed to obtain device challenge: ${errText}`);
+    throw new Error(extractChallengeErrorMessage(errText, challengeRes.status));
   }
 
   const challengeData = await challengeRes.json();
@@ -142,10 +256,10 @@ export async function generateStationLoginProof(
   const proofKey = await deriveProofKeyWebCrypto(stationToken);
 
   // 3. Compute HMAC proof of possession
-  const deviceProof = await computeProofWebCrypto(challengeData.challenge, proofKey, stationId);
+  const deviceProof = await computeProofWebCrypto(challengeData.challenge, proofKey, cleanStationId);
 
   return {
-    deviceIdentifier: stationId,
+    deviceIdentifier: cleanStationId,
     challenge: challengeData.challenge,
     deviceProof,
   };

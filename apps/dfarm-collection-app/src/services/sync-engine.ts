@@ -55,6 +55,7 @@ export class CollectionSyncEngine {
     retryableCount: 0,
     rejectedCount: 0,
     manualReviewCount: 0,
+    deviceAuthRequiredCount: 0,
     lastSyncTime: null,
     lastSyncError: null,
     lastSyncErrorCode: null,
@@ -184,6 +185,7 @@ export class CollectionSyncEngine {
       this.status.retryableCount = summary.retryable
       this.status.rejectedCount = summary.rejected
       this.status.manualReviewCount = summary.manualReview
+      this.status.deviceAuthRequiredCount = summary.deviceAuthRequired || 0
       this.notify()
     } catch (err) {
       console.warn('[SyncEngine] Failed to refresh queue metrics:', err)
@@ -205,9 +207,16 @@ export class CollectionSyncEngine {
       return { processed: 0, succeeded: 0, failed: 0 }
     }
 
-    const { dairyId, centerId, isAuthenticated } = getStoredOperatorAuth()
+    const { dairyId, centerId, deviceId, isAuthenticated } = getStoredOperatorAuth()
     if (!isAuthenticated || !dairyId) {
       this.status.state = 'AUTH_REQUIRED'
+      this.notify()
+      return { processed: 0, succeeded: 0, failed: 0 }
+    }
+    if (!deviceId) {
+      this.status.state = 'DEVICE_AUTH_REQUIRED'
+      this.status.lastSyncError = 'Verified station device identity is required before syncing collections.'
+      this.status.lastSyncErrorCode = 'OFFLINE_DEVICE_AUTH_REQUIRED'
       this.notify()
       return { processed: 0, succeeded: 0, failed: 0 }
     }
@@ -225,6 +234,32 @@ export class CollectionSyncEngine {
     }
 
     return lockResult.result || { processed: 0, succeeded: 0, failed: 0 }
+  }
+
+  /**
+   * Resumes eligible OFFLINE_DEVICE_AUTH_REQUIRED and AUTH_REQUIRED transactions ONLY after
+   * a server-verified, station-bound login (confirmed dairyId + deviceId).
+   * Never triggered on plain navigator.onLine events alone.
+   */
+  public async resumeAfterDeviceAuthentication(): Promise<number> {
+    const { token, dairyId, deviceId, isAuthenticated } = getStoredOperatorAuth()
+    if (!isAuthenticated || !token || !dairyId || !deviceId) {
+      return 0
+    }
+
+    const [deviceResumed, authResumed] = await Promise.all([
+      localDB.resumeDeviceAuthRejectedTransactions({
+        dairyId,
+        verifiedDeviceId: deviceId,
+      }),
+      localDB.resumeAuthPausedTransactions(),
+    ])
+
+    await this.refreshStatusMetrics()
+    if (networkManager.isOnline()) {
+      await this.triggerSync()
+    }
+    return deviceResumed + authResumed
   }
 
   private async reconcilePendingProvisionalCustomers(dairyId: string): Promise<Set<string>> {
@@ -411,8 +446,12 @@ export class CollectionSyncEngine {
 
         await this.refreshStatusMetrics()
 
-        // If batch was aborted due to auth or device revocation, halt loop immediately
-        if ((this.status.state as string) === 'AUTH_REQUIRED' || (this.status.state as string) === 'DEVICE_BLOCKED') {
+        // If batch was aborted due to auth, device auth pause, or device revocation, halt loop immediately
+        if (
+          (this.status.state as string) === 'AUTH_REQUIRED' ||
+          (this.status.state as string) === 'DEVICE_AUTH_REQUIRED' ||
+          (this.status.state as string) === 'DEVICE_BLOCKED'
+        ) {
           break
         }
 
@@ -423,7 +462,12 @@ export class CollectionSyncEngine {
       }
 
       // Also push any offline Dairy Milk Debit sales queued while disconnected
-      if (networkManager.isOnline()) {
+      if (
+        networkManager.isOnline() &&
+        (this.status.state as string) !== 'AUTH_REQUIRED' &&
+        (this.status.state as string) !== 'DEVICE_AUTH_REQUIRED' &&
+        (this.status.state as string) !== 'DEVICE_BLOCKED'
+      ) {
         await this.syncPendingDairySales(dairyId)
       }
 
@@ -436,6 +480,7 @@ export class CollectionSyncEngine {
       }
       if (
         (this.status.state as string) !== 'AUTH_REQUIRED' &&
+        (this.status.state as string) !== 'DEVICE_AUTH_REQUIRED' &&
         (this.status.state as string) !== 'DEVICE_BLOCKED'
       ) {
         await this.scheduleNextPersistedRetry()
@@ -617,23 +662,36 @@ export class CollectionSyncEngine {
       } else if (res.status === 'REJECTED') {
         const errCode = res.errorCode || (res as any).code
         const errMsg = res.errorMessage || (res as any).message || 'Server rejected collection'
-        const isManualReview =
-          errCode === 'IDEMPOTENCY_PAYLOAD_MISMATCH' ||
-          errCode === 'OFFLINE_AUTHORIZATION_MISSING' ||
-          errCode === 'OFFLINE_AUTHORIZATION_INVALID'
-        const targetStatus = isManualReview ? 'MANUAL_REVIEW' : 'REJECTED'
 
-        await localDB.markTransactionRejected(uuid, {
-          errorCode: errCode,
-          errorMessage: errMsg,
-          status: targetStatus,
-          rejectionTimestamp: new Date().toISOString(),
-        })
-        failed++
+        if (errCode === 'OFFLINE_DEVICE_AUTH_REQUIRED') {
+          await localDB.markTransactionDeviceAuthRequired(uuid, {
+            errorCode: errCode,
+            errorReason: errMsg,
+          })
+          this.status.state = 'DEVICE_AUTH_REQUIRED'
+          this.status.lastSyncError =
+            'Station device authentication required. Re-authenticate with provisioned station credentials to resume sync.'
+          this.status.lastSyncErrorCode = 'OFFLINE_DEVICE_AUTH_REQUIRED'
+          failed++
+        } else {
+          const isManualReview =
+            errCode === 'IDEMPOTENCY_PAYLOAD_MISMATCH' ||
+            errCode === 'OFFLINE_AUTHORIZATION_MISSING' ||
+            errCode === 'OFFLINE_AUTHORIZATION_INVALID'
+          const targetStatus = isManualReview ? 'MANUAL_REVIEW' : 'REJECTED'
 
-        if (errCode === 'DEVICE_BLOCKED') {
-          networkManager.reportApiResult(403, 'DEVICE_BLOCKED')
-          this.status.state = 'DEVICE_BLOCKED'
+          await localDB.markTransactionRejected(uuid, {
+            errorCode: errCode,
+            errorMessage: errMsg,
+            status: targetStatus,
+            rejectionTimestamp: new Date().toISOString(),
+          })
+          failed++
+
+          if (errCode === 'DEVICE_BLOCKED') {
+            networkManager.reportApiResult(403, 'DEVICE_BLOCKED')
+            this.status.state = 'DEVICE_BLOCKED'
+          }
         }
       } else if (res.status === 'RETRYABLE') {
         const errCode = res.errorCode || (res as any).code

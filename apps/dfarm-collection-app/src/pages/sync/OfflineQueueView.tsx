@@ -6,6 +6,7 @@ import type {
   DairyMilkSaleQueueItem,
 } from '@/types'
 import { localDB } from '@/services/local-storage'
+import { syncEngine } from '@/services/sync-engine'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton, ClayBadge, ClayTable } from '@/components/ui'
@@ -45,6 +46,9 @@ export const OfflineQueueView: React.FC = () => {
     retryable: 0,
     rejected: 0,
     manualReview: 0,
+    authRequired: 0,
+    deviceAuthRequired: 0,
+    deviceBlocked: 0,
   })
   const [isLoading, setIsLoading] = useState(true)
   const [isSyncing, setIsSyncing] = useState(false)
@@ -89,8 +93,9 @@ export const OfflineQueueView: React.FC = () => {
       await triggerSync()
       await loadQueue()
       await refreshOfflineCount()
+      const latestStatus = syncEngine.getStatus()
       setSyncStatusNote(
-        `Sync completed. Engine state: ${syncStatus.state}. Records synced in last batch: ${syncStatus.recordsSyncedLastRun}.`
+        `Sync completed. Engine state: ${latestStatus.state}. Records synced in last batch: ${latestStatus.recordsSyncedLastRun ?? 0}.`
       )
     } catch (err: any) {
       alert(`Sync error: ${err.message || 'Unknown sync error'}`)
@@ -107,8 +112,9 @@ export const OfflineQueueView: React.FC = () => {
     switch (st) {
       case 'SYNCED':
       case 'SYNCED_CLOUD':
+      case 'RESOLVED':
         variant = 'success'
-        label = 'SYNCED'
+        label = 'SYNCED_CLOUD'
         break
       case 'SYNCING':
         variant = 'info'
@@ -117,7 +123,7 @@ export const OfflineQueueView: React.FC = () => {
       case 'PENDING':
       case 'QUEUED':
         variant = 'warning'
-        label = 'PENDING'
+        label = 'QUEUED'
         break
       case 'RETRYABLE':
         variant = 'warning'
@@ -130,7 +136,11 @@ export const OfflineQueueView: React.FC = () => {
         break
       case 'MANUAL_REVIEW':
         variant = 'danger'
-        label = 'REVIEW'
+        label = 'MANUAL_REVIEW'
+        break
+      case 'DEVICE_AUTH_REQUIRED':
+        variant = 'warning'
+        label = 'DEVICE_AUTH_REQUIRED'
         break
       case 'AUTH_REQUIRED':
         variant = 'danger'
@@ -298,13 +308,22 @@ export const OfflineQueueView: React.FC = () => {
         </div>
       )}
 
-      {/* Engine Error Alert if any */}
-      {syncStatus.lastErrorMessage && (
+      {/* Engine Error / Device Auth Alert if any */}
+      {(syncStatus.lastSyncError || syncStatus.lastErrorMessage) && (
         <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex items-center space-x-2 text-amber-900 text-xs">
           <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0" />
           <span className="font-semibold">
-            Sync Engine Notice: {syncStatus.lastErrorMessage}
+            Sync Engine Notice: {syncStatus.lastSyncError || syncStatus.lastErrorMessage}
             {(syncStatus.currentBackoffSeconds ?? 0) > 0 && ` (Retry backoff: ${syncStatus.currentBackoffSeconds}s)`}
+          </span>
+        </div>
+      )}
+
+      {(syncStatus.state === 'DEVICE_AUTH_REQUIRED' || (queueSummary.deviceAuthRequired ?? 0) > 0) && (
+        <div className="p-4 bg-orange-50 border border-orange-300 rounded-2xl flex items-center space-x-2 text-orange-950 text-xs">
+          <AlertTriangle className="w-4 h-4 text-primary-orange flex-shrink-0" />
+          <span className="font-semibold">
+            Station authentication required: {queueSummary.deviceAuthRequired ?? 0} saved entry(ies) are safely preserved locally and waiting for verified station login to resume sync.
           </span>
         </div>
       )}
@@ -385,10 +404,11 @@ export const OfflineQueueView: React.FC = () => {
           <div>
             <span className="text-xs font-bold text-text-secondary uppercase">Failed / Review</span>
             <p className="text-2xl font-mono font-bold text-text-primary mt-0.5">
-              {queueSummary.rejected + queueSummary.manualReview}
+              {queueSummary.rejected + queueSummary.manualReview + (queueSummary.deviceAuthRequired || 0)}
             </p>
             <span className="text-[10px] text-text-muted">
               {queueSummary.rejected} rejected • {queueSummary.manualReview} review
+              {(queueSummary.deviceAuthRequired || 0) > 0 ? ` • ${queueSummary.deviceAuthRequired} station auth` : ''}
             </span>
           </div>
         </ClayCard>
