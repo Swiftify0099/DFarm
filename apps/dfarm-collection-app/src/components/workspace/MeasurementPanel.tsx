@@ -227,8 +227,8 @@ export const MeasurementPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 2 x 2 Measurement Grid: 1. Net Volume / Weight, 2. FAT %, 3. SNF %, 4. CLR / Density */}
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
+      {/* 4-in-a-row Desktop (1200px+), 2-per-row Tablet & Mobile: 1. Net Volume / Weight, 2. FAT, 3. SNF, 4. CLR / Density */}
+      <div className="grid grid-cols-2 min-[1200px]:grid-cols-4 gap-2.5 sm:gap-3.5 items-stretch">
         {/* 1. Net Volume / Weight */}
         <ReadingCard
           orderNumber={1}
@@ -331,9 +331,9 @@ export const MeasurementPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDeriveSnfNow}
-                className="text-[10px] font-bold text-dfarm-orange hover:underline flex items-center cursor-pointer"
+                className="text-xs font-bold text-dfarm-orange hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
-                <Calculator className="w-2.5 h-2.5 mr-0.5" /> Derive
+                <Calculator className="w-3.5 h-3.5" /> Derive
               </button>
             ) : undefined
           }
@@ -375,60 +375,71 @@ export const MeasurementPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDeriveClrNow}
-                className="text-[10px] font-bold text-indigo-700 hover:underline flex items-center cursor-pointer"
+                className="text-xs font-bold text-indigo-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
-                <Calculator className="w-2.5 h-2.5 mr-0.5" /> Calc CLR
+                <Calculator className="w-3.5 h-3.5" /> Calc CLR
               </button>
             ) : undefined
           }
         />
       </div>
 
-      {/* Reading Validation / Status Strip */}
-      {measurements.validationErrors.length === 0 && measurements.readingsValid ? (
-        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-[13px] font-semibold flex items-center justify-center sm:justify-start gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span>Readings captured successfully</span>
-        </div>
-      ) : (
-        <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/90 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
-          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          <div className="flex-1 leading-relaxed">
-            <span className="font-bold">Intake Validation Advisory: </span>
-            <span>{measurements.validationErrors.join(' • ')}</span>
-          </div>
-        </div>
-      )}
-
-      {/* Configured SNF Formula & Manual Override Reason Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-dfarm-surface-alt border border-dfarm-border text-[11px] text-dfarm-text-secondary">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <Activity className="w-3.5 h-3.5 text-dfarm-orange shrink-0" />
-          <span className="font-bold text-dfarm-text">SNF Formula (v{snfFormula.versionNumber}):</span>
-          <span className="font-mono">
-            SNF = CLR/{snfFormula.clrDivisor} + {snfFormula.fatCoefficient}×FAT + {snfFormula.constantOffset}
-          </span>
-          {snfFormula.enableTempCorrection && (
-            <span className="text-indigo-700">
-              (Temp Ref {snfFormula.referenceTempC}°C ± {snfFormula.tempCorrectionPerC}/°C)
-            </span>
+      {/* Single-Line Compact Validation Status + SNF Formula Bar */}
+      <div
+        className={`px-3 py-1.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 ${
+          measurements.validationErrors.length === 0 && measurements.readingsValid
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            : 'bg-amber-50/90 border-amber-200 text-amber-900'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {measurements.validationErrors.length === 0 && measurements.readingsValid ? (
+            <>
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="font-semibold">Readings captured successfully</span>
+            </>
+          ) : (
+            <>
+              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="leading-snug">
+                <strong className="font-bold">Intake Validation Advisory:</strong>{' '}
+                {measurements.validationErrors.join(' • ')}
+              </span>
+            </>
           )}
         </div>
-        {(measurements.scaleConnected || measurements.analyzerConnected) && measurementProvenance.manualOverride && (
-          <input
-            type="text"
-            value={measurementProvenance.overrideReason || ''}
-            onChange={(e) =>
-              setMeasurementProvenance((prev) => ({
-                ...prev,
-                manualOverride: true,
-                overrideReason: e.target.value,
-              }))
-            }
-            placeholder="Reason for overriding live hardware reading..."
-            className="px-2.5 py-1 text-xs rounded-lg border border-amber-300 bg-white w-full sm:w-64 focus:outline-none focus:border-dfarm-orange"
-          />
-        )}
+
+        <div className="flex flex-wrap items-center gap-2 text-dfarm-text-secondary">
+          <span className="inline-flex items-center gap-1">
+            <Activity className="w-3 h-3 text-dfarm-orange shrink-0" />
+            <span className="font-bold text-dfarm-text">SNF Formula (v{snfFormula.versionNumber}):</span>
+            <span className="font-mono">
+              SNF = CLR/{snfFormula.clrDivisor} + {snfFormula.fatCoefficient}×FAT + {snfFormula.constantOffset}
+            </span>
+            {snfFormula.enableTempCorrection && (
+              <span className="text-indigo-700">
+                (Temp {snfFormula.referenceTempC}°C ± {snfFormula.tempCorrectionPerC}/°C)
+              </span>
+            )}
+          </span>
+
+          {(measurements.scaleConnected || measurements.analyzerConnected) &&
+            measurementProvenance.manualOverride && (
+              <input
+                type="text"
+                value={measurementProvenance.overrideReason || ''}
+                onChange={(e) =>
+                  setMeasurementProvenance((prev) => ({
+                    ...prev,
+                    manualOverride: true,
+                    overrideReason: e.target.value,
+                  }))
+                }
+                placeholder="Reason for overriding live hardware reading..."
+                className="px-2 py-0.5 text-[11px] rounded-md border border-amber-300 bg-white w-full sm:w-56 focus:outline-none focus:border-dfarm-orange"
+              />
+            )}
+        </div>
       </div>
     </ClayCard>
   )

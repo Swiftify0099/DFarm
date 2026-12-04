@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useRef } from 'react'
 
 interface ReadingCardProps {
   orderNumber?: number
@@ -39,6 +39,8 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
   decimals,
   footerAction,
 }) => {
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
   const resolvedDecimals =
     decimals !== undefined ? decimals : unit === 'L' || unit === 'Liters' ? 2 : 1
 
@@ -48,18 +50,12 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
   }
 
   const [isFocused, setIsFocused] = useState(false)
-  const [draftStr, setDraftStr] = useState<string>(formatNumericValue(value))
-
-  useEffect(() => {
-    if (!isFocused) {
-      setDraftStr(formatNumericValue(value))
-    }
-  }, [value, isFocused, resolvedDecimals])
+  const [draftStr, setDraftStr] = useState<string>(() => formatNumericValue(value))
 
   const statusStyles = {
     valid: 'border-dfarm-border bg-dfarm-surface focus-within:border-dfarm-orange focus-within:ring-2 focus-within:ring-dfarm-orange/15',
-    warning: 'border-amber-300 bg-amber-50/30 focus-within:border-dfarm-orange',
-    error: 'border-rose-300 bg-rose-50/35 focus-within:border-rose-500',
+    warning: 'border-amber-300 bg-amber-50/30 focus-within:border-dfarm-orange focus-within:ring-2 focus-within:ring-dfarm-orange/15',
+    error: 'border-rose-300 bg-rose-50/35 focus-within:border-rose-500 focus-within:ring-2 focus-within:ring-rose-500/15',
   }
 
   const indicatorColors = {
@@ -88,77 +84,94 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
     }
   }
 
+  const displayText = isFocused ? draftStr : formatNumericValue(value)
+  const placeholderText = allowEmpty ? '--.-' : '0.0'
+
   return (
     <div
-      className={`rounded-2xl border p-3 sm:p-4 shadow-[0_6px_18px_-6px_rgba(33,27,24,0.06)] flex flex-col justify-between gap-2 transition-all min-w-0 ${statusStyles[status]}`}
+      className={`h-full rounded-2xl border px-2.5 py-3 sm:p-4 min-[1200px]:px-3 min-[1200px]:py-3.5 min-[1360px]:p-4 shadow-[0_6px_18px_-6px_rgba(33,27,24,0.06)] flex flex-col justify-between gap-2 transition-all min-w-0 ${statusStyles[status]}`}
     >
-      {/* Main Content: Warm Left Icon + Label + High-Contrast Numeric Value */}
-      <div className="flex items-start gap-2.5 sm:gap-3.5 min-w-0">
+      {/* Top Header: Aligned Icon Tile + Readable Card Label */}
+      <div className="flex items-center gap-2 sm:gap-2.5 min-h-[36px] min-w-0">
         <div
-          className="w-8 h-8 sm:w-11 sm:h-11 rounded-xl bg-dfarm-peach/70 border border-dfarm-orange/15 flex items-center justify-center text-dfarm-orange shrink-0 mt-0.5"
+          className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-dfarm-peach/70 border border-dfarm-orange/15 flex items-center justify-center text-dfarm-orange shrink-0"
           title={orderNumber ? `Reading #${orderNumber}` : undefined}
         >
-          <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+          <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
         </div>
 
-        <div className="min-w-0 flex-1">
-          <span className="text-[10px] sm:text-[11px] font-bold text-dfarm-text-muted uppercase tracking-wider leading-tight block">
-            {label}
-          </span>
-
-          <div className="mt-1 flex items-baseline gap-1 sm:gap-1.5 min-w-0">
-            {editable ? (
-              <input
-                type="number"
-                inputMode="decimal"
-                step={step}
-                min={min}
-                max={max}
-                value={isFocused ? draftStr : formatNumericValue(value)}
-                placeholder={allowEmpty ? '--.-' : '0.0'}
-                onFocus={() => {
-                  setIsFocused(true)
-                  setDraftStr(value === null || Number.isNaN(value) ? '' : String(value))
-                }}
-                onBlur={() => {
-                  setIsFocused(false)
-                  setDraftStr(formatNumericValue(value))
-                }}
-                onChange={(e) => handleInputChange(e.target.value)}
-                aria-label={label}
-                className="reading-number-input w-full min-w-0 bg-transparent text-dfarm-text font-extrabold text-[22px] sm:text-3xl xl:text-[32px] leading-none tracking-tight tabular-nums focus:outline-none placeholder:text-dfarm-text-muted/50"
-              />
-            ) : (
-              <span className="text-[22px] sm:text-3xl xl:text-[32px] font-extrabold text-dfarm-text leading-none tracking-tight tabular-nums truncate">
-                {value !== null && Number.isFinite(value)
-                  ? value.toFixed(resolvedDecimals)
-                  : '--.-'}
-              </span>
-            )}
-            <span className="text-sm sm:text-lg font-bold text-dfarm-text-muted shrink-0 leading-none">
-              {unit}
-            </span>
-          </div>
-        </div>
+        <span className="reading-label-size text-dfarm-text-secondary uppercase tracking-wide">
+          {label}
+        </span>
       </div>
 
-      {/* Footer: Telemetry Status Note + Action + Source Pill (wraps cleanly without clipping on 360px) */}
-      <div className="pt-1.5 border-t border-dfarm-border/70 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px] sm:text-[11px] text-dfarm-text-muted min-w-0">
+      {/* Primary Measurement Row: Large Bold Number + Clear Separated Unit */}
+      <div
+        onClick={() => {
+          if (editable) inputRef.current?.focus()
+        }}
+        className={`py-1 flex items-baseline gap-1.5 sm:gap-2 min-w-0 ${editable ? 'cursor-text' : ''}`}
+      >
+        {editable ? (
+          <div className="relative inline-block max-w-full align-baseline">
+            <span
+              aria-hidden="true"
+              className="invisible whitespace-pre pointer-events-none select-none reading-value-size block"
+            >
+              {displayText || placeholderText}
+            </span>
+            <input
+              ref={inputRef}
+              type="number"
+              inputMode="decimal"
+              step={step}
+              min={min}
+              max={max}
+              value={displayText}
+              placeholder={placeholderText}
+              onFocus={() => {
+                setIsFocused(true)
+                setDraftStr(value === null || Number.isNaN(value) ? '' : String(value))
+              }}
+              onBlur={() => {
+                setIsFocused(false)
+                setDraftStr(formatNumericValue(value))
+              }}
+              onChange={(e) => handleInputChange(e.target.value)}
+              aria-label={label}
+              className="absolute inset-0 w-full h-full reading-number-input reading-value-size bg-transparent text-dfarm-text focus:outline-none placeholder:text-dfarm-text-muted/50"
+            />
+          </div>
+        ) : (
+          <span className="reading-value-size text-dfarm-text truncate">
+            {value !== null && Number.isFinite(value)
+              ? value.toFixed(resolvedDecimals)
+              : '--.-'}
+          </span>
+        )}
+        <span className="reading-unit-size text-dfarm-text-muted shrink-0">
+          {unit}
+        </span>
+      </div>
+
+      {/* Bottom Status Area: Readable Supporting Text + Status Badge + Derive/Calc Action */}
+      <div className="pt-2.5 border-t border-dfarm-border/80 flex flex-col gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${indicatorColors[status]}`} />
-          <span className="font-medium leading-tight">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${indicatorColors[status]}`} />
+          <span className="reading-note-size text-dfarm-text-secondary">
             {statusNote || (hardwareConnected ? 'Web Serial Active' : 'Device Not Connected')}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 ml-auto shrink-0">
-          {footerAction && <span>{footerAction}</span>}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 min-h-[26px]">
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${sourceBadge.cls}`}
+            className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-bold border shrink-0 ${sourceBadge.cls}`}
           >
             <span className={`w-1.5 h-1.5 rounded-full ${sourceBadge.dot}`} />
             <span>{sourceBadge.text}</span>
           </span>
+
+          {footerAction && <span className="shrink-0">{footerAction}</span>}
         </div>
       </div>
     </div>
