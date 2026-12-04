@@ -2,6 +2,7 @@
 // Manages Dairy Admin operator session, permissions, and tenant binding
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import type { DairyAdminUser, DairyAmcEntitlement, Permission } from '@/types'
 import { api } from '@/api'
 
@@ -45,6 +46,7 @@ const PERMISSION_ALIASES: Record<string, string[]> = {
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient()
   const [user, setUser] = useState<DairyAdminUser | null>(() => api.auth.getCurrentUser())
   const [amcEntitlement, setAmcEntitlement] = useState<DairyAmcEntitlement | null>(
     () => api.auth.getCurrentUser()?.amcEntitlement ?? null
@@ -112,19 +114,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithOtp = useCallback(async (mobile: string, otp: string) => {
     const authenticatedUser = await api.auth.verifyOtp(mobile, otp)
+    queryClient.clear()
     setUser(authenticatedUser)
     if (authenticatedUser.amcEntitlement) {
       setAmcEntitlement(authenticatedUser.amcEntitlement)
     }
     return authenticatedUser
-  }, [])
+  }, [queryClient])
 
   const logout = useCallback(async () => {
     await api.auth.logout()
+    queryClient.clear()
     setUser(null)
     setAmcEntitlement(null)
     setServerBusinessDate(null)
-  }, [])
+  }, [queryClient])
 
   const hasPermission = useCallback(
     (permission: Permission): boolean => {

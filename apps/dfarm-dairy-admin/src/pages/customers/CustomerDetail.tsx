@@ -349,10 +349,15 @@ export const CustomerDetail: React.FC = () => {
                 <div key={b.id} className="p-3 bg-[#FFF5EE] rounded-xl border border-[#F1E7E0] flex items-center justify-between text-xs">
                   <div>
                     <span className="font-mono font-bold text-[#211B18]">{b.billNumber}</span>
-                    <p className="text-[11px] text-[#817A75] mt-0.5">{b.cycleName} ({b.periodStart} to {b.periodEnd})</p>
+                    <p className="text-[11px] text-[#817A75] mt-0.5">
+                      {b.cycleName || 'Settlement Cycle'}
+                      {b.periodStart && b.periodEnd ? ` (${b.periodStart} to ${b.periodEnd})` : ''}
+                    </p>
                   </div>
                   <div className="text-right">
-                    <span className="font-bold text-[#FF6A00] text-sm">₹{b.netPayableAmount.toLocaleString('en-IN')}</span>
+                    <span className="font-bold text-[#FF6A00] text-sm">
+                      ₹{Number(b.netPayableAmount ?? 0).toLocaleString('en-IN')}
+                    </span>
                     <p className="text-[10px] text-emerald-700 font-bold">{b.status}</p>
                   </div>
                 </div>

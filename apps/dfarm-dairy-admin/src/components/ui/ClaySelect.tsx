@@ -6,11 +6,12 @@ export interface ClaySelectProps extends React.SelectHTMLAttributes<HTMLSelectEl
   label?: string
   error?: string
   hint?: string
-  options: { label: string; value: string | number }[]
+  placeholder?: string
+  options: { label: string; value: string | number; disabled?: boolean }[]
 }
 
 export const ClaySelect = forwardRef<HTMLSelectElement, ClaySelectProps>(
-  ({ label, error, hint, options, className = '', id, ...props }, ref) => {
+  ({ label, error, hint, placeholder, options, className = '', id, ...props }, ref) => {
     const selectId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined)
 
     return (
@@ -31,8 +32,13 @@ export const ClaySelect = forwardRef<HTMLSelectElement, ClaySelectProps>(
             )}
             {...props}
           >
+            {placeholder && (
+              <option value="" disabled={Boolean(props.required && options.length > 0)}>
+                {placeholder}
+              </option>
+            )}
             {options.map((opt) => (
-              <option key={opt.value} value={opt.value}>
+              <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                 {opt.label}
               </option>
             ))}

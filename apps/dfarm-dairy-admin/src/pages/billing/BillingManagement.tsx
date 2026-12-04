@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
 import type { DairyBill } from '@/types'
+import { formatFixed, getBillBadgeVariant, toFiniteNumber } from '@/utils/billing'
 import {
   ClayCard,
   ClayButton,
@@ -57,9 +58,10 @@ export const BillingManagement: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
       queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] })
       setShowGenerateModal(false)
+      const netPayable = toFiniteNumber(newBill?.netPayableAmount, 0).toLocaleString('en-IN')
       setNotice({
         type: 'success',
-        message: `Settlement bill ${newBill.billNumber} successfully generated for ${newBill.customerName}. Net payable: ₹${newBill.netPayableAmount.toLocaleString('en-IN')}.`,
+        message: `Settlement bill ${newBill?.billNumber || ''} successfully generated for ${newBill?.customerName || 'Farmer'}. Net payable: ₹${netPayable}.`,
       })
     },
     onError: (err: any) => {
@@ -75,7 +77,7 @@ export const BillingManagement: React.FC = () => {
         <div>
           <span className="font-mono font-bold text-xs text-[#211B18]">{r.billNumber}</span>
           <p className="text-[10px] text-[#817A75] mt-0.5">
-            Gen: {new Date(r.generatedAt).toLocaleDateString()}
+            Gen: {r.generatedAt ? new Date(r.generatedAt).toLocaleDateString() : '—'}
           </p>
         </div>
       ),
@@ -97,9 +99,9 @@ export const BillingManagement: React.FC = () => {
       header: 'Billing Cycle',
       render: (r) => (
         <div className="text-xs">
-          <p className="font-semibold text-[#211B18]">{r.cycleName}</p>
+          <p className="font-semibold text-[#211B18]">{r.cycleName || 'Settlement Cycle'}</p>
           <p className="text-[10px] text-[#817A75]">
-            {r.periodStart} to {r.periodEnd}
+            {r.periodStart && r.periodEnd ? `${r.periodStart} to ${r.periodEnd}` : '—'}
           </p>
         </div>
       ),
@@ -109,26 +111,29 @@ export const BillingManagement: React.FC = () => {
       header: 'Milk Volume',
       render: (r) => (
         <div>
-          <span className="font-black text-xs text-[#211B18]">{r.totalMilkVolumeLiters.toFixed(1)} L</span>
-          <p className="text-[10px] text-[#817A75]">Gross: ₹{r.totalMilkAmount.toFixed(2)}</p>
+          <span className="font-black text-xs text-[#211B18]">{formatFixed(r.totalMilkVolumeLiters, 1)} L</span>
+          <p className="text-[10px] text-[#817A75]">Gross: ₹{formatFixed(r.totalMilkAmount, 2)}</p>
         </div>
       ),
     },
     {
       key: 'feedDeduction',
       header: 'Feed Deductions',
-      render: (r) => (
-        <span className="text-xs font-bold text-red-700">
-          {r.totalFeedDeduction > 0 ? `- ₹${r.totalFeedDeduction.toFixed(2)}` : '₹0.00'}
-        </span>
-      ),
+      render: (r) => {
+        const feedDeduction = toFiniteNumber(r.totalFeedDeduction, 0)
+        return (
+          <span className="text-xs font-bold text-red-700">
+            {feedDeduction > 0 ? `- ₹${formatFixed(feedDeduction, 2)}` : '₹0.00'}
+          </span>
+        )
+      },
     },
     {
       key: 'netPayable',
       header: 'Net Payable',
       render: (r) => (
         <span className="font-black text-sm text-[#FF6A00]">
-          ₹{r.netPayableAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          ₹{toFiniteNumber(r.netPayableAmount, 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       ),
     },
@@ -136,15 +141,7 @@ export const BillingManagement: React.FC = () => {
       key: 'status',
       header: 'Status',
       render: (r) => (
-        <ClayBadge
-          variant={
-            r.status === 'SETTLED'
-              ? 'approved'
-              : r.status === 'GENERATED'
-              ? 'pending'
-              : 'rejected'
-          }
-        >
+        <ClayBadge variant={getBillBadgeVariant(r.status)}>
           {r.status}
         </ClayBadge>
       ),
@@ -251,31 +248,33 @@ export const BillingManagement: React.FC = () => {
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Settlement Period:</span>
                 <span className="font-semibold text-[#211B18]">
-                  {selectedBill.periodStart} to {selectedBill.periodEnd}
+                  {selectedBill.periodStart && selectedBill.periodEnd
+                    ? `${selectedBill.periodStart} to ${selectedBill.periodEnd}`
+                    : '—'}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Gross Milk Volume:</span>
-                <span className="font-bold text-[#211B18]">{selectedBill.totalMilkVolumeLiters.toFixed(1)} Liters</span>
+                <span className="font-bold text-[#211B18]">{formatFixed(selectedBill.totalMilkVolumeLiters, 1)} Liters</span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Gross Milk Value:</span>
-                <span className="font-bold text-emerald-700">₹{selectedBill.totalMilkAmount.toFixed(2)}</span>
+                <span className="font-bold text-emerald-700">₹{formatFixed(selectedBill.totalMilkAmount, 2)}</span>
               </div>
               <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
                 <span className="text-[#817A75]">Less: Feed Purchases Deducted:</span>
-                <span className="font-bold text-red-700">- ₹{selectedBill.totalFeedDeduction.toFixed(2)}</span>
+                <span className="font-bold text-red-700">- ₹{formatFixed(selectedBill.totalFeedDeduction, 2)}</span>
               </div>
               <div className="flex items-center justify-between pt-2">
                 <span className="text-sm font-bold text-[#211B18]">Net Payable to Farmer:</span>
                 <span className="text-lg font-black text-[#FF6A00]">
-                  ₹{selectedBill.netPayableAmount.toFixed(2)}
+                  ₹{formatFixed(selectedBill.netPayableAmount, 2)}
                 </span>
               </div>
             </div>
 
             <div className="flex items-center justify-between pt-3 border-t border-[#F1E7E0]">
-              <ClayBadge variant={selectedBill.status === 'SETTLED' ? 'approved' : 'pending'}>
+              <ClayBadge variant={getBillBadgeVariant(selectedBill.status)}>
                 {selectedBill.status}
               </ClayBadge>
 

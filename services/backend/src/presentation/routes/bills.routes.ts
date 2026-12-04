@@ -61,14 +61,25 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
         mb.bill_number,
         mb.bill_status,
         mb.customer_id,
+        mb.organization_id,
         mb.total_milk_weight,
         mb.gross_milk_amount,
         mb.feed_purchases_debit,
+        mb.other_credits_amount,
+        mb.other_debits_amount,
+        mb.settled_payouts_amount,
+        mb.closing_balance,
         mb.net_payable_amount,
+        mb.generated_at,
+        mb.generated_by,
         mb.created_at,
+        bp.period_name,
+        bp.start_date,
+        bp.end_date,
         c.farmer_code,
         c.full_name
       FROM monthly_bills mb
+      LEFT JOIN billing_periods bp ON bp.id = mb.billing_period_id
       JOIN customers c ON c.id = mb.customer_id
       WHERE mb.organization_id = $1
       ORDER BY mb.created_at DESC
@@ -76,19 +87,43 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
     `;
     const client = await getStrictPaymentTenantDb(organizationId);
     const result = await client.query(query, [organizationId]);
-    const bills = result.rows.map((b: any) => ({
-      id: b.id,
-      billNumber: b.bill_number,
-      status: b.bill_status,
-      customerId: b.customer_id,
-      customerCode: b.farmer_code ?? null,
-      customerName: b.full_name ?? null,
-      totalMilkWeight: Number(b.total_milk_weight),
-      grossMilkAmount: Number(b.gross_milk_amount),
-      feedPurchasesDebit: Number(b.feed_purchases_debit),
-      netPayableAmount: Number(b.net_payable_amount),
-      generatedAt: b.created_at ? new Date(b.created_at).toISOString() : new Date().toISOString(),
-    }));
+    const bills = result.rows.map((b: any) => {
+      const periodStart = toIsoDateOnly(b.start_date) ?? '';
+      const periodEnd = toIsoDateOnly(b.end_date) ?? '';
+      const totalMilkWeight = Number(b.total_milk_weight ?? 0);
+      const grossMilkAmount = Number(b.gross_milk_amount ?? 0);
+      const feedPurchasesDebit = Number(b.feed_purchases_debit ?? 0);
+      const netPayableAmount = Number(b.net_payable_amount ?? 0);
+      const amountPaid = Number(b.settled_payouts_amount ?? 0);
+      const outstandingBalance = Number(b.closing_balance ?? netPayableAmount);
+      const otherAdjustments = Number(b.other_credits_amount ?? 0) - Number(b.other_debits_amount ?? 0);
+
+      return {
+        id: b.id,
+        dairyId: b.organization_id ?? organizationId,
+        billNumber: b.bill_number,
+        status: b.bill_status,
+        customerId: b.customer_id,
+        customerCode: b.farmer_code ?? null,
+        customerName: b.full_name ?? null,
+        periodStart,
+        periodEnd,
+        cycleName: b.period_name ?? (periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : 'Settlement Cycle'),
+        totalMilkWeight,
+        grossMilkAmount,
+        feedPurchasesDebit,
+        otherAdjustments,
+        netPayableAmount,
+        amountPaid,
+        outstandingBalance,
+        generatedBy: b.generated_by ?? 'System',
+        generatedAt: b.generated_at
+          ? new Date(b.generated_at).toISOString()
+          : b.created_at
+          ? new Date(b.created_at).toISOString()
+          : new Date().toISOString(),
+      };
+    });
     res.json({ success: true, count: bills.length, data: bills });
   } catch (err) {
     next(err);
@@ -160,12 +195,16 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
 
       // Ensure billing period exists (serializing concurrent period lookups per center)
       let billingPeriodId: string;
+      let resolvedCycleName = typeof _cycleName === 'string' && _cycleName.trim() ? _cycleName.trim() : 'Monthly Settlement';
       const bpRes = await tx.query(
-        `SELECT id FROM billing_periods WHERE center_id = $1 AND start_date = $2 AND end_date = $3 LIMIT 1 FOR UPDATE;`,
+        `SELECT id, period_name FROM billing_periods WHERE center_id = $1 AND start_date = $2 AND end_date = $3 LIMIT 1 FOR UPDATE;`,
         [centerId, effectiveStart, effectiveEnd]
       );
       if (bpRes.rows.length > 0) {
         billingPeriodId = bpRes.rows[0].id;
+        if (bpRes.rows[0].period_name) {
+          resolvedCycleName = bpRes.rows[0].period_name;
+        }
       } else {
         const newBp = await tx.query(
           `INSERT INTO billing_periods (
@@ -173,7 +212,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           ) VALUES (
             $1, $2, $3, $4, $5, 'CALENDAR_MONTH', 'GENERATED', $6
           ) RETURNING id;`,
-          [organizationId, centerId, _cycleName || 'Monthly Settlement', effectiveStart, effectiveEnd, req.user?.userId || null]
+          [organizationId, centerId, resolvedCycleName, effectiveStart, effectiveEnd, req.user?.userId || null]
         );
         billingPeriodId = newBp.rows[0].id;
       }
@@ -293,8 +332,12 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       return {
         ok: true,
         id: billRes.rows[0].id as string,
+        customerCode: (customer.farmer_code as string) || null,
         customerName: customer.full_name as string,
         customerId: resolvedTenantCustomerId,
+        periodStart: effectiveStart,
+        periodEnd: effectiveEnd,
+        cycleName: resolvedCycleName,
         totalMilkWeight: totalWeight,
         grossMilkAmount: grossMilkPaise / 100,
         feedPurchasesDebit: feedDebitPaise / 100,
@@ -313,18 +356,34 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       message: `Bill ${billNumber} generated for ${outcome.customerName}`,
       data: {
         id: outcome.id,
+        dairyId: organizationId,
         billNumber,
+        status: 'GENERATED',
         customerId: outcome.customerId,
+        customerCode: outcome.customerCode,
+        customerName: outcome.customerName,
+        periodStart: outcome.periodStart,
+        periodEnd: outcome.periodEnd,
+        cycleName: outcome.cycleName,
         totalMilkWeight: outcome.totalMilkWeight,
         grossMilkAmount: outcome.grossMilkAmount,
         feedPurchasesDebit: outcome.feedPurchasesDebit,
         totalDebits: outcome.totalDebits,
         netPayableAmount: outcome.netPayableAmount,
+        generatedAt: new Date().toISOString(),
       },
     });
   } catch (err) {
     next(err);
   }
 });
+
+function toIsoDateOnly(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return value.toISOString().split('T')[0] ?? null;
+  const s = String(value).trim();
+  if (!s) return null;
+  return s.length >= 10 ? s.slice(0, 10) : s;
+}
 
 export const billsRoutes = router;

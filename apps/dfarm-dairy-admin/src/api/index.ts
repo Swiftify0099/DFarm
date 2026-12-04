@@ -1,7 +1,9 @@
 // DFarm Dairy Admin Web — API Bridge
 // Provides typed asynchronous API services backed strictly by backend contracts.
 
-import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, getApiBaseUrl } from './client'
+import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, getApiBaseUrl, ApiError } from './client'
+import { normalizeDairyBill } from '@/utils/billing'
+import { dairyIndexedDb } from '@/services/dairy-indexeddb'
 import type {
   Customer,
   CustomerRegistrationRequest,
@@ -14,6 +16,7 @@ import type {
   MilkRateChart,
   CustomerLedgerEntry,
   DairyBill,
+  FeedCategory,
   FeedProduct,
   FeedStockMovement,
   CustomerFeedSale,
@@ -55,6 +58,89 @@ const normalizeRfidUid = (raw: string): string =>
     .trim()
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, '')
+
+const isNetworkError = (err: unknown): boolean => {
+  if (err instanceof ApiError) return false
+  if (err instanceof TypeError) return true
+  const msg = String((err as any)?.message || '').toLowerCase()
+  return msg.includes('failed to fetch') || msg.includes('network') || msg.includes('load failed')
+}
+
+const normalizeFeedProduct = (raw: any, fallbackDairyId: string): FeedProduct => {
+  const sellingRate = Number(raw?.sellingRate ?? raw?.sellingPrice ?? raw?.pricePerUnit ?? 0)
+  const purchaseRate = Number(raw?.purchaseRate ?? raw?.defaultPurchasePrice ?? 0)
+  const availableStock = Number(raw?.availableStock ?? raw?.currentStock ?? 0)
+  const minStockAlertLevel = Number(raw?.minStockAlertLevel ?? raw?.minimumStockLevel ?? raw?.minimumStockAlert ?? 0)
+  return {
+    id: String(raw?.id || raw?.productId || ''),
+    dairyId: String(raw?.dairyId || raw?.organizationId || fallbackDairyId || ''),
+    categoryId: raw?.categoryId ?? null,
+    categoryName: raw?.categoryName || raw?.category || 'General Cattle Feed',
+    sku: String(raw?.sku || raw?.code || ''),
+    name: String(raw?.name || raw?.productName || 'Feed Product'),
+    category: String(raw?.category || raw?.categoryName || 'General Cattle Feed'),
+    unit: String(raw?.unit || raw?.baseUnit || 'BAG'),
+    packSize: Number(raw?.packSize || 1),
+    packUnit: String(raw?.packUnit || raw?.unit || raw?.baseUnit || 'BAG'),
+    purchaseRate: Number.isFinite(purchaseRate) ? purchaseRate : 0,
+    sellingRate: Number.isFinite(sellingRate) ? sellingRate : 0,
+    availableStock: Number.isFinite(availableStock) ? availableStock : 0,
+    minStockAlertLevel: Number.isFinite(minStockAlertLevel) ? minStockAlertLevel : 0,
+    status: (raw?.status === 'INACTIVE' || raw?.status === 'DISCONTINUED' ? raw.status : 'ACTIVE'),
+    description: String(raw?.description || ''),
+    updatedAt: String(raw?.updatedAt || new Date().toISOString()),
+  }
+}
+
+const normalizeFeedMovement = (raw: any, fallbackDairyId: string): FeedStockMovement => {
+  const qty = Number(raw?.quantity ?? 0)
+  const resultingStock = Number(raw?.resultingStock ?? raw?.balanceAfter ?? 0)
+  const previousStock =
+    raw?.previousStock !== undefined && raw?.previousStock !== null
+      ? Number(raw.previousStock)
+      : Math.max(0, resultingStock - qty)
+  return {
+    id: String(raw?.id || ''),
+    dairyId: String(raw?.dairyId || raw?.organizationId || fallbackDairyId || ''),
+    productId: String(raw?.productId || ''),
+    productName: String(raw?.productName || 'Feed Product'),
+    movementType: String(raw?.movementType || 'PURCHASE_RECEIPT'),
+    direction: raw?.direction || (qty < 0 ? 'OUT' : 'IN'),
+    quantity: Number.isFinite(qty) ? qty : 0,
+    previousStock: Number.isFinite(previousStock) ? previousStock : 0,
+    resultingStock: Number.isFinite(resultingStock) ? resultingStock : 0,
+    referenceId: String(raw?.referenceId || raw?.referenceNumber || raw?.id || ''),
+    reason: String(raw?.reason || raw?.notes || raw?.movementType || ''),
+    performedBy: String(raw?.performedBy || raw?.actorName || 'Dairy Staff'),
+    timestamp: String(raw?.timestamp || raw?.createdAt || new Date().toISOString()),
+  }
+}
+
+const normalizeFeedSale = (raw: any, fallbackDairyId: string): CustomerFeedSale => {
+  const isoDate = String(raw?.date || raw?.purchaseDate || raw?.createdAt || new Date().toISOString())
+  const purchaseDate = isoDate.includes('T') ? isoDate.split('T')[0] : isoDate
+  return {
+    id: String(raw?.id || ''),
+    dairyId: String(raw?.dairyId || raw?.organizationId || fallbackDairyId || ''),
+    saleId: String(raw?.saleId || raw?.saleNumber || raw?.invoiceNumber || raw?.id || ''),
+    customerId: String(raw?.customerId || ''),
+    customerCode: String(raw?.customerCode || raw?.farmerCode || ''),
+    customerName: String(raw?.customerName || 'Farmer'),
+    productId: String(raw?.productId || ''),
+    productName: String(raw?.productName || 'Feed Product'),
+    quantity: Number(raw?.quantity || 0),
+    unit: String(raw?.unit || 'BAG'),
+    unitPrice: Number(raw?.unitPrice ?? raw?.totalAmount ?? 0),
+    totalAmount: Number(raw?.totalAmount ?? raw?.amount ?? 0),
+    purchaseDate,
+    paymentMode: (raw?.paymentMode === 'CREDIT' ? 'LEDGER_DEBIT' : raw?.paymentMode || 'LEDGER_DEBIT') as CustomerFeedSale['paymentMode'],
+    remainingStock: typeof raw?.remainingStock === 'number' ? raw.remainingStock : undefined,
+    balanceAfter: typeof raw?.balanceAfter === 'number' ? raw.balanceAfter : raw?.balanceAfter ?? null,
+    ledgerReferenceId: raw?.ledgerReferenceId || raw?.ledgerReference || undefined,
+    recordedBy: String(raw?.recordedBy || 'Dairy Admin'),
+    notes: raw?.notes ? String(raw.notes) : '',
+  }
+}
 
 export const api = {
   // Auth
@@ -619,9 +705,35 @@ export const api = {
   // Ledger
   ledger: {
     getEntries: async (customerId?: string): Promise<CustomerLedgerEntry[]> => {
+      const { dairyId } = getStoredAuth()
       const qStr = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
-      const res = await apiRequest<{ success: boolean; data: CustomerLedgerEntry[] }>(`/ledger/entries${qStr}`)
-      return Array.isArray(res.data) ? res.data : []
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/ledger/entries${qStr}`)
+      if (!Array.isArray(res.data)) return []
+      return res.data.map((r: any) => {
+        const ts = String(r.timestamp || r.createdAt || new Date().toISOString())
+        const direction = String(r.direction || r.type || '').toUpperCase()
+        const amt = Number(r.amount || 0)
+        const debit = r.debit !== undefined ? Number(r.debit) : (direction === 'DEBIT' ? amt : 0)
+        const credit = r.credit !== undefined ? Number(r.credit) : (direction === 'CREDIT' ? amt : 0)
+        return {
+          id: String(r.id || ''),
+          dairyId: String(r.dairyId || r.organizationId || dairyId || ''),
+          customerId: String(r.customerId || ''),
+          customerCode: String(r.customerCode || ''),
+          customerName: String(r.customerName || ''),
+          timestamp: ts,
+          date: String(r.date || (ts.includes('T') ? ts.split('T')[0] : ts)),
+          entryType: (r.entryType || r.transactionType || (direction === 'DEBIT' ? 'FEED_DEBIT' : 'MILK_CREDIT')) as CustomerLedgerEntry['entryType'],
+          referenceType: (r.referenceType || r.sourceModule || 'FEED_SALE') as CustomerLedgerEntry['referenceType'],
+          referenceId: String(r.referenceId || r.id || ''),
+          description: String(r.description || ''),
+          debit: Number.isFinite(debit) ? debit : 0,
+          credit: Number.isFinite(credit) ? credit : 0,
+          runningBalance: Number(r.runningBalance ?? r.balanceAfter ?? 0),
+          authorizedBy: String(r.authorizedBy || r.sourceModule || 'System'),
+          reason: r.reason,
+        }
+      })
     },
     performAdjustment: async (
       params: {
@@ -643,8 +755,8 @@ export const api = {
   // Billing
   billing: {
     getBills: async (): Promise<DairyBill[]> => {
-      const res = await apiRequest<{ success: boolean; data: DairyBill[] }>('/bills')
-      return Array.isArray(res.data) ? res.data : []
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/bills')
+      return Array.isArray(res.data) ? res.data.map((b) => normalizeDairyBill(b)) : []
     },
     generateBill: async (
       customerId: string,
@@ -652,37 +764,188 @@ export const api = {
       periodEnd: string,
       cycleName: string,
       operatorName: string,
-    ) => {
-      return apiRequest('/bills/generate', {
+    ): Promise<DairyBill> => {
+      const res = await apiRequest<{ success: boolean; data?: any }>('/bills/generate', {
         method: 'POST',
         body: JSON.stringify({ customerId, periodStart, periodEnd, cycleName, operatorName }),
+      })
+      return normalizeDairyBill(res?.data ?? res, {
+        customerId,
+        periodStart,
+        periodEnd,
+        cycleName,
+        generatedBy: operatorName,
       })
     },
   },
 
-  // Feed & Inventory
+  // Feed & Inventory (Strictly tenant-scoped + synchronized with associated dairy IndexedDB)
   feed: {
-    getProducts: async (): Promise<FeedProduct[]> => {
-      const res = await apiRequest<{ success: boolean; data: FeedProduct[] }>('/feed/products')
-      return Array.isArray(res.data) ? res.data : []
+    getCategories: async (): Promise<FeedCategory[]> => {
+      const { dairyId } = getStoredAuth()
+      try {
+        const res = await apiRequest<{ success: boolean; data: FeedCategory[] }>('/feed/categories')
+        const cats = Array.isArray(res.data) ? res.data : []
+        if (dairyId) {
+          await dairyIndexedDb.replaceFeedCategories(dairyId, cats)
+        }
+        return cats
+      } catch (err) {
+        if (dairyId && isNetworkError(err)) {
+          return dairyIndexedDb.getFeedCategories(dairyId)
+        }
+        throw err
+      }
+    },
+    createCategory: async (payload: { name: string; code?: string; description?: string }): Promise<FeedCategory> => {
+      const res = await apiRequest<{ success: boolean; data: FeedCategory }>('/feed/categories', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      if (!res?.data) {
+        throw new Error('Backend did not return created feed category.')
+      }
+      return res.data
+    },
+    getProducts: async (centerId?: string): Promise<FeedProduct[]> => {
+      const { dairyId } = getStoredAuth()
+      const qStr = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      try {
+        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/products${qStr}`)
+        const rawList = Array.isArray(res.data) ? res.data : []
+        const products = rawList.map((p) => normalizeFeedProduct(p, dairyId || ''))
+        if (dairyId && !centerId) {
+          await dairyIndexedDb.replaceFeedProducts(dairyId, products)
+        }
+        return products
+      } catch (err) {
+        if (dairyId && isNetworkError(err)) {
+          return dairyIndexedDb.getFeedProducts(dairyId)
+        }
+        throw err
+      }
+    },
+    createProduct: async (payload: {
+      name: string
+      code?: string
+      categoryId?: string
+      baseUnit: 'BAG' | 'KG' | 'PIECE' | 'LITRE'
+      packSize?: number
+      packUnit?: string
+      defaultPurchasePrice?: number
+      sellingPrice: number
+      minimumStockLevel?: number
+      initialStock?: number
+      centerId?: string
+      description?: string
+    }): Promise<FeedProduct> => {
+      const { dairyId } = getStoredAuth()
+      const res = await apiRequest<any>('/feed/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...payload,
+          organizationId: dairyId || undefined,
+        }),
+      })
+      if (!res?.data) {
+        throw new Error(res?.error || 'Backend did not return created feed product.')
+      }
+      const created = normalizeFeedProduct(res.data, dairyId || '')
+      if (dairyId) {
+        await dairyIndexedDb.upsertFeedProduct(dairyId, created)
+      }
+      return created
+    },
+    updateProduct: async (
+      productId: string,
+      payload: Partial<{
+        name: string
+        description: string
+        baseUnit: 'BAG' | 'KG' | 'PIECE' | 'LITRE'
+        defaultPurchasePrice: number
+        sellingPrice: number
+        minimumStockLevel: number
+        status: 'ACTIVE' | 'INACTIVE' | 'DISCONTINUED'
+      }>
+    ): Promise<FeedProduct> => {
+      const { dairyId } = getStoredAuth()
+      const res = await apiRequest<any>(`/feed/products/${encodeURIComponent(productId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+      if (!res?.data) {
+        throw new Error(res?.error || 'Backend did not return updated feed product.')
+      }
+      const updated = normalizeFeedProduct(res.data, dairyId || '')
+      if (dairyId) {
+        await dairyIndexedDb.upsertFeedProduct(dairyId, updated)
+      }
+      return updated
     },
     getMovements: async (): Promise<FeedStockMovement[]> => {
-      const res = await apiRequest<{ success: boolean; data: FeedStockMovement[] }>('/feed/movements')
-      return Array.isArray(res.data) ? res.data : []
+      const { dairyId } = getStoredAuth()
+      try {
+        const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/movements')
+        const rawList = Array.isArray(res.data) ? res.data : []
+        const movements = rawList.map((m) => normalizeFeedMovement(m, dairyId || ''))
+        if (dairyId) {
+          await dairyIndexedDb.replaceFeedMovements(dairyId, movements)
+        }
+        return movements
+      } catch (err) {
+        if (dairyId && isNetworkError(err)) {
+          return dairyIndexedDb.getFeedMovements(dairyId)
+        }
+        throw err
+      }
     },
     getSales: async (): Promise<CustomerFeedSale[]> => {
-      const res = await apiRequest<{ success: boolean; data: CustomerFeedSale[] }>('/feed/sales')
-      return Array.isArray(res.data) ? res.data : []
+      const { dairyId } = getStoredAuth()
+      try {
+        const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/sales')
+        const rawList = Array.isArray(res.data) ? res.data : []
+        const sales = rawList.map((s) => normalizeFeedSale(s, dairyId || ''))
+        if (dairyId) {
+          await dairyIndexedDb.replaceFeedSales(dairyId, sales)
+        }
+        return sales
+      } catch (err) {
+        if (dairyId && isNetworkError(err)) {
+          return dairyIndexedDb.getFeedSales(dairyId)
+        }
+        throw err
+      }
     },
-    addStock: async (productId: string, quantity: number, reason: string, operatorName: string): Promise<FeedProduct> => {
+    addStock: async (
+      productId: string,
+      quantity: number,
+      reason: string,
+      operatorName: string,
+      centerId?: string,
+    ): Promise<FeedProduct> => {
+      const { dairyId } = getStoredAuth()
+      const idempotencyKey = `STK-${dairyId || 'ORG'}-${productId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const res = await apiRequest<any>('/feed/stock', {
         method: 'POST',
-        body: JSON.stringify({ productId, quantity, reason, operatorName }),
+        body: JSON.stringify({
+          productId,
+          quantity,
+          reason,
+          notes: reason,
+          operatorName,
+          centerId: centerId || undefined,
+          idempotencyKey,
+          organizationId: dairyId || undefined,
+        }),
       })
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return updated feed product after restock.')
       }
-      return res.data
+      const updated = normalizeFeedProduct(res.data, dairyId || '')
+      if (dairyId) {
+        await dairyIndexedDb.upsertFeedProduct(dairyId, updated)
+      }
+      return updated
     },
     recordSale: async (
       params: {
@@ -690,18 +953,38 @@ export const api = {
         productId: string
         quantity: number
         paymentMode: 'LEDGER_DEBIT' | 'CASH' | 'ONLINE'
+        centerId?: string
         notes?: string
+        idempotencyKey?: string
       },
       operatorName: string,
     ): Promise<CustomerFeedSale> => {
+      const { dairyId } = getStoredAuth()
+      const idempotencyKey =
+        params.idempotencyKey ||
+        `FS-${dairyId || 'ORG'}-${params.customerId}-${params.productId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       const res = await apiRequest<any>('/feed/sales', {
         method: 'POST',
-        body: JSON.stringify({ ...params, operatorName }),
+        body: JSON.stringify({
+          ...params,
+          idempotencyKey,
+          organizationId: dairyId || undefined,
+          operatorName,
+        }),
       })
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return recorded feed sale.')
       }
-      return res.data
+      const sale = normalizeFeedSale(res.data, dairyId || '')
+      if (dairyId) {
+        await dairyIndexedDb.recordSaleAtomically(dairyId, sale, sale.remainingStock)
+      }
+      return sale
+    },
+    getLocalSyncMeta: async () => {
+      const { dairyId } = getStoredAuth()
+      if (!dairyId) return null
+      return dairyIndexedDb.getSyncMeta(dairyId)
     },
   },
 

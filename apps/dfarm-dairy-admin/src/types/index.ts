@@ -428,7 +428,18 @@ export interface DairyBill {
   netPayableAmount: number
   amountPaid: number
   outstandingBalance: number
-  status: 'GENERATED' | 'PARTIALLY_PAID' | 'SETTLED' | 'CANCELLED'
+  status:
+    | 'DRAFT'
+    | 'GENERATING'
+    | 'GENERATED'
+    | 'UNDER_REVIEW'
+    | 'APPROVED'
+    | 'FINALIZED'
+    | 'PARTIALLY_PAID'
+    | 'SETTLED'
+    | 'CORRECTION_REQUIRED'
+    | 'CANCELLED'
+    | (string & {})
   generatedAt: string
   generatedBy: string
   settledAt?: string
@@ -436,18 +447,31 @@ export interface DairyBill {
 }
 
 // 12. Feed Inventory and Sales
+export interface FeedCategory {
+  id: string
+  organizationId: string
+  code: string
+  name: string
+  description?: string
+  isActive: boolean
+}
+
 export interface FeedProduct {
   id: string
   dairyId: string
+  categoryId?: string | null
+  categoryName?: string
   sku: string
   name: string
-  category: 'CATTLE_FEED_CONCENTRATE' | 'MINERAL_MIXTURE' | 'CALCIUM_SUPPLEMENT' | 'SILAGE' | 'FODDER_SEEDS'
-  unit: 'BAG_50KG' | 'BAG_25KG' | 'CAN_5L' | 'KG' | 'PACKET'
+  category: string
+  unit: 'BAG' | 'KG' | 'PIECE' | 'LITRE' | (string & {})
+  packSize?: number
+  packUnit?: string
   purchaseRate: number
   sellingRate: number
   availableStock: number
   minStockAlertLevel: number
-  status: 'ACTIVE' | 'INACTIVE'
+  status: 'ACTIVE' | 'INACTIVE' | 'DISCONTINUED'
   description: string
   updatedAt: string
 }
@@ -457,7 +481,17 @@ export interface FeedStockMovement {
   dairyId: string
   productId: string
   productName: string
-  movementType: 'PURCHASE_RESTOCK' | 'CUSTOMER_SALE' | 'DAMAGED_WRITE_OFF' | 'MANUAL_AUDIT_ADJUSTMENT'
+  movementType:
+    | 'PURCHASE_RECEIPT'
+    | 'PURCHASE_RESTOCK'
+    | 'CUSTOMER_SALE'
+    | 'CUSTOMER_RETURN'
+    | 'DAMAGED_WRITE_OFF'
+    | 'STOCK_CORRECTION'
+    | 'CENTER_TRANSFER'
+    | 'MANUAL_AUDIT_ADJUSTMENT'
+    | (string & {})
+  direction?: 'IN' | 'OUT'
   quantity: number
   previousStock: number
   resultingStock: number
@@ -470,7 +504,7 @@ export interface FeedStockMovement {
 export interface CustomerFeedSale {
   id: string
   dairyId: string
-  saleId: string // e.g. "FEED-SALE-9402"
+  saleId: string // e.g. "FS-940211"
   customerId: string
   customerCode: string
   customerName: string
@@ -481,7 +515,9 @@ export interface CustomerFeedSale {
   unitPrice: number
   totalAmount: number
   purchaseDate: string
-  paymentMode: 'LEDGER_DEBIT' | 'CASH' | 'ONLINE'
+  paymentMode: 'LEDGER_DEBIT' | 'CREDIT' | 'CASH' | 'ONLINE'
+  remainingStock?: number
+  balanceAfter?: number | null
   ledgerReferenceId?: string
   recordedBy: string
   notes?: string
