@@ -38,7 +38,7 @@ export const MachineHealthBar: React.FC = () => {
       name: 'RFID Reader',
       icon: Radio,
       connected: rfid?.status === 'CONNECTED',
-      detail: rfid?.status === 'CONNECTED' ? (rfid?.portOrEndpoint || 'Active') : 'Not Connected',
+      detail: rfid?.status === 'CONNECTED' ? rfid?.portOrEndpoint || 'Active' : 'Not Connected',
     },
     {
       id: 'analyzer',
@@ -66,25 +66,33 @@ export const MachineHealthBar: React.FC = () => {
   return (
     <footer
       onClick={() => openOverlay('DEVICES')}
-      className="h-9 bg-cream-dark border-t border-border-subtle px-4 lg:px-6 flex items-center justify-between text-xs cursor-pointer hover:bg-peach/30 transition-colors shrink-0"
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          openOverlay('DEVICES')
+        }
+      }}
+      className="min-h-[42px] bg-dfarm-surface/90 border-t border-dfarm-border px-3 sm:px-4 lg:px-5 py-1.5 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-dfarm-peach/30 transition-colors shrink-0 mb-[calc(4.1rem+env(safe-area-inset-bottom))] lg:mb-0"
       title="Click to view Hardware Telemetry & Diagnostics (F4)"
     >
-      <div className="flex items-center space-x-4 lg:space-x-6 overflow-x-auto py-0.5">
-        <span className="text-[10px] font-bold text-text-muted uppercase tracking-wider hidden md:inline">
-          Telemetry Strip:
+      <div className="flex items-center gap-3 lg:gap-5 overflow-x-auto no-scrollbar py-0.5 min-w-0">
+        <span className="text-[10px] font-bold text-dfarm-text-muted uppercase tracking-wider whitespace-nowrap hidden md:inline shrink-0">
+          Telemetry:
         </span>
         {items.map((item) => {
           const Icon = item.icon
           return (
-            <div key={item.id} className="flex items-center space-x-1.5 flex-shrink-0">
-              <Icon className="w-3.5 h-3.5 text-text-secondary" />
-              <span className="font-medium text-text-primary text-[11px]">{item.name}</span>
+            <div key={item.id} className="flex items-center gap-1.5 shrink-0">
+              <Icon className="w-3.5 h-3.5 text-dfarm-text-muted shrink-0" />
+              <span className="font-semibold text-dfarm-text text-[11px] whitespace-nowrap">{item.name}</span>
               {item.connected ? (
-                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
               ) : (
-                <AlertCircle className="w-3 h-3 text-rose-600" />
+                <AlertCircle className="w-3 h-3 text-rose-500 shrink-0" />
               )}
-              <span className="text-[10px] text-text-muted font-mono bg-cream px-1 rounded border border-border-subtle">
+              <span className="text-[10px] text-dfarm-text-muted font-mono bg-dfarm-surface-alt px-1.5 py-0.5 rounded border border-dfarm-border whitespace-nowrap">
                 {item.detail}
               </span>
             </div>
@@ -92,8 +100,9 @@ export const MachineHealthBar: React.FC = () => {
         })}
       </div>
 
-      <div className="text-[11px] font-semibold text-primary-orange flex items-center space-x-1 flex-shrink-0 ml-2">
-        <span>F4 Diagnostics</span>
+      <div className="text-[11px] font-bold text-dfarm-orange flex items-center gap-1 shrink-0 whitespace-nowrap">
+        <span className="hidden sm:inline">F4 Diagnostics</span>
+        <span className="sm:hidden">F4</span>
         <span>→</span>
       </div>
     </footer>

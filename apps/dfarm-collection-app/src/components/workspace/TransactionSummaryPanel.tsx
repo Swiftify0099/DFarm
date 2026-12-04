@@ -12,7 +12,7 @@ import { ClayCard, ClayBadge, ClayButton } from '@/components/ui'
 import { OpenSessionModal } from '@/pages/sessions/OpenSessionModal'
 import { MilkCategoryToggle } from './MilkCategoryToggle'
 import { SaveTransactionButton } from './SaveTransactionButton'
-import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play } from 'lucide-react'
+import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play, BarChart3 } from 'lucide-react'
 
 interface TransactionSummaryPanelProps {
   customer: CustomerIdentity | null
@@ -411,191 +411,253 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   }
 
   return (
-    <ClayCard className="p-5 flex flex-col justify-between h-full bg-cream space-y-4">
-      <div>
-        <div className="flex items-center justify-between pb-3 border-b border-border-subtle">
-          <div className="flex items-center space-x-2">
-            <Calculator className="w-5 h-5 text-primary-orange" />
-            <h3 className="text-base font-bold text-text-primary">
-              {isDairyDebitMode ? 'Dairy Milk Sale / Debit Calculation' : 'Intake Calculation & Rate Matrix'}
-            </h3>
-          </div>
-          <ClayBadge variant={isDairyDebitMode ? 'primary' : activeRateChart ? 'success' : 'warning'} size="sm">
-            {isDairyDebitMode
-              ? `Sales Rate v${version || 1}`
-              : activeRateChart
-              ? `Rate v${version}`
-              : 'Chart Not Synced'}
-          </ClayBadge>
-        </div>
+    <ClayCard className="p-3.5 sm:p-4 lg:p-5 flex flex-col justify-between h-full bg-dfarm-surface space-y-3.5">
+      <div className="space-y-3">
+        {/* Header Bar: Title + Milk Category Pills + Rate Version */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-dfarm-peach/70 flex items-center justify-center text-dfarm-orange shrink-0">
+                <Calculator className="w-4 h-4" />
+              </div>
+              <h3 className="text-xs sm:text-[15px] font-extrabold text-dfarm-text uppercase tracking-wide leading-snug">
+                {isDairyDebitMode ? 'Dairy Milk Sale / Debit' : 'Intake Calculation & Rate Matrix'}
+              </h3>
+            </div>
 
-        <div className="mt-3">
-          <p className="text-xs font-semibold text-text-secondary mb-2">Selected Milk Category:</p>
-          <MilkCategoryToggle
-            selectedCategory={measurements.milkCategory}
-            onSelectCategory={handleCategorySelect}
-          />
-        </div>
-
-        <div className="mt-4 p-4 rounded-2xl bg-peach/40 border border-border-subtle space-y-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-text-secondary">
-              {isDairyDebitMode ? 'Applied Dairy Sale Rate:' : 'Calculated Procurement Rate:'}
-            </span>
-            <span className="font-mono font-bold text-base text-text-primary">
-              ₹ {ratePerLiter.toFixed(2)} <span className="text-xs text-text-muted font-normal">/ L</span>
-            </span>
+            {/* Version badge on mobile top-right */}
+            <div className="sm:hidden shrink-0">
+              <ClayBadge
+                variant={isDairyDebitMode ? 'primary' : activeRateChart ? 'neutral' : 'warning'}
+                size="sm"
+                icon={<BarChart3 className="w-3 h-3" />}
+                className="whitespace-nowrap"
+              >
+                {isDairyDebitMode
+                  ? `v${version || 1}`
+                  : activeRateChart
+                  ? `v${version}`
+                  : 'No Chart'}
+              </ClayBadge>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-text-secondary">Net Milk Quantity:</span>
-            <span className="font-mono font-bold text-base text-text-primary">
+          <div className="flex items-center justify-between sm:justify-end gap-2.5 flex-wrap">
+            <div className="w-full sm:w-auto">
+              <MilkCategoryToggle
+                selectedCategory={measurements.milkCategory}
+                onSelectCategory={handleCategorySelect}
+              />
+            </div>
+
+            <div className="hidden sm:flex items-center gap-1.5 text-xs font-bold text-dfarm-text shrink-0">
+              <BarChart3 className="w-3.5 h-3.5 text-dfarm-text-muted" />
+              <span>
+                {isDairyDebitMode
+                  ? `Sales Rate v${version || 1}`
+                  : activeRateChart
+                  ? `Rate Chart v${version}`
+                  : 'Chart Not Synced'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile Compact 2-Column Summary (matching phone reference) */}
+        <div className="grid grid-cols-2 gap-2.5 sm:hidden">
+          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border p-3 flex flex-col items-center justify-center text-center">
+            <span className="text-xl font-black text-dfarm-text font-mono tabular-nums leading-tight">
+              ₹{ratePerLiter.toFixed(2)}/L
+            </span>
+            <span className="text-[11px] text-dfarm-text-muted font-semibold mt-0.5">
+              Rate per Litre • {measurements.weightLiters.toFixed(2)} L
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-dfarm-peach/75 border border-dfarm-orange/25 p-3 flex flex-col items-center justify-center text-center">
+            <span className="text-xl font-black text-dfarm-orange-hover font-mono tabular-nums leading-tight">
+              ₹{totalAmount.toFixed(2)}
+            </span>
+            <span className="text-[11px] font-bold text-dfarm-orange-hover mt-0.5">
+              {isDairyDebitMode ? 'Total Sale Debit' : 'Net Credit Value'}
+            </span>
+          </div>
+        </div>
+
+        {/* Desktop & Tablet 4-Column Metric Strip (matching desktop reference) */}
+        <div className="hidden sm:grid sm:grid-cols-4 gap-2.5 lg:gap-3">
+          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[11px] font-semibold text-dfarm-text-muted">
+              {isDairyDebitMode ? 'Sale Rate / L' : 'Rate per Litre'}
+            </span>
+            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
+              ₹{ratePerLiter.toFixed(2)}
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[11px] font-semibold text-dfarm-text-muted">Net Quantity</span>
+            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
               {measurements.weightLiters.toFixed(2)} L
             </span>
           </div>
 
-          <div className="border-t border-border-subtle/60 pt-3 flex items-center justify-between">
-            <span className="text-sm font-bold text-text-primary">
-              {isDairyDebitMode ? 'Total Sale Debit Value:' : 'Net Intake Credit Value:'}
+          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[11px] font-semibold text-dfarm-text-muted">
+              {isDairyDebitMode ? 'Applied Sale Rate' : 'Calculated Rate'}
             </span>
-            <span className="font-mono font-bold text-2xl text-primary-orange">
-              ₹ {totalAmount.toFixed(2)}
+            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
+              ₹{ratePerLiter.toFixed(2)}/L
+            </span>
+          </div>
+
+          <div className="rounded-xl bg-dfarm-peach/80 border border-dfarm-orange/25 px-3 py-2.5 flex flex-col items-center justify-center text-center">
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-dfarm-orange-hover">
+              {isDairyDebitMode ? 'Total Sale Debit Value' : 'Net Intake Credit Value'}
+            </span>
+            <span className="text-2xl lg:text-[26px] font-black text-dfarm-text font-mono tabular-nums leading-tight mt-0.5">
+              ₹{totalAmount.toFixed(2)}
             </span>
           </div>
         </div>
 
-        {/* Today's Rate Chart Summary Widget */}
-        {!isDairyDebitMode && (
-          <div className="mt-3 p-3 rounded-xl bg-cream-dark border border-border-subtle text-[11px] space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-text-primary uppercase tracking-wider">
-                Today&apos;s Rate Chart (Active Cache)
-              </span>
-              <button
-                type="button"
-                onClick={handleRefreshRates}
-                disabled={isRefreshingRates || !isNetworkOnline}
-                className="text-primary-orange font-semibold flex items-center hover:underline disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3 h-3 mr-1 ${isRefreshingRates ? 'animate-spin' : ''}`} />
-                Sync Rates
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-text-secondary">
-              <div>
-                <strong>COW:</strong>{' '}
-                {rateCharts.COW
-                  ? `₹${Number(rateCharts.COW.baseRate || 0).toFixed(2)} base (v${rateCharts.COW.versionNumber || rateCharts.COW.version})`
-                  : 'Not synced'}
+        {/* Active Rate Chart Summary & Patron Balance Projection Row */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5">
+          {!isDairyDebitMode && (
+            <div className="p-2.5 rounded-xl bg-dfarm-surface-alt border border-dfarm-border text-[11px] space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-dfarm-text uppercase tracking-wider">
+                  Today&apos;s Rate Chart (Active Cache)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRefreshRates}
+                  disabled={isRefreshingRates || !isNetworkOnline}
+                  className="text-dfarm-orange font-bold flex items-center hover:underline disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 mr-1 ${isRefreshingRates ? 'animate-spin' : ''}`} />
+                  Sync Rates
+                </button>
               </div>
-              <div>
-                <strong>BUFFALO:</strong>{' '}
-                {rateCharts.BUFFALO
-                  ? `₹${Number(rateCharts.BUFFALO.baseRate || 0).toFixed(2)} base (v${rateCharts.BUFFALO.versionNumber || rateCharts.BUFFALO.version})`
-                  : 'Not synced'}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-dfarm-text-secondary">
+                <span>
+                  <strong className="text-dfarm-text">COW:</strong>{' '}
+                  {rateCharts.COW
+                    ? `₹${Number(rateCharts.COW.baseRate || 0).toFixed(2)} base (v${rateCharts.COW.versionNumber || rateCharts.COW.version})`
+                    : 'Not synced'}
+                </span>
+                <span>
+                  <strong className="text-dfarm-text">BUFFALO:</strong>{' '}
+                  {rateCharts.BUFFALO
+                    ? `₹${Number(rateCharts.BUFFALO.baseRate || 0).toFixed(2)} base (v${rateCharts.BUFFALO.versionNumber || rateCharts.BUFFALO.version})`
+                    : 'Not synced'}
+                </span>
               </div>
-            </div>
-            {rateSyncStatus.lastError && (
-              <p className="text-rose-700 font-medium">Rate sync error: {rateSyncStatus.lastError}</p>
-            )}
-          </div>
-        )}
-
-        {/* Patron Balance Projection (only in Farmer Intake mode) */}
-        {!isDairyDebitMode && customer && (
-          <div className="mt-3 p-3 rounded-xl bg-cream-dark border border-border-subtle flex items-center justify-between text-xs">
-            <div className="flex items-center space-x-2 text-text-secondary">
-              <Wallet className="w-4 h-4 text-primary-orange" />
-              <span>Patron Balance:</span>
-            </div>
-            <div className="flex items-center space-x-2">
-              <span className="text-text-muted">₹{Number(customer.balanceDue || 0).toFixed(2)}</span>
-              <ArrowRight className="w-3 h-3 text-text-muted" />
-              <span className="font-bold text-emerald-700">
-                ₹{(Number(customer.balanceDue || 0) + totalAmount).toFixed(2)}
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {successMessage && (
-        <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center space-x-2 text-emerald-800 text-xs">
-          <Check className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-          <span className="font-medium">{successMessage}</span>
-        </div>
-      )}
-
-      {!activeSession && (
-        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5 text-amber-900 text-xs">
-          <div className="flex items-start space-x-2">
-            <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">No Active Shift Session</p>
-              <p className="text-[11px] text-amber-800">
-                Open a shift session ({serverTimeContext?.shift || 'MORNING'} • {serverTimeContext?.businessDate || 'Today'}) to record collections.
-              </p>
-              {(sessionOpenError || sessionError) && (
-                <p className="text-[11px] text-rose-700 font-semibold mt-1">
-                  {sessionOpenError || sessionError}
-                </p>
+              {rateSyncStatus.lastError && (
+                <p className="text-rose-700 font-medium">Rate sync error: {rateSyncStatus.lastError}</p>
               )}
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <ClayButton
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={handleQuickOpenSession}
-              disabled={isOpeningSession}
-              className="flex items-center space-x-1 text-xs"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>{isOpeningSession ? 'Opening Shift...' : 'Open Shift Session Now'}</span>
-            </ClayButton>
-            <ClayButton
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setIsOpenModalOpen(true)}
-              disabled={isOpeningSession}
-              className="text-xs"
-            >
-              Choose Shift / Date
-            </ClayButton>
-          </div>
-        </div>
-      )}
+          )}
 
-      {activeSession?.status === 'CLOSED' && (
-        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex items-center justify-between text-amber-900 text-xs">
-          <div className="flex items-center space-x-2">
-            <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-            <div>
-              <p className="font-bold">Shift Session Concluded</p>
-              <p className="text-[11px] text-amber-700">Session &apos;{activeSession.sessionCode}&apos; is closed.</p>
+          {!isDairyDebitMode && customer && (
+            <div className="p-2.5 rounded-xl bg-dfarm-surface-alt border border-dfarm-border flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2 text-dfarm-text-secondary font-medium">
+                <Wallet className="w-4 h-4 text-dfarm-orange shrink-0" />
+                <span>Patron Balance:</span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono">
+                <span className="text-dfarm-text-muted">₹{Number(customer.balanceDue || 0).toFixed(2)}</span>
+                <ArrowRight className="w-3 h-3 text-dfarm-text-muted" />
+                <span className="font-bold text-emerald-700">
+                  ₹{(Number(customer.balanceDue || 0) + totalAmount).toFixed(2)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Feedback, Session Gates & Save Action */}
+      <div className="space-y-2.5">
+        {successMessage && (
+          <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center gap-2 text-emerald-800 text-xs">
+            <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span className="font-medium">{successMessage}</span>
+          </div>
+        )}
+
+        {!activeSession && (
+          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5 text-amber-900 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">No Active Shift Session</p>
+                <p className="text-[11px] text-amber-800">
+                  Open a shift session ({serverTimeContext?.shift || 'MORNING'} • {serverTimeContext?.businessDate || 'Today'}) to record collections.
+                </p>
+                {(sessionOpenError || sessionError) && (
+                  <p className="text-[11px] text-rose-700 font-semibold mt-1">
+                    {sessionOpenError || sessionError}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <ClayButton
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleQuickOpenSession}
+                disabled={isOpeningSession}
+                leftIcon={<Play className="w-3.5 h-3.5" />}
+                className="min-h-[40px] text-xs"
+              >
+                {isOpeningSession ? 'Opening Shift...' : 'Open Shift Session Now'}
+              </ClayButton>
+              <ClayButton
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsOpenModalOpen(true)}
+                disabled={isOpeningSession}
+                className="min-h-[40px] text-xs"
+              >
+                Choose Shift / Date
+              </ClayButton>
             </div>
           </div>
-          <button
-            onClick={handleReopen}
-            disabled={isReopening}
-            className="px-3 py-1.5 bg-primary-orange text-white font-semibold rounded-lg text-xs hover:bg-orange-600 transition-colors shadow-sm disabled:opacity-50"
-          >
-            {isReopening ? 'Reopening...' : 'Reopen Shift'}
-          </button>
-        </div>
-      )}
+        )}
 
-      <div>
-        <SaveTransactionButton
-          canSubmit={canSubmit}
-          lockReason={lockReason}
-          totalAmount={totalAmount}
-          isSubmitting={isSubmitting}
-          onSubmit={handleSubmit}
-          mode={isDairyDebitMode ? 'DAIRY_SALE_DEBIT' : 'FARMER_INTAKE'}
-        />
+        {activeSession?.status === 'CLOSED' && (
+          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-900 text-xs">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <div>
+                <p className="font-bold">Shift Session Concluded</p>
+                <p className="text-[11px] text-amber-700">Session &apos;{activeSession.sessionCode}&apos; is closed.</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleReopen}
+              disabled={isReopening}
+              className="min-h-[40px] px-3 py-1.5 bg-dfarm-orange text-white font-semibold rounded-lg text-xs hover:bg-dfarm-orange-hover transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
+            >
+              {isReopening ? 'Reopening...' : 'Reopen Shift'}
+            </button>
+          </div>
+        )}
+
+        <div className="[&_button]:py-3 [&_button]:sm:py-3.5 [&_button]:text-xs [&_button]:sm:text-sm [&_button]:min-h-[48px] [&_button>span]:inline-flex [&_button>span]:items-center [&_button>span]:justify-center [&_button>span]:gap-2 [&_button>span]:flex-wrap">
+          <SaveTransactionButton
+            canSubmit={canSubmit}
+            lockReason={lockReason}
+            totalAmount={totalAmount}
+            isSubmitting={isSubmitting}
+            onSubmit={handleSubmit}
+            mode={isDairyDebitMode ? 'DAIRY_SALE_DEBIT' : 'FARMER_INTAKE'}
+          />
+        </div>
       </div>
 
       <OpenSessionModal

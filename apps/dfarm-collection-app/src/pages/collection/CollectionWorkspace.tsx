@@ -53,13 +53,13 @@ export const CollectionWorkspace: React.FC = () => {
   }
 
   return (
-    <div className="w-full max-w-[1720px] mx-auto space-y-3.5 pb-2">
+    <div className="w-full max-w-[1680px] mx-auto space-y-3 sm:space-y-3.5 pb-2">
       {/* Identity Conflict Alert Banner */}
       {hasIdentityConflict && !manualCustomer && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 flex items-center justify-between shadow-sm animate-pulse">
-          <div className="flex items-center space-x-2.5">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-            <div className="text-xs">
+        <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm animate-pulse">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="text-xs leading-relaxed">
               <span className="font-bold text-rose-700 uppercase tracking-wide mr-1.5">
                 IDENTIFICATION CONFLICT:
               </span>
@@ -73,17 +73,17 @@ export const CollectionWorkspace: React.FC = () => {
           </div>
           <button
             onClick={() => openOverlay('CUSTOMERS')}
-            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold shrink-0 ml-3 shadow-sm transition-colors"
+            className="min-h-[40px] px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold shrink-0 shadow-sm transition-colors cursor-pointer"
           >
             Supervisor Override (F2)
           </button>
         </div>
       )}
 
-      {/* Main Single-Screen Counter Grid: Balanced 2-Column Desktop / Kiosk Terminal */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
-        {/* Left Column (5 cols): Farmer Identification & Biometrics + Customer Dossier */}
-        <div className="lg:col-span-5 flex flex-col space-y-3.5">
+      {/* Main Single-Screen Counter Grid: ~29% Left Identification/Dossier + ~71% Right Readings/Calculation */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(296px,29.5%)_minmax(0,1fr)] xl:grid-cols-[minmax(320px,29%)_minmax(0,1fr)] gap-3 sm:gap-3.5 items-start">
+        {/* Left Column: Compact Farmer Identification & Selected Customer Dossier */}
+        <div className="flex flex-col gap-3 sm:gap-3.5 min-w-0">
           <CustomerIdentityPanel
             onCustomerSelected={handleCustomerSelected}
             onOpenManualSearch={() => openOverlay('CUSTOMERS')}
@@ -94,12 +94,9 @@ export const CollectionWorkspace: React.FC = () => {
           />
         </div>
 
-        {/* Right Column (7 cols): Quality Telemetry + Rate Matrix & Save Action */}
-        <div className="lg:col-span-7 flex flex-col space-y-3.5">
-          {/* 1. Digital Telemetry Gauges (Fat, SNF, CLR, Liters) + Tare Scale Button */}
+        {/* Right Column: 2x2 Quality Telemetry + Intake Calculation & Save Action */}
+        <div className="flex flex-col gap-3 sm:gap-3.5 min-w-0">
           <MeasurementPanel />
-
-          {/* 2. Rate Matrix, Financial Breakdown & Record Button */}
           <TransactionSummaryPanel
             customer={activeCustomer}
             identificationMethod={effectiveMethod}
@@ -108,7 +105,7 @@ export const CollectionWorkspace: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom Lower Region: Active Shift Intake Journal Table */}
+      {/* Full-Width Lower Region: Recent Intake Journal (Shift Intake / General) */}
       <RecentIntakeTable refreshTrigger={refreshTxnTrigger} />
     </div>
   )
