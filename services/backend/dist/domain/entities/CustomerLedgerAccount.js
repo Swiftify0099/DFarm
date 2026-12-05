@@ -61,11 +61,22 @@ export class CustomerLedgerAccount {
         };
     }
     toKhataSummary() {
+        const totalFeedDebits = this.props.totalFeedDebits ?? 0;
+        const totalAdvances = this.props.totalAdvances ?? 0;
+        const totalPayouts = this.props.totalPayouts ?? 0;
+        const totalDairyMilkDebits = this.props.totalDairyMilkDebits ?? 0;
+        const totalOtherDeductions = this.props.totalOtherDeductions ??
+            Math.max(0, Number((this.props.totalDeductions - totalFeedDebits).toFixed(2)));
         return {
             customerId: this.props.customerId,
             currentBalance: this.props.currentBalance,
             totalMilkEarnings: this.props.totalMilkEarnings,
             totalDeductions: this.props.totalDeductions,
+            totalFeedDebits,
+            totalOtherDeductions,
+            totalAdvances,
+            totalPayouts,
+            totalDairyMilkDebits,
             lastUpdated: this.props.lastUpdated,
         };
     }

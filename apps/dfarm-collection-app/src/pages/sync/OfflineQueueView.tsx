@@ -41,6 +41,8 @@ export const OfflineQueueView: React.FC = () => {
   const [queueSummary, setQueueSummary] = useState<QueueSummary>({
     total: 0,
     pending: 0,
+    waitingCustomerReconciliation: 0,
+    waitingCustomerApproval: 0,
     syncing: 0,
     synced: 0,
     retryable: 0,
@@ -124,6 +126,14 @@ export const OfflineQueueView: React.FC = () => {
       case 'QUEUED':
         variant = 'warning'
         label = 'QUEUED'
+        break
+      case 'WAITING_CUSTOMER_RECONCILIATION':
+        variant = 'warning'
+        label = 'WAITING CUSTOMER ID'
+        break
+      case 'WAITING_CUSTOMER_APPROVAL':
+        variant = 'info'
+        label = 'WAITING ADMIN APPROVAL'
         break
       case 'RETRYABLE':
         variant = 'warning'
@@ -338,10 +348,16 @@ export const OfflineQueueView: React.FC = () => {
           <div>
             <span className="text-xs font-bold text-text-secondary uppercase">Pending Queue</span>
             <p className="text-2xl font-mono font-bold text-text-primary mt-0.5">
-              {queueSummary.pending + queueSummary.retryable}
+              {queueSummary.pending +
+                queueSummary.retryable +
+                (queueSummary.waitingCustomerReconciliation || 0) +
+                (queueSummary.waitingCustomerApproval || 0)}
             </p>
             <span className="text-[10px] text-text-muted">
-              {queueSummary.pending} fresh • {queueSummary.retryable} retryable
+              {queueSummary.pending} pending • {queueSummary.retryable} retryable
+              {(queueSummary.waitingCustomerReconciliation || 0) + (queueSummary.waitingCustomerApproval || 0) > 0
+                ? ` • ${(queueSummary.waitingCustomerReconciliation || 0) + (queueSummary.waitingCustomerApproval || 0)} awaiting cust`
+                : ''}
             </span>
           </div>
         </ClayCard>
@@ -356,11 +372,21 @@ export const OfflineQueueView: React.FC = () => {
             <p className="text-sm font-bold text-text-primary mt-0.5">
               {syncStatus.state}
             </p>
-            <span className="text-[10px] text-text-muted">
+            <span className="text-[10px] text-text-muted block">
               {syncStatus.lastSyncedAt
                 ? `Last sync: ${new Date(syncStatus.lastSyncedAt).toLocaleTimeString()}`
                 : 'No sync completed yet'}
             </span>
+            {syncStatus.lastAttemptAt && (
+              <span className="text-[9px] text-text-muted block">
+                Last attempt: {new Date(syncStatus.lastAttemptAt).toLocaleTimeString()}
+              </span>
+            )}
+            {syncStatus.nextRetryScheduledAt && (
+              <span className="text-[9px] text-amber-700 font-semibold block">
+                Next retry: {new Date(syncStatus.nextRetryScheduledAt).toLocaleTimeString()}
+              </span>
+            )}
           </div>
         </ClayCard>
 

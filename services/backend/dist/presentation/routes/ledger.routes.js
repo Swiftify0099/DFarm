@@ -92,6 +92,7 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
             res.json({ success: true, count: data.length, data });
             return;
         }
+        const parsedLimit = Math.min(200, Math.max(1, Number(req.query['limit'] || 100)));
         const query = `
       SELECT 
         lt.id,
@@ -110,10 +111,10 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
       WHERE lt.organization_id = $1
         AND c.organization_id = $1
       ORDER BY lt.created_at DESC
-      LIMIT 100;
+      LIMIT $2;
     `;
         const client = await tenantDbManager.getStrictTenantDb(organizationId);
-        const result = await client.query(query, [organizationId]);
+        const result = await client.query(query, [organizationId, parsedLimit]);
         const entries = result.rows.map((r) => ({
             id: r.id,
             customerId: r.customer_id,

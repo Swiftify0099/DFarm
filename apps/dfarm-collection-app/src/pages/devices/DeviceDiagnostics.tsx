@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import type { HardwareDevice } from '@/types'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton, ClayBadge } from '@/components/ui'
+import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
 import { CameraConfigModal } from './CameraConfigModal'
 import { ReconnectWizard } from './ReconnectWizard'
 import {
@@ -160,6 +161,9 @@ export const DeviceDiagnostics: React.FC = () => {
           )
         })}
       </div>
+
+      {/* Build & Service Worker Diagnostics */}
+      <PwaDiagnosticsCard />
 
       {/* Modals */}
       <ReconnectWizard

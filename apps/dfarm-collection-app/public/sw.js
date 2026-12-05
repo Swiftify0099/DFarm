@@ -11,6 +11,9 @@
 
 // Placeholders injected by Vite build plugin
 const BUILD_VERSION = '__DFARM_BUILD_VERSION__';
+const APP_VERSION = '__DFARM_APP_VERSION__';
+const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';
+const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';
 const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;
 
 const CACHE_SHELL_PREFIX = 'dfarm-shell-';
@@ -119,6 +122,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.pathname === '/api' ||
     url.pathname.startsWith('/api?') ||
+    url.pathname === '/version.json' ||
+    url.pathname === '/sw.js' ||
     req.method !== 'GET' ||
     req.headers.has('Authorization') ||
     url.port === '4000' ||
@@ -262,6 +267,9 @@ self.addEventListener('message', (event) => {
     if (event.ports && event.ports[0]) {
       event.ports[0].postMessage({
         version: BUILD_VERSION,
+        appVersion: APP_VERSION,
+        buildTimestamp: BUILD_TIMESTAMP,
+        gitSha: BUILD_GIT_SHA,
         shellCache: SHELL_CACHE,
         runtimeCache: RUNTIME_CACHE,
         wasmCache: WASM_CACHE,

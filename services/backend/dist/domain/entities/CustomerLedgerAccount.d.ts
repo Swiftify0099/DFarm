@@ -1,12 +1,13 @@
 export interface LedgerEntry {
     id: string;
     transactionDate: string;
-    type: 'MILK_CREDIT' | 'FEED_DEBIT' | 'CASH_ADVANCE_DEBIT' | 'BANK_PAYOUT' | 'ADJUSTMENT';
+    type: 'MILK_CREDIT' | 'FEED_DEBIT' | 'FEED_RETURN_CREDIT' | 'CASH_ADVANCE_DEBIT' | 'BANK_PAYOUT' | 'DAIRY_MILK_DEBIT' | 'ADJUSTMENT';
     description: string;
     creditAmount: number;
     debitAmount: number;
     runningBalance: number;
     referenceId?: string;
+    transactionType?: string;
 }
 export interface CustomerLedgerAccountProps {
     id: string;
@@ -15,6 +16,11 @@ export interface CustomerLedgerAccountProps {
     currentBalance: number;
     totalMilkEarnings: number;
     totalDeductions: number;
+    totalFeedDebits?: number;
+    totalOtherDeductions?: number;
+    totalAdvances?: number;
+    totalPayouts?: number;
+    totalDairyMilkDebits?: number;
     lastUpdated: string;
 }
 export declare class CustomerLedgerAccount {
@@ -33,6 +39,11 @@ export declare class CustomerLedgerAccount {
         currentBalance: number;
         totalMilkEarnings: number;
         totalDeductions: number;
+        totalFeedDebits: number;
+        totalOtherDeductions: number;
+        totalAdvances: number;
+        totalPayouts: number;
+        totalDairyMilkDebits: number;
         lastUpdated: string;
     };
 }

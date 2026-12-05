@@ -5,6 +5,7 @@ import { useHardware } from '@/context/HardwareContext'
 import { ratesApi } from '@/api/client'
 import { voiceAnnouncer } from '@/drivers/VoiceAnnouncerDriver'
 import { ClayCard, ClayButton, ClayBadge, ClayInput, ClaySelect, ConfirmationModal } from '@/components/ui'
+import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
 import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw, PlusCircle } from 'lucide-react'
 
 export const SettingsView: React.FC = () => {
@@ -448,6 +449,9 @@ export const SettingsView: React.FC = () => {
           </div>
         </ClayCard>
       </div>
+
+      {/* Application Version & PWA Service Worker Diagnostics */}
+      <PwaDiagnosticsCard />
 
       {/* Confirmation Modal */}
       <ConfirmationModal

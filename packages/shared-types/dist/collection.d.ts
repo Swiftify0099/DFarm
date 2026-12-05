@@ -186,4 +186,40 @@ export interface BulkCollectionSyncResponseDTO {
     };
     results: BulkCollectionResultItemDTO[];
 }
+export interface CustomerParticipationRowDTO {
+    customerId: string;
+    farmerCode: string;
+    fullName: string;
+    maskedMobile: string;
+    village: string;
+    centerId: string;
+    centerName: string;
+    permittedCategories: Array<'COW' | 'BUFFALO'>;
+    delivered: boolean;
+    collectionCount: number;
+    cowLiters: number;
+    buffaloLiters: number;
+    totalLiters: number;
+    totalAmount: number;
+    shiftsDelivered: Array<'MORNING' | 'EVENING'>;
+    lastCollectionAt?: string | null;
+}
+export interface CustomerParticipationSummaryDTO {
+    organizationId: string;
+    centerId?: string | null;
+    businessDate: string;
+    shift: 'MORNING' | 'EVENING' | 'ALL';
+    totalApprovedCustomers: number;
+    deliveredCount: number;
+    notDeliveredCount: number;
+    collectionCount: number;
+    cowDeliveringCustomers: number;
+    buffaloDeliveringCustomers: number;
+    cowLiters: number;
+    buffaloLiters: number;
+    totalLiters: number;
+    totalAmount: number;
+    generatedAt: string;
+    customers: CustomerParticipationRowDTO[];
+}
 //# sourceMappingURL=collection.d.ts.map

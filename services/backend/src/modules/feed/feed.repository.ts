@@ -1,4 +1,4 @@
-import { pool, query } from '../../config/db.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
   FeedCategory,
   FeedProduct,
@@ -9,6 +9,15 @@ import {
   StockMovement,
 } from '@dfarm/shared-types';
 import { ConflictError, NotFoundError, BadRequestError } from '../../shared/errors/app-error.js';
+
+async function query<T = any>(sql: string, params: any[] = []): Promise<{ rows: T[]; rowCount?: number }> {
+  const orgId = typeof params?.[0] === 'string' ? params[0].trim() : '';
+  if (!orgId) {
+    throw new BadRequestError('Organization context (organizationId) is required for tenant feed repository.');
+  }
+  const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+  return tenantDb.query(sql, params) as any;
+}
 
 
 export class FeedRepository {
@@ -359,18 +368,15 @@ export class FeedRepository {
       idempotencyKey: string;
     }
   ): Promise<FeedPurchase> {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+    const purchaseId = await tenantDb.withTransaction(async (client) => {
       // Check idempotency
       const existing = await client.query(
         `SELECT id, status, total_amount as "totalAmount" FROM feed_purchases WHERE idempotency_key = $1`,
         [data.idempotencyKey]
       );
       if (existing.rows.length > 0) {
-        await client.query('ROLLBACK');
-        return this.getPurchaseById(orgId, existing.rows[0].id);
+        return existing.rows[0].id as string;
       }
 
       // Calculate totals and convert units
@@ -439,7 +445,7 @@ export class FeedRepository {
           data.notes || null,
         ]
       );
-      const purchaseId = purchaseRes.rows[0].id;
+      const createdId = purchaseRes.rows[0].id as string;
 
       // Insert Purchase Items
       for (const item of computedItems) {
@@ -450,7 +456,7 @@ export class FeedRepository {
              batch_number, expiry_date
            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
           [
-            purchaseId,
+            createdId,
             item.productId,
             item.quantity,
             item.unit,
@@ -465,14 +471,9 @@ export class FeedRepository {
         );
       }
 
-      await client.query('COMMIT');
-      return this.getPurchaseById(orgId, purchaseId);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+      return createdId;
+    });
+    return this.getPurchaseById(orgId, purchaseId);
   }
 
   public static async getPurchaseById(orgId: string, purchaseId: string): Promise<FeedPurchase> {
@@ -496,7 +497,8 @@ export class FeedRepository {
       throw new NotFoundError(`Purchase '${purchaseId}' not found`);
     }
 
-    const itemsRes = await query(
+    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+    const itemsRes = await tenantDb.query(
       `SELECT 
          i.id, i.purchase_id as "purchaseId", i.product_id as "productId",
          i.quantity, i.unit, i.base_quantity as "baseQuantity",
@@ -519,9 +521,14 @@ export class FeedRepository {
   public static async receivePurchase(
     purchaseId: string,
     receivedBy: string,
-    idempotencyKey: string
+    idempotencyKey: string,
+    orgId?: string
   ): Promise<any> {
-    const res = await query(
+    if (!orgId) {
+      throw new BadRequestError('Organization context (orgId) is required to receive feed purchase.');
+    }
+    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+    const res = await tenantDb.query(
       `SELECT public.receive_feed_purchase($1, $2, $3) as result`,
       [purchaseId, receivedBy, idempotencyKey]
     );
@@ -731,7 +738,8 @@ export class FeedRepository {
       throw new NotFoundError(`Feed sale '${saleId}' not found`);
     }
 
-    const itemsRes = await query(
+    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+    const itemsRes = await tenantDb.query(
       `SELECT 
          i.id, i.sale_id as "saleId", i.product_id as "productId",
          i.quantity, i.unit, i.base_quantity as "baseQuantity",

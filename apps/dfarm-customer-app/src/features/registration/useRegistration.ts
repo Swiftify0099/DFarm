@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '../../services/api-client';
 import { secureStorage } from '../../services/secure-storage';
 import {
@@ -22,6 +22,7 @@ export type CustomerRegistrationSubmission = CustomerRegistrationRequest & {
 };
 
 export function useRegistration(options?: { enableStatusPolling?: boolean }) {
+  const queryClient = useQueryClient();
   const registerMutation = useMutation({
     mutationFn: async (
       data: CustomerRegistrationSubmission
@@ -55,13 +56,20 @@ export function useRegistration(options?: { enableStatusPolling?: boolean }) {
         err.code = result?.biometricError?.code || result?.code || 'BIOMETRIC_ENROLLMENT_INCOMPLETE';
         throw err;
       }
+      const existingGlobalId =
+        (result as any).globalCustomerId ||
+        (await secureStorage.getGlobalCustomerId()) ||
+        undefined;
       await secureStorage.saveSession({
         accessToken: result.accessToken || (await secureStorage.getAccessToken()) || '',
         refreshToken: result.refreshToken || (await secureStorage.getRefreshToken()) || '',
         customerId: result.customerUuid,
+        globalCustomerId: existingGlobalId,
         dairyId: data.selectedDairyId,
         status: 'PENDING_APPROVAL',
       });
+      queryClient.invalidateQueries({ queryKey: ['customers', 'memberships'] });
+      queryClient.invalidateQueries({ queryKey: ['auth', 'session'] });
       return result;
     },
   });

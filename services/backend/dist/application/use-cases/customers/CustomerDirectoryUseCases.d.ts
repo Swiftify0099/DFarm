@@ -222,10 +222,11 @@ export declare class GetPendingCustomerRegistrationsUseCase {
         preferredCategory: MilkCategory;
         permittedCategories: MilkCategory[];
         bankDetails: {
-            accountNumber: string | undefined;
-            accountNumberMask: string | undefined;
+            accountNumber: string;
+            accountNumberMask: string | null;
             bankName: string | null;
             ifscCode: string | null;
+            accountHolderName: string | null;
         } | undefined;
         faceCapture: {
             templateVersion: string | null;

@@ -24,6 +24,7 @@ import {
   DEFAULT_SNF_FORMULA_CONFIG,
   formatDateInTimeZone,
   normalizeRfidUid,
+  type CustomerParticipationSummaryDTO,
 } from '@dfarm/shared-types'
 import type { EncryptedEmbeddingRecord } from './biometric-keystore'
 
@@ -1328,6 +1329,27 @@ export class LocalCollectionDB {
     })
   }
 
+  public async saveParticipationSummary(
+    key: { dairyId: string; centerId?: string | null; businessDate: string; shift: string },
+    summary: CustomerParticipationSummaryDTO
+  ): Promise<void> {
+    const storageKey = `participation_cache:${key.dairyId}:${key.centerId || 'ALL'}:${key.businessDate}:${key.shift}`
+    await this.setMetadata(storageKey, {
+      summary,
+      cachedAt: new Date().toISOString(),
+    })
+  }
+
+  public async getParticipationSummary(key: {
+    dairyId: string
+    centerId?: string | null
+    businessDate: string
+    shift: string
+  }): Promise<{ summary: CustomerParticipationSummaryDTO; cachedAt: string } | null> {
+    const storageKey = `participation_cache:${key.dairyId}:${key.centerId || 'ALL'}:${key.businessDate}:${key.shift}`
+    return this.getMetadata<{ summary: CustomerParticipationSummaryDTO; cachedAt: string }>(storageKey)
+  }
+
   // ============================================================================
   // ATOMIC MULTI-TAB ADVISORY LOCKING (W3C / INDEXEDDB ATOMIC CAS)
   // ============================================================================
@@ -2285,13 +2307,29 @@ export class LocalCollectionDB {
 
           const eligible = items.filter((item) => {
             const st = item.syncQueueStatus || item.status
-            const isEligibleStatus =
-              st === 'PENDING' ||
-              st === 'QUEUED' ||
-              st === 'RETRYABLE' ||
-              (st === 'FAILED' && !item.errorCode?.startsWith('PERM_'))
+            let shouldInclude = false
+            switch (st) {
+              case 'PENDING':
+              case 'QUEUED':
+              case 'RETRYABLE':
+              case 'FAILED':
+                shouldInclude = !item.errorCode?.startsWith('PERM_')
+                break
+              case 'SYNCING':
+              case 'WAITING_CUSTOMER_RECONCILIATION':
+              case 'WAITING_CUSTOMER_APPROVAL':
+              case 'REJECTED':
+              case 'MANUAL_REVIEW':
+              case 'AUTH_REQUIRED':
+              case 'DEVICE_AUTH_REQUIRED':
+              case 'DEVICE_BLOCKED':
+              case 'SYNCED':
+              case 'RESOLVED':
+              default:
+                shouldInclude = false
+            }
 
-            if (!isEligibleStatus) return false
+            if (!shouldInclude) return false
 
             // Enforce backoff scheduling
             const nextAt = item.nextAttemptAt || item.nextRetryAt
@@ -2327,6 +2365,8 @@ export class LocalCollectionDB {
    */
   public async getQueueSummary(): Promise<{
     pending: number
+    waitingCustomerReconciliation: number
+    waitingCustomerApproval: number
     syncing: number
     synced: number
     retryable: number
@@ -2348,6 +2388,8 @@ export class LocalCollectionDB {
         req.onsuccess = () => {
           const items: OfflineQueueItem[] = req.result || []
           let pending = 0
+          let waitingCustomerReconciliation = 0
+          let waitingCustomerApproval = 0
           let syncing = 0
           let synced = 0
           let retryable = 0
@@ -2363,6 +2405,12 @@ export class LocalCollectionDB {
               case 'PENDING':
               case 'QUEUED':
                 pending++
+                break
+              case 'WAITING_CUSTOMER_RECONCILIATION':
+                waitingCustomerReconciliation++
+                break
+              case 'WAITING_CUSTOMER_APPROVAL':
+                waitingCustomerApproval++
                 break
               case 'SYNCING':
                 syncing++
@@ -2397,6 +2445,8 @@ export class LocalCollectionDB {
 
           resolve({
             pending,
+            waitingCustomerReconciliation,
+            waitingCustomerApproval,
             syncing,
             synced,
             retryable,
@@ -2625,14 +2675,83 @@ export class LocalCollectionDB {
     })
   }
 
+  /**
+   * Marks a dependent collection transaction into an explicit, non-fatal waiting dependency
+   * state (`WAITING_CUSTOMER_RECONCILIATION` or `WAITING_CUSTOMER_APPROVAL`), preserving
+   * its original `offlineAuthorizationToken` and `idempotencyKey`.
+   */
+  public async markTransactionWaitingCustomerDependency(
+    clientIntakeUuid: string,
+    info: {
+      status: 'WAITING_CUSTOMER_RECONCILIATION' | 'WAITING_CUSTOMER_APPROVAL'
+      errorCode: string
+      errorMessage: string
+    }
+  ): Promise<void> {
+    await this.init()
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction(['completed_transactions', 'offline_queue'], 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed marking customer dependency state'))
+
+        const completedStore = tx.objectStore('completed_transactions')
+        const queueStore = tx.objectStore('offline_queue')
+        const nowIso = new Date().toISOString()
+
+        const cReq = completedStore.get(clientIntakeUuid)
+        cReq.onsuccess = () => {
+          const existing = cReq.result as CollectionTransaction | undefined
+          if (existing && existing.syncStatus !== 'SYNCED_CLOUD') {
+            existing.syncStatus = info.status
+            existing.syncErrorCode = info.errorCode
+            existing.syncErrorMessage = info.errorMessage
+            completedStore.put(existing)
+          }
+        }
+
+        const qReq = queueStore.get(`EVT-${clientIntakeUuid}`)
+        qReq.onsuccess = () => {
+          const applyWait = (item: OfflineQueueItem | undefined) => {
+            if (!item) return
+            const cur = item.syncQueueStatus || item.status
+            if (cur === 'SYNCED' || cur === 'RESOLVED' || cur === 'DEVICE_BLOCKED') return
+            item.status = info.status
+            item.syncQueueStatus = info.status
+            item.errorCode = info.errorCode
+            item.errorReason = info.errorMessage
+            item.lastError = info.errorMessage
+            item.lastAttemptedAt = nowIso
+            item.lastAttemptAt = nowIso
+            if (item.transaction) {
+              item.transaction.syncStatus = info.status
+            }
+            queueStore.put(item)
+          }
+          if (qReq.result) {
+            applyWait(qReq.result)
+          } else {
+            const altReq = queueStore.get(clientIntakeUuid)
+            altReq.onsuccess = () => applyWait(altReq.result)
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
   public async remapDependentTransactionsCustomer(params: {
     provisionalClientUuid: string
     resolvedCustomerId: string
     resolvedFarmerCode: string
     resolvedFullName?: string
+    releaseToPending?: boolean
   }): Promise<number> {
     await this.init()
     let updatedCount = 0
+    const releaseToPending = params.releaseToPending !== false
     return new Promise((resolve, reject) => {
       try {
         const tx = this.getTransaction(['offline_queue', 'completed_transactions'], 'readwrite')
@@ -2644,16 +2763,39 @@ export class LocalCollectionDB {
         qReq.onsuccess = () => {
           const items: OfflineQueueItem[] = qReq.result || []
           for (const item of items) {
-            if (item.transaction?.customerId === params.provisionalClientUuid) {
-              item.customerCode = params.resolvedFarmerCode
-              if (params.resolvedFullName) item.customerName = params.resolvedFullName
-              item.transaction.customerId = params.resolvedCustomerId
-              item.transaction.customerCode = params.resolvedFarmerCode
-              if (params.resolvedFullName) item.transaction.customerName = params.resolvedFullName
-              item.transaction.isProvisionalCustomer = false
-              qStore.put(item)
-              updatedCount++
+            const matchesCustomer =
+              item.transaction?.customerId === params.provisionalClientUuid ||
+              item.transaction?.customerId === params.resolvedCustomerId
+            if (!matchesCustomer) continue
+
+            item.customerCode = params.resolvedFarmerCode
+            if (params.resolvedFullName) item.customerName = params.resolvedFullName
+            item.transaction.customerId = params.resolvedCustomerId
+            item.transaction.customerCode = params.resolvedFarmerCode
+            if (params.resolvedFullName) item.transaction.customerName = params.resolvedFullName
+            item.transaction.isProvisionalCustomer = false
+
+            const st = item.syncQueueStatus || item.status
+            const isRecoverableWait =
+              st === 'WAITING_CUSTOMER_RECONCILIATION' ||
+              st === 'WAITING_CUSTOMER_APPROVAL' ||
+              (st === 'MANUAL_REVIEW' && item.errorCode === 'PROVISIONAL_CUSTOMER_UNRESOLVED')
+
+            if (releaseToPending && isRecoverableWait) {
+              item.status = 'PENDING'
+              item.syncQueueStatus = 'PENDING'
+              item.errorCode = null
+              item.errorReason = null
+              item.lastError = null
+              item.nextAttemptAt = null
+              item.nextRetryAt = null
+              item.transaction.syncStatus = 'PENDING_OFFLINE'
+              item.transaction.syncErrorCode = null
+              item.transaction.syncErrorMessage = null
             }
+            // Strictly preserve offlineAuthorizationToken and idempotencyKey
+            qStore.put(item)
+            updatedCount++
           }
         }
 
@@ -2662,11 +2804,25 @@ export class LocalCollectionDB {
         cReq.onsuccess = () => {
           const txns: CollectionTransaction[] = cReq.result || []
           for (const t of txns) {
-            if (t.customerId === params.provisionalClientUuid) {
+            if (
+              t.customerId === params.provisionalClientUuid ||
+              t.customerId === params.resolvedCustomerId
+            ) {
               t.customerId = params.resolvedCustomerId
               t.customerCode = params.resolvedFarmerCode
               if (params.resolvedFullName) t.customerName = params.resolvedFullName
               t.isProvisionalCustomer = false
+              const st = t.syncStatus
+              if (
+                releaseToPending &&
+                (st === 'WAITING_CUSTOMER_RECONCILIATION' ||
+                  st === 'WAITING_CUSTOMER_APPROVAL' ||
+                  (st === 'MANUAL_REVIEW' && t.syncErrorCode === 'PROVISIONAL_CUSTOMER_UNRESOLVED'))
+              ) {
+                t.syncStatus = 'PENDING_OFFLINE'
+                t.syncErrorCode = null
+                t.syncErrorMessage = null
+              }
               cStore.put(t)
             }
           }
@@ -2741,6 +2897,53 @@ export class LocalCollectionDB {
     })
   }
 
+  public async upsertDairyDebitCardCache(card: DairyDebitCardSession): Promise<void> {
+    await this.init()
+    const normalized = normalizeRfidUid(card.cardUid)
+    if (!normalized) return
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed updating dairy debit card cache'))
+        tx.objectStore('dairy_debit_cards_cache').put({
+          ...card,
+          cardUid: normalized,
+        })
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async updateDairyDebitCardStatus(
+    dairyId: string,
+    rawCardUid: string,
+    status: DairyDebitCardSession['status']
+  ): Promise<void> {
+    await this.init()
+    const normalized = normalizeRfidUid(rawCardUid)
+    if (!normalized) return
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed updating cached dairy debit card status'))
+        const store = tx.objectStore('dairy_debit_cards_cache')
+        const req = store.get(normalized)
+        req.onsuccess = () => {
+          const card: DairyDebitCardSession | undefined = req.result
+          if (card && (!card.dairyId || card.dairyId.toLowerCase() === targetDairy)) {
+            store.put({ ...card, status })
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
   public async saveDairyDebitCardsCache(dairyId: string, cards: DairyDebitCardSession[]): Promise<void> {
     await this.init()
     const targetDairy = dairyId.trim().toLowerCase()
@@ -2772,14 +2975,14 @@ export class LocalCollectionDB {
     })
   }
 
-  public async lookupDairyDebitCardOffline(
+  public async lookupDairyDebitCardOfflineDetailed(
     rawCardUid: string,
     dairyId: string,
     centerId?: string | null
-  ): Promise<DairyDebitCardSession | null> {
+  ): Promise<{ card: DairyDebitCardSession | null; centerMismatch: boolean }> {
     await this.init()
     const normalized = normalizeRfidUid(rawCardUid)
-    if (!normalized) return null
+    if (!normalized) return { card: null, centerMismatch: false }
     const targetDairy = dairyId.trim().toLowerCase()
     return new Promise((resolve, reject) => {
       try {
@@ -2788,20 +2991,30 @@ export class LocalCollectionDB {
         req.onsuccess = () => {
           const card: DairyDebitCardSession | undefined = req.result
           if (!card || card.dairyId?.toLowerCase() !== targetDairy) {
-            resolve(null)
+            resolve({ card: null, centerMismatch: false })
             return
           }
           if (card.centerId && centerId && card.centerId.toLowerCase() !== centerId.toLowerCase()) {
-            resolve(null)
+            resolve({ card, centerMismatch: true })
             return
           }
-          resolve(card)
+          resolve({ card, centerMismatch: false })
         }
         req.onerror = () => reject(req.error || new Error('Failed looking up dairy debit card offline'))
       } catch (err) {
         reject(err)
       }
     })
+  }
+
+  public async lookupDairyDebitCardOffline(
+    rawCardUid: string,
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<DairyDebitCardSession | null> {
+    const res = await this.lookupDairyDebitCardOfflineDetailed(rawCardUid, dairyId, centerId)
+    if (res.centerMismatch) return null
+    return res.card
   }
 
   public async saveDairySalesRatesCache(dairyId: string, rates: DairySalesRateConfigDTO[]): Promise<void> {

@@ -203,6 +203,60 @@ class BiometricKeystore {
     }
     return vec
   }
+
+  /**
+   * Encrypts sensitive UTF-8 text (e.g., offline beneficiary bank account number)
+   * using the non-extractable device AES-256-GCM key bound to tenant AAD.
+   */
+  public async encryptSensitiveText(params: {
+    text: string
+    dairyId: string
+    centerId?: string | null
+    customerId: string
+  }): Promise<string> {
+    const clean = params.text.trim()
+    if (!clean) {
+      throw new Error('SENSITIVE_TEXT_EMPTY')
+    }
+    const subtle = this.getSubtle()
+    const { key } = await this.getOrCreateDeviceKey()
+    const iv = new Uint8Array(new ArrayBuffer(12))
+    crypto.getRandomValues(iv)
+    const aad = new TextEncoder().encode(
+      `DFARM_BANK_V1|${params.dairyId}|${params.centerId || 'NONE'}|${params.customerId}`
+    )
+    const plainBytes = new TextEncoder().encode(clean)
+    const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plainBytes)
+    return `LOCALGCM:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(cipherBuf))}`
+  }
+
+  public async decryptSensitiveText(params: {
+    envelope: string
+    dairyId: string
+    centerId?: string | null
+    customerId: string
+  }): Promise<string> {
+    if (!params.envelope.startsWith('LOCALGCM:')) {
+      throw new Error('SENSITIVE_TEXT_INVALID_ENVELOPE')
+    }
+    const parts = params.envelope.split(':')
+    if (parts.length !== 3) {
+      throw new Error('SENSITIVE_TEXT_MALFORMED_ENVELOPE')
+    }
+    const subtle = this.getSubtle()
+    const { key } = await this.getOrCreateDeviceKey()
+    const rawIv = base64ToBytes(parts[1])
+    const iv = new Uint8Array(new ArrayBuffer(rawIv.byteLength))
+    iv.set(rawIv)
+    const rawCipher = base64ToBytes(parts[2])
+    const cipher = new Uint8Array(new ArrayBuffer(rawCipher.byteLength))
+    cipher.set(rawCipher)
+    const aad = new TextEncoder().encode(
+      `DFARM_BANK_V1|${params.dairyId}|${params.centerId || 'NONE'}|${params.customerId}`
+    )
+    const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, cipher.buffer)
+    return new TextDecoder().decode(plainBuf)
+  }
 }
 
 export const biometricKeystore = new BiometricKeystore()

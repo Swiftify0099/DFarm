@@ -24,8 +24,10 @@ import {
   normalizeRfidUid,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
+  type CustomerParticipationSummaryDTO,
 } from '@dfarm/shared-types'
 import { localDB, LocalCollectionDB } from '@/services/local-storage'
+import { biometricKeystore } from '@/services/biometric-keystore'
 import { roundHalfUp } from '@/utils/rounding'
 import { generateStationLoginProof, stationCredentialStore } from '@/services/device-crypto'
 
@@ -468,7 +470,7 @@ export const amcApi = {
 export type RfidLookupDetailedResult =
   | { kind: 'FARMER'; reason: 'MATCHED_FARMER'; customer: CustomerIdentity }
   | { kind: 'DAIRY_DEBIT'; reason: 'MATCHED_DAIRY_DEBIT'; card: DairyDebitCardSession }
-  | { kind: 'ERROR'; reason: string; message: string }
+  | { kind: 'ERROR'; reason: string; message: string; isNetworkOrServer?: boolean }
 
 function mapServerCustomerRow(c: any, fallbackOrgId?: string | null, fallbackCenterId?: string | null): CustomerIdentity {
   const regStatus = (c.registrationStatus || c.registration_status || 'APPROVED') as any
@@ -636,57 +638,106 @@ export const customersApi = {
   },
 
   reconcileProvisional: async (record: ProvisionalCustomerLocalRecord): Promise<{
-    reconciliationStatus: 'RECONCILED_EXISTING' | 'CREATED_NEW' | 'CONFLICT_REVIEW_REQUIRED'
+    reconciliationStatus: 'RECONCILED_EXISTING' | 'CREATED_NEW' | 'PENDING_APPROVAL' | 'CONFLICT_REVIEW_REQUIRED'
+    approvalStatus: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED'
     resolvedCustomerId: string | null
     conflictReason: string | null
     customer: CustomerIdentity | null
+    biometricEnrolled?: boolean
+    bankDetailsSaved?: boolean
   }> => {
-    const res = await fetch(`${getApiBaseUrl()}/customers/reconcile-provisional`, {
-      method: 'POST',
-      headers: (() => {
-        const { token, dairyId, centerId } = getStoredOperatorAuth()
-        const h: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'X-Request-Id': crypto.randomUUID(),
-        }
-        if (token) h['Authorization'] = `Bearer ${token}`
-        if (dairyId) {
-          h['X-Dairy-Id'] = dairyId
-          h['X-Dairy-Tenant-Id'] = dairyId
-          h['X-Organization-Id'] = dairyId
-        }
-        if (centerId) h['X-Center-Id'] = centerId
-        return h
-      })(),
-      body: JSON.stringify({
-        provisionalClientUuid: record.provisionalClientUuid,
-        idempotencyKey: record.idempotencyKey,
-        organizationId: record.dairyId,
+    let plainBankAccount: string | null = null
+    if (record.bankAccountNumberEncrypted?.startsWith('LOCALGCM:')) {
+      plainBankAccount = await biometricKeystore.decryptSensitiveText({
+        envelope: record.bankAccountNumberEncrypted,
+        dairyId: record.dairyId,
         centerId: record.centerId,
-        fullName: record.fullName,
-        mobileNumber: record.mobileNumber,
-        village: record.village,
-        permittedCategories: record.permittedCategories,
-        preferredCategory: record.preferredCategory,
-        rfidCardUid: record.rfidCardUid || null,
-        faceEmbedding: record.faceEmbedding || null,
-        faceConsentAccepted: record.faceConsentAccepted,
-        faceConsentCapturedAt: record.faceConsentCapturedAt || null,
-        faceModelVersion: record.faceModelVersion || null,
-        deviceId: record.deviceId,
-        createdAt: record.createdAt,
-      }),
-    })
-    const json = await res.json()
-    if (!json?.data) {
-      throw new Error(json?.error || `HTTP ${res.status} reconciling provisional customer`)
+        customerId: record.provisionalClientUuid,
+      })
     }
-    const d = json.data
+
+    const requestPayload = {
+      provisionalClientUuid: record.provisionalClientUuid,
+      idempotencyKey: record.idempotencyKey,
+      organizationId: record.dairyId,
+      centerId: record.centerId,
+      fullName: record.fullName,
+      mobileNumber: record.mobileNumber,
+      village: record.village,
+      permittedCategories: record.permittedCategories,
+      preferredCategory: record.preferredCategory,
+      rfidCardUid: record.rfidCardUid || null,
+      faceEmbedding: record.faceEmbedding || null,
+      faceQualityScore: record.faceQualityScore ?? null,
+      faceConsentAccepted: record.faceConsentAccepted,
+      faceConsentCapturedAt: record.faceConsentCapturedAt || null,
+      faceModelVersion: record.faceModelVersion || null,
+      bankAccountHolderName: record.bankAccountHolderName || null,
+      bankName: record.bankName || null,
+      bankIfscCode: record.bankIfscCode || null,
+      bankAccountNumber: plainBankAccount,
+      bankAccountMask: record.bankAccountMask || null,
+      bankConsentAccepted: Boolean(record.bankConsentAccepted),
+      deviceId: record.deviceId,
+      createdAt: record.createdAt,
+    }
+
+    try {
+      const json = await apiRequest<{ success: boolean; data: any }>('/customers/reconcile-provisional', {
+        method: 'POST',
+        body: JSON.stringify(requestPayload),
+      })
+      if (!json?.data) {
+        const err: any = new Error('Server returned empty provisional reconciliation response')
+        err.statusCode = 502
+        throw err
+      }
+      const d = json.data
+      const customer = d.customer ? mapServerCustomerRow(d.customer, record.dairyId, record.centerId) : null
+      const approvalStatus: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' =
+        d.approvalStatus === 'APPROVED' || customer?.registrationStatus === 'APPROVED'
+          ? 'APPROVED'
+          : d.approvalStatus === 'REJECTED' || customer?.registrationStatus === 'REJECTED'
+          ? 'REJECTED'
+          : 'PENDING_APPROVAL'
+      return {
+        reconciliationStatus: d.reconciliationStatus,
+        approvalStatus,
+        resolvedCustomerId: d.canonicalCustomerId || d.resolvedCustomerId || customer?.id || null,
+        conflictReason: d.conflictReason || null,
+        customer,
+        biometricEnrolled: d.biometricEnrolled,
+        bankDetailsSaved: d.bankDetailsSaved,
+      }
+    } catch (err: any) {
+      // HTTP 409 CONFLICT_REVIEW_REQUIRED may carry structured conflict payload
+      if (err?.statusCode === 409) {
+        return {
+          reconciliationStatus: 'CONFLICT_REVIEW_REQUIRED',
+          approvalStatus: 'PENDING_APPROVAL',
+          resolvedCustomerId: null,
+          conflictReason: err?.message || 'Identity conflict requires supervisor/admin review',
+          customer: null,
+        }
+      }
+      throw err
+    }
+  },
+
+  getStatus: async (id: string): Promise<{
+    registrationStatus: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | string
+    status?: string
+    farmerCode?: string
+    fullName?: string
+    rejectionReason?: string | null
+  }> => {
+    const res = await apiRequest<any>(`/customers/${encodeURIComponent(id)}/status`)
     return {
-      reconciliationStatus: d.reconciliationStatus,
-      resolvedCustomerId: d.resolvedCustomerId || null,
-      conflictReason: d.conflictReason || null,
-      customer: d.customer ? mapServerCustomerRow(d.customer, record.dairyId, record.centerId) : null,
+      registrationStatus: res?.registrationStatus || res?.status || res?.data?.registrationStatus || 'PENDING_APPROVAL',
+      status: res?.data?.status || res?.status,
+      farmerCode: res?.customerCode || res?.data?.farmerCode,
+      fullName: res?.fullName || res?.data?.fullName,
+      rejectionReason: res?.rejectionReason || res?.reason || null,
     }
   },
 
@@ -754,8 +805,12 @@ export const customersApi = {
     } catch (err: any) {
       const msg = err?.message || 'RFID lookup failed'
       const code = String(err?.code || '')
-      const reason = code.replace(/^RFID_/, '') || (err?.status === 403 ? 'REJECTED' : 'NOT_FOUND')
-      return { kind: 'ERROR', reason, message: msg }
+      const status = Number(err?.statusCode || err?.status || 0)
+      const isNetworkOrServer = status === 0 || status >= 500 || status === 408
+      const reason = isNetworkOrServer
+        ? 'BACKEND_UNREACHABLE'
+        : code.replace(/^RFID_/, '') || (status === 403 ? 'REJECTED' : 'NOT_FOUND')
+      return { kind: 'ERROR', reason, message: msg, isNetworkOrServer } as any
     }
   },
 
@@ -1709,6 +1764,59 @@ export const collectionsApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     })
+  },
+
+  getParticipation: async (params?: {
+    dairyId?: string
+    centerId?: string | null
+    businessDate?: string
+    shift?: 'MORNING' | 'EVENING' | 'ALL'
+    milkCategory?: 'COW' | 'BUFFALO' | 'ALL'
+  }): Promise<{
+    summary: CustomerParticipationSummaryDTO
+    source: 'SERVER' | 'CACHE_OFFLINE'
+    cachedAt: string
+    isStale: boolean
+  }> => {
+    const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
+    const dairyId = params?.dairyId || storedDairyId || ''
+    const centerId = params?.centerId !== undefined ? params.centerId : storedCenterId || null
+    const businessDate = params?.businessDate || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
+    const shift = params?.shift || 'ALL'
+
+    const q = new URLSearchParams()
+    if (centerId && centerId !== 'ALL') q.set('centerId', centerId)
+    if (businessDate) q.set('businessDate', businessDate)
+    if (shift) q.set('shift', shift)
+    if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+
+    try {
+      const res = await apiRequest<{ success: boolean; data: CustomerParticipationSummaryDTO }>(
+        `/collections/participation${q.toString() ? `?${q.toString()}` : ''}`
+      )
+      if (res?.data && dairyId) {
+        await localDB.saveParticipationSummary({ dairyId, centerId, businessDate, shift }, res.data).catch(() => {})
+      }
+      return {
+        summary: res.data,
+        source: 'SERVER',
+        cachedAt: res.data.generatedAt || new Date().toISOString(),
+        isStale: false,
+      }
+    } catch (err) {
+      if (dairyId) {
+        const cached = await localDB.getParticipationSummary({ dairyId, centerId, businessDate, shift }).catch(() => null)
+        if (cached?.summary) {
+          return {
+            summary: cached.summary,
+            source: 'CACHE_OFFLINE',
+            cachedAt: cached.cachedAt,
+            isStale: true,
+          }
+        }
+      }
+      throw err
+    }
   },
 }
 

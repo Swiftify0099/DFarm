@@ -63,6 +63,8 @@ export const MIGRATION_MANIFEST = [
     { version: '053', filename: '053_staff_granular_permissions_and_audit.sql', target: MigrationTarget.SHARED, description: 'Durable staff permission grants/revocations, immutable permission audit logs, counter assignments, and organization timezone' },
     { version: '054', filename: '054_offline_customers_provisional_and_rfid_debit.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Offline customer reconciliation tracking, DAIRY_MILK_DEBIT RFID classification, separate dairy sales rates, dairy milk sales, and double-entry sales journals' },
     { version: '055', filename: '055_snf_formula_provenance_and_timestamps.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Configurable dairy SNF formula configs, per-field measurement provenance, raw hardware frames, kiosk shift FK link, and deviceCapturedAt/serverReceivedAt timestamps' },
+    { version: '056', filename: '056_feed_accounting_supplier_payments_cash_ledger.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Feed accounting financial hardening: explicit cost-basis flag, purchase payment/payable columns, feed supplier payments, separate feed cash/bank ledger, customer feed repayments, and sale COGS snapshots' },
+    { version: '057', filename: '057_provisional_approval_and_reporting_indexes.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Provisional customer approval linkage, encrypted bank/face reconciliation flags, and customer participation / dashboard filter indexes' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

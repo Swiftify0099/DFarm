@@ -317,7 +317,12 @@ export class DairyMilkSaleService {
             await tx.query(`INSERT INTO dairy_sales_ledger_entries (journal_id, account_id, account_type, entry_type, amount)
          VALUES ($1, $2, $3, 'DEBIT', $4), ($1, $5, 'MILK_SALES_REVENUE', 'CREDIT', $4);`, [journalId, debitAccountId, debitAccountType, totalAmount, effectiveCenterId]);
             // If card is explicitly linked to a registered customer account, post DEBIT entry on their customer ledger
-            if (card.linked_customer_id && validOpId) {
+            if (card.linked_customer_id) {
+                let ledgerActorId = validOpId;
+                if (!ledgerActorId) {
+                    const fallbackStaffRes = await tx.query(`SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [orgId]);
+                    ledgerActorId = fallbackStaffRes.rows[0]?.id || null;
+                }
                 await tx.query(`INSERT INTO customer_ledger_accounts (customer_id, organization_id, currency, current_balance)
            VALUES ($1, $2, 'INR', 0.00)
            ON CONFLICT (customer_id) DO NOTHING;`, [card.linked_customer_id, orgId]);
@@ -347,7 +352,7 @@ export class DairyMilkSaleService {
                         saleRow.id,
                         `Dairy Milk Purchase Debit (${params.milkCategory} ${params.quantityLiters}L @ ₹${appliedRatePerLiter}/L via ${card.card_uid})`,
                         `SALE-DEBIT-${params.idempotencyKey}`,
-                        validOpId,
+                        ledgerActorId,
                         params.deviceCapturedAt || null,
                     ]);
                     await tx.query(`INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)

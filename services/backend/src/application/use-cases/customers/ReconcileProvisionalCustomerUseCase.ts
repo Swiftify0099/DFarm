@@ -13,6 +13,7 @@ import { tenantDbManager } from '../../../infrastructure/database/TenantDatabase
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 import { UpdateCustomerBiometricsUseCase } from './BiometricUseCases.js';
 import { normalizeRfidUid } from '@dfarm/shared-validation';
+import { encryptBeneficiaryBankAccount, resolveBeneficiaryBankMask } from '../../../modules/payments/beneficiary-bank-account.js';
 
 export interface ReconcileProvisionalCustomerCommand {
   provisionalClientUuid: string;
@@ -26,9 +27,17 @@ export interface ReconcileProvisionalCustomerCommand {
   preferredCategory?: MilkCategory;
   rfidCardUid?: string | null;
   faceEmbedding?: number[] | null;
+  faceQualityScore?: number | null;
   faceConsentAccepted: boolean;
   faceConsentCapturedAt?: string | null;
   faceModelVersion?: string | null;
+  bankAccountHolderName?: string | null;
+  bankName?: string | null;
+  bankIfscCode?: string | null;
+  bankAccountNumber?: string | null;
+  bankAccountNumberEncrypted?: string | null;
+  bankAccountMask?: string | null;
+  bankConsentAccepted?: boolean;
   deviceId?: string;
   createdAt?: string;
   actorId?: string;
@@ -37,6 +46,7 @@ export interface ReconcileProvisionalCustomerCommand {
 export type ReconciliationOutcomeStatus =
   | 'RECONCILED_EXISTING'
   | 'CREATED_NEW'
+  | 'PENDING_APPROVAL'
   | 'CONFLICT_REVIEW_REQUIRED';
 
 export interface ReconcileProvisionalCustomerOutcome {
@@ -44,11 +54,31 @@ export interface ReconcileProvisionalCustomerOutcome {
   provisionalClientUuid: string;
   idempotencyKey: string;
   reconciliationStatus: ReconciliationOutcomeStatus;
+  approvalStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  biometricEnrolled?: boolean;
+  bankDetailsSaved?: boolean;
   resolvedCustomerId: string | null;
   conflictReason: string | null;
   idempotentReplay: boolean;
   customer: Record<string, unknown> | null;
   reconciledAt: string | null;
+}
+
+function normalizeBiometricQuality(raw: number | null | undefined): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const scaled = raw > 1 ? raw / 100 : raw;
+  return Number(Math.max(0.5, Math.min(1.0, scaled)).toFixed(3));
+}
+
+function redactPayloadForAudit(cmd: ReconcileProvisionalCustomerCommand, bankMask: string | null, extra?: Record<string, unknown>) {
+  const { bankAccountNumber: _rawAcct, bankAccountNumberEncrypted: _encAcct, faceEmbedding: _vec, ...safeCmd } = cmd;
+  return {
+    ...safeCmd,
+    faceEmbedding: Array.isArray(cmd.faceEmbedding) && cmd.faceEmbedding.length === 128 ? '[EMBEDDING_128D_CAPTURED]' : null,
+    bankAccountNumber: bankMask ? '[ENCRYPTED]' : null,
+    bankAccountMask: bankMask,
+    ...extra,
+  };
 }
 
 function normalizePersonName(raw: string): string {
@@ -121,7 +151,9 @@ export class ReconcileProvisionalCustomerUseCase {
 
     // 2. Check idempotency registry in customer_offline_reconciliations
     const priorRes = await tenantDb.query(
-      `SELECT id, provisional_client_uuid, resolved_customer_id, reconciliation_status, conflict_reason, idempotency_key, reconciled_at
+      `SELECT id, provisional_client_uuid, resolved_customer_id, reconciliation_status,
+              approval_status, bank_payload_encrypted, face_template_enrolled,
+              conflict_reason, idempotency_key, reconciled_at
        FROM customer_offline_reconciliations
        WHERE organization_id = $1
          AND (provisional_client_uuid = $2 OR idempotency_key = $3)
@@ -139,11 +171,41 @@ export class ReconcileProvisionalCustomerUseCase {
         provisionalClientUuid: prior.provisional_client_uuid,
         idempotencyKey: prior.idempotency_key,
         reconciliationStatus: prior.reconciliation_status,
+        approvalStatus: ((customer?.registrationStatus as any) || prior.approval_status || 'PENDING_APPROVAL'),
+        biometricEnrolled: Boolean(prior.face_template_enrolled || customer?.isBiometricEnrolled),
+        bankDetailsSaved: Boolean(prior.bank_payload_encrypted || customer?.bankDetails?.accountNumberMask),
         resolvedCustomerId: prior.resolved_customer_id || null,
         conflictReason: prior.conflict_reason || null,
         idempotentReplay: true,
         customer: customer ? customer.toJSON() : null,
         reconciledAt: prior.reconciled_at?.toISOString?.() || prior.reconciled_at || null,
+      };
+    }
+
+    // 2b. Validate & encrypt optional beneficiary bank account before any DB mutation (fail closed; never store plaintext)
+    let preparedBankDetails: {
+      bankName?: string;
+      accountHolderName?: string;
+      accountNumber: string;
+      accountNumberMask: string;
+      ifscCode: string;
+    } | null = null;
+
+    if (cmd.bankAccountNumber && cmd.bankAccountNumber.trim()) {
+      const cleanIfsc = String(cmd.bankIfscCode || '').trim().toUpperCase();
+      if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+        throw new DomainValidationError(
+          'Valid 11-character IFSC code is required when supplying beneficiary bank details.',
+          'INVALID_BANK_IFSC'
+        );
+      }
+      const encBank = encryptBeneficiaryBankAccount(cmd.bankAccountNumber.trim(), cmd.fullName.trim());
+      preparedBankDetails = {
+        bankName: cmd.bankName?.trim() || undefined,
+        accountHolderName: cmd.bankAccountHolderName?.trim() || cmd.fullName.trim(),
+        accountNumber: encBank.encryptedAccount,
+        accountNumberMask: resolveBeneficiaryBankMask({ storedMask: cmd.bankAccountMask || encBank.mask }) || encBank.mask,
+        ifscCode: cleanIfsc,
       };
     }
 
@@ -188,11 +250,11 @@ export class ReconcileProvisionalCustomerUseCase {
           cmd.provisionalClientUuid,
           phone.e164,
           reason,
-          JSON.stringify({
-            ...cmd,
-            faceEmbedding: cmd.faceEmbedding ? '[EMBEDDING_128D_CAPTURED]' : null,
-            conflictingCandidateCustomerId: candidateCustomerId || null,
-          }),
+          JSON.stringify(
+            redactPayloadForAudit(cmd, cmd.bankAccountMask || null, {
+              conflictingCandidateCustomerId: candidateCustomerId || null,
+            })
+          ),
           cmd.idempotencyKey,
           cmd.deviceId || 'KIOSK_OFFLINE',
           tenantActorId,
@@ -306,18 +368,32 @@ export class ReconcileProvisionalCustomerUseCase {
           organizationId: orgId,
           embedding: cmd.faceEmbedding,
           modelVersion: cmd.faceModelVersion || undefined,
+          qualityScore: normalizeBiometricQuality(cmd.faceQualityScore),
+          deviceId: cmd.deviceId || 'KIOSK_OFFLINE',
+          authorizedBy: tenantActorId || undefined,
         });
       }
 
       const refreshed = await this.customerRepo.findById(existingCustomer.id, orgId);
       const recId = crypto.randomUUID();
+      const existingBioEnrolled = Boolean(refreshed?.isBiometricEnrolled || existingCustomer.isBiometricEnrolled);
+      const existingApprovalStatus = (refreshed?.registrationStatus || existingCustomer.registrationStatus || 'APPROVED') as
+        | 'PENDING_APPROVAL'
+        | 'APPROVED'
+        | 'REJECTED';
+      const safeAuditPayload = redactPayloadForAudit(
+        cmd,
+        preparedBankDetails?.accountNumberMask || refreshed?.bankDetails?.accountNumberMask || null
+      );
+
       await tenantDb.query(
         `INSERT INTO customer_offline_reconciliations (
            id, organization_id, center_id, provisional_client_uuid, resolved_customer_id,
-           reconciliation_status, normalized_mobile_number, conflict_reason, submitted_payload,
+           reconciliation_status, approval_status, bank_payload_encrypted, face_template_enrolled,
+           normalized_mobile_number, conflict_reason, submitted_payload,
            idempotency_key, device_id, operator_id, reconciled_at
          ) VALUES (
-           $1, $2, $3, $4, $5, 'RECONCILED_EXISTING', $6, NULL, $7::jsonb, $8, $9, $10, NOW()
+           $1, $2, $3, $4, $5, 'RECONCILED_EXISTING', $6, $7, $8, $9, NULL, $10::jsonb, $11, $12, $13, NOW()
          );`,
         [
           recId,
@@ -325,11 +401,11 @@ export class ReconcileProvisionalCustomerUseCase {
           centerId,
           cmd.provisionalClientUuid,
           existingCustomer.id,
+          existingApprovalStatus,
+          Boolean(preparedBankDetails || existingCustomer.bankDetails?.accountNumber),
+          existingBioEnrolled,
           phone.e164,
-          JSON.stringify({
-            ...cmd,
-            faceEmbedding: cmd.faceEmbedding ? '[EMBEDDING_128D_CAPTURED]' : null,
-          }),
+          JSON.stringify(safeAuditPayload),
           cmd.idempotencyKey,
           cmd.deviceId || 'KIOSK_OFFLINE',
           tenantActorId,
@@ -341,6 +417,9 @@ export class ReconcileProvisionalCustomerUseCase {
         provisionalClientUuid: cmd.provisionalClientUuid,
         idempotencyKey: cmd.idempotencyKey,
         reconciliationStatus: 'RECONCILED_EXISTING',
+        approvalStatus: existingApprovalStatus,
+        biometricEnrolled: existingBioEnrolled,
+        bankDetailsSaved: Boolean(preparedBankDetails || existingCustomer.bankDetails?.accountNumberMask),
         resolvedCustomerId: existingCustomer.id,
         conflictReason: null,
         idempotentReplay: false,
@@ -363,6 +442,8 @@ export class ReconcileProvisionalCustomerUseCase {
     let farmerCode = `F-${String(nextNum).padStart(3, '0')}`;
     const newCustomerId = crypto.randomUUID();
 
+    // Administrative approval policy: newly reconciled offline registrations always enter
+    // PENDING_APPROVAL for Dairy Admin review (never silently auto-approved).
     let customer = new Customer({
       id: newCustomerId,
       organizationId: orgId,
@@ -371,10 +452,11 @@ export class ReconcileProvisionalCustomerUseCase {
       fullName: cmd.fullName.trim(),
       mobileNumber: phone.e164,
       globalCustomerId: globalIdentity.id,
-      status: 'ACTIVE',
-      registrationStatus: 'APPROVED',
+      status: 'INACTIVE',
+      registrationStatus: 'PENDING_APPROVAL',
       permittedCategories: cmd.permittedCategories,
       village: cmd.village || 'Local Center',
+      bankDetails: preparedBankDetails || undefined,
       balanceDue: 0.0,
     });
 
@@ -391,10 +473,11 @@ export class ReconcileProvisionalCustomerUseCase {
           fullName: cmd.fullName.trim(),
           mobileNumber: phone.e164,
           globalCustomerId: globalIdentity.id,
-          status: 'ACTIVE',
-          registrationStatus: 'APPROVED',
+          status: 'INACTIVE',
+          registrationStatus: 'PENDING_APPROVAL',
           permittedCategories: cmd.permittedCategories,
           village: cmd.village || 'Local Center',
+          bankDetails: preparedBankDetails || undefined,
           balanceDue: 0.0,
         });
         await this.customerRepo.save(customer, tenantActorId ? { authorizedBy: tenantActorId } : undefined);
@@ -402,6 +485,11 @@ export class ReconcileProvisionalCustomerUseCase {
         throw saveErr;
       }
     }
+
+    await tenantDb.query(
+      `UPDATE customers SET provisional_client_uuid = $1 WHERE id = $2 AND organization_id = $3;`,
+      [cmd.provisionalClientUuid, customer.id, orgId]
+    ).catch(() => {});
 
     // Record onboarding audit metadata in tenant DB
     if (tenantActorId) {
@@ -415,16 +503,16 @@ export class ReconcileProvisionalCustomerUseCase {
       await tenantDb.query(
         `INSERT INTO customer_status_history (
            customer_id, previous_status, new_status, change_reason, changed_by
-         ) VALUES ($1, 'PENDING_SERVER_RECONCILIATION', 'ACTIVE', $2, $3);`,
+         ) VALUES ($1, 'PENDING_SERVER_RECONCILIATION', 'PENDING_APPROVAL', $2, $3);`,
         [
           customer.id,
-          `Offline provisional registration ${cmd.provisionalClientUuid} reconciled from device ${cmd.deviceId || 'KIOSK_OFFLINE'}`,
+          `Offline provisional registration ${cmd.provisionalClientUuid} reconciled from device ${cmd.deviceId || 'KIOSK_OFFLINE'} and awaiting Dairy Admin approval`,
           tenantActorId,
         ]
       );
     }
 
-    // Create/update central membership directory
+    // Create/update central membership directory as PENDING_APPROVAL
     let dairyName: string | null = null;
     let dairyCode: string | null = null;
     let dairyAddress: string | null = cmd.village || null;
@@ -446,7 +534,7 @@ export class ReconcileProvisionalCustomerUseCase {
         tenantCustomerId: customer.id,
         farmerCode: customer.farmerCode,
         customerName: customer.fullName,
-        membershipStatus: 'APPROVED',
+        membershipStatus: 'PENDING_APPROVAL',
         dairyName,
         dairyCode,
         dairyAddress,
@@ -466,6 +554,7 @@ export class ReconcileProvisionalCustomerUseCase {
       );
     }
 
+    let biometricEnrolled = false;
     if (cmd.faceConsentAccepted && Array.isArray(cmd.faceEmbedding) && cmd.faceEmbedding.length === 128) {
       const bioUseCase = new UpdateCustomerBiometricsUseCase(this.customerRepo, this.encryptor);
       await bioUseCase.execute({
@@ -473,17 +562,26 @@ export class ReconcileProvisionalCustomerUseCase {
         organizationId: orgId,
         embedding: cmd.faceEmbedding,
         modelVersion: cmd.faceModelVersion || undefined,
+        qualityScore: normalizeBiometricQuality(cmd.faceQualityScore),
+        deviceId: cmd.deviceId || 'KIOSK_OFFLINE',
+        authorizedBy: tenantActorId || undefined,
       });
+      biometricEnrolled = true;
     }
 
     const recId = crypto.randomUUID();
+    const safeNewAuditPayload = redactPayloadForAudit(
+      cmd,
+      preparedBankDetails?.accountNumberMask || null
+    );
     await tenantDb.query(
       `INSERT INTO customer_offline_reconciliations (
          id, organization_id, center_id, provisional_client_uuid, resolved_customer_id,
-         reconciliation_status, normalized_mobile_number, conflict_reason, submitted_payload,
+         reconciliation_status, approval_status, bank_payload_encrypted, face_template_enrolled,
+         normalized_mobile_number, conflict_reason, submitted_payload,
          idempotency_key, device_id, operator_id, reconciled_at
        ) VALUES (
-         $1, $2, $3, $4, $5, 'CREATED_NEW', $6, NULL, $7::jsonb, $8, $9, $10, NOW()
+         $1, $2, $3, $4, $5, 'CREATED_NEW', 'PENDING_APPROVAL', $6, $7, $8, NULL, $9::jsonb, $10, $11, $12, NOW()
        );`,
       [
         recId,
@@ -491,23 +589,25 @@ export class ReconcileProvisionalCustomerUseCase {
         centerId,
         cmd.provisionalClientUuid,
         customer.id,
+        Boolean(preparedBankDetails),
+        biometricEnrolled,
         phone.e164,
-        JSON.stringify({
-          ...cmd,
-          faceEmbedding: cmd.faceEmbedding ? '[EMBEDDING_128D_CAPTURED]' : null,
-        }),
+        JSON.stringify(safeNewAuditPayload),
         cmd.idempotencyKey,
         cmd.deviceId || 'KIOSK_OFFLINE',
         tenantActorId,
       ]
     );
 
-    const hydrated = await this.customerRepo.findById(customer.id, orgId);
+    const hydrated = await this.customerRepo.findById(customer.id, orgId, true);
     return {
       id: recId,
       provisionalClientUuid: cmd.provisionalClientUuid,
       idempotencyKey: cmd.idempotencyKey,
       reconciliationStatus: 'CREATED_NEW',
+      approvalStatus: 'PENDING_APPROVAL',
+      biometricEnrolled,
+      bankDetailsSaved: Boolean(preparedBankDetails),
       resolvedCustomerId: customer.id,
       conflictReason: null,
       idempotentReplay: false,

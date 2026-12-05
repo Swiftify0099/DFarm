@@ -3,6 +3,8 @@ import { Outlet, Navigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { pwaService } from '@/services/pwa-service'
+import { collectionStateMachine } from '@/services/CollectionStateMachine'
+import type { CollectionWorkflowState } from '@/types'
 import { CollectionHeader } from './CollectionHeader'
 import { MachineHealthBar } from './MachineHealthBar'
 import { MobileBottomNav } from './MobileBottomNav'
@@ -35,20 +37,36 @@ export const CollectionAppShell: React.FC = () => {
   const { setManualCustomer, activeAttempt } = useHardware()
   const [activeOverlay, setActiveOverlay] = useState<KioskOverlayType>(null)
   const [isUpdateAvailable, setIsUpdateAvailable] = useState(false)
+  const [isUpdatePostponed, setIsUpdatePostponed] = useState(false)
+  const [postponedReason, setPostponedReason] = useState<string | null>(null)
+  const [workflowState, setWorkflowState] = useState<CollectionWorkflowState>(() => collectionStateMachine.getState())
 
   useEffect(() => {
-    return pwaService.subscribe((info) => {
+    const unsubPwa = pwaService.subscribe((info) => {
       setIsUpdateAvailable(info.isUpdateAvailable)
+      setIsUpdatePostponed(info.isUpdatePostponed)
+      setPostponedReason(info.postponedReason)
     })
+    const unsubState = collectionStateMachine.subscribe((nextState) => {
+      setWorkflowState(nextState)
+    })
+    return () => {
+      unsubPwa()
+      unsubState()
+    }
   }, [])
 
+  useEffect(() => {
+    const idleNow = !activeAttempt && (workflowState === 'IDLE' || workflowState === 'SCANNING')
+    if (idleNow && isUpdatePostponed) {
+      void pwaService.tryApplyPendingUpdate()
+    }
+  }, [activeAttempt, workflowState, isUpdatePostponed])
+
   const handleApplyUpdate = () => {
-    pwaService.applyUpdate(() => {
-      if (activeAttempt) {
-        alert('An active milk collection is in progress. Please complete or cancel the transaction before updating.')
-        return false
-      }
-      return true
+    void pwaService.applyUpdate(() => {
+      const currentState = collectionStateMachine.getState()
+      return !activeAttempt && (currentState === 'IDLE' || currentState === 'SCANNING')
     })
   }
 
@@ -131,16 +149,20 @@ export const CollectionAppShell: React.FC = () => {
 
         {/* PWA Background Update Available Notification */}
         {isUpdateAvailable && (
-          <div className="bg-dfarm-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between shadow-md z-30 shrink-0">
+          <div className="bg-dfarm-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between gap-2 shadow-md z-30 shrink-0">
             <div className="flex items-center space-x-2">
               <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>A new version of DFarm is available.</span>
+              <span>
+                {isUpdatePostponed
+                  ? `Update paused (${postponedReason || 'collection active'}). Terminal will update safely once idle.`
+                  : 'A new version of DFarm is available.'}
+              </span>
             </div>
             <button
               onClick={handleApplyUpdate}
               className="bg-white text-dfarm-orange hover:bg-dfarm-cream px-3 py-1 rounded-lg font-bold text-xs transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              Update App
+              {isUpdatePostponed ? 'Waiting for Idle' : 'Update App'}
             </button>
           </div>
         )}

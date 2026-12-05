@@ -191,15 +191,106 @@ export const ReportsHub: React.FC = () => {
         )
       }
 
-      case '14': { // Feed Stock Balance
+      case '13': { // Cattle Feed Sales, COGS & Gross Profit Report
+        const totalRevenue = feedSales.reduce((sum, s) => sum + Number(s.totalAmount || 0), 0)
+        const totalCogs = feedSales.reduce((sum, s) => sum + Number(s.totalCogs || 0), 0)
+        const grossProfit = totalRevenue - totalCogs
+        const cashTotal = feedSales.filter((s) => s.paymentMode === 'CASH').reduce((sum, s) => sum + s.totalAmount, 0)
+        const onlineTotal = feedSales.filter((s) => s.paymentMode === 'ONLINE').reduce((sum, s) => sum + s.totalAmount, 0)
+        const ledgerTotal = feedSales
+          .filter((s) => s.paymentMode === 'LEDGER_DEBIT' || s.paymentMode === 'CREDIT')
+          .reduce((sum, s) => sum + s.totalAmount, 0)
         return (
           <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75] block">Total Feed Sales</span>
+                <span className="font-black text-base text-[#211B18]">₹{totalRevenue.toFixed(2)}</span>
+              </div>
+              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                <span className="text-emerald-700 block">Cash / Online</span>
+                <span className="font-bold text-sm text-emerald-900">
+                  ₹{cashTotal.toFixed(0)} / ₹{onlineTotal.toFixed(0)}
+                </span>
+              </div>
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
+                <span className="text-amber-800 block">Ledger Debit Sales</span>
+                <span className="font-bold text-sm text-amber-900">₹{ledgerTotal.toFixed(2)}</span>
+              </div>
+              <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
+                <span className="text-[#817A75] block">Realized COGS (WAC)</span>
+                <span className="font-bold text-sm text-[#211B18]">₹{totalCogs.toFixed(2)}</span>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75] block">Gross Profit</span>
+                <span className={`font-black text-sm ${grossProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                  ₹{grossProfit.toFixed(2)}
+                </span>
+              </div>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'saleId', header: 'Invoice', render: (r: any) => <span className="font-mono font-bold text-xs">{r.saleId}</span> },
+                { key: 'purchaseDate', header: 'Date', render: (r: any) => <span className="text-xs">{r.purchaseDate}</span> },
+                { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
+                { key: 'productName', header: 'Product', render: (r: any) => <span className="text-xs">{r.productName} ({r.quantity} {r.unit})</span> },
+                { key: 'paymentMode', header: 'Mode', render: (r: any) => <ClayBadge variant="neutral">{r.paymentMode}</ClayBadge> },
+                { key: 'totalAmount', header: 'Revenue', render: (r: any) => <span className="font-bold text-xs text-[#211B18]">₹{Number(r.totalAmount).toFixed(2)}</span> },
+                { key: 'totalCogs', header: 'COGS', render: (r: any) => <span className="text-xs text-[#817A75]">₹{Number(r.totalCogs || 0).toFixed(2)}</span> },
+                { key: 'grossProfit', header: 'Profit', render: (r: any) => <span className="font-bold text-xs text-emerald-700">₹{Number(r.grossProfit || 0).toFixed(2)}</span> },
+              ]}
+              data={feedSales}
+              keyExtractor={(r: any) => r.id}
+              emptyMessage="No feed sales recorded yet."
+            />
+          </div>
+        )
+      }
+
+      case '14': { // Feed Stock Balance & Valuation Report
+        const totalCostVal = feedProducts.reduce((sum, p) => sum + Number(p.stockValueAtCost ?? 0), 0)
+        const totalRetailVal = feedProducts.reduce((sum, p) => sum + Number(p.stockRetailValue ?? (p.availableStock * p.sellingRate)), 0)
+        return (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75] block">Stock Valuation (WAC Cost)</span>
+                <span className="font-black text-base text-[#211B18]">₹{totalCostVal.toFixed(2)}</span>
+              </div>
+              <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
+                <span className="text-[#817A75] block">Potential Retail Valuation</span>
+                <span className="font-black text-base text-[#FF6A00]">₹{totalRetailVal.toFixed(2)}</span>
+              </div>
+              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                <span className="text-emerald-700 block">Projected Stock Margin</span>
+                <span className="font-black text-base text-emerald-800">₹{(totalRetailVal - totalCostVal).toFixed(2)}</span>
+              </div>
+            </div>
             <ClayTable
               columns={[
                 { key: 'sku', header: 'SKU', render: (r: any) => <span className="font-mono text-xs">{r.sku}</span> },
                 { key: 'name', header: 'Feed Product', render: (r: any) => <span className="font-bold text-xs">{r.name}</span> },
                 { key: 'availableStock', header: 'Current Stock', render: (r: any) => <span className="font-black text-xs">{r.availableStock} {r.unit}</span> },
+                {
+                  key: 'weightedAvgCost',
+                  header: 'WAC Cost',
+                  render: (r: any) =>
+                    r.costBasisKnown === false ? (
+                      <ClayBadge variant="warning">Cost Unknown</ClayBadge>
+                    ) : (
+                      <span className="text-xs font-mono">₹{Number(r.weightedAvgCost ?? r.purchaseRate ?? 0).toFixed(2)}</span>
+                    ),
+                },
                 { key: 'sellingRate', header: 'Selling Rate', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{r.sellingRate.toFixed(2)}</span> },
+                {
+                  key: 'stockValueAtCost',
+                  header: 'Cost Value',
+                  render: (r: any) => (
+                    <span className="text-xs font-bold">
+                      {r.stockValueAtCost === null || r.stockValueAtCost === undefined ? 'N/A' : `₹${Number(r.stockValueAtCost).toFixed(2)}`}
+                    </span>
+                  ),
+                },
                 {
                   key: 'status',
                   header: 'Alert Level',

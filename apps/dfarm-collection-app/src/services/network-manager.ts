@@ -15,18 +15,23 @@ export type NetworkChangeListener = (status: NetworkStatus) => void
 export type NetworkRestoredListener = () => void
 
 export class NetworkStateManager {
-  private status: NetworkStatus = 'ONLINE'
+  private status: NetworkStatus = 'BACKEND_UNREACHABLE'
   private lastCheckedAt: number = 0
   private isChecking: boolean = false
+  private simulatedOffline: boolean = false
+  private failureCount: number = 0
+  private lastProbeError: string | null = null
   private statusListeners: Set<NetworkChangeListener> = new Set()
   private restoredListeners: Set<NetworkRestoredListener> = new Set()
   private debounceTimer: any = null
+  private periodicTimer: any = null
   private minCheckIntervalMs: number = 10000 // Throttle frequent checks to protect kiosk network
   private pingTimeoutMs: number = 5000
 
   constructor() {
     if (typeof window !== 'undefined') {
-      this.status = typeof navigator !== 'undefined' && !navigator.onLine ? 'BROWSER_OFFLINE' : 'ONLINE'
+      // Never assume navigator.onLine === true means backend is reachable until verified.
+      this.status = typeof navigator !== 'undefined' && !navigator.onLine ? 'BROWSER_OFFLINE' : 'BACKEND_UNREACHABLE'
     }
   }
 
@@ -45,10 +50,54 @@ export class NetworkStateManager {
       }
     })
 
-    // Initial check without blocking UI
+    // 3. Throttled Periodic Reachability Probe while app is active
+    this.schedulePeriodicProbe()
+
+    // Initial verification probe without blocking UI
     setTimeout(() => {
       this.checkReachability(true).catch(() => {})
     }, 100)
+  }
+
+  public isSimulatedOffline(): boolean {
+    return this.simulatedOffline
+  }
+
+  public setSimulatedOffline(offline: boolean): void {
+    this.simulatedOffline = offline
+    if (offline) {
+      this.setStatus('BROWSER_OFFLINE')
+      return
+    }
+    this.failureCount = 0
+    this.checkReachability(true).catch(() => {})
+  }
+
+  public getLastProbeError(): string | null {
+    return this.lastProbeError
+  }
+
+  private schedulePeriodicProbe(): void {
+    if (this.periodicTimer) {
+      clearTimeout(this.periodicTimer)
+      this.periodicTimer = null
+    }
+    if (typeof window === 'undefined') return
+    const delayMs =
+      this.status === 'ONLINE'
+        ? 60_000
+        : Math.min(60_000, 10_000 * Math.pow(2, Math.min(this.failureCount, 3)))
+    this.periodicTimer = setTimeout(() => {
+      if (
+        !this.simulatedOffline &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible') &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        this.checkReachability(true).catch(() => {})
+      } else {
+        this.schedulePeriodicProbe()
+      }
+    }, delayMs)
   }
 
   public getStatus(): NetworkStatus {
@@ -79,6 +128,10 @@ export class NetworkStateManager {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
     }
+    if (this.periodicTimer) {
+      clearTimeout(this.periodicTimer)
+      this.periodicTimer = null
+    }
     this.statusListeners.clear()
     this.restoredListeners.clear()
   }
@@ -86,6 +139,13 @@ export class NetworkStateManager {
   public setStatus(newStatus: NetworkStatus): void {
     const previous = this.status
     this.status = newStatus
+    if (newStatus === 'ONLINE') {
+      this.failureCount = 0
+      this.lastProbeError = null
+    } else if (newStatus === 'BACKEND_UNREACHABLE') {
+      this.failureCount = Math.min(this.failureCount + 1, 6)
+    }
+    this.schedulePeriodicProbe()
 
     if (previous !== newStatus) {
       console.info(`[NetworkManager] State changed: ${previous} -> ${newStatus}`)
@@ -97,10 +157,10 @@ export class NetworkStateManager {
         }
       })
 
-      // When transitioning from an offline/unreachable state to ONLINE, trigger recovery
+      // When transitioning from an offline/unreachable/expired state to ONLINE, trigger recovery
       if (
         newStatus === 'ONLINE' &&
-        (previous === 'BROWSER_OFFLINE' || previous === 'BACKEND_UNREACHABLE')
+        (previous === 'BROWSER_OFFLINE' || previous === 'BACKEND_UNREACHABLE' || previous === 'AUTH_EXPIRED')
       ) {
         console.info('[NetworkManager] Network connectivity restored. Triggering sync recovery listeners.')
         this.restoredListeners.forEach((listener) => {
@@ -137,6 +197,11 @@ export class NetworkStateManager {
    * Throttled by default to avoid excessive network overhead.
    */
   public async checkReachability(force: boolean = false): Promise<NetworkStatus> {
+    if (this.simulatedOffline) {
+      this.setStatus('BROWSER_OFFLINE')
+      return 'BROWSER_OFFLINE'
+    }
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       this.setStatus('BROWSER_OFFLINE')
       return 'BROWSER_OFFLINE'
@@ -168,19 +233,22 @@ export class NetworkStateManager {
       if (token) headers['Authorization'] = `Bearer ${token}`
       if (dairyId) headers['X-Dairy-Tenant-Id'] = dairyId
 
-      // Ping canonical health endpoint
+      // Ping canonical backend health endpoint (avoid treating SPA HTML fallback 200 as backend)
       const response = await fetch(`${baseUrl}/health/live`, {
         method: 'GET',
+        cache: 'no-store',
         headers,
         signal: controller ? controller.signal : undefined,
       }).catch(async () => {
         return fetch(`${baseUrl}/auth/health`, {
           method: 'GET',
+          cache: 'no-store',
           headers,
           signal: controller ? controller.signal : undefined,
         }).catch(async () => {
           return fetch(`${baseUrl}/health`, {
             method: 'GET',
+            cache: 'no-store',
             headers,
             signal: controller ? controller.signal : undefined,
           })
@@ -190,6 +258,7 @@ export class NetworkStateManager {
       if (timeoutId) clearTimeout(timeoutId)
 
       if (response.status === 401) {
+        this.lastProbeError = 'Operator authentication expired'
         this.setStatus('AUTH_EXPIRED')
         return 'AUTH_EXPIRED'
       }
@@ -198,23 +267,30 @@ export class NetworkStateManager {
         try {
           const body = await response.json()
           if (body.errorCode === 'DEVICE_BLOCKED' || body.error?.includes('BLOCKED')) {
+            this.lastProbeError = body.error || 'Device blocked'
             this.setStatus('DEVICE_BLOCKED')
             return 'DEVICE_BLOCKED'
           }
         } catch {}
       }
 
-      if (response.ok || response.status === 404 || response.status === 400) {
-        // Backend answered with valid HTTP
+      const contentType = response.headers?.get('content-type') || ''
+      const isHtmlSpaFallback = contentType.includes('text/html')
+
+      if (response.ok && !isHtmlSpaFallback) {
+        this.lastProbeError = null
         this.setStatus('ONLINE')
         return 'ONLINE'
       }
 
+      this.lastProbeError = isHtmlSpaFallback
+        ? 'Health probe hit HTML fallback instead of backend JSON API'
+        : `HTTP ${response.status} from backend health endpoint`
       this.setStatus('BACKEND_UNREACHABLE')
       return 'BACKEND_UNREACHABLE'
     } catch (err: any) {
       if (timeoutId) clearTimeout(timeoutId)
-      // Check if browser went offline during fetch
+      this.lastProbeError = err?.message || 'Backend probe failed'
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         this.setStatus('BROWSER_OFFLINE')
         return 'BROWSER_OFFLINE'

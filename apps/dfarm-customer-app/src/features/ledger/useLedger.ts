@@ -42,11 +42,25 @@ export function useLedger(params?: { page?: number; pageSize?: number }) {
     queryFn: async (): Promise<CustomerKhataSummary> => {
       const response = await apiClient.get<any>('/ledger/summary');
       const raw = response.data?.data || response.data || {};
+      const totalDeductions = Number(raw.totalDeductions ?? 0);
+      const totalFeedDebits =
+        raw.totalFeedDebits !== undefined
+          ? Number(raw.totalFeedDebits)
+          : 0;
+      const totalOtherDeductions =
+        raw.totalOtherDeductions !== undefined
+          ? Number(raw.totalOtherDeductions)
+          : Math.max(0, Number((totalDeductions - totalFeedDebits).toFixed(2)));
       return {
         customerId: String(raw.customerId || ''),
         currentBalance: Number(raw.currentBalance ?? raw.balance ?? 0),
         totalMilkEarnings: Number(raw.totalMilkEarnings ?? raw.totalEarnings ?? 0),
-        totalDeductions: Number(raw.totalDeductions ?? 0),
+        totalDeductions,
+        totalFeedDebits,
+        totalOtherDeductions,
+        totalAdvances: Number(raw.totalAdvances ?? 0),
+        totalPayouts: Number(raw.totalPayouts ?? 0),
+        totalDairyMilkDebits: Number(raw.totalDairyMilkDebits ?? 0),
         lastUpdated: String(raw.lastUpdated || new Date().toISOString()),
       };
     },

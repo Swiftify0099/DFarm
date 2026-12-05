@@ -261,11 +261,20 @@ export default function DashboardScreen() {
                 <Text style={styles.khataSubLabel}>Feed Deductions</Text>
                 <Text style={styles.khataSubValueDebit}>
                   -₹
-                  {(khata?.totalDeductions ?? 0).toLocaleString('en-IN', {
+                  {(khata?.totalFeedDebits ?? 0).toLocaleString('en-IN', {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   })}
                 </Text>
+                {(khata?.totalOtherDeductions ?? 0) > 0 && (
+                  <Text style={styles.khataSubLabel}>
+                    Other / Payouts: -₹
+                    {(khata?.totalOtherDeductions ?? 0).toLocaleString('en-IN', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </Text>
+                )}
               </View>
             </View>
           </ClayCard>

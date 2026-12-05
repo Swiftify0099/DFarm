@@ -42,6 +42,7 @@ export default function LedgerScreen() {
 
   const currentBalance = summary?.currentBalance ?? 0;
   const totalCredits = summary?.totalMilkEarnings ?? 0;
+  const totalFeedDebits = summary?.totalFeedDebits ?? 0;
   const totalDebits = summary?.totalDeductions ?? 0;
 
   return (
@@ -87,12 +88,12 @@ export default function LedgerScreen() {
             </View>
             <View style={styles.verticalDivider} />
             <View style={styles.breakdownItem}>
-              <Text style={styles.breakdownLabel}>Feed / Deductions</Text>
+              <Text style={styles.breakdownLabel}>Feed Debits / Total Debits</Text>
               <Text style={styles.debitValue}>
-                -₹{totalDebits.toLocaleString('en-IN', {
+                -₹{totalFeedDebits.toLocaleString('en-IN', {
                   minimumFractionDigits: 2,
                   maximumFractionDigits: 2,
-                })}
+                })}{totalDebits > totalFeedDebits ? ` (-₹${totalDebits.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} all)` : ''}
               </Text>
             </View>
           </View>
@@ -136,6 +137,10 @@ export default function LedgerScreen() {
                 ? 'Milk Intake Credit'
                 : item.type === 'FEED_DEBIT'
                 ? 'Cattle Feed Debit'
+                : item.type === 'FEED_RETURN_CREDIT'
+                ? 'Feed Return / Repayment'
+                : item.type === 'DAIRY_MILK_DEBIT'
+                ? 'Dairy Milk Purchase'
                 : item.type === 'CASH_ADVANCE_DEBIT'
                 ? 'Advance Debit'
                 : item.type === 'BANK_PAYOUT'

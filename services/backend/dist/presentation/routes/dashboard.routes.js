@@ -5,6 +5,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
+import { buildStatusPredicate, customerParticipationService, normalizeMilkCategoryFilter, normalizeShiftFilter, } from '../../application/services/CustomerParticipationService.js';
 const router = Router();
 const getDashboardData = async (req, res, next) => {
     try {
@@ -50,15 +51,61 @@ const getDashboardData = async (req, res, next) => {
         const subscriptionStatus = entitlement.amcStatus;
         const subscriptionExpiryDate = entitlement.expiryDate || null;
         const serverTimeCtx = await getAuthoritativeServerTimeContext({ organizationId });
-        // 1. Customer metrics from tenant DB
+        const requestedCenterId = req.query['centerId']?.trim();
+        const effectiveCenterId = requestedCenterId && requestedCenterId !== 'ALL' ? requestedCenterId : null;
+        const businessDate = (req.query['businessDate'] || '').trim().slice(0, 10) || serverTimeCtx.businessDate;
+        const fromDate = (req.query['fromDate'] || '').trim().slice(0, 10) || null;
+        const toDate = (req.query['toDate'] || '').trim().slice(0, 10) || null;
+        const shift = normalizeShiftFilter(req.query['shift']);
+        const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']));
+        const transactionStatus = String(req.query['transactionStatus'] || 'COMPLETED').trim().toUpperCase();
+        // 1. Customer metrics from tenant DB (strictly excluding soft-deleted customers)
+        const custParams = [organizationId];
+        const custCenterClause = effectiveCenterId ? `AND primary_center_id = $2` : '';
+        if (effectiveCenterId)
+            custParams.push(effectiveCenterId);
         const custRes = await tenantDb.query(`SELECT 
         COUNT(*) AS total_customers,
-        COUNT(CASE WHEN status = 'ACTIVE' AND is_deleted = FALSE THEN 1 END) AS active_customers,
+        COUNT(CASE WHEN status = 'ACTIVE' AND registration_status = 'APPROVED' THEN 1 END) AS active_customers,
         COUNT(CASE WHEN registration_status = 'PENDING_APPROVAL' THEN 1 END) AS pending_approvals
        FROM customers
-       WHERE organization_id = $1;`, [organizationId]);
+       WHERE organization_id = $1
+         AND is_deleted = FALSE
+         ${custCenterClause};`, custParams);
         const cStats = custRes.rows[0] || {};
-        // 2. Today's collections metrics from tenant DB using authoritative dairy timezone businessDate
+        // 2. Collections metrics from tenant DB matching canonical filters & COMPLETED status
+        const collParams = [organizationId];
+        const collClauses = [];
+        if (fromDate && toDate) {
+            collParams.push(fromDate);
+            collClauses.push(`mc.business_date >= $${collParams.length}::date`);
+            collParams.push(toDate);
+            collClauses.push(`mc.business_date <= $${collParams.length}::date`);
+        }
+        else {
+            collParams.push(businessDate);
+            collClauses.push(`mc.business_date = $${collParams.length}::date`);
+        }
+        if (effectiveCenterId) {
+            collParams.push(effectiveCenterId);
+            collClauses.push(`mc.center_id = $${collParams.length}`);
+        }
+        if (shift !== 'ALL') {
+            collParams.push(shift);
+            collClauses.push(`mc.shift_type = $${collParams.length}`);
+        }
+        if (milkCategory !== 'ALL') {
+            collParams.push(milkCategory);
+            collClauses.push(`mc.milk_category = $${collParams.length}`);
+        }
+        const statusPred = buildStatusPredicate('mc.transaction_status', transactionStatus);
+        if (statusPred.paramValue) {
+            collParams.push(statusPred.paramValue);
+            collClauses.push(statusPred.clause.replace('$STATUS', `$${collParams.length}`));
+        }
+        else {
+            collClauses.push(statusPred.clause);
+        }
         const todayRes = await tenantDb.query(`SELECT 
         COALESCE(SUM(mc.net_weight), 0) AS total_liters,
         COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' THEN mc.net_weight ELSE 0 END), 0) AS cow_liters,
@@ -67,10 +114,21 @@ const getDashboardData = async (req, res, next) => {
         COALESCE(SUM(mc.total_amount), 0) AS total_amount
        FROM milk_collections mc
        JOIN customers c ON c.id = mc.customer_id
-       WHERE c.organization_id = $1
-         AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
-         AND mc.business_date = $2::date;`, [organizationId, serverTimeCtx.businessDate]);
+       WHERE mc.organization_id = $1
+         AND c.organization_id = $1
+         ${collClauses.length > 0 ? `AND ${collClauses.join(' AND ')}` : ''};`, collParams);
         const mStats = todayRes.rows[0] || {};
+        const participation = await customerParticipationService.getSummary(tenantDb, {
+            organizationId,
+            centerId: effectiveCenterId,
+            businessDate,
+            fromDate: fromDate || undefined,
+            toDate: toDate || undefined,
+            shift,
+            milkCategory,
+            transactionStatus,
+            includeCustomers: false,
+        });
         // 3. Feed stock & low-stock alerts from tenant DB
         const feedRes = await tenantDb.query(`SELECT
          COUNT(DISTINCT fp.id) AS count,
@@ -137,6 +195,11 @@ const getDashboardData = async (req, res, next) => {
                     pendingApprovals,
                     activeCustomers,
                     totalCustomers,
+                    totalApprovedCustomers: participation.totalApprovedCustomers,
+                    deliveredCount: participation.deliveredCount,
+                    notDeliveredCount: participation.notDeliveredCount,
+                    cowDeliveringCustomers: participation.cowDeliveringCustomers,
+                    buffaloDeliveringCustomers: participation.buffaloDeliveringCustomers,
                 },
                 systemStatus: {
                     connectedDevicesCount,

@@ -72,7 +72,7 @@ export declare class FeedRepository {
         idempotencyKey: string;
     }): Promise<FeedPurchase>;
     static getPurchaseById(orgId: string, purchaseId: string): Promise<FeedPurchase>;
-    static receivePurchase(purchaseId: string, receivedBy: string, idempotencyKey: string): Promise<any>;
+    static receivePurchase(purchaseId: string, receivedBy: string, idempotencyKey: string, orgId?: string): Promise<any>;
     static getCenterInventory(orgId: string, centerId?: string, productId?: string): Promise<CenterProductInventory[]>;
     static getStockMovements(orgId: string, filters?: {
         centerId?: string;

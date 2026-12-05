@@ -70,6 +70,7 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
   let type: CustomerLedgerEntry['type'] = 'ADJUSTMENT';
   if (
     rawTxnType === 'PAYMENT_PAYOUT_DEBIT' ||
+    rawTxnType === 'PAYOUT_SETTLEMENT_DEBIT' ||
     rawTxnType === 'PAYOUT' ||
     rawTxnType === 'BANK_TRANSFER' ||
     sourceRef === 'CUSTOMER_PAYMENT' ||
@@ -79,6 +80,20 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
   ) {
     type = 'BANK_PAYOUT';
   } else if (
+    rawTxnType === 'DAIRY_MILK_SALE_DEBIT' ||
+    sourceRef === 'DAIRY_MILK_SALE' ||
+    raw.type === 'DAIRY_MILK_DEBIT'
+  ) {
+    type = 'DAIRY_MILK_DEBIT';
+  } else if (
+    rawTxnType === 'FEED_RETURN_CREDIT' ||
+    rawTxnType === 'FEED_REPAYMENT_CREDIT' ||
+    sourceRef === 'FEED_RETURN' ||
+    sourceRef === 'FEED_REPAYMENT' ||
+    raw.type === 'FEED_RETURN_CREDIT'
+  ) {
+    type = 'FEED_RETURN_CREDIT';
+  } else if (
     rawTxnType === 'ADVANCE_DEBIT' ||
     rawTxnType === 'CUSTOMER_ADVANCE_DEBIT' ||
     sourceRef === 'CUSTOMER_ADVANCE' ||
@@ -87,7 +102,10 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
     type = 'CASH_ADVANCE_DEBIT';
   } else if (
     sourceRef === 'MANUAL_ADJUSTMENT' ||
+    sourceRef === 'CUSTOMER_DEDUCTION' ||
     rawTxnType.includes('ADJUSTMENT') ||
+    rawTxnType.includes('DEDUCTION') ||
+    rawTxnType === 'COLLECTION_REVERSAL_DEBIT' ||
     raw.type === 'ADJUSTMENT'
   ) {
     type = 'ADJUSTMENT';
@@ -103,9 +121,15 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
     type = 'FEED_DEBIT';
   } else if (
     raw.type &&
-    ['MILK_CREDIT', 'FEED_DEBIT', 'CASH_ADVANCE_DEBIT', 'BANK_PAYOUT', 'ADJUSTMENT'].includes(
-      raw.type
-    )
+    [
+      'MILK_CREDIT',
+      'FEED_DEBIT',
+      'FEED_RETURN_CREDIT',
+      'CASH_ADVANCE_DEBIT',
+      'BANK_PAYOUT',
+      'DAIRY_MILK_DEBIT',
+      'ADJUSTMENT',
+    ].includes(raw.type)
   ) {
     type = raw.type;
   }
@@ -131,9 +155,19 @@ export function normalizeBillStatement(raw: any): BillStatement {
     raw.grossMilkAmount ?? raw.grossAmount ?? raw.gross_milk_amount ?? 0
   );
   const feedDeductions = Number(
-    raw.feedDeductions ?? raw.deductionsAmount ?? raw.feed_purchases_debit ?? 0
+    raw.feedDeductions ?? raw.feed_purchases_debit ?? 0
   );
-  const otherDeductions = Number(raw.otherDeductions ?? 0);
+  const otherDeductions = Number(
+    raw.otherDeductions ??
+      raw.other_debits_amount ??
+      (raw.advances_debit !== undefined || raw.deductions_debit !== undefined
+        ? Number(raw.advances_debit ?? 0) + Number(raw.deductions_debit ?? 0)
+        : raw.feedDeductions === undefined &&
+          raw.feed_purchases_debit === undefined &&
+          raw.deductionsAmount !== undefined
+        ? raw.deductionsAmount
+        : 0)
+  );
   const netPayableAmount = Number(
     raw.netPayableAmount ??
       raw.net_payable_amount ??

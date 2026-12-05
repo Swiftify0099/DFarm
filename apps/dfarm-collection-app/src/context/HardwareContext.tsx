@@ -29,6 +29,8 @@ import {
   formatDateInTimeZone,
   normalizeRfidUid,
   resolveShiftInTimeZone,
+  type RfidLookupReason,
+  type RfidScanLookupOutcome,
 } from '@dfarm/shared-types'
 import { syncEngine } from '@/services/sync-engine'
 import { networkManager } from '@/services/network-manager'
@@ -103,6 +105,7 @@ interface HardwareContextType {
   updateFaceState: (updates: Partial<FaceRecognitionState>) => void
   selectManualCustomer: (customer: CustomerIdentity) => void
   resetFaceState: () => void
+  scanRfidDetailed: (cardUid: string) => Promise<RfidScanLookupOutcome & { customer?: CustomerIdentity | null; card?: DairyDebitCardSession | null }>
   simulateRfidScan: (cardUid: string) => Promise<CustomerIdentity | null>
   resetRfidState: () => void
   updateMeasurements: (
@@ -137,7 +140,14 @@ interface HardwareContextType {
     permittedCategories: MilkCategory[]
     rfidCardUid?: string
     faceEmbedding?: number[] | null
+    faceQualityScore?: number | null
     faceConsentAccepted: boolean
+    faceModelVersion?: string | null
+    bankAccountHolderName?: string | null
+    bankName?: string | null
+    bankIfscCode?: string | null
+    bankAccountNumber?: string | null
+    bankConsentAccepted?: boolean
     startCollectionImmediately?: boolean
   }) => Promise<CustomerIdentity>
   syncStatus: SyncEngineStatus
@@ -766,7 +776,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   )
 
   const handleResolvedRfidScan = useCallback(
-    async (rawUid: string): Promise<CustomerIdentity | null> => {
+    async (
+      rawUid: string
+    ): Promise<RfidScanLookupOutcome & { customer?: CustomerIdentity | null; card?: DairyDebitCardSession | null }> => {
       const normalizedUid = normalizeRfidUid(rawUid)
       setRfidErrorReason(null)
       setRfidErrorMessage(null)
@@ -781,33 +793,129 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const activeCenter = centerId || activeSession?.centerId || undefined
 
       if (!activeDairy || !normalizedUid) {
-        setRfidErrorReason('NOT_FOUND')
-        setRfidErrorMessage('Missing dairy context or invalid RFID card format.')
+        const msg = 'Missing dairy context or invalid RFID card format.'
+        setRfidErrorReason('INVALID_UID')
+        setRfidErrorMessage(msg)
         setRfidState({ status: 'UNASSIGNED_CARD', cardUid: rawUid, matchedCustomer: null })
-        return null
+        return { kind: 'INVALID_UID', reason: 'INVALID_UID', cardUid: rawUid, message: msg, source: 'CLIENT' }
       }
 
-      // Check local caches FIRST for instant offline responsiveness
-      const offlineDebitCard = await localDB
-        .lookupDairyDebitCardOffline(normalizedUid, activeDairy, activeCenter)
-        .catch(() => null)
-      if (offlineDebitCard) {
-        if (offlineDebitCard.status !== 'ACTIVE') {
-          setRfidErrorReason(`${offlineDebitCard.status}_CARD`)
-          setRfidErrorMessage(`Dairy Debit card ${normalizedUid} is ${offlineDebitCard.status}.`)
-          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
-          return null
+      let target: CustomerIdentity | null = null
+      let shouldCheckOfflineCache = !networkManager.isOnline()
+
+      // When backend is verified ONLINE, always validate authoritative server status FIRST
+      // so revoked/reassigned cards cached locally are never trusted blindly.
+      if (networkManager.isOnline()) {
+        const detailed = await customersApi.lookupRfidDetailed(normalizedUid, activeDairy, activeCenter)
+        if (detailed.kind === 'DAIRY_DEBIT') {
+          if (detailed.card.status !== 'ACTIVE') {
+            await localDB.updateDairyDebitCardStatus(activeDairy, normalizedUid, detailed.card.status).catch(() => {})
+            const reason = `${detailed.card.status}_CARD` as RfidLookupReason
+            const msg = `Dairy Debit card ${normalizedUid} is ${detailed.card.status}.`
+            setRfidErrorReason(reason)
+            setRfidErrorMessage(msg)
+            setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+            return { kind: 'INVALID_CARD', reason, cardUid: normalizedUid, message: msg, source: 'BACKEND' }
+          }
+          await localDB.upsertDairyDebitCardCache(detailed.card).catch(() => {})
+          collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
+          setManualCustomer(null)
+          setActiveDairyDebitCard(detailed.card)
+          setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
+          return {
+            kind: 'DAIRY_DEBIT_MATCH',
+            source: 'BACKEND',
+            card: {
+              ...detailed.card,
+              id: detailed.card.cardId,
+              organizationId: detailed.card.dairyId,
+              cardType: 'MIFARE_CLASSIC_1K',
+              assignedCenterId: detailed.card.centerId || null,
+              updatedAt: new Date().toISOString(),
+            },
+            cardEntity: detailed.card,
+          } as any
         }
-        collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
-        setManualCustomer(null)
-        setActiveDairyDebitCard(offlineDebitCard)
-        setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
-        return null
+
+        if (detailed.kind === 'FARMER') {
+          target = detailed.customer
+        } else if (detailed.kind === 'ERROR') {
+          if (detailed.isNetworkOrServer) {
+            // Backend became temporarily unreachable mid-lookup -> allow offline cache fallback cleanly
+            shouldCheckOfflineCache = true
+          } else {
+            // Authoritative backend rejection (REVOKED, BLOCKED, LOST, CENTER_MISMATCH, UNASSIGNED, CUSTOMER_SUSPENDED)
+            if (['REVOKED', 'REVOKED_CARD', 'BLOCKED', 'BLOCKED_CARD', 'LOST', 'LOST_CARD'].includes(detailed.reason)) {
+              const st = detailed.reason.startsWith('REVOKED')
+                ? 'REVOKED'
+                : detailed.reason.startsWith('BLOCKED')
+                ? 'BLOCKED'
+                : 'LOST'
+              await localDB.updateDairyDebitCardStatus(activeDairy, normalizedUid, st).catch(() => {})
+            }
+            const reasonCode = detailed.reason as any
+            setRfidErrorReason(detailed.reason)
+            setRfidErrorMessage(detailed.message)
+            setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+            return {
+              kind: detailed.reason === 'CENTER_MISMATCH' ? 'CENTER_MISMATCH' : detailed.reason === 'NOT_FOUND' ? 'NOT_FOUND' : 'INVALID_CARD',
+              reason: reasonCode,
+              cardUid: normalizedUid,
+              message: detailed.message,
+              source: 'BACKEND',
+            }
+          }
+        }
       }
 
-      let target: CustomerIdentity | null = await localDB
-        .getCustomerByRfid(normalizedUid, activeDairy, activeCenter, { isDairyWideAuthorized: false })
-        .catch(() => null)
+      if (shouldCheckOfflineCache) {
+        const offlineDebitLookup = await localDB
+          .lookupDairyDebitCardOfflineDetailed(normalizedUid, activeDairy, activeCenter)
+          .catch(() => ({ card: null, centerMismatch: false }))
+
+        if (offlineDebitLookup.centerMismatch && offlineDebitLookup.card) {
+          const msg = `Dairy debit card ${normalizedUid} is assigned to another collection center.`
+          setRfidErrorReason('CENTER_MISMATCH')
+          setRfidErrorMessage(msg)
+          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+          return { kind: 'CENTER_MISMATCH', reason: 'CENTER_MISMATCH', cardUid: normalizedUid, message: msg, source: 'LOCAL_CACHE' }
+        }
+
+        const offlineDebitCard = offlineDebitLookup.card
+        if (offlineDebitCard) {
+          if (offlineDebitCard.status !== 'ACTIVE') {
+            const reason = `${offlineDebitCard.status}_CARD` as any
+            const msg = `Dairy Debit card ${normalizedUid} is ${offlineDebitCard.status}.`
+            setRfidErrorReason(reason)
+            setRfidErrorMessage(msg)
+            setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
+            return { kind: 'INVALID_CARD', reason, cardUid: normalizedUid, message: msg, source: 'LOCAL_CACHE' }
+          }
+          collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
+          setManualCustomer(null)
+          setActiveDairyDebitCard(offlineDebitCard)
+          setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
+          return {
+            kind: 'DAIRY_DEBIT_MATCH',
+            source: 'LOCAL_CACHE',
+            card: {
+              ...offlineDebitCard,
+              id: offlineDebitCard.cardId,
+              organizationId: offlineDebitCard.dairyId,
+              cardType: 'MIFARE_CLASSIC_1K',
+              assignedCenterId: offlineDebitCard.centerId || null,
+              updatedAt: new Date().toISOString(),
+            },
+            cardEntity: offlineDebitCard,
+          } as any
+        }
+
+        if (!target) {
+          target = await localDB
+            .getCustomerByRfid(normalizedUid, activeDairy, activeCenter, { isDairyWideAuthorized: false })
+            .catch(() => null)
+        }
+      }
 
       if (!target) {
         // Also search local provisional registrations
@@ -822,42 +930,27 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ) || null
       }
 
-      if (!target && navigator.onLine) {
-        const detailed = await customersApi.lookupRfidDetailed(normalizedUid, activeDairy, activeCenter)
-        if (detailed.kind === 'DAIRY_DEBIT') {
-          collectionStateMachine.cancelCollection('Switched to Dairy Milk Debit Card')
-          setManualCustomer(null)
-          setActiveDairyDebitCard(detailed.card)
-          setRfidState({ status: 'MATCHED', cardUid: normalizedUid, matchedCustomer: null })
-          return null
-        }
-        if (detailed.kind === 'ERROR') {
-          setRfidErrorReason(detailed.reason)
-          setRfidErrorMessage(detailed.message)
-          setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
-          return null
-        }
-        target = detailed.customer
-      }
-
       if (target) {
         if (target.status === 'SUSPENDED') {
+          const msg = `Farmer ${target.fullName} (${target.farmerCode || target.customerCode}) is SUSPENDED.`
           setRfidErrorReason('CUSTOMER_SUSPENDED')
-          setRfidErrorMessage(`Farmer ${target.fullName} (${target.farmerCode || target.customerCode}) is SUSPENDED.`)
+          setRfidErrorMessage(msg)
           setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
-          return null
+          return { kind: 'INVALID_CARD', reason: 'CUSTOMER_SUSPENDED', cardUid: normalizedUid, message: msg, source: shouldCheckOfflineCache ? 'LOCAL_CACHE' : 'BACKEND' }
         }
         if (target.dairyId && target.dairyId.toLowerCase() !== activeDairy.toLowerCase()) {
+          const msg = 'Cross-dairy RFID match blocked.'
           setRfidErrorReason('NOT_FOUND')
-          setRfidErrorMessage('Cross-dairy RFID match blocked.')
+          setRfidErrorMessage(msg)
           setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
-          return null
+          return { kind: 'NOT_FOUND', reason: 'NOT_FOUND', cardUid: normalizedUid, message: msg, source: 'CLIENT' }
         }
         if (activeCenter && (!target.centerId || target.centerId.toLowerCase() !== activeCenter.toLowerCase())) {
+          const msg = `Farmer ${target.fullName} belongs to another collection center.`
           setRfidErrorReason('CENTER_MISMATCH')
-          setRfidErrorMessage(`Farmer ${target.fullName} belongs to another collection center.`)
+          setRfidErrorMessage(msg)
           setRfidState({ status: 'UNASSIGNED_CARD', cardUid: normalizedUid, matchedCustomer: null })
-          return null
+          return { kind: 'CENTER_MISMATCH', reason: 'CENTER_MISMATCH', cardUid: normalizedUid, message: msg, source: shouldCheckOfflineCache ? 'LOCAL_CACHE' : 'BACKEND' }
         }
 
         setActiveDairyDebitCard(null)
@@ -873,17 +966,32 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             milkCategory: target!.preferredCategory,
           }))
         }
-        return target
+        return {
+          kind: 'FARMER_MATCH',
+          source: shouldCheckOfflineCache ? 'LOCAL_CACHE' : 'BACKEND',
+          cardUid: normalizedUid,
+          customerId: target.id,
+          farmerCode: target.farmerCode || target.customerCode || '',
+          fullName: target.fullName,
+          customer: target,
+        }
       }
 
+      const notFoundMsg = `RFID card ${normalizedUid} is unassigned or not found for this center.`
       setRfidErrorReason('UNASSIGNED')
-      setRfidErrorMessage(`RFID card ${normalizedUid} is unassigned or not found for this center.`)
+      setRfidErrorMessage(notFoundMsg)
       setRfidState({
         status: 'UNASSIGNED_CARD',
         cardUid: normalizedUid,
         matchedCustomer: null,
       })
-      return null
+      return {
+        kind: 'NOT_FOUND',
+        reason: 'UNASSIGNED',
+        cardUid: normalizedUid,
+        message: notFoundMsg,
+        source: shouldCheckOfflineCache ? 'LOCAL_CACHE' : 'BACKEND',
+      }
     },
     [activeSession?.dairyId, activeSession?.centerId]
   )
@@ -926,32 +1034,20 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshOfflineCount()
     })
 
+    const unsubSyncCompleted = syncEngine.subscribeSyncCompleted(() => {
+      refreshRateCharts()
+      refreshCustomersAndTemplates()
+      refreshSession()
+      refreshOfflineCount()
+      checkStorageQuota()
+    })
+
     const unsubNetwork = networkManager.subscribeStatus((newNetStatus) => {
       setNetworkStatus(newNetStatus)
       setIsNetworkOnline(newNetStatus === 'ONLINE')
       refreshDevices()
     })
 
-    const unsubRestored = networkManager.subscribeRestored(() => {
-      syncEngine.triggerSync().catch((err) => console.warn('[HardwareContext] Auto sync on restore failed:', err))
-      refreshRateCharts()
-      refreshCustomersAndTemplates()
-      refreshSession()
-      checkStorageQuota()
-    })
-
-    const handleOnline = () => {
-      setIsNetworkOnline(true)
-      refreshDevices()
-      refreshRateCharts()
-      refreshCustomersAndTemplates()
-      refreshSession()
-      checkStorageQuota()
-    }
-    const handleOffline = () => {
-      setIsNetworkOnline(false)
-      refreshDevices()
-    }
     const handleAuthChanged = () => {
       const { token, dairyId, deviceId } = getStoredOperatorAuth()
       if (!token || !dairyId || !deviceId) {
@@ -970,9 +1066,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         .catch((err) => console.warn('[HardwareContext] Post-auth sync resume failed:', err))
     }
 
-    window.addEventListener('online', handleOnline)
-    window.addEventListener('offline', handleOffline)
     window.addEventListener('dfarm:operator-auth-changed', handleAuthChanged)
+
+    const cleanup = () => {
+      unsubSync()
+      unsubSyncCompleted()
+      unsubNetwork()
+      window.removeEventListener('dfarm:operator-auth-changed', handleAuthChanged)
+    }
 
     rfidReaderDriver.startKeyboardListener()
     refreshDevices()
@@ -1036,14 +1137,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubRfid()
       unsubScale()
       unsubAnalyzer()
-      unsubSync()
-      unsubNetwork()
-      unsubRestored()
+      cleanup()
       syncEngine.destroy()
       networkManager.destroy()
-      window.removeEventListener('online', handleOnline)
-      window.removeEventListener('offline', handleOffline)
-      window.removeEventListener('dfarm:operator-auth-changed', handleAuthChanged)
     }
   }, [
     refreshDevices,
@@ -1070,8 +1166,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }))
   }
 
+  const scanRfidDetailed = handleResolvedRfidScan
+
   const simulateRfidScan = async (cardUid: string): Promise<CustomerIdentity | null> => {
-    return handleResolvedRfidScan(cardUid)
+    const res = await handleResolvedRfidScan(cardUid)
+    return res.kind === 'FARMER_MATCH' ? (res.customer || null) : null
   }
 
   const resetRfidState = () => {
@@ -1211,7 +1310,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       permittedCategories: MilkCategory[]
       rfidCardUid?: string
       faceEmbedding?: number[] | null
+      faceQualityScore?: number | null
       faceConsentAccepted: boolean
+      faceModelVersion?: string | null
+      bankAccountHolderName?: string | null
+      bankName?: string | null
+      bankIfscCode?: string | null
+      bankAccountNumber?: string | null
+      bankConsentAccepted?: boolean
       startCollectionImmediately?: boolean
     }): Promise<CustomerIdentity> => {
       const { dairyId, centerId } = getStoredOperatorAuth()
@@ -1230,6 +1336,36 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const normalizedRfid = input.rfidCardUid ? normalizeRfidUid(input.rfidCardUid) : null
       const nowIso = new Date().toISOString()
 
+      const hasValidEmbedding =
+        input.faceConsentAccepted &&
+        Array.isArray(input.faceEmbedding) &&
+        input.faceEmbedding.length === 128 &&
+        input.faceEmbedding.every((v) => Number.isFinite(v))
+
+      // Encrypt beneficiary bank account number cleanly via non-extractable WebCrypto AES-GCM key
+      let bankAccountNumberEncrypted: string | null = null
+      let bankAccountMask: string | null = null
+      const rawBankAcct = input.bankAccountNumber?.trim() || ''
+      if (rawBankAcct) {
+        if (!/^[0-9]{9,18}$/.test(rawBankAcct) || /^0+$/.test(rawBankAcct)) {
+          throw new Error('Bank account number must be 9-18 numeric digits (non-zero).')
+        }
+        const cleanIfsc = (input.bankIfscCode || '').trim().toUpperCase()
+        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+          throw new Error('Valid 11-character IFSC code is required (e.g. SBIN0001234).')
+        }
+        if (!input.bankConsentAccepted) {
+          throw new Error('Beneficiary bank details consent must be confirmed.')
+        }
+        bankAccountNumberEncrypted = await biometricKeystore.encryptSensitiveText({
+          text: rawBankAcct,
+          dairyId: effectiveDairyId,
+          centerId: effectiveCenterId,
+          customerId: provisionalClientUuid,
+        })
+        bankAccountMask = `XXXX-XXXX-${rawBankAcct.slice(-4)}`
+      }
+
       const record: ProvisionalCustomerLocalRecord = {
         provisionalClientUuid,
         idempotencyKey: `PROV-REG-${provisionalClientUuid}`,
@@ -1242,11 +1378,19 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         permittedCategories: input.permittedCategories.length > 0 ? input.permittedCategories : ['COW'],
         preferredCategory: input.permittedCategories[0] || 'COW',
         rfidCardUid: normalizedRfid,
-        faceEmbedding: input.faceConsentAccepted ? input.faceEmbedding || null : null,
-        faceConsentAccepted: input.faceConsentAccepted,
-        faceConsentCapturedAt: input.faceConsentAccepted ? nowIso : null,
-        faceModelVersion: input.faceConsentAccepted && input.faceEmbedding ? 'sface_int8_2021dec' : null,
+        faceEmbedding: hasValidEmbedding ? input.faceEmbedding! : null,
+        faceQualityScore: hasValidEmbedding ? (input.faceQualityScore ?? null) : null,
+        faceConsentAccepted: Boolean(input.faceConsentAccepted),
+        faceConsentCapturedAt: hasValidEmbedding ? nowIso : null,
+        faceModelVersion: hasValidEmbedding ? (input.faceModelVersion || 'sface_int8_2021dec') : null,
+        bankAccountHolderName: rawBankAcct ? (input.bankAccountHolderName?.trim() || input.fullName.trim()) : null,
+        bankName: rawBankAcct ? (input.bankName?.trim() || null) : null,
+        bankIfscCode: rawBankAcct ? (input.bankIfscCode?.trim().toUpperCase() || null) : null,
+        bankAccountNumberEncrypted,
+        bankAccountMask,
+        bankConsentAccepted: Boolean(rawBankAcct && input.bankConsentAccepted),
         reconciliationStatus: 'PENDING_SERVER_RECONCILIATION',
+        approvalStatus: null,
         resolvedCustomerId: null,
         resolvedFarmerCode: null,
         conflictReason: null,
@@ -1368,7 +1512,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         startCollectionAttempt,
         commitCollectionAttempt,
         cancelCollectionAttempt,
-        setNetworkOnline: setIsNetworkOnline,
+        setNetworkOnline: (online: boolean) => {
+          networkManager.setSimulatedOffline(!online)
+        },
         refreshDevices,
         refreshSession,
         openSession,
@@ -1379,6 +1525,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateFaceState,
         selectManualCustomer,
         resetFaceState,
+        scanRfidDetailed,
         simulateRfidScan,
         resetRfidState,
         updateMeasurements,

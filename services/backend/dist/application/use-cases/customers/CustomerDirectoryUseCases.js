@@ -6,6 +6,7 @@ import { PhoneNumber, RfidUid } from '../../../domain/value-objects/index.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
+import { resolveBeneficiaryBankMask } from '../../../modules/payments/beneficiary-bank-account.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAFF_ROLES = new Set([
     'SUPER_ADMIN',
@@ -449,10 +450,19 @@ export class GetPendingCustomerRegistrationsUseCase {
                 permittedCategories: c.permittedCategories,
                 bankDetails: c.bankDetails?.accountNumber || c.bankDetails?.accountNumberMask
                     ? {
-                        accountNumber: c.bankDetails.accountNumber || c.bankDetails.accountNumberMask,
-                        accountNumberMask: c.bankDetails.accountNumberMask,
+                        accountNumber: resolveBeneficiaryBankMask({
+                            storedMask: c.bankDetails.accountNumberMask,
+                            storedAccount: c.bankDetails.accountNumber,
+                            allowDecryptFallback: true,
+                        }) || 'PROTECTED',
+                        accountNumberMask: resolveBeneficiaryBankMask({
+                            storedMask: c.bankDetails.accountNumberMask,
+                            storedAccount: c.bankDetails.accountNumber,
+                            allowDecryptFallback: true,
+                        }),
                         bankName: c.bankDetails.bankName || null,
                         ifscCode: c.bankDetails.ifscCode || null,
+                        accountHolderName: c.bankDetails.accountHolderName || null,
                     }
                     : undefined,
                 faceCapture: persistedFace,
@@ -508,6 +518,9 @@ export class ApproveCustomerRegistrationUseCase {
         // Activate face enrollment in tenant database if present
         try {
             await tenantDb.query(`UPDATE face_enrollments SET status = 'ACTIVE' WHERE customer_id = $1;`, [customer.id]);
+            await tenantDb.query(`UPDATE customer_offline_reconciliations
+         SET approval_status = 'APPROVED', approved_by = $2, approved_at = NOW()
+         WHERE organization_id = $1 AND resolved_customer_id = $3;`, [customer.organizationId, actorId || null, customer.id]);
             await recordCustomerStatusHistory(tenantDb, {
                 customerId: customer.id,
                 organizationId: customer.organizationId,
@@ -543,6 +556,9 @@ export class RejectCustomerRegistrationUseCase {
         customer.rejectRegistration(reason.trim());
         await this.customerRepo.save(customer, saveOptions);
         try {
+            await tenantDb.query(`UPDATE customer_offline_reconciliations
+         SET approval_status = 'REJECTED', approved_by = $2, approved_at = NOW()
+         WHERE organization_id = $1 AND resolved_customer_id = $3;`, [customer.organizationId, actorId || null, customer.id]);
             await recordCustomerStatusHistory(tenantDb, {
                 customerId: customer.id,
                 organizationId: customer.organizationId,

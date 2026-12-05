@@ -29,13 +29,14 @@ export interface FeedProduct {
   baseUnit: FeedProductUnit;
   packSize: number;
   packUnit: string;
-  defaultPurchasePrice: number;
+  defaultPurchasePrice: number | null;
   sellingPrice: number;
   taxRatePercent: number;
   hsnCode?: string | null;
   status: 'ACTIVE' | 'INACTIVE' | 'DISCONTINUED';
   minimumStockLevel: number;
   weightedAvgCost: number;
+  costBasisKnown?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -226,5 +227,51 @@ export interface InventoryAdjustment {
   stockMovementId?: string | null;
   idempotencyKey: string;
   adjustedAt: string;
+}
+
+export interface FeedFinancialSummaryDTO {
+  organizationId: string;
+  centerId?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
+  totalPurchaseSpend: number;
+  totalPurchaseTax: number;
+  totalSupplierPaid: number;
+  supplierPayablesPending: number;
+  closingInventoryValuation: number;
+  totalStockUnits: number;
+  totalSalesRevenue: number;
+  creditSalesRevenue: number;
+  cashSalesRevenue: number;
+  onlineSalesRevenue: number;
+  realizedCogs: number;
+  grossProfit: number;
+  grossMarginPercent: number | null;
+  unknownCostSalesCount: number;
+  customerFeedOutstanding: number;
+  cashReceiptsCollected: number;
+  onlineReceiptsCollected: number;
+  customerRepaymentsCash: number;
+  customerRepaymentsOnline: number;
+  cashPaidToSuppliers: number;
+  onlinePaidToSuppliers: number;
+  feedCashBalance: number;
+  feedBankBalance: number;
+  availableFeedBalance: number;
+  returnedCreditAmount: number;
+  returnedCashRefundAmount: number;
+}
+
+export interface FeedCustomerOutstandingDTO {
+  customerId: string;
+  farmerCode: string;
+  customerName: string;
+  totalCreditPurchases: number;
+  totalReturnsCredited: number;
+  totalRepaid: number;
+  feedOutstandingBalance: number;
+  lastPurchaseAt?: string | null;
+  salesCount: number;
+  ageDays: number;
 }
 

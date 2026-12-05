@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import fs from 'node:fs'
+import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'url'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -44,6 +45,38 @@ function onnxWasmMiddlewarePlugin(): Plugin {
   }
 }
 
+function resolveBuildMetadata() {
+  const pkgPath = path.resolve(__dirname, './package.json')
+  let appVersion = '1.0.0'
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'))
+    if (pkg?.version && pkg.version !== '0.0.0') {
+      appVersion = String(pkg.version)
+    }
+  } catch {
+    // Keep default 1.0.0
+  }
+
+  let gitSha = process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || 'local'
+  if (gitSha === 'local') {
+    try {
+      gitSha = execSync('git rev-parse --short HEAD', { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString()
+        .trim()
+    } catch {
+      gitSha = 'unknown'
+    }
+  } else {
+    gitSha = String(gitSha).slice(0, 8)
+  }
+
+  const buildTimestamp = new Date().toISOString()
+  const buildVersion = `v${appVersion}.${Date.now().toString(36)}`
+  return { appVersion, buildVersion, buildTimestamp, gitSha }
+}
+
+const DFARM_BUILD_META = resolveBuildMetadata()
+
 function dfarmPwaPlugin(): Plugin {
   return {
     name: 'dfarm-pwa-builder',
@@ -52,14 +85,44 @@ function dfarmPwaPlugin(): Plugin {
       const distIndex = path.resolve(distDir, 'index.html')
       const dist200 = path.resolve(distDir, '200.html')
       const distSw = path.resolve(distDir, 'sw.js')
+      const distVersionJson = path.resolve(distDir, 'version.json')
       const assetsDir = path.resolve(distDir, 'assets')
 
-      // 1. Cloudflare Pages SPA 200.html fallback
+      const meta = DFARM_BUILD_META
+
+      // 1. Inject non-secret build/version metadata <meta> tags into index.html BEFORE copying 200.html
       if (fs.existsSync(distIndex)) {
+        let html = fs.readFileSync(distIndex, 'utf-8')
+        const metaTags = [
+          `<meta name="dfarm-app-version" content="${meta.appVersion}" />`,
+          `<meta name="dfarm-build-version" content="${meta.buildVersion}" />`,
+          `<meta name="dfarm-build-timestamp" content="${meta.buildTimestamp}" />`,
+          `<meta name="dfarm-git-sha" content="${meta.gitSha}" />`,
+        ].join('\n    ')
+        if (!html.includes('name="dfarm-build-version"')) {
+          html = html.replace('</head>', `    ${metaTags}\n  </head>`)
+          fs.writeFileSync(distIndex, html, 'utf-8')
+        }
         fs.copyFileSync(distIndex, dist200)
       }
 
-      // 2. Precache Asset Discovery & Service Worker Injection
+      // 2. Write static /version.json for diagnostic inspection (no secrets/user data)
+      fs.writeFileSync(
+        distVersionJson,
+        JSON.stringify(
+          {
+            appVersion: meta.appVersion,
+            buildVersion: meta.buildVersion,
+            buildTimestamp: meta.buildTimestamp,
+            gitSha: meta.gitSha,
+          },
+          null,
+          2
+        ),
+        'utf-8'
+      )
+
+      // 3. Precache Asset Discovery & Service Worker Injection
       if (fs.existsSync(distSw) && fs.existsSync(assetsDir)) {
         const files = fs.readdirSync(assetsDir)
         // Only precache core JS and CSS chunks (EXCLUDE large wasm, onnx, map)
@@ -67,11 +130,22 @@ function dfarmPwaPlugin(): Plugin {
           .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.endsWith('.map'))
           .map((f) => `/assets/${f}`)
 
-        const buildVersion = `v1.0.${Date.now().toString(36)}`
         let swContent = fs.readFileSync(distSw, 'utf-8')
         swContent = swContent.replace(
           "const BUILD_VERSION = '__DFARM_BUILD_VERSION__';",
-          `const BUILD_VERSION = '${buildVersion}';`
+          `const BUILD_VERSION = '${meta.buildVersion}';`
+        )
+        swContent = swContent.replace(
+          "const APP_VERSION = '__DFARM_APP_VERSION__';",
+          `const APP_VERSION = '${meta.appVersion}';`
+        )
+        swContent = swContent.replace(
+          "const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';",
+          `const BUILD_TIMESTAMP = '${meta.buildTimestamp}';`
+        )
+        swContent = swContent.replace(
+          "const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';",
+          `const BUILD_GIT_SHA = '${meta.gitSha}';`
         )
         swContent = swContent.replace(
           'const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;',
@@ -83,9 +157,23 @@ function dfarmPwaPlugin(): Plugin {
   }
 }
 
+const rootReactDir = path.resolve(__dirname, '../../node_modules/react')
+const localReactDir = path.resolve(__dirname, './node_modules/react')
+const resolvedReactDir = fs.existsSync(rootReactDir) ? rootReactDir : localReactDir
+
+const rootReactDomDir = path.resolve(__dirname, '../../node_modules/react-dom')
+const localReactDomDir = path.resolve(__dirname, './node_modules/react-dom')
+const resolvedReactDomDir = fs.existsSync(rootReactDomDir) ? rootReactDomDir : localReactDomDir
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [onnxWasmMiddlewarePlugin(), dfarmPwaPlugin(), react(), tailwindcss()],
+  define: {
+    __DFARM_APP_VERSION__: JSON.stringify(DFARM_BUILD_META.appVersion),
+    __DFARM_BUILD_VERSION__: JSON.stringify(DFARM_BUILD_META.buildVersion),
+    __DFARM_BUILD_TIMESTAMP__: JSON.stringify(DFARM_BUILD_META.buildTimestamp),
+    __DFARM_GIT_SHA__: JSON.stringify(DFARM_BUILD_META.gitSha),
+  },
   assetsInclude: ['**/*.onnx'],
   server: {
     port: 5175,
@@ -102,9 +190,13 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+      { find: /^react$/, replacement: resolvedReactDir },
+      { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
+      { find: /^react-dom$/, replacement: resolvedReactDomDir },
+      { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
+    ],
     // Force a single React instance across the monorepo.
     // Without this, Vite pre-bundles @tanstack/react-query against the root
     // node_modules/react while the app bundle uses the local react copy,

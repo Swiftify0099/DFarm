@@ -133,6 +133,9 @@ export var LedgerTransactionType;
     LedgerTransactionType["COLLECTION_REVERSAL_DEBIT"] = "COLLECTION_REVERSAL_DEBIT";
     LedgerTransactionType["OPENING_BALANCE_DEBIT"] = "OPENING_BALANCE_DEBIT";
     LedgerTransactionType["DAIRY_MILK_SALE_DEBIT"] = "DAIRY_MILK_SALE_DEBIT";
+    LedgerTransactionType["CUSTOMER_RECEIPT_CREDIT"] = "CUSTOMER_RECEIPT_CREDIT";
+    LedgerTransactionType["PAYOUT_REVERSAL_CREDIT"] = "PAYOUT_REVERSAL_CREDIT";
+    LedgerTransactionType["RECEIPT_REVERSAL_DEBIT"] = "RECEIPT_REVERSAL_DEBIT";
 })(LedgerTransactionType || (LedgerTransactionType = {}));
 export var LedgerDirection;
 (function (LedgerDirection) {
@@ -207,7 +210,9 @@ export var FeedSaleStatus;
 export var FeedPaymentMode;
 (function (FeedPaymentMode) {
     FeedPaymentMode["CREDIT"] = "CREDIT";
+    FeedPaymentMode["LEDGER_DEBIT"] = "LEDGER_DEBIT";
     FeedPaymentMode["CASH"] = "CASH";
+    FeedPaymentMode["ONLINE"] = "ONLINE";
 })(FeedPaymentMode || (FeedPaymentMode = {}));
 export var ReturnStockCondition;
 (function (ReturnStockCondition) {

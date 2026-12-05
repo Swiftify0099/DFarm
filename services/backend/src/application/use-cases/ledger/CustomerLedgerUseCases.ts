@@ -52,6 +52,11 @@ export class GetCustomerBillsUseCase {
         COALESCE(bp.end_date, mb.created_at) as billing_period_end,
         mb.total_milk_weight as total_liters,
         mb.gross_milk_amount as gross_amount,
+        COALESCE(mb.feed_purchases_debit, 0.00) as feed_purchases_debit,
+        COALESCE(mb.advances_debit, 0.00) as advances_debit,
+        COALESCE(mb.deductions_debit, 0.00) as deductions_debit,
+        COALESCE(mb.other_debits_amount, 0.00) as other_debits_amount,
+        COALESCE(mb.settled_payouts_amount, 0.00) as settled_payouts_amount,
         mb.total_debits as deductions_amount,
         mb.net_payable_amount,
         mb.bill_status as status,
@@ -68,33 +73,47 @@ export class GetCustomerBillsUseCase {
     const client = await tenantDbManager.getStrictTenantDb(cleanOrgId);
     const result = await client.query(sql, [customerId, limit, cleanOrgId]);
 
-    return result.rows.map((row: any) => ({
-      id: row.id,
-      billId: row.id,
-      billNumber: row.bill_number,
-      cycleStartDate: row.billing_period_start instanceof Date
-        ? row.billing_period_start.toISOString().split('T')[0]
-        : String(row.billing_period_start),
-      cycleEndDate: row.billing_period_end instanceof Date
-        ? row.billing_period_end.toISOString().split('T')[0]
-        : String(row.billing_period_end),
-      periodStart: row.billing_period_start instanceof Date
-        ? row.billing_period_start.toISOString().split('T')[0]
-        : String(row.billing_period_start),
-      periodEnd: row.billing_period_end instanceof Date
-        ? row.billing_period_end.toISOString().split('T')[0]
-        : String(row.billing_period_end),
-      cycleLabel: `Billing Period (${row.bill_number})`,
-      totalLiters: Number(row.total_liters),
-      grossAmount: Number(row.gross_amount),
-      grossMilkAmount: Number(row.gross_amount),
-      deductionsAmount: Number(row.deductions_amount),
-      feedDeductions: Number(row.deductions_amount),
-      otherDeductions: 0,
-      netPayableAmount: Number(row.net_payable_amount),
-      status: row.status === 'PAID' ? 'DISBURSED' : (row.status || 'PENDING'),
-      paidAt: row.paid_at?.toISOString?.() || row.paid_at,
-      disbursedDate: row.paid_at ? new Date(row.paid_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : undefined,
-    }));
+    return result.rows.map((row: any) => {
+      const feedDeductions = Number(row.feed_purchases_debit ?? 0);
+      const itemizedOther =
+        Number(row.advances_debit ?? 0) +
+        Number(row.deductions_debit ?? 0) +
+        Number(row.other_debits_amount ?? 0);
+      const totalDeductions = Number(row.deductions_amount ?? 0);
+      const otherDeductions =
+        itemizedOther > 0
+          ? Number(itemizedOther.toFixed(2))
+          : Math.max(0, Number((totalDeductions - feedDeductions).toFixed(2)));
+      return {
+        id: row.id,
+        billId: row.id,
+        billNumber: row.bill_number,
+        cycleStartDate: row.billing_period_start instanceof Date
+          ? row.billing_period_start.toISOString().split('T')[0]
+          : String(row.billing_period_start),
+        cycleEndDate: row.billing_period_end instanceof Date
+          ? row.billing_period_end.toISOString().split('T')[0]
+          : String(row.billing_period_end),
+        periodStart: row.billing_period_start instanceof Date
+          ? row.billing_period_start.toISOString().split('T')[0]
+          : String(row.billing_period_start),
+        periodEnd: row.billing_period_end instanceof Date
+          ? row.billing_period_end.toISOString().split('T')[0]
+          : String(row.billing_period_end),
+        cycleLabel: `Billing Period (${row.bill_number})`,
+        totalLiters: Number(row.total_liters),
+        grossAmount: Number(row.gross_amount),
+        grossMilkAmount: Number(row.gross_amount),
+        deductionsAmount: totalDeductions,
+        feedDeductions,
+        otherDeductions,
+        advancesDeduction: Number(row.advances_debit ?? 0),
+        settledPayoutsAmount: Number(row.settled_payouts_amount ?? 0),
+        netPayableAmount: Number(row.net_payable_amount),
+        status: row.status === 'PAID' ? 'DISBURSED' : (row.status || 'PENDING'),
+        paidAt: row.paid_at?.toISOString?.() || row.paid_at,
+        disbursedDate: row.paid_at ? new Date(row.paid_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : undefined,
+      };
+    });
   }
 }

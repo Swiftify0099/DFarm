@@ -500,8 +500,13 @@ export class PostgresLedgerRepository implements ILedgerRepository {
         cla.organization_id,
         cla.current_balance,
         cla.updated_at,
-        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' THEN lt.amount ELSE 0 END), 0.00) AS total_milk_earnings,
-        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_deductions
+        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type NOT IN ('FEED_RETURN_CREDIT', 'FEED_REPAYMENT_CREDIT') THEN lt.amount ELSE 0 END), 0.00) AS total_milk_earnings,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_deductions,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type = 'FEED_PURCHASE_DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_feed_debits_gross,
+        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type IN ('FEED_RETURN_CREDIT', 'FEED_REPAYMENT_CREDIT') THEN lt.amount ELSE 0 END), 0.00) AS total_feed_credits,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT') THEN lt.amount ELSE 0 END), 0.00) AS total_advances,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT') THEN lt.amount ELSE 0 END), 0.00) AS total_payouts,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type = 'DAIRY_MILK_SALE_DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_dairy_milk_debits
       FROM customer_ledger_accounts cla
       JOIN customers c ON c.id = cla.customer_id
       LEFT JOIN ledger_transactions lt ON lt.customer_id = cla.customer_id AND lt.organization_id = cla.organization_id
@@ -513,13 +518,23 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     const result = await this.queryTenant(tenantDb, orgId, sql, [accountId.trim(), orgId]);
     if (result.rows.length === 0) return null;
     const row = result.rows[0]!;
+    const totalDeductions = Number(row.total_deductions || 0);
+    const totalFeedDebitsGross = Number(row.total_feed_debits_gross || 0);
+    const totalFeedCredits = Number(row.total_feed_credits || 0);
+    const totalFeedDebits = Math.max(0, Number((totalFeedDebitsGross - totalFeedCredits).toFixed(2)));
+    const totalOtherDeductions = Math.max(0, Number((totalDeductions - totalFeedDebitsGross).toFixed(2)));
     return new CustomerLedgerAccount({
       id: row.id,
       customerId: row.customer_id,
       organizationId: row.organization_id,
       currentBalance: Number(row.current_balance || 0),
       totalMilkEarnings: Number(row.total_milk_earnings || 0),
-      totalDeductions: Number(row.total_deductions || 0),
+      totalDeductions,
+      totalFeedDebits,
+      totalOtherDeductions,
+      totalAdvances: Number(row.total_advances || 0),
+      totalPayouts: Number(row.total_payouts || 0),
+      totalDairyMilkDebits: Number(row.total_dairy_milk_debits || 0),
       lastUpdated: row.updated_at?.toISOString?.() || String(row.updated_at),
     });
   }
@@ -538,8 +553,13 @@ export class PostgresLedgerRepository implements ILedgerRepository {
         cla.organization_id,
         cla.current_balance,
         cla.updated_at,
-        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' THEN lt.amount ELSE 0 END), 0.00) AS total_milk_earnings,
-        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_deductions
+        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type NOT IN ('FEED_RETURN_CREDIT', 'FEED_REPAYMENT_CREDIT') THEN lt.amount ELSE 0 END), 0.00) AS total_milk_earnings,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_deductions,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type = 'FEED_PURCHASE_DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_feed_debits_gross,
+        COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type IN ('FEED_RETURN_CREDIT', 'FEED_REPAYMENT_CREDIT') THEN lt.amount ELSE 0 END), 0.00) AS total_feed_credits,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type IN ('ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT') THEN lt.amount ELSE 0 END), 0.00) AS total_advances,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT') THEN lt.amount ELSE 0 END), 0.00) AS total_payouts,
+        COALESCE(SUM(CASE WHEN lt.direction = 'DEBIT' AND lt.transaction_type = 'DAIRY_MILK_SALE_DEBIT' THEN lt.amount ELSE 0 END), 0.00) AS total_dairy_milk_debits
       FROM customer_ledger_accounts cla
       JOIN customers c ON c.id = cla.customer_id
       LEFT JOIN ledger_transactions lt ON lt.customer_id = cla.customer_id AND lt.organization_id = cla.organization_id
@@ -553,13 +573,23 @@ export class PostgresLedgerRepository implements ILedgerRepository {
     const result = await this.queryTenant(tenantDb, orgId, accountSql, [cleanCustomerId, orgId]);
     if (result.rows.length > 0) {
       const row = result.rows[0]!;
+      const totalDeductions = Number(row.total_deductions || 0);
+      const totalFeedDebitsGross = Number(row.total_feed_debits_gross || 0);
+      const totalFeedCredits = Number(row.total_feed_credits || 0);
+      const totalFeedDebits = Math.max(0, Number((totalFeedDebitsGross - totalFeedCredits).toFixed(2)));
+      const totalOtherDeductions = Math.max(0, Number((totalDeductions - totalFeedDebitsGross).toFixed(2)));
       return new CustomerLedgerAccount({
         id: row.id,
         customerId: row.customer_id,
         organizationId: row.organization_id,
         currentBalance: Number(row.current_balance || 0),
         totalMilkEarnings: Number(row.total_milk_earnings || 0),
-        totalDeductions: Number(row.total_deductions || 0),
+        totalDeductions,
+        totalFeedDebits,
+        totalOtherDeductions,
+        totalAdvances: Number(row.total_advances || 0),
+        totalPayouts: Number(row.total_payouts || 0),
+        totalDairyMilkDebits: Number(row.total_dairy_milk_debits || 0),
         lastUpdated: row.updated_at?.toISOString?.() || String(row.updated_at),
       });
     }
@@ -712,22 +742,71 @@ export class PostgresLedgerRepository implements ILedgerRepository {
       LIMIT $2 OFFSET $3;
     `;
 
-    const mapRow = (row: any): LedgerEntry => ({
-      id: row.id,
-      transactionDate: row.created_at?.toISOString?.() || String(row.created_at),
-      type: (row.direction === 'CREDIT' ? 'MILK_CREDIT' : 'FEED_DEBIT') as 'MILK_CREDIT' | 'FEED_DEBIT',
-      entryType: (row.direction === 'CREDIT' ? 'MILK_CREDIT' : 'DEBIT') as any,
-      direction: row.direction,
-      referenceType: row.reference_entity === 'FEED_SALE' ? 'FEED_PURCHASE' : row.reference_entity,
-      amount: Number(row.amount),
-      description: row.description || (row.direction === 'CREDIT' ? 'Milk Collection Credit' : 'Deduction Debit'),
-      source: row.reference_entity || (row.direction === 'CREDIT' ? 'MILK_COLLECTION' : 'FEED_SALE'),
-      sourceModule: row.reference_entity || (row.direction === 'CREDIT' ? 'MILK_COLLECTION' : 'FEED_SALE'),
-      creditAmount: row.direction === 'CREDIT' ? Number(row.amount) : 0.0,
-      debitAmount: row.direction === 'DEBIT' ? Number(row.amount) : 0.0,
-      runningBalance: Number(row.balance_after),
-      referenceId: row.reference_id,
-    } as any);
+    const mapRow = (row: any): LedgerEntry => {
+      const rawTxnType = String(row.transaction_type || '').toUpperCase();
+      const rawRefEntity = String(row.reference_entity || '').toUpperCase();
+      let mappedType: LedgerEntry['type'];
+      if (row.direction === 'CREDIT') {
+        if (
+          rawTxnType === 'FEED_RETURN_CREDIT' ||
+          rawTxnType === 'FEED_REPAYMENT_CREDIT' ||
+          rawRefEntity === 'FEED_RETURN' ||
+          rawRefEntity === 'FEED_REPAYMENT'
+        ) {
+          mappedType = 'FEED_RETURN_CREDIT';
+        } else if (rawTxnType.includes('ADJUSTMENT') || rawRefEntity === 'MANUAL_ADJUSTMENT') {
+          mappedType = 'ADJUSTMENT';
+        } else {
+          mappedType = 'MILK_CREDIT';
+        }
+      } else {
+        if (rawTxnType === 'DAIRY_MILK_SALE_DEBIT' || rawRefEntity === 'DAIRY_MILK_SALE') {
+          mappedType = 'DAIRY_MILK_DEBIT';
+        } else if (
+          rawTxnType === 'ADVANCE_DEBIT' ||
+          rawTxnType === 'CUSTOMER_ADVANCE_DEBIT' ||
+          rawRefEntity === 'CUSTOMER_ADVANCE'
+        ) {
+          mappedType = 'CASH_ADVANCE_DEBIT';
+        } else if (
+          rawTxnType === 'PAYMENT_PAYOUT_DEBIT' ||
+          rawTxnType === 'PAYOUT_SETTLEMENT_DEBIT' ||
+          rawRefEntity === 'CUSTOMER_PAYMENT' ||
+          rawRefEntity === 'CUSTOMER_PAYOUT' ||
+          rawRefEntity === 'PAYMENT_BATCH'
+        ) {
+          mappedType = 'BANK_PAYOUT';
+        } else if (
+          rawTxnType.includes('ADJUSTMENT') ||
+          rawTxnType.includes('DEDUCTION') ||
+          rawTxnType === 'COLLECTION_REVERSAL_DEBIT' ||
+          rawRefEntity === 'MANUAL_ADJUSTMENT' ||
+          rawRefEntity === 'CUSTOMER_DEDUCTION'
+        ) {
+          mappedType = 'ADJUSTMENT';
+        } else {
+          mappedType = 'FEED_DEBIT';
+        }
+      }
+
+      return {
+        id: row.id,
+        transactionDate: row.created_at?.toISOString?.() || String(row.created_at),
+        type: mappedType,
+        entryType: mappedType as any,
+        direction: row.direction,
+        transactionType: row.transaction_type,
+        referenceType: row.reference_entity === 'FEED_SALE' ? 'FEED_PURCHASE' : row.reference_entity,
+        amount: Number(row.amount),
+        description: row.description || (row.direction === 'CREDIT' ? 'Milk Collection Credit' : 'Deduction Debit'),
+        source: row.reference_entity || (row.direction === 'CREDIT' ? 'MILK_COLLECTION' : 'FEED_SALE'),
+        sourceModule: row.reference_entity || (row.direction === 'CREDIT' ? 'MILK_COLLECTION' : 'FEED_SALE'),
+        creditAmount: row.direction === 'CREDIT' ? Number(row.amount) : 0.0,
+        debitAmount: row.direction === 'DEBIT' ? Number(row.amount) : 0.0,
+        runningBalance: Number(row.balance_after),
+        referenceId: row.reference_id,
+      } as any;
+    };
 
     const result = await this.queryTenant(tenantDb, orgId, sql, [customerId.trim(), limit, offset, orgId]);
     return result.rows.map(mapRow);

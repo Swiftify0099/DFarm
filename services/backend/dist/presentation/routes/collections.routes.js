@@ -10,6 +10,7 @@ import { offlineSessionAuthService } from '../../infrastructure/security/Offline
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { MilkDiaryPdfGenerator } from '../../modules/collections/milk-diary-pdf.generator.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
+import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
 const membershipRepo = new PostgresCustomerMembershipRepository();
@@ -757,6 +758,79 @@ const handleGetTransactions = async (req, res, next) => {
 };
 router.get('/transactions', authenticate, authorizePermission('collections:view_all', 'collections:view_session', 'passbook:view_own'), handleGetTransactions);
 router.get('/transactions/recent', authenticate, authorizePermission('collections:view_all', 'collections:view_session', 'passbook:view_own'), handleGetTransactions);
+// 4b-bis. Customer Participation Summary & Customer-Wise Breakdown (Delivered vs Not Delivered)
+router.get('/participation', authenticate, authorizePermission('collections:view_all', 'collections:view_session', 'reports:dairy_read', 'reports:read'), async (req, res, next) => {
+    try {
+        if (req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER' || req.user?.role === 'GUEST_FARMER') {
+            res.status(403).json({
+                success: false,
+                error: 'Forbidden: Customer participation summary is restricted to dairy staff.',
+            });
+            return;
+        }
+        const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
+            req.headers['x-organization-id'] ||
+            req.query['organizationId'] ||
+            req.query['dairyId'];
+        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            res.status(403).json({ success: false, error: 'Cross-dairy participation access blocked.' });
+            return;
+        }
+        const organizationId = req.user?.role === 'SUPER_ADMIN'
+            ? (requestedOrgId || req.user?.organizationId)
+            : req.user?.organizationId;
+        if (!organizationId) {
+            res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required.' });
+            return;
+        }
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const requestedCenter = req.query['centerId']?.trim();
+        let effectiveCenterId = requestedCenter && requestedCenter !== 'ALL' ? requestedCenter : null;
+        if (req.user?.centerId &&
+            req.user?.role !== 'SUPER_ADMIN' &&
+            req.user?.role !== 'PRIMARY_DAIRY_ADMIN') {
+            if (effectiveCenterId && effectiveCenterId !== req.user.centerId) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Forbidden: Cross-center participation access denied.',
+                });
+                return;
+            }
+            effectiveCenterId = req.user.centerId;
+        }
+        else if (effectiveCenterId) {
+            const cRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [effectiveCenterId, organizationId]);
+            if (cRes.rows.length === 0) {
+                res.status(403).json({
+                    success: false,
+                    error: `Center '${effectiveCenterId}' does not belong to authorized dairy.`,
+                });
+                return;
+            }
+        }
+        const businessDate = req.query['businessDate'] || req.query['date'] || undefined;
+        const fromDate = req.query['fromDate'] || undefined;
+        const toDate = req.query['toDate'] || undefined;
+        const shift = req.query['shift'] || 'ALL';
+        const milkCategory = req.query['milkCategory'] || req.query['category'] || 'ALL';
+        const includeCustomers = req.query['includeCustomers'] !== 'false';
+        const summary = await customerParticipationService.getSummary(tenantDb, {
+            organizationId,
+            centerId: effectiveCenterId,
+            businessDate,
+            fromDate,
+            toDate,
+            shift,
+            milkCategory,
+            includeCustomers,
+        });
+        res.json({ success: true, data: summary });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 // 4c. Non-Destructive Weight/Amount Adjustment with Ledger Diff
 router.post('/transactions/:id/adjust', authenticate, authorizePermission('collections:review_exceptions', 'sessions:manage', 'billing:manage'), async (req, res, next) => {
     try {

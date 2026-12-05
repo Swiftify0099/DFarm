@@ -34,7 +34,15 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
   onClose,
 }) => {
   const router = useRouter();
-  const { session, memberships, switchDairy, isSwitchingDairy } = useAuth();
+  const {
+    session,
+    memberships,
+    isLoadingMemberships,
+    isMembershipsError,
+    refetchMemberships,
+    switchDairy,
+    isSwitchingDairy,
+  } = useAuth();
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -117,6 +125,27 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
           )}
 
           <ScrollView style={styles.listScroll} showsVerticalScrollIndicator={false}>
+            {isLoadingMemberships && memberships.length === 0 ? (
+              <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
+                <Text style={[styles.itemAddress, { marginTop: 8 }]}>
+                  Loading connected dairies...
+                </Text>
+              </View>
+            ) : isMembershipsError && memberships.length === 0 ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>
+                  Unable to load connected dairies right now. Please retry before registering a new dairy.
+                </Text>
+                <ClayButton
+                  title="Retry / पुन्हा प्रयत्न करा"
+                  variant="secondary"
+                  onPress={() => {
+                    refetchMemberships();
+                  }}
+                />
+              </View>
+            ) : null}
             {memberships.map((m) => {
               const isCurrent = session?.dairyId === m.organizationId;
               const isApproved = m.membershipStatus === 'APPROVED';

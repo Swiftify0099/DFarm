@@ -33,6 +33,7 @@ import {
   ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
 } from '../../modules/payments/tenant-payment-context.js';
+import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 
 const router = Router();
 const customerRepo = new PostgresCustomerRepository();
@@ -866,6 +867,95 @@ router.get(
   authenticate,
   authorizePermission('collections:view_all', 'collections:view_session', 'passbook:view_own'),
   handleGetTransactions
+);
+
+// 4b-bis. Customer Participation Summary & Customer-Wise Breakdown (Delivered vs Not Delivered)
+router.get(
+  '/participation',
+  authenticate,
+  authorizePermission('collections:view_all', 'collections:view_session', 'reports:dairy_read', 'reports:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER' || req.user?.role === 'GUEST_FARMER') {
+        res.status(403).json({
+          success: false,
+          error: 'Forbidden: Customer participation summary is restricted to dairy staff.',
+        });
+        return;
+      }
+
+      const requestedOrgId =
+        (req.headers['x-dairy-tenant-id'] as string) ||
+        (req.headers['x-dairy-id'] as string) ||
+        (req.headers['x-organization-id'] as string) ||
+        (req.query['organizationId'] as string) ||
+        (req.query['dairyId'] as string);
+      if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy participation access blocked.' });
+        return;
+      }
+      const organizationId = req.user?.role === 'SUPER_ADMIN'
+        ? (requestedOrgId || req.user?.organizationId)
+        : req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required.' });
+        return;
+      }
+
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const requestedCenter = (req.query['centerId'] as string | undefined)?.trim();
+      let effectiveCenterId: string | null = requestedCenter && requestedCenter !== 'ALL' ? requestedCenter : null;
+
+      if (
+        req.user?.centerId &&
+        req.user?.role !== 'SUPER_ADMIN' &&
+        req.user?.role !== 'PRIMARY_DAIRY_ADMIN'
+      ) {
+        if (effectiveCenterId && effectiveCenterId !== req.user.centerId) {
+          res.status(403).json({
+            success: false,
+            error: 'Forbidden: Cross-center participation access denied.',
+          });
+          return;
+        }
+        effectiveCenterId = req.user.centerId;
+      } else if (effectiveCenterId) {
+        const cRes = await tenantDb.query(
+          `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+          [effectiveCenterId, organizationId]
+        );
+        if (cRes.rows.length === 0) {
+          res.status(403).json({
+            success: false,
+            error: `Center '${effectiveCenterId}' does not belong to authorized dairy.`,
+          });
+          return;
+        }
+      }
+
+      const businessDate = (req.query['businessDate'] as string) || (req.query['date'] as string) || undefined;
+      const fromDate = (req.query['fromDate'] as string) || undefined;
+      const toDate = (req.query['toDate'] as string) || undefined;
+      const shift = (req.query['shift'] as string) || 'ALL';
+      const milkCategory = (req.query['milkCategory'] as string) || (req.query['category'] as string) || 'ALL';
+      const includeCustomers = req.query['includeCustomers'] !== 'false';
+
+      const summary = await customerParticipationService.getSummary(tenantDb, {
+        organizationId,
+        centerId: effectiveCenterId,
+        businessDate,
+        fromDate,
+        toDate,
+        shift,
+        milkCategory,
+        includeCustomers,
+      });
+
+      res.json({ success: true, data: summary });
+    } catch (err) {
+      next(err);
+    }
+  }
 );
 
 // 4c. Non-Destructive Weight/Amount Adjustment with Ledger Diff
