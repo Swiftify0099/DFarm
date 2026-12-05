@@ -1,9 +1,12 @@
-# DFARM — COMPLETE CLOUDFLARE PAGES PRODUCTION DEPLOYMENT GUIDE
+# DFARM — COMPLETE CLOUDFLARE WORKERS PRODUCTION DEPLOYMENT GUIDE
 
-This document serves as the single source of truth for deploying, configuring, securing, and maintaining the three web frontend applications of the DFarm platform on **Cloudflare Pages**:
-1. **dfarm-collection** (`apps/dfarm-collection-app`)
-2. **dfarm-dairy-admin** (`apps/dfarm-dairy-admin`)
-3. **dfarm-super-admin** (`apps/dfarm-super-admin`)
+This document is the single source of truth for deploying, configuring, securing, and maintaining the three web frontend applications of the DFarm platform on **Cloudflare Workers Static Assets** (`Workers Builds` via `wrangler.json`):
+1. **dfarm-collection** (`apps/dfarm-collection-app`) -> `https://dfarm-collection.pankajye5656.workers.dev`
+2. **dfarm** (`apps/dfarm-dairy-admin`) -> `https://dfarm.pankajye5656.workers.dev`
+3. **superadmin** (`apps/dfarm-super-admin`) -> `https://superadmin.pankajye5656.workers.dev`
+
+> [!NOTE]
+> Live production uses **Cloudflare Workers Static Assets** (`wrangler.json` with `"not_found_handling": "single-page-application"`), not Cloudflare Pages. Earlier `.pages.dev` and `collection.dfarm.in` hostnames have not been provisioned in DNS.
 
 The backend services, PostgreSQL database, authentication, SMS/WhatsApp integrations, and file storage remain hosted on their dedicated infrastructure (e.g., Render / Linux VM / Docker).
 
@@ -63,17 +66,18 @@ dfarm-monorepo/
 
 ## B. COLLECTION APP DEPLOYMENT SETTINGS (`dfarm-collection`)
 
-| Parameter | Cloudflare Pages Setting |
+| Parameter | Cloudflare Workers Builds Setting |
 | :--- | :--- |
-| **Project Name** | `dfarm-collection` |
-| **Framework Preset** | `Vite` |
-| **Root Directory** | `apps/dfarm-collection-app` |
-| **Build Command** | `npm run build` |
-| **Build Output Directory** | `dist` |
+| **Worker / Script Name** | `dfarm-collection` (`apps/dfarm-collection-app/wrangler.json`) |
+| **Production URL** | `https://dfarm-collection.pankajye5656.workers.dev` |
+| **Root Directory (Monorepo)** | `/` (repository root, so `npm ci` resolves `@dfarm/shared-types` cleanly via root `package-lock.json`) |
+| **Build Command** | `npm run build:collection` (builds `@dfarm/shared-types` + `dfarm-collection-app` & verifies `dist/` parity) |
+| **Deploy Command** | `npx wrangler deploy --config apps/dfarm-collection-app/wrangler.json` |
+| **Static Assets Directory** | `./dist` (`apps/dfarm-collection-app/dist`, `"not_found_handling": "single-page-application"`) |
 | **Node.js Version** | `22.x` (Set `NODE_VERSION=22` in Environment Variables) |
 | **Production Branch** | `main` |
-| **Custom Domain** | `collection.dfarm.in` |
-| **Special Asset Requirements** | ONNX Runtime WebAssembly files (`.wasm`, `.mjs`) and models (`/models/*.onnx`) served with COOP/COEP headers for multi-threaded SIMD support |
+| **Custom Domain (Optional)** | `collection.dfarm.in` (Not yet active in DNS; add only after DNS zone provisioning) |
+| **Special Asset Requirements** | ONNX Runtime WebAssembly files (`.wasm`, `.mjs`), models (`/models/*.onnx`), `version.json`, `sw.js`, and `_headers` |
 | **Camera Access** | Requires HTTPS origin; granted via `Permissions-Policy: camera=(self)` |
 
 ---
@@ -458,31 +462,26 @@ When creating or configuring the project in Cloudflare Dashboard:
 1. The **Root directory** setting was left blank (or `/`). This forced Cloudflare to execute `npm run build` and `npx wrangler deploy` from `/` (the monorepo root), building every workspace and confusing Wrangler's project detection.
 2. In the new Cloudflare Workers & Pages dashboard, Cloudflare may auto-populate or default the "Deploy command" to `npx wrangler deploy`.
 
-### Resolution Steps in Cloudflare Dashboard:
-For EACH application, navigate to:
-**Cloudflare Dashboard** → **Workers & Pages** → Select your Project → **Settings** → **Builds & deployments** → **Build configurations** → Click **Edit configuration**:
+### Resolution Steps in Cloudflare Dashboard (`dfarm-collection` Workers Builds):
+Navigate to:
+**Cloudflare Dashboard** → **Workers & Pages** → **dfarm-collection** → **Settings** → **Builds** → **Edit configuration**:
 
-1. **Root directory (Advanced)**:
-   - For `dfarm-collection`: set to `apps/dfarm-collection-app`
-   - For `dfarm-dairy-admin`: set to `apps/dfarm-dairy-admin`
-   - For `dfarm-super-admin`: set to `apps/dfarm-super-admin`
+1. **Production Branch**:
+   - Ensure the Worker's **Production branch** is set to `main` (never a historical feature branch).
 
-2. **Build command**:
-   - Set to `npm run build`
+2. **Root Directory & Monorepo Workspace Commands (`dfarm-collection`)**:
+   - **Root directory**: `/` (repository root)
+   - **Build command**: `npm run build:collection`
+   - **Deploy command**: `npx wrangler deploy --config apps/dfarm-collection-app/wrangler.json`
+   *(Note: `apps/dfarm-collection-app` depends on workspace package `@dfarm/shared-types: *`, resolved via root `package.json` and root `package-lock.json`. If Cloudflare's **Root directory** is instead set to `apps/dfarm-collection-app`, keep Build command `npm run build` and Deploy command `npx wrangler deploy`—with root `package-lock.json` above it and no stale sub-app lockfile.)*
 
-3. **Build output directory**:
-   - Set to `dist`
+3. **Static Assets & SPA Routing**:
+   - Handled automatically by `apps/dfarm-collection-app/wrangler.json` (`"directory": "./dist"`, `"not_found_handling": "single-page-application"`). Do not configure `"pages_build_output_dir"` or `public/_redirects` for Workers Static Assets.
 
-4. **Deploy command**:
-   - If using **Cloudflare Pages**: Leave the deploy command **BLANK** (empty). Cloudflare Pages uploads the `dist` directory automatically without needing Wrangler.
-   - If Cloudflare enforces a deploy command or if using Workers Static Assets:
-     - Clear the field or leave blank.
-     - Alternatively, each app now includes a `wrangler.json` targeting `./dist` (`"pages_build_output_dir": "./dist"`), ensuring Wrangler works properly inside that specific app folder.
+4. **Environment Variables**:
+   Under **Settings** → **Variables and Secrets** / **Build Environment Variables**:
+   - `NODE_VERSION` = `22`
+   - `VITE_API_BASE_URL` = `https://dfarm-backend.onrender.com/api/v1`
 
-5. **Environment Variables**:
-   Under **Settings** → **Environment variables**:
-   - Add `NODE_VERSION` = `22`
-   - Add `VITE_API_BASE_URL` = `https://dfarm-backend.onrender.com/api/v1` (or your backend domain)
-
-6. Click **Save** and trigger a **Retry deployment** or push a new commit.
+5. Click **Save** and retry the latest `main` build.
 

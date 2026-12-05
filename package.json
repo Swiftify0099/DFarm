@@ -34,6 +34,7 @@
     "start:customer:clear": "npm run start:clear --workspace=apps/dfarm-customer-app",
     "start:customer:android": "npm run android --workspace=apps/dfarm-customer-app",
     "build": "npm run --workspaces build",
+    "build:collection": "node scripts/build-collection.mjs",
     "build:backend": "npm run build --workspace=packages/shared-types --workspace=packages/shared-validation --workspace=packages/database --workspace=services/backend",
     "lint": "npm run --workspaces lint",
     "format": "prettier --write \"**/*.{ts,js,json,md,sql}\"",
