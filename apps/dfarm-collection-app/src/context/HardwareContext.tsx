@@ -51,6 +51,7 @@ import {
 import { localDB } from '@/services/local-storage'
 import { biometricKeystore, type EncryptedEmbeddingRecord } from '@/services/biometric-keystore'
 import { storagePersistence } from '@/services/storage-persistence'
+import { pwaService } from '@/services/pwa-service'
 import {
   voiceAnnouncer,
   buzzerDriver,
@@ -1048,6 +1049,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       refreshDevices()
     })
 
+    const unsubNetRestoredPwa = networkManager.subscribeRestored(() => {
+      void pwaService.checkForUpdates(true)
+    })
+
+    void localDB.ensureDatabaseReady().catch((err) => {
+      console.warn('[HardwareContext] IndexedDB initialization warning:', err)
+    })
+
     const handleAuthChanged = () => {
       const { token, dairyId, deviceId } = getStoredOperatorAuth()
       if (!token || !dairyId || !deviceId) {
@@ -1072,6 +1081,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubSync()
       unsubSyncCompleted()
       unsubNetwork()
+      unsubNetRestoredPwa()
       window.removeEventListener('dfarm:operator-auth-changed', handleAuthChanged)
     }
 
@@ -1151,6 +1161,68 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     hydrateLocalOfflineCaches,
     handleResolvedRfidScan,
   ])
+
+  // Safe Update Guard: Keep active milk collection, customer matching, RFID processing,
+  // and unsaved Fat/SNF/CLR/Weight measurements protected from background PWA reloads.
+  useEffect(() => {
+    const isStateMachineActive =
+      collectionWorkflowState !== 'IDLE' && collectionWorkflowState !== 'SCANNING'
+    const hasUnsavedReadings =
+      measurements.weightLiters > 0 ||
+      measurements.fat > 0 ||
+      measurements.snf > 0 ||
+      measurements.clrDensity !== null
+    const isRfidBusy = rfidState.status === 'READING' || rfidState.status === 'MATCHED'
+    const isFaceMatchBusy =
+      faceState.status === 'MATCHING_CUSTOMER' ||
+      faceState.status === 'EMBEDDING_GENERATED' ||
+      faceState.status === 'CUSTOMER_MATCHED'
+
+    if (
+      isStateMachineActive ||
+      Boolean(activeAttempt) ||
+      Boolean(manualCustomer) ||
+      Boolean(activeDairyDebitCard) ||
+      hasUnsavedReadings ||
+      isRfidBusy ||
+      isFaceMatchBusy
+    ) {
+      let reason = 'Milk collection in progress'
+      if (isStateMachineActive) {
+        reason = `Active collection (${collectionWorkflowState.replace(/_/g, ' ').toLowerCase()})`
+      } else if (activeDairyDebitCard) {
+        reason = 'Dairy milk debit RFID collection active'
+      } else if (manualCustomer) {
+        reason = `Customer ${manualCustomer.fullName} loaded at counter`
+      } else if (isRfidBusy) {
+        reason = 'RFID card processing active'
+      } else if (isFaceMatchBusy) {
+        reason = 'Face biometric verification active'
+      } else if (hasUnsavedReadings) {
+        reason = 'Unsaved milk weight/quality measurements entered'
+      }
+      pwaService.beginCriticalOperation('active-collection-flow', reason)
+    } else {
+      pwaService.endCriticalOperation('active-collection-flow')
+    }
+  }, [
+    collectionWorkflowState,
+    activeAttempt,
+    manualCustomer,
+    activeDairyDebitCard,
+    rfidState.status,
+    faceState.status,
+    measurements.weightLiters,
+    measurements.fat,
+    measurements.snf,
+    measurements.clrDensity,
+  ])
+
+  useEffect(() => {
+    return () => {
+      pwaService.endCriticalOperation('active-collection-flow')
+    }
+  }, [])
 
   const selectManualCustomer = (customer: CustomerIdentity) => {
     setActiveDairyDebitCard(null)
@@ -1399,8 +1471,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updatedAt: nowIso,
       }
 
-      await localDB.savePendingRegistration(record)
-      await hydrateLocalOfflineCaches(effectiveDairyId, effectiveCenterId)
+      pwaService.beginCriticalOperation('provisional-save', 'Saving provisional customer locally')
+      try {
+        await localDB.savePendingRegistration(record)
+        await hydrateLocalOfflineCaches(effectiveDairyId, effectiveCenterId)
+      } finally {
+        pwaService.endCriticalOperation('provisional-save')
+      }
 
       const provisionalIdentity: CustomerIdentity = {
         id: provisionalClientUuid,

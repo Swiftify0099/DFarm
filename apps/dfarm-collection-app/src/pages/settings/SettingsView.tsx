@@ -1,8 +1,9 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import type { DairySalesRateConfigDTO, MilkCategory, RateChartCacheItem } from '@/types'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ratesApi } from '@/api/client'
+import { pwaService } from '@/services/pwa-service'
 import { voiceAnnouncer } from '@/drivers/VoiceAnnouncerDriver'
 import { ClayCard, ClayButton, ClayBadge, ClayInput, ClaySelect, ConfirmationModal } from '@/components/ui'
 import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
@@ -53,6 +54,17 @@ export const SettingsView: React.FC = () => {
   const [cfgSnfFactor, setCfgSnfFactor] = useState('3.5')
   const [cfgSaving, setCfgSaving] = useState(false)
   const [cfgNotice, setCfgNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  useEffect(() => {
+    if (showQuickRateForm || cfgSaving) {
+      pwaService.beginCriticalOperation('settings-rate-form', 'Configuring rate chart in Settings')
+    } else {
+      pwaService.endCriticalOperation('settings-rate-form')
+    }
+    return () => {
+      pwaService.endCriticalOperation('settings-rate-form')
+    }
+  }, [showQuickRateForm, cfgSaving])
 
   const handleQuickConfigureRate = async (e: React.FormEvent) => {
     e.preventDefault()

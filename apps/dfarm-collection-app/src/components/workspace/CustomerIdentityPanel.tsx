@@ -22,6 +22,7 @@ import type { CustomerIdentity } from '@/types'
 import { useCamera } from '@/hooks/useCamera'
 import { getStoredOperatorAuth, customersApi } from '@/api/client'
 import { localDB } from '@/services/local-storage'
+import { pwaService } from '@/services/pwa-service'
 import { RegisterProvisionalCustomerModal } from './RegisterProvisionalCustomerModal'
 
 interface CustomerIdentityPanelProps {
@@ -72,6 +73,20 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
       refreshCustomersAndTemplates(activeDairyId, activeCenterId)
     }
   }, [activeDairyId, activeCenterId, refreshCustomersAndTemplates])
+
+  useEffect(() => {
+    if (searchInput.trim().length > 0 || searchResults.length > 0 || isSearching) {
+      pwaService.beginCriticalOperation('customer-lookup-input', 'Customer lookup in progress')
+    } else {
+      pwaService.endCriticalOperation('customer-lookup-input')
+    }
+  }, [searchInput, searchResults.length, isSearching])
+
+  useEffect(() => {
+    return () => {
+      pwaService.endCriticalOperation('customer-lookup-input')
+    }
+  }, [])
 
   const handleCustomerMatchedCamera = useCallback(
     (customer: CustomerIdentity) => {

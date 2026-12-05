@@ -85,6 +85,13 @@ export const PwaDiagnosticsCard: React.FC = () => {
           </span>
         </div>
         <div className="p-2.5 rounded-xl bg-peach/20 border border-border-subtle">
+          <span className="text-text-muted block text-[10px] uppercase font-bold">IndexedDB Schema &amp; Lifecycle</span>
+          <span className="font-mono font-semibold text-text-primary">
+            v{diag.indexedDbSchemaVersion} • {diag.updatePhase}
+            {diag.verifiedBuildMatch ? ' (Verified)' : ' (Update Pending)'}
+          </span>
+        </div>
+        <div className="p-2.5 rounded-xl bg-peach/20 border border-border-subtle">
           <span className="text-text-muted block text-[10px] uppercase font-bold">Last Successful Update</span>
           <span className="font-medium text-text-primary flex items-center gap-1 mt-0.5">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -100,13 +107,19 @@ export const PwaDiagnosticsCard: React.FC = () => {
         </div>
       </div>
 
-      {diag.isUpdatePostponed && (
+      {(diag.isUpdatePostponed || diag.otherTabsBusy) && (
         <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
-          Update deferred while active operation completes ({diag.postponedReason || 'Busy'}). IndexedDB queues remain preserved.
+          Update deferred while active operation completes ({diag.postponedReason || diag.otherTabsBusyReason || 'Busy'}). Will apply automatically once idle; IndexedDB queues remain preserved.
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 pt-1">
+      {diag.lastError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
+          Update notice: {diag.lastError} (Current stable version preserved)
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <ClayButton
           variant="secondary"
           size="sm"
@@ -117,16 +130,9 @@ export const PwaDiagnosticsCard: React.FC = () => {
           <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
           <span>{isChecking ? 'Checking Version...' : 'Check for App Update'}</span>
         </ClayButton>
-        {diag.isUpdateAvailable && (
-          <ClayButton
-            variant="primary"
-            size="sm"
-            onClick={() => void pwaService.applyUpdate()}
-            className="text-xs"
-          >
-            Update App Safely
-          </ClayButton>
-        )}
+        <span className="text-[11px] text-text-muted">
+          Automatic safe updates enabled (no operator action required)
+        </span>
       </div>
     </ClayCard>
   )

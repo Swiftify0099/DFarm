@@ -2,7 +2,7 @@ import React, { useState, useEffect, createContext, useContext } from 'react'
 import { Outlet, Navigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
-import { pwaService } from '@/services/pwa-service'
+import { pwaService, type PwaUpdatePhase } from '@/services/pwa-service'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import type { CollectionWorkflowState } from '@/types'
 import { CollectionHeader } from './CollectionHeader'
@@ -39,6 +39,8 @@ export const CollectionAppShell: React.FC = () => {
   const [isUpdateAvailable, setIsUpdateAvailable] = useState(false)
   const [isUpdatePostponed, setIsUpdatePostponed] = useState(false)
   const [postponedReason, setPostponedReason] = useState<string | null>(null)
+  const [updatePhase, setUpdatePhase] = useState<PwaUpdatePhase>('IDLE')
+  const [updateError, setUpdateError] = useState<string | null>(null)
   const [workflowState, setWorkflowState] = useState<CollectionWorkflowState>(() => collectionStateMachine.getState())
 
   useEffect(() => {
@@ -46,6 +48,8 @@ export const CollectionAppShell: React.FC = () => {
       setIsUpdateAvailable(info.isUpdateAvailable)
       setIsUpdatePostponed(info.isUpdatePostponed)
       setPostponedReason(info.postponedReason)
+      setUpdatePhase(info.updatePhase)
+      setUpdateError(info.lastError)
     })
     const unsubState = collectionStateMachine.subscribe((nextState) => {
       setWorkflowState(nextState)
@@ -57,18 +61,24 @@ export const CollectionAppShell: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    const unregister = pwaService.registerSafetyPredicate(
+      'collection-shell-state',
+      () => {
+        const currentState = collectionStateMachine.getState()
+        return !activeAttempt && (currentState === 'IDLE' || currentState === 'SCANNING')
+      },
+      'Active milk collection in progress'
+    )
+    return unregister
+  }, [activeAttempt])
+
+  useEffect(() => {
+    pwaService.notifySafetyChanged()
     const idleNow = !activeAttempt && (workflowState === 'IDLE' || workflowState === 'SCANNING')
-    if (idleNow && isUpdatePostponed) {
+    if (idleNow && (isUpdatePostponed || isUpdateAvailable)) {
       void pwaService.tryApplyPendingUpdate()
     }
-  }, [activeAttempt, workflowState, isUpdatePostponed])
-
-  const handleApplyUpdate = () => {
-    void pwaService.applyUpdate(() => {
-      const currentState = collectionStateMachine.getState()
-      return !activeAttempt && (currentState === 'IDLE' || currentState === 'SCANNING')
-    })
-  }
+  }, [activeAttempt, workflowState, isUpdatePostponed, isUpdateAvailable])
 
   const openOverlay = (overlay: KioskOverlayType) => {
     setActiveOverlay(overlay)
@@ -147,23 +157,41 @@ export const CollectionAppShell: React.FC = () => {
         {/* 1. Responsive Sticky / Kiosk Top Header */}
         <CollectionHeader />
 
-        {/* PWA Background Update Available Notification */}
-        {isUpdateAvailable && (
-          <div className="bg-dfarm-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between gap-2 shadow-md z-30 shrink-0">
+        {/* PWA Automatic Safe Update Status Indicator (non-intrusive, zero operator action needed) */}
+        {(updatePhase === 'DOWNLOADING' ||
+          updatePhase === 'WAITING_FOR_IDLE' ||
+          updatePhase === 'APPLYING' ||
+          updatePhase === 'FAILED' ||
+          (isUpdateAvailable && isUpdatePostponed)) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`${
+              updatePhase === 'FAILED'
+                ? 'bg-amber-50 text-amber-900 border-b border-amber-200'
+                : 'bg-dfarm-orange text-white shadow-sm'
+            } text-xs font-semibold px-4 py-1.5 flex items-center justify-between gap-2 z-30 shrink-0`}
+          >
             <div className="flex items-center space-x-2">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  updatePhase === 'DOWNLOADING' || updatePhase === 'APPLYING' ? 'animate-spin' : ''
+                }`}
+              />
               <span>
-                {isUpdatePostponed
-                  ? `Update paused (${postponedReason || 'collection active'}). Terminal will update safely once idle.`
-                  : 'A new version of DFarm is available.'}
+                {updatePhase === 'DOWNLOADING' && 'Downloading DFarm update in background...'}
+                {updatePhase === 'APPLYING' && 'Applying DFarm update safely...'}
+                {(updatePhase === 'WAITING_FOR_IDLE' || (isUpdateAvailable && isUpdatePostponed)) &&
+                  updatePhase !== 'APPLYING' &&
+                  updatePhase !== 'FAILED' &&
+                  `Update ready (${postponedReason || 'collection active'}) — will apply automatically once idle.`}
+                {updatePhase === 'FAILED' &&
+                  `Background update deferred (${updateError || 'network unavailable'}) — keeping current stable version.`}
               </span>
             </div>
-            <button
-              onClick={handleApplyUpdate}
-              className="bg-white text-dfarm-orange hover:bg-dfarm-cream px-3 py-1 rounded-lg font-bold text-xs transition-colors shadow-sm cursor-pointer shrink-0"
-            >
-              {isUpdatePostponed ? 'Waiting for Idle' : 'Update App'}
-            </button>
+            <span className="text-[10px] font-mono opacity-85 shrink-0 hidden sm:inline">
+              {updatePhase === 'FAILED' ? 'SAFE MODE' : 'AUTO UPDATE'}
+            </span>
           </div>
         )}
 

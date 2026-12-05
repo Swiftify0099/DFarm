@@ -62,6 +62,17 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const [isRefreshingRates, setIsRefreshingRates] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [saleError, setSaleError] = useState<string | null>(null)
+  const resetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+      pwaService.endCriticalOperation('milk-receipt-hold')
+    }
+  }, [])
 
   const handleQuickOpenSession = async () => {
     setIsOpeningSession(true)
@@ -334,9 +345,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
             )
             clearDairyDebitMode()
             onTransactionSaved()
-            setTimeout(() => {
+            pwaService.beginCriticalOperation('milk-receipt-hold', 'Finalizing dairy sale receipt display')
+            if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+            resetTimerRef.current = setTimeout(() => {
               resetIntakeCycle()
               setSuccessMessage(null)
+              pwaService.endCriticalOperation('milk-receipt-hold')
             }, 2500)
             return
           } catch (saleErr: any) {
@@ -359,9 +373,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         clearDairyDebitMode()
         triggerSync().catch(() => {})
         onTransactionSaved()
-        setTimeout(() => {
+        pwaService.beginCriticalOperation('milk-receipt-hold', 'Finalizing offline dairy sale receipt')
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = setTimeout(() => {
           resetIntakeCycle()
           setSuccessMessage(null)
+          pwaService.endCriticalOperation('milk-receipt-hold')
         }, 2500)
         return
       }
@@ -449,11 +466,9 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         `Intake saved locally! Txn #${localTxn.transactionCode} — ${localTxn.weightLiters}L ${localTxn.milkCategory} = ₹${localTxn.totalAmount.toFixed(2)}`
       )
 
-      try {
-        await printReceipt(localTxn)
-      } catch (printErr) {
+      void printReceipt(localTxn).catch((printErr) => {
         console.warn('Auto-print receipt warning:', printErr)
-      }
+      })
 
       await refreshOfflineCount()
       onTransactionSaved()
@@ -462,9 +477,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         console.warn('[LocalFirst] Opportunistic sync execution:', syncErr)
       })
 
-      setTimeout(() => {
+      pwaService.beginCriticalOperation('milk-receipt-hold', 'Completing receipt print & intake cycle')
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => {
         resetIntakeCycle()
         setSuccessMessage(null)
+        pwaService.endCriticalOperation('milk-receipt-hold')
       }, 2500)
     } catch (err: any) {
       console.error('[LocalFirst] IndexedDB save failure:', err)

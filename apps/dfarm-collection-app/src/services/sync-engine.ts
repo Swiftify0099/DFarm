@@ -19,6 +19,7 @@ import type {
 import { localDB } from './local-storage'
 import { multiTabLock } from './multi-tab-lock'
 import { networkManager } from './network-manager'
+import { pwaService } from './pwa-service'
 import { collectionsApi, customersApi, salesApi, timeApi, getStoredOperatorAuth } from '@/api/client'
 
 export type SyncEngineListener = (status: SyncEngineStatus) => void
@@ -736,10 +737,12 @@ export class CollectionSyncEngine {
   private async processBatch(
     items: OfflineQueueItem[]
   ): Promise<{ processed: number; succeeded: number; failed: number; hasTemporaryFailure: boolean }> {
-    const clientUuids = items.map((i) => i.clientIntakeUuid || i.transactionId)
+    pwaService.beginCriticalOperation('sync-batch-commit', `Committing sync batch (${items.length} record(s))`)
+    try {
+      const clientUuids = items.map((i) => i.clientIntakeUuid || i.transactionId)
 
-    // Step 1: Mark batch in-flight in IndexedDB
-    await localDB.markTransactionsSyncing(clientUuids)
+      // Step 1: Mark batch in-flight in IndexedDB
+      await localDB.markTransactionsSyncing(clientUuids)
 
     // Step 2: Build BulkCollectionSyncRequestDTO with strict per-transaction lease mapping
     // RULE: A batch-level offline lease must never silently override or replace a transaction's original per-item lease.
@@ -947,11 +950,14 @@ export class CollectionSyncEngine {
       }
     }
 
-    return {
-      processed: items.length,
-      succeeded,
-      failed,
-      hasTemporaryFailure,
+      return {
+        processed: items.length,
+        succeeded,
+        failed,
+        hasTemporaryFailure,
+      }
+    } finally {
+      pwaService.endCriticalOperation('sync-batch-commit')
     }
   }
 

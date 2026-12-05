@@ -1,10 +1,16 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, type Plugin, type ResolvedConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'url'
+import {
+  DFARM_APP_DEFAULT_VERSION,
+  DFARM_INDEXEDDB_SCHEMA_VERSION,
+  DFARM_KEYSTORE_SCHEMA_VERSION,
+} from './src/config/pwa-constants.ts'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -45,22 +51,40 @@ function onnxWasmMiddlewarePlugin(): Plugin {
   }
 }
 
-function resolveBuildMetadata() {
+interface DfarmBuildMetadata {
+  appVersion: string
+  buildVersion: string
+  buildTimestamp: string
+  gitSha: string
+  indexedDbSchemaVersion: number
+  keystoreSchemaVersion: number
+}
+
+function resolveBuildMetadata(): DfarmBuildMetadata {
   const pkgPath = path.resolve(__dirname, './package.json')
-  let appVersion = '1.0.0'
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'))
-    if (pkg?.version && pkg.version !== '0.0.0') {
-      appVersion = String(pkg.version)
+  let appVersion = process.env.DFARM_APP_VERSION?.trim() || DFARM_APP_DEFAULT_VERSION
+  if (!process.env.DFARM_APP_VERSION) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'))
+      if (pkg?.version && pkg.version !== '0.0.0') {
+        appVersion = String(pkg.version)
+      }
+    } catch {
+      // Keep default app version
     }
-  } catch {
-    // Keep default 1.0.0
   }
 
-  let gitSha = process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || 'local'
+  let gitSha =
+    process.env.CF_PAGES_COMMIT_SHA ||
+    process.env.WORKERS_CI_COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    'local'
   if (gitSha === 'local') {
     try {
-      gitSha = execSync('git rev-parse --short HEAD', { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] })
+      gitSha = execSync('git rev-parse --short=8 HEAD', {
+        cwd: __dirname,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
         .toString()
         .trim()
     } catch {
@@ -70,51 +94,104 @@ function resolveBuildMetadata() {
     gitSha = String(gitSha).slice(0, 8)
   }
 
-  const buildTimestamp = new Date().toISOString()
-  const buildVersion = `v${appVersion}.${Date.now().toString(36)}`
-  return { appVersion, buildVersion, buildTimestamp, gitSha }
+  const buildTimestamp =
+    process.env.DFARM_BUILD_TIMESTAMP_OVERRIDE?.trim() || new Date().toISOString()
+  const timestampEpoch36 = Date.parse(buildTimestamp).toString(36)
+  const buildVersion =
+    process.env.DFARM_BUILD_VERSION_OVERRIDE?.trim() ||
+    `v${appVersion}-${gitSha}-${timestampEpoch36}`
+
+  return {
+    appVersion,
+    buildVersion,
+    buildTimestamp,
+    gitSha,
+    indexedDbSchemaVersion: DFARM_INDEXEDDB_SCHEMA_VERSION,
+    keystoreSchemaVersion: DFARM_KEYSTORE_SCHEMA_VERSION,
+  }
 }
 
 const DFARM_BUILD_META = resolveBuildMetadata()
 
+function stripExistingDfarmMetaTags(html: string): string {
+  return html.replace(/^[ \t]*<meta\s+name="dfarm-[^"]+"\s+content="[^"]*"\s*\/?>\r?\n?/gm, '')
+}
+
+function computePrecacheAssetHash(distDir: string, precacheAssets: string[]): string {
+  const hash = crypto.createHash('sha256')
+  const sorted = [...precacheAssets].sort()
+  for (const rel of sorted) {
+    hash.update(rel)
+    const full = path.resolve(distDir, '.' + rel)
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
+      hash.update(fs.readFileSync(full))
+    }
+  }
+  return hash.digest('hex').slice(0, 12)
+}
+
 function dfarmPwaPlugin(): Plugin {
+  let isProductionBuild = false
+
   return {
     name: 'dfarm-pwa-builder',
+    configResolved(config: ResolvedConfig) {
+      isProductionBuild = config.command === 'build' && !process.env.VITEST
+    },
     closeBundle() {
+      // Never mutate dist/ during vitest or dev server runs
+      if (!isProductionBuild) return
+
       const distDir = path.resolve(__dirname, './dist')
       const distIndex = path.resolve(distDir, 'index.html')
       const dist200 = path.resolve(distDir, '200.html')
       const distSw = path.resolve(distDir, 'sw.js')
+      const publicSw = path.resolve(__dirname, './public/sw.js')
       const distVersionJson = path.resolve(distDir, 'version.json')
       const assetsDir = path.resolve(distDir, 'assets')
 
       const meta = DFARM_BUILD_META
 
+      const precacheAssets = fs.existsSync(assetsDir)
+        ? fs
+            .readdirSync(assetsDir)
+            .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.endsWith('.map'))
+            .sort()
+            .map((f) => `/assets/${f}`)
+        : []
+
+      const assetHash = computePrecacheAssetHash(distDir, precacheAssets)
+
       // 1. Inject non-secret build/version metadata <meta> tags into index.html BEFORE copying 200.html
       if (fs.existsSync(distIndex)) {
-        let html = fs.readFileSync(distIndex, 'utf-8')
+        let html = stripExistingDfarmMetaTags(fs.readFileSync(distIndex, 'utf-8'))
         const metaTags = [
           `<meta name="dfarm-app-version" content="${meta.appVersion}" />`,
           `<meta name="dfarm-build-version" content="${meta.buildVersion}" />`,
           `<meta name="dfarm-build-timestamp" content="${meta.buildTimestamp}" />`,
           `<meta name="dfarm-git-sha" content="${meta.gitSha}" />`,
+          `<meta name="dfarm-asset-hash" content="${assetHash}" />`,
+          `<meta name="dfarm-schema-version" content="${meta.indexedDbSchemaVersion}" />`,
         ].join('\n    ')
-        if (!html.includes('name="dfarm-build-version"')) {
-          html = html.replace('</head>', `    ${metaTags}\n  </head>`)
-          fs.writeFileSync(distIndex, html, 'utf-8')
-        }
+        html = html.replace('</head>', `    ${metaTags}\n  </head>`)
+        fs.writeFileSync(distIndex, html, 'utf-8')
         fs.copyFileSync(distIndex, dist200)
       }
 
-      // 2. Write static /version.json for diagnostic inspection (no secrets/user data)
+      // 2. Write static /version.json for no-store runtime version drift detection
       fs.writeFileSync(
         distVersionJson,
         JSON.stringify(
           {
             appVersion: meta.appVersion,
             buildVersion: meta.buildVersion,
+            buildId: meta.buildVersion,
             buildTimestamp: meta.buildTimestamp,
             gitSha: meta.gitSha,
+            assetHash,
+            indexedDbSchemaVersion: meta.indexedDbSchemaVersion,
+            keystoreSchemaVersion: meta.keystoreSchemaVersion,
+            assets: precacheAssets,
           },
           null,
           2
@@ -122,35 +199,32 @@ function dfarmPwaPlugin(): Plugin {
         'utf-8'
       )
 
-      // 3. Precache Asset Discovery & Service Worker Injection
-      if (fs.existsSync(distSw) && fs.existsSync(assetsDir)) {
-        const files = fs.readdirSync(assetsDir)
-        // Only precache core JS and CSS chunks (EXCLUDE large wasm, onnx, map)
-        const precacheAssets = files
-          .filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && !f.endsWith('.map'))
-          .map((f) => `/assets/${f}`)
+      // 3. Always build dist/sw.js from clean public/sw.js template
+      const swTemplatePath = fs.existsSync(publicSw) ? publicSw : distSw
+      if (fs.existsSync(swTemplatePath)) {
+        let swContent = fs.readFileSync(swTemplatePath, 'utf-8')
+        swContent = swContent
+          .replace("const BUILD_VERSION = '__DFARM_BUILD_VERSION__';", `const BUILD_VERSION = '${meta.buildVersion}';`)
+          .replace("const APP_VERSION = '__DFARM_APP_VERSION__';", `const APP_VERSION = '${meta.appVersion}';`)
+          .replace(
+            "const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';",
+            `const BUILD_TIMESTAMP = '${meta.buildTimestamp}';`
+          )
+          .replace("const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';", `const BUILD_GIT_SHA = '${meta.gitSha}';`)
+          .replace("const ASSET_HASH = '__DFARM_ASSET_HASH__';", `const ASSET_HASH = '${assetHash}';`)
+          .replace(
+            "const SCHEMA_VERSION = Number('__DFARM_SCHEMA_VERSION__') || 0;",
+            `const SCHEMA_VERSION = ${meta.indexedDbSchemaVersion};`
+          )
+          .replace(
+            'const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;',
+            `const INJECTED_ASSETS = ${JSON.stringify(precacheAssets)};`
+          )
 
-        let swContent = fs.readFileSync(distSw, 'utf-8')
-        swContent = swContent.replace(
-          "const BUILD_VERSION = '__DFARM_BUILD_VERSION__';",
-          `const BUILD_VERSION = '${meta.buildVersion}';`
-        )
-        swContent = swContent.replace(
-          "const APP_VERSION = '__DFARM_APP_VERSION__';",
-          `const APP_VERSION = '${meta.appVersion}';`
-        )
-        swContent = swContent.replace(
-          "const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';",
-          `const BUILD_TIMESTAMP = '${meta.buildTimestamp}';`
-        )
-        swContent = swContent.replace(
-          "const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';",
-          `const BUILD_GIT_SHA = '${meta.gitSha}';`
-        )
-        swContent = swContent.replace(
-          'const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;',
-          `const INJECTED_ASSETS = ${JSON.stringify(precacheAssets)};`
-        )
+        const leftover = swContent.match(/__DFARM_[A-Z_]+__/g)
+        if (leftover && leftover.length > 0) {
+          throw new Error(`[dfarm-pwa-builder] Unreplaced SW template placeholders: ${leftover.join(', ')}`)
+        }
         fs.writeFileSync(distSw, swContent, 'utf-8')
       }
     },
@@ -173,6 +247,8 @@ export default defineConfig({
     __DFARM_BUILD_VERSION__: JSON.stringify(DFARM_BUILD_META.buildVersion),
     __DFARM_BUILD_TIMESTAMP__: JSON.stringify(DFARM_BUILD_META.buildTimestamp),
     __DFARM_GIT_SHA__: JSON.stringify(DFARM_BUILD_META.gitSha),
+    __DFARM_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.indexedDbSchemaVersion),
+    __DFARM_KEYSTORE_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.keystoreSchemaVersion),
   },
   assetsInclude: ['**/*.onnx'],
   server: {
@@ -198,13 +274,8 @@ export default defineConfig({
       { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
     ],
     // Force a single React instance across the monorepo.
-    // Without this, Vite pre-bundles @tanstack/react-query against the root
-    // node_modules/react while the app bundle uses the local react copy,
-    // producing two React instances → "Invalid hook call" / useEffect null crash.
     dedupe: ['react', 'react-dom', 'react-dom/client'],
   },
-  // Explicitly include deps that need to be pre-bundled together with the
-  // deduplicated React so esbuild uses one consistent react reference.
   optimizeDeps: {
     include: [
       'react',
@@ -213,6 +284,6 @@ export default defineConfig({
       '@tanstack/react-query',
       'react-router-dom',
     ],
-    force: false, // set to true temporarily if the error ever reappears after a cold start
+    force: false,
   },
 })

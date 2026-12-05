@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import type { ActiveCollectionSession } from '@/types'
 import { ConfirmationModal } from '@/components/ui'
 import { useHardware } from '@/context/HardwareContext'
+import { pwaService } from '@/services/pwa-service'
 
 interface CloseSessionModalProps {
   session: ActiveCollectionSession | null
@@ -18,6 +19,17 @@ export const CloseSessionModal: React.FC<CloseSessionModalProps> = ({
 }) => {
   const { closeSession, refreshSession } = useHardware()
   const [isClosing, setIsClosing] = useState(false)
+
+  useEffect(() => {
+    if ((isOpen && Boolean(session)) || isClosing) {
+      pwaService.beginCriticalOperation('close-session-modal', 'Shift session close confirmation active')
+    } else {
+      pwaService.endCriticalOperation('close-session-modal')
+    }
+    return () => {
+      pwaService.endCriticalOperation('close-session-modal')
+    }
+  }, [isOpen, session, isClosing])
 
   if (!session) return null
 
