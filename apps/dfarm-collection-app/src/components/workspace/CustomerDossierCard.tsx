@@ -54,10 +54,14 @@ export const CustomerDossierCard: React.FC<CustomerDossierCardProps> = ({
           </ClayButton>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-indigo-200 text-xs text-indigo-900">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2.5 border-t border-indigo-200 text-xs text-indigo-900">
           <div>
-            <span className="text-[10px] uppercase text-indigo-600 font-bold block">Accounting Mode</span>
-            <span className="font-semibold">Dairy Milk Sale / Debit</span>
+            <span className="text-[10px] uppercase text-indigo-600 font-bold block">Card Purpose / Mode</span>
+            <span className="font-semibold">DAIRY_MILK_DEBIT (Sale)</span>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase text-indigo-600 font-bold block">Card Status</span>
+            <span className="font-semibold font-mono">{activeDairyDebitCard.status}</span>
           </div>
           <div>
             <span className="text-[10px] uppercase text-indigo-600 font-bold block">Daily Quota Cap</span>
@@ -66,7 +70,7 @@ export const CustomerDossierCard: React.FC<CustomerDossierCardProps> = ({
             </span>
           </div>
           {activeDairyDebitCard.linkedCustomerName && (
-            <div className="col-span-2">
+            <div className="col-span-2 sm:col-span-3">
               <span className="text-[10px] uppercase text-indigo-600 font-bold block">Linked Buyer Account</span>
               <span className="font-semibold">
                 {activeDairyDebitCard.linkedCustomerName} ({activeDairyDebitCard.linkedCustomerCode}) — Ledger Debit

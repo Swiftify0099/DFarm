@@ -401,9 +401,14 @@ export const CreateFeedPurchaseSchema = z.object({
   purchaseOrderNumber: z.string().max(100).optional().nullable(),
   supplierInvoiceNumber: z.string().min(1).max(100),
   purchaseDate: z.string().min(10).max(10),
+  discountAmount: z.number().min(0).default(0),
+  paidAmount: z.number().min(0).default(0),
+  paymentMode: z.enum(['CASH', 'ONLINE', 'BANK_TRANSFER', 'UPI', 'CHEQUE']).optional().nullable(),
+  paymentReference: z.string().max(120).optional().nullable(),
   items: z.array(FeedPurchaseItemInputSchema).min(1),
   notes: z.string().max(500).optional().nullable(),
   idempotencyKey: z.string().min(8).max(128),
+  receiveImmediately: z.boolean().optional().default(true),
 });
 
 export const ReceiveFeedPurchaseSchema = z.object({
@@ -422,9 +427,11 @@ export const CreateFeedSaleSchema = z.object({
   centerId: z.string().uuid(),
   customerId: z.string().uuid(),
   items: z.array(FeedSaleItemInputSchema).min(1),
-  paymentMode: z.enum(['CREDIT', 'CASH']).default('CREDIT'),
+  paymentMode: z.enum(['CREDIT', 'LEDGER_DEBIT', 'CASH', 'ONLINE']).default('CREDIT'),
+  paymentReference: z.string().max(120).optional().nullable(),
   discountAmount: z.number().min(0).default(0),
   discountApprovedBy: z.string().uuid().optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
   idempotencyKey: z.string().min(8).max(128),
   clientSaleUuid: z.string().uuid().optional().nullable(),
 });
@@ -433,8 +440,31 @@ export const CreateFeedReturnSchema = z.object({
   saleItemId: z.string().uuid(),
   returnQuantity: z.number().positive(),
   stockCondition: z.enum(['SALEABLE', 'DAMAGED']),
+  refundMode: z.enum(['LEDGER_CREDIT', 'CASH_REFUND', 'ONLINE_REFUND']).optional(),
   reason: z.string().min(3).max(500),
   approvedBy: z.string().uuid().optional().nullable(),
+  idempotencyKey: z.string().min(8).max(128),
+});
+
+export const CreateFeedSupplierPaymentSchema = z.object({
+  supplierId: z.string().uuid(),
+  purchaseId: z.string().uuid().optional().nullable(),
+  centerId: z.string().uuid().optional().nullable(),
+  amount: z.number().positive('Payment amount must be greater than zero'),
+  paymentMode: z.enum(['CASH', 'ONLINE', 'BANK_TRANSFER', 'UPI', 'CHEQUE']),
+  paymentReference: z.string().max(120).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+  idempotencyKey: z.string().min(8).max(128),
+});
+
+export const CreateFeedCustomerRepaymentSchema = z.object({
+  customerId: z.string().uuid(),
+  saleId: z.string().uuid().optional().nullable(),
+  centerId: z.string().uuid().optional().nullable(),
+  amount: z.number().positive('Repayment amount must be greater than zero'),
+  paymentChannel: z.enum(['CASH', 'ONLINE', 'BANK']),
+  paymentReference: z.string().max(120).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
   idempotencyKey: z.string().min(8).max(128),
 });
 
@@ -1002,9 +1032,17 @@ export const ProvisionalCustomerReconcileSchema = z.object({
   preferredCategory: z.enum(['COW', 'BUFFALO']).optional(),
   rfidCardUid: RfidUidSchema.optional().nullable(),
   faceEmbedding: z.array(z.number().finite()).length(128).optional().nullable(),
+  faceQualityScore: z.number().min(0).max(100).optional().nullable(),
   faceConsentAccepted: z.boolean().default(false),
   faceConsentCapturedAt: z.string().optional().nullable(),
   faceModelVersion: z.string().max(64).optional().nullable(),
+  bankAccountHolderName: z.string().trim().max(150).optional().nullable(),
+  bankName: z.string().trim().max(100).optional().nullable(),
+  bankIfscCode: z.string().trim().max(20).optional().nullable(),
+  bankAccountNumber: z.string().trim().max(256).optional().nullable(),
+  bankAccountNumberEncrypted: z.string().trim().max(512).optional().nullable(),
+  bankAccountMask: z.string().trim().max(30).optional().nullable(),
+  bankConsentAccepted: z.boolean().optional().default(false),
   deviceId: z.string().max(120).optional(),
   createdAt: z.string().optional(),
 });

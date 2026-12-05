@@ -1,8 +1,9 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { getApiBaseUrl, clearStoredOperatorAuth } from '@/api/client'
 import { probeStationChallenge, stationCredentialStore } from '@/services/device-crypto'
+import { pwaService } from '@/services/pwa-service'
 import { ClayCard, ClayButton, ClayInput } from '@/components/ui'
 import { DfarmCollectionLogo } from '@/assets/illustrations'
 import { KeyRound, ShieldCheck, ArrowRight, Cpu, AlertTriangle, CheckCircle2 } from 'lucide-react'
@@ -44,6 +45,23 @@ export const Login: React.FC = () => {
   const [errorCode, setErrorCode] = useState<string | null>(null)
 
   const isStationCommissioned = Boolean(commissionedStationId && stationCredentialStore.hasCredentials())
+
+  useEffect(() => {
+    const loginBusy =
+      step === 'OTP' ||
+      isCommissioning ||
+      isLoading ||
+      stationTokenInput.trim().length > 0 ||
+      otpCode.trim().length > 0
+    if (loginBusy) {
+      pwaService.beginCriticalOperation('operator-login-form', 'Operator login or station commissioning in progress')
+    } else {
+      pwaService.endCriticalOperation('operator-login-form')
+    }
+    return () => {
+      pwaService.endCriticalOperation('operator-login-form')
+    }
+  }, [step, isCommissioning, isLoading, stationTokenInput, otpCode])
 
   const handleCommissionStation = async (e: React.FormEvent) => {
     e.preventDefault()

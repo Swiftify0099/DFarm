@@ -367,6 +367,17 @@ export class BulkCollectionSyncUseCase {
         }
 
         if (customer.status !== 'ACTIVE') {
+          if (customer.registrationStatus === 'PENDING_APPROVAL' && !customer.isDeleted) {
+            results.push({
+              clientIntakeUuid,
+              idempotencyKey,
+              status: 'RETRYABLE',
+              isIdempotentReplay: false,
+              errorCode: 'CUSTOMER_PENDING_APPROVAL',
+              errorMessage: `Customer ${customer.fullName} is pending Dairy Admin approval before milk intake settlement.`,
+            });
+            continue;
+          }
           results.push({
             clientIntakeUuid,
             idempotencyKey,

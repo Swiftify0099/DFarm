@@ -68,11 +68,23 @@ export const CustomerDetail: React.FC = () => {
   })
   const customerBills = allBills.filter((b) => b.customerId === id)
 
-  const { data: allFeedSales = [] } = useQuery({
-    queryKey: ['customerFeedSales'],
-    queryFn: () => api.feed.getSales(),
+  const { data: customerFeedPurchases = [] } = useQuery({
+    queryKey: ['customerFeedSales', id],
+    queryFn: () => (id ? api.feed.getSales({ customerId: id, limit: 200 }) : []),
+    enabled: Boolean(id),
   })
-  const customerFeedPurchases = allFeedSales.filter((f) => f.customerId === id)
+
+  const { data: customerFeedRepayments = [] } = useQuery({
+    queryKey: ['customerFeedRepayments', id],
+    queryFn: () => (id && api.feed.getRepayments ? api.feed.getRepayments(id) : []),
+    enabled: Boolean(id),
+  })
+
+  const totalFeedPurchased = customerFeedPurchases.reduce((sum, s) => sum + Number(s.totalAmount || 0), 0)
+  const totalFeedCreditPurchases = customerFeedPurchases
+    .filter((s) => s.paymentMode === 'LEDGER_DEBIT' || s.paymentMode === 'CREDIT')
+    .reduce((sum, s) => sum + Number(s.totalAmount || 0), 0)
+  const totalFeedDirectRepaid = customerFeedRepayments.reduce((sum, r) => sum + Number(r.amount || 0), 0)
 
   const { data: allPayments = [] } = useQuery({
     queryKey: ['customerPayments'],
@@ -369,8 +381,29 @@ export const CustomerDetail: React.FC = () => {
 
       {/* Tab 6: Feed Purchases */}
       {activeTab === 'feed' && (
-        <ClayCard className="!p-4">
-          <h4 className="text-sm font-bold text-[#211B18] mb-3">Feed & Nutrition Purchases</h4>
+        <ClayCard className="!p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#F1E7E0]">
+            <div>
+              <h4 className="text-sm font-bold text-[#211B18]">Feed & Nutrition Purchases</h4>
+              <p className="text-[11px] text-[#817A75]">
+                Server-authoritative feed history (separated into Cash/Online vs Milk Ledger Debit)
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-xs">
+              <div className="px-3 py-1.5 rounded-lg bg-[#FFF5EE] border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Total Purchased: </span>
+                <span className="font-bold text-[#211B18]">₹{totalFeedPurchased.toFixed(2)}</span>
+              </div>
+              <div className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200">
+                <span className="text-amber-800">Ledger Credit Purchases: </span>
+                <span className="font-bold text-amber-900">₹{totalFeedCreditPurchases.toFixed(2)}</span>
+              </div>
+              <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                <span className="text-emerald-700">Direct Repayments: </span>
+                <span className="font-bold text-emerald-800">₹{totalFeedDirectRepaid.toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
           {customerFeedPurchases.length === 0 ? (
             <p className="text-xs text-[#817A75]">No feed purchases recorded for this customer.</p>
           ) : (
@@ -378,12 +411,21 @@ export const CustomerDetail: React.FC = () => {
               {customerFeedPurchases.map((f) => (
                 <div key={f.id} className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] flex items-center justify-between text-xs">
                   <div>
-                    <span className="font-bold text-[#211B18]">{f.productName}</span>
-                    <p className="text-[11px] text-[#817A75] mt-0.5">{f.quantity} {f.unit} • {f.purchaseDate}</p>
+                    <span className="font-bold text-[#211B18]">
+                      {f.productName} <span className="font-mono text-[10px] text-[#817A75]">({f.saleId})</span>
+                    </span>
+                    <p className="text-[11px] text-[#817A75] mt-0.5">
+                      {f.quantity} {f.unit} @ ₹{f.unitPrice.toFixed(2)} • {f.purchaseDate}
+                      {f.returnedQuantity && f.returnedQuantity > 0 ? ` • Returned: ${f.returnedQuantity}` : ''}
+                    </p>
                   </div>
                   <div className="text-right">
-                    <span className="font-bold text-red-700">₹{f.totalAmount.toFixed(2)}</span>
-                    <p className="text-[10px] text-[#817A75] font-semibold">{f.paymentMode}</p>
+                    <span className={`font-bold ${f.paymentMode === 'LEDGER_DEBIT' || f.paymentMode === 'CREDIT' ? 'text-red-700' : 'text-emerald-700'}`}>
+                      ₹{f.totalAmount.toFixed(2)}
+                    </span>
+                    <p className="text-[10px] text-[#817A75] font-semibold">
+                      {f.paymentMode === 'LEDGER_DEBIT' || f.paymentMode === 'CREDIT' ? 'Milk Ledger Debit' : f.paymentMode} • {f.status || 'COMPLETED'}
+                    </p>
                   </div>
                 </div>
               ))}

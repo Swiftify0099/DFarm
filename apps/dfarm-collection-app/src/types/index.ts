@@ -125,9 +125,23 @@ export interface ProvisionalCustomerLocalRecord {
   faceModelVersion?: string | null
   reconciliationStatus:
     | 'PENDING_SERVER_RECONCILIATION'
+    | 'PENDING_APPROVAL'
     | 'RECONCILED_EXISTING'
     | 'CREATED_NEW'
+    | 'APPROVED'
+    | 'REJECTED'
     | 'CONFLICT_REVIEW_REQUIRED'
+  approvalStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | null
+  faceQualityScore?: number | null
+  bankAccountHolderName?: string | null
+  bankName?: string | null
+  bankIfscCode?: string | null
+  bankAccountNumberEncrypted?: string | null
+  bankAccountMask?: string | null
+  bankConsentAccepted?: boolean
+  reconciliationAttempts?: number
+  lastAttemptAt?: string | null
+  lastError?: string | null
   resolvedCustomerId?: string | null
   resolvedFarmerCode?: string | null
   conflictReason?: string | null
@@ -272,6 +286,8 @@ export interface MilkMeasurements {
 export type TransactionSyncStatus =
   | 'SYNCED_CLOUD'
   | 'PENDING_OFFLINE'
+  | 'WAITING_CUSTOMER_RECONCILIATION'
+  | 'WAITING_CUSTOMER_APPROVAL'
   | 'SYNCING'
   | 'RETRYABLE'
   | 'REJECTED'
@@ -349,6 +365,8 @@ export interface HardwareDevice {
 // 8. Offline Queue Item & Queue State Machine
 export type SyncQueueStatus =
   | 'PENDING'
+  | 'WAITING_CUSTOMER_RECONCILIATION'
+  | 'WAITING_CUSTOMER_APPROVAL'
   | 'SYNCING'
   | 'SYNCED'
   | 'RETRYABLE'
@@ -386,6 +404,8 @@ export interface OfflineQueueItem {
 export interface QueueSummary {
   total: number
   pending: number
+  waitingCustomerReconciliation?: number
+  waitingCustomerApproval?: number
   syncing: number
   synced: number
   retryable: number
@@ -407,13 +427,17 @@ export interface SyncEngineStatus {
   isSyncing: boolean
   state: 'IDLE' | 'SYNCING' | 'BACKOFF' | 'PAUSED' | 'AUTH_REQUIRED' | 'DEVICE_AUTH_REQUIRED' | 'DEVICE_BLOCKED'
   pendingCount: number
+  waitingCustomerReconciliationCount?: number
+  waitingCustomerApprovalCount?: number
   syncingCount: number
   syncedCount: number
   retryableCount: number
   rejectedCount: number
   manualReviewCount: number
   deviceAuthRequiredCount?: number
+  deviceBlockedCount?: number
   lastSyncTime: string | null
+  lastAttemptAt?: string | null
   lastSyncError: string | null
   lastSyncErrorCode: string | null
   nextRetryScheduledAt: string | null

@@ -468,6 +468,12 @@ export interface FeedProduct {
   packSize?: number
   packUnit?: string
   purchaseRate: number
+  weightedAvgCost?: number
+  costBasisKnown?: boolean
+  taxRatePercent?: number
+  hsnCode?: string | null
+  stockValueAtCost?: number | null
+  stockRetailValue?: number
   sellingRate: number
   availableStock: number
   minStockAlertLevel: number
@@ -479,6 +485,8 @@ export interface FeedProduct {
 export interface FeedStockMovement {
   id: string
   dairyId: string
+  centerId?: string | null
+  centerName?: string
   productId: string
   productName: string
   movementType:
@@ -495,6 +503,9 @@ export interface FeedStockMovement {
   quantity: number
   previousStock: number
   resultingStock: number
+  unitCost?: number
+  costBasisKnown?: boolean
+  totalCost?: number
   referenceId: string
   reason: string
   performedBy: string
@@ -504,6 +515,8 @@ export interface FeedStockMovement {
 export interface CustomerFeedSale {
   id: string
   dairyId: string
+  centerId?: string | null
+  centerName?: string
   saleId: string // e.g. "FS-940211"
   customerId: string
   customerCode: string
@@ -511,16 +524,193 @@ export interface CustomerFeedSale {
   productId: string
   productName: string
   quantity: number
+  returnedQuantity?: number
+  returnableQuantity?: number
   unit: string
   unitPrice: number
+  unitCostWac?: number
   totalAmount: number
+  totalCogs?: number
+  grossProfit?: number
+  costBasisComplete?: boolean
   purchaseDate: string
   paymentMode: 'LEDGER_DEBIT' | 'CREDIT' | 'CASH' | 'ONLINE'
+  paymentReference?: string | null
+  status?: string
   remainingStock?: number
   balanceAfter?: number | null
   ledgerReferenceId?: string
   recordedBy: string
   notes?: string
+}
+
+export interface FeedSupplier {
+  id: string
+  organizationId: string
+  supplierCode: string
+  name: string
+  contactPerson?: string | null
+  phoneNumber: string
+  email?: string | null
+  address?: string | null
+  gstNumber?: string | null
+  panNumber?: string | null
+  outstandingBalance: number
+  purchaseCount: number
+  totalPurchased: number
+  totalPaid: number
+  status: string
+}
+
+export interface FeedPurchaseItem {
+  id: string
+  productId: string
+  productName: string
+  productCode: string
+  quantity: number
+  unit: string
+  unitCost: number
+  taxRatePercent: number
+  taxAmount: number
+  totalCost: number
+}
+
+export interface FeedPurchase {
+  id: string
+  organizationId: string
+  centerId: string
+  centerName: string
+  supplierId: string
+  supplierName: string
+  supplierCode: string
+  purchaseOrderNumber?: string | null
+  supplierInvoiceNumber: string
+  purchaseDate: string
+  status: 'ORDERED' | 'RECEIVED' | 'CANCELLED' | string
+  subtotal: number
+  taxAmount: number
+  discountAmount: number
+  totalAmount: number
+  paidAmount: number
+  payableAmount: number
+  paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | string
+  paymentMode?: string | null
+  paymentReference?: string | null
+  notes?: string
+  receivedAt?: string | null
+  items: FeedPurchaseItem[]
+}
+
+export interface FeedSupplierPayment {
+  id: string
+  supplierId: string
+  supplierName: string
+  supplierCode: string
+  purchaseId?: string | null
+  invoiceNumber?: string | null
+  amount: number
+  paymentMode: string
+  paymentReference?: string | null
+  paidAt: string
+  recordedBy: string
+  notes?: string
+}
+
+export interface FeedCustomerRepayment {
+  id: string
+  customerId: string
+  customerCode: string
+  customerName: string
+  saleId?: string | null
+  amount: number
+  paymentChannel: 'CASH' | 'ONLINE' | 'BANK' | string
+  paymentReference?: string | null
+  repaidAt: string
+  recordedBy: string
+  notes?: string
+}
+
+export interface FeedReturnRecord {
+  id: string
+  saleId: string
+  invoiceNumber: string
+  customerId: string
+  customerCode: string
+  customerName: string
+  productId: string
+  productName: string
+  returnQuantity: number
+  unit: string
+  creditAmount: number
+  cogsReversed: number
+  stockCondition: 'SALEABLE' | 'DAMAGED' | string
+  refundMode: 'LEDGER_CREDIT' | 'CASH_REFUND' | 'ONLINE_REFUND' | string
+  reason: string
+  approvedByName: string
+  returnedAt: string
+}
+
+export interface FeedCashLedgerEntry {
+  id: string
+  entryType: string
+  paymentChannel: 'CASH' | 'ONLINE' | 'BANK' | string
+  direction: 'INFLOW' | 'OUTFLOW'
+  amount: number
+  runningBalance: number
+  referenceEntity?: string | null
+  customerName?: string | null
+  supplierName?: string | null
+  paymentReference?: string | null
+  description: string
+  actorName: string
+  occurredAt: string
+}
+
+export interface CustomerFeedOutstandingRow {
+  customerId: string
+  farmerCode: string
+  fullName: string
+  village: string
+  feedPurchasedOnCredit: number
+  feedRepaidDirect: number
+  feedReturnedCredit: number
+  netFeedExposure: number
+  khataBalance: number
+}
+
+export interface FeedFinancialSummary {
+  totalProducts: number
+  totalStockUnits: number
+  lowStockProductsCount: number
+  unknownCostProductsCount: number
+  totalInventoryValueAtCost: number
+  totalInventoryRetailValue: number
+  expectedProfitOnCurrentStock: number
+  purchaseCount: number
+  totalPurchasesAmount: number
+  totalPurchaseTax: number
+  totalPurchaseDiscount: number
+  totalSupplierPaid: number
+  supplierPayableOutstanding: number
+  salesCount: number
+  grossSalesRevenue: number
+  totalReturnsAmount: number
+  netSalesRevenue: number
+  cashSalesRevenue: number
+  onlineSalesRevenue: number
+  ledgerDebitSalesRevenue: number
+  totalCogs: number
+  grossProfit: number
+  grossMarginPercent: number
+  costBasisComplete: boolean
+  feedCashInHandBalance: number
+  feedOnlineBankBalance: number
+  feedTreasuryTotalInflow: number
+  feedTreasuryTotalOutflow: number
+  feedTreasuryNetBalance: number
+  customerFeedReceivablesGross: number
+  customerFeedCreditsDirect: number
+  customerFeedOutstandingNet: number
 }
 
 // 13. Payments and Receipts
@@ -957,6 +1147,11 @@ export interface DashboardSummary {
 // 15. Dairy Admin Realtime Dashboard & Station Monitoring Types
 export interface DairyAdminMetrics {
   businessDate: string
+  fromDate?: string | null
+  toDate?: string | null
+  shift?: 'MORNING' | 'EVENING' | 'ALL'
+  milkCategory?: 'COW' | 'BUFFALO' | 'ALL'
+  transactionStatus?: string
   organizationId: string
   centerId: string | null
   totalMilkLiters: number
@@ -973,8 +1168,54 @@ export interface DairyAdminMetrics {
   pendingSyncCount: number
   manualReviewCount: number
   rejectedCount: number
+  totalCustomers?: number
+  activeCustomers?: number
+  pendingApprovals?: number
+  totalApprovedCustomers?: number
+  deliveredCount?: number
+  notDeliveredCount?: number
+  cowDeliveringCustomers?: number
+  buffaloDeliveringCustomers?: number
   lastCollectionTime: string | null
   lastUpdated: string
+}
+
+export interface CustomerParticipationRow {
+  customerId: string
+  farmerCode: string
+  fullName: string
+  maskedMobile: string
+  village: string
+  centerId: string
+  centerName: string
+  permittedCategories: MilkCategory[]
+  delivered: boolean
+  collectionCount: number
+  cowLiters: number
+  buffaloLiters: number
+  totalLiters: number
+  totalAmount: number
+  shiftsDelivered: ShiftType[]
+  lastCollectionAt?: string | null
+}
+
+export interface CustomerParticipationSummary {
+  organizationId: string
+  centerId?: string | null
+  businessDate: string
+  shift: 'MORNING' | 'EVENING' | 'ALL'
+  totalApprovedCustomers: number
+  deliveredCount: number
+  notDeliveredCount: number
+  collectionCount: number
+  cowDeliveringCustomers: number
+  buffaloDeliveringCustomers: number
+  cowLiters: number
+  buffaloLiters: number
+  totalLiters: number
+  totalAmount: number
+  generatedAt: string
+  customers: CustomerParticipationRow[]
 }
 
 export interface CenterLiveMetric {

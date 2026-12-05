@@ -34,6 +34,8 @@ export default function SelectDairyScreen() {
     session,
     memberships,
     isLoadingMemberships,
+    isMembershipsError,
+    membershipsError,
     refetchMemberships,
     switchDairy,
     isSwitchingDairy,
@@ -136,6 +138,19 @@ export default function SelectDairyScreen() {
             <ActivityIndicator size="large" color={DFARM_COLORS.primaryOrange} />
             <Text style={styles.loadingText}>Loading your dairy memberships...</Text>
           </View>
+        ) : isMembershipsError && memberships.length === 0 ? (
+          <ClayEmptyState
+            title="Could Not Load Dairies"
+            description={
+              (membershipsError as any)?.response?.data?.message ||
+              (membershipsError as any)?.message ||
+              'नेटवर्क किंवा सर्व्हर त्रुटीमुळे तुमची डेअरी खाती लोड होऊ शकली नाहीत. कृपया पुन्हा प्रयत्न करा.'
+            }
+            actionTitle="Retry / पुन्हा प्रयत्न करा"
+            onAction={() => {
+              refetchMemberships();
+            }}
+          />
         ) : memberships.length === 0 ? (
           <ClayEmptyState
             title="No Dairies Connected"

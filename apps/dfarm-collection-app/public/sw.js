@@ -1,16 +1,23 @@
 /**
  * DFarm Smart Dairy Collection Terminal — Production Service Worker
  * Architecture:
- * - App Shell Precaching: HTML, CSS, JS, Branding Icons
- * - Hashed Build Assets: Cache-First
- * - Large WASM/ONNX Assets: On-Demand Runtime Caching (dfarm-wasm-models-v1)
- * - Navigation: Network-First with Offline App-Shell Fallback
- * - API Endpoints (/api/): Strict Network-Only (Zero Caching of Auth / Financial Data)
- * - Safe Cache Management: Only purges obsolete dfarm-* caches, never touches foreign caches
+ * - Atomic App Shell Precaching: Fails install if core HTML/JS/CSS/manifest assets cannot be verified,
+ *   keeping the previous working Service Worker & cache intact on incomplete/failed network downloads.
+ * - Hashed Build Assets: Version-scoped Cache-First (dfarm-shell-*, dfarm-runtime-*)
+ * - Large WASM/ONNX Assets: Persistent Dedicated Cache (dfarm-wasm-models-v1), preserved across UI updates
+ * - Navigation: Network-First (no-store) with Offline App-Shell Fallback
+ * - API Endpoints (/api/), /version.json, /sw.js: Strict Network-Only
+ * - Safe Cache Management: Only purges obsolete dfarm-shell-* and dfarm-runtime-* caches;
+ *   never purges dfarm-wasm-models-*, foreign caches, or IndexedDB.
  */
 
 // Placeholders injected by Vite build plugin
 const BUILD_VERSION = '__DFARM_BUILD_VERSION__';
+const APP_VERSION = '__DFARM_APP_VERSION__';
+const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';
+const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';
+const ASSET_HASH = '__DFARM_ASSET_HASH__';
+const SCHEMA_VERSION = Number('__DFARM_SCHEMA_VERSION__') || 0;
 const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;
 
 const CACHE_SHELL_PREFIX = 'dfarm-shell-';
@@ -30,10 +37,13 @@ const MODEL_AND_WASM_PRECACHE = [
   '/ort-wasm-simd-threaded.jspi.mjs',
 ];
 
-const STATIC_PRECACHE = [
+const CORE_HTML_AND_MANIFEST = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+];
+
+const OPTIONAL_BRANDING_ASSETS = [
   '/favicon.png',
   '/icon-192.png',
   '/icon-512.png',
@@ -41,15 +51,50 @@ const STATIC_PRECACHE = [
   '/logo-transparent.png',
 ];
 
-// Combine static assets with build-injected hashed assets
-const PRECACHE_ASSETS = Array.from(
+const CORE_REQUIRED_ASSETS = Array.from(
   new Set([
-    ...STATIC_PRECACHE,
+    ...CORE_HTML_AND_MANIFEST,
     ...(Array.isArray(INJECTED_ASSETS) ? INJECTED_ASSETS : []),
   ])
 );
 
-// 1. Install Event: Precache Core App Shell + Required Offline Biometric Models & ONNX WASM
+function isResponseValidForAsset(assetPath, response) {
+  if (!response || !response.ok || response.status !== 200) {
+    return false;
+  }
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  const cleanPath = assetPath.split('?')[0].toLowerCase();
+
+  if (cleanPath === '/' || cleanPath.endsWith('.html')) {
+    return !ct || ct.includes('text/html');
+  }
+  if (cleanPath.endsWith('.js') || cleanPath.endsWith('.mjs')) {
+    if (ct.includes('text/html')) return false;
+    return !ct || ct.includes('javascript') || ct.includes('ecmascript') || ct.includes('octet-stream');
+  }
+  if (cleanPath.endsWith('.css')) {
+    if (ct.includes('text/html')) return false;
+    return !ct || ct.includes('text/css');
+  }
+  if (cleanPath.endsWith('.webmanifest') || cleanPath.endsWith('.json')) {
+    if (ct.includes('text/html')) return false;
+    return !ct || ct.includes('json') || ct.includes('manifest');
+  }
+  return !ct.includes('text/html');
+}
+
+async function fetchAndVerifyAsset(assetPath) {
+  const req = new Request(assetPath, { cache: 'reload' });
+  const response = await fetch(req);
+  if (!isResponseValidForAsset(assetPath, response)) {
+    const ct = response?.headers?.get('content-type') || 'unknown';
+    throw new Error(`Invalid asset response for ${assetPath} (status=${response?.status}, content-type=${ct})`);
+  }
+  return response;
+}
+
+// 1. Install Event: Atomically download & verify core app shell BEFORE waiting/activating.
+// Do NOT call self.skipWaiting() unconditionally here — client safe-update coordinator controls activation.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
@@ -57,28 +102,48 @@ self.addEventListener('install', (event) => {
         caches.open(SHELL_CACHE),
         caches.open(WASM_CACHE),
       ]);
-      for (const asset of PRECACHE_ASSETS) {
+
+      // Required core shell assets MUST all succeed so an incomplete update NEVER replaces a working app.
+      for (const asset of CORE_REQUIRED_ASSETS) {
+        const response = await fetchAndVerifyAsset(asset);
+        await shellCache.put(asset, response);
+      }
+
+      // Branding icons are best-effort
+      for (const brandingAsset of OPTIONAL_BRANDING_ASSETS) {
         try {
-          await shellCache.add(new Request(asset, { cache: 'reload' }));
+          const response = await fetchAndVerifyAsset(brandingAsset);
+          await shellCache.put(brandingAsset, response);
         } catch (err) {
-          console.warn(`[DFarm SW] Non-fatal precache failure for ${asset}:`, err.message);
+          console.warn(`[DFarm SW] Optional branding asset skipped (${brandingAsset}):`, err?.message || err);
         }
       }
+
+      // Biometric ONNX models & ORT WASM: keep existing persistent cache intact if already cached
       for (const modelAsset of MODEL_AND_WASM_PRECACHE) {
         try {
           const existing = await wasmCache.match(modelAsset);
           if (!existing) {
-            await wasmCache.add(new Request(modelAsset, { cache: 'reload' }));
+            const response = await fetchAndVerifyAsset(modelAsset);
+            await wasmCache.put(modelAsset, response);
           }
         } catch (err) {
-          console.warn(`[DFarm SW] Non-fatal model/wasm precache failure for ${modelAsset}:`, err.message);
+          console.warn(`[DFarm SW] Non-fatal model/wasm precache failure for ${modelAsset}:`, err?.message || err);
         }
       }
-    })()
+    })().catch(async (fatalErr) => {
+      console.error('[DFarm SW] Install aborted due to incomplete core shell download:', fatalErr?.message || fatalErr);
+      try {
+        await caches.delete(SHELL_CACHE);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw fatalErr;
+    })
   );
 });
 
-// 2. Activate Event: Safe Cache Invalidation (Strictly DFarm-scoped)
+// 2. Activate Event: Safe Cache Invalidation (Strictly obsolete shell/runtime caches; preserves biometric models)
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
@@ -87,7 +152,6 @@ self.addEventListener('activate', (event) => {
 
       await Promise.all(
         keys.map((key) => {
-          // Strictly delete obsolete DFarm caches; NEVER delete foreign caches
           if (
             (key.startsWith(CACHE_SHELL_PREFIX) || key.startsWith(CACHE_RUNTIME_PREFIX)) &&
             !validCaches.has(key)
@@ -99,7 +163,6 @@ self.addEventListener('activate', (event) => {
         })
       );
 
-      // Take control of uncontrolled clients immediately
       await self.clients.claim();
     })()
   );
@@ -110,30 +173,30 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Ignore non-HTTP/HTTPS schemes (e.g. chrome-extension://)
   if (!url.protocol.startsWith('http')) return;
 
-  // A. API & Authenticated Endpoints: STRICT NETWORK-ONLY
-  // Never cache authentication, customer data, session mutations, ledger entries or collections
+  // A. API, Version Metadata, Service Worker Script & Auth Requests: STRICT NETWORK-ONLY
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname === '/api' ||
     url.pathname.startsWith('/api?') ||
+    url.pathname === '/version.json' ||
+    url.pathname === '/sw.js' ||
     req.method !== 'GET' ||
     req.headers.has('Authorization') ||
     url.port === '4000' ||
     url.hostname.includes('render.com') ||
     url.hostname.includes('supabase.co')
   ) {
-    return; // Pass through to browser default network stack; preserve native error responses
+    return;
   }
 
-  // A2. Cross-Origin Safety: Only intercept same-origin or explicit model/wasm assets
+  // A2. Cross-Origin Safety
   if (url.origin !== self.location.origin && !url.pathname.endsWith('.wasm') && !url.pathname.endsWith('.onnx')) {
     return;
   }
 
-  // B. WebAssembly, ORT ESM loaders, and ONNX Model Files: Dedicated Precache + Runtime Cache
+  // B. WebAssembly, ORT ESM loaders, and ONNX Model Files: Persistent Biometric Cache
   if (
     url.pathname.endsWith('.wasm') ||
     url.pathname.endsWith('.onnx') ||
@@ -153,14 +216,14 @@ self.addEventListener('fetch', (event) => {
 
         try {
           const response = await fetch(req);
-          if (response.ok && response.status === 200) {
+          if (isResponseValidForAsset(url.pathname, response)) {
             try {
               await wasmCache.put(url.pathname, response.clone());
             } catch (cacheErr) {
               if (cacheErr && cacheErr.name === 'QuotaExceededError') {
                 console.warn(`[DFarm SW] Storage QuotaExceededError caching WASM/model asset: ${url.pathname}`);
               } else {
-                console.warn(`[DFarm SW] Failed to cache WASM/model asset: ${cacheErr.message}`);
+                console.warn(`[DFarm SW] Failed to cache WASM/model asset: ${cacheErr?.message || cacheErr}`);
               }
             }
           }
@@ -174,20 +237,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // C. HTML Navigation Requests (mode === 'navigate'): Network-First with Offline App-Shell Fallback
+  // C. HTML Navigation Requests: Network-First (bypassing HTTP cache) with Offline App-Shell Fallback
   if (req.mode === 'navigate') {
     event.respondWith(
       (async () => {
         try {
-          // Try network first
-          const networkResponse = await fetch(req);
-          if (networkResponse.ok) {
-            // Keep app shell fresh in cache
+          const networkResponse = await fetch(req.url, {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: {
+              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              'Cache-Control': 'no-cache',
+            },
+            redirect: 'follow',
+          });
+          if (networkResponse.ok && isResponseValidForAsset('/index.html', networkResponse)) {
+            let responseToReturn = networkResponse;
+            if (networkResponse.redirected) {
+              const body = await networkResponse.clone().arrayBuffer();
+              responseToReturn = new Response(body, {
+                status: networkResponse.status,
+                statusText: networkResponse.statusText,
+                headers: networkResponse.headers,
+              });
+            }
             const cache = await caches.open(SHELL_CACHE);
-            cache.put('/index.html', networkResponse.clone()).catch(() => {});
-            return networkResponse;
+            cache.put('/index.html', responseToReturn.clone()).catch(() => {});
+            cache.put('/', responseToReturn.clone()).catch(() => {});
+            return responseToReturn;
           }
-        } catch (err) {
+        } catch {
           // Network failed or offline: fall back to cached App Shell
         }
 
@@ -207,17 +287,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // D. Hashed JavaScript and CSS Bundles: Cache-First
+  // D. Hashed JavaScript and CSS Bundles: Version-Scoped Cache-First
   if (url.pathname.startsWith('/assets/') && (url.pathname.endsWith('.js') || url.pathname.endsWith('.css'))) {
     event.respondWith(
       (async () => {
-        const cached = (await caches.match(req)) || (await (await caches.open(SHELL_CACHE)).match(req));
+        const [shellCache, runtimeCache] = await Promise.all([
+          caches.open(SHELL_CACHE),
+          caches.open(RUNTIME_CACHE),
+        ]);
+        const cached =
+          (await shellCache.match(req)) ||
+          (await shellCache.match(url.pathname)) ||
+          (await runtimeCache.match(req)) ||
+          (await runtimeCache.match(url.pathname));
         if (cached) return cached;
 
         try {
           const networkResponse = await fetch(req);
-          if (networkResponse.ok) {
-            const runtimeCache = await caches.open(RUNTIME_CACHE);
+          if (isResponseValidForAsset(url.pathname, networkResponse)) {
             runtimeCache.put(req, networkResponse.clone()).catch(() => {});
           }
           return networkResponse;
@@ -230,15 +317,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // E. Static Assets (Icons, Images, Manifest): Stale-While-Revalidate
+  // E. Static Assets (Icons, Images, Manifest): Version-Scoped Stale-While-Revalidate
   event.respondWith(
     (async () => {
-      const cached = await caches.match(req);
+      const [shellCache, runtimeCache] = await Promise.all([
+        caches.open(SHELL_CACHE),
+        caches.open(RUNTIME_CACHE),
+      ]);
+      const cached =
+        (await shellCache.match(req)) ||
+        (await shellCache.match(url.pathname)) ||
+        (await runtimeCache.match(req)) ||
+        (await runtimeCache.match(url.pathname));
+
       const fetchPromise = fetch(req)
         .then(async (networkResponse) => {
-          if (networkResponse.ok && networkResponse.status === 200) {
-            const cache = await caches.open(RUNTIME_CACHE);
-            cache.put(req, networkResponse.clone()).catch(() => {});
+          if (isResponseValidForAsset(url.pathname, networkResponse)) {
+            runtimeCache.put(req, networkResponse.clone()).catch(() => {});
           }
           return networkResponse;
         })
@@ -249,12 +344,12 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// 4. Message Event: Skip Waiting and Lifecycle Communication
+// 4. Message Event: Safe Skip Waiting, Asset Verification, and Lifecycle Metadata
 self.addEventListener('message', (event) => {
   if (!event.data) return;
 
   if (event.data.type === 'SKIP_WAITING') {
-    console.info('[DFarm SW] skipWaiting requested by client');
+    console.info('[DFarm SW] skipWaiting requested by safe-update coordinator');
     self.skipWaiting();
   }
 
@@ -262,10 +357,47 @@ self.addEventListener('message', (event) => {
     if (event.ports && event.ports[0]) {
       event.ports[0].postMessage({
         version: BUILD_VERSION,
+        buildId: BUILD_VERSION,
+        appVersion: APP_VERSION,
+        buildTimestamp: BUILD_TIMESTAMP,
+        gitSha: BUILD_GIT_SHA,
+        assetHash: ASSET_HASH,
+        schemaVersion: SCHEMA_VERSION,
         shellCache: SHELL_CACHE,
         runtimeCache: RUNTIME_CACHE,
         wasmCache: WASM_CACHE,
+        precacheAssetsCount: CORE_REQUIRED_ASSETS.length,
       });
+    }
+  }
+
+  if (event.data.type === 'VERIFY_SHELL_ASSETS') {
+    if (event.ports && event.ports[0]) {
+      const replyPort = event.ports[0];
+      caches
+        .open(SHELL_CACHE)
+        .then(async (cache) => {
+          const missing = [];
+          for (const asset of CORE_REQUIRED_ASSETS) {
+            const match = await cache.match(asset);
+            if (!match) missing.push(asset);
+          }
+          replyPort.postMessage({
+            ok: missing.length === 0,
+            missing,
+            shellCache: SHELL_CACHE,
+            version: BUILD_VERSION,
+          });
+        })
+        .catch((err) => {
+          replyPort.postMessage({
+            ok: false,
+            missing: ['__cache_open_error__'],
+            error: err?.message || String(err),
+            shellCache: SHELL_CACHE,
+            version: BUILD_VERSION,
+          });
+        });
     }
   }
 });

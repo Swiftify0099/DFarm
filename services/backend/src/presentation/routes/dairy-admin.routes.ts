@@ -4,6 +4,13 @@ import { authenticate, authenticateSseStream } from '../middleware/authenticate.
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
+import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
+import {
+  buildStatusPredicate,
+  customerParticipationService,
+  normalizeMilkCategoryFilter,
+  normalizeShiftFilter,
+} from '../../application/services/CustomerParticipationService.js';
 
 export const dairyAdminRoutes = Router();
 
@@ -294,13 +301,47 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
     const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
     if (centerId === false) return;
 
-    const todayDate = (req.query['businessDate'] as string) || new Date().toISOString().split('T')[0];
+    const serverClock = await getAuthoritativeServerTimeContext({ organizationId });
+    const todayDate = ((req.query['businessDate'] as string) || '').trim().slice(0, 10) || serverClock.businessDate;
+    const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
+    const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
+    const shift = normalizeShiftFilter(req.query['shift'] as string);
+    const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']) as string);
+    const transactionStatus = String(req.query['transactionStatus'] || 'COMPLETED').trim().toUpperCase();
 
-    // 1. Authoritative milk collection totals from PostgreSQL (strictly completed/accepted, no replays)
-    const centerFilterClause = centerId ? `AND mc.center_id = $3` : ``;
-    const collQueryParams: any[] = [organizationId, todayDate];
+    // 1. Authoritative milk collection totals from PostgreSQL with real backend-enforced filters
+    const collQueryParams: any[] = [organizationId];
+    const collFilterClauses: string[] = [];
+
+    if (fromDate && toDate) {
+      collQueryParams.push(fromDate);
+      collFilterClauses.push(`mc.business_date >= $${collQueryParams.length}::date`);
+      collQueryParams.push(toDate);
+      collFilterClauses.push(`mc.business_date <= $${collQueryParams.length}::date`);
+    } else {
+      collQueryParams.push(todayDate);
+      collFilterClauses.push(`mc.business_date = $${collQueryParams.length}::date`);
+    }
+
     if (centerId) {
       collQueryParams.push(centerId);
+      collFilterClauses.push(`mc.center_id = $${collQueryParams.length}`);
+    }
+    if (shift !== 'ALL') {
+      collQueryParams.push(shift);
+      collFilterClauses.push(`mc.shift_type = $${collQueryParams.length}`);
+    }
+    if (milkCategory !== 'ALL') {
+      collQueryParams.push(milkCategory);
+      collFilterClauses.push(`mc.milk_category = $${collQueryParams.length}`);
+    }
+
+    const statusPred = buildStatusPredicate('mc.transaction_status', transactionStatus);
+    if (statusPred.paramValue) {
+      collQueryParams.push(statusPred.paramValue);
+      collFilterClauses.push(statusPred.clause.replace('$STATUS', `$${collQueryParams.length}`));
+    } else {
+      collFilterClauses.push(statusPred.clause);
     }
 
     const collStatsRes = await tenantDb.query(
@@ -310,30 +351,41 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
         COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_liters,
         COUNT(*) AS transaction_count,
         COALESCE(SUM(mc.total_amount), 0) AS total_amount,
-        COALESCE(MAX(mc.created_at), NULL) AS latest_collection_time
+        MAX(mc.created_at) AS latest_collection_time
        FROM milk_collections mc
-       WHERE mc.organization_id = $1 
-         AND mc.business_date = $2
-         AND mc.transaction_status IN ('COMPLETED', 'ACCEPTED', 'VERIFIED', 'SETTLED')
-         ${centerFilterClause};`,
+       WHERE mc.organization_id = $1
+         ${collFilterClauses.length > 0 ? `AND ${collFilterClauses.join(' AND ')}` : ''};`,
       collQueryParams
     );
     const collStats = collStatsRes.rows[0] || {};
 
-    // 2. Active Sessions Count
-    const sessionQueryParams: any[] = [organizationId, todayDate];
-    const sessionCenterFilter = centerId ? `AND center_id = $3` : ``;
+    // 2. Active Sessions Count (strictly scoped by center/date/shift)
+    const sessionQueryParams: any[] = [organizationId];
+    const sessionFilters: string[] = [];
+    if (fromDate && toDate) {
+      sessionQueryParams.push(fromDate);
+      sessionFilters.push(`business_date >= $${sessionQueryParams.length}::date`);
+      sessionQueryParams.push(toDate);
+      sessionFilters.push(`business_date <= $${sessionQueryParams.length}::date`);
+    } else {
+      sessionQueryParams.push(todayDate);
+      sessionFilters.push(`business_date = $${sessionQueryParams.length}::date`);
+    }
     if (centerId) {
       sessionQueryParams.push(centerId);
+      sessionFilters.push(`center_id = $${sessionQueryParams.length}`);
+    }
+    if (shift !== 'ALL') {
+      sessionQueryParams.push(shift);
+      sessionFilters.push(`shift = $${sessionQueryParams.length}`);
     }
 
     const sessionRes = await tenantDb.query(
       `SELECT COUNT(*) AS active_sessions_count
        FROM kiosk_shift_sessions
        WHERE organization_id = $1
-         AND business_date = $2
          AND status = 'OPEN'
-         ${sessionCenterFilter};`,
+         ${sessionFilters.length > 0 ? `AND ${sessionFilters.join(' AND ')}` : ''};`,
       sessionQueryParams
     );
     const activeSessionsCount = Number(sessionRes.rows[0]?.active_sessions_count || 0);
@@ -356,7 +408,7 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
       deviceQueryParams
     );
 
-    let totalStationsCount = devicesRes.rows.length;
+    const totalStationsCount = devicesRes.rows.length;
     let onlineStationsCount = 0;
     let degradedStationsCount = 0;
     let offlineStationsCount = 0;
@@ -396,33 +448,83 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
       }
     }
 
-    // 4. Exception Counts: Manual Review & Rejected Transactions
-    const manualReviewRes = await tenantDb.query(
-      `SELECT COUNT(*) AS manual_review_count
-       FROM milk_collections mc
-       WHERE mc.organization_id = $1
-         AND mc.business_date = $2
-         AND mc.transaction_status = 'MANUAL_REVIEW'
-         ${centerFilterClause};`,
-      collQueryParams
-    );
-    const manualReviewCount = Number(manualReviewRes.rows[0]?.manual_review_count || 0);
+    // 4. Exception Counts: Manual Review & Rejected Transactions (honoring date/center/shift/category filters)
+    const exParams: any[] = [organizationId];
+    const exClauses: string[] = [];
+    if (fromDate && toDate) {
+      exParams.push(fromDate);
+      exClauses.push(`mc.business_date >= $${exParams.length}::date`);
+      exParams.push(toDate);
+      exClauses.push(`mc.business_date <= $${exParams.length}::date`);
+    } else {
+      exParams.push(todayDate);
+      exClauses.push(`mc.business_date = $${exParams.length}::date`);
+    }
+    if (centerId) {
+      exParams.push(centerId);
+      exClauses.push(`mc.center_id = $${exParams.length}`);
+    }
+    if (shift !== 'ALL') {
+      exParams.push(shift);
+      exClauses.push(`mc.shift_type = $${exParams.length}`);
+    }
+    if (milkCategory !== 'ALL') {
+      exParams.push(milkCategory);
+      exClauses.push(`mc.milk_category = $${exParams.length}`);
+    }
 
-    const rejectedRes = await tenantDb.query(
-      `SELECT COUNT(*) AS rejected_count
+    const exRes = await tenantDb.query(
+      `SELECT
+         COUNT(CASE WHEN mc.transaction_status = 'MANUAL_REVIEW' THEN 1 END) AS manual_review_count,
+         COUNT(CASE WHEN mc.transaction_status = 'REJECTED' THEN 1 END) AS rejected_count
        FROM milk_collections mc
        WHERE mc.organization_id = $1
-         AND mc.business_date = $2
-         AND mc.transaction_status = 'REJECTED'
-         ${centerFilterClause};`,
-      collQueryParams
+         ${exClauses.length > 0 ? `AND ${exClauses.join(' AND ')}` : ''};`,
+      exParams
     );
-    const rejectedCount = Number(rejectedRes.rows[0]?.rejected_count || 0);
+    const manualReviewCount = Number(exRes.rows[0]?.manual_review_count || 0);
+    const rejectedCount = Number(exRes.rows[0]?.rejected_count || 0);
+
+    // 5. Authoritative non-deleted Customer counts & Participation Summary (unified with /dashboard/metrics)
+    const custCountParams: any[] = [organizationId];
+    const custCountCenterFilter = centerId ? `AND primary_center_id = $2` : ``;
+    if (centerId) {
+      custCountParams.push(centerId);
+    }
+    const custStatsRes = await tenantDb.query(
+      `SELECT
+         COUNT(*) AS total_customers,
+         COUNT(CASE WHEN status = 'ACTIVE' AND registration_status = 'APPROVED' THEN 1 END) AS active_customers,
+         COUNT(CASE WHEN registration_status = 'PENDING_APPROVAL' THEN 1 END) AS pending_approvals
+       FROM customers
+       WHERE organization_id = $1
+         AND is_deleted = FALSE
+         ${custCountCenterFilter};`,
+      custCountParams
+    );
+    const custCounts = custStatsRes.rows[0] || {};
+
+    const participation = await customerParticipationService.getSummary(tenantDb, {
+      organizationId,
+      centerId,
+      businessDate: todayDate,
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+      shift,
+      milkCategory,
+      transactionStatus,
+      includeCustomers: false,
+    });
 
     res.json({
       success: true,
       data: {
         businessDate: todayDate,
+        fromDate,
+        toDate,
+        shift,
+        milkCategory,
+        transactionStatus,
         organizationId,
         centerId: centerId && centerId !== 'ALL' ? centerId : null,
         totalMilkLiters: Number(Number(collStats.total_liters || 0).toFixed(2)),
@@ -439,6 +541,14 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
         pendingSyncCount,
         manualReviewCount,
         rejectedCount,
+        totalCustomers: Number(custCounts.total_customers || 0),
+        activeCustomers: Number(custCounts.active_customers || 0),
+        pendingApprovals: Number(custCounts.pending_approvals || 0),
+        totalApprovedCustomers: participation.totalApprovedCustomers,
+        deliveredCount: participation.deliveredCount,
+        notDeliveredCount: participation.notDeliveredCount,
+        cowDeliveringCustomers: participation.cowDeliveringCustomers,
+        buffaloDeliveringCustomers: participation.buffaloDeliveringCustomers,
         lastCollectionTime: collStats.latest_collection_time
           ? new Date(collStats.latest_collection_time).toISOString()
           : null,
@@ -464,7 +574,13 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res:
     const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
     if (centerId === false) return;
 
-    const todayDate = (req.query['businessDate'] as string) || new Date().toISOString().split('T')[0];
+    const serverClock = await getAuthoritativeServerTimeContext({ organizationId });
+    const todayDate = ((req.query['businessDate'] as string) || '').trim().slice(0, 10) || serverClock.businessDate;
+    const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
+    const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
+    const shift = normalizeShiftFilter(req.query['shift'] as string);
+    const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']) as string);
+    const transactionStatus = String(req.query['transactionStatus'] || 'COMPLETED').trim().toUpperCase();
 
     const centerFilter = centerId ? `AND c.id = $2` : ``;
     const params: any[] = [organizationId];
@@ -488,22 +604,59 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res:
     const results = [];
 
     for (const c of centersRes.rows) {
-      // Collections metrics for today
+      // Collections metrics matching active filters
+      const colParams: any[] = [organizationId, c.id];
+      const colClauses: string[] = [];
+      if (fromDate && toDate) {
+        colParams.push(fromDate);
+        colClauses.push(`business_date >= $${colParams.length}::date`);
+        colParams.push(toDate);
+        colClauses.push(`business_date <= $${colParams.length}::date`);
+      } else {
+        colParams.push(todayDate);
+        colClauses.push(`business_date = $${colParams.length}::date`);
+      }
+      if (shift !== 'ALL') {
+        colParams.push(shift);
+        colClauses.push(`shift_type = $${colParams.length}`);
+      }
+      if (milkCategory !== 'ALL') {
+        colParams.push(milkCategory);
+        colClauses.push(`milk_category = $${colParams.length}`);
+      }
+      const statusPred = buildStatusPredicate('transaction_status', transactionStatus);
+      if (statusPred.paramValue) {
+        colParams.push(statusPred.paramValue);
+        colClauses.push(statusPred.clause.replace('$STATUS', `$${colParams.length}`));
+      } else {
+        colClauses.push(statusPred.clause);
+      }
+
       const colRes = await tenantDb.query(
         `SELECT 
           COALESCE(SUM(net_weight), 0) AS total_liters,
+          COALESCE(SUM(CASE WHEN milk_category = 'COW' THEN net_weight ELSE 0 END), 0) AS cow_liters,
+          COALESCE(SUM(CASE WHEN milk_category = 'BUFFALO' THEN net_weight ELSE 0 END), 0) AS buffalo_liters,
           COALESCE(SUM(total_amount), 0) AS total_amount,
           COUNT(*) AS total_collections,
-          MAX(created_at) AS latest_collection_time,
-          COUNT(CASE WHEN transaction_status = 'MANUAL_REVIEW' THEN 1 END) AS manual_review_count
+          MAX(created_at) AS latest_collection_time
          FROM milk_collections
          WHERE organization_id = $1 
            AND center_id = $2 
-           AND business_date = $3
-           AND transaction_status IN ('COMPLETED', 'ACCEPTED', 'VERIFIED', 'SETTLED');`,
-        [organizationId, c.id, todayDate]
+           ${colClauses.length > 0 ? `AND ${colClauses.join(' AND ')}` : ''};`,
+        colParams
       );
       const col = colRes.rows[0] || {};
+
+      const exRes = await tenantDb.query(
+        `SELECT
+           COUNT(CASE WHEN transaction_status = 'MANUAL_REVIEW' THEN 1 END) AS manual_review_count,
+           COUNT(CASE WHEN transaction_status = 'REJECTED' THEN 1 END) AS rejected_count
+         FROM milk_collections
+         WHERE organization_id = $1 AND center_id = $2 AND business_date = $3::date;`,
+        [organizationId, c.id, todayDate]
+      );
+      const exRow = exRes.rows[0] || {};
 
       // Active open session
       const sessRes = await tenantDb.query(
@@ -566,6 +719,8 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res:
           : null,
         totalCollections: Number(col.total_collections || 0),
         totalLiters: Number(Number(col.total_liters || 0).toFixed(2)),
+        cowLiters: Number(Number(col.cow_liters || 0).toFixed(2)),
+        buffaloLiters: Number(Number(col.buffalo_liters || 0).toFixed(2)),
         totalAmount: Number(Number(col.total_amount || 0).toFixed(2)),
         latestCollectionTime: col.latest_collection_time
           ? new Date(col.latest_collection_time).toISOString()
@@ -578,8 +733,8 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res:
         blockedStationsCount: 0,
         pendingSyncCount: pendingSyncTelemetry,
         pendingSyncTelemetry,
-        manualReviewCount: Number(col.manual_review_count || 0),
-        rejectedCount: 0,
+        manualReviewCount: Number(exRow.manual_review_count || 0),
+        rejectedCount: Number(exRow.rejected_count || 0),
       });
     }
 
@@ -607,12 +762,50 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req: Request, res
     const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
     if (centerId === false) return;
 
-    const limit = Math.min(100, Math.max(1, Number(req.query['limit'] || 25)));
+    const limit = Math.min(200, Math.max(1, Number(req.query['limit'] || 50)));
+    const businessDate = ((req.query['businessDate'] as string) || '').trim().slice(0, 10) || null;
+    const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
+    const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
+    const shift = normalizeShiftFilter(req.query['shift'] as string);
+    const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']) as string);
+    const rawTxStatus = req.query['transactionStatus'] as string | undefined;
+    const search = ((req.query['search'] as string) || '').trim();
 
-    const centerClause = centerId ? `AND mc.center_id = $2` : ``;
     const params: any[] = [organizationId];
+    const clauses: string[] = [];
     if (centerId) {
       params.push(centerId);
+      clauses.push(`mc.center_id = $${params.length}`);
+    }
+    if (fromDate && toDate) {
+      params.push(fromDate);
+      clauses.push(`mc.business_date >= $${params.length}::date`);
+      params.push(toDate);
+      clauses.push(`mc.business_date <= $${params.length}::date`);
+    } else if (businessDate) {
+      params.push(businessDate);
+      clauses.push(`mc.business_date = $${params.length}::date`);
+    }
+    if (shift !== 'ALL') {
+      params.push(shift);
+      clauses.push(`mc.shift_type = $${params.length}`);
+    }
+    if (milkCategory !== 'ALL') {
+      params.push(milkCategory);
+      clauses.push(`mc.milk_category = $${params.length}`);
+    }
+    if (rawTxStatus && rawTxStatus.toUpperCase() !== 'ALL') {
+      const statusPred = buildStatusPredicate('mc.transaction_status', rawTxStatus);
+      if (statusPred.paramValue) {
+        params.push(statusPred.paramValue);
+        clauses.push(statusPred.clause.replace('$STATUS', `$${params.length}`));
+      } else {
+        clauses.push(statusPred.clause);
+      }
+    }
+    if (search) {
+      params.push(`%${search.toLowerCase()}%`);
+      clauses.push(`(LOWER(c.farmer_code) LIKE $${params.length} OR LOWER(c.full_name) LIKE $${params.length})`);
     }
     params.push(limit);
     const limitParamIdx = params.length;
@@ -658,7 +851,8 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req: Request, res
        LEFT JOIN dairy_centers dc ON dc.id = mc.center_id
        LEFT JOIN kiosk_shift_sessions ks ON ks.id = COALESCE(mc.kiosk_shift_session_id, mc.session_id)
        WHERE mc.organization_id = $1
-         ${centerClause}
+         AND c.is_deleted = FALSE
+         ${clauses.length > 0 ? `AND ${clauses.join(' AND ')}` : ''}
        ORDER BY COALESCE(mc.device_captured_at, mc.created_at) DESC
        LIMIT $${limitParamIdx};`,
       params
@@ -741,12 +935,19 @@ dairyAdminRoutes.get('/sessions', authenticate, async (req: Request, res: Respon
     const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
     if (centerId === false) return;
 
-    const businessDate = (req.query['businessDate'] as string) || new Date().toISOString().split('T')[0];
+    const serverClock = await getAuthoritativeServerTimeContext({ organizationId });
+    const businessDate = ((req.query['businessDate'] as string) || '').trim().slice(0, 10) || serverClock.businessDate;
+    const shift = normalizeShiftFilter(req.query['shift'] as string);
 
-    const centerClause = centerId ? `AND s.center_id = $3` : ``;
     const params: any[] = [organizationId, businessDate];
+    const extraClauses: string[] = [];
     if (centerId) {
       params.push(centerId);
+      extraClauses.push(`AND s.center_id = $${params.length}`);
+    }
+    if (shift !== 'ALL') {
+      params.push(shift);
+      extraClauses.push(`AND s.shift = $${params.length}`);
     }
 
     const sessionsRes = await tenantDb.query(
@@ -763,7 +964,7 @@ dairyAdminRoutes.get('/sessions', authenticate, async (req: Request, res: Respon
        LEFT JOIN users u_close ON u_close.id = s.closing_operator_id
        WHERE s.organization_id = $1
          AND s.business_date = $2
-         ${centerClause}
+         ${extraClauses.join(' ')}
        ORDER BY s.opened_at DESC;`,
       params
     );
@@ -1141,6 +1342,38 @@ dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req: Request
         status: 'ACTIVE',
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ============================================================================
+// 8. CUSTOMER PARTICIPATION SUMMARY & BREAKDOWN
+// Endpoint: GET /api/v1/dairy-admin/participation
+// ============================================================================
+dairyAdminRoutes.get('/participation', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const tenant = await resolveStrictTenantContext(req, res);
+    if (!tenant) return;
+
+    const { organizationId, tenantDb } = tenant;
+    const requestedCenter = req.query['centerId'] as string;
+    const centerId = await resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenter);
+    if (centerId === false) return;
+
+    const summary = await customerParticipationService.getSummary(tenantDb, {
+      organizationId,
+      centerId,
+      businessDate: (req.query['businessDate'] as string) || (req.query['date'] as string) || undefined,
+      fromDate: (req.query['fromDate'] as string) || undefined,
+      toDate: (req.query['toDate'] as string) || undefined,
+      shift: (req.query['shift'] as string) || 'ALL',
+      milkCategory: ((req.query['milkCategory'] || req.query['category']) as string) || 'ALL',
+      transactionStatus: (req.query['transactionStatus'] as string) || 'COMPLETED',
+      includeCustomers: req.query['includeCustomers'] !== 'false',
+    });
+
+    res.json({ success: true, data: summary });
   } catch (err) {
     next(err);
   }

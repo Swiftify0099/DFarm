@@ -35,12 +35,8 @@ export function useAuth() {
     queryFn: async () => {
       const token = await secureStorage.getAccessToken();
       if (!token) return [];
-      try {
-        const res = await apiClient.get<MembershipsResponse>('/customers/memberships');
-        return res.data.memberships || res.data.data || [];
-      } catch {
-        return [];
-      }
+      const res = await apiClient.get<MembershipsResponse>('/customers/memberships');
+      return res.data.memberships || res.data.data || [];
     },
     enabled: Boolean(sessionQuery.data?.token),
   });
@@ -102,11 +98,14 @@ export function useAuth() {
       );
       const res = response.data;
 
+      const resolvedGlobalId =
+        res.user.globalCustomerId || (await secureStorage.getGlobalCustomerId()) || '';
+
       await secureStorage.saveSession({
         accessToken: res.accessToken,
         refreshToken: res.refreshToken,
         customerId: res.selectedDairy.tenantCustomerId,
-        globalCustomerId: res.user.globalCustomerId,
+        globalCustomerId: resolvedGlobalId,
         dairyId: res.selectedDairy.dairyId,
         dairyName: res.selectedDairy.dairyName,
         status: res.selectedDairy.membershipStatus,
@@ -116,7 +115,7 @@ export function useAuth() {
         token: res.accessToken,
         status: res.selectedDairy.membershipStatus,
         customerId: res.selectedDairy.tenantCustomerId,
-        globalCustomerId: res.user.globalCustomerId,
+        globalCustomerId: resolvedGlobalId,
         dairyId: res.selectedDairy.dairyId,
         dairyName: res.selectedDairy.dairyName,
       });
@@ -150,6 +149,8 @@ export function useAuth() {
     isLoadingSession: sessionQuery.isLoading,
     memberships: membershipsQuery.data || [],
     isLoadingMemberships: membershipsQuery.isLoading,
+    isMembershipsError: membershipsQuery.isError,
+    membershipsError: membershipsQuery.error,
     refetchMemberships: membershipsQuery.refetch,
     requestOtp: requestOtpMutation.mutateAsync,
     isRequestingOtp: requestOtpMutation.isPending,

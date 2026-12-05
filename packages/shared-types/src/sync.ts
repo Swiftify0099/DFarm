@@ -237,8 +237,11 @@ export interface DirectorySyncMetadataDTO {
 
 export type ProvisionalCustomerReconciliationStatus =
   | 'PENDING_SERVER_RECONCILIATION'
+  | 'PENDING_APPROVAL'
   | 'RECONCILED_EXISTING'
   | 'CREATED_NEW'
+  | 'APPROVED'
+  | 'REJECTED'
   | 'CONFLICT_REVIEW_REQUIRED'
   | 'FAILED';
 
@@ -254,14 +257,22 @@ export interface ProvisionalCustomerRegistrationDTO {
   permittedCategories: Array<'COW' | 'BUFFALO'>;
   rfidCardUid?: string | null;
   faceEmbedding?: number[] | null;
+  faceQualityScore?: number | null;
   faceConsentAccepted: boolean;
   faceConsentCapturedAt?: string | null;
   faceModelVersion?: string | null;
+  bankAccountHolderName?: string | null;
+  bankName?: string | null;
+  bankIfscCode?: string | null;
+  bankAccountNumberEncrypted?: string | null;
+  bankAccountMask?: string | null;
+  bankConsentAccepted?: boolean;
   operatorId: string;
   operatorName?: string;
   deviceId: string;
   idempotencyKey: string;
   reconciliationStatus: ProvisionalCustomerReconciliationStatus;
+  approvalStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | null;
   resolvedCustomerId?: string | null;
   resolvedCustomerCode?: string | null;
   conflictReason?: string | null;
@@ -282,9 +293,17 @@ export interface ReconcileProvisionalCustomerInputDTO {
   preferredCategory?: 'COW' | 'BUFFALO';
   rfidCardUid?: string | null;
   faceEmbedding?: number[] | null;
+  faceQualityScore?: number | null;
   faceConsentAccepted: boolean;
   faceConsentCapturedAt?: string | null;
   faceModelVersion?: string | null;
+  bankAccountHolderName?: string | null;
+  bankName?: string | null;
+  bankIfscCode?: string | null;
+  bankAccountNumber?: string | null;
+  bankAccountNumberEncrypted?: string | null;
+  bankAccountMask?: string | null;
+  bankConsentAccepted?: boolean;
   deviceId?: string;
   createdAt?: string;
 }
@@ -294,7 +313,11 @@ export interface ReconcileProvisionalCustomerResultDTO {
   reconciliationStatus:
     | 'RECONCILED_EXISTING'
     | 'CREATED_NEW'
+    | 'PENDING_APPROVAL'
     | 'CONFLICT_REVIEW_REQUIRED';
+  approvalStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  biometricEnrolled?: boolean;
+  bankDetailsSaved?: boolean;
   canonicalCustomerId?: string | null;
   customerCode?: string | null;
   customer?: OfflineCustomerDirectoryRecordDTO | null;

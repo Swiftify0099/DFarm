@@ -7,8 +7,8 @@
 
 import type {
   OfflineQueueItem,
+  ProvisionalCustomerLocalRecord,
   SyncEngineStatus,
-  CollectionTransaction,
 } from '@/types'
 import type {
   BulkCollectionSyncRequestDTO,
@@ -19,9 +19,11 @@ import type {
 import { localDB } from './local-storage'
 import { multiTabLock } from './multi-tab-lock'
 import { networkManager } from './network-manager'
-import { collectionsApi, customersApi, salesApi, getStoredOperatorAuth } from '@/api/client'
+import { pwaService } from './pwa-service'
+import { collectionsApi, customersApi, salesApi, timeApi, getStoredOperatorAuth } from '@/api/client'
 
 export type SyncEngineListener = (status: SyncEngineStatus) => void
+export type SyncCompletedListener = (summary: { processed: number; succeeded: number; failed: number }) => void
 
 export interface SyncEngineConfig {
   batchSize: number
@@ -45,18 +47,24 @@ export class CollectionSyncEngine {
   private config: SyncEngineConfig
   private isProcessing: boolean = false
   private listeners: Set<SyncEngineListener> = new Set()
+  private syncCompletedListeners: Set<SyncCompletedListener> = new Set()
   private scheduledRetryTimer: any = null
+  private provisionalRetryCount: number = 0
   private status: SyncEngineStatus = {
     isSyncing: false,
     state: 'IDLE',
     pendingCount: 0,
+    waitingCustomerReconciliationCount: 0,
+    waitingCustomerApprovalCount: 0,
     syncingCount: 0,
     syncedCount: 0,
     retryableCount: 0,
     rejectedCount: 0,
     manualReviewCount: 0,
     deviceAuthRequiredCount: 0,
+    deviceBlockedCount: 0,
     lastSyncTime: null,
+    lastAttemptAt: null,
     lastSyncError: null,
     lastSyncErrorCode: null,
     nextRetryScheduledAt: null,
@@ -162,6 +170,11 @@ export class CollectionSyncEngine {
     return () => this.listeners.delete(listener)
   }
 
+  public subscribeSyncCompleted(listener: SyncCompletedListener): () => void {
+    this.syncCompletedListeners.add(listener)
+    return () => this.syncCompletedListeners.delete(listener)
+  }
+
   private notify(): void {
     const current = this.getStatus()
     this.listeners.forEach((listener) => {
@@ -180,12 +193,15 @@ export class CollectionSyncEngine {
     try {
       const summary = await localDB.getQueueSummary()
       this.status.pendingCount = summary.pending
+      this.status.waitingCustomerReconciliationCount = summary.waitingCustomerReconciliation || 0
+      this.status.waitingCustomerApprovalCount = summary.waitingCustomerApproval || 0
       this.status.syncingCount = summary.syncing
       this.status.syncedCount = summary.synced
       this.status.retryableCount = summary.retryable
       this.status.rejectedCount = summary.rejected
       this.status.manualReviewCount = summary.manualReview
       this.status.deviceAuthRequiredCount = summary.deviceAuthRequired || 0
+      this.status.deviceBlockedCount = summary.deviceBlocked || 0
       this.notify()
     } catch (err) {
       console.warn('[SyncEngine] Failed to refresh queue metrics:', err)
@@ -262,45 +278,137 @@ export class CollectionSyncEngine {
     return deviceResumed + authResumed
   }
 
-  private async reconcilePendingProvisionalCustomers(dairyId: string): Promise<Set<string>> {
-    const unresolvedIds = new Set<string>()
+  private async reconcilePendingProvisionalCustomers(dairyId: string): Promise<{
+    temporaryUnresolvedIds: Set<string>
+    waitingApprovalIds: Set<string>
+    conflictIds: Set<string>
+    rejectedIds: Set<string>
+  }> {
+    const temporaryUnresolvedIds = new Set<string>()
+    const waitingApprovalIds = new Set<string>()
+    const conflictIds = new Set<string>()
+    const rejectedIds = new Set<string>()
+
     try {
       const pendingList = await localDB.getPendingRegistrations(dairyId)
       for (const rec of pendingList) {
-        if (rec.reconciliationStatus === 'CREATED_NEW' || rec.reconciliationStatus === 'RECONCILED_EXISTING') {
-          if (rec.resolvedCustomerId) {
-            await localDB.remapDependentTransactionsCustomer({
-              provisionalClientUuid: rec.provisionalClientUuid,
-              resolvedCustomerId: rec.resolvedCustomerId,
-              resolvedFarmerCode: rec.resolvedFarmerCode || `PROV-${rec.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
-              resolvedFullName: rec.fullName,
-            })
-          }
-          continue
-        }
+        const nowIso = new Date().toISOString()
+
         if (rec.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED') {
-          unresolvedIds.add(rec.provisionalClientUuid)
+          conflictIds.add(rec.provisionalClientUuid)
+          if (rec.resolvedCustomerId) conflictIds.add(rec.resolvedCustomerId)
           continue
         }
 
-        // PENDING_SERVER_RECONCILIATION -> attempt authoritative reconciliation first
+        if (rec.reconciliationStatus === 'REJECTED' || rec.approvalStatus === 'REJECTED') {
+          rejectedIds.add(rec.provisionalClientUuid)
+          if (rec.resolvedCustomerId) rejectedIds.add(rec.resolvedCustomerId)
+          continue
+        }
+
+        // Already reconciled on backend; verify whether APPROVED or still PENDING_APPROVAL
+        if (
+          (rec.reconciliationStatus === 'CREATED_NEW' ||
+            rec.reconciliationStatus === 'RECONCILED_EXISTING' ||
+            rec.reconciliationStatus === 'PENDING_APPROVAL' ||
+            rec.reconciliationStatus === 'APPROVED') &&
+          rec.resolvedCustomerId
+        ) {
+          let effectiveApprovalStatus: ProvisionalCustomerLocalRecord['approvalStatus'] =
+            rec.approvalStatus || (rec.reconciliationStatus === 'APPROVED' ? 'APPROVED' : undefined)
+
+          if (effectiveApprovalStatus !== 'APPROVED') {
+            try {
+              const statusResp = await customersApi.getStatus(rec.resolvedCustomerId)
+              if (statusResp.registrationStatus === 'APPROVED' || statusResp.status === 'ACTIVE') {
+                effectiveApprovalStatus = 'APPROVED'
+                await localDB.savePendingRegistration({
+                  ...rec,
+                  reconciliationStatus: 'APPROVED',
+                  approvalStatus: 'APPROVED',
+                  resolvedFarmerCode: statusResp.farmerCode || rec.resolvedFarmerCode || null,
+                  updatedAt: nowIso,
+                })
+              } else if (statusResp.registrationStatus === 'REJECTED') {
+                effectiveApprovalStatus = 'REJECTED'
+                await localDB.savePendingRegistration({
+                  ...rec,
+                  reconciliationStatus: 'REJECTED',
+                  approvalStatus: 'REJECTED',
+                  conflictReason: statusResp.rejectionReason || 'Registration rejected by Dairy Admin',
+                  updatedAt: nowIso,
+                })
+                rejectedIds.add(rec.provisionalClientUuid)
+                rejectedIds.add(rec.resolvedCustomerId)
+                continue
+              } else {
+                effectiveApprovalStatus = 'PENDING_APPROVAL'
+              }
+            } catch {
+              waitingApprovalIds.add(rec.provisionalClientUuid)
+              waitingApprovalIds.add(rec.resolvedCustomerId)
+              continue
+            }
+          }
+
+          if (effectiveApprovalStatus === 'APPROVED') {
+            await localDB.remapDependentTransactionsCustomer({
+              provisionalClientUuid: rec.provisionalClientUuid,
+              resolvedCustomerId: rec.resolvedCustomerId,
+              resolvedFarmerCode: rec.resolvedFarmerCode || `CUS-${rec.resolvedCustomerId.slice(0, 6).toUpperCase()}`,
+              resolvedFullName: rec.fullName,
+              releaseToPending: true,
+            })
+          } else {
+            await localDB.remapDependentTransactionsCustomer({
+              provisionalClientUuid: rec.provisionalClientUuid,
+              resolvedCustomerId: rec.resolvedCustomerId,
+              resolvedFarmerCode: rec.resolvedFarmerCode || `PEND-${rec.provisionalClientUuid.slice(0, 6).toUpperCase()}`,
+              resolvedFullName: rec.fullName,
+              releaseToPending: false,
+            })
+            waitingApprovalIds.add(rec.provisionalClientUuid)
+            waitingApprovalIds.add(rec.resolvedCustomerId)
+          }
+          continue
+        }
+
+        // PENDING_SERVER_RECONCILIATION -> attempt authoritative server reconciliation first
         try {
           const outcome = await customersApi.reconcileProvisional(rec)
+          if (outcome.reconciliationStatus === 'CONFLICT_REVIEW_REQUIRED') {
+            conflictIds.add(rec.provisionalClientUuid)
+            await localDB.savePendingRegistration({
+              ...rec,
+              reconciliationStatus: 'CONFLICT_REVIEW_REQUIRED',
+              conflictReason: outcome.conflictReason || 'Identity conflict requires supervisor/admin review',
+              lastAttemptAt: nowIso,
+              updatedAt: nowIso,
+            })
+            continue
+          }
+
           if (
             (outcome.reconciliationStatus === 'CREATED_NEW' ||
-              outcome.reconciliationStatus === 'RECONCILED_EXISTING') &&
+              outcome.reconciliationStatus === 'RECONCILED_EXISTING' ||
+              outcome.reconciliationStatus === 'PENDING_APPROVAL') &&
             outcome.resolvedCustomerId
           ) {
+            const approvedNow =
+              outcome.approvalStatus === 'APPROVED' || outcome.customer?.registrationStatus === 'APPROVED'
             const updatedRec = {
               ...rec,
               reconciliationStatus: outcome.reconciliationStatus,
+              approvalStatus: outcome.approvalStatus,
               resolvedCustomerId: outcome.resolvedCustomerId,
               resolvedFarmerCode: outcome.customer?.farmerCode || outcome.customer?.customerCode || null,
               conflictReason: null,
-              updatedAt: new Date().toISOString(),
+              lastAttemptAt: nowIso,
+              lastError: null,
+              updatedAt: nowIso,
             }
             await localDB.savePendingRegistration(updatedRec)
-            if (outcome.customer) {
+            if (outcome.customer && approvedNow) {
               await localDB.saveCustomersCache([outcome.customer], dairyId, rec.centerId)
             }
             await localDB.remapDependentTransactionsCustomer({
@@ -308,25 +416,51 @@ export class CollectionSyncEngine {
               resolvedCustomerId: outcome.resolvedCustomerId,
               resolvedFarmerCode: updatedRec.resolvedFarmerCode || '',
               resolvedFullName: outcome.customer?.fullName || rec.fullName,
+              releaseToPending: approvedNow,
             })
+            if (!approvedNow) {
+              waitingApprovalIds.add(rec.provisionalClientUuid)
+              waitingApprovalIds.add(outcome.resolvedCustomerId)
+            }
           } else {
-            unresolvedIds.add(rec.provisionalClientUuid)
+            temporaryUnresolvedIds.add(rec.provisionalClientUuid)
             await localDB.savePendingRegistration({
               ...rec,
-              reconciliationStatus: 'CONFLICT_REVIEW_REQUIRED',
-              conflictReason: outcome.conflictReason || 'Identity conflict requires supervisor/admin review',
-              updatedAt: new Date().toISOString(),
+              reconciliationStatus: 'PENDING_SERVER_RECONCILIATION',
+              reconciliationAttempts: (rec.reconciliationAttempts || 0) + 1,
+              lastAttemptAt: nowIso,
+              lastError: 'Awaiting complete provisional reconciliation confirmation from server',
+              updatedAt: nowIso,
             })
           }
         } catch (recErr: any) {
-          console.warn(`[SyncEngine] Provisional registration ${rec.provisionalClientUuid} deferred:`, recErr?.message)
-          unresolvedIds.add(rec.provisionalClientUuid)
+          const code = Number(recErr?.statusCode || recErr?.status || 0)
+          const errCode = recErr?.code || recErr?.errorCode
+          if (code === 401 || errCode === 'DEVICE_BLOCKED') {
+            networkManager.reportApiResult(code, errCode)
+            throw recErr
+          }
+          // Temporary network error, timeout (408), 429, or 5xx MUST remain RETRYABLE
+          console.warn(`[SyncEngine] Provisional registration ${rec.provisionalClientUuid} deferred (retryable):`, recErr?.message)
+          temporaryUnresolvedIds.add(rec.provisionalClientUuid)
+          await localDB.savePendingRegistration({
+            ...rec,
+            reconciliationStatus: 'PENDING_SERVER_RECONCILIATION',
+            reconciliationAttempts: (rec.reconciliationAttempts || 0) + 1,
+            lastAttemptAt: nowIso,
+            lastError: recErr?.message || 'Temporary network error during customer reconciliation',
+            updatedAt: nowIso,
+          })
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.statusCode === 401 || err?.code === 'DEVICE_BLOCKED') {
+        throw err
+      }
       console.warn('[SyncEngine] Failed reading pending provisional customers:', err)
     }
-    return unresolvedIds
+
+    return { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds }
   }
 
   private async syncPendingDairySales(dairyId: string): Promise<void> {
@@ -397,6 +531,7 @@ export class CollectionSyncEngine {
     this.isProcessing = true
     this.status.isSyncing = true
     this.status.state = 'SYNCING'
+    this.status.lastAttemptAt = new Date().toISOString()
     this.notify()
 
     let totalProcessed = 0
@@ -404,14 +539,83 @@ export class CollectionSyncEngine {
     let totalFailed = 0
 
     try {
+      // Pre-flight 1 & 2: Verify operator authentication & server-authorized station identity before syncing
+      try {
+        await timeApi.getServerTime(dairyId)
+        networkManager.reportApiResult(200)
+      } catch (authErr: any) {
+        const sc = Number(authErr?.statusCode || authErr?.status || 0)
+        const ec = authErr?.code || authErr?.errorCode
+        networkManager.reportApiResult(sc, ec)
+        if (sc === 401) {
+          this.status.state = 'AUTH_REQUIRED'
+          this.status.lastSyncError = 'Operator session expired. Please re-authenticate to resume sync.'
+          this.status.lastSyncErrorCode = 'AUTH_REQUIRED'
+          return { processed: 0, succeeded: 0, failed: 0 }
+        }
+        if (sc === 403 && ec === 'DEVICE_BLOCKED') {
+          this.status.state = 'DEVICE_BLOCKED'
+          this.status.lastSyncError = 'Collection station is BLOCKED or revoked by dairy administrator.'
+          this.status.lastSyncErrorCode = 'DEVICE_BLOCKED'
+          return { processed: 0, succeeded: 0, failed: 0 }
+        }
+        const delayMs = this.calculateBackoff(this.provisionalRetryCount++)
+        this.status.state = 'BACKOFF'
+        this.status.lastSyncError = authErr?.message || 'Backend unreachable during sync pre-flight check.'
+        this.status.lastSyncErrorCode = 'BACKEND_UNREACHABLE'
+        this.status.nextRetryScheduledAt = new Date(Date.now() + delayMs).toISOString()
+        this.scheduleNextRetry(delayMs)
+        return { processed: 0, succeeded: 0, failed: 0 }
+      }
+
       // Phase 2.3 Ordering Guarantee: reconcile provisional offline registrations BEFORE dependent milk collections
-      const unresolvedProvisionalIds = await this.reconcilePendingProvisionalCustomers(dairyId)
+      const { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds } =
+        await this.reconcilePendingProvisionalCustomers(dairyId)
+
+      // Update dependent transactions cleanly into non-destructive waiting states or conflict/rejected states
+      const allQueued = await localDB.getOfflineQueue()
+      for (const item of allQueued) {
+        if ((item.transaction?.dairyId || '').trim().toLowerCase() !== dairyId.trim().toLowerCase()) {
+          continue
+        }
+        const st = item.syncQueueStatus || item.status
+        if (st === 'SYNCED' || st === 'RESOLVED' || st === 'DEVICE_BLOCKED') continue
+        const uuid = item.clientIntakeUuid || item.transactionId
+        const custId = item.transaction?.customerId || ''
+
+        if (conflictIds.has(custId)) {
+          await localDB.markTransactionRejected(uuid, {
+            errorCode: 'PROVISIONAL_CUSTOMER_CONFLICT',
+            errorMessage: 'Provisional customer has an identity conflict requiring Dairy Admin review.',
+            status: 'MANUAL_REVIEW',
+            rejectionTimestamp: new Date().toISOString(),
+          })
+        } else if (rejectedIds.has(custId)) {
+          await localDB.markTransactionRejected(uuid, {
+            errorCode: 'PROVISIONAL_REGISTRATION_REJECTED',
+            errorMessage: 'Provisional customer registration was rejected by Dairy Admin.',
+            status: 'MANUAL_REVIEW',
+            rejectionTimestamp: new Date().toISOString(),
+          })
+        } else if (waitingApprovalIds.has(custId)) {
+          await localDB.markTransactionWaitingCustomerDependency(uuid, {
+            status: 'WAITING_CUSTOMER_APPROVAL',
+            errorCode: 'CUSTOMER_PENDING_APPROVAL',
+            errorMessage: 'Customer reconciled and queued in Pending Approvals. Waiting for Dairy Admin approval before milk sync.',
+          })
+        } else if (temporaryUnresolvedIds.has(custId) || item.transaction?.isProvisionalCustomer) {
+          await localDB.markTransactionWaitingCustomerDependency(uuid, {
+            status: 'WAITING_CUSTOMER_RECONCILIATION',
+            errorCode: 'WAITING_CUSTOMER_RECONCILIATION',
+            errorMessage: 'Waiting for provisional customer identity reconciliation retry.',
+          })
+        }
+      }
 
       // Loop while there are eligible items and network remains healthy
       while (networkManager.isOnline()) {
         const eligibleItems = await localDB.getEligibleQueueItems(this.config.batchSize)
         if (!eligibleItems || eligibleItems.length === 0) {
-          // Zero eligible items remain
           break
         }
 
@@ -422,13 +626,21 @@ export class CollectionSyncEngine {
             continue
           }
           const custId = item.transaction?.customerId || ''
-          if (item.transaction?.isProvisionalCustomer || unresolvedProvisionalIds.has(custId)) {
+          if (temporaryUnresolvedIds.has(custId) || item.transaction?.isProvisionalCustomer) {
             const uuid = item.clientIntakeUuid || item.transactionId
-            await localDB.markTransactionRejected(uuid, {
-              errorCode: 'PROVISIONAL_CUSTOMER_UNRESOLVED',
-              errorMessage: 'Awaiting provisional customer reconciliation before syncing collection.',
-              status: 'MANUAL_REVIEW',
-              rejectionTimestamp: new Date().toISOString(),
+            await localDB.markTransactionWaitingCustomerDependency(uuid, {
+              status: 'WAITING_CUSTOMER_RECONCILIATION',
+              errorCode: 'WAITING_CUSTOMER_RECONCILIATION',
+              errorMessage: 'Waiting for provisional customer identity reconciliation before syncing collection.',
+            })
+            continue
+          }
+          if (waitingApprovalIds.has(custId)) {
+            const uuid = item.clientIntakeUuid || item.transactionId
+            await localDB.markTransactionWaitingCustomerDependency(uuid, {
+              status: 'WAITING_CUSTOMER_APPROVAL',
+              errorCode: 'CUSTOMER_PENDING_APPROVAL',
+              errorMessage: 'Waiting for Dairy Admin customer registration approval before syncing collection.',
             })
             continue
           }
@@ -475,8 +687,20 @@ export class CollectionSyncEngine {
       this.status.lastSyncTime = nowIso
       this.status.lastSyncedAt = nowIso
       this.status.recordsSyncedLastRun = totalSucceeded
-      if (this.status.state === 'SYNCING') {
-        this.status.state = 'IDLE'
+
+      if (temporaryUnresolvedIds.size > 0 && networkManager.isOnline()) {
+        const delayMs = this.calculateBackoff(this.provisionalRetryCount++)
+        this.status.state = 'BACKOFF'
+        this.status.nextRetryScheduledAt = new Date(Date.now() + delayMs).toISOString()
+        this.status.lastSyncError = 'Temporary failure reconciling provisional customer(s). Automatic retry scheduled.'
+        this.scheduleNextRetry(delayMs)
+      } else {
+        this.provisionalRetryCount = 0
+        if (this.status.state === 'SYNCING') {
+          this.status.state = 'IDLE'
+          this.status.lastSyncError = null
+          this.status.lastSyncErrorCode = null
+        }
       }
       if (
         (this.status.state as string) !== 'AUTH_REQUIRED' &&
@@ -485,6 +709,15 @@ export class CollectionSyncEngine {
       ) {
         await this.scheduleNextPersistedRetry()
       }
+
+      // Notify post-recovery cache refreshers cleanly without browser reload
+      this.syncCompletedListeners.forEach((listener) => {
+        try {
+          listener({ processed: totalProcessed, succeeded: totalSucceeded, failed: totalFailed })
+        } catch (err) {
+          console.warn('[SyncEngine] Post-sync listener error:', err)
+        }
+      })
     } catch (err: any) {
       console.warn('[SyncEngine] Unexpected error during sync cycle:', err)
       this.status.lastSyncError = err.message || 'Unknown sync error'
@@ -504,10 +737,12 @@ export class CollectionSyncEngine {
   private async processBatch(
     items: OfflineQueueItem[]
   ): Promise<{ processed: number; succeeded: number; failed: number; hasTemporaryFailure: boolean }> {
-    const clientUuids = items.map((i) => i.clientIntakeUuid || i.transactionId)
+    pwaService.beginCriticalOperation('sync-batch-commit', `Committing sync batch (${items.length} record(s))`)
+    try {
+      const clientUuids = items.map((i) => i.clientIntakeUuid || i.transactionId)
 
-    // Step 1: Mark batch in-flight in IndexedDB
-    await localDB.markTransactionsSyncing(clientUuids)
+      // Step 1: Mark batch in-flight in IndexedDB
+      await localDB.markTransactionsSyncing(clientUuids)
 
     // Step 2: Build BulkCollectionSyncRequestDTO with strict per-transaction lease mapping
     // RULE: A batch-level offline lease must never silently override or replace a transaction's original per-item lease.
@@ -715,11 +950,14 @@ export class CollectionSyncEngine {
       }
     }
 
-    return {
-      processed: items.length,
-      succeeded,
-      failed,
-      hasTemporaryFailure,
+      return {
+        processed: items.length,
+        succeeded,
+        failed,
+        hasTemporaryFailure,
+      }
+    } finally {
+      pwaService.endCriticalOperation('sync-batch-commit')
     }
   }
 
@@ -893,6 +1131,7 @@ export class CollectionSyncEngine {
       this.scheduledRetryTimer = null
     }
     this.listeners.clear()
+    this.syncCompletedListeners.clear()
     this.isProcessing = false
   }
 

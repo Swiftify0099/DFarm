@@ -1857,6 +1857,8 @@ export class TenantDatabaseManager {
       '053_staff_granular_permissions_and_audit.sql',
       '054_offline_customers_provisional_and_rfid_debit.sql',
       '055_snf_formula_provenance_and_timestamps.sql',
+      '056_feed_accounting_supplier_payments_cash_ledger.sql',
+      '057_provisional_approval_and_reporting_indexes.sql',
     ];
 
     const possibleDirs = [

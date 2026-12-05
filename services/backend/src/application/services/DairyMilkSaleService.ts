@@ -460,7 +460,15 @@ export class DairyMilkSaleService {
       );
 
       // If card is explicitly linked to a registered customer account, post DEBIT entry on their customer ledger
-      if (card.linked_customer_id && validOpId) {
+      if (card.linked_customer_id) {
+        let ledgerActorId = validOpId;
+        if (!ledgerActorId) {
+          const fallbackStaffRes = await tx.query(
+            `SELECT id FROM users WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,
+            [orgId]
+          );
+          ledgerActorId = fallbackStaffRes.rows[0]?.id || null;
+        }
         await tx.query(
           `INSERT INTO customer_ledger_accounts (customer_id, organization_id, currency, current_balance)
            VALUES ($1, $2, 'INR', 0.00)
@@ -498,7 +506,7 @@ export class DairyMilkSaleService {
               saleRow.id,
               `Dairy Milk Purchase Debit (${params.milkCategory} ${params.quantityLiters}L @ ₹${appliedRatePerLiter}/L via ${card.card_uid})`,
               `SALE-DEBIT-${params.idempotencyKey}`,
-              validOpId,
+              ledgerActorId,
               params.deviceCapturedAt || null,
             ]
           );

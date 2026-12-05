@@ -3,6 +3,8 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
+import { computeFeedFinancialSummary } from '../../application/services/FeedAccountingService.js';
 
 const router = Router();
 
@@ -121,54 +123,138 @@ router.get('/collections', authenticate, authorizePermission('reports:dairy_read
   }
 });
 
-// 2. Feed Stock & Sales Report
-router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'feed:read', 'feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 1b. Customer Participation Breakdown Report (Delivered vs Not Delivered)
+router.get('/participation', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'collections:view_all', 'billing:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const organizationId = resolveAuthorizedOrgId(req, res);
     if (!organizationId) return;
 
     const client = await getStrictPaymentTenantDb(organizationId);
+    const summary = await customerParticipationService.getSummary(client, {
+      organizationId,
+      centerId: (req.query['centerId'] as string) || null,
+      businessDate: (req.query['businessDate'] as string) || (req.query['date'] as string) || undefined,
+      fromDate: (req.query['fromDate'] as string) || undefined,
+      toDate: (req.query['toDate'] as string) || undefined,
+      shift: (req.query['shift'] as string) || 'ALL',
+      milkCategory: ((req.query['milkCategory'] || req.query['category']) as string) || 'ALL',
+      includeCustomers: req.query['includeCustomers'] !== 'false',
+    });
+    res.json({ success: true, reportType: 'CUSTOMER_PARTICIPATION', data: summary });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 2. Feed Stock, Sales, COGS & Profit Report
+router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'feed:read', 'feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const organizationId = resolveAuthorizedOrgId(req, res);
+    if (!organizationId) return;
+
+    const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
+    const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
+    const centerId = ((req.query['centerId'] as string) || '').trim() || null;
+
+    const client = await getStrictPaymentTenantDb(organizationId);
     const prodRes = await client.query(
-      `SELECT fp.id, fp.code, fp.name, fp.selling_price, COALESCE(SUM(cpi.current_stock), 0) AS current_stock
+      `SELECT fp.id, fp.code, fp.name, fp.selling_price, fp.default_purchase_price,
+              fp.weighted_avg_cost, COALESCE(fp.cost_basis_known, TRUE) AS cost_basis_known,
+              COALESCE(SUM(cpi.current_stock), 0) AS current_stock
        FROM feed_products fp
-       LEFT JOIN center_product_inventory cpi ON cpi.product_id = fp.id
+       LEFT JOIN center_product_inventory cpi
+         ON cpi.product_id = fp.id
+        AND ($2::uuid IS NULL OR cpi.center_id = $2)
        WHERE fp.organization_id = $1
-       GROUP BY fp.id, fp.code, fp.name, fp.selling_price;`,
-      [organizationId]
+       GROUP BY fp.id, fp.code, fp.name, fp.selling_price, fp.default_purchase_price, fp.weighted_avg_cost, fp.cost_basis_known;`,
+      [organizationId, centerId]
     );
     const products = prodRes.rows;
 
+    const salesParams: any[] = [organizationId];
+    const salesFilters: string[] = [];
+    if (centerId) {
+      salesParams.push(centerId);
+      salesFilters.push(`fs.center_id = $${salesParams.length}`);
+    }
+    if (fromDate) {
+      salesParams.push(fromDate);
+      salesFilters.push(`fs.created_at::date >= $${salesParams.length}::date`);
+    }
+    if (toDate) {
+      salesParams.push(toDate);
+      salesFilters.push(`fs.created_at::date <= $${salesParams.length}::date`);
+    }
+
     const salesRes = await client.query(
-      `SELECT fs.id, fs.invoice_number AS sale_number, fs.total_amount, fs.payment_mode, fs.created_at, c.farmer_code, c.full_name
+      `SELECT fs.id, fs.invoice_number AS sale_number, fs.total_amount, fs.payment_mode,
+              COALESCE(fs.payment_channel, fs.payment_mode) AS payment_channel,
+              COALESCE(fs.total_cogs, 0) AS total_cogs,
+              COALESCE(fs.gross_profit, 0) AS gross_profit,
+              COALESCE(fs.cost_basis_complete, TRUE) AS cost_basis_complete,
+              fs.status,
+              fs.created_at, c.farmer_code, c.full_name,
+              fp.name AS product_name,
+              COALESCE(fsi.quantity, 1) AS quantity,
+              COALESCE(fsi.unit, fp.base_unit, 'BAG') AS unit
        FROM feed_sales fs
        JOIN customers c ON c.id = fs.customer_id
+       LEFT JOIN feed_sale_items fsi ON fsi.sale_id = fs.id
+       LEFT JOIN feed_products fp ON fp.id = fsi.product_id
        WHERE fs.organization_id = $1
-       ORDER BY fs.created_at DESC LIMIT 100;`,
-      [organizationId]
+         ${salesFilters.length > 0 ? `AND ${salesFilters.join(' AND ')}` : ''}
+       ORDER BY fs.created_at DESC LIMIT 200;`,
+      salesParams
     );
     const sales = salesRes.rows;
-    const totalSalesPaise = sales.reduce((sum, s) => sum + Math.round((Number(s.total_amount || 0) + Number.EPSILON) * 100), 0);
+    const summary = await computeFeedFinancialSummary(client, {
+      organizationId,
+      centerId,
+      fromDate,
+      toDate,
+    });
 
     res.json({
       success: true,
       reportType: 'FEED_OPERATIONS',
       generatedAt: new Date().toISOString(),
-      inventory: products.map((p) => ({
-        id: p.id,
-        code: p.code,
-        name: p.name,
-        sellingPrice: Number(p.selling_price),
-        currentStock: Number(p.current_stock),
-      })),
+      summary,
+      inventory: products.map((p) => {
+        const wac = Number(p.weighted_avg_cost || 0) > 0 ? Number(p.weighted_avg_cost) : Number(p.default_purchase_price || 0);
+        const stock = Number(p.current_stock || 0);
+        const costKnown = Boolean(p.cost_basis_known);
+        return {
+          id: p.id,
+          code: p.code,
+          name: p.name,
+          sellingPrice: Number(p.selling_price),
+          weightedAvgCost: wac,
+          costBasisKnown: costKnown,
+          currentStock: stock,
+          valuationAtCost: costKnown ? Math.round((stock * wac + Number.EPSILON) * 100) / 100 : null,
+          retailValue: Math.round((stock * Number(p.selling_price) + Number.EPSILON) * 100) / 100,
+        };
+      }),
       recentSales: {
         totalSalesCount: sales.length,
-        totalSalesAmount: totalSalesPaise / 100,
+        totalSalesAmount: summary.grossSalesRevenue,
+        netSalesAmount: summary.netSalesRevenue,
+        totalCogs: summary.totalCogs,
+        grossProfit: summary.grossProfit,
         records: sales.map((s) => ({
+          id: s.id,
           saleNumber: s.sale_number,
           farmerCode: s.farmer_code,
           farmerName: s.full_name,
+          productName: s.product_name || 'Feed Product',
+          quantity: Number(s.quantity || 1),
+          unit: s.unit || 'BAG',
           amount: Number(s.total_amount),
-          paymentMode: s.payment_mode,
+          totalCogs: Number(s.total_cogs || 0),
+          grossProfit: Number(s.gross_profit || 0),
+          costBasisComplete: Boolean(s.cost_basis_complete),
+          paymentMode: s.payment_mode === 'CREDIT' ? 'LEDGER_DEBIT' : (s.payment_channel || s.payment_mode),
+          status: s.status || 'COMPLETED',
           date: s.created_at,
         })),
       },

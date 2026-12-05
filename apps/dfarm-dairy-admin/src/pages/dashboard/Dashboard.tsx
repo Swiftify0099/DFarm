@@ -40,7 +40,28 @@ export const Dashboard: React.FC = () => {
   const { user, timezone, serverBusinessDate } = useAuth()
 
   const [selectedCenterId, setSelectedCenterId] = useState<string>('ALL')
+  const [dateMode, setDateMode] = useState<'SINGLE' | 'RANGE'>('SINGLE')
   const [selectedDate, setSelectedDate] = useState<string>(() => serverBusinessDate || formatDateInTz(new Date(), timezone))
+  const [fromDate, setFromDate] = useState<string>(() => serverBusinessDate || formatDateInTz(new Date(), timezone))
+  const [toDate, setToDate] = useState<string>(() => serverBusinessDate || formatDateInTz(new Date(), timezone))
+  const [selectedShift, setSelectedShift] = useState<'ALL' | 'MORNING' | 'EVENING'>('ALL')
+  const [selectedMilkCategory, setSelectedMilkCategory] = useState<'ALL' | 'COW' | 'BUFFALO'>('ALL')
+  const [selectedStatus, setSelectedStatus] = useState<'COMPLETED' | 'MANUAL_REVIEW' | 'REJECTED' | 'ALL'>('COMPLETED')
+  const [participationTab, setParticipationTab] = useState<'ALL' | 'DELIVERED' | 'NOT_DELIVERED'>('ALL')
+  const [showParticipationTable, setShowParticipationTable] = useState<boolean>(false)
+
+  const filterParams = useMemo(
+    () => ({
+      centerId: selectedCenterId,
+      businessDate: dateMode === 'SINGLE' ? selectedDate : undefined,
+      fromDate: dateMode === 'RANGE' ? fromDate : undefined,
+      toDate: dateMode === 'RANGE' ? toDate : undefined,
+      shift: selectedShift,
+      milkCategory: selectedMilkCategory,
+      transactionStatus: selectedStatus,
+    }),
+    [selectedCenterId, dateMode, selectedDate, fromDate, toDate, selectedShift, selectedMilkCategory, selectedStatus]
+  )
 
   // Realtime SSE event subscription with automatic cache invalidation
   const {
@@ -66,12 +87,8 @@ export const Dashboard: React.FC = () => {
     refetch: refetchMetrics,
     dataUpdatedAt,
   } = useQuery({
-    queryKey: ['dairyAdminMetrics', user?.dairyId, selectedCenterId, selectedDate],
-    queryFn: () =>
-      api.dairyAdmin.getMetrics({
-        centerId: selectedCenterId,
-        businessDate: selectedDate,
-      }),
+    queryKey: ['dairyAdminMetrics', user?.dairyId, filterParams],
+    queryFn: () => api.dairyAdmin.getMetrics(filterParams),
     enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
@@ -80,12 +97,8 @@ export const Dashboard: React.FC = () => {
   const {
     data: centerMetrics = [],
   } = useQuery({
-    queryKey: ['dairyAdminCentersMetrics', user?.dairyId, selectedCenterId, selectedDate],
-    queryFn: () =>
-      api.dairyAdmin.getCentersMetrics({
-        centerId: selectedCenterId,
-        businessDate: selectedDate,
-      }),
+    queryKey: ['dairyAdminCentersMetrics', user?.dairyId, filterParams],
+    queryFn: () => api.dairyAdmin.getCentersMetrics(filterParams),
     enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
@@ -95,11 +108,11 @@ export const Dashboard: React.FC = () => {
     data: collectionsFeed = [],
     isLoading: isFeedLoading,
   } = useQuery({
-    queryKey: ['dairyAdminCollectionsFeed', user?.dairyId, selectedCenterId],
+    queryKey: ['dairyAdminCollectionsFeed', user?.dairyId, filterParams],
     queryFn: () =>
       api.dairyAdmin.getCollectionsFeed({
-        centerId: selectedCenterId,
-        limit: 15,
+        ...filterParams,
+        limit: 25,
       }),
     enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
@@ -110,17 +123,30 @@ export const Dashboard: React.FC = () => {
     data: sessions = [],
     isLoading: isSessionsLoading,
   } = useQuery({
-    queryKey: ['dairyAdminSessions', user?.dairyId, selectedCenterId, selectedDate],
+    queryKey: ['dairyAdminSessions', user?.dairyId, selectedCenterId, selectedDate, selectedShift],
     queryFn: () =>
       api.dairyAdmin.getSessions({
         centerId: selectedCenterId,
         businessDate: selectedDate,
+        shift: selectedShift,
       }),
     enabled: Boolean(user?.dairyId),
     refetchInterval: isLive ? false : 15000,
   })
 
-  // General dashboard summary (for pending approvals, customer counts)
+  // 5. Customer Delivery Participation (PostgreSQL DISTINCT farmer tracking)
+  const { data: participation, isLoading: isParticipationLoading } = useQuery({
+    queryKey: ['dairyAdminParticipation', user?.dairyId, filterParams],
+    queryFn: () =>
+      api.dairyAdmin.getParticipation({
+        ...filterParams,
+        includeCustomers: showParticipationTable,
+      }),
+    enabled: Boolean(user?.dairyId),
+    refetchInterval: isLive ? false : 30000,
+  })
+
+  // General dashboard summary (unified with same center/date/shift filters)
   const { data: generalSummary } = useQuery({
     queryKey: ['dashboardSummary', user?.dairyId],
     queryFn: () => api.dashboard.getSummary(),
@@ -415,14 +441,14 @@ export const Dashboard: React.FC = () => {
               onClick={() => navigate('/customers/approvals')}
               leftIcon={<Users size={16} />}
             >
-              Approvals ({generalSummary?.customers?.pendingApprovals || 0})
+              Approvals ({metrics?.pendingApprovals ?? generalSummary?.customers?.pendingApprovals ?? 0})
             </ClayButton>
           </div>
         </div>
 
-        {/* Filter Strip: Center & Business Date */}
-        <div className="flex flex-col sm:flex-row items-center gap-3 pt-3 border-t border-[#F1E7E0]">
-          <div className="w-full sm:w-72">
+        {/* Backend-Enforced Filter Strip: Center, Date/Range, Shift, Category, Financial Status */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-[#F1E7E0]">
+          <div className="w-full sm:w-56">
             <ClaySelect
               options={centerOptions}
               value={selectedCenterId}
@@ -430,22 +456,92 @@ export const Dashboard: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <span className="text-xs font-semibold text-[#817A75] shrink-0">Business Date:</span>
-            <input
-              type="date"
-              className="clay-input text-xs py-1.5 px-3"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-            />
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Date mode"
+              className="clay-input text-xs py-1.5 px-2.5"
+              value={dateMode}
+              onChange={(e) => setDateMode(e.target.value as 'SINGLE' | 'RANGE')}
+            >
+              <option value="SINGLE">Single Date</option>
+              <option value="RANGE">Date Range</option>
+            </select>
+
+            {dateMode === 'SINGLE' ? (
+              <input
+                type="date"
+                aria-label="Business Date"
+                className="clay-input text-xs py-1.5 px-2.5"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+              />
+            ) : (
+              <>
+                <input
+                  type="date"
+                  aria-label="From Date"
+                  className="clay-input text-xs py-1.5 px-2"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                />
+                <span className="text-xs text-[#817A75]">to</span>
+                <input
+                  type="date"
+                  aria-label="To Date"
+                  className="clay-input text-xs py-1.5 px-2"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                />
+              </>
+            )}
           </div>
 
-          {selectedCenterId !== 'ALL' && (
+          <select
+            aria-label="Shift Filter"
+            className="clay-input text-xs py-1.5 px-2.5"
+            value={selectedShift}
+            onChange={(e) => setSelectedShift(e.target.value as any)}
+          >
+            <option value="ALL">All Shifts</option>
+            <option value="MORNING">Morning Shift</option>
+            <option value="EVENING">Evening Shift</option>
+          </select>
+
+          <select
+            aria-label="Milk Category Filter"
+            className="clay-input text-xs py-1.5 px-2.5"
+            value={selectedMilkCategory}
+            onChange={(e) => setSelectedMilkCategory(e.target.value as any)}
+          >
+            <option value="ALL">Cow &amp; Buffalo</option>
+            <option value="COW">Cow Milk Only</option>
+            <option value="BUFFALO">Buffalo Milk Only</option>
+          </select>
+
+          <select
+            aria-label="Transaction Status Filter"
+            className="clay-input text-xs py-1.5 px-2.5"
+            value={selectedStatus}
+            onChange={(e) => setSelectedStatus(e.target.value as any)}
+          >
+            <option value="COMPLETED">Completed Only</option>
+            <option value="MANUAL_REVIEW">Manual Review</option>
+            <option value="REJECTED">Rejected</option>
+            <option value="ALL">All Non-Reversed</option>
+          </select>
+
+          {(selectedCenterId !== 'ALL' || selectedShift !== 'ALL' || selectedMilkCategory !== 'ALL' || selectedStatus !== 'COMPLETED' || dateMode === 'RANGE') && (
             <button
-              onClick={() => setSelectedCenterId('ALL')}
+              onClick={() => {
+                setSelectedCenterId('ALL')
+                setDateMode('SINGLE')
+                setSelectedShift('ALL')
+                setSelectedMilkCategory('ALL')
+                setSelectedStatus('COMPLETED')
+              }}
               className="text-xs font-bold text-[#FF6A00] hover:underline cursor-pointer ml-auto"
             >
-              Clear Center Filter
+              Reset Filters
             </button>
           )}
         </div>
@@ -574,6 +670,140 @@ export const Dashboard: React.FC = () => {
             </div>
           </ClayCard>
         </div>
+
+        {/* Customer Participation Summary Card (Delivered vs Not Yet Delivered) */}
+        <ClayCard className="mt-4 !p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#211B18]">
+                Customer Delivery Participation &amp; Active Farmer Stats
+              </h3>
+              <p className="text-[11px] text-[#817A75]">
+                Distinct approved producers delivering on {dateMode === 'SINGLE' ? selectedDate : `${fromDate} – ${toDate}`} ({selectedShift === 'ALL' ? 'All Shifts' : `${selectedShift} Shift`})
+              </p>
+            </div>
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowParticipationTable((prev) => !prev)}
+            >
+              {showParticipationTable ? 'Hide Customer Breakdown' : 'View Delivered / Pending Farmers'}
+            </ClayButton>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div className="p-2.5 rounded-xl bg-[#FFF5EE] border border-[#FFE9DC]">
+              <span className="text-[10px] font-bold uppercase text-[#817A75] block">Approved Active Customers</span>
+              <span className="text-lg font-black text-[#211B18]">
+                {participation?.totalApprovedCustomers ?? metrics?.totalApprovedCustomers ?? 0}
+              </span>
+              <span className="text-[10px] text-[#817A75] block">
+                Total dir: {metrics?.totalCustomers ?? generalSummary?.customers?.totalCustomers ?? 0}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+              <span className="text-[10px] font-bold uppercase text-emerald-700 block">Delivered</span>
+              <span className="text-lg font-black text-emerald-800">
+                {participation?.deliveredCount ?? metrics?.deliveredCount ?? 0}
+              </span>
+              <span className="text-[10px] text-emerald-700 block">
+                {participation?.collectionCount ?? metrics?.transactionCount ?? 0} collections
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+              <span className="text-[10px] font-bold uppercase text-amber-800 block">Not Delivered Yet</span>
+              <span className="text-lg font-black text-amber-900">
+                {participation?.notDeliveredCount ?? metrics?.notDeliveredCount ?? 0}
+              </span>
+              <span className="text-[10px] text-amber-800 block">Remaining approved</span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[#FFF5EE] border border-[#FFE9DC]">
+              <span className="text-[10px] font-bold uppercase text-[#817A75] block">Cow Delivering Farmers</span>
+              <span className="text-lg font-black text-[#211B18]">
+                {participation?.cowDeliveringCustomers ?? metrics?.cowDeliveringCustomers ?? 0}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-xl bg-[#F1E7E0] border border-[#E5D8CF]">
+              <span className="text-[10px] font-bold uppercase text-[#817A75] block">Buffalo Delivering Farmers</span>
+              <span className="text-lg font-black text-[#211B18]">
+                {participation?.buffaloDeliveringCustomers ?? metrics?.buffaloDeliveringCustomers ?? 0}
+              </span>
+            </div>
+          </div>
+
+          {showParticipationTable && (
+            <div className="pt-2 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {(['ALL', 'DELIVERED', 'NOT_DELIVERED'] as const).map((tab) => (
+                  <ClayButton
+                    key={tab}
+                    variant={participationTab === tab ? 'primary' : 'secondary'}
+                    size="sm"
+                    onClick={() => setParticipationTab(tab)}
+                  >
+                    {tab === 'ALL'
+                      ? `All (${participation?.customers?.length || 0})`
+                      : tab === 'DELIVERED'
+                      ? `Delivered (${participation?.deliveredCount || 0})`
+                      : `Not Delivered (${participation?.notDeliveredCount || 0})`}
+                  </ClayButton>
+                ))}
+              </div>
+              <div className="overflow-x-auto border border-[#F1E7E0] rounded-xl">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FFF5EE] text-[#817A75] uppercase text-[10px]">
+                    <tr>
+                      <th className="px-3 py-2">Code</th>
+                      <th className="px-3 py-2">Farmer</th>
+                      <th className="px-3 py-2">Center</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2">Collections</th>
+                      <th className="px-3 py-2">Total Milk</th>
+                      <th className="px-3 py-2">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1E7E0]">
+                    {isParticipationLoading ? (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-4 text-center text-[#817A75]">
+                          Loading farmer participation breakdown...
+                        </td>
+                      </tr>
+                    ) : (
+                      (participation?.customers || [])
+                        .filter((r) =>
+                          participationTab === 'ALL'
+                            ? true
+                            : participationTab === 'DELIVERED'
+                            ? r.delivered
+                            : !r.delivered
+                        )
+                        .slice(0, 50)
+                        .map((row) => (
+                          <tr key={row.customerId} className="hover:bg-[#FFF9F5]">
+                            <td className="px-3 py-2 font-mono font-bold text-[#211B18]">{row.farmerCode}</td>
+                            <td className="px-3 py-2">
+                              <div className="font-semibold text-[#211B18]">{row.fullName}</div>
+                              <div className="text-[10px] text-[#817A75]">{row.maskedMobile}</div>
+                            </td>
+                            <td className="px-3 py-2 text-[#817A75]">{row.centerName}</td>
+                            <td className="px-3 py-2">
+                              <ClayBadge variant={row.delivered ? 'approved' : 'warning'} className="text-[10px]">
+                                {row.delivered ? 'DELIVERED' : 'NOT DELIVERED'}
+                              </ClayBadge>
+                            </td>
+                            <td className="px-3 py-2">{row.collectionCount}</td>
+                            <td className="px-3 py-2 font-bold">{row.totalLiters.toFixed(1)} L</td>
+                            <td className="px-3 py-2 font-bold text-emerald-800">₹{row.totalAmount.toFixed(2)}</td>
+                          </tr>
+                        ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </ClayCard>
       </div>
 
       {/* ======================================================================== */}

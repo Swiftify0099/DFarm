@@ -3,8 +3,10 @@ import type { CustomerIdentity, DairyMilkSaleQueueItem, MilkCategory, Collection
 import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone } from '@dfarm/shared-types'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
-import { ratesApi } from '@/api/client'
+import { ratesApi, salesApi } from '@/api/client'
 import { localDB } from '@/services/local-storage'
+import { networkManager } from '@/services/network-manager'
+import { pwaService } from '@/services/pwa-service'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import { storagePersistence } from '@/services/storage-persistence'
 import { roundHalfUp } from '@/utils/rounding'
@@ -59,6 +61,18 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const [isReopening, setIsReopening] = useState(false)
   const [isRefreshingRates, setIsRefreshingRates] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [saleError, setSaleError] = useState<string | null>(null)
+  const resetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+      pwaService.endCriticalOperation('milk-receipt-hold')
+    }
+  }, [])
 
   const handleQuickOpenSession = async () => {
     setIsOpeningSession(true)
@@ -177,6 +191,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     } else if (measurements.weightLiters <= 0) {
       canSubmit = false
       lockReason = 'Enter milk quantity (> 0.00 L) for dairy sale debit.'
+    } else if (
+      activeDairyDebitCard?.maxDailyLiters &&
+      measurements.weightLiters > activeDairyDebitCard.maxDailyLiters
+    ) {
+      canSubmit = false
+      lockReason = `Requested ${measurements.weightLiters.toFixed(2)}L exceeds card daily limit (${activeDairyDebitCard.maxDailyLiters}L).`
     } else if (measurements.scaleConnected && !measurements.scaleStable) {
       canSubmit = false
       lockReason = 'Weighing scale is stabilizing.'
@@ -245,6 +265,8 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     }
 
     setIsSubmitting(true)
+    setSaleError(null)
+    pwaService.beginCriticalOperation('milk-save', 'Saving milk transaction')
     try {
       const tz = activeSession?.timezone || serverTimeContext.timezone || DEFAULT_DAIRY_TIMEZONE
       const nowIso = new Date().toISOString()
@@ -284,16 +306,79 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
           createdAt: nowIso,
         }
 
+        if (networkManager.isOnline()) {
+          try {
+            const serverSale = await salesApi.recordSale({
+              idempotencyKey,
+              clientSaleUuid,
+              centerId: saleQueueItem.centerId || undefined,
+              sessionId: saleQueueItem.sessionId,
+              cardUid: saleQueueItem.cardUid,
+              milkCategory: saleQueueItem.milkCategory,
+              quantityLiters: saleQueueItem.quantityLiters,
+              fatPercentage: saleQueueItem.fatPercentage,
+              snfPercentage: saleQueueItem.snfPercentage,
+              clrDensity: saleQueueItem.clrDensity,
+              appliedRatePerLiter: saleQueueItem.appliedRatePerLiter,
+              totalAmount: saleQueueItem.totalAmount,
+              businessDate: saleQueueItem.businessDate,
+              shift: saleQueueItem.shift,
+              deviceCapturedAt: saleQueueItem.deviceCapturedAt,
+              deviceId: saleQueueItem.deviceId,
+              weightSource: measurementProvenance.weightSource,
+              fatSource: measurementProvenance.fatSource,
+              snfSource: measurementProvenance.snfSource,
+              clrSource: measurementProvenance.clrSource,
+              rawScaleFrame: measurementProvenance.rawScaleFrame || null,
+              rawAnalyzerFrame: measurementProvenance.rawAnalyzerFrame || null,
+            })
+
+            await localDB.enqueueDairyMilkSale({
+              ...saleQueueItem,
+              status: 'SYNCED',
+              serverSaleId: serverSale.id,
+              saleCode: serverSale.saleCode,
+              syncedAt: new Date().toISOString(),
+            })
+            setSuccessMessage(
+              `Dairy Sale Recorded (${serverSale.saleCode || activeDairyDebitCard.issuedLabel}): ${saleQueueItem.quantityLiters}L ${saleQueueItem.milkCategory} @ ₹${Number(serverSale.appliedRatePerLiter ?? ratePerLiter).toFixed(2)}/L = ₹${Number(serverSale.totalAmount ?? totalAmount).toFixed(2)}`
+            )
+            clearDairyDebitMode()
+            onTransactionSaved()
+            pwaService.beginCriticalOperation('milk-receipt-hold', 'Finalizing dairy sale receipt display')
+            if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+            resetTimerRef.current = setTimeout(() => {
+              resetIntakeCycle()
+              setSuccessMessage(null)
+              pwaService.endCriticalOperation('milk-receipt-hold')
+            }, 2500)
+            return
+          } catch (saleErr: any) {
+            const sc = Number(saleErr?.statusCode || saleErr?.status || 0)
+            if (sc >= 400 && sc < 500 && sc !== 408 && sc !== 429) {
+              // Authoritative server validation/cap/revocation rejection: do NOT enqueue or fake success
+              setSaleError(saleErr?.message || 'Dairy Milk Debit sale was rejected by server.')
+              return
+            }
+            // Transient network/timeout/5xx error -> fall through safely to offline queue
+            saleQueueItem.status = 'RETRYABLE'
+            saleQueueItem.errorReason = saleErr?.message || 'Queued offline after network interruption'
+          }
+        }
+
         await localDB.enqueueDairyMilkSale(saleQueueItem)
         setSuccessMessage(
-          `Dairy Sale Debit saved (${activeDairyDebitCard.issuedLabel}): ${saleQueueItem.quantityLiters}L ${saleQueueItem.milkCategory} @ ₹${ratePerLiter}/L = ₹${totalAmount.toFixed(2)}`
+          `Dairy Sale Debit queued offline (${activeDairyDebitCard.issuedLabel}): ${saleQueueItem.quantityLiters}L ${saleQueueItem.milkCategory} @ ₹${ratePerLiter}/L = ₹${totalAmount.toFixed(2)}`
         )
         clearDairyDebitMode()
         triggerSync().catch(() => {})
         onTransactionSaved()
-        setTimeout(() => {
+        pwaService.beginCriticalOperation('milk-receipt-hold', 'Finalizing offline dairy sale receipt')
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = setTimeout(() => {
           resetIntakeCycle()
           setSuccessMessage(null)
+          pwaService.endCriticalOperation('milk-receipt-hold')
         }, 2500)
         return
       }
@@ -381,11 +466,9 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         `Intake saved locally! Txn #${localTxn.transactionCode} — ${localTxn.weightLiters}L ${localTxn.milkCategory} = ₹${localTxn.totalAmount.toFixed(2)}`
       )
 
-      try {
-        await printReceipt(localTxn)
-      } catch (printErr) {
+      void printReceipt(localTxn).catch((printErr) => {
         console.warn('Auto-print receipt warning:', printErr)
-      }
+      })
 
       await refreshOfflineCount()
       onTransactionSaved()
@@ -394,9 +477,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         console.warn('[LocalFirst] Opportunistic sync execution:', syncErr)
       })
 
-      setTimeout(() => {
+      pwaService.beginCriticalOperation('milk-receipt-hold', 'Completing receipt print & intake cycle')
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => {
         resetIntakeCycle()
         setSuccessMessage(null)
+        pwaService.endCriticalOperation('milk-receipt-hold')
       }, 2500)
     } catch (err: any) {
       console.error('[LocalFirst] IndexedDB save failure:', err)
@@ -407,6 +493,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       alert(`Local Persistence Failure: ${msg}`)
     } finally {
       setIsSubmitting(false)
+      pwaService.endCriticalOperation('milk-save')
     }
   }
 
@@ -579,6 +666,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 
       {/* Feedback, Session Gates & Save Action */}
       <div className="space-y-2.5">
+        {saleError && (
+          <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex items-center gap-2 text-rose-800 text-xs">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="font-medium">{saleError}</span>
+          </div>
+        )}
         {successMessage && (
           <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex items-center gap-2 text-emerald-800 text-xs">
             <Check className="w-4 h-4 text-emerald-600 shrink-0" />

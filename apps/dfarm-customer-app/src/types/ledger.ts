@@ -6,8 +6,10 @@ export const CustomerLedgerEntrySchema = z.object({
   type: z.enum([
     'MILK_CREDIT',
     'FEED_DEBIT',
+    'FEED_RETURN_CREDIT',
     'CASH_ADVANCE_DEBIT',
     'BANK_PAYOUT',
+    'DAIRY_MILK_DEBIT',
     'ADJUSTMENT',
   ]),
   description: z.string(),
@@ -23,6 +25,11 @@ export const CustomerKhataSummarySchema = z.object({
   currentBalance: z.number(), // Positive = Payable to farmer, Negative = Owed by farmer
   totalMilkEarnings: z.number(),
   totalDeductions: z.number(),
+  totalFeedDebits: z.number().optional(),
+  totalOtherDeductions: z.number().optional(),
+  totalAdvances: z.number().optional(),
+  totalPayouts: z.number().optional(),
+  totalDairyMilkDebits: z.number().optional(),
   lastUpdated: z.string(),
 });
 export type CustomerKhataSummary = z.infer<typeof CustomerKhataSummarySchema>;

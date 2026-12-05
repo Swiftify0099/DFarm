@@ -77,6 +77,8 @@ const isNetworkError = (err: unknown): boolean => {
 const normalizeFeedProduct = (raw: any, fallbackDairyId: string): FeedProduct => {
   const sellingRate = Number(raw?.sellingRate ?? raw?.sellingPrice ?? raw?.pricePerUnit ?? 0)
   const purchaseRate = Number(raw?.purchaseRate ?? raw?.defaultPurchasePrice ?? 0)
+  const weightedAvgCost = Number(raw?.weightedAvgCost ?? purchaseRate ?? 0)
+  const costBasisKnown = raw?.costBasisKnown !== false && (purchaseRate > 0 || weightedAvgCost > 0)
   const availableStock = Number(raw?.availableStock ?? raw?.currentStock ?? 0)
   const minStockAlertLevel = Number(raw?.minStockAlertLevel ?? raw?.minimumStockLevel ?? raw?.minimumStockAlert ?? 0)
   return {
@@ -91,6 +93,17 @@ const normalizeFeedProduct = (raw: any, fallbackDairyId: string): FeedProduct =>
     packSize: Number(raw?.packSize || 1),
     packUnit: String(raw?.packUnit || raw?.unit || raw?.baseUnit || 'BAG'),
     purchaseRate: Number.isFinite(purchaseRate) ? purchaseRate : 0,
+    weightedAvgCost: Number.isFinite(weightedAvgCost) ? weightedAvgCost : 0,
+    costBasisKnown,
+    taxRatePercent: Number(raw?.taxRatePercent || 0),
+    hsnCode: raw?.hsnCode || null,
+    stockValueAtCost:
+      raw?.stockValueAtCost !== undefined
+        ? raw.stockValueAtCost
+        : costBasisKnown
+          ? Number((availableStock * (weightedAvgCost || purchaseRate)).toFixed(2))
+          : null,
+    stockRetailValue: Number(raw?.stockRetailValue ?? (availableStock * sellingRate).toFixed(2)),
     sellingRate: Number.isFinite(sellingRate) ? sellingRate : 0,
     availableStock: Number.isFinite(availableStock) ? availableStock : 0,
     minStockAlertLevel: Number.isFinite(minStockAlertLevel) ? minStockAlertLevel : 0,
@@ -111,12 +124,17 @@ const normalizeFeedMovement = (raw: any, fallbackDairyId: string): FeedStockMove
     id: String(raw?.id || ''),
     dairyId: String(raw?.dairyId || raw?.organizationId || fallbackDairyId || ''),
     productId: String(raw?.productId || ''),
+    centerId: raw?.centerId || null,
+    centerName: raw?.centerName || undefined,
     productName: String(raw?.productName || 'Feed Product'),
     movementType: String(raw?.movementType || 'PURCHASE_RECEIPT'),
     direction: raw?.direction || (qty < 0 ? 'OUT' : 'IN'),
     quantity: Number.isFinite(qty) ? qty : 0,
     previousStock: Number.isFinite(previousStock) ? previousStock : 0,
     resultingStock: Number.isFinite(resultingStock) ? resultingStock : 0,
+    unitCost: raw?.unitCost !== undefined ? Number(raw.unitCost) : undefined,
+    costBasisKnown: raw?.costBasisKnown !== false,
+    totalCost: raw?.totalCost !== undefined ? Number(raw.totalCost) : undefined,
     referenceId: String(raw?.referenceId || raw?.referenceNumber || raw?.id || ''),
     reason: String(raw?.reason || raw?.notes || raw?.movementType || ''),
     performedBy: String(raw?.performedBy || raw?.actorName || 'Dairy Staff'),
@@ -130,6 +148,8 @@ const normalizeFeedSale = (raw: any, fallbackDairyId: string): CustomerFeedSale 
   return {
     id: String(raw?.id || ''),
     dairyId: String(raw?.dairyId || raw?.organizationId || fallbackDairyId || ''),
+    centerId: raw?.centerId || null,
+    centerName: raw?.centerName || undefined,
     saleId: String(raw?.saleId || raw?.saleNumber || raw?.invoiceNumber || raw?.id || ''),
     customerId: String(raw?.customerId || ''),
     customerCode: String(raw?.customerCode || raw?.farmerCode || ''),
@@ -137,11 +157,20 @@ const normalizeFeedSale = (raw: any, fallbackDairyId: string): CustomerFeedSale 
     productId: String(raw?.productId || ''),
     productName: String(raw?.productName || 'Feed Product'),
     quantity: Number(raw?.quantity || 0),
+    returnedQuantity: Number(raw?.returnedQuantity || 0),
+    returnableQuantity:
+      raw?.returnableQuantity !== undefined ? Number(raw.returnableQuantity) : Number(raw?.quantity || 0),
     unit: String(raw?.unit || 'BAG'),
     unitPrice: Number(raw?.unitPrice ?? raw?.totalAmount ?? 0),
+    unitCostWac: raw?.unitCostWac !== undefined ? Number(raw.unitCostWac) : undefined,
     totalAmount: Number(raw?.totalAmount ?? raw?.amount ?? 0),
+    totalCogs: raw?.totalCogs !== undefined ? Number(raw.totalCogs) : 0,
+    grossProfit: raw?.grossProfit !== undefined ? Number(raw.grossProfit) : 0,
+    costBasisComplete: raw?.costBasisComplete !== false,
     purchaseDate,
     paymentMode: (raw?.paymentMode === 'CREDIT' ? 'LEDGER_DEBIT' : raw?.paymentMode || 'LEDGER_DEBIT') as CustomerFeedSale['paymentMode'],
+    paymentReference: raw?.paymentReference || null,
+    status: raw?.status || 'COMPLETED',
     remainingStock: typeof raw?.remainingStock === 'number' ? raw.remainingStock : undefined,
     balanceAfter: typeof raw?.balanceAfter === 'number' ? raw.balanceAfter : raw?.balanceAfter ?? null,
     ledgerReferenceId: raw?.ledgerReferenceId || raw?.ledgerReference || undefined,
@@ -890,13 +919,30 @@ export const api = {
       }
       return updated
     },
-    getMovements: async (): Promise<FeedStockMovement[]> => {
+    getMovements: async (params?: {
+      centerId?: string
+      productId?: string
+      movementType?: string
+      fromDate?: string
+      toDate?: string
+      search?: string
+      limit?: number
+    }): Promise<FeedStockMovement[]> => {
       const { dairyId } = getStoredAuth()
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.productId) q.set('productId', params.productId)
+      if (params?.movementType && params.movementType !== 'ALL') q.set('movementType', params.movementType)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.search) q.set('search', params.search)
+      if (params?.limit) q.set('limit', String(params.limit))
+      const qStr = q.toString() ? `?${q.toString()}` : ''
       try {
-        const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/movements')
+        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/movements${qStr}`)
         const rawList = Array.isArray(res.data) ? res.data : []
         const movements = rawList.map((m) => normalizeFeedMovement(m, dairyId || ''))
-        if (dairyId) {
+        if (dairyId && !qStr) {
           await dairyIndexedDb.replaceFeedMovements(dairyId, movements)
         }
         return movements
@@ -907,19 +953,39 @@ export const api = {
         throw err
       }
     },
-    getSales: async (): Promise<CustomerFeedSale[]> => {
+    getSales: async (params?: {
+      customerId?: string
+      centerId?: string
+      fromDate?: string
+      toDate?: string
+      paymentMode?: string
+      categoryId?: string
+      search?: string
+      limit?: number
+    }): Promise<CustomerFeedSale[]> => {
       const { dairyId } = getStoredAuth()
+      const q = new URLSearchParams()
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.paymentMode && params.paymentMode !== 'ALL') q.set('paymentMode', params.paymentMode)
+      if (params?.categoryId) q.set('categoryId', params.categoryId)
+      if (params?.search) q.set('search', params.search)
+      if (params?.limit) q.set('limit', String(params.limit))
+      const qStr = q.toString() ? `?${q.toString()}` : ''
       try {
-        const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/sales')
+        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/sales${qStr}`)
         const rawList = Array.isArray(res.data) ? res.data : []
         const sales = rawList.map((s) => normalizeFeedSale(s, dairyId || ''))
-        if (dairyId) {
+        if (dairyId && !qStr) {
           await dairyIndexedDb.replaceFeedSales(dairyId, sales)
         }
         return sales
       } catch (err) {
         if (dairyId && isNetworkError(err)) {
-          return dairyIndexedDb.getFeedSales(dairyId)
+          const cached = await dairyIndexedDb.getFeedSales(dairyId)
+          return params?.customerId ? cached.filter((s) => s.customerId === params.customerId) : cached
         }
         throw err
       }
@@ -930,6 +996,9 @@ export const api = {
       reason: string,
       operatorName: string,
       centerId?: string,
+      unitCost?: number,
+      supplierId?: string,
+      referenceNumber?: string,
     ): Promise<FeedProduct> => {
       const { dairyId } = getStoredAuth()
       const idempotencyKey = buildFeedIdempotencyKey('STK')
@@ -938,6 +1007,9 @@ export const api = {
         body: JSON.stringify({
           productId,
           quantity,
+          unitCost: unitCost !== undefined ? unitCost : undefined,
+          supplierId: supplierId || undefined,
+          referenceNumber: referenceNumber || undefined,
           reason,
           notes: reason,
           operatorName,
@@ -962,6 +1034,7 @@ export const api = {
         quantity: number
         paymentMode: 'LEDGER_DEBIT' | 'CASH' | 'ONLINE'
         centerId?: string
+        paymentReference?: string
         notes?: string
         idempotencyKey?: string
       },
@@ -986,6 +1059,175 @@ export const api = {
         await dairyIndexedDb.recordSaleAtomically(dairyId, sale, sale.remainingStock)
       }
       return sale
+    },
+    getSuppliers: async (): Promise<import('@/types').FeedSupplier[]> => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/suppliers')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createSupplier: async (payload: {
+      supplierCode?: string
+      name: string
+      phoneNumber: string
+      contactPerson?: string
+      email?: string
+      address?: string
+      gstNumber?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/feed/suppliers', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getPurchases: async (params?: {
+      centerId?: string
+      supplierId?: string
+      fromDate?: string
+      toDate?: string
+      paymentStatus?: string
+      search?: string
+    }): Promise<import('@/types').FeedPurchase[]> => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.supplierId && params.supplierId !== 'ALL') q.set('supplierId', params.supplierId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.paymentStatus && params.paymentStatus !== 'ALL') q.set('paymentStatus', params.paymentStatus)
+      if (params?.search) q.set('search', params.search)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/purchases${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createPurchase: async (payload: {
+      supplierId: string
+      centerId?: string
+      supplierInvoiceNumber: string
+      purchaseDate: string
+      discountAmount?: number
+      paidAmount?: number
+      paymentMode?: string
+      paymentReference?: string
+      receiveImmediately?: boolean
+      notes?: string
+      items: Array<{ productId: string; quantity: number; unitCost: number; taxRatePercent?: number }>
+    }) => {
+      const idempotencyKey = buildFeedIdempotencyKey('PUR')
+      const res = await apiRequest<{ success: boolean; data: any }>('/feed/purchases', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, idempotencyKey }),
+      })
+      return res.data
+    },
+    getSupplierPayments: async (): Promise<import('@/types').FeedSupplierPayment[]> => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/supplier-payments')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    recordSupplierPayment: async (payload: {
+      supplierId: string
+      purchaseId?: string
+      amount: number
+      paymentMode: string
+      paymentReference?: string
+      notes?: string
+    }) => {
+      const idempotencyKey = buildFeedIdempotencyKey('SPAY')
+      const res = await apiRequest<{ success: boolean; data: any }>('/feed/supplier-payments', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, idempotencyKey }),
+      })
+      return res.data
+    },
+    getRepayments: async (customerId?: string): Promise<import('@/types').FeedCustomerRepayment[]> => {
+      const q = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/repayments${q}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    recordRepayment: async (payload: {
+      customerId: string
+      saleId?: string
+      amount: number
+      paymentChannel: 'CASH' | 'ONLINE' | 'BANK'
+      paymentReference?: string
+      notes?: string
+    }) => {
+      const idempotencyKey = buildFeedIdempotencyKey('FREP')
+      const res = await apiRequest<{ success: boolean; data: any }>('/feed/repayments', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, idempotencyKey }),
+      })
+      return res.data
+    },
+    getReturns: async (): Promise<import('@/types').FeedReturnRecord[]> => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/returns')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    processReturn: async (payload: {
+      saleId: string
+      returnQuantity: number
+      stockCondition: 'SALEABLE' | 'DAMAGED'
+      refundMode?: 'LEDGER_CREDIT' | 'CASH_REFUND' | 'ONLINE_REFUND'
+      reason: string
+    }) => {
+      const idempotencyKey = buildFeedIdempotencyKey('FRET')
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/feed/sales/${encodeURIComponent(payload.saleId)}/return`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, idempotencyKey }),
+        }
+      )
+      return res.data
+    },
+    getCashLedger: async (params?: {
+      centerId?: string
+      paymentChannel?: string
+      fromDate?: string
+      toDate?: string
+    }): Promise<{
+      balances: { cashInHand: number; onlineBank: number; netBalance: number; totalInflow: number; totalOutflow: number }
+      entries: import('@/types').FeedCashLedgerEntry[]
+    }> => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.paymentChannel && params.paymentChannel !== 'ALL') q.set('paymentChannel', params.paymentChannel)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; balances: any; data: any[] }>(`/feed/cash-ledger${qStr}`)
+      return {
+        balances: res.balances || { cashInHand: 0, onlineBank: 0, netBalance: 0, totalInflow: 0, totalOutflow: 0 },
+        entries: Array.isArray(res.data) ? res.data : [],
+      }
+    },
+    recordCashEntry: async (payload: {
+      entryType: 'OPENING_FLOAT' | 'EXPENSE' | 'BANK_DEPOSIT'
+      paymentChannel: 'CASH' | 'ONLINE' | 'BANK'
+      amount: number
+      description: string
+      paymentReference?: string
+    }) => {
+      const idempotencyKey = buildFeedIdempotencyKey('FCASH')
+      return apiRequest<{ success: boolean; data: any }>('/feed/cash-ledger/entry', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, idempotencyKey }),
+      })
+    },
+    getCustomerOutstanding: async (): Promise<import('@/types').CustomerFeedOutstandingRow[]> => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/customer-outstanding')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getFinancialSummary: async (params?: {
+      centerId?: string
+      fromDate?: string
+      toDate?: string
+    }): Promise<import('@/types').FeedFinancialSummary> => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/feed/financial-summary${qStr}`)
+      return res.data
     },
     getLocalSyncMeta: async () => {
       const { dairyId } = getStoredAuth()
@@ -1379,8 +1621,9 @@ export const api = {
       const q = params ? '?' + new URLSearchParams(params).toString() : ''
       return apiRequest<any>(`/reports/collections${q}`)
     },
-    getFeed: async () => {
-      return apiRequest<any>('/reports/feed')
+    getFeed: async (params?: Record<string, string>) => {
+      const q = params ? '?' + new URLSearchParams(params).toString() : ''
+      return apiRequest<any>(`/reports/feed${q}`)
     },
     getLedger: async () => {
       return apiRequest<any>('/reports/ledger')
@@ -1435,40 +1678,110 @@ export const api = {
 
   // Dairy Admin Realtime Dashboard & Station Monitoring (Prompt 6)
   dairyAdmin: {
-    getMetrics: async (params?: { centerId?: string; businessDate?: string }): Promise<DairyAdminMetrics> => {
+    getMetrics: async (params?: {
+      centerId?: string
+      businessDate?: string
+      fromDate?: string
+      toDate?: string
+      shift?: string
+      milkCategory?: string
+      transactionStatus?: string
+    }): Promise<DairyAdminMetrics> => {
       const q = new URLSearchParams()
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
       if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.transactionStatus && params.transactionStatus !== 'COMPLETED') q.set('transactionStatus', params.transactionStatus)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: DairyAdminMetrics }>(`/dairy-admin/metrics${qStr}`)
       return res.data
     },
 
-    getCentersMetrics: async (params?: { centerId?: string; businessDate?: string }): Promise<CenterLiveMetric[]> => {
+    getCentersMetrics: async (params?: {
+      centerId?: string
+      businessDate?: string
+      fromDate?: string
+      toDate?: string
+      shift?: string
+      milkCategory?: string
+      transactionStatus?: string
+    }): Promise<CenterLiveMetric[]> => {
       const q = new URLSearchParams()
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
       if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.transactionStatus && params.transactionStatus !== 'COMPLETED') q.set('transactionStatus', params.transactionStatus)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: CenterLiveMetric[] }>(`/dairy-admin/centers/metrics${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
 
-    getCollectionsFeed: async (params?: { centerId?: string; limit?: number }): Promise<LiveCollectionFeedItem[]> => {
+    getCollectionsFeed: async (params?: {
+      centerId?: string
+      businessDate?: string
+      fromDate?: string
+      toDate?: string
+      shift?: string
+      milkCategory?: string
+      transactionStatus?: string
+      search?: string
+      limit?: number
+    }): Promise<LiveCollectionFeedItem[]> => {
       const q = new URLSearchParams()
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.transactionStatus) q.set('transactionStatus', params.transactionStatus)
+      if (params?.search) q.set('search', params.search)
       if (params?.limit) q.set('limit', String(params.limit))
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: LiveCollectionFeedItem[] }>(`/dairy-admin/collections/feed${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
 
-    getSessions: async (params?: { centerId?: string; businessDate?: string }): Promise<SessionMonitoringItem[]> => {
+    getSessions: async (params?: { centerId?: string; businessDate?: string; shift?: string }): Promise<SessionMonitoringItem[]> => {
       const q = new URLSearchParams()
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
       if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: SessionMonitoringItem[] }>(`/dairy-admin/sessions${qStr}`)
       return Array.isArray(res.data) ? res.data : []
+    },
+
+    getParticipation: async (params?: {
+      centerId?: string
+      businessDate?: string
+      fromDate?: string
+      toDate?: string
+      shift?: string
+      milkCategory?: string
+      transactionStatus?: string
+      includeCustomers?: boolean
+    }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.businessDate) q.set('businessDate', params.businessDate)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.transactionStatus && params.transactionStatus !== 'COMPLETED') q.set('transactionStatus', params.transactionStatus)
+      if (params?.includeCustomers === false) q.set('includeCustomers', 'false')
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: import('@/types').CustomerParticipationSummary }>(
+        `/dairy-admin/participation${qStr}`
+      )
+      return res.data
     },
 
     getStations: async (centerId?: string): Promise<StationMonitoringItem[]> => {

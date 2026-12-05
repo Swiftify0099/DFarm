@@ -7,6 +7,11 @@ export declare class GetCustomerKhataSummaryUseCase {
         currentBalance: number;
         totalMilkEarnings: number;
         totalDeductions: number;
+        totalFeedDebits: number;
+        totalOtherDeductions: number;
+        totalAdvances: number;
+        totalPayouts: number;
+        totalDairyMilkDebits: number;
         lastUpdated: string;
     }>;
 }
@@ -31,6 +36,8 @@ export declare class GetCustomerBillsUseCase {
         deductionsAmount: number;
         feedDeductions: number;
         otherDeductions: number;
+        advancesDeduction: number;
+        settledPayoutsAmount: number;
         netPayableAmount: number;
         status: any;
         paidAt: any;

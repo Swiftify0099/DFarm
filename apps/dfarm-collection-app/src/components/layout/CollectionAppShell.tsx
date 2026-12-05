@@ -2,7 +2,9 @@ import React, { useState, useEffect, createContext, useContext } from 'react'
 import { Outlet, Navigate } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
-import { pwaService } from '@/services/pwa-service'
+import { pwaService, type PwaUpdatePhase } from '@/services/pwa-service'
+import { collectionStateMachine } from '@/services/CollectionStateMachine'
+import type { CollectionWorkflowState } from '@/types'
 import { CollectionHeader } from './CollectionHeader'
 import { MachineHealthBar } from './MachineHealthBar'
 import { MobileBottomNav } from './MobileBottomNav'
@@ -35,22 +37,48 @@ export const CollectionAppShell: React.FC = () => {
   const { setManualCustomer, activeAttempt } = useHardware()
   const [activeOverlay, setActiveOverlay] = useState<KioskOverlayType>(null)
   const [isUpdateAvailable, setIsUpdateAvailable] = useState(false)
+  const [isUpdatePostponed, setIsUpdatePostponed] = useState(false)
+  const [postponedReason, setPostponedReason] = useState<string | null>(null)
+  const [updatePhase, setUpdatePhase] = useState<PwaUpdatePhase>('IDLE')
+  const [updateError, setUpdateError] = useState<string | null>(null)
+  const [workflowState, setWorkflowState] = useState<CollectionWorkflowState>(() => collectionStateMachine.getState())
 
   useEffect(() => {
-    return pwaService.subscribe((info) => {
+    const unsubPwa = pwaService.subscribe((info) => {
       setIsUpdateAvailable(info.isUpdateAvailable)
+      setIsUpdatePostponed(info.isUpdatePostponed)
+      setPostponedReason(info.postponedReason)
+      setUpdatePhase(info.updatePhase)
+      setUpdateError(info.lastError)
     })
+    const unsubState = collectionStateMachine.subscribe((nextState) => {
+      setWorkflowState(nextState)
+    })
+    return () => {
+      unsubPwa()
+      unsubState()
+    }
   }, [])
 
-  const handleApplyUpdate = () => {
-    pwaService.applyUpdate(() => {
-      if (activeAttempt) {
-        alert('An active milk collection is in progress. Please complete or cancel the transaction before updating.')
-        return false
-      }
-      return true
-    })
-  }
+  useEffect(() => {
+    const unregister = pwaService.registerSafetyPredicate(
+      'collection-shell-state',
+      () => {
+        const currentState = collectionStateMachine.getState()
+        return !activeAttempt && (currentState === 'IDLE' || currentState === 'SCANNING')
+      },
+      'Active milk collection in progress'
+    )
+    return unregister
+  }, [activeAttempt])
+
+  useEffect(() => {
+    pwaService.notifySafetyChanged()
+    const idleNow = !activeAttempt && (workflowState === 'IDLE' || workflowState === 'SCANNING')
+    if (idleNow && (isUpdatePostponed || isUpdateAvailable)) {
+      void pwaService.tryApplyPendingUpdate()
+    }
+  }, [activeAttempt, workflowState, isUpdatePostponed, isUpdateAvailable])
 
   const openOverlay = (overlay: KioskOverlayType) => {
     setActiveOverlay(overlay)
@@ -129,19 +157,41 @@ export const CollectionAppShell: React.FC = () => {
         {/* 1. Responsive Sticky / Kiosk Top Header */}
         <CollectionHeader />
 
-        {/* PWA Background Update Available Notification */}
-        {isUpdateAvailable && (
-          <div className="bg-dfarm-orange text-white text-xs font-semibold px-4 py-2 flex items-center justify-between shadow-md z-30 shrink-0">
+        {/* PWA Automatic Safe Update Status Indicator (non-intrusive, zero operator action needed) */}
+        {(updatePhase === 'DOWNLOADING' ||
+          updatePhase === 'WAITING_FOR_IDLE' ||
+          updatePhase === 'APPLYING' ||
+          updatePhase === 'FAILED' ||
+          (isUpdateAvailable && isUpdatePostponed)) && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`${
+              updatePhase === 'FAILED'
+                ? 'bg-amber-50 text-amber-900 border-b border-amber-200'
+                : 'bg-dfarm-orange text-white shadow-sm'
+            } text-xs font-semibold px-4 py-1.5 flex items-center justify-between gap-2 z-30 shrink-0`}
+          >
             <div className="flex items-center space-x-2">
-              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-              <span>A new version of DFarm is available.</span>
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  updatePhase === 'DOWNLOADING' || updatePhase === 'APPLYING' ? 'animate-spin' : ''
+                }`}
+              />
+              <span>
+                {updatePhase === 'DOWNLOADING' && 'Downloading DFarm update in background...'}
+                {updatePhase === 'APPLYING' && 'Applying DFarm update safely...'}
+                {(updatePhase === 'WAITING_FOR_IDLE' || (isUpdateAvailable && isUpdatePostponed)) &&
+                  updatePhase !== 'APPLYING' &&
+                  updatePhase !== 'FAILED' &&
+                  `Update ready (${postponedReason || 'collection active'}) — will apply automatically once idle.`}
+                {updatePhase === 'FAILED' &&
+                  `Background update deferred (${updateError || 'network unavailable'}) — keeping current stable version.`}
+              </span>
             </div>
-            <button
-              onClick={handleApplyUpdate}
-              className="bg-white text-dfarm-orange hover:bg-dfarm-cream px-3 py-1 rounded-lg font-bold text-xs transition-colors shadow-sm cursor-pointer shrink-0"
-            >
-              Update App
-            </button>
+            <span className="text-[10px] font-mono opacity-85 shrink-0 hidden sm:inline">
+              {updatePhase === 'FAILED' ? 'SAFE MODE' : 'AUTO UPDATE'}
+            </span>
           </div>
         )}
 

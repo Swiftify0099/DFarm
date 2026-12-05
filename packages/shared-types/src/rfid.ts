@@ -18,7 +18,32 @@ export type RfidLookupReason =
   | 'CENTER_MISMATCH'
   | 'CUSTOMER_SUSPENDED'
   | 'CUSTOMER_INACTIVE'
-  | 'NOT_FOUND';
+  | 'CUSTOMER_PENDING_APPROVAL'
+  | 'NOT_FOUND'
+  | 'BACKEND_UNREACHABLE'
+  | 'INVALID_UID';
+
+export type RfidScanLookupOutcome =
+  | {
+      kind: 'FARMER_MATCH';
+      source: 'BACKEND' | 'LOCAL_CACHE';
+      cardUid: string;
+      customerId: string;
+      farmerCode: string;
+      fullName: string;
+    }
+  | {
+      kind: 'DAIRY_DEBIT_MATCH';
+      source: 'BACKEND' | 'LOCAL_CACHE';
+      card: DairyDebitCardDTO;
+    }
+  | {
+      kind: 'INVALID_CARD' | 'CENTER_MISMATCH' | 'NOT_FOUND' | 'BACKEND_ERROR' | 'INVALID_UID';
+      reason: RfidLookupReason;
+      cardUid: string;
+      message: string;
+      source: 'BACKEND' | 'LOCAL_CACHE' | 'CLIENT';
+    };
 
 /**
  * Canonical RFID UID normalization used identically across reader drivers,

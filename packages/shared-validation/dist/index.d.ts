@@ -1035,6 +1035,10 @@ export declare const CreateFeedPurchaseSchema: z.ZodObject<{
     purchaseOrderNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     supplierInvoiceNumber: z.ZodString;
     purchaseDate: z.ZodString;
+    discountAmount: z.ZodDefault<z.ZodNumber>;
+    paidAmount: z.ZodDefault<z.ZodNumber>;
+    paymentMode: z.ZodNullable<z.ZodOptional<z.ZodEnum<["CASH", "ONLINE", "BANK_TRANSFER", "UPI", "CHEQUE"]>>>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     items: z.ZodArray<z.ZodObject<{
         productId: z.ZodString;
         quantity: z.ZodNumber;
@@ -1062,12 +1066,15 @@ export declare const CreateFeedPurchaseSchema: z.ZodObject<{
     }>, "many">;
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     idempotencyKey: z.ZodString;
+    receiveImmediately: z.ZodDefault<z.ZodOptional<z.ZodBoolean>>;
 }, "strip", z.ZodTypeAny, {
     centerId: string;
     idempotencyKey: string;
     supplierId: string;
     supplierInvoiceNumber: string;
     purchaseDate: string;
+    discountAmount: number;
+    paidAmount: number;
     items: {
         taxRatePercent: number;
         productId: string;
@@ -1077,7 +1084,10 @@ export declare const CreateFeedPurchaseSchema: z.ZodObject<{
         batchNumber?: string | null | undefined;
         expiryDate?: string | null | undefined;
     }[];
+    receiveImmediately: boolean;
     purchaseOrderNumber?: string | null | undefined;
+    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | null | undefined;
+    paymentReference?: string | null | undefined;
     notes?: string | null | undefined;
 }, {
     centerId: string;
@@ -1095,7 +1105,12 @@ export declare const CreateFeedPurchaseSchema: z.ZodObject<{
         expiryDate?: string | null | undefined;
     }[];
     purchaseOrderNumber?: string | null | undefined;
+    discountAmount?: number | undefined;
+    paidAmount?: number | undefined;
+    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | null | undefined;
+    paymentReference?: string | null | undefined;
     notes?: string | null | undefined;
+    receiveImmediately?: boolean | undefined;
 }>;
 export declare const ReceiveFeedPurchaseSchema: z.ZodObject<{
     idempotencyKey: z.ZodString;
@@ -1142,23 +1157,27 @@ export declare const CreateFeedSaleSchema: z.ZodObject<{
         unit: string;
         discountAmount?: number | undefined;
     }>, "many">;
-    paymentMode: z.ZodDefault<z.ZodEnum<["CREDIT", "CASH"]>>;
+    paymentMode: z.ZodDefault<z.ZodEnum<["CREDIT", "LEDGER_DEBIT", "CASH", "ONLINE"]>>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     discountAmount: z.ZodDefault<z.ZodNumber>;
     discountApprovedBy: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     idempotencyKey: z.ZodString;
     clientSaleUuid: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     centerId: string;
     customerId: string;
     idempotencyKey: string;
+    discountAmount: number;
+    paymentMode: "CASH" | "ONLINE" | "CREDIT" | "LEDGER_DEBIT";
     items: {
         productId: string;
         quantity: number;
         unit: string;
         discountAmount: number;
     }[];
-    discountAmount: number;
-    paymentMode: "CREDIT" | "CASH";
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
     discountApprovedBy?: string | null | undefined;
     clientSaleUuid?: string | null | undefined;
 }, {
@@ -1172,7 +1191,9 @@ export declare const CreateFeedSaleSchema: z.ZodObject<{
         discountAmount?: number | undefined;
     }[];
     discountAmount?: number | undefined;
-    paymentMode?: "CREDIT" | "CASH" | undefined;
+    paymentMode?: "CASH" | "ONLINE" | "CREDIT" | "LEDGER_DEBIT" | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
     discountApprovedBy?: string | null | undefined;
     clientSaleUuid?: string | null | undefined;
 }>;
@@ -1180,6 +1201,7 @@ export declare const CreateFeedReturnSchema: z.ZodObject<{
     saleItemId: z.ZodString;
     returnQuantity: z.ZodNumber;
     stockCondition: z.ZodEnum<["SALEABLE", "DAMAGED"]>;
+    refundMode: z.ZodOptional<z.ZodEnum<["LEDGER_CREDIT", "CASH_REFUND", "ONLINE_REFUND"]>>;
     reason: z.ZodString;
     approvedBy: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     idempotencyKey: z.ZodString;
@@ -1189,6 +1211,7 @@ export declare const CreateFeedReturnSchema: z.ZodObject<{
     saleItemId: string;
     returnQuantity: number;
     stockCondition: "SALEABLE" | "DAMAGED";
+    refundMode?: "LEDGER_CREDIT" | "CASH_REFUND" | "ONLINE_REFUND" | undefined;
     approvedBy?: string | null | undefined;
 }, {
     reason: string;
@@ -1196,7 +1219,64 @@ export declare const CreateFeedReturnSchema: z.ZodObject<{
     saleItemId: string;
     returnQuantity: number;
     stockCondition: "SALEABLE" | "DAMAGED";
+    refundMode?: "LEDGER_CREDIT" | "CASH_REFUND" | "ONLINE_REFUND" | undefined;
     approvedBy?: string | null | undefined;
+}>;
+export declare const CreateFeedSupplierPaymentSchema: z.ZodObject<{
+    supplierId: z.ZodString;
+    purchaseId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    amount: z.ZodNumber;
+    paymentMode: z.ZodEnum<["CASH", "ONLINE", "BANK_TRANSFER", "UPI", "CHEQUE"]>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    idempotencyKey: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    idempotencyKey: string;
+    supplierId: string;
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+    amount: number;
+    centerId?: string | null | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    purchaseId?: string | null | undefined;
+}, {
+    idempotencyKey: string;
+    supplierId: string;
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+    amount: number;
+    centerId?: string | null | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    purchaseId?: string | null | undefined;
+}>;
+export declare const CreateFeedCustomerRepaymentSchema: z.ZodObject<{
+    customerId: z.ZodString;
+    saleId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    amount: z.ZodNumber;
+    paymentChannel: z.ZodEnum<["CASH", "ONLINE", "BANK"]>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    idempotencyKey: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    customerId: string;
+    idempotencyKey: string;
+    amount: number;
+    paymentChannel: "CASH" | "ONLINE" | "BANK";
+    centerId?: string | null | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    saleId?: string | null | undefined;
+}, {
+    customerId: string;
+    idempotencyKey: string;
+    amount: number;
+    paymentChannel: "CASH" | "ONLINE" | "BANK";
+    centerId?: string | null | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    saleId?: string | null | undefined;
 }>;
 export declare const CreateInventoryTransferSchema: z.ZodObject<{
     sourceCenterId: z.ZodString;
@@ -1476,14 +1556,14 @@ export declare const BankStatementRowSchema: z.ZodObject<{
     direction: z.ZodEnum<["CREDIT", "DEBIT"]>;
     description: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
-    direction: "CREDIT" | "DEBIT";
     amount: number;
+    direction: "CREDIT" | "DEBIT";
     referenceNumber: string;
     transactionDate: string;
     description?: string | null | undefined;
 }, {
-    direction: "CREDIT" | "DEBIT";
     amount: number;
+    direction: "CREDIT" | "DEBIT";
     referenceNumber: string;
     transactionDate: string;
     description?: string | null | undefined;
@@ -1497,14 +1577,14 @@ export declare const BankStatementImportSchema: z.ZodObject<{
         direction: z.ZodEnum<["CREDIT", "DEBIT"]>;
         description: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     }, "strip", z.ZodTypeAny, {
-        direction: "CREDIT" | "DEBIT";
         amount: number;
+        direction: "CREDIT" | "DEBIT";
         referenceNumber: string;
         transactionDate: string;
         description?: string | null | undefined;
     }, {
-        direction: "CREDIT" | "DEBIT";
         amount: number;
+        direction: "CREDIT" | "DEBIT";
         referenceNumber: string;
         transactionDate: string;
         description?: string | null | undefined;
@@ -1512,8 +1592,8 @@ export declare const BankStatementImportSchema: z.ZodObject<{
 }, "strip", z.ZodTypeAny, {
     fileName: string;
     rows: {
-        direction: "CREDIT" | "DEBIT";
         amount: number;
+        direction: "CREDIT" | "DEBIT";
         referenceNumber: string;
         transactionDate: string;
         description?: string | null | undefined;
@@ -1521,8 +1601,8 @@ export declare const BankStatementImportSchema: z.ZodObject<{
 }, {
     fileName: string;
     rows: {
-        direction: "CREDIT" | "DEBIT";
         amount: number;
+        direction: "CREDIT" | "DEBIT";
         referenceNumber: string;
         transactionDate: string;
         description?: string | null | undefined;
@@ -2407,9 +2487,17 @@ export declare const ProvisionalCustomerReconcileSchema: z.ZodObject<{
     preferredCategory: z.ZodOptional<z.ZodEnum<["COW", "BUFFALO"]>>;
     rfidCardUid: z.ZodNullable<z.ZodOptional<z.ZodEffects<z.ZodString, string, string>>>;
     faceEmbedding: z.ZodNullable<z.ZodOptional<z.ZodArray<z.ZodNumber, "many">>>;
+    faceQualityScore: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     faceConsentAccepted: z.ZodDefault<z.ZodBoolean>;
     faceConsentCapturedAt: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     faceModelVersion: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankAccountHolderName: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankName: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankIfscCode: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankAccountNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankAccountNumberEncrypted: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankAccountMask: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    bankConsentAccepted: z.ZodDefault<z.ZodOptional<z.ZodBoolean>>;
     deviceId: z.ZodOptional<z.ZodString>;
     createdAt: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
@@ -2421,14 +2509,22 @@ export declare const ProvisionalCustomerReconcileSchema: z.ZodObject<{
     idempotencyKey: string;
     provisionalClientUuid: string;
     faceConsentAccepted: boolean;
+    bankConsentAccepted: boolean;
+    bankName?: string | null | undefined;
+    bankAccountNumber?: string | null | undefined;
+    bankIfscCode?: string | null | undefined;
+    bankAccountHolderName?: string | null | undefined;
     deviceId?: string | undefined;
     createdAt?: string | undefined;
     organizationId?: string | undefined;
+    bankAccountMask?: string | null | undefined;
     preferredCategory?: "COW" | "BUFFALO" | undefined;
     rfidCardUid?: string | null | undefined;
     faceEmbedding?: number[] | null | undefined;
+    faceQualityScore?: number | null | undefined;
     faceConsentCapturedAt?: string | null | undefined;
     faceModelVersion?: string | null | undefined;
+    bankAccountNumberEncrypted?: string | null | undefined;
 }, {
     fullName: string;
     mobileNumber: string;
@@ -2437,15 +2533,23 @@ export declare const ProvisionalCustomerReconcileSchema: z.ZodObject<{
     provisionalClientUuid: string;
     village?: string | undefined;
     permittedCategories?: ("COW" | "BUFFALO")[] | undefined;
+    bankName?: string | null | undefined;
+    bankAccountNumber?: string | null | undefined;
+    bankIfscCode?: string | null | undefined;
+    bankAccountHolderName?: string | null | undefined;
     deviceId?: string | undefined;
     createdAt?: string | undefined;
     organizationId?: string | undefined;
+    bankAccountMask?: string | null | undefined;
     preferredCategory?: "COW" | "BUFFALO" | undefined;
     rfidCardUid?: string | null | undefined;
     faceEmbedding?: number[] | null | undefined;
+    faceQualityScore?: number | null | undefined;
     faceConsentAccepted?: boolean | undefined;
     faceConsentCapturedAt?: string | null | undefined;
     faceModelVersion?: string | null | undefined;
+    bankAccountNumberEncrypted?: string | null | undefined;
+    bankConsentAccepted?: boolean | undefined;
 }>;
 export declare const DairyDebitCardCreateSchema: z.ZodObject<{
     cardUid: z.ZodEffects<z.ZodString, string, string>;

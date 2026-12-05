@@ -1,8 +1,9 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import type { ShiftType } from '@/types'
 import { ClayModal, ClayButton } from '@/components/ui'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
+import { pwaService } from '@/services/pwa-service'
 import { Sun, Moon, Calendar, Monitor, Clock } from 'lucide-react'
 
 interface OpenSessionModalProps {
@@ -47,6 +48,17 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
   const deviceId = operator?.deviceId || 'KIOSK_MAIN'
   const [isOpening, setIsOpening] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (isOpen || isOpening) {
+      pwaService.beginCriticalOperation('open-session-modal', 'Shift session open dialog active')
+    } else {
+      pwaService.endCriticalOperation('open-session-modal')
+    }
+    return () => {
+      pwaService.endCriticalOperation('open-session-modal')
+    }
+  }, [isOpen, isOpening])
 
   const handleOpen = async () => {
     setIsOpening(true)

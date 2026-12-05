@@ -1,12 +1,14 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import type { CustomerIdentity, MilkCategory, ProvisionalCustomerLocalRecord } from '@/types'
+import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone, type CustomerParticipationRowDTO, type CustomerParticipationSummaryDTO } from '@dfarm/shared-types'
 import { localDB } from '@/services/local-storage'
+import { collectionsApi } from '@/api/client'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayInput, ClayButton, ClayBadge, ClayTable } from '@/components/ui'
 import { CustomerDetailModal } from './CustomerDetailModal'
 import { RegisterProvisionalCustomerModal } from '@/components/workspace/RegisterProvisionalCustomerModal'
-import { Search, Users, ShieldCheck, Radio, Eye, UserCheck, UserPlus, AlertCircle, RefreshCw } from 'lucide-react'
+import { Search, Users, ShieldCheck, Radio, Eye, UserCheck, UserPlus, AlertCircle, RefreshCw, CheckCircle2, Clock } from 'lucide-react'
 
 interface CustomerLookupProps {
   onSelectCustomer?: (customer: CustomerIdentity) => void
@@ -14,11 +16,28 @@ interface CustomerLookupProps {
 
 export const CustomerLookup: React.FC<CustomerLookupProps> = ({ onSelectCustomer }) => {
   const { dairyId, operator } = useAuth()
-  const { customersList, directorySyncMeta, isNetworkOnline, refreshCustomersAndTemplates } = useHardware()
+  const { customersList, directorySyncMeta, isNetworkOnline, activeSession, refreshCustomersAndTemplates } = useHardware()
   const [filteredCustomers, setFilteredCustomers] = useState<CustomerIdentity[]>([])
   const [provisionalCustomers, setProvisionalCustomers] = useState<ProvisionalCustomerLocalRecord[]>([])
   const [searchTerm, setSearchTerm] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | MilkCategory>('ALL')
+  const [participationFilter, setParticipationFilter] = useState<'ALL' | 'DELIVERED' | 'NOT_DELIVERED'>('ALL')
+  const [participationShift, setParticipationShift] = useState<'ALL' | 'MORNING' | 'EVENING'>('ALL')
+  const [participationState, setParticipationState] = useState<{
+    summary: CustomerParticipationSummaryDTO | null
+    source: 'SERVER' | 'CACHE_OFFLINE' | null
+    cachedAt: string | null
+    isStale: boolean
+    error: string | null
+    loading: boolean
+  }>({
+    summary: null,
+    source: null,
+    cachedAt: null,
+    isStale: false,
+    error: null,
+    loading: false,
+  })
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerIdentity | null>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false)
@@ -81,11 +100,63 @@ export const CustomerLookup: React.FC<CustomerLookupProps> = ({ onSelectCustomer
     loadDirectory()
   }, [loadDirectory])
 
+  const loadParticipation = useCallback(async () => {
+    if (!dairyId) return
+    setParticipationState((prev) => ({ ...prev, loading: true, error: null }))
+    try {
+      const businessDate = activeSession?.date || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
+      const res = await collectionsApi.getParticipation({
+        dairyId,
+        centerId: operator?.centerId ?? null,
+        businessDate,
+        shift: participationShift,
+        milkCategory: categoryFilter,
+      })
+      setParticipationState({
+        summary: res.summary,
+        source: res.source,
+        cachedAt: res.cachedAt,
+        isStale: res.isStale,
+        error: null,
+        loading: false,
+      })
+    } catch (err: any) {
+      setParticipationState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err?.message || 'Unable to load customer delivery participation.',
+      }))
+    }
+  }, [dairyId, operator?.centerId, activeSession?.date, participationShift, categoryFilter, isNetworkOnline])
+
+  useEffect(() => {
+    loadParticipation()
+  }, [loadParticipation])
+
+  const participationByCustomerId = useMemo(() => {
+    const map = new Map<string, CustomerParticipationRowDTO>()
+    for (const row of participationState.summary?.customers || []) {
+      map.set(row.customerId, row)
+    }
+    return map
+  }, [participationState.summary])
+
+  const visibleCustomers = useMemo(() => {
+    if (participationFilter === 'ALL' || !participationState.summary) {
+      return filteredCustomers
+    }
+    return filteredCustomers.filter((c) => {
+      const p = participationByCustomerId.get(c.id)
+      const delivered = Boolean(p?.delivered)
+      return participationFilter === 'DELIVERED' ? delivered : !delivered
+    })
+  }, [filteredCustomers, participationFilter, participationState.summary, participationByCustomerId])
+
   const handleManualSyncDirectory = async () => {
     setIsRefreshing(true)
     try {
       await refreshCustomersAndTemplates()
-      await loadDirectory()
+      await Promise.all([loadDirectory(), loadParticipation()])
     } finally {
       setIsRefreshing(false)
     }
@@ -324,7 +395,107 @@ export const CustomerLookup: React.FC<CustomerLookupProps> = ({ onSelectCustomer
       )}
 
       {/* Search Bar */}
-      <ClayCard className="p-4 bg-cream">
+      <ClayCard className="p-4 bg-cream space-y-3">
+        {/* Customer Participation Summary Strip (Server-Authoritative or Explicitly Marked Stale Cache) */}
+        <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-primary-orange" />
+              <span className="text-xs font-bold text-text-primary">
+                Today&apos;s Customer Delivery Participation
+              </span>
+              {participationState.source === 'SERVER' ? (
+                <ClayBadge variant="success" size="sm">Live from Server</ClayBadge>
+              ) : participationState.source === 'CACHE_OFFLINE' ? (
+                <ClayBadge variant="warning" size="sm">
+                  Cached Offline ({participationState.cachedAt ? new Date(participationState.cachedAt).toLocaleTimeString() : 'Stale'})
+                </ClayBadge>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['ALL', 'MORNING', 'EVENING'] as const).map((s) => (
+                <ClayButton
+                  key={s}
+                  variant={participationShift === s ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={() => setParticipationShift(s)}
+                  className="text-[11px]"
+                >
+                  {s === 'ALL' ? 'All Shifts' : s}
+                </ClayButton>
+              ))}
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={loadParticipation}
+                disabled={participationState.loading}
+                className="text-[11px]"
+              >
+                <RefreshCw className={`w-3 h-3 mr-1 ${participationState.loading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </ClayButton>
+            </div>
+          </div>
+
+          {participationState.summary ? (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+              <div className="p-2 rounded-lg bg-cream border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Approved Farmers</span>
+                <span className="font-bold text-text-primary">{participationState.summary.totalApprovedCustomers}</span>
+              </div>
+              <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                <span className="text-[10px] text-emerald-700 block">Delivered</span>
+                <span className="font-bold text-emerald-800">
+                  {participationState.summary.deliveredCount} ({participationState.summary.collectionCount} txns)
+                </span>
+              </div>
+              <div className="p-2 rounded-lg bg-amber-50 border border-amber-200">
+                <span className="text-[10px] text-amber-800 block">Not Yet Delivered</span>
+                <span className="font-bold text-amber-900">{participationState.summary.notDeliveredCount}</span>
+              </div>
+              <div className="p-2 rounded-lg bg-cream border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Cow Delivering</span>
+                <span className="font-bold text-text-primary">
+                  {participationState.summary.cowDeliveringCustomers} ({participationState.summary.cowLiters.toFixed(1)} L)
+                </span>
+              </div>
+              <div className="p-2 rounded-lg bg-cream border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Buffalo Delivering</span>
+                <span className="font-bold text-text-primary">
+                  {participationState.summary.buffaloDeliveringCustomers} ({participationState.summary.buffaloLiters.toFixed(1)} L)
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-text-muted">
+              <Clock className="w-3.5 h-3.5" />
+              <span>
+                {participationState.error || (participationState.loading ? 'Loading customer participation summary...' : 'No participation snapshot cached offline yet.')}
+              </span>
+            </div>
+          )}
+
+          {participationState.summary && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {(['ALL', 'DELIVERED', 'NOT_DELIVERED'] as const).map((pf) => (
+                <ClayButton
+                  key={pf}
+                  variant={participationFilter === pf ? 'primary' : 'outline'}
+                  size="sm"
+                  onClick={() => setParticipationFilter(pf)}
+                  className="text-xs"
+                >
+                  {pf === 'ALL'
+                    ? 'All Farmers'
+                    : pf === 'DELIVERED'
+                    ? `Delivered (${participationState.summary?.deliveredCount ?? 0})`
+                    : `Not Delivered (${participationState.summary?.notDeliveredCount ?? 0})`}
+                </ClayButton>
+              ))}
+            </div>
+          )}
+        </div>
+
         <ClayInput
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
@@ -338,7 +509,7 @@ export const CustomerLookup: React.FC<CustomerLookupProps> = ({ onSelectCustomer
       <ClayCard className="p-4 bg-cream">
         <ClayTable
           columns={columns}
-          data={filteredCustomers}
+          data={visibleCustomers}
           keyExtractor={(item) => item.id}
           isLoading={isLoading}
           emptyMessage="No matching verified customers found. You can register a new provisional customer above."

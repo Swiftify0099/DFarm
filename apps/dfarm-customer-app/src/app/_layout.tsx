@@ -36,6 +36,7 @@ export default function RootLayout() {
           <Stack.Screen name="index" options={{ animation: 'fade' }} />
           <Stack.Screen name="(auth)/login" />
           <Stack.Screen name="(auth)/verify-otp" />
+          <Stack.Screen name="(auth)/select-dairy" />
           <Stack.Screen name="(onboarding)/dairy-discovery" />
           <Stack.Screen name="(onboarding)/register" />
           <Stack.Screen name="(onboarding)/face-enroll" />

@@ -2,8 +2,11 @@
 // Persists an unexportable WebCrypto AES-GCM-256 key in IndexedDB for at-rest template encryption.
 // NEVER hardcodes keys, NEVER stores keys in localStorage, and NEVER falls back to plaintext storage.
 
-const KEYSTORE_DB_NAME = 'dfarm_biometric_keystore_v1'
-const KEYSTORE_STORE = 'device_keys'
+import { DFARM_KEYSTORE_DB_NAME, DFARM_KEYSTORE_SCHEMA_VERSION } from '@/config/pwa-constants'
+import { pwaService } from './pwa-service'
+
+const KEYSTORE_DB_NAME = DFARM_KEYSTORE_DB_NAME
+const KEYSTORE_DB_VERSION = DFARM_KEYSTORE_SCHEMA_VERSION
 const KEY_RECORD_ID = 'active_biometric_aes_gcm_key_v1'
 
 export interface EncryptedEmbeddingRecord {
@@ -77,14 +80,25 @@ class BiometricKeystore {
   private openKeyDb(): Promise<IDBDatabase> {
     if (this.keyDbPromise) return this.keyDbPromise
     this.keyDbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(KEYSTORE_DB_NAME, 1)
+      const req = indexedDB.open(KEYSTORE_DB_NAME, KEYSTORE_DB_VERSION)
       req.onupgradeneeded = () => {
         const db = req.result
-        if (!db.objectStoreNames.contains(KEYSTORE_STORE)) {
-          db.createObjectStore(KEYSTORE_STORE, { keyPath: 'id' })
+        if (!db.objectStoreNames.contains('device_keys')) {
+          db.createObjectStore('device_keys', { keyPath: 'id' })
         }
       }
-      req.onsuccess = () => resolve(req.result)
+      req.onsuccess = () => {
+        const db = req.result
+        db.onversionchange = () => {
+          db.close()
+          this.keyDbPromise = null
+        }
+        resolve(db)
+      }
+      req.onblocked = () => {
+        this.keyDbPromise = null
+        reject(new Error('Biometric keystore IndexedDB upgrade blocked by another open tab'))
+      }
       req.onerror = () => {
         this.keyDbPromise = null
         reject(req.error || new Error('Failed to open biometric keystore IndexedDB'))
@@ -105,8 +119,8 @@ class BiometricKeystore {
     const db = await this.openKeyDb()
     const existing = await new Promise<{ id: string; key: CryptoKey; keyVersion: number } | undefined>(
       (resolve, reject) => {
-        const tx = db.transaction(KEYSTORE_STORE, 'readonly')
-        const req = tx.objectStore(KEYSTORE_STORE).get(KEY_RECORD_ID)
+        const tx = db.transaction('device_keys', 'readonly')
+        const req = tx.objectStore('device_keys').get(KEY_RECORD_ID)
         req.onsuccess = () => resolve(req.result)
         req.onerror = () => reject(req.error || new Error('Failed reading biometric key'))
       }
@@ -124,17 +138,24 @@ class BiometricKeystore {
       ['encrypt', 'decrypt']
     )
 
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(KEYSTORE_STORE, 'readwrite')
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error || new Error('Failed storing non-extractable biometric key'))
-      tx.objectStore(KEYSTORE_STORE).put({
-        id: KEY_RECORD_ID,
-        key: generated,
-        keyVersion: 1,
-        createdAt: new Date().toISOString(),
+    const txOpKey = `idb-keystore-write-${Date.now()}`
+    pwaService.beginCriticalOperation(txOpKey, 'Saving device biometric keystore key')
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('device_keys', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed storing non-extractable biometric key'))
+        tx.onabort = () => reject(tx.error || new Error('Biometric key write aborted'))
+        tx.objectStore('device_keys').put({
+          id: KEY_RECORD_ID,
+          key: generated,
+          keyVersion: 1,
+          createdAt: new Date().toISOString(),
+        })
       })
-    })
+    } finally {
+      pwaService.endCriticalOperation(txOpKey)
+    }
 
     this.cachedKey = generated
     return { key: generated, keyVersion: 1 }
@@ -202,6 +223,60 @@ class BiometricKeystore {
       throw new Error('BIOMETRIC_DECRYPT_CORRUPT_VECTOR')
     }
     return vec
+  }
+
+  /**
+   * Encrypts sensitive UTF-8 text (e.g., offline beneficiary bank account number)
+   * using the non-extractable device AES-256-GCM key bound to tenant AAD.
+   */
+  public async encryptSensitiveText(params: {
+    text: string
+    dairyId: string
+    centerId?: string | null
+    customerId: string
+  }): Promise<string> {
+    const clean = params.text.trim()
+    if (!clean) {
+      throw new Error('SENSITIVE_TEXT_EMPTY')
+    }
+    const subtle = this.getSubtle()
+    const { key } = await this.getOrCreateDeviceKey()
+    const iv = new Uint8Array(new ArrayBuffer(12))
+    crypto.getRandomValues(iv)
+    const aad = new TextEncoder().encode(
+      `DFARM_BANK_V1|${params.dairyId}|${params.centerId || 'NONE'}|${params.customerId}`
+    )
+    const plainBytes = new TextEncoder().encode(clean)
+    const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plainBytes)
+    return `LOCALGCM:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(cipherBuf))}`
+  }
+
+  public async decryptSensitiveText(params: {
+    envelope: string
+    dairyId: string
+    centerId?: string | null
+    customerId: string
+  }): Promise<string> {
+    if (!params.envelope.startsWith('LOCALGCM:')) {
+      throw new Error('SENSITIVE_TEXT_INVALID_ENVELOPE')
+    }
+    const parts = params.envelope.split(':')
+    if (parts.length !== 3) {
+      throw new Error('SENSITIVE_TEXT_MALFORMED_ENVELOPE')
+    }
+    const subtle = this.getSubtle()
+    const { key } = await this.getOrCreateDeviceKey()
+    const rawIv = base64ToBytes(parts[1])
+    const iv = new Uint8Array(new ArrayBuffer(rawIv.byteLength))
+    iv.set(rawIv)
+    const rawCipher = base64ToBytes(parts[2])
+    const cipher = new Uint8Array(new ArrayBuffer(rawCipher.byteLength))
+    cipher.set(rawCipher)
+    const aad = new TextEncoder().encode(
+      `DFARM_BANK_V1|${params.dairyId}|${params.centerId || 'NONE'}|${params.customerId}`
+    )
+    const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, cipher.buffer)
+    return new TextDecoder().decode(plainBuf)
   }
 }
 

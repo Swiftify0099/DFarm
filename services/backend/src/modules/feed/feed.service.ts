@@ -164,7 +164,7 @@ export class FeedService {
       }
     }
 
-    return FeedRepository.receivePurchase(purchaseId, auth.userId, data.idempotencyKey);
+    return FeedRepository.receivePurchase(purchaseId, auth.userId, data.idempotencyKey, auth.organizationId);
   }
 
   // ==========================================================================

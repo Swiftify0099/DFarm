@@ -24,193 +24,362 @@ import {
   DEFAULT_SNF_FORMULA_CONFIG,
   formatDateInTimeZone,
   normalizeRfidUid,
+  type CustomerParticipationSummaryDTO,
 } from '@dfarm/shared-types'
 import type { EncryptedEmbeddingRecord } from './biometric-keystore'
+import { DFARM_INDEXEDDB_NAME, DFARM_INDEXEDDB_SCHEMA_VERSION } from '@/config/pwa-constants'
+import { getAppBuildInfo, pwaService } from './pwa-service'
 
-const DB_NAME = 'dfarm_collection_local_db'
-const DB_VERSION = 3
+const DB_NAME = DFARM_INDEXEDDB_NAME
+const DB_VERSION = DFARM_INDEXEDDB_SCHEMA_VERSION
+const IDB_COORDINATION_CHANNEL = 'dfarm_idb_coordination_v1'
+const IDB_UPGRADE_BLOCKED_TIMEOUT_MS = 4500
+
+export interface SchemaMigrationStep {
+  version: number
+  name: string
+  up: (db: IDBDatabase, tx: IDBTransaction) => void
+}
+
+export interface SchemaMigrationRecord {
+  version: number
+  name: string
+  appliedAt: string
+  status: 'APPLIED'
+  appVersion: string
+  buildVersion: string
+  storesCount: number
+}
+
+export interface IndexedDbMigrationStatus {
+  dbName: string
+  targetSchemaVersion: number
+  currentSchemaVersion: number | null
+  previousSchemaVersion: number | null
+  state: 'UNINITIALIZED' | 'MIGRATING' | 'READY' | 'BLOCKED' | 'FAILED' | 'VERSION_MISMATCH'
+  appliedMigrations: number[]
+  lastError: string | null
+  blockedByOtherTab: boolean
+}
+
+function ensureStoreAndIndexes(
+  db: IDBDatabase,
+  tx: IDBTransaction,
+  storeName: string,
+  options: IDBObjectStoreParameters,
+  indexes: Array<{ name: string; keyPath: string | string[]; options?: IDBIndexParameters }> = []
+): IDBObjectStore {
+  const store = db.objectStoreNames.contains(storeName)
+    ? tx.objectStore(storeName)
+    : db.createObjectStore(storeName, options)
+
+  for (const idx of indexes) {
+    if (!store.indexNames.contains(idx.name)) {
+      store.createIndex(idx.name, idx.keyPath, idx.options || { unique: false })
+    }
+  }
+  return store
+}
+
+export const CORE_INDEXEDDB_MIGRATIONS: SchemaMigrationStep[] = [
+  {
+    version: 1,
+    name: 'initial_collection_and_offline_stores',
+    up: (db, tx) => {
+      ensureStoreAndIndexes(db, tx, 'offline_queue', { keyPath: 'eventId' }, [
+        { name: 'clientIntakeUuid', keyPath: 'clientIntakeUuid' },
+        { name: 'status', keyPath: 'status' },
+        { name: 'timestamp', keyPath: 'timestamp' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'completed_transactions', { keyPath: 'id' }, [
+        { name: 'timestamp', keyPath: 'timestamp' },
+        { name: 'syncStatus', keyPath: 'syncStatus' },
+        { name: 'customerId', keyPath: 'customerId' },
+        { name: 'sessionId', keyPath: 'sessionId' },
+        { name: 'clientIntakeUuid', keyPath: 'clientIntakeUuid' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'active_session', { keyPath: 'id' })
+      ensureStoreAndIndexes(db, tx, 'customers_cache', { keyPath: 'id' }, [
+        { name: 'customerCode', keyPath: 'customerCode' },
+        { name: 'rfidCardUid', keyPath: 'rfidCardUid' },
+        { name: 'dairyId', keyPath: 'dairyId' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'rate_charts_cache', { keyPath: 'id' }, [
+        { name: 'milkCategory', keyPath: 'milkCategory' },
+        { name: 'dairyId', keyPath: 'dairyId' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'sync_metadata', { keyPath: 'key' })
+    },
+  },
+  {
+    version: 2,
+    name: 'biometric_templates_and_provisional_customers',
+    up: (db, tx) => {
+      ensureStoreAndIndexes(db, tx, 'face_templates_encrypted', { keyPath: 'id' }, [
+        { name: 'dairyId', keyPath: 'dairyId' },
+        { name: 'customerId', keyPath: 'customerId' },
+      ])
+      ensureStoreAndIndexes(
+        db,
+        tx,
+        'pending_customer_registrations',
+        { keyPath: 'provisionalClientUuid' },
+        [
+          { name: 'dairyId', keyPath: 'dairyId' },
+          { name: 'reconciliationStatus', keyPath: 'reconciliationStatus' },
+        ]
+      )
+      ensureStoreAndIndexes(db, tx, 'directory_sync_meta', { keyPath: 'key' })
+    },
+  },
+  {
+    version: 3,
+    name: 'dairy_debit_cards_and_sales_queue',
+    up: (db, tx) => {
+      ensureStoreAndIndexes(db, tx, 'dairy_debit_cards_cache', { keyPath: 'cardUid' }, [
+        { name: 'dairyId', keyPath: 'dairyId' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'dairy_sales_rates_cache', { keyPath: 'id' }, [
+        { name: 'dairyId', keyPath: 'dairyId' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'snf_formula_cache', { keyPath: 'key' })
+      ensureStoreAndIndexes(db, tx, 'dairy_sales_queue', { keyPath: 'idempotencyKey' }, [
+        { name: 'dairyId', keyPath: 'dairyId' },
+        { name: 'status', keyPath: 'status' },
+      ])
+    },
+  },
+  {
+    version: 4,
+    name: 'additive_schema_migrations_ledger_and_query_indexes',
+    up: (db, tx) => {
+      ensureStoreAndIndexes(db, tx, 'schema_migrations', { keyPath: 'version' })
+      ensureStoreAndIndexes(db, tx, 'offline_queue', { keyPath: 'eventId' }, [
+        { name: 'syncQueueStatus', keyPath: 'syncQueueStatus' },
+      ])
+      ensureStoreAndIndexes(db, tx, 'completed_transactions', { keyPath: 'id' }, [
+        { name: 'dairyId', keyPath: 'dairyId' },
+      ])
+      ensureStoreAndIndexes(
+        db,
+        tx,
+        'pending_customer_registrations',
+        { keyPath: 'provisionalClientUuid' },
+        [{ name: 'createdAt', keyPath: 'createdAt' }]
+      )
+    },
+  },
+]
 
 export class LocalCollectionDB {
   private db: IDBDatabase | null = null
   private initPromise: Promise<IDBDatabase> | null = null
+  private dbName: string
+  private targetVersion: number
+  private extraMigrations: SchemaMigrationStep[]
+  private txCounter = 0
+  private activeWriteTxCount = 0
+  private coordinationChannel: BroadcastChannel | null = null
+  private migrationStatus: IndexedDbMigrationStatus
+
+  constructor(options?: {
+    dbName?: string
+    targetVersion?: number
+    extraMigrations?: SchemaMigrationStep[]
+  }) {
+    this.dbName = options?.dbName || DB_NAME
+    this.targetVersion = options?.targetVersion ?? DB_VERSION
+    this.extraMigrations = options?.extraMigrations || []
+    this.migrationStatus = {
+      dbName: this.dbName,
+      targetSchemaVersion: this.targetVersion,
+      currentSchemaVersion: null,
+      previousSchemaVersion: null,
+      state: 'UNINITIALIZED',
+      appliedMigrations: [],
+      lastError: null,
+      blockedByOtherTab: false,
+    }
+    this.setupCoordinationChannel()
+  }
+
+  private setupCoordinationChannel(): void {
+    if (typeof BroadcastChannel === 'undefined') return
+    try {
+      this.coordinationChannel = new BroadcastChannel(IDB_COORDINATION_CHANNEL)
+      this.coordinationChannel.onmessage = (evt: MessageEvent) => {
+        const msg = evt.data
+        if (!msg || typeof msg !== 'object') return
+        if (msg.type === 'IDB_CLOSE_FOR_UPGRADE' && msg.dbName === this.dbName) {
+          if (this.db && this.activeWriteTxCount === 0) {
+            this.db.close()
+            this.db = null
+            this.initPromise = null
+          }
+        }
+      }
+    } catch {
+      this.coordinationChannel = null
+    }
+  }
+
+  public getMigrationStatus(): IndexedDbMigrationStatus {
+    return {
+      ...this.migrationStatus,
+      appliedMigrations: [...this.migrationStatus.appliedMigrations],
+    }
+  }
+
+  public async ensureDatabaseReady(): Promise<IndexedDbMigrationStatus> {
+    await this.init()
+    return this.getMigrationStatus()
+  }
+
+  public closeConnection(): void {
+    if (this.db) {
+      this.db.close()
+      this.db = null
+    }
+    this.initPromise = null
+  }
 
   /**
-   * Initializes or upgrades the local IndexedDB database.
-   * Handles migrations from version 1 to version 2 without data loss.
+   * Initializes or safely upgrades the local IndexedDB database.
+   * Executes strictly additive, atomic versioned migrations inside the IDB versionchange
+   * transaction without ever deleting or clearing existing customer/collection data.
    */
   public async init(): Promise<IDBDatabase> {
     if (this.db) return this.db
     if (this.initPromise) return this.initPromise
 
+    const migrationOpKey = `idb-migration-${this.dbName}`
+
     this.initPromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION)
+      let settled = false
+      let blockedTimer: ReturnType<typeof setTimeout> | null = null
+      let migrationFailedError: Error | null = null
+      const executedStepRecords: SchemaMigrationRecord[] = []
+
+      const cleanupTimersAndLocks = () => {
+        if (blockedTimer) {
+          clearTimeout(blockedTimer)
+          blockedTimer = null
+        }
+        pwaService.endCriticalOperation(migrationOpKey)
+      }
+
+      const failInit = (err: Error, state: IndexedDbMigrationStatus['state'] = 'FAILED') => {
+        if (settled) return
+        settled = true
+        cleanupTimersAndLocks()
+        this.initPromise = null
+        this.migrationStatus.state = state
+        this.migrationStatus.lastError = err.message
+        reject(err)
+      }
+
+      let request: IDBOpenDBRequest
+      try {
+        request = indexedDB.open(this.dbName, this.targetVersion)
+      } catch (openErr: any) {
+        const err = openErr instanceof Error ? openErr : new Error(String(openErr))
+        const isVersionErr = (openErr as any)?.name === 'VersionError'
+        failInit(err, isVersionErr ? 'VERSION_MISMATCH' : 'FAILED')
+        return
+      }
 
       request.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result
+        const reqTarget = event.target as IDBOpenDBRequest
+        const db = reqTarget.result
+        const tx = reqTarget.transaction
         const oldVersion = event.oldVersion
 
-        console.info(`[IndexedDB] Upgrading schema from version ${oldVersion} to ${DB_VERSION}`)
+        this.migrationStatus.previousSchemaVersion = oldVersion
+        this.migrationStatus.state = 'MIGRATING'
+        this.migrationStatus.lastError = null
+        pwaService.beginCriticalOperation(migrationOpKey, `Upgrading IndexedDB schema (${oldVersion} -> ${this.targetVersion})`)
 
-        // 1. offline_queue store
-        let queueStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('offline_queue')) {
-          queueStore = db.createObjectStore('offline_queue', { keyPath: 'eventId' })
-        } else {
-          queueStore = (event.target as any).transaction.objectStore('offline_queue')
-        }
-        if (!queueStore.indexNames.contains('clientIntakeUuid')) {
-          queueStore.createIndex('clientIntakeUuid', 'clientIntakeUuid', { unique: false })
-        }
-        if (!queueStore.indexNames.contains('status')) {
-          queueStore.createIndex('status', 'status', { unique: false })
-        }
-        if (!queueStore.indexNames.contains('timestamp')) {
-          queueStore.createIndex('timestamp', 'timestamp', { unique: false })
+        if (!tx) {
+          migrationFailedError = new Error('IndexedDB upgrade transaction unavailable')
+          return
         }
 
-        // 2. completed_transactions store
-        let completedStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('completed_transactions')) {
-          completedStore = db.createObjectStore('completed_transactions', { keyPath: 'id' })
-        } else {
-          completedStore = (event.target as any).transaction.objectStore('completed_transactions')
-        }
-        if (!completedStore.indexNames.contains('timestamp')) {
-          completedStore.createIndex('timestamp', 'timestamp', { unique: false })
-        }
-        if (!completedStore.indexNames.contains('syncStatus')) {
-          completedStore.createIndex('syncStatus', 'syncStatus', { unique: false })
-        }
-        if (!completedStore.indexNames.contains('customerId')) {
-          completedStore.createIndex('customerId', 'customerId', { unique: false })
-        }
-        if (!completedStore.indexNames.contains('sessionId')) {
-          completedStore.createIndex('sessionId', 'sessionId', { unique: false })
-        }
-        if (!completedStore.indexNames.contains('clientIntakeUuid')) {
-          completedStore.createIndex('clientIntakeUuid', 'clientIntakeUuid', { unique: false })
+        console.info(`[IndexedDB] Upgrading schema from version ${oldVersion} to ${this.targetVersion}`)
+
+        const allSteps = [...CORE_INDEXEDDB_MIGRATIONS, ...this.extraMigrations].sort(
+          (a, b) => a.version - b.version
+        )
+        const pendingSteps = allSteps.filter(
+          (step) => step.version > oldVersion && step.version <= this.targetVersion
+        )
+
+        tx.onabort = () => {
+          const reason =
+            migrationFailedError ||
+            tx.error ||
+            new Error(`IndexedDB migration aborted cleanly from v${oldVersion} to v${this.targetVersion}; existing data preserved.`)
+          console.error('[IndexedDB] Upgrade transaction aborted safely:', reason.message)
+          failInit(reason, 'FAILED')
         }
 
-        // 3. active_session store
-        if (!db.objectStoreNames.contains('active_session')) {
-          db.createObjectStore('active_session', { keyPath: 'id' })
-        }
+        try {
+          const buildInfo = getAppBuildInfo()
+          const nowIso = new Date().toISOString()
 
-        // 4. customers_cache store
-        let custStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('customers_cache')) {
-          custStore = db.createObjectStore('customers_cache', { keyPath: 'id' })
-        } else {
-          custStore = (event.target as any).transaction.objectStore('customers_cache')
-        }
-        if (!custStore.indexNames.contains('customerCode')) {
-          custStore.createIndex('customerCode', 'customerCode', { unique: false })
-        }
-        if (!custStore.indexNames.contains('rfidCardUid')) {
-          custStore.createIndex('rfidCardUid', 'rfidCardUid', { unique: false })
-        }
-        if (!custStore.indexNames.contains('dairyId')) {
-          custStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
+          for (const step of pendingSteps) {
+            step.up(db, tx)
+            executedStepRecords.push({
+              version: step.version,
+              name: step.name,
+              appliedAt: nowIso,
+              status: 'APPLIED',
+              appVersion: buildInfo.appVersion,
+              buildVersion: buildInfo.buildVersion,
+              storesCount: db.objectStoreNames.length,
+            })
+          }
 
-        // 5. rate_charts_cache store
-        let rateStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('rate_charts_cache')) {
-          rateStore = db.createObjectStore('rate_charts_cache', { keyPath: 'id' })
-        } else {
-          rateStore = (event.target as any).transaction.objectStore('rate_charts_cache')
-        }
-        if (!rateStore.indexNames.contains('milkCategory')) {
-          rateStore.createIndex('milkCategory', 'milkCategory', { unique: false })
-        }
-        if (!rateStore.indexNames.contains('dairyId')) {
-          rateStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-
-        // 6. sync_metadata store
-        if (!db.objectStoreNames.contains('sync_metadata')) {
-          db.createObjectStore('sync_metadata', { keyPath: 'key' })
-        }
-
-        // 7. face_templates_encrypted store (AES-GCM encrypted vectors at rest)
-        let bioStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('face_templates_encrypted')) {
-          bioStore = db.createObjectStore('face_templates_encrypted', { keyPath: 'id' })
-        } else {
-          bioStore = (event.target as any).transaction.objectStore('face_templates_encrypted')
-        }
-        if (!bioStore.indexNames.contains('dairyId')) {
-          bioStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-        if (!bioStore.indexNames.contains('customerId')) {
-          bioStore.createIndex('customerId', 'customerId', { unique: false })
-        }
-
-        // 8. pending_customer_registrations store (provisional offline customers)
-        let provStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('pending_customer_registrations')) {
-          provStore = db.createObjectStore('pending_customer_registrations', { keyPath: 'provisionalClientUuid' })
-        } else {
-          provStore = (event.target as any).transaction.objectStore('pending_customer_registrations')
-        }
-        if (!provStore.indexNames.contains('dairyId')) {
-          provStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-        if (!provStore.indexNames.contains('reconciliationStatus')) {
-          provStore.createIndex('reconciliationStatus', 'reconciliationStatus', { unique: false })
-        }
-
-        // 9. directory_sync_meta store
-        if (!db.objectStoreNames.contains('directory_sync_meta')) {
-          db.createObjectStore('directory_sync_meta', { keyPath: 'key' })
-        }
-
-        // 10. dairy_debit_cards_cache store
-        let debitStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('dairy_debit_cards_cache')) {
-          debitStore = db.createObjectStore('dairy_debit_cards_cache', { keyPath: 'cardUid' })
-        } else {
-          debitStore = (event.target as any).transaction.objectStore('dairy_debit_cards_cache')
-        }
-        if (!debitStore.indexNames.contains('dairyId')) {
-          debitStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-
-        // 11. dairy_sales_rates_cache store
-        let salesRateStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('dairy_sales_rates_cache')) {
-          salesRateStore = db.createObjectStore('dairy_sales_rates_cache', { keyPath: 'id' })
-        } else {
-          salesRateStore = (event.target as any).transaction.objectStore('dairy_sales_rates_cache')
-        }
-        if (!salesRateStore.indexNames.contains('dairyId')) {
-          salesRateStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-
-        // 12. snf_formula_cache store
-        if (!db.objectStoreNames.contains('snf_formula_cache')) {
-          db.createObjectStore('snf_formula_cache', { keyPath: 'key' })
-        }
-
-        // 13. dairy_sales_queue store
-        let salesQueueStore: IDBObjectStore
-        if (!db.objectStoreNames.contains('dairy_sales_queue')) {
-          salesQueueStore = db.createObjectStore('dairy_sales_queue', { keyPath: 'idempotencyKey' })
-        } else {
-          salesQueueStore = (event.target as any).transaction.objectStore('dairy_sales_queue')
-        }
-        if (!salesQueueStore.indexNames.contains('dairyId')) {
-          salesQueueStore.createIndex('dairyId', 'dairyId', { unique: false })
-        }
-        if (!salesQueueStore.indexNames.contains('status')) {
-          salesQueueStore.createIndex('status', 'status', { unique: false })
+          if (db.objectStoreNames.contains('schema_migrations')) {
+            const migStore = tx.objectStore('schema_migrations')
+            for (const rec of executedStepRecords) {
+              migStore.put(rec)
+            }
+          }
+        } catch (stepErr: any) {
+          migrationFailedError =
+            stepErr instanceof Error ? stepErr : new Error(String(stepErr || 'IndexedDB schema migration failed'))
+          console.error('[IndexedDB] Schema migration step failed; aborting upgrade to preserve existing data:', migrationFailedError)
+          try {
+            tx.abort()
+          } catch {
+            // Ignore abort error if transaction already aborted
+          }
         }
       }
 
       request.onsuccess = () => {
-        this.db = request.result
+        if (settled) {
+          request.result?.close()
+          return
+        }
+        if (migrationFailedError) {
+          request.result?.close()
+          failInit(migrationFailedError, 'FAILED')
+          return
+        }
 
-        // Handle version change / closing from another tab
+        settled = true
+        cleanupTimersAndLocks()
+        this.db = request.result
+        this.migrationStatus.currentSchemaVersion = this.db.version
+        this.migrationStatus.state = 'READY'
+        this.migrationStatus.blockedByOtherTab = false
+        this.migrationStatus.lastError = null
+        if (executedStepRecords.length > 0) {
+          this.migrationStatus.appliedMigrations = executedStepRecords.map((r) => r.version)
+        }
+
+        // Handle version change / closing gracefully from another tab
         this.db.onversionchange = () => {
           console.warn('[IndexedDB] Database version change detected, closing active connection.')
           this.db?.close()
@@ -222,12 +391,41 @@ export class LocalCollectionDB {
       }
 
       request.onerror = () => {
-        this.initPromise = null
-        reject(request.error || new Error('Failed to open local IndexedDB'))
+        const reqErr = request.error || new Error('Failed to open local IndexedDB')
+        const isVersionMismatch =
+          reqErr?.name === 'VersionError' ||
+          String(reqErr?.message || '').toLowerCase().includes('less than the existing version')
+        if (isVersionMismatch) {
+          // Newer schema exists in browser storage than this older bundle expects.
+          // NEVER delete the database; preserve all data and ask PWA service to check for newer build.
+          console.error('[IndexedDB] Version mismatch (older code opening newer DB). Preserving DB and checking for app update.')
+          void pwaService.checkForUpdates(true)
+          failInit(reqErr, 'VERSION_MISMATCH')
+          return
+        }
+        failInit(migrationFailedError || reqErr, 'FAILED')
       }
 
       request.onblocked = () => {
         console.warn('[IndexedDB] Database upgrade blocked by another active connection.')
+        this.migrationStatus.state = 'BLOCKED'
+        this.migrationStatus.blockedByOtherTab = true
+        try {
+          this.coordinationChannel?.postMessage({
+            type: 'IDB_CLOSE_FOR_UPGRADE',
+            dbName: this.dbName,
+          })
+        } catch {
+          // Ignore broadcast error
+        }
+        if (!blockedTimer) {
+          blockedTimer = setTimeout(() => {
+            failInit(
+              new Error('INDEXEDDB_UPGRADE_BLOCKED: Another open tab prevented schema migration.'),
+              'BLOCKED'
+            )
+          }, IDB_UPGRADE_BLOCKED_TIMEOUT_MS)
+        }
       }
     })
 
@@ -236,22 +434,64 @@ export class LocalCollectionDB {
 
   /**
    * Helper to open an IDB transaction with strict durability when supported by Chromium.
+   * Registers readwrite transactions as critical operations so PWA reload never aborts mid-commit.
    */
   private getTransaction(storeNames: string | string[], mode: IDBTransactionMode): IDBTransaction {
     if (!this.db) {
       throw new Error('IndexedDB not initialized. Call init() first.')
     }
     const names = Array.isArray(storeNames) ? storeNames : [storeNames]
+    let tx: IDBTransaction
     try {
       // W3C spec supports { durability: 'strict' } on readwrite transactions
       if (mode === 'readwrite') {
-        return (this.db as any).transaction(names, mode, { durability: 'strict' })
+        tx = (this.db as any).transaction(names, mode, { durability: 'strict' })
+      } else {
+        tx = this.db.transaction(names, mode)
       }
-      return this.db.transaction(names, mode)
     } catch {
       // Fallback for browsers or test environments without durability options support
-      return this.db.transaction(names, mode)
+      tx = this.db.transaction(names, mode)
     }
+
+    if (mode === 'readwrite') {
+      const txOpKey = `idb-tx-${++this.txCounter}`
+      let released = false
+      this.activeWriteTxCount++
+      pwaService.beginCriticalOperation(txOpKey, `IndexedDB write (${names.join(', ')})`)
+      const release = () => {
+        if (released) return
+        released = true
+        this.activeWriteTxCount = Math.max(0, this.activeWriteTxCount - 1)
+        pwaService.endCriticalOperation(txOpKey)
+      }
+      if (typeof tx.addEventListener === 'function') {
+        tx.addEventListener('complete', release, { once: true })
+        tx.addEventListener('error', release, { once: true })
+        tx.addEventListener('abort', release, { once: true })
+      } else {
+        queueMicrotask(release)
+      }
+    }
+
+    return tx
+  }
+
+  public async getSchemaMigrations(): Promise<SchemaMigrationRecord[]> {
+    await this.init()
+    if (!this.db?.objectStoreNames.contains('schema_migrations')) {
+      return []
+    }
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('schema_migrations', 'readonly')
+        const req = tx.objectStore('schema_migrations').getAll()
+        req.onsuccess = () => resolve((req.result || []) as SchemaMigrationRecord[])
+        req.onerror = () => reject(req.error || new Error('Failed reading schema migrations'))
+      } catch (err) {
+        reject(err)
+      }
+    })
   }
 
   // ============================================================================
@@ -1328,6 +1568,27 @@ export class LocalCollectionDB {
     })
   }
 
+  public async saveParticipationSummary(
+    key: { dairyId: string; centerId?: string | null; businessDate: string; shift: string },
+    summary: CustomerParticipationSummaryDTO
+  ): Promise<void> {
+    const storageKey = `participation_cache:${key.dairyId}:${key.centerId || 'ALL'}:${key.businessDate}:${key.shift}`
+    await this.setMetadata(storageKey, {
+      summary,
+      cachedAt: new Date().toISOString(),
+    })
+  }
+
+  public async getParticipationSummary(key: {
+    dairyId: string
+    centerId?: string | null
+    businessDate: string
+    shift: string
+  }): Promise<{ summary: CustomerParticipationSummaryDTO; cachedAt: string } | null> {
+    const storageKey = `participation_cache:${key.dairyId}:${key.centerId || 'ALL'}:${key.businessDate}:${key.shift}`
+    return this.getMetadata<{ summary: CustomerParticipationSummaryDTO; cachedAt: string }>(storageKey)
+  }
+
   // ============================================================================
   // ATOMIC MULTI-TAB ADVISORY LOCKING (W3C / INDEXEDDB ATOMIC CAS)
   // ============================================================================
@@ -2285,13 +2546,29 @@ export class LocalCollectionDB {
 
           const eligible = items.filter((item) => {
             const st = item.syncQueueStatus || item.status
-            const isEligibleStatus =
-              st === 'PENDING' ||
-              st === 'QUEUED' ||
-              st === 'RETRYABLE' ||
-              (st === 'FAILED' && !item.errorCode?.startsWith('PERM_'))
+            let shouldInclude = false
+            switch (st) {
+              case 'PENDING':
+              case 'QUEUED':
+              case 'RETRYABLE':
+              case 'FAILED':
+                shouldInclude = !item.errorCode?.startsWith('PERM_')
+                break
+              case 'SYNCING':
+              case 'WAITING_CUSTOMER_RECONCILIATION':
+              case 'WAITING_CUSTOMER_APPROVAL':
+              case 'REJECTED':
+              case 'MANUAL_REVIEW':
+              case 'AUTH_REQUIRED':
+              case 'DEVICE_AUTH_REQUIRED':
+              case 'DEVICE_BLOCKED':
+              case 'SYNCED':
+              case 'RESOLVED':
+              default:
+                shouldInclude = false
+            }
 
-            if (!isEligibleStatus) return false
+            if (!shouldInclude) return false
 
             // Enforce backoff scheduling
             const nextAt = item.nextAttemptAt || item.nextRetryAt
@@ -2327,6 +2604,8 @@ export class LocalCollectionDB {
    */
   public async getQueueSummary(): Promise<{
     pending: number
+    waitingCustomerReconciliation: number
+    waitingCustomerApproval: number
     syncing: number
     synced: number
     retryable: number
@@ -2348,6 +2627,8 @@ export class LocalCollectionDB {
         req.onsuccess = () => {
           const items: OfflineQueueItem[] = req.result || []
           let pending = 0
+          let waitingCustomerReconciliation = 0
+          let waitingCustomerApproval = 0
           let syncing = 0
           let synced = 0
           let retryable = 0
@@ -2363,6 +2644,12 @@ export class LocalCollectionDB {
               case 'PENDING':
               case 'QUEUED':
                 pending++
+                break
+              case 'WAITING_CUSTOMER_RECONCILIATION':
+                waitingCustomerReconciliation++
+                break
+              case 'WAITING_CUSTOMER_APPROVAL':
+                waitingCustomerApproval++
                 break
               case 'SYNCING':
                 syncing++
@@ -2397,6 +2684,8 @@ export class LocalCollectionDB {
 
           resolve({
             pending,
+            waitingCustomerReconciliation,
+            waitingCustomerApproval,
             syncing,
             synced,
             retryable,
@@ -2625,14 +2914,83 @@ export class LocalCollectionDB {
     })
   }
 
+  /**
+   * Marks a dependent collection transaction into an explicit, non-fatal waiting dependency
+   * state (`WAITING_CUSTOMER_RECONCILIATION` or `WAITING_CUSTOMER_APPROVAL`), preserving
+   * its original `offlineAuthorizationToken` and `idempotencyKey`.
+   */
+  public async markTransactionWaitingCustomerDependency(
+    clientIntakeUuid: string,
+    info: {
+      status: 'WAITING_CUSTOMER_RECONCILIATION' | 'WAITING_CUSTOMER_APPROVAL'
+      errorCode: string
+      errorMessage: string
+    }
+  ): Promise<void> {
+    await this.init()
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction(['completed_transactions', 'offline_queue'], 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed marking customer dependency state'))
+
+        const completedStore = tx.objectStore('completed_transactions')
+        const queueStore = tx.objectStore('offline_queue')
+        const nowIso = new Date().toISOString()
+
+        const cReq = completedStore.get(clientIntakeUuid)
+        cReq.onsuccess = () => {
+          const existing = cReq.result as CollectionTransaction | undefined
+          if (existing && existing.syncStatus !== 'SYNCED_CLOUD') {
+            existing.syncStatus = info.status
+            existing.syncErrorCode = info.errorCode
+            existing.syncErrorMessage = info.errorMessage
+            completedStore.put(existing)
+          }
+        }
+
+        const qReq = queueStore.get(`EVT-${clientIntakeUuid}`)
+        qReq.onsuccess = () => {
+          const applyWait = (item: OfflineQueueItem | undefined) => {
+            if (!item) return
+            const cur = item.syncQueueStatus || item.status
+            if (cur === 'SYNCED' || cur === 'RESOLVED' || cur === 'DEVICE_BLOCKED') return
+            item.status = info.status
+            item.syncQueueStatus = info.status
+            item.errorCode = info.errorCode
+            item.errorReason = info.errorMessage
+            item.lastError = info.errorMessage
+            item.lastAttemptedAt = nowIso
+            item.lastAttemptAt = nowIso
+            if (item.transaction) {
+              item.transaction.syncStatus = info.status
+            }
+            queueStore.put(item)
+          }
+          if (qReq.result) {
+            applyWait(qReq.result)
+          } else {
+            const altReq = queueStore.get(clientIntakeUuid)
+            altReq.onsuccess = () => applyWait(altReq.result)
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
   public async remapDependentTransactionsCustomer(params: {
     provisionalClientUuid: string
     resolvedCustomerId: string
     resolvedFarmerCode: string
     resolvedFullName?: string
+    releaseToPending?: boolean
   }): Promise<number> {
     await this.init()
     let updatedCount = 0
+    const releaseToPending = params.releaseToPending !== false
     return new Promise((resolve, reject) => {
       try {
         const tx = this.getTransaction(['offline_queue', 'completed_transactions'], 'readwrite')
@@ -2644,16 +3002,39 @@ export class LocalCollectionDB {
         qReq.onsuccess = () => {
           const items: OfflineQueueItem[] = qReq.result || []
           for (const item of items) {
-            if (item.transaction?.customerId === params.provisionalClientUuid) {
-              item.customerCode = params.resolvedFarmerCode
-              if (params.resolvedFullName) item.customerName = params.resolvedFullName
-              item.transaction.customerId = params.resolvedCustomerId
-              item.transaction.customerCode = params.resolvedFarmerCode
-              if (params.resolvedFullName) item.transaction.customerName = params.resolvedFullName
-              item.transaction.isProvisionalCustomer = false
-              qStore.put(item)
-              updatedCount++
+            const matchesCustomer =
+              item.transaction?.customerId === params.provisionalClientUuid ||
+              item.transaction?.customerId === params.resolvedCustomerId
+            if (!matchesCustomer) continue
+
+            item.customerCode = params.resolvedFarmerCode
+            if (params.resolvedFullName) item.customerName = params.resolvedFullName
+            item.transaction.customerId = params.resolvedCustomerId
+            item.transaction.customerCode = params.resolvedFarmerCode
+            if (params.resolvedFullName) item.transaction.customerName = params.resolvedFullName
+            item.transaction.isProvisionalCustomer = false
+
+            const st = item.syncQueueStatus || item.status
+            const isRecoverableWait =
+              st === 'WAITING_CUSTOMER_RECONCILIATION' ||
+              st === 'WAITING_CUSTOMER_APPROVAL' ||
+              (st === 'MANUAL_REVIEW' && item.errorCode === 'PROVISIONAL_CUSTOMER_UNRESOLVED')
+
+            if (releaseToPending && isRecoverableWait) {
+              item.status = 'PENDING'
+              item.syncQueueStatus = 'PENDING'
+              item.errorCode = null
+              item.errorReason = null
+              item.lastError = null
+              item.nextAttemptAt = null
+              item.nextRetryAt = null
+              item.transaction.syncStatus = 'PENDING_OFFLINE'
+              item.transaction.syncErrorCode = null
+              item.transaction.syncErrorMessage = null
             }
+            // Strictly preserve offlineAuthorizationToken and idempotencyKey
+            qStore.put(item)
+            updatedCount++
           }
         }
 
@@ -2662,11 +3043,25 @@ export class LocalCollectionDB {
         cReq.onsuccess = () => {
           const txns: CollectionTransaction[] = cReq.result || []
           for (const t of txns) {
-            if (t.customerId === params.provisionalClientUuid) {
+            if (
+              t.customerId === params.provisionalClientUuid ||
+              t.customerId === params.resolvedCustomerId
+            ) {
               t.customerId = params.resolvedCustomerId
               t.customerCode = params.resolvedFarmerCode
               if (params.resolvedFullName) t.customerName = params.resolvedFullName
               t.isProvisionalCustomer = false
+              const st = t.syncStatus
+              if (
+                releaseToPending &&
+                (st === 'WAITING_CUSTOMER_RECONCILIATION' ||
+                  st === 'WAITING_CUSTOMER_APPROVAL' ||
+                  (st === 'MANUAL_REVIEW' && t.syncErrorCode === 'PROVISIONAL_CUSTOMER_UNRESOLVED'))
+              ) {
+                t.syncStatus = 'PENDING_OFFLINE'
+                t.syncErrorCode = null
+                t.syncErrorMessage = null
+              }
               cStore.put(t)
             }
           }
@@ -2741,6 +3136,53 @@ export class LocalCollectionDB {
     })
   }
 
+  public async upsertDairyDebitCardCache(card: DairyDebitCardSession): Promise<void> {
+    await this.init()
+    const normalized = normalizeRfidUid(card.cardUid)
+    if (!normalized) return
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed updating dairy debit card cache'))
+        tx.objectStore('dairy_debit_cards_cache').put({
+          ...card,
+          cardUid: normalized,
+        })
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  public async updateDairyDebitCardStatus(
+    dairyId: string,
+    rawCardUid: string,
+    status: DairyDebitCardSession['status']
+  ): Promise<void> {
+    await this.init()
+    const normalized = normalizeRfidUid(rawCardUid)
+    if (!normalized) return
+    const targetDairy = dairyId.trim().toLowerCase()
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('dairy_debit_cards_cache', 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed updating cached dairy debit card status'))
+        const store = tx.objectStore('dairy_debit_cards_cache')
+        const req = store.get(normalized)
+        req.onsuccess = () => {
+          const card: DairyDebitCardSession | undefined = req.result
+          if (card && (!card.dairyId || card.dairyId.toLowerCase() === targetDairy)) {
+            store.put({ ...card, status })
+          }
+        }
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
   public async saveDairyDebitCardsCache(dairyId: string, cards: DairyDebitCardSession[]): Promise<void> {
     await this.init()
     const targetDairy = dairyId.trim().toLowerCase()
@@ -2772,14 +3214,14 @@ export class LocalCollectionDB {
     })
   }
 
-  public async lookupDairyDebitCardOffline(
+  public async lookupDairyDebitCardOfflineDetailed(
     rawCardUid: string,
     dairyId: string,
     centerId?: string | null
-  ): Promise<DairyDebitCardSession | null> {
+  ): Promise<{ card: DairyDebitCardSession | null; centerMismatch: boolean }> {
     await this.init()
     const normalized = normalizeRfidUid(rawCardUid)
-    if (!normalized) return null
+    if (!normalized) return { card: null, centerMismatch: false }
     const targetDairy = dairyId.trim().toLowerCase()
     return new Promise((resolve, reject) => {
       try {
@@ -2788,20 +3230,30 @@ export class LocalCollectionDB {
         req.onsuccess = () => {
           const card: DairyDebitCardSession | undefined = req.result
           if (!card || card.dairyId?.toLowerCase() !== targetDairy) {
-            resolve(null)
+            resolve({ card: null, centerMismatch: false })
             return
           }
           if (card.centerId && centerId && card.centerId.toLowerCase() !== centerId.toLowerCase()) {
-            resolve(null)
+            resolve({ card, centerMismatch: true })
             return
           }
-          resolve(card)
+          resolve({ card, centerMismatch: false })
         }
         req.onerror = () => reject(req.error || new Error('Failed looking up dairy debit card offline'))
       } catch (err) {
         reject(err)
       }
     })
+  }
+
+  public async lookupDairyDebitCardOffline(
+    rawCardUid: string,
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<DairyDebitCardSession | null> {
+    const res = await this.lookupDairyDebitCardOfflineDetailed(rawCardUid, dairyId, centerId)
+    if (res.centerMismatch) return null
+    return res.card
   }
 
   public async saveDairySalesRatesCache(dairyId: string, rates: DairySalesRateConfigDTO[]): Promise<void> {

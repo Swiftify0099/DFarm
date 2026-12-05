@@ -3,12 +3,20 @@ import { Money, LedgerBalance } from '../value-objects/index.js';
 export interface LedgerEntry {
   id: string;
   transactionDate: string;
-  type: 'MILK_CREDIT' | 'FEED_DEBIT' | 'CASH_ADVANCE_DEBIT' | 'BANK_PAYOUT' | 'ADJUSTMENT';
+  type:
+    | 'MILK_CREDIT'
+    | 'FEED_DEBIT'
+    | 'FEED_RETURN_CREDIT'
+    | 'CASH_ADVANCE_DEBIT'
+    | 'BANK_PAYOUT'
+    | 'DAIRY_MILK_DEBIT'
+    | 'ADJUSTMENT';
   description: string;
   creditAmount: number;
   debitAmount: number;
   runningBalance: number;
   referenceId?: string;
+  transactionType?: string;
 }
 
 export interface CustomerLedgerAccountProps {
@@ -18,6 +26,11 @@ export interface CustomerLedgerAccountProps {
   currentBalance: number; // positive = payable to farmer
   totalMilkEarnings: number;
   totalDeductions: number;
+  totalFeedDebits?: number;
+  totalOtherDeductions?: number;
+  totalAdvances?: number;
+  totalPayouts?: number;
+  totalDairyMilkDebits?: number;
   lastUpdated: string;
 }
 
@@ -95,11 +108,23 @@ export class CustomerLedgerAccount {
   }
 
   public toKhataSummary() {
+    const totalFeedDebits = this.props.totalFeedDebits ?? 0;
+    const totalAdvances = this.props.totalAdvances ?? 0;
+    const totalPayouts = this.props.totalPayouts ?? 0;
+    const totalDairyMilkDebits = this.props.totalDairyMilkDebits ?? 0;
+    const totalOtherDeductions =
+      this.props.totalOtherDeductions ??
+      Math.max(0, Number((this.props.totalDeductions - totalFeedDebits).toFixed(2)));
     return {
       customerId: this.props.customerId,
       currentBalance: this.props.currentBalance,
       totalMilkEarnings: this.props.totalMilkEarnings,
       totalDeductions: this.props.totalDeductions,
+      totalFeedDebits,
+      totalOtherDeductions,
+      totalAdvances,
+      totalPayouts,
+      totalDairyMilkDebits,
       lastUpdated: this.props.lastUpdated,
     };
   }

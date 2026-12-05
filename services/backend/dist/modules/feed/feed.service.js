@@ -118,7 +118,7 @@ export class FeedService {
                 throw new ForbiddenError(`No permission to receive stock for center '${purchase.centerId}'`);
             }
         }
-        return FeedRepository.receivePurchase(purchaseId, auth.userId, data.idempotencyKey);
+        return FeedRepository.receivePurchase(purchaseId, auth.userId, data.idempotencyKey, auth.organizationId);
     }
     // ==========================================================================
     // Inventory, Transfers & Adjustments

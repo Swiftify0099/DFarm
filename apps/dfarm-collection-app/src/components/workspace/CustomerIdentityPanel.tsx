@@ -22,6 +22,7 @@ import type { CustomerIdentity } from '@/types'
 import { useCamera } from '@/hooks/useCamera'
 import { getStoredOperatorAuth, customersApi } from '@/api/client'
 import { localDB } from '@/services/local-storage'
+import { pwaService } from '@/services/pwa-service'
 import { RegisterProvisionalCustomerModal } from './RegisterProvisionalCustomerModal'
 
 interface CustomerIdentityPanelProps {
@@ -43,7 +44,7 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
     enrolledTemplates,
     customersMap,
     resetFaceState,
-    simulateRfidScan,
+    scanRfidDetailed,
     resetRfidState,
     updateFaceState,
     refreshCustomersAndTemplates,
@@ -72,6 +73,20 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
       refreshCustomersAndTemplates(activeDairyId, activeCenterId)
     }
   }, [activeDairyId, activeCenterId, refreshCustomersAndTemplates])
+
+  useEffect(() => {
+    if (searchInput.trim().length > 0 || searchResults.length > 0 || isSearching) {
+      pwaService.beginCriticalOperation('customer-lookup-input', 'Customer lookup in progress')
+    } else {
+      pwaService.endCriticalOperation('customer-lookup-input')
+    }
+  }, [searchInput, searchResults.length, isSearching])
+
+  useEffect(() => {
+    return () => {
+      pwaService.endCriticalOperation('customer-lookup-input')
+    }
+  }, [])
 
   const handleCustomerMatchedCamera = useCallback(
     (customer: CustomerIdentity) => {
@@ -239,14 +254,20 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
 
       // 4. If query didn't match farmer directory, check RFID lookup (Farmer RFID OR Dairy Milk Debit RFID)
       if (query.length >= 4) {
-        const rfidCustomer = await simulateRfidScan(query)
-        if (rfidCustomer) {
-          onCustomerSelected(rfidCustomer, 'RFID_CARD')
+        const outcome = await scanRfidDetailed(query)
+        if (outcome.kind === 'FARMER_MATCH' && outcome.customer) {
+          onCustomerSelected(outcome.customer, 'RFID_CARD')
           setSearchInput('')
+          setSearchError(null)
           return
         }
-        if (activeDairyDebitCard || rfidErrorMessage) {
+        if (outcome.kind === 'DAIRY_DEBIT_MATCH') {
           setSearchInput('')
+          setSearchError(null)
+          return
+        }
+        if (outcome.kind === 'INVALID_CARD' || outcome.kind === 'CENTER_MISMATCH' || outcome.kind === 'INVALID_UID') {
+          setSearchError(outcome.message)
           return
         }
       }
