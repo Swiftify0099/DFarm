@@ -77,6 +77,7 @@ export declare class OpenAICompatibleVisionClient implements VisionProviderClien
         prompt: string;
         config: VisionOcrProviderConfig;
     }): Promise<VisionProviderTransportResponse>;
+    private readSseCompletionStream;
 }
 export declare class VisionOcrService {
     private readonly customClient?;

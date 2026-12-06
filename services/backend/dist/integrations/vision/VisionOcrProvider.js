@@ -113,14 +113,14 @@ export function resolveVisionOcrConfig(overrides) {
             ? process.env.VISION_OCR_MODEL_ID
             : defaultModel;
     const modelId = String(rawModelId || '').trim();
-    const timeoutMs = Number(overrides?.timeoutMs || process.env.VISION_OCR_TIMEOUT_MS || 45000);
+    const timeoutMs = Number(overrides?.timeoutMs || process.env.VISION_OCR_TIMEOUT_MS || 120000);
     const maxFileBytes = Number(overrides?.maxFileBytes || process.env.VISION_OCR_MAX_FILE_BYTES || 10 * 1024 * 1024);
     return {
         provider,
         apiBaseUrl,
         apiKey,
         modelId,
-        timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 45000,
+        timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 120000,
         maxFileBytes: Number.isFinite(maxFileBytes) && maxFileBytes > 0 ? maxFileBytes : 10 * 1024 * 1024,
     };
 }
@@ -211,6 +211,7 @@ export class OpenAICompatibleVisionClient {
         }
         const requestBody = {
             model: config.modelId,
+            stream: true,
             temperature: 0,
             max_tokens: 8192,
             response_format: {
@@ -278,6 +279,10 @@ export class OpenAICompatibleVisionClient {
                 const mappedStatus = resp.status === 401 || resp.status === 403 || resp.status >= 500 ? 502 : 400;
                 throw new AppError(buildSafeUpstreamHttpErrorMessage(resp.status), mappedStatus, 'VISION_OCR_PROVIDER_ERROR');
             }
+            const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+            if (contentType.includes('text/event-stream') && resp.body) {
+                return await this.readSseCompletionStream(resp.body, config.modelId, controller.signal);
+            }
             const json = await resp.json();
             const rawContent = json?.choices?.[0]?.message?.content;
             if (typeof rawContent !== 'string' || !rawContent.trim()) {
@@ -300,6 +305,93 @@ export class OpenAICompatibleVisionClient {
         finally {
             clearTimeout(timer);
         }
+    }
+    async readSseCompletionStream(body, fallbackModelId, signal) {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const contentChunks = [];
+        let resolvedModelId = fallbackModelId;
+        const onAbort = () => {
+            void reader.cancel().catch(() => { });
+        };
+        if (signal) {
+            if (signal.aborted) {
+                onAbort();
+                const abortErr = new Error('The operation was aborted.');
+                abortErr.name = 'AbortError';
+                throw abortErr;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const processLine = (rawLine) => {
+            const line = rawLine.trim();
+            if (!line || line.startsWith(':')) {
+                return;
+            }
+            if (!line.startsWith('data:')) {
+                return;
+            }
+            const dataStr = line.slice(5).trim();
+            if (!dataStr || dataStr === '[DONE]') {
+                return;
+            }
+            let parsed;
+            try {
+                parsed = JSON.parse(dataStr);
+            }
+            catch {
+                return;
+            }
+            if (parsed?.error) {
+                const upstreamCode = Number(parsed.error?.code);
+                const statusForMsg = Number.isFinite(upstreamCode) && upstreamCode >= 400 && upstreamCode <= 599 ? upstreamCode : 502;
+                throw new AppError(buildSafeUpstreamHttpErrorMessage(statusForMsg), 502, 'VISION_OCR_PROVIDER_ERROR');
+            }
+            if (typeof parsed?.model === 'string' && parsed.model.trim()) {
+                resolvedModelId = parsed.model.trim();
+            }
+            const deltaContent = parsed?.choices?.[0]?.delta?.content ?? parsed?.choices?.[0]?.message?.content;
+            if (typeof deltaContent === 'string' && deltaContent.length > 0) {
+                contentChunks.push(deltaContent);
+            }
+        };
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (signal?.aborted) {
+                    const abortErr = new Error('The operation was aborted.');
+                    abortErr.name = 'AbortError';
+                    throw abortErr;
+                }
+                if (done)
+                    break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split(/\r?\n/);
+                buffer = lines.pop() ?? '';
+                for (const line of lines) {
+                    processLine(line);
+                }
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) {
+                for (const line of buffer.split(/\r?\n/)) {
+                    processLine(line);
+                }
+            }
+        }
+        finally {
+            signal?.removeEventListener('abort', onAbort);
+            reader.releaseLock();
+        }
+        const rawContent = contentChunks.join('');
+        if (!rawContent.trim()) {
+            throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE');
+        }
+        return {
+            rawContent,
+            modelId: resolvedModelId,
+        };
     }
 }
 export class VisionOcrService {
@@ -362,6 +454,7 @@ export class VisionOcrService {
                     ? 'Map each cell to (fat, snf, degree, ratePerLiter) where degree is CLR lactometer degree.'
                     : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.',
             'Do NOT invent or interpolate missing cells. Set missing/unreadable rates or axis headers to null and include confidence between 0 and 1.',
+            'For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
         ].join('\n');
         const client = this.customClient || new OpenAICompatibleVisionClient(config.provider, this.customFetch || fetch);
         const providerResp = await client.extractStructuredTable({

@@ -53,6 +53,10 @@
   - Upstream HTTP errors (`!resp.ok`) consume the response body without forwarding any upstream error text, API key fragments, headers, or sensitive response details to `AppError.message` or the frontend.
   - Upstream `401`/`403`/`5xx` map to backend HTTP `502` (`VISION_OCR_PROVIDER_ERROR`) rather than `401` so Dairy Admin does not misinterpret upstream OCR auth failures as expired DFarm user sessions.
   - Network error messages also pass through `sanitizeUpstreamErrorText()` to redact `Bearer` tokens, `sk-`/`pk-`/`rk-`/`or-` keys, credential fields, and URL userinfo.
+- **Timeout & SSE Streaming Hardening (`VISION_OCR_TIMEOUT` Fix)**:
+  - Raised default `VISION_OCR_TIMEOUT_MS` from `45000` (45s) to `120000` (120s), giving dense multi-row rate chart images/PDFs adequate completion time.
+  - Enabled `stream: true` on `/chat/completions` and added `readSseCompletionStream()` (handling `text/event-stream` SSE deltas, `: OPENROUTER PROCESSING` keepalive lines, mid-stream SSE error sanitization, and `AbortSignal` cancellation) while retaining full JSON fallback compatibility.
+  - Added prompt guidance to keep `rawText: null` for clearly readable numeric cells (populating `rawText` only on ambiguous/smudged/unreadable cells), reducing output token volume and generation latency.
 
 ### B. Render Blueprint & Environment Configuration
 - `render.yaml`: Added Vision OCR environment variables for `dfarm-backend`:
@@ -60,11 +64,12 @@
   - `VISION_OCR_BASE_URL=https://openrouter.ai/api/v1`
   - `VISION_OCR_API_KEY` (`sync: false` — sourced from Render secret environment)
   - `VISION_OCR_MODEL_ID=openai/gpt-4.1-mini`
-- `.env.example`: Documented `VISION_OCR_PROVIDER`, `VISION_OCR_BASE_URL`, `VISION_OCR_API_KEY` (empty placeholder), and `VISION_OCR_MODEL_ID`.
+  - `VISION_OCR_TIMEOUT_MS=120000`
+- `.env.example`: Documented `VISION_OCR_PROVIDER`, `VISION_OCR_BASE_URL`, `VISION_OCR_API_KEY` (empty placeholder), `VISION_OCR_MODEL_ID`, and `VISION_OCR_TIMEOUT_MS`.
 - `services/backend/src/config/env.ts`: Added optional typed schema entries for `VISION_OCR_PROVIDER`, `VISION_OCR_BASE_URL`, `VISION_OCR_API_KEY`, `VISION_OCR_MODEL_ID`, `VISION_OCR_TIMEOUT_MS`, and `VISION_OCR_MAX_FILE_BYTES`.
 
 ### C. Automated Tests Added
-- `services/backend/tests/vision-ocr-provider-auth.test.mjs` (7 tests) covering:
+- `services/backend/tests/vision-ocr-provider-auth.test.mjs` (9 tests) covering:
   1. `OPENAI` provider configuration resolution and validation.
   2. `OPENAI_COMPATIBLE` configuration with OpenRouter base URL (`https://openrouter.ai/api/v1`) and isolation from `OPENAI_API_KEY` / `gpt-4.1-mini` fallbacks.
   3. Missing API key, missing base URL, and missing model ID rejection (`503`) with zero `fetch` calls.
@@ -72,6 +77,8 @@
   5. HTTP 401 upstream error body sanitization and `sanitizeUpstreamErrorText()` credential redaction.
   6. Successful structured OCR JSON parsing over OpenRouter `OPENAI_COMPATIBLE` transport (including `provider: { require_parameters: true }` and markdown-fenced JSON).
   7. End-to-end Express route `POST /api/v1/rate-charts/ocr-extract` verification (mismatch blocking, sanitized HTTP 401 handling -> HTTP 502 `VISION_OCR_PROVIDER_ERROR` with no secret leakage, and successful preview extraction with `requiresAdminReview: true` and `autoPublished: false`).
+  8. Default `120000ms` timeout, `stream: true` request payload, and OpenRouter SSE `text/event-stream` (`: OPENROUTER PROCESSING` keepalives + split delta chunks) parsing.
+  9. Mid-stream SSE error sanitization and `AbortError` -> `504 VISION_OCR_TIMEOUT` mapping.
 
 ---
 
@@ -98,10 +105,10 @@ Executed after final code edits:
 
 2. **Backend Automated Test Suites**:
    - Command: `node --test --test-concurrency=1 services/backend/tests/vision-ocr-provider-auth.test.mjs services/backend/tests/audit-problems-1-to-4.test.mjs services/backend/tests/root-cause-fixes-regression.test.mjs`
-   - Result: **3/3 suites passed, 18/18 tests passed, 0 failed, 0 skipped**:
+   - Result: **3/3 suites passed, 20/20 tests passed, 0 failed, 0 skipped**:
      - `DFarm Deep Audit Problem Areas 1-4`: `5/5` passed (includes existing rate chart manual entry, draft/publish governance, and `OPENAI` / `QWEN_VL` OCR tests)
      - `Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429`: `6/6` passed
-     - `DFarm Vision OCR Provider Authentication, Config Validation & Error Sanitization`: `7/7` passed
+     - `DFarm Vision OCR Provider Authentication, Config Validation & Error Sanitization`: `9/9` passed
    - Note: HTTP transport to OpenRouter/OpenAI in tests uses mocked `fetch`; live end-to-end extraction against `openrouter.ai` requires deploying with the Render environment settings below.
 
 ---
@@ -116,5 +123,6 @@ In **Render Dashboard -> `dfarm-backend` -> Environment**, set / verify:
 | `VISION_OCR_BASE_URL` | `https://openrouter.ai/api/v1` | OpenRouter OpenAI-compatible API base URL. |
 | `VISION_OCR_API_KEY` | `<OpenRouter secret key from Render Secret Environment>` | Set in Render secrets only (starts with `sk-or-v1-...`). Never commit to Git. |
 | `VISION_OCR_MODEL_ID` | `openai/gpt-4.1-mini` | Verified OpenRouter vision model supporting `image_url`, `file` (PDF), and strict `json_schema` structured outputs (alternative verified option: `google/gemini-2.5-flash`). |
+| `VISION_OCR_TIMEOUT_MS` | `120000` | Gives dense rate chart images/PDFs 120s instead of aborting at 45s (ensure no manual `45000` override remains in Render Dashboard). |
 
 *(If `OPENAI_API_KEY` was previously set in Render solely for Vision OCR with an OpenRouter key, remove it or replace `VISION_OCR_API_KEY` cleanly to avoid confusion.)*

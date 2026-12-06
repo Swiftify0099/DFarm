@@ -114,3 +114,5 @@ services:
         sync: false
       - key: VISION_OCR_MODEL_ID
         value: "openai/gpt-4.1-mini"
+      - key: VISION_OCR_TIMEOUT_MS
+        value: "120000"

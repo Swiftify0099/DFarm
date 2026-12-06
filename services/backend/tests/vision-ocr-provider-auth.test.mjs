@@ -572,4 +572,149 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('defaults timeoutMs to 120000ms, sends stream:true, and parses OpenRouter SSE text/event-stream responses cleanly', async () => {
+    withEnv({}, () => {
+      const defaultCfg = resolveVisionOcrConfig();
+      assert.equal(defaultCfg.timeoutMs, 120000);
+    });
+
+    const payloadJson = JSON.stringify({
+      milkCategory: 'COW',
+      axesMode: 'FAT_SNF',
+      warnings: [],
+      rows: [
+        { fat: 4.0, snf: 8.5, degree: null, ratePerLiter: 44.5, confidence: 0.99, rawText: null },
+        { fat: 4.5, snf: 8.5, degree: null, ratePerLiter: 46.75, confidence: 0.95, rawText: null },
+      ],
+    });
+    const half = Math.floor(payloadJson.length / 2);
+
+    const ssePayload = [
+      ': OPENROUTER PROCESSING\n\n',
+      `data: ${JSON.stringify({ model: 'openai/gpt-4.1-mini', choices: [{ delta: { content: payloadJson.slice(0, half) } }] })}\n\n`,
+      ': OPENROUTER PROCESSING\n\n',
+      `data: ${JSON.stringify({ model: 'openai/gpt-4.1-mini', choices: [{ delta: { content: payloadJson.slice(half) } }] })}\n\n`,
+      'data: [DONE]\n\n',
+    ];
+
+    const capturedBodies = [];
+    const mockFetch = async (_url, init) => {
+      capturedBodies.push(JSON.parse(init.body));
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          for (const chunk of ssePayload) {
+            controller.enqueue(encoder.encode(chunk));
+          }
+          controller.close();
+        },
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+        body,
+      };
+    };
+
+    const service = new VisionOcrService({ fetchImpl: mockFetch });
+    const result = await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: 'sk-or-v1-sse-stream-test-key',
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      () =>
+        service.extractRateMatrix({
+          fileBase64: SAMPLE_PNG_BASE64,
+          mimeType: 'image/png',
+          fileName: 'stream-chart.png',
+          milkCategoryHint: 'COW',
+          targetAxesMode: 'FAT_SNF',
+        })
+    );
+
+    assert.equal(capturedBodies[0].stream, true);
+    assert.equal(result.modelId, 'openai/gpt-4.1-mini');
+    assert.equal(result.summary.totalExtracted, 2);
+    assert.equal(result.summary.validCount, 2);
+    assert.equal(result.cells[0].ratePerUnit, 44.5);
+    assert.equal(result.cells[1].ratePerUnit, 46.75);
+  });
+
+  it('sanitizes mid-stream SSE error events and maps AbortError stalls to 504 VISION_OCR_TIMEOUT', async () => {
+    const sseErrorFetch = async () => {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({
+                error: { code: 401, message: 'Invalid token sk-or-v1-leaked-in-sse-stream' },
+              })}\n\n`
+            )
+          );
+          controller.close();
+        },
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/event-stream' }),
+        body,
+      };
+    };
+
+    const sseErrorService = new VisionOcrService({ fetchImpl: sseErrorFetch });
+    await assert.rejects(
+      () =>
+        sseErrorService.extractRateMatrix(
+          { fileBase64: SAMPLE_PNG_BASE64, mimeType: 'image/png' },
+          {
+            provider: 'OPENAI_COMPATIBLE',
+            apiBaseUrl: 'https://openrouter.ai/api/v1',
+            apiKey: 'sk-or-v1-sse-err-test',
+            modelId: 'openai/gpt-4.1-mini',
+          }
+        ),
+      (err) => {
+        assert.equal(err.code, 'VISION_OCR_PROVIDER_ERROR');
+        assert.equal(err.statusCode, 502);
+        assert.equal(err.message.includes('sk-or-v1'), false);
+        assert.equal(err.message.includes('leaked-in-sse-stream'), false);
+        return true;
+      }
+    );
+
+    const stalledFetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener(
+          'abort',
+          () => {
+            const abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          },
+          { once: true }
+        );
+      });
+
+    const timeoutService = new VisionOcrService({ fetchImpl: stalledFetch });
+    await assert.rejects(
+      () =>
+        timeoutService.extractRateMatrix(
+          { fileBase64: SAMPLE_PNG_BASE64, mimeType: 'image/png' },
+          {
+            provider: 'OPENAI_COMPATIBLE',
+            apiBaseUrl: 'https://openrouter.ai/api/v1',
+            apiKey: 'sk-or-v1-timeout-test',
+            modelId: 'openai/gpt-4.1-mini',
+            timeoutMs: 25,
+          }
+        ),
+      (err) => err.code === 'VISION_OCR_TIMEOUT' && err.statusCode === 504 && /25ms/.test(err.message)
+    );
+  });
 });
