@@ -3,6 +3,9 @@ export interface ClassifiedPostgresError {
     category: PostgresErrorCategory;
     pgCode?: string;
     pgErrorName?: string;
+    missingColumn?: string;
+    tableName?: string;
+    expectedMigrations?: string[];
     detail?: string;
     hint?: string;
     isConnectionError: boolean;
@@ -10,6 +13,13 @@ export interface ClassifiedPostgresError {
     isPermissionError: boolean;
     userMessage: string;
 }
+export interface MissingColumnDiagnostics {
+    missingColumn?: string;
+    tableName?: string;
+    expectedMigrations?: string[];
+}
+export declare function sanitizePostgresLogMessage(message: unknown): string;
+export declare function extractMissingColumnDiagnostics(err: unknown): MissingColumnDiagnostics;
 export declare function isPostgresConnectionError(err: any): boolean;
 export declare function isMissingSchemaError(err: any): boolean;
 export declare function classifyPostgresError(err: unknown, operation: string): ClassifiedPostgresError;

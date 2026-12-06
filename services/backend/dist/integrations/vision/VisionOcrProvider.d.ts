@@ -57,7 +57,15 @@ export interface VisionProviderClient {
         config: VisionOcrProviderConfig;
     }): Promise<VisionProviderTransportResponse>;
 }
+export declare function isOpenRouterApiKey(apiKey: string): boolean;
+export declare function isDirectOpenAiApiKey(apiKey: string): boolean;
+export declare function parseVisionBaseUrl(apiBaseUrl: string): URL | null;
+export declare function isOpenAiBaseUrl(apiBaseUrl: string): boolean;
+export declare function isOpenRouterBaseUrl(apiBaseUrl: string): boolean;
+export declare function sanitizeUpstreamErrorText(rawText: string): string;
+export declare function buildSafeUpstreamHttpErrorMessage(status: number): string;
 export declare function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig;
+export declare function validateVisionOcrConfig(config: VisionOcrProviderConfig): void;
 export declare class OpenAICompatibleVisionClient implements VisionProviderClient {
     readonly name: VisionProviderType;
     private readonly fetchImpl;

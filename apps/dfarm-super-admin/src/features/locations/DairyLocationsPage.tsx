@@ -11,6 +11,7 @@ import { ClaySelect } from '@/components/ui/ClaySelect'
 import { ClayModal } from '@/components/ui/ClayModal'
 import { ClayTable, type ColumnDef } from '@/components/ui/ClayTable'
 import { DairyLocationPicker, type DairyLocationData } from '../dairies/DairyLocationPicker'
+import { DatabaseErrorBanner } from '@/components/ui/DatabaseErrorBanner'
 import { useAuth } from '@/context/AuthContext'
 import type { DairyTenant } from '@/types'
 import {
@@ -35,7 +36,13 @@ export const DairyLocationsPage: React.FC = () => {
   const [pendingLocation, setPendingLocation] = useState<DairyLocationData | null>(null)
 
   // Query Dairies
-  const { data: dairies = [], isLoading } = useQuery<DairyTenant[]>({
+  const {
+    data: dairies = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery<DairyTenant[]>({
     queryKey: queryKeys.dairies.all,
     queryFn: () => apiClient.getDairies(),
   })
@@ -259,13 +266,21 @@ export const DairyLocationsPage: React.FC = () => {
       </div>
 
       {/* Table */}
-      <ClayTable
-        columns={columns}
-        data={filteredDairies}
-        keyExtractor={(item) => item.id}
-        isLoading={isLoading}
-        emptyMessage="No dairy locations found."
-      />
+      {isError ? (
+        <DatabaseErrorBanner
+          title="Unable to Load Dairy Locations"
+          error={error}
+          onRetry={() => refetch()}
+        />
+      ) : (
+        <ClayTable
+          columns={columns}
+          data={filteredDairies}
+          keyExtractor={(item) => item.id}
+          isLoading={isLoading}
+          emptyMessage="No dairy locations found."
+        />
+      )}
 
       {/* Modal: Adjust Location Pin */}
       <ClayModal

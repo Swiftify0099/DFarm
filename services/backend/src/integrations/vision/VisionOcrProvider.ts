@@ -97,27 +97,116 @@ const SUPPORTED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 
+const SUPPORTED_VISION_PROVIDERS = new Set<VisionProviderType>([
+  'OPENAI',
+  'OPENAI_COMPATIBLE',
+  'QWEN_VL',
+]);
+
+export function isOpenRouterApiKey(apiKey: string): boolean {
+  return /^sk-or-/i.test(String(apiKey || '').trim());
+}
+
+export function isDirectOpenAiApiKey(apiKey: string): boolean {
+  const trimmed = String(apiKey || '').trim();
+  return /^sk-(?!or-)/i.test(trimmed);
+}
+
+export function parseVisionBaseUrl(apiBaseUrl: string): URL | null {
+  try {
+    const parsed = new URL(apiBaseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function isOpenAiBaseUrl(apiBaseUrl: string): boolean {
+  const parsed = parseVisionBaseUrl(apiBaseUrl);
+  return parsed !== null && parsed.hostname.toLowerCase() === 'api.openai.com';
+}
+
+export function isOpenRouterBaseUrl(apiBaseUrl: string): boolean {
+  const parsed = parseVisionBaseUrl(apiBaseUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+}
+
+export function sanitizeUpstreamErrorText(rawText: string): string {
+  if (!rawText) return '';
+  return rawText
+    .replace(/\bBearer\s+[A-Za-z0-9._*+-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\b(?:sk|pk|rk|or)-[A-Za-z0-9_*-]{4,}/gi, '[REDACTED_KEY]')
+    .replace(/(["']?(?:api[_-]?key|authorization|token|secret|password)["']?\s*[:=]\s*["']?)[^"'\s,;}\]]+/gi, '$1[REDACTED]')
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1[REDACTED]:[REDACTED]@');
+}
+
+export function buildSafeUpstreamHttpErrorMessage(status: number): string {
+  if (status === 401 || status === 403) {
+    return `Vision OCR provider authentication failed (HTTP ${status}). Verify backend Vision OCR provider, base URL, and API key configuration.`;
+  }
+  if (status === 429) {
+    return 'Vision OCR provider rate limit exceeded (HTTP 429). Please retry shortly.';
+  }
+  if (status >= 500) {
+    return `Vision OCR provider upstream service error (HTTP ${status}). Please try again shortly.`;
+  }
+  return `Vision OCR provider rejected the request (HTTP ${status}). Verify the configured model ID and document format.`;
+}
+
 export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig {
-  const rawProvider = String(overrides?.provider || process.env.VISION_OCR_PROVIDER || 'OPENAI')
-    .trim()
-    .toUpperCase();
-  const provider: VisionProviderType =
-    rawProvider === 'QWEN_VL' || rawProvider === 'OPENAI_COMPATIBLE' ? rawProvider : 'OPENAI';
+  const explicitProvider =
+    overrides?.provider !== undefined
+      ? String(overrides.provider).trim()
+      : process.env.VISION_OCR_PROVIDER !== undefined
+        ? String(process.env.VISION_OCR_PROVIDER).trim()
+        : '';
+
+  const normalizedProvider = (explicitProvider || 'OPENAI').toUpperCase();
+  if (!SUPPORTED_VISION_PROVIDERS.has(normalizedProvider as VisionProviderType)) {
+    throw new AppError(
+      `Unsupported VISION_OCR_PROVIDER '${explicitProvider}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL. For OpenRouter, set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.`,
+      503,
+      'VISION_OCR_INVALID_PROVIDER'
+    );
+  }
+  const provider = normalizedProvider as VisionProviderType;
 
   const defaultBaseUrl = provider === 'OPENAI' ? 'https://api.openai.com/v1' : '';
-  const apiBaseUrl = String(overrides?.apiBaseUrl || process.env.VISION_OCR_BASE_URL || defaultBaseUrl)
+  const rawBaseUrl =
+    overrides?.apiBaseUrl !== undefined
+      ? overrides.apiBaseUrl
+      : process.env.VISION_OCR_BASE_URL !== undefined && process.env.VISION_OCR_BASE_URL.trim() !== ''
+        ? process.env.VISION_OCR_BASE_URL
+        : defaultBaseUrl;
+  const apiBaseUrl = String(rawBaseUrl || '')
     .trim()
     .replace(/\/+$/, '');
 
   const apiKey = String(
-    overrides?.apiKey ||
-      process.env.VISION_OCR_API_KEY ||
-      (provider === 'OPENAI' ? process.env.OPENAI_API_KEY || '' : '')
+    overrides?.apiKey !== undefined
+      ? overrides.apiKey
+      : process.env.VISION_OCR_API_KEY ||
+          (provider === 'OPENAI' ? process.env.OPENAI_API_KEY || '' : '')
   ).trim();
 
   const defaultModel =
-    provider === 'QWEN_VL' ? 'Qwen/Qwen3-VL-8B-Instruct' : 'gpt-4.1-mini';
-  const modelId = String(overrides?.modelId || process.env.VISION_OCR_MODEL_ID || defaultModel).trim();
+    provider === 'OPENAI'
+      ? 'gpt-4.1-mini'
+      : provider === 'QWEN_VL'
+        ? 'Qwen/Qwen3-VL-8B-Instruct'
+        : '';
+  const rawModelId =
+    overrides?.modelId !== undefined
+      ? overrides.modelId
+      : process.env.VISION_OCR_MODEL_ID !== undefined && process.env.VISION_OCR_MODEL_ID.trim() !== ''
+        ? process.env.VISION_OCR_MODEL_ID
+        : defaultModel;
+  const modelId = String(rawModelId || '').trim();
 
   const timeoutMs = Number(overrides?.timeoutMs || process.env.VISION_OCR_TIMEOUT_MS || 45000);
   const maxFileBytes = Number(overrides?.maxFileBytes || process.env.VISION_OCR_MAX_FILE_BYTES || 10 * 1024 * 1024);
@@ -130,6 +219,113 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
     timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 45000,
     maxFileBytes: Number.isFinite(maxFileBytes) && maxFileBytes > 0 ? maxFileBytes : 10 * 1024 * 1024,
   };
+}
+
+export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
+  if (!SUPPORTED_VISION_PROVIDERS.has(config.provider)) {
+    throw new AppError(
+      `Unsupported VISION_OCR_PROVIDER '${String(config.provider)}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL.`,
+      503,
+      'VISION_OCR_INVALID_PROVIDER'
+    );
+  }
+
+  if (!config.apiBaseUrl) {
+    throw new AppError(
+      config.provider === 'OPENAI_COMPATIBLE'
+        ? 'VISION_OCR_BASE_URL is not configured for OPENAI_COMPATIBLE Vision OCR provider (e.g. https://openrouter.ai/api/v1 for OpenRouter).'
+        : 'VISION_OCR_BASE_URL is not configured for the Vision OCR provider.',
+      503,
+      'VISION_OCR_NOT_CONFIGURED'
+    );
+  }
+
+  const parsedUrl = parseVisionBaseUrl(config.apiBaseUrl);
+  if (!parsedUrl) {
+    throw new AppError(
+      `Invalid VISION_OCR_BASE_URL '${config.apiBaseUrl}'. Expected an http(s) URL.`,
+      503,
+      'VISION_OCR_INVALID_BASE_URL'
+    );
+  }
+
+  const openAiUrl = isOpenAiBaseUrl(config.apiBaseUrl);
+  const openRouterUrl = isOpenRouterBaseUrl(config.apiBaseUrl);
+
+  if (config.provider === 'OPENAI' && !openAiUrl) {
+    throw new AppError(
+      `Provider mismatch: VISION_OCR_PROVIDER=OPENAI cannot target '${config.apiBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for OpenRouter or other OpenAI-compatible endpoints.`,
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  if (config.provider === 'OPENAI_COMPATIBLE' && openAiUrl) {
+    throw new AppError(
+      'Provider mismatch: VISION_OCR_PROVIDER=OPENAI_COMPATIBLE cannot target api.openai.com. Use VISION_OCR_PROVIDER=OPENAI for direct OpenAI access, or set VISION_OCR_BASE_URL=https://openrouter.ai/api/v1 for OpenRouter.',
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  if (config.provider === 'QWEN_VL' && (openAiUrl || openRouterUrl)) {
+    throw new AppError(
+      `Provider mismatch: VISION_OCR_PROVIDER=QWEN_VL is for self-hosted Qwen VL endpoints and cannot target '${config.apiBaseUrl}'.`,
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  // Never send an OpenRouter credential to api.openai.com or OPENAI provider
+  if (isOpenRouterApiKey(config.apiKey) && (config.provider === 'OPENAI' || openAiUrl)) {
+    throw new AppError(
+      'Vision OCR provider/key mismatch: an OpenRouter API key cannot be sent to OpenAI (api.openai.com). Set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.',
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  if (isOpenRouterApiKey(config.apiKey) && config.provider === 'QWEN_VL') {
+    throw new AppError(
+      'Vision OCR provider/key mismatch: an OpenRouter API key requires VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.',
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  if (isDirectOpenAiApiKey(config.apiKey) && openRouterUrl) {
+    throw new AppError(
+      'Vision OCR provider/key mismatch: an OpenAI API key cannot be used with OpenRouter (openrouter.ai). Configure an OpenRouter VISION_OCR_API_KEY or switch VISION_OCR_PROVIDER=OPENAI.',
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
+
+  if (!config.apiKey && (config.provider === 'OPENAI' || config.provider === 'OPENAI_COMPATIBLE')) {
+    throw new AppError(
+      'VISION_OCR_API_KEY is not configured in backend environment secrets.',
+      503,
+      'VISION_OCR_CREDENTIALS_MISSING'
+    );
+  }
+
+  if (!config.modelId) {
+    throw new AppError(
+      config.provider === 'OPENAI_COMPATIBLE'
+        ? 'VISION_OCR_MODEL_ID is not configured for OPENAI_COMPATIBLE provider (e.g. openai/gpt-4.1-mini on OpenRouter).'
+        : 'VISION_OCR_MODEL_ID is not configured for the Vision OCR provider.',
+      503,
+      'VISION_OCR_NOT_CONFIGURED'
+    );
+  }
+
+  if (openRouterUrl && !config.modelId.includes('/')) {
+    throw new AppError(
+      `Invalid VISION_OCR_MODEL_ID '${config.modelId}' for OpenRouter. OpenRouter requires a provider-qualified vision model ID supporting structured outputs (e.g. openai/gpt-4.1-mini).`,
+      503,
+      'VISION_OCR_PROVIDER_MISMATCH'
+    );
+  }
 }
 
 export class OpenAICompatibleVisionClient implements VisionProviderClient {
@@ -150,20 +346,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
   }): Promise<VisionProviderTransportResponse> {
     const { documentDataUrl, isPdf, fileName, prompt, config } = params;
 
-    if (!config.apiBaseUrl) {
-      throw new AppError(
-        'VISION_OCR_BASE_URL is not configured for the Vision OCR provider.',
-        503,
-        'VISION_OCR_NOT_CONFIGURED'
-      );
-    }
-    if (!config.apiKey && config.provider === 'OPENAI') {
-      throw new AppError(
-        'VISION_OCR_API_KEY is not configured in backend environment secrets.',
-        503,
-        'VISION_OCR_CREDENTIALS_MISSING'
-      );
-    }
+    validateVisionOcrConfig(config);
 
     const userContent: any[] = [{ type: 'text', text: prompt }];
     if (isPdf) {
@@ -184,14 +367,18 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
       });
     }
 
+    const useOpenRouterOptions = isOpenRouterBaseUrl(config.apiBaseUrl);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
     if (config.apiKey) {
       headers['Authorization'] = `Bearer ${config.apiKey}`;
     }
+    if (useOpenRouterOptions) {
+      headers['X-Title'] = 'DFarm Smart Dairy';
+    }
 
-    const requestBody = {
+    const requestBody: Record<string, unknown> = {
       model: config.modelId,
       temperature: 0,
       max_tokens: 8192,
@@ -244,6 +431,10 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
       ],
     };
 
+    if (useOpenRouterOptions) {
+      requestBody['provider'] = { require_parameters: true };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.timeoutMs);
 
@@ -257,10 +448,12 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
       });
 
       if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
+        await resp.text().catch(() => '');
+        const mappedStatus =
+          resp.status === 401 || resp.status === 403 || resp.status >= 500 ? 502 : 400;
         throw new AppError(
-          `Vision OCR provider returned HTTP ${resp.status}: ${errText.slice(0, 300) || resp.statusText}`,
-          resp.status >= 500 ? 502 : 400,
+          buildSafeUpstreamHttpErrorMessage(resp.status),
+          mappedStatus,
           'VISION_OCR_PROVIDER_ERROR'
         );
       }
@@ -288,8 +481,9 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
           'VISION_OCR_TIMEOUT'
         );
       }
+      const safeErrMessage = sanitizeUpstreamErrorText(String(err?.message || 'network error'));
       throw new AppError(
-        `Vision OCR request failed: ${err?.message || 'network error'}`,
+        `Vision OCR request failed: ${safeErrMessage || 'network error'}`,
         502,
         'VISION_OCR_REQUEST_FAILED'
       );
@@ -369,6 +563,7 @@ export class VisionOcrService {
   ): Promise<VisionOcrExtractionResult> {
     const config = resolveVisionOcrConfig(configOverrides);
     const { mimeType, isPdf, documentDataUrl } = this.validateDocumentInput(input, config);
+    validateVisionOcrConfig(config);
 
     const axesMode: PricingAxesMode =
       input.targetAxesMode ||

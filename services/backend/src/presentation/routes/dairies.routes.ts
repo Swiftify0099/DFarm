@@ -16,9 +16,15 @@ import { amcEntitlementService } from '../../application/services/AmcEntitlement
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
 import { DomainError } from '../../domain/errors/index.js';
-import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
+import {
+  classifyPostgresError,
+  extractMissingColumnDiagnostics,
+  isMissingSchemaError,
+  sanitizePostgresLogMessage,
+} from '../../shared/errors/postgres-error.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { DairyMeasurementConfigSchema } from '@dfarm/shared-validation';
+import { DEFAULT_DAIRY_MEASUREMENT_CONFIG, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
 
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
@@ -35,7 +41,7 @@ function wrapDbUnavailableError(err: unknown, operation: string): DomainError {
   if (err instanceof DomainError) {
     return err;
   }
-  const message = err instanceof Error ? err.message : String(err);
+  const message = sanitizePostgresLogMessage(err);
   const classified = classifyPostgresError(err, operation);
   logger.error(
     {
@@ -43,8 +49,13 @@ function wrapDbUnavailableError(err: unknown, operation: string): DomainError {
       category: classified.category,
       pgCode: classified.pgCode,
       pgErrorName: classified.pgErrorName,
-      detail: classified.detail,
-      hint: classified.hint,
+      ...(classified.missingColumn ? { missingColumn: classified.missingColumn } : {}),
+      ...(classified.tableName ? { tableName: classified.tableName } : {}),
+      ...(classified.expectedMigrations?.length
+        ? { expectedMigrations: classified.expectedMigrations }
+        : {}),
+      detail: classified.detail ? sanitizePostgresLogMessage(classified.detail) : undefined,
+      hint: classified.hint ? sanitizePostgresLogMessage(classified.hint) : undefined,
       error: message,
     },
     'Control-plane database failure during dairy lifecycle operation'
@@ -57,6 +68,11 @@ function wrapDbUnavailableError(err: unknown, operation: string): DomainError {
       operation,
       category: classified.category,
       ...(classified.pgCode ? { pgCode: classified.pgCode } : {}),
+      ...(classified.missingColumn ? { missingColumn: classified.missingColumn } : {}),
+      ...(classified.tableName ? { tableName: classified.tableName } : {}),
+      ...(classified.expectedMigrations?.length
+        ? { expectedMigrations: classified.expectedMigrations }
+        : {}),
     }
   );
 }
@@ -331,7 +347,25 @@ function getInvitationStateFailure(invitation: PersistedInvitationRecord): {
   return null;
 }
 
-function buildDairyDirectorySelect(includeTimezone: boolean): string {
+export interface DairyDirectorySelectOptions {
+  includeTimezone?: boolean;
+  includeShiftHours?: boolean;
+}
+
+export function buildDairyDirectorySelect(
+  options: DairyDirectorySelectOptions | boolean = true
+): string {
+  const includeTimezone = typeof options === 'boolean' ? options : (options.includeTimezone ?? true);
+  const includeShiftHours =
+    typeof options === 'boolean' ? options : (options.includeShiftHours ?? true);
+
+  const timezoneSelect = includeTimezone
+    ? 'o.timezone'
+    : `'${DEFAULT_DAIRY_TIMEZONE}' AS timezone`;
+  const shiftHoursSelect = includeShiftHours
+    ? 'o.morning_shift_start_hour, o.morning_shift_end_hour'
+    : `${DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour} AS morning_shift_start_hour, ${DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour} AS morning_shift_end_hour`;
+
   return `
   SELECT 
     o.id,
@@ -353,7 +387,7 @@ function buildDairyDirectorySelect(includeTimezone: boolean): string {
     o.country,
     o.business_phone,
     o.business_email,
-    ${includeTimezone ? 'o.timezone, o.morning_shift_start_hour, o.morning_shift_end_hour' : `'Asia/Kolkata' AS timezone, 5 AS morning_shift_start_hour, 14 AS morning_shift_end_hour`},
+    ${timezoneSelect}, ${shiftHoursSelect},
     o.created_at,
     o.updated_at,
     u.id AS primary_admin_id,
@@ -371,18 +405,42 @@ function buildDairyDirectorySelect(includeTimezone: boolean): string {
 `;
 }
 
-function isMissingTimezoneColumnError(err: unknown): boolean {
-  const anyErr = err as any;
-  const msg = `${anyErr?.name || ''} ${anyErr?.message || ''}`;
-  return isMissingSchemaError(anyErr) && /timezone/i.test(msg);
+export function isMissingTimezoneColumnError(err: unknown): boolean {
+  if (!isMissingSchemaError(err)) return false;
+  const { missingColumn, tableName } = extractMissingColumnDiagnostics(err);
+  if (missingColumn?.toLowerCase() !== 'timezone') {
+    return false;
+  }
+  return !tableName || tableName.toLowerCase() === 'organizations';
 }
 
-async function queryDairyDirectory(whereAndOrderClause: string, params: unknown[]): Promise<any> {
+export async function queryDairyDirectory(
+  whereAndOrderClause: string,
+  params: unknown[],
+  queryable: { query: (text: string, values?: unknown[]) => Promise<any> } = db
+): Promise<any> {
   try {
-    return await db.query(`${buildDairyDirectorySelect(true)}\n${whereAndOrderClause}`, params);
+    return await queryable.query(
+      `${buildDairyDirectorySelect({ includeTimezone: true, includeShiftHours: true })}\n${whereAndOrderClause}`,
+      params
+    );
   } catch (err) {
-    if (!isMissingTimezoneColumnError(err)) throw err;
-    return db.query(`${buildDairyDirectorySelect(false)}\n${whereAndOrderClause}`, params);
+    if (!isMissingTimezoneColumnError(err)) {
+      throw err;
+    }
+    logger.warn(
+      {
+        operation: 'dairy directory query',
+        missingColumn: 'timezone',
+        tableName: 'organizations',
+        expectedMigrations: ['053'],
+      },
+      'Falling back to default dairy timezone because organizations.timezone is missing; preserving configured shift hours'
+    );
+    return queryable.query(
+      `${buildDairyDirectorySelect({ includeTimezone: false, includeShiftHours: true })}\n${whereAndOrderClause}`,
+      params
+    );
   }
 }
 
@@ -441,9 +499,15 @@ function mapOrganizationRowToDairyDto(row: any): Record<string, any> {
       errorCountLast24h: 0,
     },
     configuration: {
-      timezone: row.timezone || 'Asia/Kolkata',
-      morningShiftStartHour: row.morning_shift_start_hour !== undefined && row.morning_shift_start_hour !== null ? Number(row.morning_shift_start_hour) : 5,
-      morningShiftEndHour: row.morning_shift_end_hour !== undefined && row.morning_shift_end_hour !== null ? Number(row.morning_shift_end_hour) : 14,
+      timezone: row.timezone || DEFAULT_DAIRY_TIMEZONE,
+      morningShiftStartHour:
+        row.morning_shift_start_hour !== undefined && row.morning_shift_start_hour !== null
+          ? Number(row.morning_shift_start_hour)
+          : DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
+      morningShiftEndHour:
+        row.morning_shift_end_hour !== undefined && row.morning_shift_end_hour !== null
+          ? Number(row.morning_shift_end_hour)
+          : DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
       locale: 'en-IN',
       allowSelfRegistration: true,
       offlineSyncGracePeriodHours: 48,
@@ -1263,7 +1327,9 @@ router.patch(
           [dairyId, timezone, name, businessPhone, businessEmail, shiftStart, shiftEnd]
         );
       } catch (err) {
-        if (!isMissingTimezoneColumnError(err) && !isMissingSchemaError(err)) throw err;
+        if (!isMissingTimezoneColumnError(err) || timezone !== null || shiftStart !== null || shiftEnd !== null) {
+          throw err;
+        }
         updRes = await db.query(
           `UPDATE organizations
            SET name = COALESCE($2, name),
@@ -1297,7 +1363,9 @@ router.patch(
             [dairyId, timezone, name, businessPhone, businessEmail, shiftStart, shiftEnd]
           );
         } catch (err) {
-          if (!isMissingTimezoneColumnError(err) && !isMissingSchemaError(err)) throw err;
+          if (!isMissingTimezoneColumnError(err) || timezone !== null || shiftStart !== null || shiftEnd !== null) {
+            throw err;
+          }
           await tenantDb.query(
             `UPDATE organizations
              SET name = COALESCE($2, name),
@@ -1654,12 +1722,14 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req: Reques
       parsedMcData = parsedMc.data;
     }
 
-    const resolvedShiftStart = Number.isInteger(Number(rawShiftStart))
-      ? Number(rawShiftStart)
-      : (parsedMcData.morningShiftStartHour ?? 5);
-    const resolvedShiftEnd = Number.isInteger(Number(rawShiftEnd))
-      ? Number(rawShiftEnd)
-      : (parsedMcData.morningShiftEndHour ?? 14);
+    const resolvedShiftStart =
+      rawShiftStart !== undefined && rawShiftStart !== null && rawShiftStart !== '' && Number.isInteger(Number(rawShiftStart))
+        ? Number(rawShiftStart)
+        : (parsedMcData.morningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour);
+    const resolvedShiftEnd =
+      rawShiftEnd !== undefined && rawShiftEnd !== null && rawShiftEnd !== '' && Number.isInteger(Number(rawShiftEnd))
+        ? Number(rawShiftEnd)
+        : (parsedMcData.morningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour);
 
     const initialMcCandidate = dairyMeasurementConfigService.buildValidatedCandidate({
       organizationId: orgId,

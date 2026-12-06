@@ -13,6 +13,8 @@ function extractUiErrorDetails(error: unknown): {
   code?: string
   category?: string
   pgCode?: string
+  missingColumn?: string
+  expectedMigrations?: string[]
   message: string
 } {
   const anyErr = error as any
@@ -25,7 +27,12 @@ function extractUiErrorDetails(error: unknown): {
   const code = typeof anyErr?.code === 'string' ? anyErr.code : undefined
   const category = typeof anyErr?.details?.category === 'string' ? anyErr.details.category : undefined
   const pgCode = typeof anyErr?.details?.pgCode === 'string' ? anyErr.details.pgCode : undefined
-  return { code, category, pgCode, message }
+  const missingColumn =
+    typeof anyErr?.details?.missingColumn === 'string' ? anyErr.details.missingColumn : undefined
+  const expectedMigrations = Array.isArray(anyErr?.details?.expectedMigrations)
+    ? anyErr.details.expectedMigrations.map((v: unknown) => String(v)).filter(Boolean)
+    : undefined
+  return { code, category, pgCode, missingColumn, expectedMigrations, message }
 }
 
 export const DatabaseErrorBanner: React.FC<DatabaseErrorBannerProps> = ({
@@ -34,7 +41,7 @@ export const DatabaseErrorBanner: React.FC<DatabaseErrorBannerProps> = ({
   onRetry,
   className = '',
 }) => {
-  const { code, category, pgCode, message } = extractUiErrorDetails(error)
+  const { code, category, pgCode, missingColumn, expectedMigrations, message } = extractUiErrorDetails(error)
 
   return (
     <div
@@ -56,6 +63,16 @@ export const DatabaseErrorBanner: React.FC<DatabaseErrorBannerProps> = ({
             {category && (
               <span className="px-2 py-0.5 rounded bg-white/80 border border-rose-200 text-rose-800 font-mono text-[10px] font-semibold">
                 {category}{pgCode ? ` (${pgCode})` : ''}
+              </span>
+            )}
+            {missingColumn && (
+              <span className="px-2 py-0.5 rounded bg-white/80 border border-rose-200 text-rose-800 font-mono text-[10px]">
+                col: {missingColumn}
+              </span>
+            )}
+            {expectedMigrations && expectedMigrations.length > 0 && (
+              <span className="px-2 py-0.5 rounded bg-white/80 border border-rose-200 text-rose-800 font-mono text-[10px]">
+                migration: {expectedMigrations.join(', ')}
               </span>
             )}
           </div>

@@ -8,5 +8,14 @@ import { Request } from 'express';
  *  4. Localhost dev default in non-production
  */
 export declare function resolveInvitationActivationBaseUrl(req?: Request): string;
+export interface DairyDirectorySelectOptions {
+    includeTimezone?: boolean;
+    includeShiftHours?: boolean;
+}
+export declare function buildDairyDirectorySelect(options?: DairyDirectorySelectOptions | boolean): string;
+export declare function isMissingTimezoneColumnError(err: unknown): boolean;
+export declare function queryDairyDirectory(whereAndOrderClause: string, params: unknown[], queryable?: {
+    query: (text: string, values?: unknown[]) => Promise<any>;
+}): Promise<any>;
 export declare const dairiesRoutes: import("express-serve-static-core").Router;
 //# sourceMappingURL=dairies.routes.d.ts.map

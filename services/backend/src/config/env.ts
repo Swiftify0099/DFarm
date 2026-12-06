@@ -139,6 +139,13 @@ const envSchema = z.object({
   // Public Activation & Web URLs
   PUBLIC_WEB_URL: z.preprocess(emptyStringToUndefined, z.string().url().default('http://localhost:5173')),
   PUBLIC_ACTIVATION_URL: z.preprocess(emptyStringToUndefined, z.string().url().default('http://localhost:5173/activate')),
+  // Vision OCR Rate Chart Extraction
+  VISION_OCR_PROVIDER: z.preprocess(emptyStringToUndefined, z.string().optional()),
+  VISION_OCR_BASE_URL: z.preprocess(emptyStringToUndefined, z.string().optional()),
+  VISION_OCR_API_KEY: z.preprocess(emptyStringToUndefined, z.string().optional()),
+  VISION_OCR_MODEL_ID: z.preprocess(emptyStringToUndefined, z.string().optional()),
+  VISION_OCR_TIMEOUT_MS: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+  VISION_OCR_MAX_FILE_BYTES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
 });
 
 export type EnvConfig = z.infer<typeof envSchema>;

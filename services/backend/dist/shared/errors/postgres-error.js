@@ -1,3 +1,64 @@
+const SAFE_SQL_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const KNOWN_COLUMN_MIGRATIONS = {
+    timezone: { table: 'organizations', migrations: ['053'] },
+    morning_shift_start_hour: { table: 'organizations', migrations: ['058'] },
+    morning_shift_end_hour: { table: 'organizations', migrations: ['058'] },
+    counter_name: { table: 'users', migrations: ['053'] },
+    latitude: { table: 'organizations', migrations: ['028'] },
+    longitude: { table: 'organizations', migrations: ['028'] },
+    formatted_address: { table: 'organizations', migrations: ['028'] },
+    place_id: { table: 'organizations', migrations: ['028'] },
+    primary_admin_activated: { table: 'organizations', migrations: ['029'] },
+    activated_at: { migrations: ['029'] },
+};
+export function sanitizePostgresLogMessage(message) {
+    const raw = message instanceof Error ? message.message : String(message || '');
+    return raw.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]');
+}
+export function extractMissingColumnDiagnostics(err) {
+    if (!err || typeof err !== 'object') {
+        return {};
+    }
+    const anyErr = err;
+    const msg = `${typeof anyErr['name'] === 'string' ? anyErr['name'] : ''} ${typeof anyErr['message'] === 'string' ? anyErr['message'] : ''}`;
+    let missingColumn;
+    let tableName;
+    let aliasOrTable;
+    const explicitRelationMatch = /column\s+"?([a-zA-Z_][a-zA-Z0-9_]*)"?\s+of\s+relation\s+"?([a-zA-Z_][a-zA-Z0-9_]*)"?\s+does\s+not\s+exist/i.exec(msg);
+    if (explicitRelationMatch) {
+        missingColumn = explicitRelationMatch[1];
+        tableName = explicitRelationMatch[2];
+    }
+    else {
+        const qualifiedMatch = /column\s+"?(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)"?\s+(?:does\s+not\s+exist|not\s+found)/i.exec(msg);
+        if (qualifiedMatch) {
+            aliasOrTable = qualifiedMatch[1];
+            missingColumn = qualifiedMatch[2];
+        }
+    }
+    if (missingColumn && !SAFE_SQL_IDENTIFIER_RE.test(missingColumn)) {
+        missingColumn = undefined;
+    }
+    if (!tableName && typeof anyErr['table'] === 'string' && SAFE_SQL_IDENTIFIER_RE.test(anyErr['table'])) {
+        tableName = anyErr['table'];
+    }
+    const normalizedColumn = missingColumn?.toLowerCase();
+    const known = normalizedColumn ? KNOWN_COLUMN_MIGRATIONS[normalizedColumn] : undefined;
+    if (!tableName) {
+        if (aliasOrTable && SAFE_SQL_IDENTIFIER_RE.test(aliasOrTable) && aliasOrTable.length > 2) {
+            tableName = aliasOrTable;
+        }
+        else if (known?.table) {
+            tableName = known.table;
+        }
+    }
+    const expectedMigrations = known ? [...known.migrations] : undefined;
+    return {
+        ...(missingColumn ? { missingColumn } : {}),
+        ...(tableName ? { tableName } : {}),
+        ...(expectedMigrations && expectedMigrations.length > 0 ? { expectedMigrations } : {}),
+    };
+}
 export function isPostgresConnectionError(err) {
     if (!err)
         return false;
@@ -107,10 +168,14 @@ export function classifyPostgresError(err, operation) {
         };
     }
     if (pgCode === '42703' || /ColumnNotFound|column .* does not exist/i.test(`${pgErrorName || ''} ${msg}`)) {
+        const colDiag = extractMissingColumnDiagnostics(err);
         return {
             category: 'MISSING_COLUMN',
             pgCode: pgCode || '42703',
             pgErrorName,
+            ...(colDiag.missingColumn ? { missingColumn: colDiag.missingColumn } : {}),
+            ...(colDiag.tableName ? { tableName: colDiag.tableName } : {}),
+            ...(colDiag.expectedMigrations ? { expectedMigrations: colDiag.expectedMigrations } : {}),
             detail,
             hint,
             isConnectionError: false,

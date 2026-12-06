@@ -1,0 +1,575 @@
+import { describe, it, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { api, seedIsolatedDairyTenant, tokenService } from './test-harness.mjs';
+
+const {
+  resolveVisionOcrConfig,
+  validateVisionOcrConfig,
+  sanitizeUpstreamErrorText,
+  OpenAICompatibleVisionClient,
+  VisionOcrService,
+} = await import('../dist/integrations/vision/VisionOcrProvider.js');
+
+const VISION_ENV_KEYS = [
+  'VISION_OCR_PROVIDER',
+  'VISION_OCR_BASE_URL',
+  'VISION_OCR_API_KEY',
+  'VISION_OCR_MODEL_ID',
+  'VISION_OCR_TIMEOUT_MS',
+  'VISION_OCR_MAX_FILE_BYTES',
+  'OPENAI_API_KEY',
+];
+
+function withEnv(envPatch, fn) {
+  const prev = {};
+  for (const key of VISION_ENV_KEYS) {
+    prev[key] = process.env[key];
+    delete process.env[key];
+  }
+  for (const [key, value] of Object.entries(envPatch)) {
+    if (value !== undefined) {
+      process.env[key] = value;
+    }
+  }
+  const restore = () => {
+    for (const key of VISION_ENV_KEYS) {
+      if (prev[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev[key];
+      }
+    }
+  };
+  try {
+    const res = fn();
+    if (res && typeof res.then === 'function') {
+      return Promise.resolve(res).finally(restore);
+    }
+    restore();
+    return res;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+const SAMPLE_PNG_BASE64 = Buffer.from('fake-png-rate-chart-payload').toString('base64');
+
+describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sanitization', () => {
+  let tenant;
+
+  before(async () => {
+    tenant = await seedIsolatedDairyTenant({
+      dairyName: 'Vision OCR Auth Test Dairy',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
+  });
+
+  it('resolves and validates explicit OPENAI provider configuration', () => {
+    withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI',
+        VISION_OCR_API_KEY: 'sk-proj-test-openai-0001',
+      },
+      () => {
+        const cfg = resolveVisionOcrConfig();
+        assert.equal(cfg.provider, 'OPENAI');
+        assert.equal(cfg.apiBaseUrl, 'https://api.openai.com/v1');
+        assert.equal(cfg.modelId, 'gpt-4.1-mini');
+        assert.equal(cfg.apiKey, 'sk-proj-test-openai-0001');
+        assert.doesNotThrow(() => validateVisionOcrConfig(cfg));
+      }
+    );
+  });
+
+  it('resolves and validates OPENAI_COMPATIBLE configuration with OpenRouter base URL', () => {
+    withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1/',
+        VISION_OCR_API_KEY: 'sk-or-v1-test-openrouter-0001',
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+        OPENAI_API_KEY: 'sk-proj-unrelated-openai-key',
+      },
+      () => {
+        const cfg = resolveVisionOcrConfig();
+        assert.equal(cfg.provider, 'OPENAI_COMPATIBLE');
+        assert.equal(cfg.apiBaseUrl, 'https://openrouter.ai/api/v1');
+        assert.equal(cfg.modelId, 'openai/gpt-4.1-mini');
+        assert.equal(cfg.apiKey, 'sk-or-v1-test-openrouter-0001');
+        assert.doesNotThrow(() => validateVisionOcrConfig(cfg));
+      }
+    );
+
+    // Ensure OPENAI_COMPATIBLE does not silently fall back to OPENAI_API_KEY or gpt-4.1-mini
+    withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        OPENAI_API_KEY: 'sk-proj-should-not-be-used',
+      },
+      () => {
+        const cfg = resolveVisionOcrConfig();
+        assert.equal(cfg.apiKey, '');
+        assert.equal(cfg.modelId, '');
+        assert.throws(
+          () => validateVisionOcrConfig(cfg),
+          (err) => err.code === 'VISION_OCR_CREDENTIALS_MISSING' && err.statusCode === 503
+        );
+      }
+    );
+  });
+
+  it('rejects missing API key and missing base URL/model without making any HTTP request', async () => {
+    let fetchCalled = false;
+    const mockFetch = async () => {
+      fetchCalled = true;
+      throw new Error('fetch must not be called when credentials are missing');
+    };
+
+    const service = new VisionOcrService({ fetchImpl: mockFetch });
+
+    await withEnv({ VISION_OCR_PROVIDER: 'OPENAI' }, async () => {
+      await assert.rejects(
+        () =>
+          service.extractRateMatrix({
+            fileBase64: SAMPLE_PNG_BASE64,
+            mimeType: 'image/png',
+          }),
+        (err) => err.code === 'VISION_OCR_CREDENTIALS_MISSING' && err.statusCode === 503
+      );
+    });
+
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => err.code === 'VISION_OCR_CREDENTIALS_MISSING' && err.statusCode === 503
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_API_KEY: 'sk-or-v1-test-openrouter-0002',
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => err.code === 'VISION_OCR_NOT_CONFIGURED' && err.statusCode === 503
+        );
+      }
+    );
+
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: 'sk-or-v1-test-openrouter-0002',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => err.code === 'VISION_OCR_NOT_CONFIGURED' && err.statusCode === 503
+        );
+      }
+    );
+
+    assert.equal(fetchCalled, false);
+  });
+
+  it('never sends an OpenRouter key to api.openai.com and rejects provider/URL/model mismatches without silent switching', async () => {
+    let fetchCalled = false;
+    const mockFetch = async () => {
+      fetchCalled = true;
+      throw new Error('fetch must not be called on provider/key mismatch');
+    };
+    const service = new VisionOcrService({ fetchImpl: mockFetch });
+
+    // 1. Default provider (OPENAI -> api.openai.com) + OpenRouter key (sk-or-v1-...)
+    const secretOrKey = 'sk-or-v1-super-secret-do-not-leak-987654';
+    await withEnv({ VISION_OCR_API_KEY: secretOrKey }, async () => {
+      await assert.rejects(
+        () =>
+          service.extractRateMatrix({
+            fileBase64: SAMPLE_PNG_BASE64,
+            mimeType: 'image/png',
+          }),
+        (err) => {
+          assert.equal(err.code, 'VISION_OCR_PROVIDER_MISMATCH');
+          assert.equal(err.statusCode, 503);
+          assert.equal(err.message.includes('sk-or-v1'), false);
+          assert.equal(err.message.includes('987654'), false);
+          assert.match(err.message, /OPENAI_COMPATIBLE/);
+          assert.match(err.message, /openrouter\.ai\/api\/v1/);
+          return true;
+        }
+      );
+    });
+
+    // 2. OPENAI_COMPATIBLE + OpenRouter base URL + OpenAI sk-proj-... key
+    const secretOpenAiKey = 'sk-proj-super-secret-openai-123456';
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: secretOpenAiKey,
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => {
+            assert.equal(err.code, 'VISION_OCR_PROVIDER_MISMATCH');
+            assert.equal(err.message.includes('sk-proj'), false);
+            assert.equal(err.message.includes('123456'), false);
+            return true;
+          }
+        );
+      }
+    );
+
+    // 3. Provider/Base URL mismatch: OPENAI + OpenRouter URL
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: secretOrKey,
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => err.code === 'VISION_OCR_PROVIDER_MISMATCH' && err.statusCode === 503
+        );
+      }
+    );
+
+    // 4. Unsupported provider string is NOT silently switched to OPENAI
+    withEnv({ VISION_OCR_PROVIDER: 'OPENROUTER' }, () => {
+      assert.throws(
+        () => resolveVisionOcrConfig(),
+        (err) => err.code === 'VISION_OCR_INVALID_PROVIDER' && err.statusCode === 503
+      );
+    });
+
+    // 5. Unqualified OpenAI model ID on OpenRouter is NOT silently rewritten
+    await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: secretOrKey,
+        VISION_OCR_MODEL_ID: 'gpt-4.1-mini',
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            service.extractRateMatrix({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+            }),
+          (err) => err.code === 'VISION_OCR_PROVIDER_MISMATCH' && err.statusCode === 503
+        );
+      }
+    );
+
+    assert.equal(fetchCalled, false);
+  });
+
+  it('sanitizes HTTP 401 upstream error bodies and prevents API key/credential leakage', async () => {
+    const leakedSecret = 'sk-or-v1-sensitive-upstream-fragment-abcdef';
+    const mockFetch = async () => ({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      text: async () =>
+        JSON.stringify({
+          error: {
+            message: `Incorrect API key provided: ${leakedSecret}. Header Authorization: Bearer ${leakedSecret}`,
+            type: 'invalid_request_error',
+            code: 'invalid_api_key',
+          },
+        }),
+    });
+
+    const client = new OpenAICompatibleVisionClient('OPENAI_COMPATIBLE', mockFetch);
+    const service = new VisionOcrService({ client });
+
+    await assert.rejects(
+      () =>
+        service.extractRateMatrix(
+          {
+            fileBase64: SAMPLE_PNG_BASE64,
+            mimeType: 'image/png',
+          },
+          {
+            provider: 'OPENAI_COMPATIBLE',
+            apiBaseUrl: 'https://openrouter.ai/api/v1',
+            apiKey: leakedSecret,
+            modelId: 'openai/gpt-4.1-mini',
+          }
+        ),
+      (err) => {
+        assert.equal(err.code, 'VISION_OCR_PROVIDER_ERROR');
+        assert.equal(err.statusCode, 502);
+        assert.equal(err.message.includes('sk-or-v1'), false);
+        assert.equal(err.message.includes('sensitive-upstream-fragment'), false);
+        assert.equal(err.message.includes('Incorrect API key provided'), false);
+        assert.equal(err.message.includes('Bearer'), false);
+        assert.match(err.message, /HTTP 401/);
+        return true;
+      }
+    );
+
+    const sanitized = sanitizeUpstreamErrorText(
+      `Failed calling https://user:topsecret@proxy.local with Bearer ${leakedSecret} and api_key="sk-proj-999999"`
+    );
+    assert.equal(sanitized.includes(leakedSecret), false);
+    assert.equal(sanitized.includes('topsecret'), false);
+    assert.equal(sanitized.includes('sk-proj-999999'), false);
+    assert.match(sanitized, /\[REDACTED\]/);
+  });
+
+  it('parses structured OCR response cleanly over OpenRouter OPENAI_COMPATIBLE transport', async () => {
+    const captured = [];
+    const mockFetch = async (url, init) => {
+      captured.push({
+        url,
+        headers: init.headers,
+        body: JSON.parse(init.body),
+      });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          model: 'openai/gpt-4.1-mini',
+          choices: [
+            {
+              message: {
+                content:
+                  '```json\n' +
+                  JSON.stringify({
+                    milkCategory: 'BUFFALO',
+                    axesMode: 'FAT_SNF',
+                    warnings: ['Row 2 had faint ink'],
+                    rows: [
+                      { fat: 6.0, snf: 9.0, degree: null, ratePerLiter: 58.5, confidence: 0.98, rawText: '58.50' },
+                      { fat: 6.5, snf: 9.0, degree: null, ratePerLiter: 61.0, confidence: 0.72, rawText: '61?' },
+                    ],
+                  }) +
+                  '\n```',
+              },
+            },
+          ],
+        }),
+      };
+    };
+
+    const service = new VisionOcrService({ fetchImpl: mockFetch });
+    const res = await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+        VISION_OCR_API_KEY: 'sk-or-v1-valid-test-key',
+        VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+      },
+      () =>
+        service.extractRateMatrix({
+          fileBase64: SAMPLE_PNG_BASE64,
+          mimeType: 'image/png',
+          fileName: 'buffalo-chart.png',
+          milkCategoryHint: 'BUFFALO',
+          targetAxesMode: 'FAT_SNF',
+        })
+    );
+
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.equal(captured[0].headers['Authorization'], 'Bearer sk-or-v1-valid-test-key');
+    assert.equal(captured[0].headers['X-Title'], 'DFarm Smart Dairy');
+    assert.equal(captured[0].body.model, 'openai/gpt-4.1-mini');
+    assert.equal(captured[0].body.response_format.type, 'json_schema');
+    assert.deepEqual(captured[0].body.provider, { require_parameters: true });
+
+    assert.equal(res.provider, 'OPENAI_COMPATIBLE');
+    assert.equal(res.modelId, 'openai/gpt-4.1-mini');
+    assert.equal(res.milkCategory, 'BUFFALO');
+    assert.equal(res.axesMode, 'FAT_SNF');
+    assert.equal(res.summary.totalExtracted, 2);
+    assert.equal(res.summary.validCount, 1);
+    assert.equal(res.summary.uncertainCount, 1);
+    assert.equal(res.cells[0].ratePerUnit, 58.5);
+    assert.equal(res.cells[1].status, 'UNCERTAIN');
+  });
+
+  it('Route POST /api/v1/rate-charts/ocr-extract blocks OpenRouter key on default OPENAI provider and sanitizes upstream 401 without leaking secrets', async () => {
+    const adminToken = tokenService.signToken({
+      userId: tenant.adminId,
+      organizationId: tenant.orgId,
+      centerId: tenant.centerAId,
+      role: 'PRIMARY_DAIRY_ADMIN',
+      actorType: 'STAFF',
+      fullName: 'Test Primary Admin',
+      phoneNumber: tenant.adminPhone,
+    });
+
+    const originalFetch = globalThis.fetch;
+    let upstreamHits = 0;
+
+    try {
+      // 1. Misconfigured OpenRouter key without VISION_OCR_PROVIDER=OPENAI_COMPATIBLE
+      globalThis.fetch = async () => {
+        upstreamHits += 1;
+        throw new Error('Should not call OpenAI with OpenRouter key');
+      };
+
+      const mismatchResp = await withEnv(
+        {
+          VISION_OCR_API_KEY: 'sk-or-v1-secret-mismatch-route-test',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+              fileName: 'chart.png',
+              milkCategory: 'COW',
+            })
+      );
+
+      assert.equal(mismatchResp.status, 503);
+      assert.equal(mismatchResp.body.success, false);
+      assert.equal(mismatchResp.body.error.code, 'VISION_OCR_PROVIDER_MISMATCH');
+      assert.equal(JSON.stringify(mismatchResp.body).includes('sk-or-v1'), false);
+      assert.equal(JSON.stringify(mismatchResp.body).includes('secret-mismatch-route-test'), false);
+      assert.equal(upstreamHits, 0);
+
+      // 2. Properly configured OpenRouter endpoint returning upstream HTTP 401 -> sanitized 502 error
+      globalThis.fetch = async () => {
+        upstreamHits += 1;
+        return {
+          ok: false,
+          status: 401,
+          statusText: 'Unauthorized',
+          text: async () =>
+            JSON.stringify({
+              error: {
+                message: 'Invalid auth token sk-or-v1-revoked-secret-token-777',
+              },
+            }),
+        };
+      };
+
+      const upstream401Resp = await withEnv(
+        {
+          VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+          VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+          VISION_OCR_API_KEY: 'sk-or-v1-revoked-secret-token-777',
+          VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+              fileName: 'chart.png',
+              milkCategory: 'COW',
+            })
+      );
+
+      assert.equal(upstream401Resp.status, 502);
+      assert.equal(upstream401Resp.body.success, false);
+      assert.equal(upstream401Resp.body.error.code, 'VISION_OCR_PROVIDER_ERROR');
+      assert.equal(JSON.stringify(upstream401Resp.body).includes('sk-or-v1'), false);
+      assert.equal(JSON.stringify(upstream401Resp.body).includes('revoked-secret-token-777'), false);
+      assert.equal(upstreamHits, 1);
+
+      // 3. Valid OpenRouter response over route
+      globalThis.fetch = async (url) => {
+        assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            model: 'openai/gpt-4.1-mini',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    milkCategory: 'COW',
+                    axesMode: 'FAT_SNF',
+                    warnings: [],
+                    rows: [
+                      { fat: 3.5, snf: 8.5, degree: null, ratePerLiter: 41.25, confidence: 0.99, rawText: '41.25' },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+        };
+      };
+
+      const okResp = await withEnv(
+        {
+          VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+          VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+          VISION_OCR_API_KEY: 'sk-or-v1-valid-route-test',
+          VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+              fileName: 'chart.png',
+              milkCategory: 'COW',
+            })
+      );
+
+      assert.equal(okResp.status, 200);
+      assert.equal(okResp.body.success, true);
+      assert.equal(okResp.body.data.provider, 'OPENAI_COMPATIBLE');
+      assert.equal(okResp.body.data.modelId, 'openai/gpt-4.1-mini');
+      assert.equal(okResp.body.data.requiresAdminReview, true);
+      assert.equal(okResp.body.data.autoPublished, false);
+      assert.equal(okResp.body.data.cells.length, 1);
+      assert.equal(okResp.body.data.cells[0].ratePerUnit, 41.25);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});

@@ -90,6 +90,12 @@ declare const envSchema: z.ZodObject<{
     GMAIL_FROM: z.ZodOptional<z.ZodString>;
     PUBLIC_WEB_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
     PUBLIC_ACTIVATION_URL: z.ZodPreprocess<z.ZodDefault<z.ZodString>, unknown>;
+    VISION_OCR_PROVIDER: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
+    VISION_OCR_BASE_URL: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
+    VISION_OCR_API_KEY: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
+    VISION_OCR_MODEL_ID: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
+    VISION_OCR_TIMEOUT_MS: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_MAX_FILE_BYTES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
 }, z.core.$strip>;
 export type EnvConfig = z.infer<typeof envSchema>;
 export declare function validateKeyEntropyAndByteLength(key: string, keyName?: string): void;

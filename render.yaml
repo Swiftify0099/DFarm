@@ -105,3 +105,12 @@ services:
         value: "60000"
       - key: RATE_LIMIT_MAX_REQUESTS
         value: "100"
+      # Vision OCR Rate Chart Extraction (OpenRouter via OpenAI-compatible API)
+      - key: VISION_OCR_PROVIDER
+        value: "OPENAI_COMPATIBLE"
+      - key: VISION_OCR_BASE_URL
+        value: "https://openrouter.ai/api/v1"
+      - key: VISION_OCR_API_KEY
+        sync: false
+      - key: VISION_OCR_MODEL_ID
+        value: "openai/gpt-4.1-mini"
