@@ -1,11 +1,95 @@
 import {
   DEFAULT_DAIRY_MEASUREMENT_CONFIG,
   DairyMeasurementConfigDTO,
+  MeasurementConfigSource,
   derivePricingAxesMode,
   validateMeasurementConfigDefinition,
 } from '@dfarm/shared-types';
-import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { tenantDbManager, TenantDatabaseUnavailableError, type IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { DomainValidationError } from '../../domain/errors/index.js';
+import { AppError } from '../../shared/errors/app-error.js';
+import { isMissingSchemaError, isPostgresConnectionError } from '../../shared/errors/postgres-error.js';
+import { logger } from '../../shared/logger/index.js';
+
+export interface ActiveMeasurementConfigDiagnostics {
+  config: DairyMeasurementConfigDTO;
+  source: MeasurementConfigSource;
+  isSavedConfig: boolean;
+  tenantFallbackReason: 'SCHEMA_NOT_READY' | 'DATABASE_UNAVAILABLE' | null;
+}
+
+type DbScope = 'TENANT' | 'CONTROL_PLANE';
+type ClassifiedDbFailureKind =
+  | 'TENANT_UNAVAILABLE'
+  | 'SCHEMA_NOT_READY'
+  | 'PERMISSION_DENIED'
+  | 'CONNECTION_FAILURE'
+  | 'OTHER';
+
+function classifyMeasurementDbFailure(err: unknown): ClassifiedDbFailureKind {
+  if (err instanceof TenantDatabaseUnavailableError) {
+    return 'TENANT_UNAVAILABLE';
+  }
+  if (isMissingSchemaError(err)) {
+    return 'SCHEMA_NOT_READY';
+  }
+  if ((err as any)?.code === '42501') {
+    return 'PERMISSION_DENIED';
+  }
+  if (isPostgresConnectionError(err)) {
+    return 'CONNECTION_FAILURE';
+  }
+  return 'OTHER';
+}
+
+function throwMeasurementDbError(
+  kind: ClassifiedDbFailureKind,
+  err: unknown,
+  scope: DbScope,
+  context: { missingInTenant?: boolean } = {}
+): never {
+  const pgCode = (err as any)?.code ? String((err as any).code) : undefined;
+  if (kind === 'PERMISSION_DENIED') {
+    throw new AppError(
+      `Database permission denied while accessing dairy measurement configuration (${scope.toLowerCase()} scope).`,
+      403,
+      'MEASUREMENT_CONFIG_PERMISSION_DENIED',
+      {
+        status: 'DATABASE_UNAVAILABLE',
+        scope,
+        pgCode: pgCode || '42501',
+      }
+    );
+  }
+  if (kind === 'CONNECTION_FAILURE') {
+    throw new AppError(
+      `Database connection unavailable while accessing dairy measurement configuration (${scope.toLowerCase()} scope).`,
+      503,
+      'DATABASE_UNAVAILABLE',
+      {
+        status: 'DATABASE_UNAVAILABLE',
+        scope,
+        ...(pgCode ? { pgCode } : {}),
+      }
+    );
+  }
+  if (kind === 'SCHEMA_NOT_READY') {
+    throw new AppError(
+      'Dairy measurement configuration schema is not ready. Pending migration 058 must be applied.',
+      503,
+      'MEASUREMENT_CONFIG_SCHEMA_NOT_READY',
+      {
+        status: 'SCHEMA_NOT_READY',
+        scope,
+        expectedMigration: '058',
+        missingInControlPlane: scope === 'CONTROL_PLANE',
+        ...(context.missingInTenant !== undefined ? { missingInTenant: context.missingInTenant } : {}),
+        ...(pgCode ? { pgCode } : {}),
+      }
+    );
+  }
+  throw err;
+}
 
 function mapRowToConfig(row: any, organizationId: string): DairyMeasurementConfigDTO {
   const fatEnabled = Boolean(row.fat_enabled ?? true);
@@ -54,6 +138,134 @@ function mapRowToConfig(row: any, organizationId: string): DairyMeasurementConfi
 }
 
 export class DairyMeasurementConfigService {
+  private async queryActiveConfigFromDb(
+    dbClient: IDatabaseClient,
+    organizationId: string,
+    centerId?: string | null
+  ): Promise<DairyMeasurementConfigDTO | null> {
+    if (centerId) {
+      const centerRes = await dbClient.query(
+        `SELECT * FROM dairy_measurement_configs
+         WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
+         ORDER BY version_number DESC, updated_at DESC
+         LIMIT 1;`,
+        [organizationId, centerId]
+      );
+      if (centerRes.rows.length > 0) {
+        return mapRowToConfig(centerRes.rows[0], organizationId);
+      }
+    }
+
+    const orgRes = await dbClient.query(
+      `SELECT * FROM dairy_measurement_configs
+       WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
+       ORDER BY version_number DESC, updated_at DESC
+       LIMIT 1;`,
+      [organizationId]
+    );
+    if (orgRes.rows.length > 0) {
+      return mapRowToConfig(orgRes.rows[0], organizationId);
+    }
+    return null;
+  }
+
+  /**
+   * Resolves the active measurement & shift boundary config with explicit source diagnostics.
+   * Differentiates ACTIVE_TENANT_CONFIG, ACTIVE_CONTROL_PLANE_CONFIG, PLATFORM_DEFAULT,
+   * SCHEMA_NOT_READY (via 503 MEASUREMENT_CONFIG_SCHEMA_NOT_READY), and
+   * DATABASE_UNAVAILABLE / permission errors (via 503/403 AppError).
+   */
+  public async getActiveConfigWithDiagnostics(
+    organizationId: string,
+    centerId?: string | null
+  ): Promise<ActiveMeasurementConfigDiagnostics> {
+    if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      const cfg: DairyMeasurementConfigDTO = {
+        ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
+        organizationId: organizationId || '',
+        centerId: centerId || null,
+        source: 'PLATFORM_DEFAULT',
+        isSavedConfig: false,
+      };
+      return {
+        config: cfg,
+        source: 'PLATFORM_DEFAULT',
+        isSavedConfig: false,
+        tenantFallbackReason: null,
+      };
+    }
+
+    let tenantFallbackReason: 'SCHEMA_NOT_READY' | 'DATABASE_UNAVAILABLE' | null = null;
+
+    try {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const found = await this.queryActiveConfigFromDb(tenantDb, organizationId, centerId);
+      if (found) {
+        const cfg: DairyMeasurementConfigDTO = {
+          ...found,
+          source: 'ACTIVE_TENANT_CONFIG',
+          isSavedConfig: true,
+        };
+        return {
+          config: cfg,
+          source: 'ACTIVE_TENANT_CONFIG',
+          isSavedConfig: true,
+          tenantFallbackReason: null,
+        };
+      }
+    } catch (err: unknown) {
+      const kind = classifyMeasurementDbFailure(err);
+      if (kind === 'TENANT_UNAVAILABLE') {
+        tenantFallbackReason = 'DATABASE_UNAVAILABLE';
+      } else if (kind === 'SCHEMA_NOT_READY') {
+        tenantFallbackReason = 'SCHEMA_NOT_READY';
+        logger.warn(
+          { organizationId, centerId: centerId || null, pgCode: (err as any)?.code },
+          'Tenant dairy_measurement_configs schema missing; falling back to control-plane DB'
+        );
+      } else {
+        throwMeasurementDbError(kind, err, 'TENANT');
+      }
+    }
+
+    try {
+      const controlDb = tenantDbManager.getControlPlaneDb();
+      const cpFound = await this.queryActiveConfigFromDb(controlDb, organizationId, centerId);
+      if (cpFound) {
+        const cfg: DairyMeasurementConfigDTO = {
+          ...cpFound,
+          source: 'ACTIVE_CONTROL_PLANE_CONFIG',
+          isSavedConfig: true,
+        };
+        return {
+          config: cfg,
+          source: 'ACTIVE_CONTROL_PLANE_CONFIG',
+          isSavedConfig: true,
+          tenantFallbackReason,
+        };
+      }
+    } catch (err: unknown) {
+      const kind = classifyMeasurementDbFailure(err);
+      throwMeasurementDbError(kind, err, 'CONTROL_PLANE', {
+        missingInTenant: tenantFallbackReason === 'SCHEMA_NOT_READY',
+      });
+    }
+
+    const defaultCfg: DairyMeasurementConfigDTO = {
+      ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
+      organizationId,
+      centerId: centerId || null,
+      source: 'PLATFORM_DEFAULT',
+      isSavedConfig: false,
+    };
+    return {
+      config: defaultCfg,
+      source: 'PLATFORM_DEFAULT',
+      isSavedConfig: false,
+      tenantFallbackReason,
+    };
+  }
+
   /**
    * Resolves the active measurement & shift boundary config for a center (falling back to org-wide config,
    * control-plane config, then platform defaults).
@@ -62,76 +274,8 @@ export class DairyMeasurementConfigService {
     organizationId: string,
     centerId?: string | null
   ): Promise<DairyMeasurementConfigDTO> {
-    if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
-      return {
-        ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
-        organizationId: organizationId || '',
-        centerId: centerId || null,
-      };
-    }
-
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      if (centerId) {
-        const centerRes = await tenantDb.query(
-          `SELECT * FROM dairy_measurement_configs
-           WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
-           ORDER BY version_number DESC, updated_at DESC
-           LIMIT 1;`,
-          [organizationId, centerId]
-        );
-        if (centerRes.rows.length > 0) {
-          return mapRowToConfig(centerRes.rows[0], organizationId);
-        }
-      }
-
-      const orgRes = await tenantDb.query(
-        `SELECT * FROM dairy_measurement_configs
-         WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
-         ORDER BY version_number DESC, updated_at DESC
-         LIMIT 1;`,
-        [organizationId]
-      );
-      if (orgRes.rows.length > 0) {
-        return mapRowToConfig(orgRes.rows[0], organizationId);
-      }
-    } catch {
-      // Fall back to control-plane DB if tenant DB is not yet provisioned
-    }
-
-    try {
-      const controlDb = tenantDbManager.getControlPlaneDb();
-      if (centerId) {
-        const cRes = await controlDb.query(
-          `SELECT * FROM dairy_measurement_configs
-           WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
-           ORDER BY version_number DESC, updated_at DESC
-           LIMIT 1;`,
-          [organizationId, centerId]
-        );
-        if (cRes.rows.length > 0) {
-          return mapRowToConfig(cRes.rows[0], organizationId);
-        }
-      }
-      const oRes = await controlDb.query(
-        `SELECT * FROM dairy_measurement_configs
-         WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
-         ORDER BY version_number DESC, updated_at DESC
-         LIMIT 1;`,
-        [organizationId]
-      );
-      if (oRes.rows.length > 0) {
-        return mapRowToConfig(oRes.rows[0], organizationId);
-      }
-    } catch {
-      // Unmigrated fallback
-    }
-
-    return {
-      ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
-      organizationId,
-      centerId: centerId || null,
-    };
+    const result = await this.getActiveConfigWithDiagnostics(organizationId, centerId);
+    return result.config;
   }
 
   public async getConfigById(
@@ -142,16 +286,25 @@ export class DairyMeasurementConfigService {
       return null;
     }
     const cleanId = configId.trim();
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      const tRes = await tenantDb.query(
-        `SELECT * FROM dairy_measurement_configs
-         WHERE organization_id = $1 AND id = $2
-         LIMIT 1;`,
-        [organizationId, cleanId]
-      );
-      if (tRes.rows.length > 0) return mapRowToConfig(tRes.rows[0], organizationId);
-    } catch {}
+    if (!tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      try {
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const tRes = await tenantDb.query(
+          `SELECT * FROM dairy_measurement_configs
+           WHERE organization_id = $1 AND id = $2
+           LIMIT 1;`,
+          [organizationId, cleanId]
+        );
+        if (tRes.rows.length > 0) {
+          return { ...mapRowToConfig(tRes.rows[0], organizationId), source: 'ACTIVE_TENANT_CONFIG', isSavedConfig: true };
+        }
+      } catch (err: unknown) {
+        const kind = classifyMeasurementDbFailure(err);
+        if (kind !== 'TENANT_UNAVAILABLE' && kind !== 'SCHEMA_NOT_READY') {
+          throwMeasurementDbError(kind, err, 'TENANT');
+        }
+      }
+    }
     try {
       const controlDb = tenantDbManager.getControlPlaneDb();
       const cRes = await controlDb.query(
@@ -160,8 +313,13 @@ export class DairyMeasurementConfigService {
          LIMIT 1;`,
         [organizationId, cleanId]
       );
-      if (cRes.rows.length > 0) return mapRowToConfig(cRes.rows[0], organizationId);
-    } catch {}
+      if (cRes.rows.length > 0) {
+        return { ...mapRowToConfig(cRes.rows[0], organizationId), source: 'ACTIVE_CONTROL_PLANE_CONFIG', isSavedConfig: true };
+      }
+    } catch (err: unknown) {
+      const kind = classifyMeasurementDbFailure(err);
+      throwMeasurementDbError(kind, err, 'CONTROL_PLANE');
+    }
     return null;
   }
 
@@ -173,25 +331,36 @@ export class DairyMeasurementConfigService {
     if (!organizationId || !Number.isInteger(versionNumber) || versionNumber < 1) {
       return null;
     }
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      if (centerId) {
-        const cRes = await tenantDb.query(
+    if (!tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      try {
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        if (centerId) {
+          const cRes = await tenantDb.query(
+            `SELECT * FROM dairy_measurement_configs
+             WHERE organization_id = $1 AND center_id = $2 AND version_number = $3
+             LIMIT 1;`,
+            [organizationId, centerId, versionNumber]
+          );
+          if (cRes.rows.length > 0) {
+            return { ...mapRowToConfig(cRes.rows[0], organizationId), source: 'ACTIVE_TENANT_CONFIG', isSavedConfig: true };
+          }
+        }
+        const oRes = await tenantDb.query(
           `SELECT * FROM dairy_measurement_configs
-           WHERE organization_id = $1 AND center_id = $2 AND version_number = $3
+           WHERE organization_id = $1 AND center_id IS NULL AND version_number = $2
            LIMIT 1;`,
-          [organizationId, centerId, versionNumber]
+          [organizationId, versionNumber]
         );
-        if (cRes.rows.length > 0) return mapRowToConfig(cRes.rows[0], organizationId);
+        if (oRes.rows.length > 0) {
+          return { ...mapRowToConfig(oRes.rows[0], organizationId), source: 'ACTIVE_TENANT_CONFIG', isSavedConfig: true };
+        }
+      } catch (err: unknown) {
+        const kind = classifyMeasurementDbFailure(err);
+        if (kind !== 'TENANT_UNAVAILABLE' && kind !== 'SCHEMA_NOT_READY') {
+          throwMeasurementDbError(kind, err, 'TENANT');
+        }
       }
-      const oRes = await tenantDb.query(
-        `SELECT * FROM dairy_measurement_configs
-         WHERE organization_id = $1 AND center_id IS NULL AND version_number = $2
-         LIMIT 1;`,
-        [organizationId, versionNumber]
-      );
-      if (oRes.rows.length > 0) return mapRowToConfig(oRes.rows[0], organizationId);
-    } catch {}
+    }
     try {
       const controlDb = tenantDbManager.getControlPlaneDb();
       if (centerId) {
@@ -201,7 +370,9 @@ export class DairyMeasurementConfigService {
            LIMIT 1;`,
           [organizationId, centerId, versionNumber]
         );
-        if (ccRes.rows.length > 0) return mapRowToConfig(ccRes.rows[0], organizationId);
+        if (ccRes.rows.length > 0) {
+          return { ...mapRowToConfig(ccRes.rows[0], organizationId), source: 'ACTIVE_CONTROL_PLANE_CONFIG', isSavedConfig: true };
+        }
       }
       const coRes = await controlDb.query(
         `SELECT * FROM dairy_measurement_configs
@@ -209,8 +380,13 @@ export class DairyMeasurementConfigService {
          LIMIT 1;`,
         [organizationId, versionNumber]
       );
-      if (coRes.rows.length > 0) return mapRowToConfig(coRes.rows[0], organizationId);
-    } catch {}
+      if (coRes.rows.length > 0) {
+        return { ...mapRowToConfig(coRes.rows[0], organizationId), source: 'ACTIVE_CONTROL_PLANE_CONFIG', isSavedConfig: true };
+      }
+    } catch (err: unknown) {
+      const kind = classifyMeasurementDbFailure(err);
+      throwMeasurementDbError(kind, err, 'CONTROL_PLANE');
+    }
     return null;
   }
 
@@ -226,21 +402,46 @@ export class DairyMeasurementConfigService {
     }
     sql += ` ORDER BY version_number DESC, created_at DESC LIMIT 50;`;
 
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      const res = await tenantDb.query(sql, params);
-      if (res.rows.length > 0) {
-        return res.rows.map((r: any) => mapRowToConfig(r, organizationId));
-      }
-    } catch (err: any) {
-      if (!(err instanceof TenantDatabaseUnavailableError)) {
-        throw err;
+    let missingInTenant = false;
+    if (!tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      try {
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const res = await tenantDb.query(sql, params);
+        if (res.rows.length > 0) {
+          return res.rows.map((r: any) => ({
+            ...mapRowToConfig(r, organizationId),
+            source: 'ACTIVE_TENANT_CONFIG' as const,
+            isSavedConfig: true,
+          }));
+        }
+      } catch (err: unknown) {
+        const kind = classifyMeasurementDbFailure(err);
+        if (kind === 'TENANT_UNAVAILABLE') {
+          // Expected fallback to control-plane when tenant DB is unavailable/unmapped
+        } else if (kind === 'SCHEMA_NOT_READY') {
+          missingInTenant = true;
+          logger.warn(
+            { organizationId, centerId: centerId || null, pgCode: (err as any)?.code },
+            'Tenant dairy_measurement_configs schema missing during history lookup; falling back to control-plane DB'
+          );
+        } else {
+          throwMeasurementDbError(kind, err, 'TENANT');
+        }
       }
     }
 
-    const controlDb = tenantDbManager.getControlPlaneDb();
-    const cpRes = await controlDb.query(sql, params);
-    return cpRes.rows.map((r: any) => mapRowToConfig(r, organizationId));
+    try {
+      const controlDb = tenantDbManager.getControlPlaneDb();
+      const cpRes = await controlDb.query(sql, params);
+      return cpRes.rows.map((r: any) => ({
+        ...mapRowToConfig(r, organizationId),
+        source: 'ACTIVE_CONTROL_PLANE_CONFIG' as const,
+        isSavedConfig: true,
+      }));
+    } catch (err: unknown) {
+      const kind = classifyMeasurementDbFailure(err);
+      throwMeasurementDbError(kind, err, 'CONTROL_PLANE', { missingInTenant });
+    }
   }
 
   public buildValidatedCandidate(params: {
@@ -428,14 +629,29 @@ export class DairyMeasurementConfigService {
     const candidate = this.buildValidatedCandidate(params);
 
     let savedConfig: DairyMeasurementConfigDTO | null = null;
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-      savedConfig = await tenantDb.withTransaction((tx) =>
-        this.persistConfigInTransaction(tx, candidate, { updatedBy: params.updatedBy, isControlPlane: false })
-      );
-    } catch (err: any) {
-      if (!(err instanceof TenantDatabaseUnavailableError)) {
-        throw err;
+    let missingInTenant = false;
+    if (!tenantDbManager.isPlatformFederationDairy(params.organizationId)) {
+      try {
+        const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
+        const persisted = await tenantDb.withTransaction((tx) =>
+          this.persistConfigInTransaction(tx, candidate, { updatedBy: params.updatedBy, isControlPlane: false })
+        );
+        if (persisted) {
+          savedConfig = { ...persisted, source: 'ACTIVE_TENANT_CONFIG', isSavedConfig: true };
+        }
+      } catch (err: unknown) {
+        const kind = classifyMeasurementDbFailure(err);
+        if (kind === 'TENANT_UNAVAILABLE') {
+          // Fall back to control-plane DB
+        } else if (kind === 'SCHEMA_NOT_READY') {
+          missingInTenant = true;
+          logger.warn(
+            { organizationId: params.organizationId, centerId: params.centerId || null, pgCode: (err as any)?.code },
+            'Tenant dairy_measurement_configs schema missing during upsert; falling back to control-plane DB'
+          );
+        } else {
+          throwMeasurementDbError(kind, err, 'TENANT');
+        }
       }
     }
 
@@ -444,9 +660,14 @@ export class DairyMeasurementConfigService {
       const cpSaved = await controlDb.withTransaction((tx) =>
         this.persistConfigInTransaction(tx, candidate, { updatedBy: params.updatedBy, isControlPlane: true })
       );
-      if (!savedConfig && cpSaved) savedConfig = cpSaved;
-    } catch (cpErr: any) {
-      if (!savedConfig) throw cpErr;
+      if (!savedConfig && cpSaved) {
+        savedConfig = { ...cpSaved, source: 'ACTIVE_CONTROL_PLANE_CONFIG', isSavedConfig: true };
+      }
+    } catch (cpErr: unknown) {
+      if (!savedConfig) {
+        const kind = classifyMeasurementDbFailure(cpErr);
+        throwMeasurementDbError(kind, cpErr, 'CONTROL_PLANE', { missingInTenant });
+      }
     }
 
     if (!savedConfig) {

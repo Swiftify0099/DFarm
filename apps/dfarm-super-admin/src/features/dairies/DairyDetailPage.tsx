@@ -144,7 +144,7 @@ export const DairyDetailPage: React.FC = () => {
     degreeUsedForRate: false,
   })
 
-  const { data: mcConfigResp } = useQuery({
+  const { data: mcConfigResp, error: mcConfigError } = useQuery({
     queryKey: ['dairyMeasurementConfig', dairy?.id],
     queryFn: () => apiClient.getDairyMeasurementConfig(dairy!.id),
     enabled: !!dairy?.id,
@@ -998,16 +998,31 @@ export const DairyDetailPage: React.FC = () => {
             </div>
 
             <div className="p-3.5 rounded-2xl bg-[#FFF8F2] border border-[#FFE9DC] space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-bold text-[#211B18] block">
                     Versioned Measurement &amp; Rate Matching (v{mcConfigResp?.activeConfig?.versionNumber || 1})
                   </span>
                   <span className="text-[11px] text-[#817A75]">
                     Degree Unit: CLR Lactometer • Rate Mode: {mcForm.degreeUsedForRate ? 'FAT_SNF_DEGREE' : mcForm.snfUsedForRate ? 'FAT_SNF' : 'FAT_ONLY'}
+                    {mcConfigResp?.history ? ` • History: ${mcConfigResp.history.length} version(s)` : ''}
                   </span>
                 </div>
+                {mcConfigResp?.source && (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white border border-[#F1E7E0] text-[#817A75]">
+                    {mcConfigResp.source === 'PLATFORM_DEFAULT'
+                      ? 'Unsaved Platform Default'
+                      : mcConfigResp.source === 'ACTIVE_CONTROL_PLANE_CONFIG'
+                      ? 'Control-Plane Config'
+                      : 'Tenant Config'}
+                  </span>
+                )}
               </div>
+              {mcConfigError && (
+                <div role="alert" className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px]">
+                  {(mcConfigError as Error).message || 'Failed to load measurement configuration.'}
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
                   <strong>Fat %</strong>

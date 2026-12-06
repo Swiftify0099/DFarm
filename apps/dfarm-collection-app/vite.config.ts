@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin, type ResolvedConfig } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type ResolvedConfig, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -240,50 +240,84 @@ const localReactDomDir = path.resolve(__dirname, './node_modules/react-dom')
 const resolvedReactDomDir = fs.existsSync(rootReactDomDir) ? rootReactDomDir : localReactDomDir
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [onnxWasmMiddlewarePlugin(), dfarmPwaPlugin(), react(), tailwindcss()],
-  define: {
-    __DFARM_APP_VERSION__: JSON.stringify(DFARM_BUILD_META.appVersion),
-    __DFARM_BUILD_VERSION__: JSON.stringify(DFARM_BUILD_META.buildVersion),
-    __DFARM_BUILD_TIMESTAMP__: JSON.stringify(DFARM_BUILD_META.buildTimestamp),
-    __DFARM_GIT_SHA__: JSON.stringify(DFARM_BUILD_META.gitSha),
-    __DFARM_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.indexedDbSchemaVersion),
-    __DFARM_KEYSTORE_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.keystoreSchemaVersion),
-  },
-  assetsInclude: ['**/*.onnx'],
-  server: {
-    port: 5175,
-    headers: {
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Cross-Origin-Embedder-Policy': 'require-corp',
+export default defineConfig(({ mode }) => {
+  const rootEnv = loadEnv(mode, path.resolve(__dirname, '../../'), '')
+  const localEnv = loadEnv(mode, __dirname, '')
+  const proxyTarget = (
+    localEnv.VITE_API_PROXY_TARGET ||
+    rootEnv.VITE_API_PROXY_TARGET ||
+    'https://dfarm-backend.onrender.com'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
+  const apiProxyConfig: ProxyOptions = {
+    target: proxyTarget,
+    changeOrigin: true,
+    secure: proxyTarget.startsWith('https://'),
+    timeout: 60000,
+    proxyTimeout: 60000,
+    configure: (proxy) => {
+      proxy.on('error', (err, req, res) => {
+        const code = (err as NodeJS.ErrnoException)?.code || err.message
+        console.warn(`[vite-proxy] ${req?.method || 'REQ'} ${req?.url || ''} -> ${proxyTarget} failed (${code})`)
+        if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded) {
+          res.writeHead(502, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              success: false,
+              error: {
+                code: 'PROXY_UPSTREAM_UNAVAILABLE',
+                message: `Upstream API (${proxyTarget}) closed or reset the connection (${code}). If using Render Free Tier, the backend may be waking up or restarting — please retry.`,
+              },
+            })
+          )
+        }
+      })
     },
-    proxy: {
-      '/api': {
-        target: 'https://dfarm-backend.onrender.com',
-        changeOrigin: true,
-        secure: true,
+  }
+
+  return {
+    plugins: [onnxWasmMiddlewarePlugin(), dfarmPwaPlugin(), react(), tailwindcss()],
+    define: {
+      __DFARM_APP_VERSION__: JSON.stringify(DFARM_BUILD_META.appVersion),
+      __DFARM_BUILD_VERSION__: JSON.stringify(DFARM_BUILD_META.buildVersion),
+      __DFARM_BUILD_TIMESTAMP__: JSON.stringify(DFARM_BUILD_META.buildTimestamp),
+      __DFARM_GIT_SHA__: JSON.stringify(DFARM_BUILD_META.gitSha),
+      __DFARM_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.indexedDbSchemaVersion),
+      __DFARM_KEYSTORE_SCHEMA_VERSION__: JSON.stringify(DFARM_BUILD_META.keystoreSchemaVersion),
+    },
+    assetsInclude: ['**/*.onnx'],
+    server: {
+      port: 5175,
+      headers: {
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+      },
+      proxy: {
+        '/api': apiProxyConfig,
       },
     },
-  },
-  resolve: {
-    alias: [
-      { find: '@', replacement: path.resolve(__dirname, './src') },
-      { find: /^react$/, replacement: resolvedReactDir },
-      { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
-      { find: /^react-dom$/, replacement: resolvedReactDomDir },
-      { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
-    ],
-    // Force a single React instance across the monorepo.
-    dedupe: ['react', 'react-dom', 'react-dom/client'],
-  },
-  optimizeDeps: {
-    include: [
-      'react',
-      'react-dom',
-      'react-dom/client',
-      '@tanstack/react-query',
-      'react-router-dom',
-    ],
-    force: false,
-  },
+    resolve: {
+      alias: [
+        { find: '@', replacement: path.resolve(__dirname, './src') },
+        { find: /^react$/, replacement: resolvedReactDir },
+        { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
+        { find: /^react-dom$/, replacement: resolvedReactDomDir },
+        { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
+      ],
+      // Force a single React instance across the monorepo.
+      dedupe: ['react', 'react-dom', 'react-dom/client'],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        '@tanstack/react-query',
+        'react-router-dom',
+      ],
+      force: false,
+    },
+  }
 })

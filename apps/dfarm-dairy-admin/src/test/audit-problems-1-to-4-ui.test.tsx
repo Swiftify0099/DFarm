@@ -142,11 +142,12 @@ describe('Dairy Admin Audit Problems 1-4 UI Tests', () => {
 
     renderWithProviders(<RateChartManagement />)
 
-    // Verify all 3 modes are exposed clearly
+    // Verify all 4 modes are exposed clearly
     await waitFor(() => {
       expect(screen.getAllByText(/A\. Existing Rate Charts/i).length).toBeGreaterThan(0)
       expect(screen.getAllByText(/B\. Manual Matrix Editor/i).length).toBeGreaterThan(0)
       expect(screen.getAllByText(/C\. Vision OCR Import/i).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(/D\. Automatic Rate Chart Builder/i).length).toBeGreaterThan(0)
     })
 
     // Persisted rate chart shows View Matrix -> clicking loads real DB cells (46.80)
@@ -165,6 +166,77 @@ describe('Dairy Admin Audit Problems 1-4 UI Tests', () => {
       expect(screen.getByRole('button', { name: /Save as Draft Version/i })).toBeTruthy()
     })
     expect(createDraftSpy).not.toHaveBeenCalled()
+  })
+
+  it('P1-Auto: RateChartManagement Automatic Rate Chart Builder generates cells and creates draft/published chart', async () => {
+    vi.spyOn(api.centers, 'getAll').mockResolvedValue([])
+    vi.spyOn(api.measurementConfig, 'get').mockResolvedValue({
+      id: 'mc-1',
+      organizationId: mockUser.dairyId,
+      centerId: null,
+      versionNumber: 1,
+      isActive: true,
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: true,
+      snfUsedForRate: true,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+      degreeUnit: 'CLR',
+      pricingAxesMode: 'FAT_SNF',
+      morningShiftStartHour: 4,
+      morningShiftEndHour: 15,
+    } as any)
+
+    vi.spyOn(api.rateCharts, 'getAllWithMeta').mockResolvedValue({
+      charts: [],
+      meta: { canSelfApprove: true, otherCheckersCount: 0 },
+    } as any)
+
+    const createDraftSpy = vi.spyOn(api.rateCharts, 'createDraftVersion').mockResolvedValue({
+      data: { chartId: 'rc-auto', versionId: 'ver-auto', versionNumber: 1 },
+    } as any)
+    const submitSpy = vi.spyOn(api.rateCharts, 'submitVersion').mockResolvedValue({ success: true } as any)
+    const approveSpy = vi.spyOn(api.rateCharts, 'approveVersion').mockResolvedValue({ success: true } as any)
+    const activateSpy = vi.spyOn(api.rateCharts, 'activateVersion').mockResolvedValue({ success: true } as any)
+
+    renderWithProviders(<RateChartManagement />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /D\. Automatic Rate Chart Builder/i })).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /D\. Automatic Rate Chart Builder/i }))
+
+    // Cow default preset (6 Fat x 5 SNF = 30 cells) should render live preview immediately
+    await waitFor(() => {
+      expect(screen.getByText(/30 cells generated/i)).toBeTruthy()
+      expect(screen.getByText(/₹36\.00/)).toBeTruthy()
+    })
+
+    // Switch to Buffalo preset (9 Fat x 6 SNF = 54 cells, base ₹54.00/L)
+    fireEvent.click(screen.getByRole('button', { name: /Load Buffalo Preset/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/54 cells generated/i)).toBeTruthy()
+      expect(screen.getByText(/₹54\.00/)).toBeTruthy()
+    })
+
+    // Auto-Create & Publish Live
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Create & Publish Live/i }))
+    await waitFor(() => {
+      expect(createDraftSpy).toHaveBeenCalledTimes(1)
+      expect(submitSpy).toHaveBeenCalledWith('ver-auto')
+      expect(approveSpy).toHaveBeenCalledWith('ver-auto')
+      expect(activateSpy).toHaveBeenCalledWith('ver-auto', 'Ramesh Patel')
+    })
+    const [payload] = createDraftSpy.mock.calls[0]
+    expect(payload.milkCategory).toBe('BUFFALO')
+    expect(payload.pricingType).toBe('GRID')
+    expect(payload.cells?.length).toBe(54)
   })
 
   it('P4: BillingManagement renders separated billStatus & paymentStatus with Paid/Remaining amounts', async () => {

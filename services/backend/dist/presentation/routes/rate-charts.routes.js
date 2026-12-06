@@ -22,6 +22,33 @@ const getStrictRateTenantDb = async (organizationId) => {
     }
     return tenantDbManager.getStrictTenantDb(organizationId);
 };
+async function getRateSchemaCapabilities(queryFn) {
+    try {
+        const res = await queryFn.query(`SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_name IN ('rate_charts', 'rate_chart_versions', 'rate_chart_cells')
+         AND column_name IN ('axes_mode', 'degree_min', 'ocr_source_metadata', 'degree_percentage', 'status');`);
+        const cols = new Set((res.rows || []).map((r) => `${r.table_name}.${r.column_name}`));
+        return {
+            hasChartAxesMode: cols.has('rate_charts.axes_mode'),
+            hasVersionAxesMode: cols.has('rate_chart_versions.axes_mode'),
+            hasVersionDegreeBounds: cols.has('rate_chart_versions.degree_min'),
+            hasVersionOcrMetadata: cols.has('rate_chart_versions.ocr_source_metadata'),
+            hasCellDegreePercentage: cols.has('rate_chart_cells.degree_percentage'),
+            hasVersionStatus: cols.has('rate_chart_versions.status'),
+        };
+    }
+    catch {
+        return {
+            hasChartAxesMode: true,
+            hasVersionAxesMode: true,
+            hasVersionDegreeBounds: true,
+            hasVersionOcrMetadata: true,
+            hasCellDegreePercentage: true,
+            hasVersionStatus: true,
+        };
+    }
+}
 async function batchInsertRateCells(queryFn, versionId, cells, replaceExisting = false) {
     if (cells.length === 0)
         return;
@@ -38,38 +65,34 @@ async function batchInsertRateCells(queryFn, versionId, cells, replaceExisting =
     if (replaceExisting) {
         await queryFn.query(`DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;`, [versionId]);
     }
+    const schemaCaps = await getRateSchemaCapabilities(queryFn);
     const CHUNK_SIZE = 200;
     for (let i = 0; i < uniqueCells.length; i += CHUNK_SIZE) {
         const chunk = uniqueCells.slice(i, i + CHUNK_SIZE);
-        const params = [versionId];
-        const placeholders = [];
-        for (const c of chunk) {
-            const fIdx = params.push(c.fat);
-            const sIdx = params.push(c.snf);
-            const dIdx = params.push(c.degree);
-            const rIdx = params.push(c.rate);
-            placeholders.push(`($1, $${fIdx}, $${sIdx}, $${dIdx}, $${rIdx})`);
-        }
-        try {
+        if (schemaCaps.hasCellDegreePercentage) {
+            const params = [versionId];
+            const placeholders = [];
+            for (const c of chunk) {
+                const fIdx = params.push(c.fat);
+                const sIdx = params.push(c.snf);
+                const dIdx = params.push(c.degree);
+                const rIdx = params.push(c.rate);
+                placeholders.push(`($1, $${fIdx}, $${sIdx}, $${dIdx}, $${rIdx})`);
+            }
             await queryFn.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit)
          VALUES ${placeholders.join(', ')};`, params);
         }
-        catch (colErr) {
-            if (isMissingSchemaError(colErr)) {
-                const legacyParams = [versionId];
-                const legacyPlaceholders = [];
-                for (const c of chunk) {
-                    const fIdx = legacyParams.push(c.fat);
-                    const sIdx = legacyParams.push(c.snf ?? 0);
-                    const rIdx = legacyParams.push(c.rate);
-                    legacyPlaceholders.push(`($1, $${fIdx}, $${sIdx}, $${rIdx})`);
-                }
-                await queryFn.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-           VALUES ${legacyPlaceholders.join(', ')};`, legacyParams);
+        else {
+            const legacyParams = [versionId];
+            const legacyPlaceholders = [];
+            for (const c of chunk) {
+                const fIdx = legacyParams.push(c.fat);
+                const sIdx = legacyParams.push(c.snf ?? 0);
+                const rIdx = legacyParams.push(c.rate);
+                legacyPlaceholders.push(`($1, $${fIdx}, $${sIdx}, $${rIdx})`);
             }
-            else {
-                throw colErr;
-            }
+            await queryFn.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
+         VALUES ${legacyPlaceholders.join(', ')};`, legacyParams);
         }
     }
 }
@@ -343,19 +366,42 @@ router.get('/versions/:versionId/cells', authenticate, authorizePermission('VIEW
             return;
         const versionId = String(req.params.versionId || '').trim();
         const client = await getStrictRateTenantDb(organizationId);
-        const verRes = await client.query(`SELECT rcv.id, COALESCE(rcv.axes_mode, rc.axes_mode, 'FAT_SNF') AS axes_mode, rc.milk_category
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1 AND rc.organization_id = $2
-         LIMIT 1;`, [versionId, organizationId]);
+        let verRes;
+        try {
+            verRes = await client.query(`SELECT rcv.id, COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [versionId, organizationId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            verRes = await client.query(`SELECT rcv.id, COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [versionId, organizationId]);
+        }
         if (verRes.rows.length === 0) {
             res.status(404).json({ success: false, error: 'Rate chart version not found.' });
             return;
         }
-        const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
-         FROM rate_chart_cells
-         WHERE rate_chart_version_id = $1
-         ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`, [versionId]);
+        let cellsRes;
+        try {
+            cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+           FROM rate_chart_cells
+           WHERE rate_chart_version_id = $1
+           ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`, [versionId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, NULL::numeric AS degree_percentage, rate_per_unit
+           FROM rate_chart_cells
+           WHERE rate_chart_version_id = $1
+           ORDER BY fat_percentage ASC, snf_percentage ASC;`, [versionId]);
+        }
         res.json({
             success: true,
             data: {
@@ -625,6 +671,7 @@ router.post('/draft', authenticate, authorizePermission('CREATE_RATE_CHART', 'ra
             ? getTimeZoneDayBounds(effDateStr, tz).startUtcIso
             : effDateStr;
         const created = await client.withTransaction(async (tx) => {
+            const schemaCaps = await getRateSchemaCapabilities(tx);
             const existingChart = await tx.query(targetCenterId
                 ? `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id = $3 LIMIT 1;`
                 : `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NULL LIMIT 1;`, targetCenterId ? [organizationId, milkCategory, targetCenterId] : [organizationId, milkCategory]);
@@ -634,17 +681,15 @@ router.post('/draft', authenticate, authorizePermission('CREATE_RATE_CHART', 'ra
                 // Do NOT overwrite an active chart's live pricing_type while saving a DRAFT version!
             }
             else {
-                const inserted = await tx.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, axes_mode, is_active)
-             VALUES ($1, $2, $3, $4, $5, $6, FALSE) RETURNING id;`, [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType, axesMode]).catch(async (err) => {
-                    if (!isMissingSchemaError(err))
-                        throw err;
-                    return tx.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-               VALUES ($1, $2, $3, $4, $5, FALSE) RETURNING id;`, [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType]);
-                });
+                const inserted = schemaCaps.hasChartAxesMode
+                    ? await tx.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, axes_mode, is_active)
+                 VALUES ($1, $2, $3, $4, $5, $6, FALSE) RETURNING id;`, [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType, axesMode])
+                    : await tx.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
+                 VALUES ($1, $2, $3, $4, $5, FALSE) RETURNING id;`, [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType]);
                 chartId = inserted.rows[0].id;
             }
             let versionRes;
-            try {
+            if (schemaCaps.hasVersionAxesMode && schemaCaps.hasVersionDegreeBounds && schemaCaps.hasVersionOcrMetadata && schemaCaps.hasVersionStatus) {
                 versionRes = await tx.query(`INSERT INTO rate_chart_versions (
                rate_chart_id, version_number, base_rate, base_fat, base_snf,
                fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, axes_mode, ocr_source_metadata,
@@ -673,21 +718,41 @@ router.post('/draft', authenticate, authorizePermission('CREATE_RATE_CHART', 'ra
                     changeNotes || null,
                 ]);
             }
-            catch (colErr) {
-                if (colErr?.code === '42703' || String(colErr?.message || '').includes('does not exist')) {
-                    versionRes = await tx.query(`INSERT INTO rate_chart_versions (
-                 rate_chart_id, version_number, base_rate, base_fat, base_snf, formula_definition, effective_from, is_approved
-               )
-               VALUES (
-                 $1,
-                 (SELECT COALESCE(MAX(version_number), 0) + 1 FROM rate_chart_versions WHERE rate_chart_id = $1),
-                 $2, $3, $4, $5::jsonb, $6::timestamptz, FALSE
-               )
-               RETURNING id, version_number;`, [chartId, baseRate, fat, snf ?? 0, formulaJson, effectiveFromVal]);
-                }
-                else {
-                    throw colErr;
-                }
+            else if (schemaCaps.hasVersionStatus) {
+                versionRes = await tx.query(`INSERT INTO rate_chart_versions (
+               rate_chart_id, version_number, base_rate, base_fat, base_snf,
+               fat_min, fat_max, snf_min, snf_max,
+               formula_definition, effective_from, notes, is_approved, status
+             )
+             VALUES (
+               $1,
+               (SELECT COALESCE(MAX(version_number), 0) + 1 FROM rate_chart_versions WHERE rate_chart_id = $1),
+               $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::timestamptz, $11, FALSE, 'DRAFT'
+             )
+             RETURNING id, version_number;`, [
+                    chartId,
+                    baseRate,
+                    fat,
+                    snf ?? 0,
+                    minFat,
+                    maxFat,
+                    minSnf,
+                    maxSnf,
+                    formulaJson,
+                    effectiveFromVal,
+                    changeNotes || null,
+                ]);
+            }
+            else {
+                versionRes = await tx.query(`INSERT INTO rate_chart_versions (
+               rate_chart_id, version_number, base_rate, base_fat, base_snf, formula_definition, effective_from, is_approved
+             )
+             VALUES (
+               $1,
+               (SELECT COALESCE(MAX(version_number), 0) + 1 FROM rate_chart_versions WHERE rate_chart_id = $1),
+               $2, $3, $4, $5::jsonb, $6::timestamptz, FALSE
+             )
+             RETURNING id, version_number;`, [chartId, baseRate, fat, snf ?? 0, formulaJson, effectiveFromVal]);
             }
             const versionId = versionRes.rows[0].id;
             const versionNum = versionRes.rows[0].version_number;
@@ -698,14 +763,29 @@ router.post('/draft', authenticate, authorizePermission('CREATE_RATE_CHART', 'ra
                 // Persist deterministic grid cells ONLY in Formula mode (NEVER silently auto-generate in Manual Matrix mode)
                 const safeFatStep = formulaMeta.fatStep;
                 const safeSnfStep = formulaMeta.snfStep;
+                const safeDegStep = formulaMeta.degreeStep;
                 const generatedCells = [];
                 const effFatFactor = formulaMeta.fatFactor ?? 4.2;
                 const effSnfFactor = formulaMeta.snfFactor ?? 0;
+                const effDegreeFactor = formulaMeta.degreeFactor ?? 0;
                 if (axesMode === 'FAT_ONLY') {
                     for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
                         const rf = roundHalfUp(f, 1);
                         const computed = roundHalfUp(Math.max(1, baseRate + (rf - fat) * effFatFactor), 2);
                         generatedCells.push({ fat: rf, snf: null, degree: null, rate: computed });
+                    }
+                }
+                else if (axesMode === 'FAT_SNF_DEGREE' && minDegree !== null && maxDegree !== null && maxDegree >= minDegree) {
+                    for (let d = minDegree; d <= maxDegree + 0.001 && generatedCells.length < 5000; d += safeDegStep) {
+                        const rd = roundHalfUp(d, 1);
+                        for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
+                            const rf = roundHalfUp(f, 1);
+                            for (let s = minSnf; s <= maxSnf + 0.001 && generatedCells.length < 5000; s += safeSnfStep) {
+                                const rs = roundHalfUp(s, 1);
+                                const computed = roundHalfUp(Math.max(1, baseRate + (rf - fat) * effFatFactor + (rs - (snf ?? rs)) * effSnfFactor + (rd - (degree ?? rd)) * effDegreeFactor), 2);
+                                generatedCells.push({ fat: rf, snf: rs, degree: rd, rate: computed });
+                            }
+                        }
                     }
                 }
                 else {
@@ -763,12 +843,26 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
             return;
         const versionId = String(req.params.versionId || '').trim();
         const client = await getStrictRateTenantDb(organizationId);
-        const existing = await client.query(`SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.is_approved, rcv.base_rate, rcv.base_fat, rcv.base_snf,
-                COALESCE(rcv.axes_mode, rc.axes_mode, 'FAT_SNF') AS axes_mode, rc.milk_category, rcv.formula_definition
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1 AND rc.organization_id = $2
-         LIMIT 1;`, [versionId, organizationId]);
+        let existing;
+        try {
+            existing = await client.query(`SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.is_approved, rcv.base_rate, rcv.base_fat, rcv.base_snf,
+                  COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category, rcv.formula_definition
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [versionId, organizationId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            existing = await client.query(`SELECT rcv.id, rcv.rate_chart_id, CASE WHEN COALESCE(rcv.is_approved, FALSE) THEN 'APPROVED' ELSE 'DRAFT' END AS status,
+                  rcv.is_approved, rcv.base_rate, rcv.base_fat, rcv.base_snf,
+                  COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category, rcv.formula_definition
+           FROM rate_chart_versions rcv
+           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+           WHERE rcv.id = $1 AND rc.organization_id = $2
+           LIMIT 1;`, [versionId, organizationId]);
+        }
         if (existing.rows.length === 0) {
             res.status(404).json({ success: false, error: 'Rate chart draft version not found.' });
             return;
@@ -896,7 +990,8 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                 : body.effectiveDate.trim())
             : null;
         await client.withTransaction(async (tx) => {
-            try {
+            const schemaCaps = await getRateSchemaCapabilities(tx);
+            if (schemaCaps.hasVersionAxesMode && schemaCaps.hasVersionDegreeBounds && schemaCaps.hasVersionStatus) {
                 await tx.query(`UPDATE rate_chart_versions
              SET base_rate = $2,
                  base_fat = $3,
@@ -929,9 +1024,7 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                     nextEffectiveFrom,
                 ]);
             }
-            catch (err) {
-                if (!isMissingSchemaError(err))
-                    throw err;
+            else {
                 await tx.query(`UPDATE rate_chart_versions
              SET base_rate = $2,
                  base_fat = $3,
@@ -1187,6 +1280,7 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
             if (currentStatus !== 'APPROVED' && !versionRow.is_approved) {
                 return { approvalRequired: true, currentStatus };
             }
+            const schemaCaps = await getRateSchemaCapabilities(tx);
             // Update pricing_type & axes_mode cleanly from version/formula metadata when activating
             const formula = versionRow.formula_definition;
             const desiredPricingType = formula?.pricingType ||
@@ -1197,8 +1291,8 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
                 await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
             }
             const desiredAxesMode = versionRow.axes_mode || formula?.axesMode || null;
-            if (desiredAxesMode) {
-                await tx.query(`UPDATE rate_charts SET axes_mode = $2 WHERE id = $1;`, [targetChartId, desiredAxesMode]).catch(() => { });
+            if (desiredAxesMode && schemaCaps.hasChartAxesMode) {
+                await tx.query(`UPDATE rate_charts SET axes_mode = $2 WHERE id = $1;`, [targetChartId, desiredAxesMode]);
             }
             if (formula?.versionTitle && String(formula.versionTitle).trim()) {
                 await tx.query(`UPDATE rate_charts SET name = $2 WHERE id = $1;`, [targetChartId, String(formula.versionTitle).trim()]);

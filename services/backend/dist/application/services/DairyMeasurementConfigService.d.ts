@@ -1,5 +1,19 @@
-import { DairyMeasurementConfigDTO } from '@dfarm/shared-types';
+import { DairyMeasurementConfigDTO, MeasurementConfigSource } from '@dfarm/shared-types';
+export interface ActiveMeasurementConfigDiagnostics {
+    config: DairyMeasurementConfigDTO;
+    source: MeasurementConfigSource;
+    isSavedConfig: boolean;
+    tenantFallbackReason: 'SCHEMA_NOT_READY' | 'DATABASE_UNAVAILABLE' | null;
+}
 export declare class DairyMeasurementConfigService {
+    private queryActiveConfigFromDb;
+    /**
+     * Resolves the active measurement & shift boundary config with explicit source diagnostics.
+     * Differentiates ACTIVE_TENANT_CONFIG, ACTIVE_CONTROL_PLANE_CONFIG, PLATFORM_DEFAULT,
+     * SCHEMA_NOT_READY (via 503 MEASUREMENT_CONFIG_SCHEMA_NOT_READY), and
+     * DATABASE_UNAVAILABLE / permission errors (via 503/403 AppError).
+     */
+    getActiveConfigWithDiagnostics(organizationId: string, centerId?: string | null): Promise<ActiveMeasurementConfigDiagnostics>;
     /**
      * Resolves the active measurement & shift boundary config for a center (falling back to org-wide config,
      * control-plane config, then platform defaults).

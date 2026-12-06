@@ -30,6 +30,14 @@ export function registerPgMemSqlFunctions(db: any): void {
       return src.split(needle).join(String(replacement));
     },
   });
+  for (const fnName of ['trim', 'btrim']) {
+    db.public.registerFunction({
+      name: fnName,
+      args: [textType],
+      returns: textType,
+      implementation: (str: string | null) => (str == null ? null : String(str).trim()),
+    });
+  }
 }
 
 export class PostgresDatabase {

@@ -3,6 +3,7 @@ import { DomainError, DomainValidationError } from '../../domain/errors/index.js
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
 import { formatDateInTimeZone } from '@dfarm/shared-types';
 import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
+import { isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 export class PostgresRateChartRepository {
     async getStrictDb(organizationId) {
         const trimmedOrgId = organizationId?.trim() || '';
@@ -23,7 +24,7 @@ export class PostgresRateChartRepository {
         const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(cleanBusinessDate, tz);
         const endParamIdx = hasCenter ? 4 : 3;
         const startParamIdx = hasCenter ? 5 : 4;
-        const buildQuery = (withStatusColumn) => `
+        const buildQuery = (opts) => `
       SELECT 
         rc.id AS chart_id,
         rc.organization_id,
@@ -31,19 +32,15 @@ export class PostgresRateChartRepository {
         rc.name,
         rc.milk_category,
         rc.pricing_type,
-        rc.axes_mode AS chart_axes_mode,
+        ${opts.withExtended059 ? 'rc.axes_mode AS chart_axes_mode,' : 'NULL::varchar AS chart_axes_mode,'}
         rcv.id AS version_id,
         rcv.version_number,
-        rcv.axes_mode AS version_axes_mode,
+        ${opts.withExtended059 ? 'rcv.axes_mode AS version_axes_mode,' : 'NULL::varchar AS version_axes_mode,'}
         rcv.base_rate,
         rcv.base_fat,
         rcv.base_snf,
-        rcv.fat_min,
-        rcv.fat_max,
-        rcv.snf_min,
-        rcv.snf_max,
-        rcv.degree_min,
-        rcv.degree_max,
+        ${opts.withBounds018 ? 'rcv.fat_min, rcv.fat_max, rcv.snf_min, rcv.snf_max,' : 'NULL::numeric AS fat_min, NULL::numeric AS fat_max, NULL::numeric AS snf_min, NULL::numeric AS snf_max,'}
+        ${opts.withExtended059 ? 'rcv.degree_min, rcv.degree_max,' : 'NULL::numeric AS degree_min, NULL::numeric AS degree_max,'}
         rcv.formula_definition,
         rcv.effective_from
       FROM rate_charts rc
@@ -52,8 +49,7 @@ export class PostgresRateChartRepository {
         AND rc.milk_category = $2
         AND rc.is_active = TRUE
         AND ${centerClause}
-        AND (rcv.is_approved = TRUE OR rcv.status IN ('PUBLISHED', 'APPROVED'))
-        ${withStatusColumn ? "AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : ''}
+        ${opts.withStatusColumn ? "AND (rcv.is_approved = TRUE OR rcv.status IN ('PUBLISHED', 'APPROVED')) AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : 'AND rcv.is_approved = TRUE'}
         AND rcv.effective_from <= $${endParamIdx}::timestamptz
         AND (rcv.effective_to IS NULL OR rcv.effective_to >= $${startParamIdx}::timestamptz)
       ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
@@ -65,14 +61,20 @@ export class PostgresRateChartRepository {
         let result;
         try {
             try {
-                result = await client.query(buildQuery(true), queryParams);
+                result = await client.query(buildQuery({ withStatusColumn: true, withExtended059: true, withBounds018: true }), queryParams);
             }
-            catch (statusErr) {
-                if (statusErr?.code === '42703' || String(statusErr?.message || '').includes('status')) {
-                    result = await client.query(buildQuery(false), queryParams);
+            catch (err059) {
+                if (!isMissingSchemaError(err059)) {
+                    throw err059;
                 }
-                else {
-                    throw statusErr;
+                try {
+                    result = await client.query(buildQuery({ withStatusColumn: true, withExtended059: false, withBounds018: true }), queryParams);
+                }
+                catch (errLegacy) {
+                    if (!isMissingSchemaError(errLegacy)) {
+                        throw errLegacy;
+                    }
+                    result = await client.query(buildQuery({ withStatusColumn: false, withExtended059: false, withBounds018: false }), queryParams);
                 }
             }
         }
@@ -88,9 +90,19 @@ export class PostgresRateChartRepository {
         const row = result.rows[0];
         let cellsResult;
         try {
-            cellsResult = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit 
-         FROM rate_chart_cells 
-         WHERE rate_chart_version_id = $1`, [row.version_id]);
+            try {
+                cellsResult = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit 
+           FROM rate_chart_cells 
+           WHERE rate_chart_version_id = $1`, [row.version_id]);
+            }
+            catch (cellColErr) {
+                if (!isMissingSchemaError(cellColErr)) {
+                    throw cellColErr;
+                }
+                cellsResult = await client.query(`SELECT fat_percentage, snf_percentage, NULL::numeric AS degree_percentage, rate_per_unit 
+           FROM rate_chart_cells 
+           WHERE rate_chart_version_id = $1`, [row.version_id]);
+            }
         }
         catch (err) {
             throw new DomainError(`Rate chart matrix cell lookup failed: ${err?.message || 'database unavailable'}`, 'RATE_CHART_DB_UNAVAILABLE', 503);

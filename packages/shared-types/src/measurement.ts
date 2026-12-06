@@ -7,6 +7,12 @@ import { MilkCategory } from './enums.js';
 
 export type PricingAxesMode = 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
 export type DegreeFieldMeaning = 'CLR_LACTOMETER_DEGREE';
+export type MeasurementConfigSource =
+  | 'ACTIVE_TENANT_CONFIG'
+  | 'ACTIVE_CONTROL_PLANE_CONFIG'
+  | 'PLATFORM_DEFAULT'
+  | 'SCHEMA_NOT_READY'
+  | 'DATABASE_UNAVAILABLE';
 
 export interface DairyMeasurementConfigDTO {
   id?: string;
@@ -14,6 +20,8 @@ export interface DairyMeasurementConfigDTO {
   centerId?: string | null;
   versionNumber: number;
   isActive: boolean;
+  source?: MeasurementConfigSource;
+  isSavedConfig?: boolean;
 
   fatEnabled: boolean;
   fatRequired: boolean;

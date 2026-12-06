@@ -107,6 +107,9 @@ export declare class PostgresSuperAdminRepository {
     updateHardwareStatus(deviceId: string, status: string, actorId?: string, notes?: string): Promise<any>;
     private logAmcAudit;
     listAmcPlans(): Promise<any[]>;
+    private findAmcPlanByNormalizedName;
+    private isAmcPlanUniqueViolation;
+    private throwAmcPlanNameExistsError;
     createAmcPlan(params: CreateAmcPlanParams, actorId?: string): Promise<any>;
     updateAmcPlanPolicy(planId: string, policy: {
         gracePeriodDays?: number;

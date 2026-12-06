@@ -381,10 +381,23 @@ router.post('/amc/plans', requireSuperAdminRole, async (req: Request, res: Respo
       collectionExpiryPolicy,
       dairyAdminExpiryPolicy,
     } = req.body;
-    if (!name || !durationMonths || priceInr === undefined) {
+    const trimmedName = typeof name === 'string' ? name.trim() : '';
+    const parsedDuration = Number(durationMonths);
+    const parsedPrice = Number(priceInr);
+    if (
+      !trimmedName ||
+      durationMonths === undefined ||
+      durationMonths === null ||
+      !Number.isFinite(parsedDuration) ||
+      parsedDuration <= 0 ||
+      priceInr === undefined ||
+      priceInr === null ||
+      !Number.isFinite(parsedPrice) ||
+      parsedPrice < 0
+    ) {
       res.status(400).json({
         success: false,
-        error: 'name, durationMonths, and priceInr are required.',
+        error: 'Valid non-empty name, positive durationMonths, and non-negative priceInr are required.',
       });
       return;
     }
@@ -405,10 +418,10 @@ router.post('/amc/plans', requireSuperAdminRole, async (req: Request, res: Respo
 
     const plan = await superAdminRepo.createAmcPlan(
       {
-        name,
-        durationMonths: Number(durationMonths),
-        priceInr: Number(priceInr),
-        description,
+        name: trimmedName,
+        durationMonths: parsedDuration,
+        priceInr: parsedPrice,
+        description: typeof description === 'string' ? description.trim() || undefined : undefined,
         ...policyParsed.data,
       },
       req.user?.userId

@@ -1,4 +1,5 @@
 import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode } from '@dfarm/shared-types';
+import { AppError } from '../../shared/errors/app-error.js';
 export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL';
 export interface VisionOcrProviderConfig {
     provider: VisionProviderType;
@@ -63,6 +64,7 @@ export declare function parseVisionBaseUrl(apiBaseUrl: string): URL | null;
 export declare function isOpenAiBaseUrl(apiBaseUrl: string): boolean;
 export declare function isOpenRouterBaseUrl(apiBaseUrl: string): boolean;
 export declare function sanitizeUpstreamErrorText(rawText: string): string;
+export declare function buildUpstream402InsufficientCreditsError(rawBody: string, retryAfterHeader?: string | null): AppError;
 export declare function buildSafeUpstreamHttpErrorMessage(status: number): string;
 export declare function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig;
 export declare function validateVisionOcrConfig(config: VisionOcrProviderConfig): void;

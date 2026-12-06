@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -87,54 +87,89 @@ const localReactDomDir = path.resolve(__dirname, './node_modules/react-dom')
 const resolvedReactDomDir = fs.existsSync(rootReactDomDir) ? rootReactDomDir : localReactDomDir
 
 // https://vite.dev/config/
-export default defineConfig({
-  plugins: [react(), tailwindcss(), inlineCriticalCssPlugin(), cloudflareSpaFallbackPlugin()],
-  server: {
-    port: 5174,
-    proxy: {
-      '/api': {
-        target: 'https://dfarm-backend.onrender.com/',
-        changeOrigin: true,
+export default defineConfig(({ mode }) => {
+  const rootEnv = loadEnv(mode, path.resolve(__dirname, '../../'), '')
+  const localEnv = loadEnv(mode, __dirname, '')
+  const proxyTarget = (
+    localEnv.VITE_API_PROXY_TARGET ||
+    rootEnv.VITE_API_PROXY_TARGET ||
+    'https://dfarm-backend.onrender.com'
+  )
+    .trim()
+    .replace(/\/+$/, '')
+
+  const apiProxyConfig: ProxyOptions = {
+    target: proxyTarget,
+    changeOrigin: true,
+    secure: proxyTarget.startsWith('https://'),
+    timeout: 60000,
+    proxyTimeout: 60000,
+    configure: (proxy) => {
+      proxy.on('error', (err, req, res) => {
+        const code = (err as NodeJS.ErrnoException)?.code || err.message
+        console.warn(`[vite-proxy] ${req?.method || 'REQ'} ${req?.url || ''} -> ${proxyTarget} failed (${code})`)
+        if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded) {
+          res.writeHead(502, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              success: false,
+              error: {
+                code: 'PROXY_UPSTREAM_UNAVAILABLE',
+                message: `Upstream API (${proxyTarget}) closed or reset the connection (${code}). If using Render Free Tier, the backend may be waking up or restarting — please retry.`,
+              },
+            })
+          )
+        }
+      })
+    },
+  }
+
+  return {
+    plugins: [react(), tailwindcss(), inlineCriticalCssPlugin(), cloudflareSpaFallbackPlugin()],
+    server: {
+      port: 5174,
+      proxy: {
+        '/api': apiProxyConfig,
       },
     },
-  },
-  resolve: {
-    alias: [
-      { find: '@', replacement: path.resolve(__dirname, './src') },
-      { find: /^react$/, replacement: resolvedReactDir },
-      { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
-      { find: /^react-dom$/, replacement: resolvedReactDomDir },
-      { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
-    ],
-    dedupe: ['react', 'react-dom', 'react-dom/client'],
-  },
-  optimizeDeps: {
-    include: [
-      'react',
-      'react-dom',
-      'react-dom/client',
-      '@tanstack/react-query',
-      'react-router-dom',
-    ],
-  },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks: (id: string) => {
-          if (id.includes('node_modules')) {
-            if (
-              /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/.test(
-                id
-              )
-            ) {
-              return 'vendor-react'
+    resolve: {
+      alias: [
+        { find: '@', replacement: path.resolve(__dirname, './src') },
+        { find: /^react$/, replacement: resolvedReactDir },
+        { find: /^react\/(.*)$/, replacement: path.join(resolvedReactDir, '$1') },
+        { find: /^react-dom$/, replacement: resolvedReactDomDir },
+        { find: /^react-dom\/(.*)$/, replacement: path.join(resolvedReactDomDir, '$1') },
+      ],
+      dedupe: ['react', 'react-dom', 'react-dom/client'],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        '@tanstack/react-query',
+        'react-router-dom',
+      ],
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: (id: string) => {
+            if (id.includes('node_modules')) {
+              if (
+                /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/.test(
+                  id
+                )
+              ) {
+                return 'vendor-react'
+              }
+              if (id.includes('@tanstack')) {
+                return 'vendor-query'
+              }
             }
-            if (id.includes('@tanstack')) {
-              return 'vendor-query'
-            }
-          }
+          },
         },
       },
     },
-  },
+  }
 })

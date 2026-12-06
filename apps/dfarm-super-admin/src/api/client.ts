@@ -580,7 +580,12 @@ export const apiClient = {
     return body.data
   },
 
-  async getDairyMeasurementConfig(dairyId: string): Promise<{ activeConfig: any; history: any[] }> {
+  async getDairyMeasurementConfig(dairyId: string): Promise<{
+    activeConfig: any
+    history: any[]
+    source?: string
+    diagnostics?: Record<string, any>
+  }> {
     const body = await fetchJsonOrThrow(
       `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
       { headers: getAuthHeaders() },

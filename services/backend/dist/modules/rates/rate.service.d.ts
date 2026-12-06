@@ -47,6 +47,8 @@ export declare class RateService {
      * Configure matrix cells for a DRAFT version.
      * STRICT IMMUTABILITY: Cannot modify an already PUBLISHED version!
      */
+    private static queryRateCellsWithFallback;
+    private static queryVersionWithChartFallback;
     private static buildRateChartEntity;
     static updateMatrixCells(rateChartId: string, versionId: string, organizationId: string, cells: Array<{
         fatPercentage: number;

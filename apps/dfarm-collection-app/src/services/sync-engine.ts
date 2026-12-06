@@ -23,7 +23,13 @@ import { pwaService } from './pwa-service'
 import { collectionsApi, customersApi, salesApi, timeApi, getStoredOperatorAuth } from '@/api/client'
 
 export type SyncEngineListener = (status: SyncEngineStatus) => void
-export type SyncCompletedListener = (summary: { processed: number; succeeded: number; failed: number }) => void
+export type SyncCompletedListener = (summary: {
+  processed: number
+  succeeded: number
+  failed: number
+  provisionalReconciled?: number
+  salesSynced?: number
+}) => void
 
 export interface SyncEngineConfig {
   batchSize: number
@@ -46,6 +52,11 @@ const DEFAULT_CONFIG: SyncEngineConfig = {
 export class CollectionSyncEngine {
   private config: SyncEngineConfig
   private isProcessing: boolean = false
+  private initialized: boolean = false
+  private initPromise: Promise<void> | null = null
+  private initGeneration: number = 0
+  private unsubNetworkRestored: (() => void) | null = null
+  private initialSyncTimer: ReturnType<typeof setTimeout> | null = null
   private listeners: Set<SyncEngineListener> = new Set()
   private syncCompletedListeners: Set<SyncCompletedListener> = new Set()
   private scheduledRetryTimer: any = null
@@ -77,52 +88,95 @@ export class CollectionSyncEngine {
 
   /**
    * Initializes the sync engine on application startup.
-   * Recovers stale in-flight records, attaches network recovery listener, and refreshes metrics.
+   * Idempotent: recovers stale in-flight records, attaches a single network recovery listener,
+   * and refreshes metrics without duplicating listeners or startup timers.
    */
   public async init(): Promise<void> {
-    try {
-      const { dairyId, centerId, isAuthenticated } = getStoredOperatorAuth()
+    if (this.initialized) return
+    if (this.initPromise) return this.initPromise
 
-      // 1. Crash Recovery: Return interrupted in-flight records to RETRYABLE.
-      // When real Chrome Web Locks confirms no live tab holds the sync lock, crash recovery
-      // executes immediately without waiting for staleSyncingTimeoutMs.
-      let staleThresholdMs = this.config.staleSyncingTimeoutMs
-      if (isAuthenticated && dairyId) {
-        const lockKey = multiTabLock.getLockKey(dairyId, centerId)
-        const webLockHeld = await multiTabLock.isWebLockHeld(lockKey)
-        if (webLockHeld === false) {
-          staleThresholdMs = 0
+    const gen = ++this.initGeneration
+
+    const runInit = async () => {
+      try {
+        const { dairyId, centerId, isAuthenticated } = getStoredOperatorAuth()
+
+        // 1. Crash Recovery: Return interrupted in-flight records to RETRYABLE.
+        // When real Chrome Web Locks confirms no live tab holds the sync lock, crash recovery
+        // executes immediately without waiting for staleSyncingTimeoutMs.
+        let staleThresholdMs = this.config.staleSyncingTimeoutMs
+        if (isAuthenticated && dairyId) {
+          const lockKey = multiTabLock.getLockKey(dairyId, centerId)
+          const webLockHeld = await multiTabLock.isWebLockHeld(lockKey)
+          if (webLockHeld === false) {
+            staleThresholdMs = 0
+          }
+        }
+        if (gen !== this.initGeneration) return
+
+        const recovered = await localDB.recoverStaleSyncingItems(staleThresholdMs)
+        if (gen !== this.initGeneration) return
+        if (recovered > 0) {
+          console.info(`[SyncEngine] Crash recovery: Safely returned ${recovered} in-flight items to RETRYABLE.`)
+        }
+
+        // 2. Subscribe to Network State Manager recovery events (retain unsubscribe for destroy)
+        if (this.unsubNetworkRestored) {
+          this.unsubNetworkRestored()
+          this.unsubNetworkRestored = null
+        }
+        this.unsubNetworkRestored = networkManager.subscribeRestored(() => {
+          console.info('[SyncEngine] Automatic network restoration detected. Triggering sync.')
+          this.triggerSync().catch((err) => {
+            console.warn('[SyncEngine] Error triggering sync on network recovery:', err)
+          })
+        })
+
+        // 3. Initial Queue Metrics Refresh
+        await this.refreshStatusMetrics()
+        if (gen !== this.initGeneration) {
+          this.unsubNetworkRestored?.()
+          this.unsubNetworkRestored = null
+          return
+        }
+
+        // 4. Preserve and honor persisted future nextAttemptAt retry schedules across restarts
+        await this.scheduleNextPersistedRetry()
+        if (gen !== this.initGeneration) {
+          this.unsubNetworkRestored?.()
+          this.unsubNetworkRestored = null
+          return
+        }
+
+        this.initialized = true
+
+        // 5. Initial opportunistic sync if already online (only picks up eligible items whose nextAttemptAt has elapsed)
+        if (networkManager.isOnline()) {
+          if (this.initialSyncTimer) {
+            clearTimeout(this.initialSyncTimer)
+          }
+          this.initialSyncTimer = setTimeout(() => {
+            this.initialSyncTimer = null
+            if (!this.initialized) return
+            this.triggerSync().catch(() => {})
+          }, 500)
+        }
+      } catch (err) {
+        console.warn('[SyncEngine] Initialization error:', err)
+      } finally {
+        if (this.initPromise === pending) {
+          this.initPromise = null
         }
       }
-
-      const recovered = await localDB.recoverStaleSyncingItems(staleThresholdMs)
-      if (recovered > 0) {
-        console.info(`[SyncEngine] Crash recovery: Safely returned ${recovered} in-flight items to RETRYABLE.`)
-      }
-
-      // 2. Subscribe to Network State Manager recovery events
-      networkManager.subscribeRestored(() => {
-        console.info('[SyncEngine] Automatic network restoration detected. Triggering sync.')
-        this.triggerSync().catch((err) => {
-          console.warn('[SyncEngine] Error triggering sync on network recovery:', err)
-        })
-      })
-
-      // 3. Initial Queue Metrics Refresh
-      await this.refreshStatusMetrics()
-
-      // 4. Preserve and honor persisted future nextAttemptAt retry schedules across restarts
-      await this.scheduleNextPersistedRetry()
-
-      // 5. Initial opportunistic sync if already online (only picks up eligible items whose nextAttemptAt has elapsed)
-      if (networkManager.isOnline()) {
-        setTimeout(() => {
-          this.triggerSync().catch(() => {})
-        }, 500)
-      }
-    } catch (err) {
-      console.warn('[SyncEngine] Initialization error:', err)
     }
+
+    const pending = runInit()
+    this.initPromise = pending
+    return pending
+  }
+
+  public isInitialized(): boolean {
+    return this.initialized
   }
 
   private async scheduleNextPersistedRetry(): Promise<void> {
@@ -283,11 +337,13 @@ export class CollectionSyncEngine {
     waitingApprovalIds: Set<string>
     conflictIds: Set<string>
     rejectedIds: Set<string>
+    reconciledCount: number
   }> {
     const temporaryUnresolvedIds = new Set<string>()
     const waitingApprovalIds = new Set<string>()
     const conflictIds = new Set<string>()
     const rejectedIds = new Set<string>()
+    let reconciledCount = 0
 
     try {
       const pendingList = await localDB.getPendingRegistrations(dairyId)
@@ -322,6 +378,7 @@ export class CollectionSyncEngine {
               const statusResp = await customersApi.getStatus(rec.resolvedCustomerId)
               if (statusResp.registrationStatus === 'APPROVED' || statusResp.status === 'ACTIVE') {
                 effectiveApprovalStatus = 'APPROVED'
+                reconciledCount++
                 await localDB.savePendingRegistration({
                   ...rec,
                   reconciliationStatus: 'APPROVED',
@@ -408,6 +465,7 @@ export class CollectionSyncEngine {
               updatedAt: nowIso,
             }
             await localDB.savePendingRegistration(updatedRec)
+            reconciledCount++
             if (outcome.customer && approvedNow) {
               await localDB.saveCustomersCache([outcome.customer], dairyId, rec.centerId)
             }
@@ -460,14 +518,15 @@ export class CollectionSyncEngine {
       console.warn('[SyncEngine] Failed reading pending provisional customers:', err)
     }
 
-    return { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds }
+    return { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds, reconciledCount }
   }
 
-  private async syncPendingDairySales(dairyId: string): Promise<void> {
+  private async syncPendingDairySales(dairyId: string): Promise<number> {
+    let syncedCount = 0
     try {
       const queue = await localDB.getDairyMilkSalesQueue(dairyId)
       const pendingSales = queue.filter((s) => s.status === 'PENDING' || s.status === 'RETRYABLE')
-      if (pendingSales.length === 0) return
+      if (pendingSales.length === 0) return 0
 
       const payload = pendingSales.map((s) => ({
         idempotencyKey: s.idempotencyKey,
@@ -500,6 +559,7 @@ export class CollectionSyncEngine {
         const out = resultMap.get(item.idempotencyKey)
         if (!out) continue
         if (out.status === 'ACCEPTED' || out.status === 'REPLAYED') {
+          syncedCount++
           await localDB.enqueueDairyMilkSale({
             ...item,
             status: 'SYNCED',
@@ -520,6 +580,7 @@ export class CollectionSyncEngine {
     } catch (err: any) {
       console.warn('[SyncEngine] Dairy milk sales sync deferred:', err?.message)
     }
+    return syncedCount
   }
 
   /**
@@ -528,6 +589,44 @@ export class CollectionSyncEngine {
   private async executeSyncCycle(
     dairyId: string
   ): Promise<{ processed: number; succeeded: number; failed: number }> {
+    const normalizedDairy = dairyId.trim().toLowerCase()
+    const [pendingProvisional, eligiblePrecheck, fullQueuePrecheck, salesPrecheck] = await Promise.all([
+      localDB.getPendingRegistrations(dairyId).catch(() => []),
+      localDB.getEligibleQueueItems(this.config.batchSize).catch(() => []),
+      localDB.getOfflineQueue().catch(() => []),
+      localDB.getDairyMilkSalesQueue(dairyId).catch(() => []),
+    ])
+
+    const hasPendingProvisional = pendingProvisional.some(
+      (rec) =>
+        rec.reconciliationStatus !== 'CONFLICT_REVIEW_REQUIRED' &&
+        rec.reconciliationStatus !== 'REJECTED' &&
+        rec.approvalStatus !== 'REJECTED' &&
+        !(rec.reconciliationStatus === 'APPROVED' && rec.approvalStatus === 'APPROVED')
+    )
+    const hasWaitingCustomerCollections = fullQueuePrecheck.some((item) => {
+      if ((item.transaction?.dairyId || '').trim().toLowerCase() !== normalizedDairy) return false
+      const st = item.syncQueueStatus || item.status
+      return st === 'WAITING_CUSTOMER_RECONCILIATION' || st === 'WAITING_CUSTOMER_APPROVAL'
+    })
+    const hasEligibleCollections = eligiblePrecheck.some(
+      (item) => (item.transaction?.dairyId || '').trim().toLowerCase() === normalizedDairy
+    )
+    const hasPendingSales = salesPrecheck.some(
+      (s) => s.status === 'PENDING' || s.status === 'RETRYABLE'
+    )
+
+    if (!hasPendingProvisional && !hasWaitingCustomerCollections && !hasEligibleCollections && !hasPendingSales) {
+      this.provisionalRetryCount = 0
+      if (this.status.state !== 'IDLE') {
+        this.status.state = 'IDLE'
+        this.status.lastSyncError = null
+        this.status.lastSyncErrorCode = null
+        this.notify()
+      }
+      return { processed: 0, succeeded: 0, failed: 0 }
+    }
+
     this.isProcessing = true
     this.status.isSyncing = true
     this.status.state = 'SYNCING'
@@ -537,6 +636,8 @@ export class CollectionSyncEngine {
     let totalProcessed = 0
     let totalSucceeded = 0
     let totalFailed = 0
+    let provisionalReconciledCount = 0
+    let salesSyncedCount = 0
 
     try {
       // Pre-flight 1 & 2: Verify operator authentication & server-authorized station identity before syncing
@@ -569,8 +670,9 @@ export class CollectionSyncEngine {
       }
 
       // Phase 2.3 Ordering Guarantee: reconcile provisional offline registrations BEFORE dependent milk collections
-      const { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds } =
+      const { temporaryUnresolvedIds, waitingApprovalIds, conflictIds, rejectedIds, reconciledCount } =
         await this.reconcilePendingProvisionalCustomers(dairyId)
+      provisionalReconciledCount = reconciledCount
 
       // Update dependent transactions cleanly into non-destructive waiting states or conflict/rejected states
       const allQueued = await localDB.getOfflineQueue()
@@ -680,7 +782,7 @@ export class CollectionSyncEngine {
         (this.status.state as string) !== 'DEVICE_AUTH_REQUIRED' &&
         (this.status.state as string) !== 'DEVICE_BLOCKED'
       ) {
-        await this.syncPendingDairySales(dairyId)
+        salesSyncedCount = await this.syncPendingDairySales(dairyId)
       }
 
       const nowIso = new Date().toISOString()
@@ -710,14 +812,22 @@ export class CollectionSyncEngine {
         await this.scheduleNextPersistedRetry()
       }
 
-      // Notify post-recovery cache refreshers cleanly without browser reload
-      this.syncCompletedListeners.forEach((listener) => {
-        try {
-          listener({ processed: totalProcessed, succeeded: totalSucceeded, failed: totalFailed })
-        } catch (err) {
-          console.warn('[SyncEngine] Post-sync listener error:', err)
-        }
-      })
+      // Notify post-recovery cache refreshers ONLY when relevant data actually synced/changed
+      if (totalProcessed > 0 || totalSucceeded > 0 || provisionalReconciledCount > 0 || salesSyncedCount > 0) {
+        this.syncCompletedListeners.forEach((listener) => {
+          try {
+            listener({
+              processed: totalProcessed,
+              succeeded: totalSucceeded,
+              failed: totalFailed,
+              provisionalReconciled: provisionalReconciledCount,
+              salesSynced: salesSyncedCount,
+            })
+          } catch (err) {
+            console.warn('[SyncEngine] Post-sync listener error:', err)
+          }
+        })
+      }
     } catch (err: any) {
       console.warn('[SyncEngine] Unexpected error during sync cycle:', err)
       this.status.lastSyncError = err.message || 'Unknown sync error'
@@ -1130,10 +1240,22 @@ export class CollectionSyncEngine {
   }
 
   public destroy(): void {
+    this.initGeneration++
+    this.initialized = false
+    this.initPromise = null
+    if (this.unsubNetworkRestored) {
+      this.unsubNetworkRestored()
+      this.unsubNetworkRestored = null
+    }
+    if (this.initialSyncTimer) {
+      clearTimeout(this.initialSyncTimer)
+      this.initialSyncTimer = null
+    }
     if (this.scheduledRetryTimer) {
       clearTimeout(this.scheduledRetryTimer)
       this.scheduledRetryTimer = null
     }
+    this.status.nextRetryScheduledAt = null
     this.listeners.clear()
     this.syncCompletedListeners.clear()
     this.isProcessing = false

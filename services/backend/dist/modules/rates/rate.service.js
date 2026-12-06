@@ -3,6 +3,7 @@
 // MILK RATE MANAGEMENT BUSINESS SERVICE (BACKEND AUTHORITATIVE)
 // ==============================================================================
 import { AppError } from '../../shared/errors/app-error.js';
+import { isMissingSchemaError } from '../../shared/errors/postgres-error.js';
 import { formatDateInTimeZone, derivePricingAxesMode, validateMeasurementInputsAgainstConfig, toPaiseHalfUp, } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
@@ -292,6 +293,45 @@ export class RateService {
      * Configure matrix cells for a DRAFT version.
      * STRICT IMMUTABILITY: Cannot modify an already PUBLISHED version!
      */
+    static async queryRateCellsWithFallback(client, versionId) {
+        let cellsRes;
+        try {
+            cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+         FROM rate_chart_cells
+         WHERE rate_chart_version_id = $1
+         ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`, [versionId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, NULL::numeric AS degree_percentage, rate_per_unit
+         FROM rate_chart_cells
+         WHERE rate_chart_version_id = $1
+         ORDER BY fat_percentage ASC, snf_percentage ASC;`, [versionId]);
+        }
+        return (cellsRes.rows || []).map((c) => ({
+            fat: Number(c.fat_percentage),
+            snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+            degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
+            ratePerLiter: Number(c.rate_per_unit),
+        }));
+    }
+    static async queryVersionWithChartFallback(client, whereAndOrderClause, params) {
+        try {
+            return await client.query(`SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name AS chart_name
+         FROM rate_chart_versions rcv
+         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+         ${whereAndOrderClause};`, params);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            return client.query(`SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, NULL::varchar AS chart_axes_mode, rc.name AS chart_name
+         FROM rate_chart_versions rcv
+         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+         ${whereAndOrderClause};`, params);
+        }
+    }
     static buildRateChartEntity(row, cells) {
         const formula = row.formula_definition || {};
         const pricingType = row.pricing_type === 'GRID' ||
@@ -340,7 +380,15 @@ export class RateService {
     static async updateMatrixCells(rateChartId, versionId, organizationId, cells, updatedBy) {
         const chart = await this.getRateChartById(rateChartId, organizationId);
         const tenantDb = await getTenantRateDb(organizationId);
-        const vRes = await tenantDb.query(`SELECT id, status, version_number, axes_mode FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`, [versionId, rateChartId]);
+        let vRes;
+        try {
+            vRes = await tenantDb.query(`SELECT id, status, version_number, axes_mode FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`, [versionId, rateChartId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            vRes = await tenantDb.query(`SELECT id, status, version_number, NULL::varchar AS axes_mode FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`, [versionId, rateChartId]);
+        }
         if (vRes.rows.length === 0) {
             throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
         }
@@ -357,11 +405,19 @@ export class RateService {
         }
         return tenantDb.withTransaction(async (client) => {
             await client.query('DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;', [versionId]);
+            const hasDegreeColRes = await client.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'rate_chart_cells' AND column_name = 'degree_percentage' LIMIT 1;`);
+            const hasDegreeCol = hasDegreeColRes.rows.length > 0;
             for (const cell of cells) {
                 const snfVal = axesMode === 'FAT_ONLY' ? null : (cell.snfPercentage ?? null);
-                const degreeVal = axesMode === 'FAT_SNF_DEGREE' ? (cell.degreePercentage ?? null) : null;
-                await client.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit)
-           VALUES ($1, $2, $3, $4, $5);`, [versionId, cell.fatPercentage, snfVal, degreeVal, cell.ratePerUnit]);
+                if (hasDegreeCol) {
+                    const degreeVal = axesMode === 'FAT_SNF_DEGREE' ? (cell.degreePercentage ?? null) : null;
+                    await client.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit)
+             VALUES ($1, $2, $3, $4, $5);`, [versionId, cell.fatPercentage, snfVal, degreeVal, cell.ratePerUnit]);
+                }
+                else {
+                    await client.query(`INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
+             VALUES ($1, $2, $3, $4);`, [versionId, cell.fatPercentage, snfVal ?? 0, cell.ratePerUnit]);
+                }
             }
             await client.query('UPDATE rate_chart_versions SET updated_at = NOW() WHERE id = $1;', [versionId]);
             await client.query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
@@ -387,23 +443,12 @@ export class RateService {
         }
         await this.getRateChartById(rateChartId, organizationId);
         const client = await getTenantRateDb(organizationId);
-        const vRes = await client.query(`SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name AS chart_name
-       FROM rate_chart_versions rcv
-       JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-       WHERE rcv.id = $1 AND rcv.rate_chart_id = $2 AND rc.organization_id = $3;`, [versionId, rateChartId, organizationId]);
+        const vRes = await this.queryVersionWithChartFallback(client, `WHERE rcv.id = $1 AND rcv.rate_chart_id = $2 AND rc.organization_id = $3`, [versionId, rateChartId, organizationId]);
         if (vRes.rows.length === 0) {
             throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
         }
         const versionRow = vRes.rows[0];
-        const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
-       FROM rate_chart_cells
-       WHERE rate_chart_version_id = $1;`, [versionId]);
-        const cells = cellsRes.rows.map((c) => ({
-            fat: Number(c.fat_percentage),
-            snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
-            degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
-            ratePerLiter: Number(c.rate_per_unit),
-        }));
+        const cells = await this.queryRateCellsWithFallback(client, versionId);
         const rateChart = this.buildRateChartEntity(versionRow, cells);
         const dairyTz = await resolveDairyTimezone(organizationId, versionRow.center_id);
         const bizDate = formatDateInTimeZone(new Date(), dairyTz);
@@ -599,10 +644,7 @@ export class RateService {
         const client = await getTenantRateDb(organizationId);
         let version;
         if (overrideVersionId) {
-            const vRes = await client.query(`SELECT rcv.*, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1 AND rc.organization_id = $2;`, [overrideVersionId, organizationId]);
+            const vRes = await this.queryVersionWithChartFallback(client, `WHERE rcv.id = $1 AND rc.organization_id = $2`, [overrideVersionId, organizationId]);
             if (vRes.rows.length === 0) {
                 throw new AppError(`Rate chart version ${overrideVersionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
             }
@@ -610,10 +652,7 @@ export class RateService {
         }
         else {
             const activeMeta = await this.getActiveRateVersion(centerId, organizationId, milkCategory, businessDate);
-            const vRes = await client.query(`SELECT rcv.*, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode
-         FROM rate_chart_versions rcv
-         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-         WHERE rcv.id = $1 AND rc.organization_id = $2;`, [activeMeta.version_id, organizationId]);
+            const vRes = await this.queryVersionWithChartFallback(client, `WHERE rcv.id = $1 AND rc.organization_id = $2`, [activeMeta.version_id, organizationId]);
             version = vRes.rows[0] || activeMeta;
         }
         const versionUnit = String(version.measurement_unit || 'LITERS').toUpperCase();
@@ -624,15 +663,7 @@ export class RateService {
                 throw new AppError(`CANONICAL_UNIT_MISMATCH: Rate chart measurement unit is '${normChart}', received '${explicitUnit}'. Never assume 1 KG = 1 Liter.`, 400, 'MEASUREMENT_UNIT_MISMATCH');
             }
         }
-        const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
-       FROM rate_chart_cells
-       WHERE rate_chart_version_id = $1;`, [version.id || version.version_id]);
-        const cells = cellsRes.rows.map((c) => ({
-            fat: Number(c.fat_percentage),
-            snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
-            degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
-            ratePerLiter: Number(c.rate_per_unit),
-        }));
+        const cells = await this.queryRateCellsWithFallback(client, version.id || version.version_id);
         const rateChart = this.buildRateChartEntity(version, cells);
         const expectedAxesMode = derivePricingAxesMode(measurementConfig);
         if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
@@ -759,7 +790,7 @@ export class RateService {
                 chartRes = await client.query(chartQuery, [organizationId, category, normalizedCenterId, endUtcIso, startUtcIso]);
             }
             catch (err) {
-                if (err?.message && err.message.includes('does not exist')) {
+                if (isMissingSchemaError(err)) {
                     const fallbackChartQuery = `
             SELECT 
               rc.id AS chart_id,
@@ -818,31 +849,26 @@ export class RateService {
                 const cells = [];
                 const gridMatrix = {};
                 if (row.pricing_type === 'GRID') {
-                    const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
-             FROM rate_chart_cells
-             WHERE rate_chart_version_id = $1
-             ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`, [row.version_id]);
-                    if (cellsRes && cellsRes.rows) {
-                        for (const c of cellsRes.rows) {
-                            const fatNum = Number(c.fat_percentage);
-                            const snfNum = c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null;
-                            const degNum = c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null;
-                            const rateNum = Number(c.rate_per_unit);
-                            cells.push({
-                                fat: fatNum,
-                                snf: snfNum,
-                                degree: degNum,
-                                ratePerLiter: rateNum,
-                            });
-                            const fatKey = fatNum.toFixed(1);
-                            const secKey = snfNum !== null
-                                ? (degNum !== null ? `${snfNum.toFixed(1)}|${degNum.toFixed(1)}` : snfNum.toFixed(1))
-                                : '__FAT_ONLY__';
-                            if (!gridMatrix[fatKey]) {
-                                gridMatrix[fatKey] = {};
-                            }
-                            gridMatrix[fatKey][secKey] = rateNum;
+                    const loadedCells = await this.queryRateCellsWithFallback(client, row.version_id);
+                    for (const c of loadedCells) {
+                        const fatNum = c.fat;
+                        const snfNum = c.snf;
+                        const degNum = c.degree;
+                        const rateNum = c.ratePerLiter;
+                        cells.push({
+                            fat: fatNum,
+                            snf: snfNum,
+                            degree: degNum,
+                            ratePerLiter: rateNum,
+                        });
+                        const fatKey = fatNum.toFixed(1);
+                        const secKey = snfNum !== null
+                            ? (degNum !== null ? `${snfNum.toFixed(1)}|${degNum.toFixed(1)}` : snfNum.toFixed(1))
+                            : '__FAT_ONLY__';
+                        if (!gridMatrix[fatKey]) {
+                            gridMatrix[fatKey] = {};
                         }
+                        gridMatrix[fatKey][secKey] = rateNum;
                     }
                 }
                 const formula = row.formula_definition || {};
@@ -935,63 +961,37 @@ export class RateService {
         }
         const client = await tenantDbManager.getStrictTenantDb(params.organizationId);
         // 1. Resolve rate version row
-        let versionQuery;
-        let versionParams;
+        let vRes;
         if (params.rateChartVersionId) {
-            versionQuery = `
-        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
-        FROM rate_chart_versions rcv
-        JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-        WHERE rcv.id = $1 AND rc.organization_id = $2;
-      `;
-            versionParams = [params.rateChartVersionId, params.organizationId];
+            vRes = await this.queryVersionWithChartFallback(client, `WHERE rcv.id = $1 AND rc.organization_id = $2`, [params.rateChartVersionId, params.organizationId]);
         }
         else if (params.rateChartVersionNumber) {
             // RULE: If exact historical chart version is specified, strictly match that version number!
             if (params.rateChartId) {
-                versionQuery = `
-          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
-          FROM rate_chart_versions rcv
-          JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-          WHERE rcv.rate_chart_id = $1 AND rcv.version_number = $2 AND rc.organization_id = $3;
-        `;
-                versionParams = [params.rateChartId, params.rateChartVersionNumber, params.organizationId];
+                vRes = await this.queryVersionWithChartFallback(client, `WHERE rcv.rate_chart_id = $1 AND rcv.version_number = $2 AND rc.organization_id = $3`, [params.rateChartId, params.rateChartVersionNumber, params.organizationId]);
             }
             else {
-                versionQuery = `
-          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
-          FROM rate_chart_versions rcv
-          JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-          WHERE rc.organization_id = $1
-            AND rc.milk_category = $2
-            AND rcv.version_number = $3
-            AND (rc.center_id = $4 OR rc.center_id IS NULL)
-          ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC
-          LIMIT 1;
-        `;
-                versionParams = [params.organizationId, params.milkCategory, params.rateChartVersionNumber, params.centerId || null];
+                vRes = await this.queryVersionWithChartFallback(client, `WHERE rc.organization_id = $1
+             AND rc.milk_category = $2
+             AND rcv.version_number = $3
+             AND (rc.center_id = $4 OR rc.center_id IS NULL)
+           ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC
+           LIMIT 1`, [params.organizationId, params.milkCategory, params.rateChartVersionNumber, params.centerId || null]);
             }
         }
         else {
             const dairyTz = await resolveDairyTimezone(params.organizationId, params.centerId);
             const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(params.businessDate, dairyTz);
-            versionQuery = `
-        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
-        FROM rate_chart_versions rcv
-        JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
-        WHERE rc.organization_id = $1
-          AND rc.milk_category = $2
-          AND rc.is_active = TRUE
-          AND (rc.center_id = $3 OR rc.center_id IS NULL)
-          AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
-          AND rcv.effective_from <= $4::timestamptz
-          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
-        ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
-        LIMIT 1;
-      `;
-            versionParams = [params.organizationId, params.milkCategory, params.centerId || null, endUtcIso, startUtcIso];
+            vRes = await this.queryVersionWithChartFallback(client, `WHERE rc.organization_id = $1
+           AND rc.milk_category = $2
+           AND rc.is_active = TRUE
+           AND (rc.center_id = $3 OR rc.center_id IS NULL)
+           AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+           AND rcv.effective_from <= $4::timestamptz
+           AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
+         ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
+         LIMIT 1`, [params.organizationId, params.milkCategory, params.centerId || null, endUtcIso, startUtcIso]);
         }
-        const vRes = await client.query(versionQuery, versionParams);
         if (vRes.rows.length === 0) {
             return {
                 isValid: false,
@@ -1057,15 +1057,7 @@ export class RateService {
                 errorMessage: `Rate chart version was not effective on business date ${params.businessDate}`,
             };
         }
-        const cellsRes = await client.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
-       FROM rate_chart_cells
-       WHERE rate_chart_version_id = $1;`, [version.id]);
-        const cells = cellsRes.rows.map((c) => ({
-            fat: Number(c.fat_percentage),
-            snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
-            degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
-            ratePerLiter: Number(c.rate_per_unit),
-        }));
+        const cells = await this.queryRateCellsWithFallback(client, version.id);
         const rateChart = this.buildRateChartEntity(version, cells);
         if (params.axesMode && rateChart.axesMode && rateChart.axesMode !== params.axesMode) {
             return {

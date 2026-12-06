@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '@/api/queryKeys'
@@ -66,6 +66,14 @@ export const AmcManagementPage: React.FC = () => {
   const [planWarningDays, setPlanWarningDays] = useState('30')
   const [planCollectionPolicy, setPlanCollectionPolicy] = useState<AmcExpiryPolicy>('ALLOW_WITH_WARNING')
   const [planAdminPolicy, setPlanAdminPolicy] = useState<AmcExpiryPolicy>('READ_ONLY')
+  const [createPlanError, setCreatePlanError] = useState<{
+    message: string
+    code?: string
+    existingPlanId?: string
+    existingPlanName?: string
+    isActive?: boolean
+  } | null>(null)
+  const createPlanSubmittingRef = useRef(false)
 
   // Subscription Form
   const [subDairyId, setSubDairyId] = useState('')
@@ -123,27 +131,81 @@ export const AmcManagementPage: React.FC = () => {
 
   // Mutations
   const createPlanMutation = useMutation({
-    mutationFn: () =>
-      apiClient.createAmcPlan({
-        name: planName.trim(),
-        durationMonths: Number(planDuration),
-        priceInr: Number(planPrice),
-        description: planDesc.trim() || undefined,
-        gracePeriodDays: Number(planGraceDays) || 7,
-        renewalWarningDays: Number(planWarningDays) || 30,
-        collectionExpiryPolicy: planCollectionPolicy,
-        dairyAdminExpiryPolicy: planAdminPolicy,
-      }),
+    mutationFn: (payload: {
+      name: string
+      durationMonths: number
+      priceInr: number
+      description?: string
+      gracePeriodDays: number
+      renewalWarningDays: number
+      collectionExpiryPolicy: AmcExpiryPolicy
+      dairyAdminExpiryPolicy: AmcExpiryPolicy
+    }) => apiClient.createAmcPlan(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.amc.plans })
       setCreatePlanModalOpen(false)
+      setCreatePlanError(null)
       setPlanName('')
       setPlanDesc('')
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create AMC plan')
+      // Preserve entered form values so operator can revise the name or inspect existing plan
+      const details = err?.details && typeof err.details === 'object' ? err.details : {}
+      setCreatePlanError({
+        message: err?.message || 'Failed to create AMC plan',
+        code: err?.code,
+        existingPlanId: details.existingPlanId,
+        existingPlanName: details.existingPlanName,
+        isActive: typeof details.isActive === 'boolean' ? details.isActive : undefined,
+      })
+    },
+    onSettled: () => {
+      createPlanSubmittingRef.current = false
     },
   })
+
+  const handleCreatePlanSubmit = () => {
+    if (createPlanSubmittingRef.current || createPlanMutation.isPending) {
+      return
+    }
+    const trimmedName = planName.trim()
+    if (!trimmedName) {
+      setCreatePlanError({
+        message: 'Plan name is required (leading/trailing spaces are trimmed).',
+        code: 'VALIDATION_ERROR',
+      })
+      return
+    }
+    const durationNum = Number(planDuration)
+    const priceNum = Number(planPrice)
+    if (!Number.isFinite(durationNum) || durationNum <= 0) {
+      setCreatePlanError({
+        message: 'Duration must be a positive number of months.',
+        code: 'VALIDATION_ERROR',
+      })
+      return
+    }
+    if (planPrice.trim() === '' || !Number.isFinite(priceNum) || priceNum < 0) {
+      setCreatePlanError({
+        message: 'Price (INR) must be a valid non-negative number.',
+        code: 'VALIDATION_ERROR',
+      })
+      return
+    }
+
+    createPlanSubmittingRef.current = true
+    setCreatePlanError(null)
+    createPlanMutation.mutate({
+      name: trimmedName,
+      durationMonths: durationNum,
+      priceInr: priceNum,
+      description: planDesc.trim() || undefined,
+      gracePeriodDays: Number(planGraceDays) || 7,
+      renewalWarningDays: Number(planWarningDays) || 30,
+      collectionExpiryPolicy: planCollectionPolicy,
+      dairyAdminExpiryPolicy: planAdminPolicy,
+    })
+  }
 
   const createSubMutation = useMutation({
     mutationFn: () => {
@@ -531,7 +593,10 @@ export const AmcManagementPage: React.FC = () => {
           <ClayButton
             variant="outline"
             leftIcon={<Plus className="w-4 h-4" />}
-            onClick={() => setCreatePlanModalOpen(true)}
+            onClick={() => {
+              setCreatePlanError(null)
+              setCreatePlanModalOpen(true)
+            }}
           >
             New Plan
           </ClayButton>
@@ -652,19 +717,28 @@ export const AmcManagementPage: React.FC = () => {
       {/* Modal: Create Plan */}
       <ClayModal
         isOpen={createPlanModalOpen}
-        onClose={() => setCreatePlanModalOpen(false)}
+        onClose={() => {
+          setCreatePlanModalOpen(false)
+          setCreatePlanError(null)
+        }}
         title="Create Standard AMC Plan"
         subtitle="Add a new maintenance tier to the central platform catalog."
         size="md"
         footer={
           <div className="flex justify-end gap-2 w-full">
-            <ClayButton variant="ghost" onClick={() => setCreatePlanModalOpen(false)}>
+            <ClayButton
+              variant="ghost"
+              onClick={() => {
+                setCreatePlanModalOpen(false)
+                setCreatePlanError(null)
+              }}
+            >
               Cancel
             </ClayButton>
             <ClayButton
               variant="primary"
-              disabled={createPlanMutation.isPending || !planName || !planPrice}
-              onClick={() => createPlanMutation.mutate()}
+              disabled={createPlanMutation.isPending || !planName.trim() || planPrice.trim() === ''}
+              onClick={handleCreatePlanSubmit}
             >
               {createPlanMutation.isPending ? 'Saving...' : 'Save Plan'}
             </ClayButton>
@@ -672,11 +746,34 @@ export const AmcManagementPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {createPlanError && (
+            <div
+              role="alert"
+              data-testid="create-plan-error-banner"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-1.5"
+            >
+              <p className="font-bold">{createPlanError.message}</p>
+              {createPlanError.existingPlanId && (
+                <p className="text-[11px] text-rose-800 font-mono">
+                  Existing plan: {createPlanError.existingPlanName || planName.trim()} • Status:{' '}
+                  {createPlanError.isActive === false ? 'Inactive' : 'Active'} • ID: {createPlanError.existingPlanId}
+                </p>
+              )}
+              {createPlanError.isActive === false && (
+                <p className="text-[11px] text-rose-800">
+                  An inactive AMC plan already uses this name. Choose a distinct name rather than creating a duplicate.
+                </p>
+              )}
+            </div>
+          )}
           <ClayInput
             label="Plan Name *"
             placeholder="e.g. Enterprise Platinum AMC 2026"
             value={planName}
-            onChange={(e) => setPlanName(e.target.value)}
+            onChange={(e) => {
+              setPlanName(e.target.value)
+              if (createPlanError) setCreatePlanError(null)
+            }}
           />
           <div className="grid grid-cols-2 gap-3">
             <ClayInput

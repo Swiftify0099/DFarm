@@ -47,7 +47,6 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
     scanRfidDetailed,
     resetRfidState,
     updateFaceState,
-    refreshCustomersAndTemplates,
     isRecognitionLocked,
     handleFacePresence,
     startCollectionAttempt,
@@ -67,12 +66,6 @@ export const CustomerIdentityPanel: React.FC<CustomerIdentityPanelProps> = ({
   const { dairyId: storedDairyId, centerId: storedCenterId } = getStoredOperatorAuth()
   const activeDairyId = authDairyId || storedDairyId || undefined
   const activeCenterId = storedCenterId || undefined
-
-  useEffect(() => {
-    if (activeDairyId) {
-      refreshCustomersAndTemplates(activeDairyId, activeCenterId)
-    }
-  }, [activeDairyId, activeCenterId, refreshCustomersAndTemplates])
 
   useEffect(() => {
     if (searchInput.trim().length > 0 || searchResults.length > 0 || isSearching) {

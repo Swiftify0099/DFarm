@@ -1207,11 +1207,24 @@ router.get('/:id/measurement-config', authenticate, async (req, res, next) => {
         const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
             ? req.query['centerId'].trim()
             : null;
-        const [activeConfig, history] = await Promise.all([
-            dairyMeasurementConfigService.getActiveConfig(dairyId, centerId),
+        const [activeDiagnostics, history] = await Promise.all([
+            dairyMeasurementConfigService.getActiveConfigWithDiagnostics(dairyId, centerId),
             dairyMeasurementConfigService.listConfigHistory(dairyId, centerId),
         ]);
-        res.json({ success: true, data: { activeConfig, history } });
+        res.json({
+            success: true,
+            data: {
+                activeConfig: activeDiagnostics.config,
+                history,
+                source: activeDiagnostics.source,
+                diagnostics: {
+                    status: activeDiagnostics.source,
+                    isSavedConfig: activeDiagnostics.isSavedConfig,
+                    tenantFallbackReason: activeDiagnostics.tenantFallbackReason,
+                    centerId,
+                },
+            },
+        });
     }
     catch (err) {
         next(err);

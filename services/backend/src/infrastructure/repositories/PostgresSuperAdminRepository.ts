@@ -687,7 +687,57 @@ export class PostgresSuperAdminRepository {
     }));
   }
 
+  private async findAmcPlanByNormalizedName(
+    normalizedName: string
+  ): Promise<{ id: string; name: string; is_active: boolean } | null> {
+    const res = await db.query(
+      `SELECT id, name, is_active
+       FROM amc_plans
+       WHERE LOWER(TRIM(CAST(name AS TEXT))) = LOWER($1)
+       ORDER BY is_active DESC, created_at ASC
+       LIMIT 1;`,
+      [normalizedName]
+    );
+    return res.rows[0] || null;
+  }
+
+  private isAmcPlanUniqueViolation(err: any): boolean {
+    if (!err) return false;
+    if (err.code === '23505') return true;
+    const msg = String(err.message || '').toLowerCase();
+    return msg.includes('amc_plans_name_key') || (msg.includes('duplicate') && msg.includes('amc_plans'));
+  }
+
+  private throwAmcPlanNameExistsError(
+    existing?: { id: string; name: string; is_active: boolean } | null
+  ): never {
+    const details = existing
+      ? {
+          existingPlanId: existing.id,
+          existingPlanName: existing.name,
+          isActive: Boolean(existing.is_active),
+          status: existing.is_active ? 'ACTIVE' : 'INACTIVE',
+        }
+      : undefined;
+    throw new AppError(
+      'An AMC plan with this name already exists. Choose another name or inspect the existing plan.',
+      409,
+      'AMC_PLAN_NAME_EXISTS',
+      details
+    );
+  }
+
   public async createAmcPlan(params: CreateAmcPlanParams, actorId?: string): Promise<any> {
+    const normalizedName = String(params.name || '').trim();
+    if (!normalizedName) {
+      throw new AppError('AMC plan name is required.', 400, 'VALIDATION_ERROR');
+    }
+
+    const existing = await this.findAmcPlanByNormalizedName(normalizedName);
+    if (existing) {
+      this.throwAmcPlanNameExistsError(existing);
+    }
+
     const id = crypto.randomUUID();
     const gracePeriodDays = params.gracePeriodDays ?? 14;
     const renewalWarningDays = params.renewalWarningDays ?? 30;
@@ -706,7 +756,7 @@ export class PostgresSuperAdminRepository {
         RETURNING *;
       `, [
         id,
-        params.name.trim(),
+        normalizedName,
         params.durationMonths,
         params.priceInr,
         params.description || null,
@@ -716,20 +766,32 @@ export class PostgresSuperAdminRepository {
         dairyAdminExpiryPolicy,
       ]);
     } catch (err: any) {
+      if (this.isAmcPlanUniqueViolation(err)) {
+        const conflicted = await this.findAmcPlanByNormalizedName(normalizedName).catch(() => null);
+        this.throwAmcPlanNameExistsError(conflicted);
+      }
       if (!isMissingSchemaError(err)) throw err;
-      res = await db.query(`
-        INSERT INTO amc_plans (
-          id, name, duration_months, price_inr, description, is_active, created_at
-        )
-        VALUES ($1, $2, $3, $4, $5, TRUE, NOW())
-        RETURNING *;
-      `, [
-        id,
-        params.name.trim(),
-        params.durationMonths,
-        params.priceInr,
-        params.description || null,
-      ]);
+      try {
+        res = await db.query(`
+          INSERT INTO amc_plans (
+            id, name, duration_months, price_inr, description, is_active, created_at
+          )
+          VALUES ($1, $2, $3, $4, $5, TRUE, NOW())
+          RETURNING *;
+        `, [
+          id,
+          normalizedName,
+          params.durationMonths,
+          params.priceInr,
+          params.description || null,
+        ]);
+      } catch (fallbackErr: any) {
+        if (this.isAmcPlanUniqueViolation(fallbackErr)) {
+          const conflicted = await this.findAmcPlanByNormalizedName(normalizedName).catch(() => null);
+          this.throwAmcPlanNameExistsError(conflicted);
+        }
+        throw fallbackErr;
+      }
     }
 
     await this.logAudit({
@@ -739,7 +801,7 @@ export class PostgresSuperAdminRepository {
       entityType: 'AMC_PLAN',
       entityId: id,
       details: {
-        name: params.name,
+        name: normalizedName,
         price: params.priceInr,
         duration: params.durationMonths,
         gracePeriodDays,

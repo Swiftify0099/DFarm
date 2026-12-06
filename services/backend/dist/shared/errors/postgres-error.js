@@ -3,6 +3,22 @@ const KNOWN_COLUMN_MIGRATIONS = {
     timezone: { table: 'organizations', migrations: ['053'] },
     morning_shift_start_hour: { table: 'organizations', migrations: ['058'] },
     morning_shift_end_hour: { table: 'organizations', migrations: ['058'] },
+    pricing_axes_mode: { table: 'dairy_measurement_configs', migrations: ['058'] },
+    axes_mode: { table: 'rate_charts', migrations: ['059'] },
+    degree_min: { table: 'rate_chart_versions', migrations: ['059'] },
+    degree_max: { table: 'rate_chart_versions', migrations: ['059'] },
+    degree_percentage: { table: 'rate_chart_cells', migrations: ['059'] },
+    ocr_source_metadata: { table: 'rate_chart_versions', migrations: ['059'] },
+    measurement_config_id: { table: 'milk_collections', migrations: ['059'] },
+    measurement_config_version: { table: 'milk_collections', migrations: ['059'] },
+    pricing_rule: { table: 'milk_collections', migrations: ['059'] },
+    applied_rate_snapshot: { table: 'milk_collections', migrations: ['059'] },
+    file_content: { table: 'bank_submissions', migrations: ['059'] },
+    linked_bill_id: { table: 'customer_payouts', migrations: ['059'] },
+    payment_status: { table: 'monthly_bills', migrations: ['059'] },
+    amount_paid: { table: 'monthly_bills', migrations: ['059'] },
+    remaining_payable: { table: 'monthly_bills', migrations: ['059'] },
+    last_payment_reference: { table: 'monthly_bills', migrations: ['059'] },
     counter_name: { table: 'users', migrations: ['053'] },
     latitude: { table: 'organizations', migrations: ['028'] },
     longitude: { table: 'organizations', migrations: ['028'] },
@@ -73,8 +89,12 @@ export function isPostgresConnectionError(err) {
         code === '28P01' ||
         code === '28000' ||
         code === '3D000' ||
+        code === '08000' ||
         code === '08001' ||
+        code === '08003' ||
+        code === '08004' ||
         code === '08006' ||
+        code === '08007' ||
         code === 'ECONNRESET' ||
         code === '57P01' ||
         code === '57P02' ||

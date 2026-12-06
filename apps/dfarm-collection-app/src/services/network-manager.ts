@@ -18,6 +18,9 @@ export class NetworkStateManager {
   private status: NetworkStatus = 'BACKEND_UNREACHABLE'
   private lastCheckedAt: number = 0
   private isChecking: boolean = false
+  private inFlightProbe: Promise<NetworkStatus> | null = null
+  private activeProbeController: AbortController | null = null
+  private initialized: boolean = false
   private simulatedOffline: boolean = false
   private failureCount: number = 0
   private lastProbeError: string | null = null
@@ -25,8 +28,19 @@ export class NetworkStateManager {
   private restoredListeners: Set<NetworkRestoredListener> = new Set()
   private debounceTimer: any = null
   private periodicTimer: any = null
+  private initialProbeTimer: any = null
+  private pendingForceProbe: boolean = false
   private minCheckIntervalMs: number = 10000 // Throttle frequent checks to protect kiosk network
   private pingTimeoutMs: number = 5000
+
+  private readonly onWindowOnline = () => this.handleConnectivityEvent('online')
+  private readonly onWindowOffline = () => this.handleConnectivityEvent('offline')
+  private readonly onWindowFocus = () => this.handleVisibilityEvent('focus')
+  private readonly onDocumentVisibilityChange = () => {
+    if (document.visibilityState === 'visible') {
+      this.handleVisibilityEvent('visible')
+    }
+  }
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -36,25 +50,27 @@ export class NetworkStateManager {
   }
 
   public init(): void {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || this.initialized) return
+    this.initialized = true
 
-    // 1. Browser Connectivity Events
-    window.addEventListener('online', () => this.handleConnectivityEvent('online'))
-    window.addEventListener('offline', () => this.handleConnectivityEvent('offline'))
+    // 1. Browser Connectivity Events (tracked references for exact cleanup)
+    window.addEventListener('online', this.onWindowOnline)
+    window.addEventListener('offline', this.onWindowOffline)
 
     // 2. Window Focus & Visibility Change Events
-    window.addEventListener('focus', () => this.handleVisibilityEvent('focus'))
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        this.handleVisibilityEvent('visible')
-      }
-    })
+    window.addEventListener('focus', this.onWindowFocus)
+    document.addEventListener('visibilitychange', this.onDocumentVisibilityChange)
 
     // 3. Throttled Periodic Reachability Probe while app is active
     this.schedulePeriodicProbe()
 
     // Initial verification probe without blocking UI
-    setTimeout(() => {
+    if (this.initialProbeTimer) {
+      clearTimeout(this.initialProbeTimer)
+    }
+    this.initialProbeTimer = setTimeout(() => {
+      this.initialProbeTimer = null
+      if (!this.initialized) return
       this.checkReachability(true).catch(() => {})
     }, 100)
   }
@@ -82,12 +98,14 @@ export class NetworkStateManager {
       clearTimeout(this.periodicTimer)
       this.periodicTimer = null
     }
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || !this.initialized) return
     const delayMs =
       this.status === 'ONLINE'
         ? 60_000
         : Math.min(60_000, 10_000 * Math.pow(2, Math.min(this.failureCount, 3)))
     this.periodicTimer = setTimeout(() => {
+      this.periodicTimer = null
+      if (!this.initialized) return
       if (
         !this.simulatedOffline &&
         (typeof document === 'undefined' || document.visibilityState === 'visible') &&
@@ -124,6 +142,20 @@ export class NetworkStateManager {
   }
 
   public destroy(): void {
+    this.initialized = false
+    this.pendingForceProbe = false
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.onWindowOnline)
+      window.removeEventListener('offline', this.onWindowOffline)
+      window.removeEventListener('focus', this.onWindowFocus)
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onDocumentVisibilityChange)
+    }
+    if (this.initialProbeTimer) {
+      clearTimeout(this.initialProbeTimer)
+      this.initialProbeTimer = null
+    }
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
@@ -132,8 +164,20 @@ export class NetworkStateManager {
       clearTimeout(this.periodicTimer)
       this.periodicTimer = null
     }
+    if (this.activeProbeController) {
+      try {
+        this.activeProbeController.abort()
+      } catch {}
+      this.activeProbeController = null
+    }
+    this.inFlightProbe = null
+    this.isChecking = false
     this.statusListeners.clear()
     this.restoredListeners.clear()
+  }
+
+  public isInitialized(): boolean {
+    return this.initialized
   }
 
   public setStatus(newStatus: NetworkStatus): void {
@@ -145,7 +189,9 @@ export class NetworkStateManager {
     } else if (newStatus === 'BACKEND_UNREACHABLE') {
       this.failureCount = Math.min(this.failureCount + 1, 6)
     }
-    this.schedulePeriodicProbe()
+    if (this.initialized && (previous !== newStatus || !this.periodicTimer)) {
+      this.schedulePeriodicProbe()
+    }
 
     if (previous !== newStatus) {
       console.info(`[NetworkManager] State changed: ${previous} -> ${newStatus}`)
@@ -207,6 +253,11 @@ export class NetworkStateManager {
       return 'BROWSER_OFFLINE'
     }
 
+    // Deduplicate concurrent health probes (including concurrent forced probes)
+    if (this.inFlightProbe) {
+      return this.inFlightProbe
+    }
+
     const now = Date.now()
     if (!force && this.isChecking) {
       return this.status
@@ -219,101 +270,130 @@ export class NetworkStateManager {
     this.lastCheckedAt = now
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    this.activeProbeController = controller
     const timeoutId = controller
       ? setTimeout(() => controller.abort(), this.pingTimeoutMs)
       : null
 
-    try {
-      const baseUrl = getApiBaseUrl()
-      const { token, dairyId } = getStoredOperatorAuth()
+    const probePromise = (async (): Promise<NetworkStatus> => {
+      try {
+        const baseUrl = getApiBaseUrl()
+        const { token, dairyId } = getStoredOperatorAuth()
 
-      const headers: Record<string, string> = {
-        'Accept': 'application/json',
-      }
-      if (token) headers['Authorization'] = `Bearer ${token}`
-      if (dairyId) headers['X-Dairy-Tenant-Id'] = dairyId
+        const headers: Record<string, string> = {
+          'Accept': 'application/json',
+        }
+        if (token) headers['Authorization'] = `Bearer ${token}`
+        if (dairyId) headers['X-Dairy-Tenant-Id'] = dairyId
 
-      // Ping canonical backend health endpoint (avoid treating SPA HTML fallback 200 as backend)
-      const response = await fetch(`${baseUrl}/health/live`, {
-        method: 'GET',
-        cache: 'no-store',
-        headers,
-        signal: controller ? controller.signal : undefined,
-      }).catch(async () => {
-        return fetch(`${baseUrl}/auth/health`, {
+        // Ping canonical backend health endpoint (avoid treating SPA HTML fallback 200 as backend)
+        const response = await fetch(`${baseUrl}/health/live`, {
           method: 'GET',
           cache: 'no-store',
           headers,
           signal: controller ? controller.signal : undefined,
         }).catch(async () => {
-          return fetch(`${baseUrl}/health`, {
+          if (controller?.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+          return fetch(`${baseUrl}/auth/health`, {
             method: 'GET',
             cache: 'no-store',
             headers,
             signal: controller ? controller.signal : undefined,
+          }).catch(async () => {
+            if (controller?.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError')
+            }
+            return fetch(`${baseUrl}/health`, {
+              method: 'GET',
+              cache: 'no-store',
+              headers,
+              signal: controller ? controller.signal : undefined,
+            })
           })
         })
-      })
 
-      if (timeoutId) clearTimeout(timeoutId)
+        if (timeoutId) clearTimeout(timeoutId)
 
-      if (response.status === 401) {
-        this.lastProbeError = 'Operator authentication expired'
-        this.setStatus('AUTH_EXPIRED')
-        return 'AUTH_EXPIRED'
+        if (response.status === 401) {
+          this.lastProbeError = 'Operator authentication expired'
+          this.setStatus('AUTH_EXPIRED')
+          return 'AUTH_EXPIRED'
+        }
+
+        if (response.status === 403) {
+          try {
+            const body = await response.json()
+            if (body.errorCode === 'DEVICE_BLOCKED' || body.error?.includes('BLOCKED')) {
+              this.lastProbeError = body.error || 'Device blocked'
+              this.setStatus('DEVICE_BLOCKED')
+              return 'DEVICE_BLOCKED'
+            }
+          } catch {}
+        }
+
+        const contentType = response.headers?.get('content-type') || ''
+        const isHtmlSpaFallback = contentType.includes('text/html')
+
+        if (response.ok && !isHtmlSpaFallback) {
+          this.lastProbeError = null
+          this.setStatus('ONLINE')
+          return 'ONLINE'
+        }
+
+        this.lastProbeError = isHtmlSpaFallback
+          ? 'Health probe hit HTML fallback instead of backend JSON API'
+          : `HTTP ${response.status} from backend health endpoint`
+        this.setStatus('BACKEND_UNREACHABLE')
+        return 'BACKEND_UNREACHABLE'
+      } catch (err: any) {
+        if (timeoutId) clearTimeout(timeoutId)
+        if (!this.initialized && controller?.signal.aborted) {
+          return this.status
+        }
+        this.lastProbeError = err?.message || 'Backend probe failed'
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          this.setStatus('BROWSER_OFFLINE')
+          return 'BROWSER_OFFLINE'
+        }
+
+        this.setStatus('BACKEND_UNREACHABLE')
+        return 'BACKEND_UNREACHABLE'
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId)
+        this.isChecking = false
+        if (this.activeProbeController === controller) {
+          this.activeProbeController = null
+        }
+        this.inFlightProbe = null
       }
+    })()
 
-      if (response.status === 403) {
-        try {
-          const body = await response.json()
-          if (body.errorCode === 'DEVICE_BLOCKED' || body.error?.includes('BLOCKED')) {
-            this.lastProbeError = body.error || 'Device blocked'
-            this.setStatus('DEVICE_BLOCKED')
-            return 'DEVICE_BLOCKED'
-          }
-        } catch {}
-      }
-
-      const contentType = response.headers?.get('content-type') || ''
-      const isHtmlSpaFallback = contentType.includes('text/html')
-
-      if (response.ok && !isHtmlSpaFallback) {
-        this.lastProbeError = null
-        this.setStatus('ONLINE')
-        return 'ONLINE'
-      }
-
-      this.lastProbeError = isHtmlSpaFallback
-        ? 'Health probe hit HTML fallback instead of backend JSON API'
-        : `HTTP ${response.status} from backend health endpoint`
-      this.setStatus('BACKEND_UNREACHABLE')
-      return 'BACKEND_UNREACHABLE'
-    } catch (err: any) {
-      if (timeoutId) clearTimeout(timeoutId)
-      this.lastProbeError = err?.message || 'Backend probe failed'
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        this.setStatus('BROWSER_OFFLINE')
-        return 'BROWSER_OFFLINE'
-      }
-
-      this.setStatus('BACKEND_UNREACHABLE')
-      return 'BACKEND_UNREACHABLE'
-    } finally {
-      this.isChecking = false
-    }
+    this.inFlightProbe = probePromise
+    return probePromise
   }
 
   private handleConnectivityEvent(type: 'online' | 'offline'): void {
-    if (this.debounceTimer) clearTimeout(this.debounceTimer)
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
 
     if (type === 'offline') {
+      this.pendingForceProbe = false
       this.setStatus('BROWSER_OFFLINE')
       return
     }
 
+    this.pendingForceProbe = true
     // Debounce network recovery to let interface route settle
     this.debounceTimer = setTimeout(() => {
-      this.checkReachability(true).catch(() => {})
+      this.debounceTimer = null
+      const shouldForce = this.pendingForceProbe
+      this.pendingForceProbe = false
+      if (!this.initialized) return
+      this.checkReachability(shouldForce).catch(() => {})
     }, 1500)
   }
 
@@ -322,7 +402,11 @@ export class NetworkStateManager {
     if (this.debounceTimer) clearTimeout(this.debounceTimer)
 
     this.debounceTimer = setTimeout(() => {
-      this.checkReachability(false).catch(() => {})
+      this.debounceTimer = null
+      const shouldForce = this.pendingForceProbe
+      this.pendingForceProbe = false
+      if (!this.initialized) return
+      this.checkReachability(shouldForce).catch(() => {})
     }, 1000)
   }
 }

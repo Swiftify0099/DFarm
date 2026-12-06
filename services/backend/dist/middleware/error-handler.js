@@ -35,11 +35,17 @@ export function errorHandler(err, req, res, _next) {
     // 3. PostgreSQL / PostgREST Error Codes
     const pgErr = err;
     if (pgErr.code) {
-        // Unique constraint violation (e.g. mobile duplicate)
+        // Unique constraint violation (e.g. mobile duplicate, AMC plan name duplicate)
         if (pgErr.code === '23505') {
             logger.warn({ reqId: req.id, code: pgErr.code, message: pgErr.message }, 'Database unique constraint violation');
             const msg = pgErr.message || '';
-            const isMobile = msg.toLowerCase().includes('mobile') || msg.includes('normalized_mobile_number') || msg.includes('uq_customer_mobile_per_org');
+            const lowerMsg = msg.toLowerCase();
+            const isAmcPlanName = lowerMsg.includes('amc_plans_name_key') ||
+                (lowerMsg.includes('amc_plans') && lowerMsg.includes('name'));
+            if (isAmcPlanName) {
+                return ApiResponse.error(res, 'AMC_PLAN_NAME_EXISTS', 'An AMC plan with this name already exists. Choose another name or inspect the existing plan.', 409);
+            }
+            const isMobile = lowerMsg.includes('mobile') || msg.includes('normalized_mobile_number') || msg.includes('uq_customer_mobile_per_org');
             const errCode = isMobile ? 'DUPLICATE_MOBILE_NUMBER' : 'DUPLICATE_RECORD';
             const errMsg = isMobile
                 ? 'Customer with this mobile number already exists in this organization'

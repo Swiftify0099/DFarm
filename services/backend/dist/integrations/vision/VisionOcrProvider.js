@@ -64,11 +64,89 @@ export function sanitizeUpstreamErrorText(rawText) {
         .replace(/\bBearer\s+[A-Za-z0-9._*+-]+/gi, 'Bearer [REDACTED]')
         .replace(/\b(?:sk|pk|rk|or)-[A-Za-z0-9_*-]{4,}/gi, '[REDACTED_KEY]')
         .replace(/(["']?(?:api[_-]?key|authorization|token|secret|password)["']?\s*[:=]\s*["']?)[^"'\s,;}\]]+/gi, '$1[REDACTED]')
-        .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1[REDACTED]:[REDACTED]@');
+        .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+        .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]');
+}
+function sanitizeSafeDiagnosticField(value, maxLen = 160) {
+    if (value === null || value === undefined)
+        return undefined;
+    const raw = String(value).replace(/[\r\n\t]+/g, ' ').trim();
+    if (!raw)
+        return undefined;
+    const sanitized = sanitizeUpstreamErrorText(raw);
+    return sanitized.length > maxLen ? `${sanitized.slice(0, maxLen)}...` : sanitized;
+}
+export function buildUpstream402InsufficientCreditsError(rawBody, retryAfterHeader) {
+    let parsed = null;
+    if (rawBody && rawBody.trim()) {
+        try {
+            parsed = JSON.parse(rawBody);
+        }
+        catch {
+            parsed = null;
+        }
+    }
+    const errObj = parsed?.error && typeof parsed.error === 'object'
+        ? parsed.error
+        : parsed && typeof parsed === 'object'
+            ? parsed
+            : {};
+    const rawMeta = errObj?.metadata && typeof errObj.metadata === 'object'
+        ? errObj.metadata
+        : parsed?.metadata && typeof parsed.metadata === 'object'
+            ? parsed.metadata
+            : {};
+    const upstreamErrorCode = sanitizeSafeDiagnosticField(errObj?.code ?? parsed?.code, 64);
+    const upstreamErrorType = sanitizeSafeDiagnosticField(errObj?.type ?? parsed?.type, 64);
+    const metaRemedyHint = sanitizeSafeDiagnosticField(rawMeta?.remedy_hint, 180);
+    const retryAfter = sanitizeSafeDiagnosticField(retryAfterHeader, 64);
+    const rawMsg = String(errObj?.message || parsed?.message || rawBody || '').toLowerCase();
+    const metaReasonLower = String(rawMeta?.reason || '').toLowerCase();
+    const metaLimitSourceLower = String(rawMeta?.limit_source || '').toLowerCase();
+    const typeLower = String(upstreamErrorType || '').toLowerCase();
+    const combinedSignals = `${metaReasonLower} ${metaLimitSourceLower} ${typeLower} ${rawMsg}`;
+    let defaultReason = 'PAYMENT_REQUIRED';
+    let defaultLimitSource = 'PROVIDER_BILLING';
+    let message = 'Vision OCR provider rejected the request due to a payment, available-credit, or spending-limit requirement (HTTP 402). Verify provider billing and key spend limits.';
+    if (/\b(?:in[_-]?flight|inflight|request[_-]?budget)\b|can only afford|fewer\s+max_tokens/i.test(combinedSignals)) {
+        defaultReason = 'IN_FLIGHT_BUDGET_EXHAUSTED';
+        defaultLimitSource = 'IN_FLIGHT_BUDGET';
+        message =
+            'Vision OCR provider rejected the request (HTTP 402): in-flight request spending budget is exhausted. Add credits or reduce request spend budget before retrying.';
+    }
+    else if (/\b(?:api[_-]?key|key[_-]?limit|spend(?:ing)?[_-]?limit)\b|key\s+limit|spending\s+limit/i.test(combinedSignals)) {
+        defaultReason = 'API_KEY_SPENDING_LIMIT_REACHED';
+        defaultLimitSource = 'API_KEY';
+        message =
+            'Vision OCR provider rejected the request (HTTP 402): the configured API key spending limit has been reached. Increase the key spending limit or configure a funded key.';
+    }
+    else if (/insufficient[_-]?credits?|account[_-]?credits?|more\s+credits?|credit\s+balance|no\s+credits?|\bcredits?\b/i.test(combinedSignals)) {
+        defaultReason = 'ACCOUNT_CREDITS_EXHAUSTED';
+        defaultLimitSource = 'ACCOUNT_CREDITS';
+        message =
+            'Vision OCR provider rejected the request (HTTP 402): available provider account credits are exhausted. Add credits to the configured Vision OCR account before retrying.';
+    }
+    const reason = sanitizeSafeDiagnosticField(rawMeta?.reason, 64) || defaultReason;
+    const limitSource = sanitizeSafeDiagnosticField(rawMeta?.limit_source, 64) || defaultLimitSource;
+    const details = {
+        upstreamStatus: 402,
+        ...(upstreamErrorCode ? { upstreamErrorCode } : {}),
+        ...(upstreamErrorType ? { upstreamErrorType } : {}),
+        metadata: {
+            reason,
+            limit_source: limitSource,
+            ...(metaRemedyHint ? { remedy_hint: metaRemedyHint } : {}),
+        },
+        ...(retryAfter ? { retryAfter } : {}),
+    };
+    return new AppError(message, 502, 'VISION_OCR_INSUFFICIENT_CREDITS', details);
 }
 export function buildSafeUpstreamHttpErrorMessage(status) {
     if (status === 401 || status === 403) {
         return `Vision OCR provider authentication failed (HTTP ${status}). Verify backend Vision OCR provider, base URL, and API key configuration.`;
+    }
+    if (status === 402) {
+        return 'Vision OCR provider rejected the request due to a payment, available-credit, or spending-limit issue (HTTP 402).';
     }
     if (status === 429) {
         return 'Vision OCR provider rate limit exceeded (HTTP 429). Please retry shortly.';
@@ -275,7 +353,11 @@ export class OpenAICompatibleVisionClient {
                 signal: controller.signal,
             });
             if (!resp.ok) {
-                await resp.text().catch(() => '');
+                const rawErrBody = await resp.text().catch(() => '');
+                if (resp.status === 402) {
+                    const retryAfterHeader = resp.headers?.get?.('retry-after') ?? null;
+                    throw buildUpstream402InsufficientCreditsError(rawErrBody, retryAfterHeader);
+                }
                 const mappedStatus = resp.status === 401 || resp.status === 403 || resp.status >= 500 ? 502 : 400;
                 throw new AppError(buildSafeUpstreamHttpErrorMessage(resp.status), mappedStatus, 'VISION_OCR_PROVIDER_ERROR');
             }
@@ -345,6 +427,9 @@ export class OpenAICompatibleVisionClient {
             }
             if (parsed?.error) {
                 const upstreamCode = Number(parsed.error?.code);
+                if (upstreamCode === 402) {
+                    throw buildUpstream402InsufficientCreditsError(JSON.stringify(parsed));
+                }
                 const statusForMsg = Number.isFinite(upstreamCode) && upstreamCode >= 400 && upstreamCode <= 599 ? upstreamCode : 502;
                 throw new AppError(buildSafeUpstreamHttpErrorMessage(statusForMsg), 502, 'VISION_OCR_PROVIDER_ERROR');
             }
@@ -412,9 +497,16 @@ export class VisionOcrService {
         if (!stripped) {
             throw new AppError('Document payload is empty.', 400, 'EMPTY_DOCUMENT');
         }
+        const compact = stripped.replace(/\s+/g, '');
+        if (!compact) {
+            throw new AppError('Document payload is empty.', 400, 'EMPTY_DOCUMENT');
+        }
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) {
+            throw new AppError('Invalid base64 document payload.', 400, 'INVALID_BASE64_DOCUMENT');
+        }
         let buf;
         try {
-            buf = Buffer.from(stripped, 'base64');
+            buf = Buffer.from(compact, 'base64');
         }
         catch {
             throw new AppError('Invalid base64 document payload.', 400, 'INVALID_BASE64_DOCUMENT');
