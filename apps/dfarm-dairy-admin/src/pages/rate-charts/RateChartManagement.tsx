@@ -1,8 +1,8 @@
-import React, { useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
-import type { MilkRateChart } from '@/types'
+import type { MilkRateChart, RateAxesMode } from '@/types'
 import {
   ClayCard,
   ClayButton,
@@ -16,7 +16,48 @@ import {
   Column,
 } from '@/components/ui'
 import { CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { TrendingUp, PlusCircle, CheckCircle2, Shield, Eye, Calendar, Edit3, Send, ShieldCheck } from 'lucide-react'
+import {
+  TrendingUp,
+  PlusCircle,
+  CheckCircle2,
+  Shield,
+  Eye,
+  Edit3,
+  Send,
+  ShieldCheck,
+  UploadCloud,
+  Grid,
+  Calculator,
+  AlertTriangle,
+} from 'lucide-react'
+
+type ManagementMode = 'EXISTING' | 'MANUAL_MATRIX' | 'VISION_OCR'
+
+interface EditableOcrCell {
+  id: string
+  fatPercentage: string
+  snfPercentage: string
+  degreePercentage: string
+  ratePerUnit: string
+  confidence: number | null
+  status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID'
+  reasons: string[]
+}
+
+function buildNumberSeries(minVal: number, maxVal: number, stepVal: number, maxCount = 45): number[] {
+  if (!Number.isFinite(minVal) || !Number.isFinite(maxVal) || !Number.isFinite(stepVal) || stepVal <= 0 || maxVal < minVal) {
+    return []
+  }
+  const out: number[] = []
+  for (let v = minVal; v <= maxVal + 0.0001 && out.length < maxCount; v += stepVal) {
+    out.push(Math.round(v * 100) / 100)
+  }
+  return out
+}
+
+function makeCellKey(fat: number, snf: number | null, degree: number | null): string {
+  return `${fat.toFixed(2)}|${snf === null ? 'NONE' : snf.toFixed(2)}|${degree === null ? 'NONE' : degree.toFixed(2)}`
+}
 
 export const RateChartManagement: React.FC = () => {
   const queryClient = useQueryClient()
@@ -28,116 +69,385 @@ export const RateChartManagement: React.FC = () => {
   const canApproveRate = hasPermission('APPROVE_RATE_CHART')
   const canPublishRate = hasPermission('PUBLISH_RATE_CHART')
 
-  const [showCreateModal, setShowCreateModal] = useState(false)
-  const [showEditModal, setShowEditModal] = useState(false)
-  const [showActivateModal, setShowActivateModal] = useState(false)
+  const [mode, setMode] = useState<ManagementMode>('EXISTING')
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
   const [selectedChart, setSelectedChart] = useState<MilkRateChart | null>(null)
   const [showMatrixModal, setShowMatrixModal] = useState(false)
-  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [showActivateModal, setShowActivateModal] = useState(false)
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
 
-  // Form State (IST date default)
+  // Existing chart filters
+  const [filterCategory, setFilterCategory] = useState<'ALL' | 'COW' | 'BUFFALO'>('ALL')
+  const [filterScope, setFilterScope] = useState<'ALL' | 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'>('ALL')
+  const [filterCenterId, setFilterCenterId] = useState<string>('')
+
+  // Matrix preview live rate check state
+  const [previewFat, setPreviewFat] = useState('4.0')
+  const [previewSnf, setPreviewSnf] = useState('8.5')
+  const [previewDegree, setPreviewDegree] = useState('28.0')
+  const [previewWeight, setPreviewWeight] = useState('10')
+  const [previewCalcResult, setPreviewCalcResult] = useState<{
+    ratePerLiter: number
+    totalPayable: number
+    rule?: string
+  } | null>(null)
+  const [previewCalcError, setPreviewCalcError] = useState<string | null>(null)
+
+  // Manual Matrix Builder state
   const [title, setTitle] = useState('')
   const [milkCategory, setMilkCategory] = useState<'COW' | 'BUFFALO'>('COW')
-  const [baseRate, setBaseRate] = useState('')
-  const [minFat, setMinFat] = useState('3.5')
-  const [maxFat, setMaxFat] = useState('5.0')
-  const [fatStep, setFatStep] = useState('0.1')
-  const [minSnf, setMinSnf] = useState('8.5')
-  const [maxSnf, setMaxSnf] = useState('9.2')
-  const [snfStep, setSnfStep] = useState('0.1')
+  const [targetCenterId, setTargetCenterId] = useState<string>('')
+  const [axesMode, setAxesMode] = useState<RateAxesMode>('FAT_SNF')
+  const [manualCreationType, setManualCreationType] = useState<'MATRIX' | 'FORMULA'>('MATRIX')
+  const [minFat, setMinFat] = useState('3.0')
+  const [maxFat, setMaxFat] = useState('4.5')
+  const [fatStep, setFatStep] = useState('0.5')
+  const [minSnf, setMinSnf] = useState('8.0')
+  const [maxSnf, setMaxSnf] = useState('9.0')
+  const [snfStep, setSnfStep] = useState('0.5')
+  const [targetDegree, setTargetDegree] = useState('28.0')
+  const [minDegree, setMinDegree] = useState('26.0')
+  const [maxDegree, setMaxDegree] = useState('30.0')
+  const [degreeStep, setDegreeStep] = useState('2.0')
+  const [baseRate, setBaseRate] = useState('36.00')
   const [fatFactor, setFatFactor] = useState('4.2')
-  const [snfFactor, setSnfFactor] = useState('3.5')
+  const [snfFactor, setSnfFactor] = useState('1.8')
   const [effectiveDate, setEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [changeNotes, setChangeNotes] = useState('')
-  const [formError, setFormError] = useState('')
+  const [matrixInputs, setMatrixInputs] = useState<Record<string, string>>({})
 
-  // Edit Draft State
-  const [editTitle, setEditTitle] = useState('')
-  const [editBaseRate, setEditBaseRate] = useState('')
-  const [editFatFactor, setEditFatFactor] = useState('')
-  const [editSnfFactor, setEditSnfFactor] = useState('')
-  const [editNotes, setEditNotes] = useState('')
+  // Vision OCR state
+  const [ocrTitle, setOcrTitle] = useState('')
+  const [ocrMilkCategory, setOcrMilkCategory] = useState<'COW' | 'BUFFALO'>('COW')
+  const [ocrTargetCenterId, setOcrTargetCenterId] = useState<string>('')
+  const [ocrEffectiveDate, setOcrEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
+  const [ocrFileName, setOcrFileName] = useState<string>('')
+  const [ocrLoading, setOcrLoading] = useState(false)
+  const [ocrMeta, setOcrMeta] = useState<{
+    provider: string
+    modelId: string
+    axesMode: RateAxesMode
+    warnings: string[]
+    summary: {
+      totalExtracted: number
+      validCount: number
+      uncertainCount: number
+      missingCount: number
+      invalidCount: number
+    }
+  } | null>(null)
+  const [ocrCells, setOcrCells] = useState<EditableOcrCell[]>([])
 
-  const { data: rateChartsResponse, isLoading, isError, error: loadError, refetch } = useQuery({
+  const { data: rateResponse, isLoading } = useQuery({
     queryKey: ['rateCharts'],
-    queryFn: () => api.rateCharts.getAllWithMeta(),
+    queryFn: api.rateCharts.getAllWithMeta,
+  })
+  const { data: centers = [] } = useQuery({
+    queryKey: ['centers'],
+    queryFn: api.centers.getAll,
+  })
+  const { data: mcResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', user?.dairyId],
+    enabled: Boolean(user?.dairyId),
+    queryFn: async () => {
+      const res = await api.measurementConfig.get(user!.dairyId)
+      const active = res.data?.activeConfig
+      if (active?.pricingAxesMode) {
+        setAxesMode(active.pricingAxesMode as RateAxesMode)
+      }
+      return active || null
+    },
   })
 
-  const rateCharts = rateChartsResponse?.charts || []
-  const canSelfApprove = Boolean(
-    rateChartsResponse?.meta?.canSelfApprove ||
-      user?.isPrimaryAdmin ||
-      user?.role === 'PRIMARY_DAIRY_ADMIN' ||
-      String(user?.role || '').toUpperCase() === 'DAIRY_OWNER'
+  const charts = rateResponse?.charts || []
+  const checkerMeta = rateResponse?.meta || { canSelfApprove: false, otherCheckersCount: 1 }
+
+  const filteredCharts = useMemo(() => {
+    return charts.filter((c) => {
+      if (filterCategory !== 'ALL' && c.milkCategory !== filterCategory) return false
+      if (filterScope !== 'ALL' && (c.centerScope || 'ORGANIZATION_WIDE') !== filterScope) return false
+      if (filterCenterId && c.centerId !== filterCenterId) return false
+      return true
+    })
+  }, [charts, filterCategory, filterScope, filterCenterId])
+
+  const activeCowChart = charts.find((c) => c.milkCategory === 'COW' && c.status === 'ACTIVE' && !c.centerId)
+    || charts.find((c) => c.milkCategory === 'COW' && c.status === 'ACTIVE')
+  const activeBuffaloChart = charts.find((c) => c.milkCategory === 'BUFFALO' && c.status === 'ACTIVE' && !c.centerId)
+    || charts.find((c) => c.milkCategory === 'BUFFALO' && c.status === 'ACTIVE')
+
+  const { data: modalCellsData, isLoading: loadingModalCells } = useQuery({
+    queryKey: ['rateChartCells', selectedChart?.versionId],
+    enabled: Boolean(showMatrixModal && selectedChart?.versionId),
+    queryFn: async () => {
+      if (!selectedChart?.versionId) return null
+      if (Array.isArray(selectedChart.cells) && selectedChart.cells.length > 0) {
+        return {
+          axesMode: (selectedChart.axesMode || 'FAT_SNF') as RateAxesMode,
+          cells: selectedChart.cells,
+        }
+      }
+      const res = await api.rateCharts.getCells(selectedChart.versionId)
+      return {
+        axesMode: res.data.axesMode,
+        cells: res.data.cells,
+      }
+    },
+  })
+
+  // Dynamic rows & columns for Manual Matrix grid
+  const fatAxisValues = useMemo(
+    () => buildNumberSeries(Number(minFat), Number(maxFat), Number(fatStep), 40),
+    [minFat, maxFat, fatStep]
+  )
+  const snfAxisValues = useMemo(
+    () => (axesMode === 'FAT_ONLY' ? [] : buildNumberSeries(Number(minSnf), Number(maxSnf), Number(snfStep), 30)),
+    [axesMode, minSnf, maxSnf, snfStep]
+  )
+  const degreeAxisValues = useMemo(
+    () => (axesMode === 'FAT_SNF_DEGREE' ? buildNumberSeries(Number(minDegree), Number(maxDegree), Number(degreeStep), 15) : []),
+    [axesMode, minDegree, maxDegree, degreeStep]
   )
 
-  const publishNowMutation = useMutation({
-    mutationFn: async (chart: MilkRateChart) => {
-      const versionId = chart.versionId || chart.id
-      const lifecycle = (chart.lifecycleStatus || chart.status || '').toUpperCase()
-      if (lifecycle === 'DRAFT') {
-        await api.rateCharts.submitVersion(versionId)
-        await api.rateCharts.approveVersion(versionId)
-      } else if (lifecycle === 'SUBMITTED') {
-        await api.rateCharts.approveVersion(versionId)
+  const currentConfiguredDegree = useMemo(() => {
+    const num = Number(targetDegree)
+    return Number.isFinite(num) && num > 0 ? num : (degreeAxisValues[0] ?? 28.0)
+  }, [targetDegree, degreeAxisValues])
+
+  // Validate manual matrix cells before draft save
+  const manualMatrixValidation = useMemo(() => {
+    if (manualCreationType === 'FORMULA') {
+      return { isValid: true, cells: [], missingCount: 0, invalidCount: 0, errors: [] as string[] }
+    }
+    const cells: Array<{ fatPercentage: number; snfPercentage?: number | null; degreePercentage?: number | null; ratePerUnit: number }> = []
+    let missingCount = 0
+    let invalidCount = 0
+    const errors: string[] = []
+
+    if (fatAxisValues.length === 0) {
+      errors.push('Define valid Min Fat, Max Fat, and Fat Step.')
+    }
+    if (axesMode !== 'FAT_ONLY' && snfAxisValues.length === 0) {
+      errors.push('Define valid Min SNF, Max SNF, and SNF Step.')
+    }
+
+    for (const f of fatAxisValues) {
+      if (axesMode === 'FAT_ONLY') {
+        const key = makeCellKey(f, null, null)
+        const raw = matrixInputs[key]?.trim() || ''
+        if (!raw) {
+          missingCount++
+        } else {
+          const val = Number(raw)
+          if (!Number.isFinite(val) || val <= 0) {
+            invalidCount++
+          } else {
+            cells.push({ fatPercentage: f, snfPercentage: null, degreePercentage: null, ratePerUnit: val })
+          }
+        }
+      } else {
+        const degList = axesMode === 'FAT_SNF_DEGREE' && degreeAxisValues.length > 0 ? degreeAxisValues : [null]
+        for (const s of snfAxisValues) {
+          for (const d of degList) {
+            const key = makeCellKey(f, s, d)
+            const raw = matrixInputs[key]?.trim() || ''
+            if (!raw) {
+              missingCount++
+            } else {
+              const val = Number(raw)
+              if (!Number.isFinite(val) || val <= 0) {
+                invalidCount++
+              } else {
+                cells.push({
+                  fatPercentage: f,
+                  snfPercentage: s,
+                  degreePercentage: d,
+                  ratePerUnit: val,
+                })
+              }
+            }
+          }
+        }
       }
-      return api.rateCharts.activateVersion(versionId, user?.fullName || 'Dairy Admin')
+    }
+
+    if (missingCount > 0) errors.push(`${missingCount} cell(s) have missing rates.`)
+    if (invalidCount > 0) errors.push(`${invalidCount} cell(s) have invalid/non-positive rates (must be > 0).`)
+    if (cells.length === 0) errors.push('Enter at least one valid positive rate cell.')
+
+    return {
+      isValid: errors.length === 0 && missingCount === 0 && invalidCount === 0 && cells.length > 0,
+      cells,
+      missingCount,
+      invalidCount,
+      errors,
+    }
+  }, [manualCreationType, fatAxisValues, snfAxisValues, degreeAxisValues, axesMode, matrixInputs])
+
+  const createDraftMutation = useMutation({
+    mutationFn: () => {
+      if (editingDraftId) {
+        return api.rateCharts.editDraftVersion(editingDraftId, {
+          title: title.trim() || `${milkCategory} Rate Matrix`,
+          axesMode,
+          baseRatePerLiter:
+            manualCreationType === 'FORMULA'
+              ? parseFloat(baseRate)
+              : manualMatrixValidation.cells[0]?.ratePerUnit,
+          baseFat: fatAxisValues[0],
+          baseSnf: axesMode === 'FAT_ONLY' ? null : (snfAxisValues[0] ?? null),
+          ...(manualCreationType === 'FORMULA'
+            ? { fatFactor: parseFloat(fatFactor), snfFactor: parseFloat(snfFactor) }
+            : { cells: manualMatrixValidation.cells }),
+          changeNotes: changeNotes || 'Updated manual matrix draft',
+        })
+      }
+
+      if (manualCreationType === 'MATRIX') {
+        return api.rateCharts.createDraftVersion(
+          {
+            title: title.trim() || `${milkCategory} Manual Rate Matrix`,
+            milkCategory,
+            pricingMode: 'MANUAL_MATRIX',
+            pricingType: 'GRID',
+            axesMode,
+            baseRatePerLiter: manualMatrixValidation.cells[0].ratePerUnit,
+            baseFat: fatAxisValues[0],
+            baseSnf: axesMode === 'FAT_ONLY' ? null : (snfAxisValues[0] ?? null),
+            baseDegree: axesMode === 'FAT_SNF_DEGREE' ? currentConfiguredDegree : null,
+            minFat: parseFloat(minFat),
+            maxFat: parseFloat(maxFat),
+            fatStep: parseFloat(fatStep),
+            minSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
+            maxSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(maxSnf),
+            snfStep: parseFloat(snfStep),
+            minDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(minDegree) : null,
+            maxDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(maxDegree) : null,
+            degreeStep: parseFloat(degreeStep),
+            effectiveDate,
+            changeNotes: changeNotes || 'Manual rate matrix draft',
+            centerId: targetCenterId || null,
+            cells: manualMatrixValidation.cells,
+          },
+          user?.fullName || 'Dairy Admin'
+        )
+      }
+
+      return api.rateCharts.createDraftVersion(
+        {
+          title: title.trim() || `${milkCategory} Formula Rate Chart`,
+          milkCategory,
+          pricingMode: 'FORMULA',
+          pricingType: 'TWO_AXIS_FORMULA',
+          axesMode,
+          baseRatePerLiter: parseFloat(baseRate),
+          baseFat: parseFloat(minFat),
+          baseSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
+          minFat: parseFloat(minFat),
+          maxFat: parseFloat(maxFat),
+          fatStep: parseFloat(fatStep),
+          minSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
+          maxSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(maxSnf),
+          snfStep: parseFloat(snfStep),
+          fatFactor: parseFloat(fatFactor),
+          snfFactor: axesMode === 'FAT_ONLY' ? 0 : parseFloat(snfFactor),
+          effectiveDate,
+          changeNotes: changeNotes || 'Formula rate revision',
+          centerId: targetCenterId || null,
+        },
+        user?.fullName || 'Dairy Admin'
+      )
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
-      setShowCreateModal(false)
       setNotice({
         type: 'success',
-        message: 'Rate chart approved & published! Collection kiosks will now sync and apply this version.',
+        message: editingDraftId
+          ? 'Draft matrix updated. Review and submit for approval when ready.'
+          : 'New Draft rate chart created cleanly. Submit → Approve → Publish to activate.',
       })
+      setEditingDraftId(null)
+      setMode('EXISTING')
     },
     onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Quick publish failed' })
+      setNotice({ type: 'danger', message: err?.message || 'Failed to save rate chart draft.' })
     },
   })
 
-  // Create mutation
-  const createMutation = useMutation({
-    mutationFn: async (params: any) => {
-      const { publishImmediately, ...draftParams } = params
-      const res: any = await api.rateCharts.createDraftVersion(draftParams, user?.fullName || 'Dairy Admin')
-      const created = res?.data || res
-      if (publishImmediately && (created?.versionId || created?.id)) {
-        const vId = created.versionId || created.id
-        await api.rateCharts.submitVersion(vId)
-        await api.rateCharts.approveVersion(vId)
-        await api.rateCharts.activateVersion(vId, user?.fullName || 'Dairy Admin')
-        return { ...created, publishedImmediately: true }
+  const saveOcrDraftMutation = useMutation({
+    mutationFn: () => {
+      const validCells: Array<{
+        fatPercentage: number
+        snfPercentage?: number | null
+        degreePercentage?: number | null
+        ratePerUnit: number
+      }> = []
+      const targetMode = ocrMeta?.axesMode || axesMode
+
+      for (const cell of ocrCells) {
+        const f = Number(cell.fatPercentage)
+        const s = targetMode === 'FAT_ONLY' ? null : Number(cell.snfPercentage)
+        const d = targetMode === 'FAT_SNF_DEGREE' ? Number(cell.degreePercentage) : null
+        const r = Number(cell.ratePerUnit)
+        if (
+          !Number.isFinite(f) ||
+          (s !== null && !Number.isFinite(s)) ||
+          (d !== null && !Number.isFinite(d)) ||
+          !Number.isFinite(r) ||
+          r <= 0
+        ) {
+          throw new Error(`Invalid or missing cell value at Fat=${cell.fatPercentage || '?'} Rate=${cell.ratePerUnit || '?'}. Fix all missing/invalid cells before saving Draft.`)
+        }
+        validCells.push({ fatPercentage: f, snfPercentage: s, degreePercentage: d, ratePerUnit: r })
       }
-      return created
-    },
-    onSuccess: (created: any) => {
-      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
-      setShowCreateModal(false)
-      setTitle('')
-      setChangeNotes('')
-      setNotice({
-        type: 'success',
-        message: created?.publishedImmediately
-          ? `Rate chart version v${created?.version || created?.versionNumber || ''} created & published for Collection Kiosks!`
-          : `Draft rate chart version v${created?.version || created?.versionNumber || ''} created. Submit -> Approve -> Publish to sync with Collection Kiosks.`,
-      })
-    },
-    onError: (err: any) => {
-      setFormError(err.message || 'Failed to create rate chart version')
-    },
-  })
+      if (validCells.length === 0) {
+        throw new Error('No extracted matrix cells to save.')
+      }
 
-  const editMutation = useMutation({
-    mutationFn: (payload: { versionId: string; params: any }) =>
-      api.rateCharts.editDraftVersion(payload.versionId, payload.params),
+      const fatVals = validCells.map((c) => c.fatPercentage)
+      const snfVals = validCells.map((c) => c.snfPercentage).filter((v): v is number => v !== null)
+      const degVals = validCells.map((c) => c.degreePercentage).filter((v): v is number => v !== null)
+
+      return api.rateCharts.createDraftVersion(
+        {
+          title: ocrTitle.trim() || `${ocrMilkCategory} OCR Imported Chart (${ocrFileName || 'Scan'})`,
+          milkCategory: ocrMilkCategory,
+          pricingMode: 'VISION_OCR',
+          pricingType: 'GRID',
+          axesMode: targetMode,
+          baseRatePerLiter: validCells[0].ratePerUnit,
+          baseFat: Math.min(...fatVals),
+          baseSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
+          baseDegree: degVals.length > 0 ? Math.min(...degVals) : null,
+          minFat: Math.min(...fatVals),
+          maxFat: Math.max(...fatVals),
+          fatStep: 0.1,
+          minSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
+          maxSnf: snfVals.length > 0 ? Math.max(...snfVals) : null,
+          snfStep: 0.1,
+          minDegree: degVals.length > 0 ? Math.min(...degVals) : null,
+          maxDegree: degVals.length > 0 ? Math.max(...degVals) : null,
+          effectiveDate: ocrEffectiveDate,
+          changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}`,
+          centerId: ocrTargetCenterId || null,
+          cells: validCells,
+          ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName } : null,
+        },
+        user?.fullName || 'Dairy Admin'
+      )
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
-      setShowEditModal(false)
-      setNotice({ type: 'success', message: 'Draft rate chart updated.' })
+      setNotice({
+        type: 'success',
+        message: 'OCR matrix confirmed & saved as DRAFT (not published). Submit → Approve → Publish to activate.',
+      })
+      setOcrCells([])
+      setOcrMeta(null)
+      setMode('EXISTING')
     },
     onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Failed to update draft rate chart' })
+      setNotice({ type: 'danger', message: err?.message || 'Failed saving OCR matrix draft.' })
     },
   })
 
@@ -145,173 +455,262 @@ export const RateChartManagement: React.FC = () => {
     mutationFn: (versionId: string) => api.rateCharts.submitVersion(versionId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
-      setNotice({ type: 'success', message: 'Draft submitted for independent Checker approval.' })
+      setNotice({ type: 'success', message: 'Rate chart version submitted for Checker approval.' })
     },
-    onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Failed submitting rate chart' })
-    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Submission failed.' }),
   })
 
   const approveMutation = useMutation({
     mutationFn: (versionId: string) => api.rateCharts.approveVersion(versionId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
-      setNotice({ type: 'success', message: 'Rate chart approved by Checker. Ready to Publish/Activate.' })
+      setNotice({ type: 'success', message: 'Rate chart version approved by Checker. Ready to publish.' })
     },
-    onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Checker approval failed' })
-    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Approval blocked.' }),
   })
 
-  // Activate mutation
   const activateMutation = useMutation({
-    mutationFn: (chartOrVersionId: string) =>
-      api.rateCharts.activateVersion(chartOrVersionId, user?.fullName || 'Dairy Admin'),
+    mutationFn: (chartOrVersionId: string) => api.rateCharts.activateVersion(chartOrVersionId, user?.fullName || 'Dairy Admin'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
       setShowActivateModal(false)
-      setNotice({
-        type: 'success',
-        message: 'Rate chart activated & published. Collection kiosks will sync this version immediately.',
-      })
+      setNotice({ type: 'success', message: 'Rate chart version published & synced for Collection Terminals.' })
     },
-    onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Failed to activate rate chart' })
-    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Publication failed.' }),
   })
+
+  const openEditDraftMatrix = async (chart: MilkRateChart) => {
+    setEditingDraftId(chart.versionId || chart.id)
+    setTitle(chart.title || '')
+    setMilkCategory(chart.milkCategory)
+    setTargetCenterId(chart.centerId || '')
+    const cAxes: RateAxesMode = (chart.axesMode || 'FAT_SNF') as RateAxesMode
+    setAxesMode(cAxes)
+    setManualCreationType(chart.pricingType === 'TWO_AXIS_FORMULA' || chart.pricingType === 'TOTAL_SOLIDS_FORMULA' ? 'FORMULA' : 'MATRIX')
+    setMinFat(String(chart.minFat ?? 3.0))
+    setMaxFat(String(chart.maxFat ?? 4.5))
+    setFatStep(String(chart.fatStep ?? 0.5))
+    setMinSnf(String(chart.minSnf ?? 8.0))
+    setMaxSnf(String(chart.maxSnf ?? 9.0))
+    setSnfStep(String(chart.snfStep ?? 0.5))
+    setBaseRate(String(chart.baseRatePerLiter ?? 35))
+    setFatFactor(String(chart.fatFactor ?? 4.2))
+    setSnfFactor(String(chart.snfFactor ?? 1.8))
+    setEffectiveDate(chart.effectiveDate || formatDateInTz(new Date(), timezone))
+    setChangeNotes(chart.changeNotes || '')
+
+    const initialCells = chart.cells && chart.cells.length > 0
+      ? chart.cells
+      : chart.versionId
+        ? (await api.rateCharts.getCells(chart.versionId).then((r) => r.data.cells).catch(() => []))
+        : []
+
+    const map: Record<string, string> = {}
+    for (const c of initialCells) {
+      map[makeCellKey(Number(c.fat), c.snf ?? null, c.degree ?? null)] = String(c.ratePerLiter)
+    }
+    setMatrixInputs(map)
+    setMode('MANUAL_MATRIX')
+  }
+
+  const handleSeedHelperMatrix = () => {
+    const br = Number(baseRate)
+    const ff = Number(fatFactor) || 4.2
+    const sf = Number(snfFactor) || 1.8
+    if (!Number.isFinite(br) || br <= 0) {
+      setNotice({ type: 'danger', message: 'Enter a valid positive Base Rate to populate helper starting cells.' })
+      return
+    }
+    const baseF = fatAxisValues[0] ?? 3.5
+    const baseS = snfAxisValues[0] ?? 8.5
+    const next: Record<string, string> = { ...matrixInputs }
+    for (const f of fatAxisValues) {
+      if (axesMode === 'FAT_ONLY') {
+        const k = makeCellKey(f, null, null)
+        next[k] = Math.max(1, br + (f - baseF) * ff).toFixed(2)
+      } else {
+        const degList = axesMode === 'FAT_SNF_DEGREE' && degreeAxisValues.length > 0 ? degreeAxisValues : [null]
+        for (const s of snfAxisValues) {
+          for (const d of degList) {
+            const k = makeCellKey(f, s, d)
+            next[k] = Math.max(1, br + (f - baseF) * ff + (s - baseS) * sf).toFixed(2)
+          }
+        }
+      }
+    }
+    setMatrixInputs(next)
+  }
+
+  const handleOcrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setNotice(null)
+    setOcrFileName(file.name)
+    setOcrLoading(true)
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(new Error('Failed reading selected file'))
+        reader.readAsDataURL(file)
+      })
+      const resp = await api.rateCharts.extractOcr({
+        fileBase64: dataUrl,
+        mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+        fileName: file.name,
+        milkCategory: ocrMilkCategory,
+        targetAxesMode: (mcResp?.pricingAxesMode as RateAxesMode) || axesMode,
+        centerId: ocrTargetCenterId || undefined,
+      })
+      const d = resp.data
+      setOcrMeta({
+        provider: d.provider,
+        modelId: d.modelId,
+        axesMode: d.axesMode,
+        warnings: d.warnings || [],
+        summary: d.summary,
+      })
+      setOcrCells(
+        d.cells.map((c) => ({
+          id: c.id,
+          fatPercentage: c.fatPercentage !== null ? String(c.fatPercentage) : '',
+          snfPercentage: c.snfPercentage !== null ? String(c.snfPercentage) : '',
+          degreePercentage: c.degreePercentage !== null ? String(c.degreePercentage) : '',
+          ratePerUnit: c.ratePerUnit !== null ? String(c.ratePerUnit) : '',
+          confidence: c.confidence,
+          status: c.status,
+          reasons: c.reasons || [],
+        }))
+      )
+    } catch (err: any) {
+      setNotice({
+        type: 'danger',
+        message: err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.',
+      })
+    } finally {
+      setOcrLoading(false)
+      e.target.value = ''
+    }
+  }
+
+  const handleLivePreviewCalc = async () => {
+    if (!selectedChart) return
+    setPreviewCalcError(null)
+    setPreviewCalcResult(null)
+    try {
+      const res: any = await api.rateCharts.previewRate({
+        milkCategory: selectedChart.milkCategory,
+        fat: Number(previewFat),
+        snf: selectedChart.axesMode === 'FAT_ONLY' ? null : Number(previewSnf),
+        degreeValue: selectedChart.axesMode === 'FAT_SNF_DEGREE' ? Number(previewDegree) : null,
+        volume: Number(previewWeight) || 10,
+        centerId: selectedChart.centerId || null,
+      })
+      setPreviewCalcResult({
+        ratePerLiter: res.data.ratePerLiter,
+        totalPayable: res.data.totalPayable,
+        rule: res.data.snapshot?.calculationRule,
+      })
+    } catch (err: any) {
+      setPreviewCalcError(err?.message || 'Preview lookup failed')
+    }
+  }
+
+  const getBadgeVariant = (status: string): 'active' | 'approved' | 'warning' | 'neutral' => {
+    switch (status) {
+      case 'ACTIVE':
+      case 'PUBLISHED':
+        return 'active'
+      case 'APPROVED':
+        return 'approved'
+      case 'SUBMITTED':
+      case 'PENDING_APPROVAL':
+        return 'warning'
+      case 'DRAFT':
+        return 'neutral'
+      default:
+        return 'neutral'
+    }
+  }
 
   const columns: Column<MilkRateChart>[] = [
     {
-      key: 'version',
-      header: 'Version / Title',
+      key: 'title',
+      header: 'Rate Chart Version',
       render: (r) => (
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="font-extrabold text-xs bg-[#FFF5EE] border border-[#FFE9DC] text-[#FF6A00] px-2 py-0.5 rounded">
-              v{r.version}
-            </span>
-            <span className="font-bold text-[#211B18] text-sm">{r.title}</span>
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-[#FFF5EE] flex items-center justify-center border border-[#FFE9DC]">
+            {r.milkCategory === 'COW' ? <CowVisual className="w-5 h-5" /> : <BuffaloVisual className="w-5 h-5" />}
           </div>
-          <p className="text-xs text-[#817A75] mt-1">{r.changeNotes}</p>
+          <div>
+            <p className="font-bold text-[#211B18] text-sm">
+              {r.title} <span className="font-mono text-xs text-[#817A75]">(v{r.version})</span>
+            </p>
+            <p className="text-[11px] text-[#817A75] font-medium">
+              {r.milkCategory} • {r.axesMode || 'FAT_SNF'} • {r.pricingType || 'GRID'} •{' '}
+              {r.centerId ? `Center Override` : 'Dairy-Wide'} • Eff: {r.effectiveDate}
+            </p>
+          </div>
         </div>
       ),
     },
     {
-      key: 'milkCategory',
-      header: 'Milk Category',
-      render: (r) => (
-        <ClayBadge
-          variant={r.milkCategory === 'COW' ? 'cow' : 'buffalo'}
-          icon={r.milkCategory === 'COW' ? <CowVisual size={14} /> : <BuffaloVisual size={14} />}
-        >
-          {r.milkCategory}
-        </ClayBadge>
-      ),
-    },
-    {
-      key: 'baseRatePerLiter',
-      header: 'Base Rate (₹/L)',
-      render: (r) => (
-        <span className="font-black text-xs text-[#FF6A00]">
-          {r.baseRatePerLiter != null ? `₹${Number(r.baseRatePerLiter).toFixed(2)}` : '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'range',
-      header: 'Fat / SNF Range',
+      key: 'baseRate',
+      header: 'Cells & Base',
       render: (r) => (
         <div className="text-xs">
-          <p className="font-semibold text-[#211B18]">
-            Fat: {r.minFat}% to {r.maxFat}% (step {r.fatStep})
+          <p className="font-mono font-bold text-[#211B18]">
+            ₹{r.baseRatePerLiter != null ? Number(r.baseRatePerLiter).toFixed(2) : '—'}/L
           </p>
-          <p className="text-[#817A75]">
-            SNF: {r.minSnf}% to {r.maxSnf}% (step {r.snfStep})
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: 'effectiveDate',
-      header: 'Effective Date',
-      render: (r) => (
-        <div className="text-xs flex items-center gap-1 font-semibold text-[#211B18]">
-          <Calendar size={13} className="text-[#817A75]" />
-          {r.effectiveDate}
+          <p className="text-[10px] text-[#817A75] font-medium">{r.cellCount ?? r.cells?.length ?? 0} matrix cells</p>
         </div>
       ),
     },
     {
       key: 'status',
-      header: 'Workflow Status',
-      render: (r) => (
-        <div className="space-y-1">
-          <ClayBadge
-            variant={
-              r.status === 'ACTIVE' || r.status === 'PUBLISHED' || r.status === 'APPROVED'
-                ? 'approved'
-                : r.status === 'DRAFT' || r.status === 'SUBMITTED'
-                ? 'pending'
-                : 'neutral'
-            }
-          >
-            {r.status}
-          </ClayBadge>
-          {r.submittedAt && (
-            <p className="text-[10px] text-[#817A75]">Submitted {new Date(r.submittedAt).toLocaleDateString()}</p>
-          )}
-          {r.approvedAt && (
-            <p className="text-[10px] text-emerald-700 font-semibold">Checker Approved</p>
-          )}
-        </div>
-      ),
+      header: 'Lifecycle',
+      render: (r) => {
+        const s = r.lifecycleStatus || r.status
+        return <ClayBadge variant={getBadgeVariant(r.status)}>{s === 'PUBLISHED' ? 'PUBLISHED (LIVE)' : s}</ClayBadge>
+      },
     },
     {
       key: 'actions',
-      header: 'Maker-Checker Actions',
-      align: 'right',
+      header: 'Actions',
       render: (r) => {
-        const versionKey = r.versionId || r.id
-        const isSelfMaker = Boolean(
-          user?.id && (r.submittedBy === user.id || r.createdBy === user.id)
-        )
-        const lifecycle = (r.lifecycleStatus || r.status || '').toUpperCase()
+        const lifecycle = String(r.lifecycleStatus || r.status).toUpperCase()
+        const isMaker = r.submittedBy && user?.id && r.submittedBy === user.id
+        const creatorIsSelf = (r as any).createdBy && user?.id && (r as any).createdBy === user.id
+        const canApproveThis =
+          (lifecycle === 'SUBMITTED' || lifecycle === 'PENDING_APPROVAL') &&
+          canApproveRate &&
+          ((!isMaker && !creatorIsSelf) || checkerMeta.canSelfApprove)
+
         return (
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <ClayButton
               variant="ghost"
               size="sm"
               onClick={() => {
                 setSelectedChart(r)
+                setPreviewCalcResult(null)
+                setPreviewCalcError(null)
                 setShowMatrixModal(true)
               }}
               leftIcon={<Eye size={12} />}
             >
-              Matrix
+              View Matrix
             </ClayButton>
 
             {lifecycle === 'DRAFT' && canEditRate && r.versionId && (
-              <ClayButton
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  setSelectedChart(r)
-                  setEditTitle(r.title || '')
-                  setEditBaseRate(r.baseRatePerLiter != null ? String(r.baseRatePerLiter) : '')
-                  setEditFatFactor(r.fatFactor != null ? String(r.fatFactor) : '')
-                  setEditSnfFactor(r.snfFactor != null ? String(r.snfFactor) : '')
-                  setEditNotes(r.changeNotes || '')
-                  setShowEditModal(true)
-                }}
-                leftIcon={<Edit3 size={12} />}
-              >
-                Edit
+              <ClayButton variant="secondary" size="sm" onClick={() => openEditDraftMatrix(r)} leftIcon={<Edit3 size={12} />}>
+                Edit Draft
               </ClayButton>
             )}
 
             {lifecycle === 'DRAFT' && canSubmitRate && r.versionId && (
               <ClayButton
-                variant="secondary"
+                variant="primary"
                 size="sm"
                 onClick={() => submitMutation.mutate(r.versionId!)}
                 isLoading={submitMutation.isPending}
@@ -321,44 +720,21 @@ export const RateChartManagement: React.FC = () => {
               </ClayButton>
             )}
 
-            {lifecycle === 'SUBMITTED' && canApproveRate && r.versionId && (
+            {canApproveThis && r.versionId && (
               <ClayButton
-                variant="primary"
+                variant="success"
                 size="sm"
-                disabled={(isSelfMaker && !canSelfApprove) || approveMutation.isPending}
-                title={
-                  isSelfMaker && !canSelfApprove
-                    ? 'Maker-Checker Rule: Another checker in your dairy must approve a rate chart you created or submitted'
-                    : isSelfMaker
-                    ? 'Approve with Sole / Primary Admin Authority'
-                    : 'Approve as Independent Checker'
-                }
                 onClick={() => approveMutation.mutate(r.versionId!)}
+                isLoading={approveMutation.isPending}
                 leftIcon={<ShieldCheck size={12} />}
               >
-                {isSelfMaker && !canSelfApprove ? 'Own Submission' : 'Approve'}
+                Approve
               </ClayButton>
             )}
 
-            {(lifecycle === 'DRAFT' || lifecycle === 'SUBMITTED') &&
-              canSubmitRate &&
-              canApproveRate &&
-              canPublishRate &&
-              (!isSelfMaker || canSelfApprove) && (
-                <ClayButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => publishNowMutation.mutate(r)}
-                  isLoading={publishNowMutation.isPending}
-                  leftIcon={<CheckCircle2 size={12} />}
-                >
-                  Approve &amp; Publish
-                </ClayButton>
-              )}
-
-            {(lifecycle === 'APPROVED' || r.status === 'APPROVED') && canPublishRate && (
+            {lifecycle === 'APPROVED' && canPublishRate && (
               <ClayButton
-                variant="primary"
+                variant="success"
                 size="sm"
                 onClick={() => {
                   setSelectedChart(r)
@@ -366,7 +742,7 @@ export const RateChartManagement: React.FC = () => {
                 }}
                 leftIcon={<CheckCircle2 size={12} />}
               >
-                Publish ({versionKey.slice(0, 4)})
+                Publish
               </ClayButton>
             )}
           </div>
@@ -375,145 +751,746 @@ export const RateChartManagement: React.FC = () => {
     },
   ]
 
+  // Build matrix display tables for modal from actual persisted cells
+  const modalGrid = useMemo(() => {
+    const rawCells = modalCellsData?.cells || []
+    const modeVal = modalCellsData?.axesMode || selectedChart?.axesMode || 'FAT_SNF'
+    const fats = Array.from(new Set(rawCells.map((c) => Number(c.fat)))).sort((a, b) => a - b)
+    const snfs = Array.from(
+      new Set(rawCells.map((c) => (c.snf !== null && c.snf !== undefined ? Number(c.snf) : null)).filter((v): v is number => v !== null))
+    ).sort((a, b) => a - b)
+    const degrees = Array.from(
+      new Set(rawCells.map((c) => (c.degree !== null && c.degree !== undefined ? Number(c.degree) : null)).filter((v): v is number => v !== null))
+    ).sort((a, b) => a - b)
+    const lookup = new Map<string, number>()
+    for (const c of rawCells) {
+      lookup.set(makeCellKey(Number(c.fat), c.snf ?? null, c.degree ?? null), Number(c.ratePerLiter))
+    }
+    return { rawCells, modeVal, fats, snfs, degrees, lookup }
+  }, [modalCellsData, selectedChart])
+
   return (
-    <div className="space-y-6 text-left">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <TrendingUp size={28} className="text-[#FF6A00]" />
-            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Milk Rate Chart Management</h1>
-          </div>
-          <p className="text-xs text-[#817A75] mt-1 font-medium">
-            Strictly versioned Fat/SNF quality pricing grids. Past transactions retain immutable historical rate versions.
+          <h1 className="text-2xl font-extrabold text-[#211B18] tracking-tight flex items-center gap-2">
+            <TrendingUp className="text-[#FF6A00]" /> Rate Chart Governance &amp; Matrix Engine
+          </h1>
+          <p className="text-sm text-[#817A75]">
+            Dairy axes mode: <strong className="text-[#211B18]">{mcResp?.pricingAxesMode || axesMode}</strong> • Degree Unit: CLR Lactometer
           </p>
         </div>
 
-        {canCreateRate && (
+        {/* Exact Three Management Modes */}
+        <div className="flex flex-wrap gap-2">
           <ClayButton
-            variant="primary"
+            variant={mode === 'EXISTING' ? 'primary' : 'secondary'}
             size="sm"
-            onClick={() => setShowCreateModal(true)}
-            leftIcon={<PlusCircle size={16} />}
+            leftIcon={<Eye size={15} />}
+            onClick={() => setMode('EXISTING')}
           >
-            Create New Version
+            A. Existing Rate Charts
           </ClayButton>
-        )}
+          {canCreateRate && (
+            <>
+              <ClayButton
+                variant={mode === 'MANUAL_MATRIX' ? 'primary' : 'secondary'}
+                size="sm"
+                leftIcon={<Grid size={15} />}
+                onClick={() => {
+                  setEditingDraftId(null)
+                  setMode('MANUAL_MATRIX')
+                }}
+              >
+                B. Manual Matrix Editor
+              </ClayButton>
+              <ClayButton
+                variant={mode === 'VISION_OCR' ? 'primary' : 'secondary'}
+                size="sm"
+                leftIcon={<UploadCloud size={15} />}
+                onClick={() => setMode('VISION_OCR')}
+              >
+                C. Vision OCR Import
+              </ClayButton>
+            </>
+          )}
+        </div>
       </div>
 
       {notice && (
         <ClayAlert
           type={notice.type}
+          title={notice.type === 'success' ? 'Action Complete' : 'Action Blocked'}
           message={notice.message}
           action={
-            <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
+            <button onClick={() => setNotice(null)} className="text-xs underline font-bold">
               Dismiss
             </button>
           }
         />
       )}
 
-      {/* Versioning Policy Banner */}
-      <div className="p-4 bg-white rounded-xl border border-[#F1E7E0] flex items-start gap-3 shadow-xs text-xs text-[#817A75] leading-relaxed">
-        <Shield size={18} className="text-[#FF6A00] shrink-0 mt-0.5" />
-        <div>
-          <span className="font-bold text-[#211B18]">Strict Rate Versioning &amp; Kiosk Sync: </span>
-          Only <strong>ACTIVE / PUBLISHED</strong> versions sync to Collection Kiosks. After creating a draft, make sure to{' '}
-          {canSelfApprove ? 'click Approve & Publish (or Submit → Approve → Publish)' : 'Submit → Checker Approve → Publish'}{' '}
-          so Collection terminals see the live pricing chart.
-        </div>
+      {/* Active Rate Charts Banner */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <ClayCard className="border-l-4 border-l-emerald-500 bg-gradient-to-br from-white to-[#ECFDF5]/30">
+          <div className="flex items-start justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-center">
+                <CowVisual className="w-8 h-8" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">Live Cow Rate Chart</span>
+                  {activeCowChart && <ClayBadge variant="cow">v{activeCowChart.version}</ClayBadge>}
+                </div>
+                <h2 className="text-lg font-extrabold text-[#211B18]">{activeCowChart ? activeCowChart.title : 'Not Configured'}</h2>
+                <p className="text-xs text-[#817A75]">
+                  {activeCowChart
+                    ? `${activeCowChart.pricingType} • ${activeCowChart.axesMode || 'FAT_SNF'} • ${activeCowChart.cellCount ?? 0} cells`
+                    : 'Create and publish a Cow rate chart'}
+                </p>
+              </div>
+            </div>
+            {activeCowChart && (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSelectedChart(activeCowChart)
+                  setShowMatrixModal(true)
+                }}
+              >
+                Inspect Rates
+              </ClayButton>
+            )}
+          </div>
+        </ClayCard>
+
+        <ClayCard className="border-l-4 border-l-blue-500 bg-gradient-to-br from-white to-[#EFF6FF]/30">
+          <div className="flex items-start justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-center">
+                <BuffaloVisual className="w-8 h-8" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-700">Live Buffalo Rate Chart</span>
+                  {activeBuffaloChart && <ClayBadge variant="buffalo">v{activeBuffaloChart.version}</ClayBadge>}
+                </div>
+                <h2 className="text-lg font-extrabold text-[#211B18]">{activeBuffaloChart ? activeBuffaloChart.title : 'Not Configured'}</h2>
+                <p className="text-xs text-[#817A75]">
+                  {activeBuffaloChart
+                    ? `${activeBuffaloChart.pricingType} • ${activeBuffaloChart.axesMode || 'FAT_SNF'} • ${activeBuffaloChart.cellCount ?? 0} cells`
+                    : 'Create and publish a Buffalo rate chart'}
+                </p>
+              </div>
+            </div>
+            {activeBuffaloChart && (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSelectedChart(activeBuffaloChart)
+                  setShowMatrixModal(true)
+                }}
+              >
+                Inspect Rates
+              </ClayButton>
+            )}
+          </div>
+        </ClayCard>
       </div>
 
-      {isError && (
-        <ClayAlert
-          type="danger"
-          message={`Failed to load rate charts: ${(loadError as any)?.message || 'Server error'}`}
-          action={
-            <button onClick={() => refetch()} className="text-xs underline font-bold cursor-pointer">
-              Retry
-            </button>
-          }
-        />
+      {/* MODE A: Existing Charts */}
+      {mode === 'EXISTING' && (
+        <ClayCard className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-[#211B18]">Existing Rate Charts &amp; Governance History</h2>
+              <p className="text-xs text-[#817A75]">Filter by milk category, org-wide vs center-override, and inspect actual persisted rates</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <select
+                value={filterCategory}
+                onChange={(e) => setFilterCategory(e.target.value as any)}
+                className="px-2.5 py-1.5 text-xs rounded-xl border border-[#F1E7E0] bg-white font-semibold"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="COW">Cow Only</option>
+                <option value="BUFFALO">Buffalo Only</option>
+              </select>
+              <select
+                value={filterScope}
+                onChange={(e) => setFilterScope(e.target.value as any)}
+                className="px-2.5 py-1.5 text-xs rounded-xl border border-[#F1E7E0] bg-white font-semibold"
+              >
+                <option value="ALL">All Scopes</option>
+                <option value="ORGANIZATION_WIDE">Dairy-Wide</option>
+                <option value="CENTER_SPECIFIC">Center Override</option>
+              </select>
+              <select
+                value={filterCenterId}
+                onChange={(e) => setFilterCenterId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs rounded-xl border border-[#F1E7E0] bg-white font-semibold"
+              >
+                <option value="">All Centers</option>
+                {centers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <ClayTable
+            columns={columns}
+            data={filteredCharts}
+            keyExtractor={(r) => `${r.chartId || r.id}-${r.versionId || r.version}`}
+            isLoading={isLoading}
+            emptyMessage="No rate charts found matching filter criteria."
+          />
+        </ClayCard>
       )}
 
-      {/* Table */}
-      <ClayCard className="!p-0 overflow-hidden">
-        <ClayTable
-          columns={columns}
-          data={rateCharts}
-          keyExtractor={(r) => r.versionId || r.id}
-          isLoading={isLoading}
-          emptyMessage="No rate charts configured"
-          emptySubtext="Create a new rate version to begin."
-        />
-      </ClayCard>
+      {/* MODE B: Manual Matrix Editor (or Formula Builder) */}
+      {mode === 'MANUAL_MATRIX' && (
+        <ClayCard className="space-y-5">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#211B18]">
+              {editingDraftId ? 'Edit Draft Rate Matrix' : 'B. Manual Rate Matrix Builder'}
+            </h2>
+            <p className="text-xs text-[#817A75]">
+              Dynamic rows &amp; columns matching configured measurement axes. Every cell is saved explicitly—never auto-replaced by formulas.
+            </p>
+          </div>
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <ClayInput
+                label="Chart Title"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Winter Cow Rate Matrix"
+              />
+              <ClaySelect
+                label="Milk Category"
+                value={milkCategory}
+                onChange={(e) => setMilkCategory(e.target.value as 'COW' | 'BUFFALO')}
+                options={[
+                  { value: 'COW', label: 'Cow Milk' },
+                  { value: 'BUFFALO', label: 'Buffalo Milk' },
+                ]}
+              />
+              <ClaySelect
+                label="Rate Axes Mode"
+                value={axesMode}
+                onChange={(e) => setAxesMode(e.target.value as RateAxesMode)}
+                options={[
+                  { value: 'FAT_ONLY', label: 'Fat Only (1-Axis)' },
+                  { value: 'FAT_SNF', label: 'Fat + SNF (2-Axis)' },
+                  { value: 'FAT_SNF_DEGREE', label: 'Fat + SNF + Degree CLR (3-Axis)' },
+                ]}
+              />
+              <ClaySelect
+                label="Scope"
+                value={targetCenterId}
+                onChange={(e) => setTargetCenterId(e.target.value)}
+                options={[
+                  { value: '', label: 'Entire Dairy (Default)' },
+                  ...centers.map((c) => ({ value: c.id, label: `Center: ${c.name}` })),
+                ]}
+              />
+            </div>
 
-      {/* Rate Matrix Preview Modal */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#FFF8F2] rounded-2xl border border-[#FFE9DC]">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[#211B18]">Entry Type:</span>
+                <ClayButton
+                  size="sm"
+                  variant={manualCreationType === 'MATRIX' ? 'primary' : 'ghost'}
+                  onClick={() => setManualCreationType('MATRIX')}
+                >
+                  Explicit Editable Matrix (GRID)
+                </ClayButton>
+                <ClayButton
+                  size="sm"
+                  variant={manualCreationType === 'FORMULA' ? 'primary' : 'ghost'}
+                  onClick={() => setManualCreationType('FORMULA')}
+                >
+                  Saved Linear Formula
+                </ClayButton>
+              </div>
+              <div className="flex items-center gap-2">
+                <ClayInput label="Effective Date" type="date" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} />
+              </div>
+            </div>
+
+            {/* Axis Range & Step Controls */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <ClayInput label="Min Fat %" type="number" step="0.1" value={minFat} onChange={(e) => setMinFat(e.target.value)} />
+              <ClayInput label="Max Fat %" type="number" step="0.1" value={maxFat} onChange={(e) => setMaxFat(e.target.value)} />
+              <ClayInput label="Fat Step" type="number" step="0.1" value={fatStep} onChange={(e) => setFatStep(e.target.value)} />
+              {axesMode !== 'FAT_ONLY' && (
+                <>
+                  <ClayInput label="Min SNF %" type="number" step="0.1" value={minSnf} onChange={(e) => setMinSnf(e.target.value)} />
+                  <ClayInput label="Max SNF %" type="number" step="0.1" value={maxSnf} onChange={(e) => setMaxSnf(e.target.value)} />
+                  <ClayInput label="SNF Step" type="number" step="0.1" value={snfStep} onChange={(e) => setSnfStep(e.target.value)} />
+                </>
+              )}
+            </div>
+
+            {axesMode === 'FAT_SNF_DEGREE' && (
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3 bg-indigo-50/60 rounded-2xl border border-indigo-200">
+                <ClayInput label="Min CLR Degree" type="number" step="0.5" value={minDegree} onChange={(e) => setMinDegree(e.target.value)} />
+                <ClayInput label="Max CLR Degree" type="number" step="0.5" value={maxDegree} onChange={(e) => setMaxDegree(e.target.value)} />
+                <ClayInput label="Degree Step" type="number" step="0.5" value={degreeStep} onChange={(e) => setDegreeStep(e.target.value)} />
+                <ClaySelect
+                  label="Viewing CLR Slice"
+                  value={String(currentConfiguredDegree)}
+                  onChange={(e) => setTargetDegree(e.target.value)}
+                  options={(degreeAxisValues.length > 0 ? degreeAxisValues : [28.0]).map((d) => ({
+                    value: String(d),
+                    label: `${d.toFixed(1)} CLR`,
+                  }))}
+                />
+              </div>
+            )}
+
+            {manualCreationType === 'FORMULA' ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <ClayInput label="Base Rate (₹/L)" type="number" step="0.01" value={baseRate} onChange={(e) => setBaseRate(e.target.value)} />
+                <ClayInput label="Fat Factor (₹ per +1% Fat)" type="number" step="0.1" value={fatFactor} onChange={(e) => setFatFactor(e.target.value)} />
+                {axesMode !== 'FAT_ONLY' && (
+                  <ClayInput label="SNF Factor (₹ per +1% SNF)" type="number" step="0.1" value={snfFactor} onChange={(e) => setSnfFactor(e.target.value)} />
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-end justify-between gap-3 bg-[#FCF8F5] p-3 rounded-2xl border border-[#F1E7E0]">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <ClayInput label="Helper Base ₹" type="number" step="0.01" value={baseRate} onChange={(e) => setBaseRate(e.target.value)} />
+                    <ClayInput label="Fat Step ₹" type="number" step="0.1" value={fatFactor} onChange={(e) => setFatFactor(e.target.value)} />
+                    {axesMode !== 'FAT_ONLY' && (
+                      <ClayInput label="SNF Step ₹" type="number" step="0.1" value={snfFactor} onChange={(e) => setSnfFactor(e.target.value)} />
+                    )}
+                    <ClayButton variant="secondary" size="sm" onClick={handleSeedHelperMatrix} leftIcon={<Calculator size={14} />}>
+                      Pre-fill Grid (Optional Helper)
+                    </ClayButton>
+                  </div>
+                  <div className="text-xs font-semibold text-[#817A75]">
+                    Entered cells: <strong className="text-[#211B18]">{manualMatrixValidation.cells.length}</strong> • Missing:{' '}
+                    <strong className={manualMatrixValidation.missingCount > 0 ? 'text-amber-600' : 'text-emerald-600'}>
+                      {manualMatrixValidation.missingCount}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Editable Grid Table */}
+                <div className="overflow-x-auto border border-[#F1E7E0] rounded-2xl">
+                  <table className="w-full text-xs border-collapse">
+                    <thead className="bg-[#FFF5EE] text-[#817A75] font-bold">
+                      <tr>
+                        <th className="p-2 border border-[#F1E7E0] text-left">
+                          {axesMode === 'FAT_ONLY' ? 'Fat %' : axesMode === 'FAT_SNF_DEGREE' ? `Fat \\ SNF (${currentConfiguredDegree.toFixed(1)} CLR)` : 'Fat \\ SNF'}
+                        </th>
+                        {axesMode === 'FAT_ONLY' ? (
+                          <th className="p-2 border border-[#F1E7E0]">Rate per Liter (₹)</th>
+                        ) : (
+                          snfAxisValues.map((s) => (
+                            <th key={s} className="p-2 border border-[#F1E7E0] text-center">
+                              {s.toFixed(1)}%
+                            </th>
+                          ))
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fatAxisValues.map((f) => (
+                        <tr key={f} className="hover:bg-[#FFF9F4]">
+                          <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0] whitespace-nowrap">{f.toFixed(1)}% Fat</td>
+                          {axesMode === 'FAT_ONLY' ? (
+                            <td className="p-1.5 border border-[#F1E7E0]">
+                              {(() => {
+                                const key = makeCellKey(f, null, null)
+                                const val = matrixInputs[key] ?? ''
+                                const invalid = val.trim() !== '' && (!Number.isFinite(Number(val)) || Number(val) <= 0)
+                                return (
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={val}
+                                    onChange={(e) => setMatrixInputs((prev) => ({ ...prev, [key]: e.target.value }))}
+                                    placeholder="0.00"
+                                    className={`w-28 px-2 py-1 rounded-lg border font-mono text-xs ${
+                                      invalid ? 'border-red-500 bg-red-50' : !val ? 'border-amber-300 bg-amber-50/40' : 'border-[#E6DDD6] bg-white'
+                                    }`}
+                                  />
+                                )
+                              })()}
+                            </td>
+                          ) : (
+                            snfAxisValues.map((s) => {
+                              const deg = axesMode === 'FAT_SNF_DEGREE' ? currentConfiguredDegree : null
+                              const key = makeCellKey(f, s, deg)
+                              const val = matrixInputs[key] ?? ''
+                              const invalid = val.trim() !== '' && (!Number.isFinite(Number(val)) || Number(val) <= 0)
+                              return (
+                                <td key={s} className="p-1 border border-[#F1E7E0] text-center">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={val}
+                                    onChange={(e) => setMatrixInputs((prev) => ({ ...prev, [key]: e.target.value }))}
+                                    placeholder="₹"
+                                    className={`w-20 px-1.5 py-1 rounded-lg border font-mono text-xs text-center ${
+                                      invalid ? 'border-red-500 bg-red-50' : !val ? 'border-amber-300 bg-amber-50/40' : 'border-[#E6DDD6] bg-white'
+                                    }`}
+                                  />
+                                </td>
+                              )
+                            })
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {!manualMatrixValidation.isValid && (
+                  <ClayAlert
+                    type="warning"
+                    title="Matrix Validation Checks"
+                    message={
+                      <ul className="list-disc pl-4 text-xs space-y-0.5">
+                        {manualMatrixValidation.errors.map((err, i) => (
+                          <li key={i}>{err}</li>
+                        ))}
+                      </ul>
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            <ClayInput
+              label="Change Notes / Audit Rationale"
+              value={changeNotes}
+              onChange={(e) => setChangeNotes(e.target.value)}
+              placeholder="e.g. Revised seasonal Fat/SNF procurement chart"
+            />
+
+            <div className="flex justify-end gap-2 pt-2">
+              <ClayButton variant="ghost" onClick={() => setMode('EXISTING')}>
+                Cancel
+              </ClayButton>
+              <ClayButton
+                variant="primary"
+                isLoading={createDraftMutation.isPending}
+                disabled={manualCreationType === 'MATRIX' && !manualMatrixValidation.isValid}
+                onClick={() => createDraftMutation.mutate()}
+                leftIcon={<PlusCircle size={15} />}
+              >
+                {editingDraftId ? 'Save Updated Draft' : 'Save as Draft Version'}
+              </ClayButton>
+            </div>
+          </div>
+        </ClayCard>
+      )}
+
+      {/* MODE C: Vision OCR Import */}
+      {mode === 'VISION_OCR' && (
+        <ClayCard className="space-y-5">
+          <div>
+            <h2 className="text-lg font-extrabold text-[#211B18]">C. Vision OCR Rate Chart Import</h2>
+            <p className="text-xs text-[#817A75]">
+              Upload JPG, PNG, WebP, or PDF. Extracted cells must be reviewed &amp; corrected by Admin before saving as Draft (never auto-published).
+            </p>
+          </div>
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <ClayInput label="Chart Title" value={ocrTitle} onChange={(e) => setOcrTitle(e.target.value)} placeholder="e.g. Union April Chart" />
+              <ClaySelect
+                label="Milk Category"
+                value={ocrMilkCategory}
+                onChange={(e) => setOcrMilkCategory(e.target.value as 'COW' | 'BUFFALO')}
+                options={[
+                  { value: 'COW', label: 'Cow Milk' },
+                  { value: 'BUFFALO', label: 'Buffalo Milk' },
+                ]}
+              />
+              <ClaySelect
+                label="Scope"
+                value={ocrTargetCenterId}
+                onChange={(e) => setOcrTargetCenterId(e.target.value)}
+                options={[
+                  { value: '', label: 'Entire Dairy (Default)' },
+                  ...centers.map((c) => ({ value: c.id, label: `Center: ${c.name}` })),
+                ]}
+              />
+              <ClayInput label="Effective Date" type="date" value={ocrEffectiveDate} onChange={(e) => setOcrEffectiveDate(e.target.value)} />
+            </div>
+
+            <div className="p-6 border-2 border-dashed border-[#E6DDD6] rounded-2xl bg-[#FCF8F5] text-center space-y-2">
+              <UploadCloud className="w-8 h-8 text-[#FF6A00] mx-auto" />
+              <p className="text-sm font-bold text-[#211B18]">Select Rate Chart Image or PDF for Server-Side Vision OCR Extraction</p>
+              <p className="text-xs text-[#817A75]">Supported: JPG, PNG, WebP, PDF (max backend configured limit). API credentials are strictly server-side.</p>
+              <div className="pt-2">
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                  onChange={handleOcrFileUpload}
+                  disabled={ocrLoading}
+                  className="text-xs"
+                />
+              </div>
+              {ocrLoading && <p className="text-xs font-bold text-[#FF6A00]">Extracting table structure via configured Vision API...</p>}
+            </div>
+
+            {ocrMeta && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#FFF5EE] border border-[#FFE9DC] text-xs">
+                  <span>
+                    Provider: <strong>{ocrMeta.provider}</strong> ({ocrMeta.modelId}) • Axes: <strong>{ocrMeta.axesMode}</strong>
+                  </span>
+                  <div className="flex gap-2">
+                    <ClayBadge variant="approved">Valid: {ocrMeta.summary.validCount}</ClayBadge>
+                    <ClayBadge variant="warning">Uncertain: {ocrMeta.summary.uncertainCount}</ClayBadge>
+                    <ClayBadge variant="rejected">Missing/Invalid: {ocrMeta.summary.missingCount + ocrMeta.summary.invalidCount}</ClayBadge>
+                  </div>
+                </div>
+
+                {ocrMeta.warnings.length > 0 && (
+                  <ClayAlert
+                    type="warning"
+                    title="Manual Review Required Before Saving Draft"
+                    message={
+                      <ul className="list-disc pl-4 text-xs">
+                        {ocrMeta.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                    }
+                  />
+                )}
+
+                <div className="overflow-x-auto border border-[#F1E7E0] rounded-2xl max-h-96">
+                  <table className="w-full text-xs border-collapse">
+                    <thead className="bg-[#FFF5EE] text-[#817A75] font-bold sticky top-0">
+                      <tr>
+                        <th className="p-2 border border-[#F1E7E0]">#</th>
+                        <th className="p-2 border border-[#F1E7E0]">Status</th>
+                        <th className="p-2 border border-[#F1E7E0]">Fat %</th>
+                        {ocrMeta.axesMode !== 'FAT_ONLY' && <th className="p-2 border border-[#F1E7E0]">SNF %</th>}
+                        {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && <th className="p-2 border border-[#F1E7E0]">Degree (CLR)</th>}
+                        <th className="p-2 border border-[#F1E7E0]">Rate ₹/L</th>
+                        <th className="p-2 border border-[#F1E7E0]">Notes / Issues</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ocrCells.map((cell, idx) => {
+                        const highlight =
+                          cell.status === 'VALID'
+                            ? ''
+                            : cell.status === 'UNCERTAIN'
+                              ? 'bg-amber-50'
+                              : 'bg-red-50'
+                        return (
+                          <tr key={cell.id} className={highlight}>
+                            <td className="p-1.5 border border-[#F1E7E0] text-center">{idx + 1}</td>
+                            <td className="p-1.5 border border-[#F1E7E0] text-center">
+                              <ClayBadge variant={cell.status === 'VALID' ? 'approved' : cell.status === 'UNCERTAIN' ? 'warning' : 'rejected'}>
+                                {cell.status}
+                              </ClayBadge>
+                            </td>
+                            <td className="p-1.5 border border-[#F1E7E0]">
+                              <input
+                                type="number"
+                                step="0.1"
+                                value={cell.fatPercentage}
+                                onChange={(e) =>
+                                  setOcrCells((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value, status: 'VALID' } : row))
+                                  )
+                                }
+                                className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                              />
+                            </td>
+                            {ocrMeta.axesMode !== 'FAT_ONLY' && (
+                              <td className="p-1.5 border border-[#F1E7E0]">
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={cell.snfPercentage}
+                                  onChange={(e) =>
+                                    setOcrCells((prev) =>
+                                      prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value, status: 'VALID' } : row))
+                                    )
+                                  }
+                                  className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                                />
+                              </td>
+                            )}
+                            {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && (
+                              <td className="p-1.5 border border-[#F1E7E0]">
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={cell.degreePercentage}
+                                  onChange={(e) =>
+                                    setOcrCells((prev) =>
+                                      prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value, status: 'VALID' } : row))
+                                    )
+                                  }
+                                  className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                                />
+                              </td>
+                            )}
+                            <td className="p-1.5 border border-[#F1E7E0]">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={cell.ratePerUnit}
+                                onChange={(e) =>
+                                  setOcrCells((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value, status: 'VALID' } : row))
+                                  )
+                                }
+                                className="w-24 px-1.5 py-1 border rounded font-mono text-xs bg-white font-bold"
+                              />
+                            </td>
+                            <td className="p-1.5 border border-[#F1E7E0] text-[11px] text-[#817A75]">
+                              {cell.reasons.length > 0 ? (
+                                <span className="flex items-center gap-1 text-amber-800">
+                                  <AlertTriangle size={12} /> {cell.reasons.join('; ')}
+                                </span>
+                              ) : (
+                                <span>Verified</span>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <ClayButton variant="ghost" onClick={() => setMode('EXISTING')}>
+                    Cancel
+                  </ClayButton>
+                  <ClayButton
+                    variant="primary"
+                    isLoading={saveOcrDraftMutation.isPending}
+                    onClick={() => saveOcrDraftMutation.mutate()}
+                    leftIcon={<CheckCircle2 size={15} />}
+                  >
+                    Confirm &amp; Save as Draft (Requires Approval)
+                  </ClayButton>
+                </div>
+              </div>
+            )}
+          </div>
+        </ClayCard>
+      )}
+
+      {/* Existing Persisted Matrix Preview Modal */}
       {selectedChart && (
         <ClayModal
           isOpen={showMatrixModal}
           onClose={() => setShowMatrixModal(false)}
-          title={`Rate Matrix: ${selectedChart.title} (v${selectedChart.version})`}
-          subtitle={`Base Rate: ₹${selectedChart.baseRatePerLiter}/L • Effective: ${selectedChart.effectiveDate}`}
+          title={`Persisted Rate Matrix: ${selectedChart.title} (v${selectedChart.version})`}
+          subtitle={`Category: ${selectedChart.milkCategory} • Mode: ${modalGrid.modeVal} • Pricing: ${selectedChart.pricingType || 'GRID'} • Effective: ${selectedChart.effectiveDate}`}
           maxWidth="lg"
         >
           <div className="space-y-4 text-left">
-            <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] text-xs">
-              <span className="font-bold text-[#211B18]">Two-Axis Fat & SNF Pricing Model: </span>
-              Rates are calculated from the base price of ₹{selectedChart.baseRatePerLiter}/L with calibrated step
-              increments per 0.1% Fat and 0.1% SNF deviation.
-            </div>
-
-            <div className="overflow-x-auto border border-[#F1E7E0] rounded-xl">
-              <table className="w-full text-xs text-center border-collapse">
-                <thead className="bg-[#FFF5EE] text-[#817A75] font-bold">
-                  <tr>
-                    <th className="p-2 border border-[#F1E7E0]">Fat \ SNF</th>
-                    <th className="p-2 border border-[#F1E7E0]">8.0%</th>
-                    <th className="p-2 border border-[#F1E7E0]">8.3%</th>
-                    <th className="p-2 border border-[#F1E7E0]">8.5%</th>
-                    <th className="p-2 border border-[#F1E7E0]">8.8%</th>
-                    <th className="p-2 border border-[#F1E7E0]">9.0%</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[3.2, 3.6, 4.0, 4.4, 4.8].map((fat) => (
-                    <tr key={fat} className="hover:bg-[#FFF5EE]/40">
-                      <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0]">{fat.toFixed(1)}%</td>
-                      {[8.0, 8.3, 8.5, 8.8, 9.0].map((snf) => {
-                        const cellMatch = Array.isArray(selectedChart.rateMatrix)
-                          ? selectedChart.rateMatrix.find(
-                              (c) => Math.abs(c.fat - fat) < 0.05 && Math.abs(c.snf - snf) < 0.05
-                            )
-                          : undefined
-                        const hasFormula =
-                          selectedChart.baseRatePerLiter != null &&
-                          selectedChart.baseFat != null &&
-                          selectedChart.baseSnf != null &&
-                          selectedChart.fatFactor != null &&
-                          selectedChart.snfFactor != null
-                        const calculatedRate = cellMatch
-                          ? Number(cellMatch.rate).toFixed(2)
-                          : hasFormula
-                          ? (
-                              Number(selectedChart.baseRatePerLiter) +
-                              (fat - Number(selectedChart.baseFat)) * Number(selectedChart.fatFactor) +
-                              (snf - Number(selectedChart.baseSnf)) * Number(selectedChart.snfFactor)
-                            ).toFixed(2)
-                          : null
+            {loadingModalCells ? (
+              <p className="text-sm text-[#817A75]">Loading persisted matrix cells from database...</p>
+            ) : modalGrid.rawCells.length > 0 ? (
+              <div className="overflow-x-auto border border-[#F1E7E0] rounded-xl max-h-80">
+                {modalGrid.modeVal === 'FAT_ONLY' ? (
+                  <table className="w-full text-xs border-collapse text-center">
+                    <thead className="bg-[#FFF5EE] text-[#817A75] font-bold">
+                      <tr>
+                        <th className="p-2 border border-[#F1E7E0]">Fat %</th>
+                        <th className="p-2 border border-[#F1E7E0]">Persisted Rate (₹/L)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {modalGrid.fats.map((f) => {
+                        const rVal = modalGrid.lookup.get(makeCellKey(f, null, null))
                         return (
-                          <td key={snf} className="p-2 font-mono font-bold text-[#FF6A00] border border-[#F1E7E0]">
-                            {calculatedRate !== null ? `₹${calculatedRate}` : '—'}
-                          </td>
+                          <tr key={f}>
+                            <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0]">{f.toFixed(1)}%</td>
+                            <td className="p-2 font-mono font-bold text-[#FF6A00] border border-[#F1E7E0]">
+                              {rVal !== undefined ? `₹${rVal.toFixed(2)}` : '—'}
+                            </td>
+                          </tr>
                         )
                       })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="w-full text-xs text-center border-collapse">
+                    <thead className="bg-[#FFF5EE] text-[#817A75] font-bold sticky top-0">
+                      <tr>
+                        <th className="p-2 border border-[#F1E7E0]">Fat \ SNF</th>
+                        {modalGrid.snfs.map((snf) => (
+                          <th key={snf} className="p-2 border border-[#F1E7E0]">
+                            {snf.toFixed(1)}%
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {modalGrid.fats.map((fat) => (
+                        <tr key={fat} className="hover:bg-[#FFF5EE]/40">
+                          <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0]">{fat.toFixed(1)}%</td>
+                          {modalGrid.snfs.map((snf) => {
+                            const firstDegree = modalGrid.degrees.length > 0 ? modalGrid.degrees[0] : null
+                            const cellRate = modalGrid.lookup.get(makeCellKey(fat, snf, firstDegree))
+                            return (
+                              <td key={snf} className="p-2 font-mono font-bold text-[#FF6A00] border border-[#F1E7E0]">
+                                {cellRate !== undefined ? `₹${cellRate.toFixed(2)}` : '—'}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            ) : (
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] text-xs">
+                <strong>Formula Configuration:</strong> Base Rate ₹{selectedChart.baseRatePerLiter}/L at Fat {selectedChart.baseFat}%, SNF{' '}
+                {selectedChart.baseSnf ?? 'N/A'}% (FatFactor: {selectedChart.fatFactor ?? '—'}, SNFFactor: {selectedChart.snfFactor ?? '—'}).
+              </div>
+            )}
+
+            {/* Live Authoritative Calculator Test */}
+            <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] space-y-2">
+              <p className="text-xs font-bold text-[#211B18]">Test Authoritative Rate Calculation (Active Chart + Global Policies)</p>
+              <div className="flex flex-wrap items-end gap-2">
+                <ClayInput label="Fat %" type="number" step="0.1" value={previewFat} onChange={(e) => setPreviewFat(e.target.value)} />
+                {modalGrid.modeVal !== 'FAT_ONLY' && (
+                  <ClayInput label="SNF %" type="number" step="0.1" value={previewSnf} onChange={(e) => setPreviewSnf(e.target.value)} />
+                )}
+                {modalGrid.modeVal === 'FAT_SNF_DEGREE' && (
+                  <ClayInput label="Degree (CLR)" type="number" step="0.5" value={previewDegree} onChange={(e) => setPreviewDegree(e.target.value)} />
+                )}
+                <ClayInput label="Weight (L)" type="number" step="0.5" value={previewWeight} onChange={(e) => setPreviewWeight(e.target.value)} />
+                <ClayButton variant="secondary" size="sm" onClick={handleLivePreviewCalc} leftIcon={<Calculator size={13} />}>
+                  Calculate
+                </ClayButton>
+              </div>
+              {previewCalcResult && (
+                <p className="text-xs font-bold text-emerald-700">
+                  Rate: ₹{previewCalcResult.ratePerLiter.toFixed(2)}/L • Total: ₹{previewCalcResult.totalPayable.toFixed(2)} ({previewCalcResult.rule})
+                </p>
+              )}
+              {previewCalcError && <p className="text-xs font-semibold text-red-600">{previewCalcError}</p>}
             </div>
 
-            <div className="flex justify-end pt-3 border-t border-[#F1E7E0]">
+            <div className="flex justify-end pt-2 border-t border-[#F1E7E0]">
               <ClayButton variant="ghost" size="md" onClick={() => setShowMatrixModal(false)}>
                 Close
               </ClayButton>
@@ -522,202 +1499,30 @@ export const RateChartManagement: React.FC = () => {
         </ClayModal>
       )}
 
-      {/* Create Version Modal */}
-      <ClayModal
-        isOpen={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
-        title="Draft New Milk Rate Chart Version"
-        subtitle="Specify parameters and step formulas for the next pricing revision"
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            setFormError('')
-            createMutation.mutate({
-              title,
-              milkCategory,
-              baseRatePerLiter: parseFloat(baseRate),
-              minFat: parseFloat(minFat),
-              maxFat: parseFloat(maxFat),
-              fatStep: parseFloat(fatStep),
-              minSnf: parseFloat(minSnf),
-              maxSnf: parseFloat(maxSnf),
-              snfStep: parseFloat(snfStep),
-              fatFactor: parseFloat(fatFactor),
-              snfFactor: parseFloat(snfFactor),
-              effectiveDate,
-              changeNotes,
-            })
-          }}
-          className="space-y-4 text-left"
-        >
-          {formError && <ClayAlert type="danger" message={formError} />}
-
-          <ClayInput
-            label="Chart Title"
-            placeholder="e.g. Winter 2026 Revision"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-          />
-
-          <div className="grid grid-cols-2 gap-3">
-            <ClaySelect
-              label="Milk Category"
-              options={[
-                { label: 'Cow Milk', value: 'COW' },
-                { label: 'Buffalo Milk', value: 'BUFFALO' },
-              ]}
-              value={milkCategory}
-              onChange={(e) => setMilkCategory(e.target.value as any)}
-            />
-
-            <ClayInput
-              label="Base Rate (₹/L)"
-              type="number"
-              step="0.1"
-              value={baseRate}
-              onChange={(e) => setBaseRate(e.target.value)}
-              required
-            />
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <ClayInput label="Min Fat %" type="number" step="0.1" value={minFat} onChange={(e) => setMinFat(e.target.value)} />
-            <ClayInput label="Max Fat %" type="number" step="0.1" value={maxFat} onChange={(e) => setMaxFat(e.target.value)} />
-            <ClayInput label="Fat Step" type="number" step="0.05" value={fatStep} onChange={(e) => setFatStep(e.target.value)} />
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <ClayInput label="Min SNF %" type="number" step="0.1" value={minSnf} onChange={(e) => setMinSnf(e.target.value)} />
-            <ClayInput label="Max SNF %" type="number" step="0.1" value={maxSnf} onChange={(e) => setMaxSnf(e.target.value)} />
-            <ClayInput label="SNF Step" type="number" step="0.05" value={snfStep} onChange={(e) => setSnfStep(e.target.value)} />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <ClayInput label="Fat Factor (₹ / 1% Fat)" type="number" step="0.1" value={fatFactor} onChange={(e) => setFatFactor(e.target.value)} required />
-            <ClayInput label="SNF Factor (₹ / 1% SNF)" type="number" step="0.1" value={snfFactor} onChange={(e) => setSnfFactor(e.target.value)} required />
-          </div>
-
-          <ClayInput
-            label="Effective Date"
-            type="date"
-            value={effectiveDate}
-            onChange={(e) => setEffectiveDate(e.target.value)}
-            required
-          />
-
-          <ClayInput
-            label="Revision Notes / Rationale"
-            placeholder="e.g. Approved price hike by board of directors"
-            value={changeNotes}
-            onChange={(e) => setChangeNotes(e.target.value)}
-            required
-          />
-
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
-            <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowCreateModal(false)}>
-              Cancel
-            </ClayButton>
-            <ClayButton variant="secondary" size="md" type="submit" isLoading={createMutation.isPending}>
-              Save Draft Only
-            </ClayButton>
-            {canSubmitRate && canApproveRate && canPublishRate && canSelfApprove && (
-              <ClayButton
-                variant="primary"
-                size="md"
-                type="button"
-                isLoading={createMutation.isPending}
-                onClick={() => {
-                  setFormError('')
-                  if (!title.trim() || !baseRate || !changeNotes.trim()) {
-                    setFormError('Title, Base Rate, and Revision Notes are required.')
-                    return
-                  }
-                  createMutation.mutate({
-                    title,
-                    milkCategory,
-                    baseRatePerLiter: parseFloat(baseRate),
-                    minFat: parseFloat(minFat),
-                    maxFat: parseFloat(maxFat),
-                    fatStep: parseFloat(fatStep),
-                    minSnf: parseFloat(minSnf),
-                    maxSnf: parseFloat(maxSnf),
-                    snfStep: parseFloat(snfStep),
-                    fatFactor: parseFloat(fatFactor),
-                    snfFactor: parseFloat(snfFactor),
-                    effectiveDate,
-                    changeNotes,
-                    publishImmediately: true,
-                  })
-                }}
-              >
-                Create &amp; Publish Immediately
-              </ClayButton>
-            )}
-          </div>
-        </form>
-      </ClayModal>
-
-      {/* Activate Confirmation */}
-      <ConfirmationModal
-        isOpen={showActivateModal}
-        onClose={() => setShowActivateModal(false)}
-        onConfirm={async () => {
-          if (selectedChart) {
-            await activateMutation.mutateAsync(selectedChart.versionId || selectedChart.id)
-          }
-        }}
-        title="Publish & Activate Rate Chart Version"
-        message={`Publish ${selectedChart?.title} (v${selectedChart?.version}) for ${selectedChart?.milkCategory} milk? All new milk intake transactions will immediately use this approved version.`}
-        confirmText="Confirm Publish & Activate"
-        variant="success"
-        isLoading={activateMutation.isPending}
-      />
-
-      {/* Edit Draft Version Modal */}
+      {/* Governance Publish Confirmation */}
       {selectedChart && (
-        <ClayModal
-          isOpen={showEditModal}
-          onClose={() => setShowEditModal(false)}
-          title={`Edit Draft: ${selectedChart.title} (v${selectedChart.version})`}
-          subtitle="Modify draft pricing parameters prior to Checker submission"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!selectedChart.versionId) return
-              editMutation.mutate({
-                versionId: selectedChart.versionId,
-                params: {
-                  title: editTitle,
-                  baseRatePerLiter: editBaseRate ? parseFloat(editBaseRate) : undefined,
-                  fatFactor: editFatFactor ? parseFloat(editFatFactor) : undefined,
-                  snfFactor: editSnfFactor ? parseFloat(editSnfFactor) : undefined,
-                  changeNotes: editNotes,
-                },
-              })
-            }}
-            className="space-y-4 text-left"
-          >
-            <ClayInput label="Chart Title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
-            <ClayInput label="Base Rate (₹/L)" type="number" step="0.1" value={editBaseRate} onChange={(e) => setEditBaseRate(e.target.value)} required />
-            <div className="grid grid-cols-2 gap-3">
-              <ClayInput label="Fat Factor" type="number" step="0.1" value={editFatFactor} onChange={(e) => setEditFatFactor(e.target.value)} />
-              <ClayInput label="SNF Factor" type="number" step="0.1" value={editSnfFactor} onChange={(e) => setEditSnfFactor(e.target.value)} />
-            </div>
-            <ClayInput label="Revision Notes" value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
-              <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowEditModal(false)}>
-                Cancel
-              </ClayButton>
-              <ClayButton variant="primary" size="md" type="submit" isLoading={editMutation.isPending}>
-                Save Draft Changes
-              </ClayButton>
-            </div>
-          </form>
-        </ClayModal>
+        <ConfirmationModal
+          isOpen={showActivateModal}
+          onClose={() => setShowActivateModal(false)}
+          onConfirm={() => activateMutation.mutate(selectedChart.versionId || selectedChart.id)}
+          title="Publish Approved Rate Chart?"
+          message={`Publishing "${selectedChart.title}" (v${selectedChart.version}, ${selectedChart.milkCategory}, ${selectedChart.axesMode || 'FAT_SNF'}) activates it for collection terminals and ledger pricing starting ${selectedChart.effectiveDate}.`}
+          confirmText="Publish Live"
+          variant="primary"
+          isLoading={activateMutation.isPending}
+        />
       )}
+
+      <ClayAlert
+        type="info"
+        title="Immutable Pricing Audit Trail"
+        message={
+          <div className="flex items-center gap-2 text-xs">
+            <Shield size={14} className="text-blue-600 shrink-0" />
+            Every Manual Matrix, Formula, and Vision OCR draft follows Draft → Submit → Checker Approve → Publish governance and calculates with exact ROUND_HALF_UP paise precision.
+          </div>
+        }
+      />
     </div>
   )
 }

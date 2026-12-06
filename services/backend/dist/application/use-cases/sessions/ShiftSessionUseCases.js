@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { KioskShiftSession } from '../../../domain/entities/KioskShiftSession.js';
 import { DomainValidationError, SessionConflictError } from '../../../domain/errors/index.js';
+import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
 function assertRequiredContext(params) {
     if (!params.organizationId || !params.organizationId.trim()) {
         throw new DomainValidationError('Authenticated organization ID is required.', 'MISSING_ORGANIZATION_ID');
@@ -25,25 +26,29 @@ export class GetActiveShiftSessionUseCase {
             throw new DomainValidationError('Authenticated operator ID is required.', 'MISSING_OPERATOR_ID');
         }
         const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
+        const timeCtx = await getAuthoritativeServerTimeContext({
+            organizationId: ctx.organizationId,
+            centerId: ctx.centerId,
+            requestedTimezone: params.timezone,
+        });
+        const tz = timeCtx.timezone;
+        const businessDate = timeCtx.businessDate;
+        const shift = timeCtx.shift;
         const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
         if (existing) {
+            if (existing.businessDate < businessDate) {
+                throw new SessionConflictError(`Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before continuing on ${businessDate}.`, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED', {
+                    staleSessionId: existing.id,
+                    staleSessionCode: existing.sessionCode,
+                    staleBusinessDate: existing.businessDate,
+                    staleShift: existing.shift,
+                    serverBusinessDate: businessDate,
+                    serverShift: shift,
+                });
+            }
             return existing;
         }
-        // Auto-open a session for current date & shift using authoritative timezone
         const now = new Date();
-        const tz = params.timezone || 'Asia/Kolkata';
-        let businessDate;
-        let currentHour;
-        try {
-            businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-            const hourStr = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(now);
-            currentHour = parseInt(hourStr, 10) || now.getHours();
-        }
-        catch {
-            businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
-            currentHour = now.getHours();
-        }
-        const shift = currentHour >= 4 && currentHour < 15 ? 'MORNING' : 'EVENING';
         const datePart = businessDate.replace(/-/g, '');
         const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
         // Check if session for today & shift already exists in database
@@ -104,25 +109,29 @@ export class OpenShiftSessionUseCase {
             throw new DomainValidationError('Authenticated operator ID is required.', 'MISSING_OPERATOR_ID');
         }
         const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
+        const timeCtx = await getAuthoritativeServerTimeContext({
+            organizationId: ctx.organizationId,
+            centerId: ctx.centerId,
+            requestedTimezone: params.timezone,
+        });
+        const tz = timeCtx.timezone;
+        const shift = params.shift || timeCtx.shift;
+        const businessDate = params.businessDate || timeCtx.businessDate;
         const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
         if (existing) {
+            if (existing.businessDate !== businessDate || existing.shift !== shift) {
+                throw new SessionConflictError(`Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before opening ${businessDate} ${shift}.`, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED', {
+                    staleSessionId: existing.id,
+                    staleSessionCode: existing.sessionCode,
+                    staleBusinessDate: existing.businessDate,
+                    staleShift: existing.shift,
+                    requestedBusinessDate: businessDate,
+                    requestedShift: shift,
+                });
+            }
             return existing;
         }
         const now = new Date();
-        const tz = params.timezone || 'Asia/Kolkata';
-        let currentHour;
-        let computedDate;
-        try {
-            computedDate = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-            const hourStr = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(now);
-            currentHour = parseInt(hourStr, 10) || now.getHours();
-        }
-        catch {
-            computedDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
-            currentHour = now.getHours();
-        }
-        const shift = params.shift || (currentHour >= 4 && currentHour < 15 ? 'MORNING' : 'EVENING');
-        const businessDate = params.businessDate || computedDate;
         const datePart = businessDate.replace(/-/g, '');
         const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
         // Find a unique, unconflicted session code (e.g. baseCode or baseCode-02 if previous session was concluded)

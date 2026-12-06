@@ -47,8 +47,8 @@ export class SessionClosedError extends DomainError {
     }
 }
 export class SessionConflictError extends DomainError {
-    constructor(message, code = 'ACTIVE_SESSION_ALREADY_EXISTS') {
-        super(message, code, 409);
+    constructor(message, code = 'ACTIVE_SESSION_ALREADY_EXISTS', details) {
+        super(message, code, 409, details);
     }
 }
 export class RateCellNotFoundError extends DomainError {

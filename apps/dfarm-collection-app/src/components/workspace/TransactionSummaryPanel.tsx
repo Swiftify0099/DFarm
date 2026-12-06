@@ -42,6 +42,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     printReceipt,
     commitCollectionAttempt,
     rateCharts,
+    measurementConfig,
     dairySalesRates,
     activeDairyDebitCard,
     clearDairyDebitMode,
@@ -118,12 +119,24 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const activeRateChart = rateCharts?.[measurements.milkCategory] || null
   const activeSalesRate = dairySalesRates?.[measurements.milkCategory] || null
 
+  const effectiveSnfInput =
+    measurementConfig.snfEnabled && measurements.snf > 0 ? measurements.snf : null
+  const effectiveDegreeInput =
+    measurementConfig.degreeEnabled && measurements.clrDensity !== null && measurements.clrDensity > 0
+      ? measurements.clrDensity
+      : null
+
   const rateCalc = !isDairyDebitMode
     ? ratesApi.calculateRate(
         measurements.milkCategory,
         measurements.fat,
-        measurements.snf,
-        activeRateChart
+        effectiveSnfInput,
+        activeRateChart,
+        {
+          weightLiters: measurements.weightLiters,
+          degreeValue: effectiveDegreeInput,
+          measurementConfig,
+        }
       )
     : {
         isValid: Boolean(activeSalesRate),
@@ -135,14 +148,16 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
                 1,
                 activeSalesRate.ratePerLiter +
                   measurements.fat * (activeSalesRate.fatFactor || 0) +
-                  measurements.snf * (activeSalesRate.snfFactor || 0)
+                  (effectiveSnfInput || 0) * (activeSalesRate.snfFactor || 0)
               ),
               2
             )
           }
           return roundHalfUp(activeSalesRate.ratePerLiter, 2)
         })(),
+        totalAmount: undefined,
         version: activeSalesRate?.versionNumber || 0,
+        snapshot: null,
         error: activeSalesRate
           ? undefined
           : `Dairy Milk Sales Rate not configured for ${measurements.milkCategory}. Ask Dairy Admin to configure Sales Rates.`,
@@ -154,13 +169,15 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const isFinancialInputsFinite =
     Number.isFinite(measurements.weightLiters) &&
     Number.isFinite(measurements.fat) &&
-    Number.isFinite(measurements.snf) &&
+    (effectiveSnfInput === null || Number.isFinite(effectiveSnfInput)) &&
     Number.isFinite(ratePerLiter)
 
   const totalAmount =
-    isFinancialInputsFinite && measurements.weightLiters > 0 && ratePerLiter > 0
-      ? roundHalfUp(ratePerLiter * measurements.weightLiters, 2)
-      : 0
+    typeof rateCalc.totalAmount === 'number' && rateCalc.totalAmount > 0 && isFinancialInputsFinite
+      ? rateCalc.totalAmount
+      : isFinancialInputsFinite && measurements.weightLiters > 0 && ratePerLiter > 0
+        ? roundHalfUp(ratePerLiter * measurements.weightLiters, 2)
+        : 0
 
   // Validation Gate Lock Conditions
   let canSubmit = true
@@ -220,12 +237,27 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     } else if (measurements.scaleConnected && !measurements.scaleStable) {
       canSubmit = false
       lockReason = 'Weighing scale is stabilizing. Please wait for stability lock.'
-    } else if (measurements.fat < 2.0 || measurements.fat > 15.0) {
+    } else if (measurements.fat < (measurementConfig.fatMin ?? 2.0) || measurements.fat > (measurementConfig.fatMax ?? 15.0)) {
       canSubmit = false
-      lockReason = 'Milk Fat % is out of valid biological bounds (2.0% - 15.0%).'
-    } else if (measurements.snf < 6.0 || measurements.snf > 12.0) {
+      lockReason = `Milk Fat % is out of valid bounds (${measurementConfig.fatMin ?? 2.0}% - ${measurementConfig.fatMax ?? 15.0}%).`
+    } else if (
+      measurementConfig.snfEnabled &&
+      measurementConfig.snfRequired &&
+      (effectiveSnfInput === null ||
+        effectiveSnfInput < (measurementConfig.snfMin ?? 6.0) ||
+        effectiveSnfInput > (measurementConfig.snfMax ?? 12.0))
+    ) {
       canSubmit = false
-      lockReason = 'Milk SNF % is out of valid biological bounds (6.0% - 12.0%).'
+      lockReason = `Milk SNF % is out of valid bounds (${measurementConfig.snfMin ?? 6.0}% - ${measurementConfig.snfMax ?? 12.0}%).`
+    } else if (
+      measurementConfig.degreeEnabled &&
+      measurementConfig.degreeRequired &&
+      (effectiveDegreeInput === null ||
+        effectiveDegreeInput < (measurementConfig.degreeMin ?? 15) ||
+        effectiveDegreeInput > (measurementConfig.degreeMax ?? 45))
+    ) {
+      canSubmit = false
+      lockReason = `Degree (CLR) reading is required (${measurementConfig.degreeMin ?? 15} - ${measurementConfig.degreeMax ?? 45} CLR).`
     } else if (storageQuota?.isCritical) {
       canSubmit = false
       lockReason = 'Storage quota critical (>85%). Connect to internet to sync and free disk space.'
@@ -426,12 +458,16 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         milkCategory: measurements.milkCategory,
         weightLiters: measurements.weightLiters,
         fatPercentage: measurements.fat,
-        snfPercentage: measurements.snf,
-        clrDensity: measurements.clrDensity,
+        snfPercentage: effectiveSnfInput,
+        clrDensity: effectiveDegreeInput ?? measurements.clrDensity,
         temperatureC: measurements.temperatureCelsius,
         appliedRatePerLiter: ratePerLiter,
         rateChartVersion: version,
         rateChartVersionId: activeRateChart?.versionId || null,
+        measurementConfigId: measurementConfig.id || null,
+        measurementConfigVersion: measurementConfig.versionNumber,
+        pricingRule: rateCalc.calculationRule || null,
+        appliedRateSnapshot: rateCalc.snapshot || null,
         totalAmount,
         identificationMethod: normalizedMethod,
         syncStatus: 'PENDING_OFFLINE',

@@ -7,7 +7,16 @@ export declare function getTimeZoneDayBounds(businessDate: string, timeZone?: st
     startUtcIso: string;
     endUtcIso: string;
 };
-export declare function resolveDairyTimezone(organizationId?: string | null, centerId?: string | null, requestedTimezone?: string | null): Promise<string>;
+/**
+ * Resolves authoritative Dairy timezone from DB configuration first:
+ * Center settings -> Center timezone -> Organization timezone -> Fallback hint -> DEFAULT_DAIRY_TIMEZONE.
+ * Prevents clients from spoofing businessDate via arbitrary `x-timezone` headers when DB has an authoritative timezone.
+ */
+export declare function resolveDairyTimezone(organizationId?: string | null, centerId?: string | null, fallbackTimezone?: string | null): Promise<string>;
+export declare function resolveDairyShiftBoundaries(organizationId?: string | null, centerId?: string | null): Promise<{
+    morningStartHour: number;
+    morningEndHour: number;
+}>;
 export declare function getAuthoritativeServerTimeContext(params: {
     organizationId?: string | null;
     centerId?: string | null;
@@ -17,5 +26,8 @@ export declare function getAuthoritativeServerTimeContext(params: {
     timezone: string;
     businessDate: string;
     shift: 'MORNING' | 'EVENING';
+    morningShiftStartHour: number;
+    morningShiftEndHour: number;
+    formattedTime12h: string;
 }>;
 //# sourceMappingURL=DairyTimeService.d.ts.map

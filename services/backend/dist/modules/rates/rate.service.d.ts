@@ -1,4 +1,5 @@
-import { MilkCategory, RateSyncResponseDTO, CenterScope } from '@dfarm/shared-types';
+import { MilkCategory, RateSyncResponseDTO, CenterScope, type PricingAxesMode } from '@dfarm/shared-types';
+import { type PricingCalculationSnapshot } from '../../domain/services/FinancialPolicyResolutionService.js';
 import type { RateChartDTO, RateChartVersionDTO, RateCalculationResultDTO } from '@dfarm/shared-types';
 export declare class RateService {
     /**
@@ -46,9 +47,11 @@ export declare class RateService {
      * Configure matrix cells for a DRAFT version.
      * STRICT IMMUTABILITY: Cannot modify an already PUBLISHED version!
      */
+    private static buildRateChartEntity;
     static updateMatrixCells(rateChartId: string, versionId: string, organizationId: string, cells: Array<{
         fatPercentage: number;
-        snfPercentage: number;
+        snfPercentage?: number | null;
+        degreePercentage?: number | null;
         ratePerUnit: number;
     }>, updatedBy: string): Promise<{
         versionId: string;
@@ -56,23 +59,26 @@ export declare class RateService {
         isValid: boolean;
     }>;
     /**
-     * Preview calculation against a specific version (DRAFT or published).
+     * Preview calculation against a specific version (DRAFT or published) using authoritative pricing engine.
      */
     static previewCalculation(rateChartId: string, versionId: string, dto: {
         fat: number;
-        snf: number;
+        snf?: number | null;
+        degree?: number | null;
         netWeight: number;
         measurementUnit?: string;
     }, organizationId?: string): Promise<{
         versionId: string;
         fat: number;
-        snf: number;
+        snf: number | null;
+        degree: number | null;
         netWeight: number;
         measurementUnit: string;
         pricingUnit: string;
         appliedRate: number;
         totalAmount: number;
         calculationRule: string;
+        roundingMode: string;
     }>;
     /**
      * Submit version for approval (transitions DRAFT -> SUBMITTED).
@@ -91,14 +97,9 @@ export declare class RateService {
     static getActiveRateVersion(centerId: string, organizationId: string, milkCategory: MilkCategory, effectiveDate?: string): Promise<any>;
     /**
      * Authoritative backend rate calculation.
-     * STRICT ENFORCEMENT:
-     * - Canonical unit is KILOGRAM (KG).
-     * - Explicit quantity unit verification.
-     * - Exact matrix cell lookup; NO guessing, NO interpolation.
-     * - Returns RATE_CELL_NOT_FOUND (404) on missing cell.
-     * - Half-Even banker's rounding to 2 decimals.
+     * Uses identical shared pricing engine (`calculateAuthoritativeMilkPrice`) + Dairy Measurement Config.
      */
-    static calculateRate(centerId: string, organizationId: string, milkCategory: MilkCategory, fat: number, snf: number, netWeight: number, overrideVersionId?: string, businessDate?: string, explicitUnit?: string): Promise<RateCalculationResultDTO>;
+    static calculateRate(centerId: string, organizationId: string, milkCategory: MilkCategory, fat: number, snf: number | null | undefined, netWeight: number, overrideVersionId?: string, businessDate?: string, explicitUnit?: string, degree?: number | null): Promise<RateCalculationResultDTO>;
     /**
      * Generates a deterministic, composite cache key for rate matrix caches.
      * Encodes: tenant (organizationId), explicit scope, center identity, chart identity, and version identity.
@@ -132,7 +133,9 @@ export declare class RateService {
         centerId?: string | null;
         milkCategory: 'COW' | 'BUFFALO';
         fat: number;
-        snf: number;
+        snf: number | null;
+        degree?: number | null;
+        axesMode?: PricingAxesMode;
         weightLiters: number;
         ratePerLiter: number;
         totalAmount: number;
@@ -140,12 +143,14 @@ export declare class RateService {
         rateChartVersionId?: string;
         rateChartId?: string;
         rateChartVersionNumber?: number;
+        appliedRateSnapshot?: Partial<PricingCalculationSnapshot> | null;
     }): Promise<{
         isValid: boolean;
         rateChartVersionId: string;
         versionNumber: number;
         authoritativeRate: number;
         authoritativeTotal: number;
+        snapshot?: PricingCalculationSnapshot;
         errorCode?: string;
         errorMessage?: string;
     }>;

@@ -56,6 +56,28 @@ export interface DairyConfig {
   }
 }
 
+export interface MeasurementConfigFields {
+  fatEnabled: boolean
+  fatRequired: boolean
+  fatUsedForRate: boolean
+  snfEnabled: boolean
+  snfRequired: boolean
+  snfUsedForRate: boolean
+  degreeEnabled: boolean
+  degreeRequired: boolean
+  degreeUsedForRate: boolean
+  morningShiftStartHour?: number
+  morningShiftEndHour?: number
+  pricingAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+  versionNumber?: number
+}
+
+export interface DairyConfigExtendedFields {
+  morningShiftStartHour?: number
+  morningShiftEndHour?: number
+  measurementConfig?: MeasurementConfigFields
+}
+
 export interface EmailDeliveryStatus {
   success: boolean
   provider: string
@@ -99,7 +121,8 @@ export interface DairyTenant {
   operationalReadiness: DairyOperationalReadiness
   deviceSummary: DairyDeviceSummary
   syncHealth: DairySyncHealth
-  configuration: DairyConfig
+  configuration: DairyConfig & DairyConfigExtendedFields
+  measurementConfig?: MeasurementConfigFields
 }
 
 export interface CreateDairyPayload {
@@ -118,6 +141,9 @@ export interface CreateDairyPayload {
   primaryAdminName: string
   primaryAdminMobile: string
   timezone?: string
+  morningShiftStartHour?: number
+  morningShiftEndHour?: number
+  measurementConfig?: MeasurementConfigFields
 }
 
 export interface SuspendDairyPayload {
@@ -132,5 +158,5 @@ export interface ReactivateDairyPayload {
 
 export interface UpdateDairyConfigPayload {
   dairyId: string
-  configuration: Partial<DairyConfig>
+  configuration: Partial<DairyConfig> & DairyConfigExtendedFields
 }

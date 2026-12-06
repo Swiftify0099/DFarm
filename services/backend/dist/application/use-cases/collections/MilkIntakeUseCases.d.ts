@@ -10,8 +10,9 @@ export interface ProcessMilkIntakeDTO {
     milkCategory: MilkCategory;
     weightLiters: number;
     fatPercentage: number;
-    snfPercentage: number;
+    snfPercentage: number | null;
     clrDensity?: number | null;
+    degreeValue?: number | null;
     temperatureC?: number | null;
     identificationMethod: IdentificationMethod;
     deviceId?: string;
@@ -62,12 +63,16 @@ export declare class GetCustomerCollectionHistoryUseCase {
         milkCategory: "COW" | "BUFFALO";
         weightLiters: number;
         fatPercentage: number;
-        snfPercentage: number;
+        snfPercentage: number | null;
         clrDensity?: number | null;
         temperatureC?: number | null;
         appliedRatePerLiter: number;
         rateChartVersion: number;
         rateChartVersionId?: string | null;
+        measurementConfigId?: string | null;
+        measurementConfigVersion?: number | null;
+        pricingRule?: string | null;
+        appliedRateSnapshot?: Record<string, unknown> | null;
         totalAmount: number;
         identificationMethod: IdentificationMethod;
         syncStatus: import("../../../domain/entities/MilkCollectionTransaction.js").SyncStatus;

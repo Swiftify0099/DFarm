@@ -39,9 +39,15 @@ export declare class GetCustomerBillsUseCase {
         advancesDeduction: number;
         settledPayoutsAmount: number;
         netPayableAmount: number;
-        status: any;
+        amountPaid: number;
+        remainingPayable: number;
+        billStatus: string;
+        paymentStatus: string;
+        status: string;
         paidAt: any;
+        lastPaymentReference: any;
         disbursedDate: string | undefined;
+        items: any[];
     }[]>;
 }
 //# sourceMappingURL=CustomerLedgerUseCases.d.ts.map

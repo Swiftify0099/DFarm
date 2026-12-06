@@ -1,6 +1,7 @@
 import {
   DEFAULT_DAIRY_TIMEZONE,
   formatDateInTimeZone,
+  formatDateTimeInTimeZone,
   resolveShiftInTimeZone,
 } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
@@ -18,7 +19,6 @@ export function getTimeZoneDayBounds(
     ? String(businessDate).trim()
     : formatDateInTimeZone(new Date(), timeZone);
 
-  // Derive UTC offset for timeZone at midday on cleanDate via Intl formatted parts
   const partsDate = cleanDate.split('-').map((n) => Number(n));
   const y = partsDate[0] || 2026;
   const m = partsDate[1] || 1;
@@ -61,20 +61,25 @@ export function getTimeZoneDayBounds(
   };
 }
 
+function isValidIanaTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves authoritative Dairy timezone from DB configuration first:
+ * Center settings -> Center timezone -> Organization timezone -> Fallback hint -> DEFAULT_DAIRY_TIMEZONE.
+ * Prevents clients from spoofing businessDate via arbitrary `x-timezone` headers when DB has an authoritative timezone.
+ */
 export async function resolveDairyTimezone(
   organizationId?: string | null,
   centerId?: string | null,
-  requestedTimezone?: string | null
+  fallbackTimezone?: string | null
 ): Promise<string> {
-  if (requestedTimezone && requestedTimezone.trim()) {
-    try {
-      new Intl.DateTimeFormat('en-CA', { timeZone: requestedTimezone.trim() }).format(new Date());
-      return requestedTimezone.trim();
-    } catch {
-      // Ignore invalid client header timezone
-    }
-  }
-
   const orgId = organizationId?.trim();
   if (orgId && !tenantDbManager.isPlatformFederationDairy(orgId)) {
     try {
@@ -88,8 +93,8 @@ export async function resolveDairyTimezone(
            LIMIT 1;`,
           [centerId, orgId]
         );
-        const cTz = centerRes.rows[0]?.tz;
-        if (cTz) return String(cTz);
+        const cTz = centerRes.rows[0]?.tz ? String(centerRes.rows[0].tz).trim() : '';
+        if (cTz && isValidIanaTimeZone(cTz)) return cTz;
       }
     } catch {
       // Fall back to control plane org timezone
@@ -101,14 +106,80 @@ export async function resolveDairyTimezone(
         `SELECT timezone FROM organizations WHERE id = $1 LIMIT 1;`,
         [orgId]
       );
-      const oTz = orgRes.rows[0]?.timezone;
-      if (oTz) return String(oTz);
+      const oTz = orgRes.rows[0]?.timezone ? String(orgRes.rows[0].timezone).trim() : '';
+      if (oTz && isValidIanaTimeZone(oTz)) return oTz;
     } catch {
       // Unmigrated timezone column fallback
     }
   }
 
+  if (fallbackTimezone && fallbackTimezone.trim() && isValidIanaTimeZone(fallbackTimezone.trim())) {
+    return fallbackTimezone.trim();
+  }
+
   return DEFAULT_DAIRY_TIMEZONE;
+}
+
+export async function resolveDairyShiftBoundaries(
+  organizationId?: string | null,
+  centerId?: string | null
+): Promise<{ morningStartHour: number; morningEndHour: number }> {
+  const orgId = organizationId?.trim();
+  if (orgId && !tenantDbManager.isPlatformFederationDairy(orgId)) {
+    try {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+      if (centerId) {
+        const centerMc = await tenantDb.query(
+          `SELECT morning_shift_start_hour, morning_shift_end_hour
+           FROM dairy_measurement_configs
+           WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
+           ORDER BY version_number DESC
+           LIMIT 1;`,
+          [orgId, centerId]
+        );
+        if (centerMc.rows.length > 0 && centerMc.rows[0].morning_shift_start_hour != null) {
+          return {
+            morningStartHour: Number(centerMc.rows[0].morning_shift_start_hour),
+            morningEndHour: Number(centerMc.rows[0].morning_shift_end_hour ?? 15),
+          };
+        }
+      }
+      const orgMc = await tenantDb.query(
+        `SELECT morning_shift_start_hour, morning_shift_end_hour
+         FROM dairy_measurement_configs
+         WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
+         ORDER BY version_number DESC
+         LIMIT 1;`,
+        [orgId]
+      );
+      if (orgMc.rows.length > 0 && orgMc.rows[0].morning_shift_start_hour != null) {
+        return {
+          morningStartHour: Number(orgMc.rows[0].morning_shift_start_hour),
+          morningEndHour: Number(orgMc.rows[0].morning_shift_end_hour ?? 15),
+        };
+      }
+    } catch {
+      // Fall through to control plane
+    }
+
+    try {
+      const controlDb = tenantDbManager.getControlPlaneDb();
+      const orgRes = await controlDb.query(
+        `SELECT morning_shift_start_hour, morning_shift_end_hour
+         FROM organizations WHERE id = $1 LIMIT 1;`,
+        [orgId]
+      );
+      if (orgRes.rows.length > 0 && orgRes.rows[0].morning_shift_start_hour != null) {
+        return {
+          morningStartHour: Number(orgRes.rows[0].morning_shift_start_hour),
+          morningEndHour: Number(orgRes.rows[0].morning_shift_end_hour ?? 15),
+        };
+      }
+    } catch {
+      // Fall back to default boundaries
+    }
+  }
+  return { morningStartHour: 4, morningEndHour: 15 };
 }
 
 export async function getAuthoritativeServerTimeContext(params: {
@@ -120,17 +191,22 @@ export async function getAuthoritativeServerTimeContext(params: {
   timezone: string;
   businessDate: string;
   shift: 'MORNING' | 'EVENING';
+  morningShiftStartHour: number;
+  morningShiftEndHour: number;
+  formattedTime12h: string;
 }> {
   const now = new Date();
-  const timezone = await resolveDairyTimezone(
-    params.organizationId,
-    params.centerId,
-    params.requestedTimezone
-  );
+  const [timezone, shiftBounds] = await Promise.all([
+    resolveDairyTimezone(params.organizationId, params.centerId, params.requestedTimezone),
+    resolveDairyShiftBoundaries(params.organizationId, params.centerId),
+  ]);
   return {
     serverTime: now.toISOString(),
     timezone,
     businessDate: formatDateInTimeZone(now, timezone),
-    shift: resolveShiftInTimeZone(now, timezone),
+    shift: resolveShiftInTimeZone(now, timezone, shiftBounds),
+    morningShiftStartHour: shiftBounds.morningStartHour,
+    morningShiftEndHour: shiftBounds.morningEndHour,
+    formattedTime12h: formatDateTimeInTimeZone(now, timezone),
   };
 }

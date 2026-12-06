@@ -19,12 +19,16 @@ export interface MilkCollectionTransactionProps {
   milkCategory: 'COW' | 'BUFFALO';
   weightLiters: number;
   fatPercentage: number;
-  snfPercentage: number;
+  snfPercentage: number | null;
   clrDensity?: number | null;
   temperatureC?: number | null;
   appliedRatePerLiter: number;
   rateChartVersion: number;
   rateChartVersionId?: string | null;
+  measurementConfigId?: string | null;
+  measurementConfigVersion?: number | null;
+  pricingRule?: string | null;
+  appliedRateSnapshot?: Record<string, unknown> | null;
   totalAmount: number;
   identificationMethod: IdentificationMethod;
   syncStatus: SyncStatus;
@@ -44,7 +48,9 @@ export class MilkCollectionTransaction {
     // Domain validation using value objects
     new MilkWeight(props.weightLiters);
     new FatPercentage(props.fatPercentage, props.milkCategory);
-    new SnfPercentage(props.snfPercentage, props.milkCategory);
+    if (props.snfPercentage !== null && props.snfPercentage !== undefined) {
+      new SnfPercentage(props.snfPercentage, props.milkCategory);
+    }
     new Money(props.totalAmount);
 
     this.props = { ...props };
@@ -94,8 +100,28 @@ export class MilkCollectionTransaction {
     return this.props.fatPercentage;
   }
 
-  public get snfPercentage(): number {
+  public get snfPercentage(): number | null {
     return this.props.snfPercentage;
+  }
+
+  public get clrDensity(): number | null | undefined {
+    return this.props.clrDensity;
+  }
+
+  public get measurementConfigId(): string | null | undefined {
+    return this.props.measurementConfigId;
+  }
+
+  public get measurementConfigVersion(): number | null | undefined {
+    return this.props.measurementConfigVersion;
+  }
+
+  public get pricingRule(): string | null | undefined {
+    return this.props.pricingRule;
+  }
+
+  public get appliedRateSnapshot(): Record<string, unknown> | null | undefined {
+    return this.props.appliedRateSnapshot;
   }
 
   public get date(): string {

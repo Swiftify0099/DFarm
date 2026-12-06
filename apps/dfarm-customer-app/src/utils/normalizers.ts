@@ -173,14 +173,45 @@ export function normalizeBillStatement(raw: any): BillStatement {
       raw.net_payable_amount ??
       grossMilkAmount - feedDeductions - otherDeductions
   );
+  const amountPaid = Number(raw.amountPaid ?? raw.amount_paid ?? 0);
+  const remainingPayable = Number(
+    raw.remainingPayable ??
+      raw.remaining_payable ??
+      Math.max(0, netPayableAmount - amountPaid)
+  );
   const totalLiters = Number(raw.totalLiters ?? raw.total_milk_weight ?? 0);
 
+  const rawPaymentStatus = String(
+    raw.paymentStatus ||
+      raw.payment_status ||
+      (netPayableAmount <= 0
+        ? 'PAID'
+        : amountPaid >= netPayableAmount
+        ? 'PAID'
+        : amountPaid > 0
+        ? 'PARTIALLY_PAID'
+        : 'UNPAID')
+  ).toUpperCase();
+  const paymentStatus: BillStatement['paymentStatus'] =
+    rawPaymentStatus === 'PAID'
+      ? 'PAID'
+      : rawPaymentStatus === 'PARTIALLY_PAID'
+      ? 'PARTIALLY_PAID'
+      : 'UNPAID';
+  const billStatus = String(raw.billStatus || raw.bill_status || raw.status || 'GENERATED').toUpperCase();
+
   let status: BillStatement['status'] = 'PENDING';
-  const rawStatus = String(raw.status || raw.bill_status || 'PENDING').toUpperCase();
-  if (['PENDING', 'APPROVED', 'DISBURSED', 'CANCELLED'].includes(rawStatus)) {
-    status = rawStatus as BillStatement['status'];
-  } else if (rawStatus === 'PAID') {
+  const rawStatus = String(raw.status || billStatus || 'PENDING').toUpperCase();
+  if (paymentStatus === 'PAID' || rawStatus === 'DISBURSED' || rawStatus === 'PAID' || rawStatus === 'SETTLED') {
     status = 'DISBURSED';
+  } else if (paymentStatus === 'PARTIALLY_PAID' || rawStatus === 'PARTIALLY_PAID') {
+    status = 'PARTIALLY_PAID';
+  } else if (rawStatus === 'CANCELLED') {
+    status = 'CANCELLED';
+  } else if (rawStatus === 'APPROVED' || rawStatus === 'FINALIZED') {
+    status = 'APPROVED';
+  } else if (rawStatus === 'GENERATED') {
+    status = 'GENERATED';
   }
 
   const cycleStartDate = String(
@@ -196,6 +227,24 @@ export function normalizeBillStatement(raw: any): BillStatement {
       new Date().toISOString().split('T')[0]
   );
 
+  const items = Array.isArray(raw.items)
+    ? raw.items.map((it: any) => ({
+        id: String(it.id || ''),
+        itemType: String(it.itemType || it.item_type || 'MILK_COLLECTION'),
+        itemDate: String(it.itemDate || it.item_date || cycleStartDate),
+        shiftType: it.shiftType ?? it.shift_type ?? null,
+        milkCategory: it.milkCategory ?? it.milk_category ?? null,
+        quantity: Number(it.quantity ?? 0),
+        measurementUnit: String(it.measurementUnit || it.measurement_unit || 'KG'),
+        fatPercentage: it.fatPercentage != null ? Number(it.fatPercentage) : null,
+        snfPercentage: it.snfPercentage != null ? Number(it.snfPercentage) : null,
+        ratePerUnit: it.ratePerUnit != null ? Number(it.ratePerUnit) : null,
+        amount: Number(it.amount ?? 0),
+        direction: String(it.direction || 'CREDIT').toUpperCase() === 'DEBIT' ? ('DEBIT' as const) : ('CREDIT' as const),
+        description: it.description ?? null,
+      }))
+    : undefined;
+
   return {
     billId: String(raw.billId || raw.id || ''),
     billNumber: String(
@@ -209,6 +258,10 @@ export function normalizeBillStatement(raw: any): BillStatement {
     feedDeductions,
     otherDeductions,
     netPayableAmount,
+    amountPaid,
+    remainingPayable,
+    billStatus,
+    paymentStatus,
     status,
     disbursedDate:
       raw.disbursedDate ||
@@ -220,7 +273,9 @@ export function normalizeBillStatement(raw: any): BillStatement {
           })
         : undefined),
     paymentMode: raw.paymentMode || 'Direct Bank Transfer',
-    utrNumber: raw.utrNumber,
+    utrNumber: raw.utrNumber || raw.lastPaymentReference || undefined,
+    lastPaymentReference: raw.lastPaymentReference || raw.last_payment_reference || undefined,
     pdfUrl: raw.pdfUrl,
+    items,
   };
 }

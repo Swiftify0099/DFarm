@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type {
   HardwareDevice,
   ActiveCollectionSession,
@@ -122,6 +122,7 @@ interface HardwareContextType {
   connectRfidSerial: (baudRate?: number) => Promise<boolean>
   disconnectRfidSerial: () => Promise<void>
   rateCharts: Record<MilkCategory, RateChartCacheItem | null>
+  measurementConfig: import('@dfarm/shared-types').DairyMeasurementConfigDTO
   dairySalesRates: Record<MilkCategory, DairySalesRateConfigDTO | null>
   snfFormula: SnfFormulaConfigDTO
   amcEntitlement: DairyEntitlementStatusDTO | null
@@ -129,7 +130,15 @@ interface HardwareContextType {
   rateSyncStatus: { synced: boolean; lastSyncedAt: string | null; lastError: string | null }
   dairyRateChartsStatus: any[]
   rateGovernanceMeta: { canSelfApprove: boolean; otherCheckersCount: number } | null
-  serverTimeContext: { serverTime: string; timezone: string; businessDate: string; shift: ShiftType }
+  serverTimeContext: {
+    serverTime: string
+    timezone: string
+    businessDate: string
+    shift: ShiftType
+    morningShiftStartHour?: number
+    morningShiftEndHour?: number
+    formattedTime12h?: string
+  }
   storageQuota: StorageQuotaStatus | null
   refreshRateCharts: (dairyIdOverride?: string, centerIdOverride?: string) => Promise<void>
   checkStorageQuota: () => Promise<StorageQuotaStatus>
@@ -204,10 +213,37 @@ const defaultRfidState: RfidScanState = {
 
 const HardwareContext = createContext<HardwareContextType | undefined>(undefined)
 
-function validateMeasurementFields(merged: MilkMeasurements): { valid: boolean; errors: string[] } {
+function validateMeasurementFields(
+  merged: MilkMeasurements,
+  mc?: import('@dfarm/shared-types').DairyMeasurementConfigDTO | null
+): { valid: boolean; errors: string[] } {
   const errors: string[] = []
-  if (merged.fat < 2.0 || merged.fat > 15.0) errors.push('Fat out of biological bounds (2.0% - 15.0%)')
-  if (merged.snf < 6.0 || merged.snf > 12.0) errors.push('SNF out of biological bounds (6.0% - 12.0%)')
+  const fatEnabled = mc ? mc.fatEnabled : true
+  const fatReq = mc ? mc.fatRequired : true
+  const snfEnabled = mc ? mc.snfEnabled : true
+  const snfReq = mc ? mc.snfRequired : true
+  const degreeEnabled = mc ? mc.degreeEnabled : false
+  const degreeReq = mc ? mc.degreeRequired : false
+
+  if (fatEnabled && (fatReq || merged.fat > 0)) {
+    const fMin = mc?.fatMin ?? 2.0
+    const fMax = mc?.fatMax ?? 15.0
+    if (merged.fat < fMin || merged.fat > fMax) errors.push(`Fat out of bounds (${fMin}% - ${fMax}%)`)
+  }
+  if (snfEnabled && (snfReq || merged.snf > 0)) {
+    const sMin = mc?.snfMin ?? 6.0
+    const sMax = mc?.snfMax ?? 12.0
+    if (merged.snf < sMin || merged.snf > sMax) errors.push(`SNF out of bounds (${sMin}% - ${sMax}%)`)
+  }
+  if (degreeEnabled) {
+    const dMin = mc?.degreeMin ?? 15.0
+    const dMax = mc?.degreeMax ?? 45.0
+    if (degreeReq && (merged.clrDensity === null || merged.clrDensity === undefined || merged.clrDensity <= 0)) {
+      errors.push('Degree (CLR) reading is required for this dairy')
+    } else if (merged.clrDensity !== null && (merged.clrDensity < dMin || merged.clrDensity > dMax)) {
+      errors.push(`Degree CLR out of bounds (${dMin} - ${dMax})`)
+    }
+  }
   if (merged.weightLiters <= 0) errors.push('Milk volume must be greater than 0 L')
   return { valid: errors.length === 0, errors }
 }
@@ -250,6 +286,32 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     COW: null,
     BUFFALO: null,
   })
+  const [measurementConfig, setMeasurementConfig] = useState<import('@dfarm/shared-types').DairyMeasurementConfigDTO>({
+    fatEnabled: true,
+    fatRequired: true,
+    fatUsedForRate: true,
+    snfEnabled: true,
+    snfRequired: true,
+    snfUsedForRate: true,
+    degreeEnabled: false,
+    degreeRequired: false,
+    degreeUsedForRate: false,
+    morningShiftStartHour: 5,
+    morningShiftEndHour: 14,
+    degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+    degreeUnit: 'CLR',
+    degreeMin: 15,
+    degreeMax: 45,
+    pricingAxesMode: 'FAT_SNF',
+    versionNumber: 1,
+    isActive: true,
+    organizationId: getStoredOperatorAuth().dairyId || '',
+    centerId: getStoredOperatorAuth().centerId || null,
+  })
+  const measurementConfigRef = useRef(measurementConfig)
+  useEffect(() => {
+    measurementConfigRef.current = measurementConfig
+  }, [measurementConfig])
   const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
     COW: null,
     BUFFALO: null,
@@ -496,12 +558,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     // 1. Hydrate from IndexedDB cache immediately
     try {
-      const [cowChart, bufChart, cachedSyncAt] = await Promise.all([
+      const [cowChart, bufChart, cachedSyncAt, cachedMc] = await Promise.all([
         localDB.getRateChart(activeDairyId, 'COW', activeCenterId),
         localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId),
         localDB.getMetadata<string>(syncedMetaKey),
+        ratesApi.getCachedMeasurementConfig(activeDairyId, activeCenterId),
       ])
       setRateCharts({ COW: cowChart, BUFFALO: bufChart })
+      if (cachedMc) setMeasurementConfig(cachedMc)
       setRateSyncStatus((prev) => ({
         synced: Boolean(cowChart || bufChart),
         lastSyncedAt: cachedSyncAt || prev.lastSyncedAt,
@@ -515,12 +579,14 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (navigator.onLine) {
       try {
         await ratesApi.downloadRateCharts(activeDairyId, activeCenterId)
-        const [freshCow, freshBuf, freshSyncAt] = await Promise.all([
+        const [freshCow, freshBuf, freshSyncAt, freshMc] = await Promise.all([
           localDB.getRateChart(activeDairyId, 'COW', activeCenterId),
           localDB.getRateChart(activeDairyId, 'BUFFALO', activeCenterId),
           localDB.getMetadata<string>(syncedMetaKey),
+          ratesApi.getCachedMeasurementConfig(activeDairyId, activeCenterId),
         ])
         setRateCharts({ COW: freshCow, BUFFALO: freshBuf })
+        if (freshMc) setMeasurementConfig(freshMc)
         setRateSyncStatus({
           synced: Boolean(freshCow || freshBuf),
           lastSyncedAt: freshSyncAt || new Date().toISOString(),
@@ -1100,7 +1166,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           scaleStable: reading.isStable,
           scaleConnected: true,
         }
-        const { valid, errors } = validateMeasurementFields(merged)
+        const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
         merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
@@ -1124,7 +1190,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           temperatureCelsius: reading.temperatureCelsius ?? prev.temperatureCelsius,
           analyzerConnected: true,
         }
-        const { valid, errors } = validateMeasurementFields(merged)
+        const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
         merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
@@ -1264,7 +1330,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   ) => {
     setMeasurements((prev) => {
       const merged = { ...prev, ...updates }
-      const { valid, errors } = validateMeasurementFields(merged)
+      const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
       merged.readingsValid = valid
       merged.validationErrors = errors
 
@@ -1615,6 +1681,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         connectRfidSerial,
         disconnectRfidSerial,
         rateCharts,
+        measurementConfig,
         dairySalesRates,
         snfFormula,
         amcEntitlement,

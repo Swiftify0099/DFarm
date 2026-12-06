@@ -74,6 +74,8 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '055', filename: '055_snf_formula_provenance_and_timestamps.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Configurable dairy SNF formula configs, per-field measurement provenance, raw hardware frames, kiosk shift FK link, and deviceCapturedAt/serverReceivedAt timestamps' },
   { version: '056', filename: '056_feed_accounting_supplier_payments_cash_ledger.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Feed accounting financial hardening: explicit cost-basis flag, purchase payment/payable columns, feed supplier payments, separate feed cash/bank ledger, customer feed repayments, and sale COGS snapshots' },
   { version: '057', filename: '057_provisional_approval_and_reporting_indexes.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Provisional customer approval linkage, encrypted bank/face reconciliation flags, and customer participation / dashboard filter indexes' },
+  { version: '058', filename: '058_dairy_measurement_and_shift_config.sql', target: MigrationTarget.SHARED, description: 'Versioned dairy-wise measurement, rate-matching axes, and shift boundary configurations' },
+  { version: '059', filename: '059_rates_collections_billing_payout_pnl.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-axis rate cells, nullable SNF for Fat-only dairies, bill payment state, durable bank file content, payout bill linkage, and dairy operating expenses' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

@@ -152,6 +152,7 @@ export class BankFileService {
             totalAmount: txData.serialized.totalAmount,
             checksumSha256: txData.serialized.checksumSha256,
             downloadToken,
+            fileContent: txData.serialized.content,
             expiresInSeconds: 900,
         };
     }

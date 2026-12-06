@@ -10,12 +10,15 @@ import { MilkCollectionTransaction } from '../../../domain/entities/MilkCollecti
 import { MilkWeight, FatPercentage, SnfPercentage } from '../../../domain/value-objects/index.js';
 import { RateService } from '../../../modules/rates/rate.service.js';
 import { snfFormulaService } from '../../services/SnfFormulaService.js';
+import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
 import { offlineSessionAuthService } from '../../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
-import type {
-  BulkCollectionSyncRequestDTO,
-  BulkCollectionSyncResponseDTO,
-  BulkCollectionResultItemDTO,
+import {
+  derivePricingAxesMode,
+  validateMeasurementInputsAgainstConfig,
+  type BulkCollectionSyncRequestDTO,
+  type BulkCollectionSyncResponseDTO,
+  type BulkCollectionResultItemDTO,
 } from '@dfarm/shared-types';
 
 export class BulkCollectionSyncUseCase {
@@ -296,16 +299,20 @@ export class BulkCollectionSyncUseCase {
 
         const rawWeight = Number(item.weightLiters ?? item.quantityLiters);
         const rawFat = Number(item.fatPercentage ?? item.fat);
-        const rawSnf = Number(item.snfPercentage ?? item.snf);
+        const rawSnfInput = item.snfPercentage ?? item.snf;
+        const rawSnf = rawSnfInput !== undefined && rawSnfInput !== null ? Number(rawSnfInput) : null;
+        const rawDegreeInput = (item as any).degreeValue ?? item.clrDensity;
+        const rawDegree = rawDegreeInput !== undefined && rawDegreeInput !== null ? Number(rawDegreeInput) : null;
         const rawRate = Number(item.ratePerLiter);
         const rawTotal = Number(item.totalAmount);
         const milkCategory = (item.milkCategory || 'COW') as 'COW' | 'BUFFALO';
 
-        // Reject non-finite, missing, or negative financial/measurement values
+        // Reject non-finite, missing, or negative required financial/measurement values
         if (
           !Number.isFinite(rawWeight) ||
           !Number.isFinite(rawFat) ||
-          !Number.isFinite(rawSnf) ||
+          (rawSnf !== null && !Number.isFinite(rawSnf)) ||
+          (rawDegree !== null && !Number.isFinite(rawDegree)) ||
           !Number.isFinite(rawRate) ||
           !Number.isFinite(rawTotal) ||
           rawWeight <= 0 ||
@@ -318,29 +325,12 @@ export class BulkCollectionSyncUseCase {
             status: 'REJECTED',
             isIdempotentReplay: false,
             errorCode: 'INVALID_FINANCIAL_VALUES',
-            errorMessage: 'Measurement and financial inputs (weight, fat, snf, rate, total) must be valid, finite, positive numbers',
+            errorMessage: 'Measurement and financial inputs (weight, fat, rate, total) must be valid, finite, positive numbers',
           });
           continue;
         }
 
-        // Validate domain value objects
-        try {
-          new MilkWeight(rawWeight);
-          new FatPercentage(rawFat, milkCategory);
-          new SnfPercentage(rawSnf, milkCategory);
-        } catch (voErr: any) {
-          results.push({
-            clientIntakeUuid,
-            idempotencyKey,
-            status: 'REJECTED',
-            isIdempotentReplay: false,
-            errorCode: 'INVALID_MEASUREMENT_VALUES',
-            errorMessage: voErr.message || 'Measurements out of biological bounds',
-          });
-          continue;
-        }
-
-        // 2. Validate Customer Ownership & Permissions
+        // 2. Validate Customer Ownership & Permissions BEFORE config check so we have center scope
         const customer = await this.customerRepo.findById(item.customerId, orgId);
         if (!customer) {
           results.push({
@@ -362,6 +352,69 @@ export class BulkCollectionSyncUseCase {
             isIdempotentReplay: false,
             errorCode: 'CROSS_TENANT_CUSTOMER_BLOCKED',
             errorMessage: 'Customer belongs to a different dairy organization',
+          });
+          continue;
+        }
+
+        // Resolve exact historical measurement config version preserved at collection time (never overwrite with newer config)
+        const requestedConfigVersion = (item as any).measurementConfigVersion;
+        let measurementConfig;
+        if (typeof requestedConfigVersion === 'number' && Number.isFinite(requestedConfigVersion)) {
+          measurementConfig = await dairyMeasurementConfigService.getConfigByVersion(
+            orgId,
+            requestedConfigVersion,
+            customer.centerId
+          );
+          if (!measurementConfig) {
+            results.push({
+              clientIntakeUuid,
+              idempotencyKey,
+              status: 'REJECTED',
+              isIdempotentReplay: false,
+              errorCode: 'MEASUREMENT_CONFIG_VERSION_NOT_FOUND',
+              errorMessage: `Historical measurement configuration version v${requestedConfigVersion} was not found for this dairy.`,
+            });
+            continue;
+          }
+        } else {
+          measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
+        }
+
+        const configCheck = validateMeasurementInputsAgainstConfig({
+          config: measurementConfig,
+          milkCategory,
+          weightLiters: rawWeight,
+          fatPercentage: rawFat,
+          snfPercentage: rawSnf,
+          degreeValue: rawDegree,
+        });
+        if (!configCheck.isValid) {
+          results.push({
+            clientIntakeUuid,
+            idempotencyKey,
+            status: 'REJECTED',
+            isIdempotentReplay: false,
+            errorCode: configCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+            errorMessage: configCheck.errors.join('; ') || 'Offline measurement payload violates dairy configuration',
+          });
+          continue;
+        }
+
+        // Validate domain value objects
+        try {
+          new MilkWeight(rawWeight);
+          new FatPercentage(rawFat, milkCategory);
+          if (rawSnf !== null) {
+            new SnfPercentage(rawSnf, milkCategory);
+          }
+        } catch (voErr: any) {
+          results.push({
+            clientIntakeUuid,
+            idempotencyKey,
+            status: 'REJECTED',
+            isIdempotentReplay: false,
+            errorCode: 'INVALID_MEASUREMENT_VALUES',
+            errorMessage: voErr.message || 'Measurements out of biological bounds',
           });
           continue;
         }
@@ -579,19 +632,24 @@ export class BulkCollectionSyncUseCase {
         }
 
         // 4. Validate Historical Rate Version and Mathematical Precision
+        const expectedAxesMode = derivePricingAxesMode(measurementConfig);
+        const itemSnapshot = (item as any).appliedRateSnapshot ?? null;
         const rateValidation = await RateService.validateHistoricalRate({
           organizationId: orgId,
           centerId: customer.centerId || session.centerId,
           milkCategory,
           fat: rawFat,
           snf: rawSnf,
+          degree: rawDegree,
+          axesMode: expectedAxesMode,
           weightLiters: rawWeight,
           ratePerLiter: rawRate,
           totalAmount: rawTotal,
           businessDate,
-          rateChartVersionId: item.rateChartVersionId,
-          rateChartId: item.rateChartId,
-          rateChartVersionNumber: item.rateChartVersion,
+          rateChartVersionId: item.rateChartVersionId || itemSnapshot?.rateChartVersionId,
+          rateChartId: item.rateChartId || itemSnapshot?.rateChartId,
+          rateChartVersionNumber: item.rateChartVersion ?? itemSnapshot?.rateChartVersion,
+          appliedRateSnapshot: itemSnapshot,
         });
 
         if (!rateValidation.isValid) {
@@ -635,11 +693,15 @@ export class BulkCollectionSyncUseCase {
           weightLiters: rawWeight,
           fatPercentage: rawFat,
           snfPercentage: rawSnf,
-          clrDensity: item.clrDensity ?? null,
+          clrDensity: rawDegree,
           temperatureC: item.temperatureC ?? null,
           appliedRatePerLiter: rateValidation.authoritativeRate,
           rateChartVersion: rateValidation.versionNumber,
           rateChartVersionId: rateValidation.rateChartVersionId || item.rateChartVersionId || null,
+          measurementConfigId: (item as any).measurementConfigId || measurementConfig.id || null,
+          measurementConfigVersion: measurementConfig.versionNumber,
+          pricingRule: rateValidation.snapshot?.calculationRule || itemSnapshot?.calculationRule || null,
+          appliedRateSnapshot: rateValidation.snapshot || itemSnapshot || null,
           totalAmount: rateValidation.authoritativeTotal,
           identificationMethod: (item.identificationMethod as any) || 'MANUAL_SEARCH',
           syncStatus: 'SYNCED_CLOUD',
@@ -672,7 +734,7 @@ export class BulkCollectionSyncUseCase {
           totalAmount: rateValidation.authoritativeTotal,
           weightLiters: rawWeight,
           fatPercentage: rawFat,
-          snfPercentage: rawSnf,
+          snfPercentage: rawSnf ?? 0,
           milkCategory,
           customerId: customer.id,
           organizationId: orgId,

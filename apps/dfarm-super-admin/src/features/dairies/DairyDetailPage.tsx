@@ -123,6 +123,8 @@ export const DairyDetailPage: React.FC = () => {
   // Config form state
   const [configForm, setConfigForm] = useState({
     timezone: 'Asia/Kolkata',
+    morningShiftStartHour: 5,
+    morningShiftEndHour: 14,
     locale: 'en-IN',
     allowSelfRegistration: false,
     offlineSyncGracePeriodHours: 48,
@@ -130,12 +132,31 @@ export const DairyDetailPage: React.FC = () => {
     smsAlertsEnabled: true,
     chillingCenterSync: false,
   })
+  const [mcForm, setMcForm] = useState({
+    fatEnabled: true,
+    fatRequired: true,
+    fatUsedForRate: true,
+    snfEnabled: true,
+    snfRequired: true,
+    snfUsedForRate: true,
+    degreeEnabled: false,
+    degreeRequired: false,
+    degreeUsedForRate: false,
+  })
 
-  // Populate config form when dairy loads
+  const { data: mcConfigResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', dairy?.id],
+    queryFn: () => apiClient.getDairyMeasurementConfig(dairy!.id),
+    enabled: !!dairy?.id,
+  })
+
+  // Populate config form when dairy or measurement config loads
   React.useEffect(() => {
     if (dairy?.configuration) {
       setConfigForm({
         timezone: dairy.configuration.timezone || 'Asia/Kolkata',
+        morningShiftStartHour: dairy.configuration.morningShiftStartHour ?? 5,
+        morningShiftEndHour: dairy.configuration.morningShiftEndHour ?? 14,
         locale: dairy.configuration.locale || 'en-IN',
         allowSelfRegistration: dairy.configuration.allowSelfRegistration || false,
         offlineSyncGracePeriodHours: dairy.configuration.offlineSyncGracePeriodHours || 48,
@@ -147,6 +168,23 @@ export const DairyDetailPage: React.FC = () => {
     }
   }, [dairy])
 
+  React.useEffect(() => {
+    const active = mcConfigResp?.activeConfig
+    if (active) {
+      setMcForm({
+        fatEnabled: Boolean(active.fatEnabled),
+        fatRequired: Boolean(active.fatRequired),
+        fatUsedForRate: Boolean(active.fatUsedForRate),
+        snfEnabled: Boolean(active.snfEnabled),
+        snfRequired: Boolean(active.snfRequired),
+        snfUsedForRate: Boolean(active.snfUsedForRate),
+        degreeEnabled: Boolean(active.degreeEnabled),
+        degreeRequired: Boolean(active.degreeRequired),
+        degreeUsedForRate: Boolean(active.degreeUsedForRate),
+      })
+    }
+  }, [mcConfigResp])
+
   // Config mutation
   const configMutation = useMutation({
     mutationFn: () => {
@@ -156,6 +194,13 @@ export const DairyDetailPage: React.FC = () => {
           dairyId: dairy.id,
           configuration: {
             timezone: configForm.timezone,
+            morningShiftStartHour: Number(configForm.morningShiftStartHour),
+            morningShiftEndHour: Number(configForm.morningShiftEndHour),
+            measurementConfig: {
+              ...mcForm,
+              morningShiftStartHour: Number(configForm.morningShiftStartHour),
+              morningShiftEndHour: Number(configForm.morningShiftEndHour),
+            },
             locale: configForm.locale,
             allowSelfRegistration: configForm.allowSelfRegistration,
             offlineSyncGracePeriodHours: Number(configForm.offlineSyncGracePeriodHours),
@@ -171,6 +216,7 @@ export const DairyDetailPage: React.FC = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dairies.detail(dairyId || '') })
+      queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig', dairy?.id] })
       setConfigSuccess(true)
       setTimeout(() => setConfigSuccess(false), 3000)
     },
@@ -906,6 +952,12 @@ export const DairyDetailPage: React.FC = () => {
                 onChange={(e) => setConfigForm({ ...configForm, timezone: e.target.value })}
               >
                 <option value="Asia/Kolkata">Asia/Kolkata (IST +5:30)</option>
+                <option value="Asia/Dubai">Asia/Dubai (GST +4:00)</option>
+                <option value="Asia/Singapore">Asia/Singapore (SGT +8:00)</option>
+                <option value="Europe/London">Europe/London (UTC/BST)</option>
+                <option value="UTC">UTC</option>
+                <option value="America/New_York">America/New_York (ET)</option>
+                <option value="America/Los_Angeles">America/Los_Angeles (PT)</option>
               </ClaySelect>
 
               <ClaySelect
@@ -920,6 +972,62 @@ export const DairyDetailPage: React.FC = () => {
                 <option value="te-IN">Telugu (తెలుగు)</option>
                 <option value="ta-IN">Tamil (தமிழ்)</option>
               </ClaySelect>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <ClayInput
+                label="Morning Shift Start Hour (0–22)"
+                type="number"
+                min={0}
+                max={22}
+                value={configForm.morningShiftStartHour}
+                onChange={(e) =>
+                  setConfigForm({ ...configForm, morningShiftStartHour: Number(e.target.value) })
+                }
+              />
+              <ClayInput
+                label="Evening Shift Cutover Hour (1–23)"
+                type="number"
+                min={1}
+                max={23}
+                value={configForm.morningShiftEndHour}
+                onChange={(e) =>
+                  setConfigForm({ ...configForm, morningShiftEndHour: Number(e.target.value) })
+                }
+              />
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-[#FFF8F2] border border-[#FFE9DC] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-bold text-[#211B18] block">
+                    Versioned Measurement &amp; Rate Matching (v{mcConfigResp?.activeConfig?.versionNumber || 1})
+                  </span>
+                  <span className="text-[11px] text-[#817A75]">
+                    Degree Unit: CLR Lactometer • Rate Mode: {mcForm.degreeUsedForRate ? 'FAT_SNF_DEGREE' : mcForm.snfUsedForRate ? 'FAT_SNF' : 'FAT_ONLY'}
+                  </span>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
+                  <strong>Fat %</strong>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatEnabled} disabled /> Enabled</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatRequired} disabled /> Required</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatUsedForRate} disabled /> Rate Axis</label>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
+                  <strong>SNF %</strong>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfEnabled: e.target.checked, snfRequired: e.target.checked ? s.snfRequired : false, snfUsedForRate: e.target.checked ? s.snfUsedForRate : false }))} /> Enabled</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfRequired} disabled={!mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfRequired: e.target.checked }))} /> Required</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfUsedForRate} disabled={!mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfUsedForRate: e.target.checked }))} /> Rate Axis</label>
+                </div>
+                <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
+                  <strong>Degree (CLR)</strong>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? s.degreeRequired : false, degreeUsedForRate: e.target.checked ? s.degreeUsedForRate : false }))} /> Enabled</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeRequired} disabled={!mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeRequired: e.target.checked }))} /> Required</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeUsedForRate} disabled={!mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeUsedForRate: e.target.checked }))} /> Rate Axis</label>
+                </div>
+              </div>
             </div>
 
             <ClayInput

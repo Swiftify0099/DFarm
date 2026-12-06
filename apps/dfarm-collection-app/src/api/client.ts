@@ -20,11 +20,15 @@ import type {
 } from '@/types'
 import {
   DEFAULT_DAIRY_TIMEZONE,
+  DEFAULT_DAIRY_MEASUREMENT_CONFIG,
+  calculateAuthoritativeMilkPrice,
+  derivePricingAxesMode,
   formatDateInTimeZone,
   normalizeRfidUid,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
   type CustomerParticipationSummaryDTO,
+  type DairyMeasurementConfigDTO,
 } from '@dfarm/shared-types'
 import { localDB, LocalCollectionDB } from '@/services/local-storage'
 import { biometricKeystore } from '@/services/biometric-keystore'
@@ -431,6 +435,9 @@ export const timeApi = {
     timezone: string
     businessDate: string
     shift: ShiftType
+    morningShiftStartHour?: number
+    morningShiftEndHour?: number
+    formattedTime12h?: string
   }> => {
     const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
     const params = new URLSearchParams()
@@ -439,11 +446,22 @@ export const timeApi = {
     const qs = params.toString() ? `?${params.toString()}` : ''
     const res = await apiRequest<{
       success: boolean
-      data?: { serverTime: string; timezone: string; businessDate: string; shift: ShiftType }
+      data?: {
+        serverTime: string
+        timezone: string
+        businessDate: string
+        shift: ShiftType
+        morningShiftStartHour?: number
+        morningShiftEndHour?: number
+        formattedTime12h?: string
+      }
       serverTime?: string
       timezone?: string
       businessDate?: string
       shift?: ShiftType
+      morningShiftStartHour?: number
+      morningShiftEndHour?: number
+      formattedTime12h?: string
     }>(`/auth/server-time${qs}`)
     const payload = res.data || res
     return {
@@ -451,6 +469,9 @@ export const timeApi = {
       timezone: payload.timezone || DEFAULT_DAIRY_TIMEZONE,
       businessDate: payload.businessDate || formatDateInTimeZone(new Date(), payload.timezone || DEFAULT_DAIRY_TIMEZONE),
       shift: (payload.shift as ShiftType) || 'MORNING',
+      morningShiftStartHour: payload.morningShiftStartHour,
+      morningShiftEndHour: payload.morningShiftEndHour,
+      formattedTime12h: payload.formattedTime12h,
     }
   },
 }
@@ -1063,7 +1084,7 @@ export const transactionsApi = {
     milkCategory: MilkCategory
     weightLiters: number
     fat: number
-    snf: number
+    snf: number | null
     clrDensity?: number | null
     temperatureC?: number | null
     identificationMethod: string
@@ -1194,198 +1215,183 @@ export const ratesApi = {
   calculateRate: (
     milkCategory: MilkCategory,
     fat: number,
-    snf: number,
-    chart?: RateChartCacheItem | null
+    snf: number | null,
+    chart?: RateChartCacheItem | null,
+    options?: {
+      weightLiters?: number
+      degreeValue?: number | null
+      measurementConfig?: DairyMeasurementConfigDTO | null
+    }
   ): RateCalculationResult => {
     if (!chart) {
       return {
         ratePerLiter: 0,
+        totalAmount: 0,
         version: 0,
         isValid: false,
         error: `No active rate chart cached for ${milkCategory}. Connect to internet to download rate charts.`,
       }
     }
 
-    if (!Number.isFinite(fat) || !Number.isFinite(snf)) {
-      return {
-        ratePerLiter: 0,
-        version: chart.version,
-        isValid: false,
-        error: `INVALID_FINANCIAL_VALUES: Fat and SNF must be valid finite numbers. Received Fat: ${fat}, SNF: ${snf}.`,
-      }
-    }
-
     if (chart.milkCategory !== milkCategory) {
       return {
         ratePerLiter: 0,
+        totalAmount: 0,
         version: chart.version,
         isValid: false,
         error: `Rate chart category mismatch: chart is for ${chart.milkCategory}, but intake is ${milkCategory}.`,
       }
     }
 
-    // Check expiration in dairy timezone (IST)
+    // Check expiration in dairy timezone
     const today = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
     if (chart.effectiveTo && chart.effectiveTo < today) {
       return {
         ratePerLiter: 0,
+        totalAmount: 0,
         version: chart.version,
         isValid: false,
         error: `Rate chart for ${milkCategory} expired on ${chart.effectiveTo}. Connect to internet to download updated chart.`,
       }
     }
 
-    // Check biological bounds
-    const minFat = chart.minFat ?? 2.0
-    const maxFat = chart.maxFat ?? 15.0
-    const minSnf = chart.minSnf ?? 6.0
-    const maxSnf = chart.maxSnf ?? 12.0
+    const configAxesMode = options?.measurementConfig
+      ? derivePricingAxesMode(options.measurementConfig)
+      : chart.axesMode
 
-    if (fat < minFat || fat > maxFat) {
+    if (chart.axesMode && configAxesMode && chart.axesMode !== configAxesMode) {
       return {
         ratePerLiter: 0,
+        totalAmount: 0,
         version: chart.version,
         isValid: false,
-        error: `Fat ${fat.toFixed(1)}% is outside allowed chart bounds (${minFat}% - ${maxFat}%).`,
+        error: `Rate chart axes mode (${chart.axesMode}) mismatches dairy configuration (${configAxesMode}). Re-sync rate charts or update configuration.`,
       }
     }
 
-    if (snf < minSnf || snf > maxSnf) {
+    const weightLiters =
+      typeof options?.weightLiters === 'number' && Number.isFinite(options.weightLiters) && options.weightLiters > 0
+        ? options.weightLiters
+        : 1
+
+    const normalizedCells =
+      Array.isArray(chart.cells) && chart.cells.length > 0
+        ? chart.cells.map((c: any) => ({
+            fat: Number(c.fat ?? c.fatPercentage),
+            snf:
+              (c.snf ?? c.snfPercentage) !== undefined && (c.snf ?? c.snfPercentage) !== null
+                ? Number(c.snf ?? c.snfPercentage)
+                : null,
+            degree:
+              (c.degree ?? c.degreePercentage) !== undefined && (c.degree ?? c.degreePercentage) !== null
+                ? Number(c.degree ?? c.degreePercentage)
+                : null,
+            ratePerLiter: Number(c.ratePerLiter ?? c.ratePerUnit),
+          }))
+        : chart.gridMatrix
+          ? Object.entries(chart.gridMatrix).flatMap(([fKey, cols]) =>
+              Object.entries(cols).map(([sKey, rVal]) => {
+                if (sKey === '__FAT_ONLY__') {
+                  return { fat: Number(fKey), snf: null, degree: null, ratePerLiter: Number(rVal) }
+                }
+                const [sPart, dPart] = sKey.split('|')
+                return {
+                  fat: Number(fKey),
+                  snf: Number(sPart),
+                  degree: dPart ? Number(dPart) : null,
+                  ratePerLiter: Number(rVal),
+                }
+              })
+            )
+          : []
+
+    const pricing = calculateAuthoritativeMilkPrice({
+      chart: {
+        chartId: chart.chartId || chart.id,
+        versionId: chart.versionId || chart.id,
+        versionNumber: chart.version,
+        milkCategory: chart.milkCategory,
+        pricingType: (chart.pricingType as any) || (normalizedCells.length > 0 ? 'GRID' : 'TWO_AXIS_FORMULA'),
+        axesMode: chart.axesMode || configAxesMode || 'FAT_SNF',
+        baseRate: chart.baseRate,
+        baseFat: chart.baseFat,
+        baseSnf: chart.baseSnf,
+        baseDegree: chart.baseDegree,
+        fatFactor: chart.ratePerFatUnit ?? chart.fatFactor,
+        snfFactor: chart.ratePerSnfUnit ?? chart.snfFactor,
+        degreeFactor: chart.degreeFactor,
+        fatMin: chart.minFat ?? null,
+        fatMax: chart.maxFat ?? null,
+        snfMin: chart.minSnf ?? null,
+        snfMax: chart.maxSnf ?? null,
+        degreeMin: chart.minDegree ?? null,
+        degreeMax: chart.maxDegree ?? null,
+        cells: normalizedCells,
+      },
+      milkCategory,
+      weightLiters,
+      fatPercentage: fat,
+      snfPercentage: snf,
+      degreeValue: options?.degreeValue ?? null,
+      axesModeOverride: configAxesMode,
+      globalPolicy: chart.globalPolicySnapshot ?? null,
+    })
+
+    if (!pricing.isValid) {
       return {
         ratePerLiter: 0,
+        totalAmount: 0,
         version: chart.version,
         isValid: false,
-        error: `SNF ${snf.toFixed(1)}% is outside allowed chart bounds (${minSnf}% - ${maxSnf}%).`,
-      }
-    }
-
-    // Model 1: Exact matrix grid lookup
-    if (chart.pricingType === 'GRID' || (!chart.pricingType && chart.gridMatrix)) {
-      if (chart.gridMatrix) {
-        const fatKey = fat.toFixed(1)
-        const snfKey = snf.toFixed(1)
-        const matrixRate = chart.gridMatrix[fatKey]?.[snfKey]
-        if (typeof matrixRate === 'number' && Number.isFinite(matrixRate) && matrixRate > 0) {
-          return {
-            ratePerLiter: roundHalfUp(matrixRate, 2),
-            version: chart.version,
-            isValid: true,
-            rateChartId: chart.id,
-          }
-        }
-        return {
-          ratePerLiter: 0,
-          version: chart.version,
-          isValid: false,
-          error: `RATE_CELL_NOT_FOUND: No configured rate cell in rate chart for ${milkCategory} at ${fatKey}% Fat and ${snfKey}% SNF.`,
-        }
-      }
-      return {
-        ratePerLiter: 0,
-        version: chart.version,
-        isValid: false,
-        error: `RATE_CELL_NOT_FOUND: Grid matrix is unpopulated for ${milkCategory}.`,
-      }
-    }
-
-    // Model 2: Total Solids Formula (Rate = Fat% * fatFactor + SNF% * snfFactor)
-    if (chart.pricingType === 'TOTAL_SOLIDS_FORMULA') {
-      const fatFactor = chart.ratePerFatUnit ?? chart.fatFactor
-      const snfFactor = chart.ratePerSnfUnit ?? chart.snfFactor
-      if (typeof fatFactor !== 'number' || !Number.isFinite(fatFactor) || typeof snfFactor !== 'number' || !Number.isFinite(snfFactor)) {
-        return {
-          ratePerLiter: 0,
-          version: chart.version,
-          isValid: false,
-          error: `INVALID_FORMULA_DEFINITION: Total Solids formula requires valid numeric fatFactor and snfFactor.`,
-        }
-      }
-      const roundedFat = Math.round(fat * 10) / 10
-      const roundedSnf = Math.round(snf * 10) / 10
-      const calculatedRate = (roundedFat * fatFactor) + (roundedSnf * snfFactor)
-      const roundedRate = roundHalfUp(calculatedRate, 2)
-
-      if (roundedRate <= 0) {
-        return {
-          ratePerLiter: 0,
-          version: chart.version,
-          isValid: false,
-          error: `Calculated rate (${roundedRate}) is non-positive. Cannot accept intake.`,
-        }
-      }
-
-      return {
-        ratePerLiter: roundedRate,
-        version: chart.version,
-        isValid: true,
+        error: pricing.errorMessage || 'Rate calculation failed',
         rateChartId: chart.id,
-      }
-    }
-
-    // Model 3: Two-Axis Formula (Base rate + Fat/SNF increments)
-    const hasExplicitFactors =
-      (typeof chart.ratePerFatUnit === 'number' && typeof chart.ratePerSnfUnit === 'number') ||
-      (typeof chart.fatFactor === 'number' && typeof chart.snfFactor === 'number')
-
-    if (
-      chart.pricingType === 'TWO_AXIS_FORMULA' ||
-      chart.pricingType === 'FORMULA' ||
-      (typeof chart.baseRate === 'number' && chart.baseRate > 0 && hasExplicitFactors)
-    ) {
-      if (!hasExplicitFactors || typeof chart.baseRate !== 'number' || !Number.isFinite(chart.baseRate) || chart.baseRate <= 0) {
-        return {
-          ratePerLiter: 0,
-          version: chart.version,
-          isValid: false,
-          error: `INVALID_FORMULA_DEFINITION: Two-axis formula requires positive baseRate and explicit fat/snf factors.`,
-        }
-      }
-
-      const baseFat = typeof chart.baseFat === 'number' ? chart.baseFat : (milkCategory === 'COW' ? 3.5 : 6.0)
-      const baseSnf = typeof chart.baseSnf === 'number' ? chart.baseSnf : (milkCategory === 'COW' ? 8.5 : 9.0)
-      const fatFactor = chart.ratePerFatUnit ?? chart.fatFactor!
-      const snfFactor = chart.ratePerSnfUnit ?? chart.snfFactor!
-
-      const roundedFat = Math.round(fat * 10) / 10
-      const roundedSnf = Math.round(snf * 10) / 10
-      const fatDiff = roundedFat - baseFat
-      const snfDiff = roundedSnf - baseSnf
-
-      const calculatedRate = chart.baseRate + fatDiff * fatFactor + snfDiff * snfFactor
-      const roundedRate = roundHalfUp(calculatedRate, 2)
-
-      if (roundedRate <= 0) {
-        return {
-          ratePerLiter: 0,
-          version: chart.version,
-          isValid: false,
-          error: `Calculated rate (${roundedRate}) is non-positive. Cannot accept intake.`,
-        }
-      }
-
-      return {
-        ratePerLiter: roundedRate,
-        version: chart.version,
-        isValid: true,
-        rateChartId: chart.id,
-      }
-    }
-
-    if (chart.pricingType && chart.pricingType !== 'GRID') {
-      return {
-        ratePerLiter: 0,
-        version: chart.version,
-        isValid: false,
-        error: `UNSUPPORTED_PRICING_MODEL: Pricing model '${chart.pricingType}' is not supported for offline calculation.`,
+        axesMode: pricing.axesMode,
       }
     }
 
     return {
-      ratePerLiter: 0,
+      ratePerLiter: pricing.ratePerLiter,
+      totalAmount: pricing.totalAmount,
       version: chart.version,
-      isValid: false,
-      error: `Cached rate chart for ${milkCategory} has no active rate matrix cells or verified formula factors. Connect to internet to update rate chart.`,
+      isValid: true,
+      rateChartId: chart.id,
+      axesMode: pricing.axesMode,
+      calculationRule: pricing.calculationRule,
+      snapshot: {
+        rateChartId: pricing.rateChartId,
+        rateChartVersion: pricing.rateChartVersion,
+        rateChartVersionId: pricing.rateChartVersionId,
+        axesMode: pricing.axesMode,
+        calculationRule: pricing.calculationRule,
+        globalRatePolicyId: chart.globalPolicySnapshot?.globalRatePolicyId,
+        globalRatePolicyVersionId: chart.globalPolicySnapshot?.globalRatePolicyVersionId,
+        fatSnfPolicyId: chart.globalPolicySnapshot?.fatSnfPolicyId,
+        fatSnfPolicyVersionId: chart.globalPolicySnapshot?.fatSnfPolicyVersionId,
+        rawFat: pricing.fatPercentage,
+        rawSnf: pricing.snfPercentage,
+        rawDegree: pricing.degreeValue,
+        weightLiters: pricing.weightLiters,
+        baseRatePerLiter: pricing.baseRatePerLiter,
+        qualityDeductionApplied: pricing.qualityDeductionApplied,
+        procurementFloorApplied: pricing.procurementFloorApplied,
+        procurementFloorRate: pricing.procurementFloorRate,
+        finalRatePerLiter: pricing.ratePerLiter,
+        totalAmount: pricing.totalAmount,
+        roundingMode: pricing.roundingMode,
+      },
     }
+  },
+
+  getCachedMeasurementConfig: async (dairyId: string, centerId?: string): Promise<DairyMeasurementConfigDTO> => {
+    const cleanCenterId =
+      centerId && centerId.trim() && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID
+        ? centerId.trim()
+        : undefined
+    const scopeSuffix = `${dairyId.trim().toLowerCase()}_${(cleanCenterId || 'org_wide').trim().toLowerCase()}`
+    const cached =
+      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${scopeSuffix}`)) ||
+      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${dairyId.trim().toLowerCase()}`))
+    return cached || { ...DEFAULT_DAIRY_MEASUREMENT_CONFIG, organizationId: dairyId, centerId: cleanCenterId || null }
   },
 
   /**
@@ -1550,16 +1556,22 @@ export const ratesApi = {
                 isOrganizationWide: explicitScope === 'ORGANIZATION_WIDE',
                 milkCategory: c.milkCategory,
                 pricingType: c.pricingType || (c.gridMatrix || c.cells ? 'GRID' : 'TWO_AXIS_FORMULA'),
+                axesMode: c.axesMode || undefined,
                 version: vNum,
                 effectiveFrom: c.effectiveFrom || formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE),
                 effectiveTo: c.effectiveTo,
                 baseFat: typeof c.baseFat === 'number' ? c.baseFat : (c.milkCategory === 'COW' ? 3.5 : 6.0),
                 baseSnf: typeof c.baseSnf === 'number' ? c.baseSnf : (c.milkCategory === 'COW' ? 8.5 : 9.0),
+                baseDegree: typeof c.baseDegree === 'number' ? c.baseDegree : undefined,
                 baseRate: typeof c.baseRate === 'number' ? c.baseRate : Number(c.baseRatePerLiter || 0),
                 minFat: typeof c.minFat === 'number' ? c.minFat : typeof c.fatMin === 'number' ? c.fatMin : undefined,
                 maxFat: typeof c.maxFat === 'number' ? c.maxFat : typeof c.fatMax === 'number' ? c.fatMax : undefined,
                 minSnf: typeof c.minSnf === 'number' ? c.minSnf : typeof c.snfMin === 'number' ? c.snfMin : undefined,
                 maxSnf: typeof c.maxSnf === 'number' ? c.maxSnf : typeof c.snfMax === 'number' ? c.snfMax : undefined,
+                minDegree: typeof c.degreeMin === 'number' ? c.degreeMin : undefined,
+                maxDegree: typeof c.degreeMax === 'number' ? c.degreeMax : undefined,
+                degreeFactor: typeof c.degreeFactor === 'number' ? c.degreeFactor : undefined,
+                globalPolicySnapshot: c.globalPolicySnapshot || null,
                 ratePerFatUnit:
                   typeof c.ratePerFatUnit === 'number'
                     ? c.ratePerFatUnit
@@ -1599,6 +1611,10 @@ export const ratesApi = {
 
       for (const item of items) {
         await localDB.saveRateChart(item)
+      }
+      if (res.data?.measurementConfig) {
+        await localDB.setMetadata(`measurement_config_${scopeSuffix}`, res.data.measurementConfig)
+        await localDB.setMetadata(`measurement_config_${dairyId.trim().toLowerCase()}`, res.data.measurementConfig)
       }
       await localDB.setMetadata(syncedMetaKey, new Date().toISOString())
       await localDB.setMetadata(verifiedMetaKey, new Date().toISOString())

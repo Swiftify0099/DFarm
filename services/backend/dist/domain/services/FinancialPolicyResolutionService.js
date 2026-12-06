@@ -1,76 +1,89 @@
 import { superAdminRepo } from '../../infrastructure/repositories/PostgresSuperAdminRepository.js';
-import { roundHalfUp } from '@dfarm/shared-types';
+import { DomainError } from '../errors/index.js';
+import { roundHalfUp, calculateAuthoritativeMilkPrice, } from '@dfarm/shared-types';
 export { roundHalfUp };
 export class FinancialPolicyResolutionService {
     /**
-     * Resolves the active PUBLISHED global rate policy version effective on the given business date.
-     * Quarantines DRAFT, EXPIRED, ARCHIVED, and SUPERSEDED versions.
+     * Resolves the active PUBLISHED global rate policy version effective on the given business date
+     * (or pinned to a specific historical versionId when validating offline sync).
      */
-    async resolveEffectiveGlobalRatePolicy(businessDate, milkCategory) {
+    async resolveEffectiveGlobalRatePolicy(businessDate, milkCategory, pinnedVersionId) {
         try {
             const policies = await superAdminRepo.listGlobalRatePolicies();
             const targetDate = new Date(businessDate).getTime();
             for (const policy of policies) {
-                if (!policy.isActive)
+                if (!pinnedVersionId && !policy.isActive)
                     continue;
                 for (const v of policy.versions || []) {
-                    if (v.status !== 'PUBLISHED')
-                        continue;
-                    const fromTime = new Date(v.effectiveFrom).getTime();
-                    const toTime = v.effectiveTo ? new Date(v.effectiveTo).getTime() : Infinity;
-                    if (targetDate >= fromTime && targetDate <= toTime) {
-                        // Check if this policy has procurement floor price parameters
-                        let floorRate;
-                        if (v.parameters) {
-                            if (milkCategory === 'COW') {
-                                floorRate = v.parameters.floorPriceCow ?? v.parameters.minimumPricePerLiter ?? v.parameters.mspPrice;
-                            }
-                            else {
-                                floorRate = v.parameters.floorPriceBuffalo ?? v.parameters.minimumPricePerLiter ?? v.parameters.mspPrice;
-                            }
-                        }
-                        const numFloor = floorRate ? Number(floorRate) : undefined;
-                        return {
-                            policyId: policy.id,
-                            versionId: v.id,
-                            policyType: policy.policyType,
-                            procurementFloorRate: numFloor,
-                            statutoryFloorRate: numFloor,
-                        };
+                    if (pinnedVersionId) {
+                        if (v.id !== pinnedVersionId)
+                            continue;
                     }
+                    else {
+                        if (v.status !== 'PUBLISHED')
+                            continue;
+                        const fromTime = new Date(v.effectiveFrom).getTime();
+                        const toTime = v.effectiveTo ? new Date(v.effectiveTo).getTime() : Infinity;
+                        if (!(targetDate >= fromTime && targetDate <= toTime))
+                            continue;
+                    }
+                    let floorRate;
+                    if (v.parameters) {
+                        if (milkCategory === 'COW') {
+                            floorRate = v.parameters.floorPriceCow ?? v.parameters.minimumPricePerLiter ?? v.parameters.mspPrice;
+                        }
+                        else {
+                            floorRate = v.parameters.floorPriceBuffalo ?? v.parameters.minimumPricePerLiter ?? v.parameters.mspPrice;
+                        }
+                    }
+                    const numFloor = floorRate ? Number(floorRate) : undefined;
+                    return {
+                        policyId: policy.id,
+                        versionId: v.id,
+                        policyType: policy.policyType,
+                        procurementFloorRate: numFloor,
+                        statutoryFloorRate: numFloor,
+                    };
                 }
             }
         }
         catch {
-            // Fallback: If control plane is in-memory double or unreachable, proceed gracefully
+            // Fallback: If control plane is unreachable in isolated double, proceed gracefully
         }
         return null;
     }
     /**
-     * Resolves the active PUBLISHED global FAT/SNF adjustment policy version effective on the date.
+     * Resolves the active PUBLISHED global FAT/SNF adjustment policy version effective on the date
+     * (or pinned to a specific historical versionId).
      */
-    async resolveEffectiveGlobalFatSnfPolicy(businessDate, milkCategory) {
+    async resolveEffectiveGlobalFatSnfPolicy(businessDate, milkCategory, pinnedVersionId) {
         try {
             const policies = await superAdminRepo.listGlobalFatSnfPolicies();
             const targetDate = new Date(businessDate).getTime();
             for (const policy of policies) {
-                if (!policy.isActive)
+                if (!pinnedVersionId && !policy.isActive)
                     continue;
                 for (const v of policy.versions || []) {
-                    if (v.status !== 'PUBLISHED')
-                        continue;
-                    const fromTime = new Date(v.effectiveFrom).getTime();
-                    const toTime = v.effectiveTo ? new Date(v.effectiveTo).getTime() : Infinity;
-                    if (targetDate >= fromTime && targetDate <= toTime) {
-                        if (v.milkCategory === 'BOTH' || v.milkCategory === milkCategory) {
-                            return {
-                                policyId: policy.id,
-                                versionId: v.id,
-                                roundingPolicy: v.roundingPolicy || 'NEAREST_TWO_DECIMALS',
-                                fatAdjustmentRules: v.fatAdjustmentRules || [],
-                                snfAdjustmentRules: v.snfAdjustmentRules || [],
-                            };
-                        }
+                    if (pinnedVersionId) {
+                        if (v.id !== pinnedVersionId)
+                            continue;
+                    }
+                    else {
+                        if (v.status !== 'PUBLISHED')
+                            continue;
+                        const fromTime = new Date(v.effectiveFrom).getTime();
+                        const toTime = v.effectiveTo ? new Date(v.effectiveTo).getTime() : Infinity;
+                        if (!(targetDate >= fromTime && targetDate <= toTime))
+                            continue;
+                    }
+                    if (v.milkCategory === 'BOTH' || v.milkCategory === milkCategory) {
+                        return {
+                            policyId: policy.id,
+                            versionId: v.id,
+                            roundingPolicy: v.roundingPolicy || 'NEAREST_TWO_DECIMALS',
+                            fatAdjustmentRules: v.fatAdjustmentRules || [],
+                            snfAdjustmentRules: v.snfAdjustmentRules || [],
+                        };
                     }
                 }
             }
@@ -78,88 +91,79 @@ export class FinancialPolicyResolutionService {
         catch { }
         return null;
     }
-    /**
-     * Deterministic Authoritative Calculation Engine.
-     * Evaluates Dairy Rate Chart + Global FAT/SNF adjustments + Global Statutory MSP Floor.
-     */
-    async calculateAuthoritativePrice(params) {
-        const { rateChart, milkCategory, weightLiters, fatPercentage, snfPercentage, businessDate } = params;
-        // 1. Calculate Base Rate from Dairy Rate Chart (Grid lookup or two-axis formula)
-        const baseCalc = rateChart.calculateRate(fatPercentage, snfPercentage);
-        let currentRate = baseCalc.ratePerLiter;
-        let qualityDeduction = 0.00;
-        // 2. Resolve & Apply Global FAT/SNF Adjustment Policy (if published)
-        const fatSnfPolicy = await this.resolveEffectiveGlobalFatSnfPolicy(businessDate, milkCategory);
-        let roundingMethod = 'NEAREST_TWO_DECIMALS';
-        if (fatSnfPolicy) {
-            roundingMethod = fatSnfPolicy.roundingPolicy;
-            // Evaluate FAT adjustment rules
-            for (const rule of fatSnfPolicy.fatAdjustmentRules) {
-                if (fatPercentage >= rule.minFat && fatPercentage <= rule.maxFat) {
-                    if (rule.deductionPerPoint > 0) {
-                        qualityDeduction += rule.deductionPerPoint;
-                    }
-                }
-            }
-            // Evaluate SNF adjustment rules
-            for (const rule of fatSnfPolicy.snfAdjustmentRules) {
-                if (snfPercentage >= rule.minSnf && snfPercentage <= rule.maxSnf) {
-                    if (rule.deductionPerPoint > 0) {
-                        qualityDeduction += rule.deductionPerPoint;
-                    }
-                }
-            }
-            currentRate = Math.max(0.00, currentRate - qualityDeduction);
-            // Apply Rounding Policy to intermediate rate
-            if (roundingMethod === 'ROUND_DOWN') {
-                currentRate = Math.floor(currentRate * 100) / 100;
-            }
-            else if (roundingMethod === 'ROUND_UP') {
-                currentRate = Math.ceil(currentRate * 100) / 100;
-            }
-            else {
-                // NEAREST_TWO_DECIMALS with strict half-up
-                currentRate = roundHalfUp(currentRate, 2);
-            }
-        }
-        // 3. Resolve & Enforce Procurement Price Floor (Authorized Dairy / Federation floor benchmark)
-        // Note: The Government of India does not regulate milk procurement prices (PIB 2287066, DAHD).
-        const ratePolicy = await this.resolveEffectiveGlobalRatePolicy(businessDate, milkCategory);
-        let floorApplied = false;
-        const floorRate = ratePolicy?.procurementFloorRate ?? ratePolicy?.statutoryFloorRate;
-        if (floorRate !== undefined && floorRate > 0) {
-            if (currentRate < floorRate) {
-                currentRate = floorRate;
-                floorApplied = true;
-            }
-        }
-        // 4. Exact Paise-Level Final Amount Calculation using standard commercial ROUND_HALF_UP
-        const totalAmount = roundHalfUp(weightLiters * currentRate, 2);
-        const snapshot = {
-            rateChartId: rateChart.props?.id || rateChart.id || 'DEFAULT_CHART',
-            rateChartVersion: rateChart.version,
+    async resolveCombinedGlobalPolicy(params) {
+        const [ratePolicy, fatSnfPolicy] = await Promise.all([
+            this.resolveEffectiveGlobalRatePolicy(params.businessDate, params.milkCategory, params.pinnedRatePolicyVersionId),
+            this.resolveEffectiveGlobalFatSnfPolicy(params.businessDate, params.milkCategory, params.pinnedFatSnfPolicyVersionId),
+        ]);
+        if (!ratePolicy && !fatSnfPolicy)
+            return null;
+        return {
             globalRatePolicyId: ratePolicy?.policyId,
             globalRatePolicyVersionId: ratePolicy?.versionId,
             globalRatePolicyType: ratePolicy?.policyType,
+            procurementFloorRate: ratePolicy?.procurementFloorRate ?? ratePolicy?.statutoryFloorRate,
             fatSnfPolicyId: fatSnfPolicy?.policyId,
             fatSnfPolicyVersionId: fatSnfPolicy?.versionId,
-            rawFat: fatPercentage,
-            rawSnf: snfPercentage,
+            roundingPolicy: fatSnfPolicy?.roundingPolicy || 'NEAREST_TWO_DECIMALS',
+            fatAdjustmentRules: fatSnfPolicy?.fatAdjustmentRules || [],
+            snfAdjustmentRules: fatSnfPolicy?.snfAdjustmentRules || [],
+        };
+    }
+    /**
+     * Deterministic Authoritative Calculation Engine.
+     * Delegates to shared `calculateAuthoritativeMilkPrice` so Online, Offline, Sync,
+     * and Preview share identical mathematical precision and rules.
+     */
+    async calculateAuthoritativePrice(params) {
+        const { rateChart, milkCategory, weightLiters, fatPercentage, snfPercentage, degreeValue, businessDate } = params;
+        const globalPolicy = params.pinnedGlobalPolicy !== undefined
+            ? params.pinnedGlobalPolicy
+            : await this.resolveCombinedGlobalPolicy({ businessDate, milkCategory });
+        const result = calculateAuthoritativeMilkPrice({
+            chart: rateChart.toAuthoritativeChartInput(),
+            milkCategory,
             weightLiters,
-            baseRatePerLiter: baseCalc.ratePerLiter,
-            qualityDeductionApplied: qualityDeduction,
-            procurementFloorApplied: floorApplied,
-            procurementFloorRate: floorRate,
-            statutoryMinimumApplied: floorApplied,
-            statutoryFloorRate: floorRate,
-            finalRatePerLiter: currentRate,
-            totalAmount,
-            roundingMethod,
+            fatPercentage,
+            snfPercentage,
+            degreeValue,
+            axesModeOverride: params.axesModeOverride,
+            globalPolicy,
+        });
+        if (!result.isValid) {
+            const status = result.errorCode === 'RATE_CELL_NOT_FOUND' ? 404 : 422;
+            throw new DomainError(result.errorMessage || 'Rate calculation failed', result.errorCode || 'RATE_CALCULATION_FAILED', status);
+        }
+        const snapshot = {
+            rateChartId: result.rateChartId,
+            rateChartVersion: result.rateChartVersion,
+            rateChartVersionId: result.rateChartVersionId,
+            axesMode: result.axesMode,
+            calculationRule: result.calculationRule,
+            globalRatePolicyId: globalPolicy?.globalRatePolicyId,
+            globalRatePolicyVersionId: globalPolicy?.globalRatePolicyVersionId,
+            globalRatePolicyType: globalPolicy?.globalRatePolicyType,
+            fatSnfPolicyId: globalPolicy?.fatSnfPolicyId,
+            fatSnfPolicyVersionId: globalPolicy?.fatSnfPolicyVersionId,
+            rawFat: result.fatPercentage ?? fatPercentage,
+            rawSnf: result.snfPercentage,
+            rawDegree: result.degreeValue,
+            weightLiters: result.weightLiters,
+            baseRatePerLiter: result.baseRatePerLiter,
+            qualityDeductionApplied: result.qualityDeductionApplied,
+            procurementFloorApplied: result.procurementFloorApplied,
+            procurementFloorRate: result.procurementFloorRate,
+            statutoryMinimumApplied: result.procurementFloorApplied,
+            statutoryFloorRate: result.procurementFloorRate,
+            finalRatePerLiter: result.ratePerLiter,
+            totalAmount: result.totalAmount,
+            roundingMethod: result.roundingMethod,
+            roundingMode: result.roundingMode,
             calculatedAt: new Date().toISOString(),
         };
         return {
-            ratePerLiter: currentRate,
-            totalAmount,
+            ratePerLiter: result.ratePerLiter,
+            totalAmount: result.totalAmount,
             snapshot,
         };
     }

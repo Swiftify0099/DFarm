@@ -14,8 +14,16 @@ import { financialPolicyResolutionService } from '../../domain/services/Financia
 import { DomainError } from '../../domain/errors/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
-import { formatDateInTimeZone, roundHalfUp } from '@dfarm/shared-types';
-import { resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
+import {
+  formatDateInTimeZone,
+  roundHalfUp,
+  derivePricingAxesMode,
+  type PricingAxesMode,
+} from '@dfarm/shared-types';
+import { validateRateMatrix } from '@dfarm/shared-validation';
+import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
+import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
+import { visionOcrService } from '../../integrations/vision/VisionOcrProvider.js';
 
 const router = Router();
 const rateChartRepo = new PostgresRateChartRepository();
@@ -34,31 +42,63 @@ const getStrictRateTenantDb = async (organizationId: string) => {
 async function batchInsertRateCells(
   queryFn: Pick<IDatabaseClient, 'query'> | { query: (sql: string, params?: any[]) => Promise<any> },
   versionId: string,
-  cells: Array<{ fat: number; snf: number; rate: number }>,
-  onConflictUpdate: boolean = false
+  cells: Array<{ fat: number; snf: number | null; degree?: number | null; rate: number }>,
+  replaceExisting: boolean = false
 ): Promise<void> {
   if (cells.length === 0) return;
-  const CHUNK_SIZE = 250;
-  const conflictAction = onConflictUpdate
-    ? 'ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO UPDATE SET rate_per_unit = EXCLUDED.rate_per_unit'
-    : 'ON CONFLICT (rate_chart_version_id, fat_percentage, snf_percentage) DO NOTHING';
 
-  for (let i = 0; i < cells.length; i += CHUNK_SIZE) {
-    const chunk = cells.slice(i, i + CHUNK_SIZE);
+  // Deduplicate cells in memory so partial unique indexes in migration 059 never reject duplicates
+  const deduped = new Map<string, { fat: number; snf: number | null; degree: number | null; rate: number }>();
+  for (const c of cells) {
+    const f = roundHalfUp(c.fat, 2);
+    const s = c.snf !== null && c.snf !== undefined ? roundHalfUp(c.snf, 2) : null;
+    const d = c.degree !== null && c.degree !== undefined ? roundHalfUp(c.degree, 2) : null;
+    const key = `${f}|${s === null ? 'NULL' : s}|${d === null ? 'NULL' : d}`;
+    deduped.set(key, { fat: f, snf: s, degree: d, rate: roundHalfUp(c.rate, 2) });
+  }
+  const uniqueCells = Array.from(deduped.values());
+
+  if (replaceExisting) {
+    await queryFn.query(`DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;`, [versionId]);
+  }
+
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < uniqueCells.length; i += CHUNK_SIZE) {
+    const chunk = uniqueCells.slice(i, i + CHUNK_SIZE);
     const params: any[] = [versionId];
     const placeholders: string[] = [];
     for (const c of chunk) {
       const fIdx = params.push(c.fat);
       const sIdx = params.push(c.snf);
+      const dIdx = params.push(c.degree);
       const rIdx = params.push(c.rate);
-      placeholders.push(`($1, $${fIdx}, $${sIdx}, $${rIdx})`);
+      placeholders.push(`($1, $${fIdx}, $${sIdx}, $${dIdx}, $${rIdx})`);
     }
-    await queryFn.query(
-      `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-       VALUES ${placeholders.join(', ')}
-       ${conflictAction};`,
-      params
-    );
+    try {
+      await queryFn.query(
+        `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit)
+         VALUES ${placeholders.join(', ')};`,
+        params
+      );
+    } catch (colErr: any) {
+      if (isMissingSchemaError(colErr)) {
+        const legacyParams: any[] = [versionId];
+        const legacyPlaceholders: string[] = [];
+        for (const c of chunk) {
+          const fIdx = legacyParams.push(c.fat);
+          const sIdx = legacyParams.push(c.snf ?? 0);
+          const rIdx = legacyParams.push(c.rate);
+          legacyPlaceholders.push(`($1, $${fIdx}, $${sIdx}, $${rIdx})`);
+        }
+        await queryFn.query(
+          `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
+           VALUES ${legacyPlaceholders.join(', ')};`,
+          legacyParams
+        );
+      } else {
+        throw colErr;
+      }
+    }
   }
 }
 
@@ -166,10 +206,12 @@ router.get(
           rc.name,
           rc.milk_category,
           rc.pricing_type,
+          rc.axes_mode AS chart_axes_mode,
           rc.is_active,
           rcv.id AS version_id,
           rcv.version_number,
           rcv.status AS version_status,
+          rcv.axes_mode AS version_axes_mode,
           rcv.is_approved,
           rcv.base_rate,
           rcv.base_fat,
@@ -178,6 +220,9 @@ router.get(
           rcv.fat_max,
           rcv.snf_min,
           rcv.snf_max,
+          rcv.degree_min,
+          rcv.degree_max,
+          rcv.ocr_source_metadata,
           rcv.formula_definition,
           rcv.effective_from,
           rcv.effective_to,
@@ -230,11 +275,60 @@ router.get(
         }
       }
 
+      const versionIds = result.rows
+        .map((r: any) => r.version_id)
+        .filter((v: any): v is string => typeof v === 'string' && v.length > 0);
+      const cellsByVersionId = new Map<
+        string,
+        Array<{ fat: number; snf: number | null; degree: number | null; ratePerLiter: number }>
+      >();
+
+      if (versionIds.length > 0) {
+        const placeholders = versionIds.map((_, idx) => `$${idx + 1}`).join(', ');
+        let cellRows: any[] = [];
+        try {
+          const cRes = await client.query(
+            `SELECT rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+             FROM rate_chart_cells
+             WHERE rate_chart_version_id IN (${placeholders})
+             ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`,
+            versionIds
+          );
+          cellRows = cRes.rows;
+        } catch (err: any) {
+          if (isMissingSchemaError(err)) {
+            const cRes = await client.query(
+              `SELECT rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit
+               FROM rate_chart_cells
+               WHERE rate_chart_version_id IN (${placeholders})
+               ORDER BY fat_percentage ASC, snf_percentage ASC;`,
+              versionIds
+            );
+            cellRows = cRes.rows;
+          }
+        }
+        for (const cr of cellRows) {
+          const vid = String(cr.rate_chart_version_id);
+          if (!cellsByVersionId.has(vid)) {
+            cellsByVersionId.set(vid, []);
+          }
+          cellsByVersionId.get(vid)!.push({
+            fat: Number(cr.fat_percentage),
+            snf: cr.snf_percentage !== null && cr.snf_percentage !== undefined ? Number(cr.snf_percentage) : null,
+            degree: cr.degree_percentage !== null && cr.degree_percentage !== undefined ? Number(cr.degree_percentage) : null,
+            ratePerLiter: Number(cr.rate_per_unit),
+          });
+        }
+      }
+
       const charts = result.rows.map((row: any) => {
         const formula = row.formula_definition || null;
         const versionStatus = row.version_status
           ? String(row.version_status).toUpperCase()
           : (row.is_active && row.is_approved ? 'PUBLISHED' : 'DRAFT');
+        const versionCells = row.version_id ? cellsByVersionId.get(String(row.version_id)) || [] : [];
+        const resolvedAxesMode: PricingAxesMode =
+          row.version_axes_mode || row.chart_axes_mode || formula?.axesMode || 'FAT_SNF';
 
         return {
           // Unique composite row id guarantees zero duplicate React table keys across versions
@@ -245,6 +339,8 @@ router.get(
           name: row.name,
           milkCategory: row.milk_category,
           pricingType: formula?.pricingType || row.pricing_type,
+          axesMode: resolvedAxesMode,
+          pricingMode: formula?.pricingMode || ((formula?.pricingType || row.pricing_type) === 'GRID' ? 'MANUAL_MATRIX' : 'FORMULA'),
           centerScope: row.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
           centerId: row.center_id || null,
           version: row.version_number ?? null,
@@ -253,15 +349,22 @@ router.get(
           baseRate: row.base_rate !== null && row.base_rate !== undefined ? Number(row.base_rate) : null,
           baseFat: row.base_fat !== null && row.base_fat !== undefined ? Number(row.base_fat) : null,
           baseSnf: row.base_snf !== null && row.base_snf !== undefined ? Number(row.base_snf) : null,
+          baseDegree: formula?.baseDegree ?? null,
           minFat: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : (formula?.minFat ?? null),
           maxFat: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : (formula?.maxFat ?? null),
           fatStep: formula?.fatStep ?? 0.2,
           minSnf: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : (formula?.minSnf ?? null),
           maxSnf: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : (formula?.maxSnf ?? null),
           snfStep: formula?.snfStep ?? 0.1,
+          minDegree: row.degree_min !== null && row.degree_min !== undefined ? Number(row.degree_min) : (formula?.minDegree ?? null),
+          maxDegree: row.degree_max !== null && row.degree_max !== undefined ? Number(row.degree_max) : (formula?.maxDegree ?? null),
+          degreeStep: formula?.degreeStep ?? 1,
           fatFactor: formula && formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : null,
           snfFactor: formula && formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : null,
+          degreeFactor: formula && formula.degreeFactor !== undefined && formula.degreeFactor !== null ? Number(formula.degreeFactor) : null,
           formulaDefinition: formula,
+          ocrSourceMetadata: row.ocr_source_metadata || null,
+          cells: versionCells,
           isApproved: Boolean(row.is_approved),
           status: versionStatus === 'PUBLISHED' && row.is_active ? 'ACTIVE' : versionStatus,
           lifecycleStatus: versionStatus,
@@ -278,7 +381,7 @@ router.get(
           approvedAt: row.approved_at ? new Date(row.approved_at).toISOString() : null,
           publishedBy: row.published_by || null,
           publishedAt: row.published_at ? new Date(row.published_at).toISOString() : null,
-          cellCount: Number(row.cell_count || 0),
+          cellCount: versionCells.length || Number(row.cell_count || 0),
         };
       });
 
@@ -305,6 +408,110 @@ router.get(
 router.get('/sync', authenticate, handleRateSync);
 router.post('/sync', authenticate, handleRateSync);
 
+// 1c. GET /api/v1/rate-charts/versions/:versionId/cells - Fetch persisted cells for a specific version
+router.get(
+  '/versions/:versionId/cells',
+  authenticate,
+  authorizePermission('VIEW_RATE_CHARTS', 'rate_charts:read', 'policies:rate_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveRateOrganizationId(req, res);
+      if (!organizationId) return;
+      const versionId = String(req.params.versionId || '').trim();
+      const client = await getStrictRateTenantDb(organizationId);
+
+      const verRes = await client.query(
+        `SELECT rcv.id, COALESCE(rcv.axes_mode, rc.axes_mode, 'FAT_SNF') AS axes_mode, rc.milk_category
+         FROM rate_chart_versions rcv
+         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+         WHERE rcv.id = $1 AND rc.organization_id = $2
+         LIMIT 1;`,
+        [versionId, organizationId]
+      );
+      if (verRes.rows.length === 0) {
+        res.status(404).json({ success: false, error: 'Rate chart version not found.' });
+        return;
+      }
+
+      const cellsRes = await client.query(
+        `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+         FROM rate_chart_cells
+         WHERE rate_chart_version_id = $1
+         ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`,
+        [versionId]
+      );
+
+      res.json({
+        success: true,
+        data: {
+          versionId,
+          axesMode: verRes.rows[0].axes_mode,
+          milkCategory: verRes.rows[0].milk_category,
+          cells: cellsRes.rows.map((c: any) => ({
+            fat: Number(c.fat_percentage),
+            snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+            degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
+            ratePerLiter: Number(c.rate_per_unit),
+          })),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// 1d. POST /api/v1/rate-charts/ocr-extract - Vision OCR extraction (preview only; never auto-saves or auto-publishes)
+router.post(
+  '/ocr-extract',
+  authenticate,
+  authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveRateOrganizationId(req, res);
+      if (!organizationId) return;
+
+      const { fileBase64, mimeType, fileName, milkCategory, targetAxesMode, centerId } = req.body || {};
+      if (!fileBase64 || !mimeType) {
+        res.status(400).json({
+          success: false,
+          code: 'OCR_DOCUMENT_REQUIRED',
+          error: 'fileBase64 and mimeType (JPG, PNG, WebP, or PDF) are required for rate chart OCR extraction.',
+        });
+        return;
+      }
+
+      const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(
+        organizationId,
+        typeof centerId === 'string' && centerId.trim() ? centerId.trim() : null
+      );
+
+      const extracted = await visionOcrService.extractRateMatrix({
+        fileBase64: String(fileBase64),
+        mimeType: String(mimeType),
+        fileName: typeof fileName === 'string' ? fileName : undefined,
+        milkCategoryHint: milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW',
+        targetAxesMode:
+          targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
+            ? targetAxesMode
+            : derivePricingAxesMode(measurementConfig),
+        measurementConfig,
+      });
+
+      res.json({
+        success: true,
+        data: {
+          ...extracted,
+          requiresAdminReview: true,
+          autoPublished: false,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // 2. Create Draft Rate Chart Version (CREATE_RATE_CHART permission)
 router.post(
   '/draft',
@@ -318,6 +525,8 @@ router.post(
       const {
         title,
         milkCategory,
+        pricingMode: rawPricingMode,
+        axesMode: rawAxesMode,
         baseRatePerLiter,
         baseFat: rawBaseFat,
         minFat: rawMinFat,
@@ -327,13 +536,19 @@ router.post(
         minSnf: rawMinSnf,
         maxSnf: rawMaxSnf,
         snfStep: rawSnfStep,
+        baseDegree: rawBaseDegree,
+        minDegree: rawMinDegree,
+        maxDegree: rawMaxDegree,
+        degreeStep: rawDegreeStep,
         effectiveDate,
         changeNotes,
         pricingType: rawPricingType,
         fatFactor: rawFatFactor,
         snfFactor: rawSnfFactor,
+        degreeFactor: rawDegreeFactor,
         formulaDefinition: rawFormulaDef,
         cells: rawCells,
+        ocrSourceMetadata,
         centerId: rawCenterId,
       } = req.body || {};
 
@@ -342,89 +557,8 @@ router.post(
         return;
       }
 
-      const baseRate = Number(baseRatePerLiter);
-      if (!Number.isFinite(baseRate) || baseRate <= 0) {
-        res.status(400).json({ success: false, error: 'baseRatePerLiter must be a positive number.' });
-        return;
-      }
-
-      const fatInput = rawBaseFat ?? rawMinFat;
-      const snfInput = rawBaseSnf ?? rawMinSnf;
-      if (fatInput === undefined || fatInput === null || snfInput === undefined || snfInput === null) {
-        res.status(400).json({
-          success: false,
-          error: 'Explicit baseline Fat (baseFat/minFat) and SNF (baseSnf/minSnf) percentages are required.',
-        });
-        return;
-      }
-
-      const fat = Number(fatInput);
-      const snf = Number(snfInput);
-      const minFat = rawMinFat !== undefined ? Number(rawMinFat) : fat;
-      const maxFat = rawMaxFat !== undefined ? Number(rawMaxFat) : null;
-      const fatStep = rawFatStep !== undefined ? Number(rawFatStep) : 0.2;
-      const minSnf = rawMinSnf !== undefined ? Number(rawMinSnf) : snf;
-      const maxSnf = rawMaxSnf !== undefined ? Number(rawMaxSnf) : null;
-      const snfStep = rawSnfStep !== undefined ? Number(rawSnfStep) : 0.1;
-
-      if (!Number.isFinite(fat) || fat < 2.0 || fat > 15.0) {
-        res.status(400).json({ success: false, error: 'Fat percentage must be between 2.0% and 15.0%.' });
-        return;
-      }
-      if (!Number.isFinite(snf) || snf < 5.0 || snf > 12.0) {
-        res.status(400).json({ success: false, error: 'SNF percentage must be between 5.0% and 12.0%.' });
-        return;
-      }
-
-      const fatFactorVal = rawFatFactor ?? rawFormulaDef?.fatFactor;
-      const snfFactorVal = rawSnfFactor ?? rawFormulaDef?.snfFactor;
-      const hasFormulaFactors =
-        fatFactorVal !== undefined &&
-        fatFactorVal !== null &&
-        snfFactorVal !== undefined &&
-        snfFactorVal !== null;
-
-      if (hasFormulaFactors) {
-        const fNum = Number(fatFactorVal);
-        const sNum = Number(snfFactorVal);
-        if (!Number.isFinite(fNum) || fNum <= 0 || !Number.isFinite(sNum) || sNum < 0) {
-          res.status(400).json({
-            success: false,
-            error: 'Formula fatFactor and snfFactor must be finite non-negative numbers (fatFactor > 0).',
-          });
-          return;
-        }
-      }
-
-      const hasCells = Array.isArray(rawCells) && rawCells.length > 0;
-      const pricingType =
-        rawPricingType === 'TWO_AXIS_FORMULA' || (!hasCells && hasFormulaFactors)
-          ? 'TWO_AXIS_FORMULA'
-          : 'GRID';
-
-      const creatorId = req.user?.userId || null;
-      const creatorName = req.user?.fullName || 'Dairy Operator';
-
-      const formulaMeta = {
-        pricingType,
-        fatFactor: hasFormulaFactors ? Number(fatFactorVal) : (milkCategory === 'COW' ? 4.2 : 5.5),
-        snfFactor: hasFormulaFactors ? Number(snfFactorVal) : (milkCategory === 'COW' ? 1.8 : 2.1),
-        minFat,
-        maxFat,
-        fatStep: Number.isFinite(fatStep) && fatStep > 0 ? fatStep : 0.1,
-        minSnf,
-        maxSnf,
-        snfStep: Number.isFinite(snfStep) && snfStep > 0 ? snfStep : 0.1,
-        versionTitle: title || null,
-        createdBy: creatorId,
-        createdByName: creatorName,
-      };
-      const formulaJson = JSON.stringify(formulaMeta);
-
       const client = await getStrictRateTenantDb(organizationId);
       await ensureOrganizationInTenantDb(client, organizationId);
-      const mirroredCreator = creatorId ? await ensureStaffActorInTenantDb(client, organizationId, creatorId) : null;
-      const safeCreatorId = mirroredCreator?.id || null;
 
       let targetCenterId: string | null = null;
       if (typeof rawCenterId === 'string' && rawCenterId.trim()) {
@@ -439,14 +573,203 @@ router.post(
         targetCenterId = resolved;
       }
 
+      const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId);
+      const axesMode: PricingAxesMode =
+        rawAxesMode === 'FAT_ONLY' || rawAxesMode === 'FAT_SNF' || rawAxesMode === 'FAT_SNF_DEGREE'
+          ? rawAxesMode
+          : derivePricingAxesMode(measurementConfig);
+
+      const isManualOrOcrMatrix =
+        rawPricingMode === 'MANUAL_MATRIX' ||
+        rawPricingMode === 'VISION_OCR' ||
+        rawPricingType === 'GRID';
+
+      const hasCells = Array.isArray(rawCells) && rawCells.length > 0;
+      if (isManualOrOcrMatrix && !hasCells) {
+        res.status(400).json({
+          success: false,
+          code: 'MANUAL_MATRIX_CELLS_REQUIRED',
+          error: 'Manual Matrix / Vision OCR draft requires explicit positive matrix cells. Formula auto-generation is disabled in Matrix mode.',
+        });
+        return;
+      }
+
+      const parsedInputCells: Array<{ fat: number; snf: number | null; degree: number | null; rate: number }> = [];
+      if (hasCells) {
+        for (const cell of rawCells) {
+          const cFat = Number(cell.fatPercentage ?? cell.fat);
+          const rawCellSnf = cell.snfPercentage !== undefined ? cell.snfPercentage : cell.snf;
+          const cSnf =
+            axesMode === 'FAT_ONLY'
+              ? null
+              : rawCellSnf !== undefined && rawCellSnf !== null && rawCellSnf !== ''
+                ? Number(rawCellSnf)
+                : NaN;
+          const rawCellDeg = cell.degreePercentage !== undefined ? cell.degreePercentage : cell.degree;
+          const cDeg =
+            axesMode === 'FAT_SNF_DEGREE'
+              ? rawCellDeg !== undefined && rawCellDeg !== null && rawCellDeg !== ''
+                ? Number(rawCellDeg)
+                : NaN
+              : null;
+          const cRate = Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate);
+
+          if (
+            !Number.isFinite(cFat) ||
+            (cSnf !== null && !Number.isFinite(cSnf)) ||
+            (cDeg !== null && !Number.isFinite(cDeg)) ||
+            !Number.isFinite(cRate) ||
+            cRate <= 0
+          ) {
+            res.status(400).json({
+              success: false,
+              code: 'INVALID_RATE_CELL',
+              error: `All rate matrix cells must contain finite positive values matching axesMode=${axesMode}.`,
+            });
+            return;
+          }
+          parsedInputCells.push({ fat: cFat, snf: cSnf, degree: cDeg, rate: cRate });
+        }
+
+        const matrixValidation = validateRateMatrix(
+          parsedInputCells.map((c) => ({
+            fatPercentage: c.fat,
+            snfPercentage: c.snf,
+            degreePercentage: c.degree,
+            ratePerUnit: c.rate,
+          })),
+          milkCategory,
+          axesMode
+        );
+        if (!matrixValidation.isValid) {
+          res.status(400).json({
+            success: false,
+            code: 'MATRIX_VALIDATION_FAILED',
+            error: `Matrix validation failed: ${matrixValidation.errors.join('; ')}`,
+          });
+          return;
+        }
+      }
+
+      const rawBaseRate = baseRatePerLiter !== undefined && baseRatePerLiter !== null
+        ? Number(baseRatePerLiter)
+        : (parsedInputCells[0]?.rate ?? NaN);
+      if (!Number.isFinite(rawBaseRate) || rawBaseRate <= 0) {
+        res.status(400).json({ success: false, error: 'baseRatePerLiter must be a positive number.' });
+        return;
+      }
+      const baseRate = rawBaseRate;
+
+      const fatInput = rawBaseFat ?? rawMinFat ?? parsedInputCells[0]?.fat;
+      const snfInput = axesMode === 'FAT_ONLY' ? null : (rawBaseSnf ?? rawMinSnf ?? parsedInputCells[0]?.snf);
+      const degInput = axesMode === 'FAT_SNF_DEGREE' ? (rawBaseDegree ?? rawMinDegree ?? parsedInputCells[0]?.degree) : null;
+
+      if (fatInput === undefined || fatInput === null) {
+        res.status(400).json({
+          success: false,
+          error: 'Explicit baseline Fat (baseFat/minFat) percentage is required.',
+        });
+        return;
+      }
+      if (axesMode !== 'FAT_ONLY' && (snfInput === undefined || snfInput === null)) {
+        res.status(400).json({
+          success: false,
+          error: 'Explicit baseline SNF (baseSnf/minSnf) percentage is required for SNF-enabled rate charts.',
+        });
+        return;
+      }
+
+      const fat = Number(fatInput);
+      const snf = snfInput !== null && snfInput !== undefined ? Number(snfInput) : null;
+      const degree = degInput !== null && degInput !== undefined ? Number(degInput) : null;
+
+      const fatValues = parsedInputCells.map((c) => c.fat);
+      const snfValues = parsedInputCells.map((c) => c.snf).filter((v): v is number => v !== null);
+      const degValues = parsedInputCells.map((c) => c.degree).filter((v): v is number => v !== null);
+
+      const minFat = rawMinFat !== undefined ? Number(rawMinFat) : (fatValues.length ? Math.min(...fatValues) : fat);
+      const maxFat = rawMaxFat !== undefined ? Number(rawMaxFat) : (fatValues.length ? Math.max(...fatValues) : null);
+      const fatStep = rawFatStep !== undefined ? Number(rawFatStep) : 0.2;
+      const minSnf = axesMode === 'FAT_ONLY' ? null : (rawMinSnf !== undefined ? Number(rawMinSnf) : (snfValues.length ? Math.min(...snfValues) : snf));
+      const maxSnf = axesMode === 'FAT_ONLY' ? null : (rawMaxSnf !== undefined ? Number(rawMaxSnf) : (snfValues.length ? Math.max(...snfValues) : null));
+      const snfStep = rawSnfStep !== undefined ? Number(rawSnfStep) : 0.1;
+      const minDegree = axesMode === 'FAT_SNF_DEGREE' ? (rawMinDegree !== undefined ? Number(rawMinDegree) : (degValues.length ? Math.min(...degValues) : degree)) : null;
+      const maxDegree = axesMode === 'FAT_SNF_DEGREE' ? (rawMaxDegree !== undefined ? Number(rawMaxDegree) : (degValues.length ? Math.max(...degValues) : null)) : null;
+      const degreeStep = rawDegreeStep !== undefined ? Number(rawDegreeStep) : 1;
+
+      if (!Number.isFinite(fat) || fat < 1.0 || fat > 15.0) {
+        res.status(400).json({ success: false, error: 'Fat percentage must be between 1.0% and 15.0%.' });
+        return;
+      }
+      if (snf !== null && (!Number.isFinite(snf) || snf < 4.0 || snf > 15.0)) {
+        res.status(400).json({ success: false, error: 'SNF percentage must be between 4.0% and 15.0%.' });
+        return;
+      }
+
+      const fatFactorVal = rawFatFactor ?? rawFormulaDef?.fatFactor;
+      const snfFactorVal = rawSnfFactor ?? rawFormulaDef?.snfFactor;
+      const degreeFactorVal = rawDegreeFactor ?? rawFormulaDef?.degreeFactor;
+      const hasFormulaFactors =
+        !isManualOrOcrMatrix &&
+        fatFactorVal !== undefined &&
+        fatFactorVal !== null;
+
+      if (hasFormulaFactors) {
+        const fNum = Number(fatFactorVal);
+        const sNum = snfFactorVal !== undefined && snfFactorVal !== null ? Number(snfFactorVal) : 0;
+        if (!Number.isFinite(fNum) || fNum <= 0 || !Number.isFinite(sNum) || sNum < 0) {
+          res.status(400).json({
+            success: false,
+            error: 'Formula fatFactor (> 0) and snfFactor (>= 0) must be finite numbers.',
+          });
+          return;
+        }
+      }
+
+      const pricingType =
+        isManualOrOcrMatrix || hasCells
+          ? 'GRID'
+          : rawPricingType === 'TOTAL_SOLIDS_FORMULA'
+            ? 'TOTAL_SOLIDS_FORMULA'
+            : 'TWO_AXIS_FORMULA';
+
+      const creatorId = req.user?.userId || null;
+      const creatorName = req.user?.fullName || 'Dairy Operator';
+
+      const formulaMeta = {
+        pricingType,
+        axesMode,
+        pricingMode: rawPricingMode || (pricingType === 'GRID' ? 'MANUAL_MATRIX' : 'FORMULA'),
+        fatFactor: pricingType === 'GRID' ? null : (hasFormulaFactors ? Number(fatFactorVal) : (milkCategory === 'COW' ? 4.2 : 5.5)),
+        snfFactor: pricingType === 'GRID' ? null : (axesMode === 'FAT_ONLY' ? 0 : (hasFormulaFactors && snfFactorVal != null ? Number(snfFactorVal) : (milkCategory === 'COW' ? 1.8 : 2.1))),
+        degreeFactor: axesMode === 'FAT_SNF_DEGREE' && degreeFactorVal != null ? Number(degreeFactorVal) : null,
+        baseDegree: degree,
+        minFat,
+        maxFat,
+        fatStep: Number.isFinite(fatStep) && fatStep > 0 ? fatStep : 0.1,
+        minSnf,
+        maxSnf,
+        snfStep: Number.isFinite(snfStep) && snfStep > 0 ? snfStep : 0.1,
+        minDegree,
+        maxDegree,
+        degreeStep: Number.isFinite(degreeStep) && degreeStep > 0 ? degreeStep : 1,
+        versionTitle: title || null,
+        createdBy: creatorId,
+        createdByName: creatorName,
+      };
+      const formulaJson = JSON.stringify(formulaMeta);
+
+      const mirroredCreator = creatorId ? await ensureStaffActorInTenantDb(client, organizationId, creatorId) : null;
+      const safeCreatorId = mirroredCreator?.id || null;
+
       const tz = await resolveDairyTimezone(organizationId, targetCenterId);
       const effDateStr =
         typeof effectiveDate === 'string' && effectiveDate.trim()
           ? effectiveDate.trim()
           : formatDateInTimeZone(new Date(), tz);
-      // Store effective_from anchored at start of day in dairy timezone so it applies immediately on effectiveDate
+      // Anchor effective_from at exact start of business day in the Dairy's configured DB timezone (never hardcode +05:30)
       const effectiveFromVal = /^\d{4}-\d{2}-\d{2}$/.test(effDateStr)
-        ? `${effDateStr}T00:00:00+05:30`
+        ? getTimeZoneDayBounds(effDateStr, tz).startUtcIso
         : effDateStr;
 
       const created = await client.withTransaction(async (tx) => {
@@ -463,10 +786,17 @@ router.post(
           // Do NOT overwrite an active chart's live pricing_type while saving a DRAFT version!
         } else {
           const inserted = await tx.query(
-            `INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-             VALUES ($1, $2, $3, $4, $5, FALSE) RETURNING id;`,
-            [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType]
-          );
+            `INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, axes_mode, is_active)
+             VALUES ($1, $2, $3, $4, $5, $6, FALSE) RETURNING id;`,
+            [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType, axesMode]
+          ).catch(async (err: any) => {
+            if (!isMissingSchemaError(err)) throw err;
+            return tx.query(
+              `INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
+               VALUES ($1, $2, $3, $4, $5, FALSE) RETURNING id;`,
+              [organizationId, targetCenterId, title || `${milkCategory} Rate Chart`, milkCategory, pricingType]
+            );
+          });
           chartId = inserted.rows[0].id;
         }
 
@@ -475,13 +805,13 @@ router.post(
           versionRes = await tx.query(
             `INSERT INTO rate_chart_versions (
                rate_chart_id, version_number, base_rate, base_fat, base_snf,
-               fat_min, fat_max, snf_min, snf_max, formula_definition,
-               effective_from, notes, is_approved, status
+               fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, axes_mode, ocr_source_metadata,
+               formula_definition, effective_from, notes, is_approved, status
              )
              VALUES (
                $1,
                (SELECT COALESCE(MAX(version_number), 0) + 1 FROM rate_chart_versions WHERE rate_chart_id = $1),
-               $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::timestamptz, $11, FALSE, 'DRAFT'
+               $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::timestamptz, $15, FALSE, 'DRAFT'
              )
              RETURNING id, version_number;`,
             [
@@ -493,6 +823,10 @@ router.post(
               maxFat,
               minSnf,
               maxSnf,
+              minDegree,
+              maxDegree,
+              axesMode,
+              ocrSourceMetadata ? JSON.stringify(ocrSourceMetadata) : null,
               formulaJson,
               effectiveFromVal,
               changeNotes || null,
@@ -510,7 +844,7 @@ router.post(
                  $2, $3, $4, $5::jsonb, $6::timestamptz, FALSE
                )
                RETURNING id, version_number;`,
-              [chartId, baseRate, fat, snf, formulaJson, effectiveFromVal]
+              [chartId, baseRate, fat, snf ?? 0, formulaJson, effectiveFromVal]
             );
           } else {
             throw colErr;
@@ -521,38 +855,32 @@ router.post(
         const versionNum = versionRes.rows[0].version_number as number;
 
         if (hasCells) {
-          const parsedCells: Array<{ fat: number; snf: number; rate: number }> = [];
-          for (const cell of rawCells) {
-            const cFat = Number(cell.fatPercentage ?? cell.fat);
-            const cSnf = Number(cell.snfPercentage ?? cell.snf);
-            const cRate = Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate);
-            if (!Number.isFinite(cFat) || !Number.isFinite(cSnf) || !Number.isFinite(cRate) || cRate <= 0) {
-              throw new DomainError(
-                'All rate matrix cells must contain finite positive fat, snf, and rate.',
-                'INVALID_RATE_CELL',
-                400
-              );
-            }
-            parsedCells.push({ fat: cFat, snf: cSnf, rate: cRate });
-          }
-          await batchInsertRateCells(tx, versionId, parsedCells, true);
-        } else if (maxFat && maxSnf && maxFat >= minFat && maxSnf >= minSnf) {
-          // Persist deterministic grid cells in batches matching configured step bounds
+          await batchInsertRateCells(tx, versionId, parsedInputCells, true);
+        } else if (!isManualOrOcrMatrix && maxFat && maxFat >= minFat && (axesMode === 'FAT_ONLY' || (maxSnf !== null && minSnf !== null && maxSnf >= minSnf))) {
+          // Persist deterministic grid cells ONLY in Formula mode (NEVER silently auto-generate in Manual Matrix mode)
           const safeFatStep = formulaMeta.fatStep;
           const safeSnfStep = formulaMeta.snfStep;
-          const generatedCells: Array<{ fat: number; snf: number; rate: number }> = [];
-          for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
-            const rf = roundHalfUp(f, 1);
-            for (let s = minSnf; s <= maxSnf + 0.001 && generatedCells.length < 5000; s += safeSnfStep) {
-              const rs = roundHalfUp(s, 1);
-              const computed = roundHalfUp(
-                Math.max(
-                  1,
-                  baseRate + (rf - fat) * formulaMeta.fatFactor + (rs - snf) * formulaMeta.snfFactor
-                ),
-                2
-              );
-              generatedCells.push({ fat: rf, snf: rs, rate: computed });
+          const generatedCells: Array<{ fat: number; snf: number | null; degree: number | null; rate: number }> = [];
+          const effFatFactor = formulaMeta.fatFactor ?? 4.2;
+          const effSnfFactor = formulaMeta.snfFactor ?? 0;
+
+          if (axesMode === 'FAT_ONLY') {
+            for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
+              const rf = roundHalfUp(f, 1);
+              const computed = roundHalfUp(Math.max(1, baseRate + (rf - fat) * effFatFactor), 2);
+              generatedCells.push({ fat: rf, snf: null, degree: null, rate: computed });
+            }
+          } else {
+            for (let f = minFat; f <= maxFat + 0.001 && generatedCells.length < 5000; f += safeFatStep) {
+              const rf = roundHalfUp(f, 1);
+              for (let s = minSnf!; s <= maxSnf! + 0.001 && generatedCells.length < 5000; s += safeSnfStep) {
+                const rs = roundHalfUp(s, 1);
+                const computed = roundHalfUp(
+                  Math.max(1, baseRate + (rf - fat) * effFatFactor + (rs - (snf ?? rs)) * effSnfFactor),
+                  2
+                );
+                generatedCells.push({ fat: rf, snf: rs, degree: null, rate: computed });
+              }
             }
           }
           await batchInsertRateCells(tx, versionId, generatedCells, false);
@@ -612,7 +940,8 @@ router.put(
       const client = await getStrictRateTenantDb(organizationId);
 
       const existing = await client.query(
-        `SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.is_approved, rcv.base_rate, rcv.base_fat, rcv.base_snf, rcv.formula_definition
+        `SELECT rcv.id, rcv.rate_chart_id, rcv.status, rcv.is_approved, rcv.base_rate, rcv.base_fat, rcv.base_snf,
+                COALESCE(rcv.axes_mode, rc.axes_mode, 'FAT_SNF') AS axes_mode, rc.milk_category, rcv.formula_definition
          FROM rate_chart_versions rcv
          JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
          WHERE rcv.id = $1 AND rc.organization_id = $2
@@ -636,12 +965,22 @@ router.put(
       }
 
       const body = req.body || {};
+      const nextAxesMode: PricingAxesMode =
+        body.axesMode === 'FAT_ONLY' || body.axesMode === 'FAT_SNF' || body.axesMode === 'FAT_SNF_DEGREE'
+          ? body.axesMode
+          : (ver.axes_mode || 'FAT_SNF');
       const nextBaseRate = body.baseRatePerLiter !== undefined ? Number(body.baseRatePerLiter) : Number(ver.base_rate);
       const nextBaseFat = body.baseFat !== undefined ? Number(body.baseFat) : Number(ver.base_fat);
-      const nextBaseSnf = body.baseSnf !== undefined ? Number(body.baseSnf) : Number(ver.base_snf);
+      const nextBaseSnf =
+        nextAxesMode === 'FAT_ONLY'
+          ? null
+          : body.baseSnf !== undefined
+            ? (body.baseSnf !== null ? Number(body.baseSnf) : null)
+            : (ver.base_snf !== null ? Number(ver.base_snf) : null);
       const existingFormula = ver.formula_definition || {};
       const nextFormula = {
         ...existingFormula,
+        axesMode: nextAxesMode,
         ...(body.fatFactor !== undefined ? { fatFactor: Number(body.fatFactor) } : {}),
         ...(body.snfFactor !== undefined ? { snfFactor: Number(body.snfFactor) } : {}),
         ...(body.title ? { versionTitle: body.title } : {}),
@@ -653,11 +992,12 @@ router.put(
            SET base_rate = $2,
                base_fat = $3,
                base_snf = $4,
-               formula_definition = $5::jsonb,
-               notes = COALESCE($6, notes),
+               axes_mode = $5,
+               formula_definition = $6::jsonb,
+               notes = COALESCE($7, notes),
                updated_at = NOW()
            WHERE id = $1;`,
-          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, JSON.stringify(nextFormula), body.changeNotes || null]
+          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, nextAxesMode, JSON.stringify(nextFormula), body.changeNotes || null]
         );
       } catch (err: any) {
         if (!isMissingSchemaError(err)) throw err;
@@ -668,17 +1008,45 @@ router.put(
                base_snf = $4,
                formula_definition = $5::jsonb
            WHERE id = $1;`,
-          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, JSON.stringify(nextFormula)]
+          [versionId, nextBaseRate, nextBaseFat, nextBaseSnf ?? 0, JSON.stringify(nextFormula)]
         );
       }
 
       if (Array.isArray(body.cells) && body.cells.length > 0) {
-        await client.query(`DELETE FROM rate_chart_cells WHERE rate_chart_version_id = $1;`, [versionId]);
         const updatedCells = body.cells.map((cell: any) => ({
           fat: Number(cell.fatPercentage ?? cell.fat),
-          snf: Number(cell.snfPercentage ?? cell.snf),
+          snf:
+            nextAxesMode === 'FAT_ONLY'
+              ? null
+              : (cell.snfPercentage !== undefined && cell.snfPercentage !== null
+                  ? Number(cell.snfPercentage)
+                  : (cell.snf !== undefined && cell.snf !== null ? Number(cell.snf) : NaN)),
+          degree:
+            nextAxesMode === 'FAT_SNF_DEGREE'
+              ? (cell.degreePercentage !== undefined && cell.degreePercentage !== null
+                  ? Number(cell.degreePercentage)
+                  : (cell.degree !== undefined && cell.degree !== null ? Number(cell.degree) : NaN))
+              : null,
           rate: Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate),
         }));
+        const validation = validateRateMatrix(
+          updatedCells.map((c: any) => ({
+            fatPercentage: c.fat,
+            snfPercentage: c.snf,
+            degreePercentage: c.degree,
+            ratePerUnit: c.rate,
+          })),
+          ver.milk_category,
+          nextAxesMode
+        );
+        if (!validation.isValid) {
+          res.status(400).json({
+            success: false,
+            code: 'MATRIX_VALIDATION_FAILED',
+            error: `Matrix validation failed: ${validation.errors.join('; ')}`,
+          });
+          return;
+        }
         await batchInsertRateCells(client, versionId, updatedCells, true);
       }
 
@@ -917,6 +1285,10 @@ router.post(
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const paramId = String(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id || '').trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(paramId)) {
+        res.status(400).json({ success: false, error: 'Valid rate chart or version UUID is required.' });
+        return;
+      }
       const organizationId = resolveRateOrganizationId(req, res);
       if (!organizationId) return;
 
@@ -999,15 +1371,19 @@ router.post(
           return { approvalRequired: true as const, currentStatus };
         }
 
-        // Update pricing_type cleanly from formula metadata when activating
+        // Update pricing_type & axes_mode cleanly from version/formula metadata when activating
         const formula = versionRow.formula_definition;
         const desiredPricingType =
           formula?.pricingType ||
-          (formula?.fatFactor !== undefined && formula?.fatFactor !== null && formula?.snfFactor !== undefined && formula?.snfFactor !== null
+          (formula?.fatFactor !== undefined && formula?.fatFactor !== null
             ? 'TWO_AXIS_FORMULA'
             : null);
         if (desiredPricingType) {
           await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
+        }
+        const desiredAxesMode = versionRow.axes_mode || formula?.axesMode || null;
+        if (desiredAxesMode) {
+          await tx.query(`UPDATE rate_charts SET axes_mode = $2 WHERE id = $1;`, [targetChartId, desiredAxesMode]).catch(() => {});
         }
         if (formula?.versionTitle && String(formula.versionTitle).trim()) {
           await tx.query(`UPDATE rate_charts SET name = $2 WHERE id = $1;`, [targetChartId, String(formula.versionTitle).trim()]);
@@ -1035,18 +1411,28 @@ router.post(
           [targetChartId, versionRow.id]
         ).catch(() => {});
 
-        await tx.query(
-          `UPDATE rate_chart_versions
-           SET is_approved = TRUE,
-               status = 'PUBLISHED',
-               published_by = COALESCE($2, published_by),
-               published_at = NOW(),
-               updated_at = NOW()
-           WHERE id = $1;`,
-          [versionRow.id, safePublisherId]
-        ).catch(async () =>
-          tx.query(`UPDATE rate_chart_versions SET is_approved = TRUE WHERE id = $1;`, [versionRow.id])
-        );
+        if (safePublisherId) {
+          await tx.query(
+            `UPDATE rate_chart_versions
+             SET is_approved = TRUE,
+                 status = 'PUBLISHED',
+                 published_by = $2::uuid,
+                 published_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1;`,
+            [versionRow.id, safePublisherId]
+          );
+        } else {
+          await tx.query(
+            `UPDATE rate_chart_versions
+             SET is_approved = TRUE,
+                 status = 'PUBLISHED',
+                 published_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1;`,
+            [versionRow.id]
+          );
+        }
 
         await tx.query(
           `INSERT INTO sync_events (id, organization_id, center_id, entity_type, entity_id, action, payload)
@@ -1133,7 +1519,7 @@ router.post(
       const organizationId = resolveRateOrganizationId(req, res);
       if (!organizationId) return;
 
-      const { milkCategory, fatPercentage, fat, snfPercentage, snf, weightLiters, volume, centerId, businessDate } = req.body || {};
+      const { milkCategory, fatPercentage, fat, snfPercentage, snf, degreeValue, clrDensity, weightLiters, volume, centerId, businessDate } = req.body || {};
 
       if (milkCategory !== 'COW' && milkCategory !== 'BUFFALO') {
         res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'Explicit milkCategory (COW or BUFFALO) is required.' });
@@ -1141,28 +1527,30 @@ router.post(
       }
 
       const rawFat = fatPercentage ?? fat;
-      const rawSnf = snfPercentage ?? snf;
+      const rawSnf = snfPercentage !== undefined ? snfPercentage : snf;
+      const rawDegree = degreeValue !== undefined ? degreeValue : clrDensity;
       const rawVol = weightLiters ?? volume;
 
-      if (rawFat === undefined || rawFat === null || rawSnf === undefined || rawSnf === null || rawVol === undefined || rawVol === null) {
+      if (rawFat === undefined || rawFat === null || rawVol === undefined || rawVol === null) {
         res.status(400).json({
           success: false,
           code: 'INVALID_RATE_PREVIEW_INPUT',
-          error: 'Explicit fatPercentage (or fat), snfPercentage (or snf), and weightLiters (or volume) are required.',
+          error: 'Explicit fatPercentage (or fat) and weightLiters (or volume) are required.',
         });
         return;
       }
 
       const effFat = Number(rawFat);
-      const effSnf = Number(rawSnf);
+      const effSnf = rawSnf !== undefined && rawSnf !== null && rawSnf !== '' ? Number(rawSnf) : null;
+      const effDegree = rawDegree !== undefined && rawDegree !== null && rawDegree !== '' ? Number(rawDegree) : null;
       const effVol = Number(rawVol);
 
-      if (!Number.isFinite(effFat) || effFat < 2.0 || effFat > 15.0) {
-        res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'Fat percentage must be a finite number between 2.0% and 15.0%.' });
+      if (!Number.isFinite(effFat) || effFat < 1.0 || effFat > 15.0) {
+        res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'Fat percentage must be a finite number between 1.0% and 15.0%.' });
         return;
       }
-      if (!Number.isFinite(effSnf) || effSnf < 5.0 || effSnf > 12.0) {
-        res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'SNF percentage must be a finite number between 5.0% and 12.0%.' });
+      if (effSnf !== null && (!Number.isFinite(effSnf) || effSnf < 4.0 || effSnf > 15.0)) {
+        res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'SNF percentage must be a finite number between 4.0% and 15.0%.' });
         return;
       }
       if (!Number.isFinite(effVol) || effVol <= 0) {
@@ -1180,6 +1568,9 @@ router.post(
         ? businessDate.trim()
         : formatDateInTimeZone(new Date(), dairyTz);
 
+      const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId || null);
+      const expectedAxesMode = derivePricingAxesMode(measurementConfig);
+
       const activeChart = await rateChartRepo.getActiveRateChart(
         targetCenterId,
         organizationId,
@@ -1193,6 +1584,8 @@ router.post(
         weightLiters: effVol,
         fatPercentage: effFat,
         snfPercentage: effSnf,
+        degreeValue: effDegree,
+        axesModeOverride: expectedAxesMode,
         businessDate: evalDate,
       });
 
@@ -1202,8 +1595,10 @@ router.post(
           milkCategory,
           rateChartVersionId: activeChart.versionId,
           rateChartVersion: activeChart.version,
+          axesMode: calculation.snapshot.axesMode,
           fatPercentage: effFat,
           snfPercentage: effSnf,
+          degreeValue: effDegree,
           weightLiters: effVol,
           ratePerLiter: calculation.ratePerLiter,
           totalPayable: calculation.totalAmount,

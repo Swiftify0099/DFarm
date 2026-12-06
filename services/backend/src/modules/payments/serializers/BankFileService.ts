@@ -58,6 +58,7 @@ export class BankFileService {
     totalAmount: number;
     checksumSha256: string;
     downloadToken: string;
+    fileContent: string;
     expiresInSeconds: number;
   }> {
     const normFormat = (format || 'UNION_BANK_BULK_NEFT_CSV').toUpperCase().trim();
@@ -246,6 +247,7 @@ export class BankFileService {
       totalAmount: txData.serialized.totalAmount,
       checksumSha256: txData.serialized.checksumSha256,
       downloadToken,
+      fileContent: txData.serialized.content,
       expiresInSeconds: 900,
     };
   }

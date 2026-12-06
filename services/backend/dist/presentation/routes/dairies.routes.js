@@ -17,6 +17,8 @@ import { tenantDatabaseRoutes } from './tenant-database.routes.js';
 import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { classifyPostgresError, isMissingSchemaError } from '../../shared/errors/postgres-error.js';
+import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
+import { DairyMeasurementConfigSchema } from '@dfarm/shared-validation';
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
 const PLATFORM_FEDERATION_ORG_ID = '00000000-0000-0000-0000-000000000001';
@@ -277,7 +279,7 @@ function buildDairyDirectorySelect(includeTimezone) {
     o.country,
     o.business_phone,
     o.business_email,
-    ${includeTimezone ? 'o.timezone' : `'Asia/Kolkata' AS timezone`},
+    ${includeTimezone ? 'o.timezone, o.morning_shift_start_hour, o.morning_shift_end_hour' : `'Asia/Kolkata' AS timezone, 5 AS morning_shift_start_hour, 14 AS morning_shift_end_hour`},
     o.created_at,
     o.updated_at,
     u.id AS primary_admin_id,
@@ -364,6 +366,8 @@ function mapOrganizationRowToDairyDto(row) {
         },
         configuration: {
             timezone: row.timezone || 'Asia/Kolkata',
+            morningShiftStartHour: row.morning_shift_start_hour !== undefined && row.morning_shift_start_hour !== null ? Number(row.morning_shift_start_hour) : 5,
+            morningShiftEndHour: row.morning_shift_end_hour !== undefined && row.morning_shift_end_hour !== null ? Number(row.morning_shift_end_hour) : 14,
             locale: 'en-IN',
             allowSelfRegistration: true,
             offlineSyncGracePeriodHours: 48,
@@ -962,6 +966,12 @@ router.get('/:id', authenticate, async (req, res, next) => {
         if (result.rows.length > 0) {
             const dto = mapOrganizationRowToDairyDto(result.rows[0]);
             try {
+                const mc = await dairyMeasurementConfigService.getActiveConfig(dto.id, null);
+                dto.configuration = { ...(dto.configuration || {}), measurementConfig: mc };
+                dto.measurementConfig = mc;
+            }
+            catch { }
+            try {
                 const invRes = await db.query(`SELECT id, status, delivery_status, delivery_provider, delivery_error, created_at, expires_at
            FROM dairy_admin_invitations
            WHERE dairy_id = $1
@@ -1037,6 +1047,21 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
         const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : null;
         const businessPhone = typeof body.businessPhone === 'string' && body.businessPhone.trim() ? body.businessPhone.trim() : null;
         const businessEmail = typeof body.businessEmail === 'string' && body.businessEmail.trim() ? body.businessEmail.trim() : null;
+        const shiftStart = body.morningShiftStartHour !== undefined && body.morningShiftStartHour !== null
+            ? Number(body.morningShiftStartHour)
+            : null;
+        const shiftEnd = body.morningShiftEndHour !== undefined && body.morningShiftEndHour !== null
+            ? Number(body.morningShiftEndHour)
+            : null;
+        if ((shiftStart !== null && (!Number.isInteger(shiftStart) || shiftStart < 0 || shiftStart > 23)) ||
+            (shiftEnd !== null && (!Number.isInteger(shiftEnd) || shiftEnd < 0 || shiftEnd > 23)) ||
+            (shiftStart !== null && shiftEnd !== null && shiftStart >= shiftEnd)) {
+            res.status(400).json({
+                success: false,
+                error: 'morningShiftStartHour and morningShiftEndHour must be integers in 0..23 with start < end.',
+            });
+            return;
+        }
         let updRes;
         try {
             updRes = await db.query(`UPDATE organizations
@@ -1044,12 +1069,14 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
                name = COALESCE($3, name),
                business_phone = COALESCE($4, business_phone),
                business_email = COALESCE($5, business_email),
+               morning_shift_start_hour = COALESCE($6, morning_shift_start_hour),
+               morning_shift_end_hour = COALESCE($7, morning_shift_end_hour),
                updated_at = NOW()
            WHERE id = $1
-           RETURNING id;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+           RETURNING id;`, [dairyId, timezone, name, businessPhone, businessEmail, shiftStart, shiftEnd]);
         }
         catch (err) {
-            if (!isMissingTimezoneColumnError(err))
+            if (!isMissingTimezoneColumnError(err) && !isMissingSchemaError(err))
                 throw err;
             updRes = await db.query(`UPDATE organizations
            SET name = COALESCE($2, name),
@@ -1063,7 +1090,7 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
             res.status(404).json({ success: false, error: `Dairy "${dairyId}" not found.` });
             return;
         }
-        // Mirror supported profile/timezone changes into dedicated tenant DB if provisioned
+        // Mirror supported profile/timezone/shift changes into dedicated tenant DB if provisioned
         try {
             const tenantDb = await tenantDbManager.getStrictTenantDb(dairyId);
             try {
@@ -1072,11 +1099,13 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
                  name = COALESCE($3, name),
                  business_phone = COALESCE($4, business_phone),
                  business_email = COALESCE($5, business_email),
+                 morning_shift_start_hour = COALESCE($6, morning_shift_start_hour),
+                 morning_shift_end_hour = COALESCE($7, morning_shift_end_hour),
                  updated_at = NOW()
-             WHERE id = $1;`, [dairyId, timezone, name, businessPhone, businessEmail]);
+             WHERE id = $1;`, [dairyId, timezone, name, businessPhone, businessEmail, shiftStart, shiftEnd]);
             }
             catch (err) {
-                if (!isMissingTimezoneColumnError(err))
+                if (!isMissingTimezoneColumnError(err) && !isMissingSchemaError(err))
                     throw err;
                 await tenantDb.query(`UPDATE organizations
              SET name = COALESCE($2, name),
@@ -1089,7 +1118,32 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
         catch {
             // Control-plane persistence already succeeded cleanly
         }
+        if (body.measurementConfig) {
+            const parsedMc = DairyMeasurementConfigSchema.safeParse(body.measurementConfig);
+            if (!parsedMc.success) {
+                res.status(400).json({
+                    success: false,
+                    error: `Invalid measurementConfig: ${parsedMc.error.issues.map((i) => i.message).join('; ')}`,
+                });
+                return;
+            }
+            await dairyMeasurementConfigService.upsertConfig({
+                organizationId: dairyId,
+                centerId: body.centerId || null,
+                ...parsedMc.data,
+                updatedBy: req.user?.userId || null,
+            });
+        }
         const refreshed = await queryDairyDirectory(`WHERE o.id = $1 LIMIT 1;`, [dairyId]);
+        const refreshedDto = refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone };
+        try {
+            const mc = await dairyMeasurementConfigService.getActiveConfig(dairyId, null);
+            refreshedDto.measurementConfig = mc;
+            if (refreshedDto.configuration) {
+                refreshedDto.configuration.measurementConfig = mc;
+            }
+        }
+        catch { }
         superAdminRealtimePublisher.broadcast({
             eventType: 'DAIRY_UPDATED',
             entityId: dairyId,
@@ -1097,8 +1151,64 @@ router.patch('/:id/config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_A
         });
         res.json({
             success: true,
-            data: refreshed.rows[0] ? mapOrganizationRowToDairyDto(refreshed.rows[0]) : { id: dairyId, timezone },
+            data: refreshedDto,
         });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 3b-2. Get Versioned Measurement & Rate-Matching Configuration (Super Admin or Dairy Staff)
+router.get('/:id/measurement-config', authenticate, async (req, res, next) => {
+    try {
+        const dairyId = (Array.isArray(req.params.id) ? req.params.id[0] : req.params.id) || '';
+        const callerRole = String(req.user?.role || '').trim().toUpperCase();
+        const isPlatformStaff = callerRole === 'SUPER_ADMIN' || callerRole === 'PLATFORM_OPERATOR';
+        if (!isPlatformStaff && req.user?.organizationId !== dairyId) {
+            res.status(403).json({ success: false, error: 'Cross-dairy measurement config access forbidden.' });
+            return;
+        }
+        const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
+            ? req.query['centerId'].trim()
+            : null;
+        const [activeConfig, history] = await Promise.all([
+            dairyMeasurementConfigService.getActiveConfig(dairyId, centerId),
+            dairyMeasurementConfigService.listConfigHistory(dairyId, centerId),
+        ]);
+        res.json({ success: true, data: { activeConfig, history } });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 3b-3. Update Versioned Measurement & Rate-Matching Configuration (Super Admin or Dairy Admin)
+router.put('/:id/measurement-config', authenticate, authorizeRoles('SUPER_ADMIN', 'DAIRY_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER'), async (req, res, next) => {
+    try {
+        const dairyId = (Array.isArray(req.params.id) ? req.params.id[0] : req.params.id) || '';
+        const callerRole = String(req.user?.role || '').trim().toUpperCase();
+        if (callerRole !== 'SUPER_ADMIN' && req.user?.organizationId !== dairyId) {
+            res.status(403).json({ success: false, error: 'Cross-dairy measurement config update forbidden.' });
+            return;
+        }
+        const parsed = DairyMeasurementConfigSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                code: 'INVALID_MEASUREMENT_CONFIG',
+                error: parsed.error.issues.map((i) => i.message).join('; '),
+            });
+            return;
+        }
+        const centerId = typeof req.body?.centerId === 'string' && req.body.centerId.trim()
+            ? req.body.centerId.trim()
+            : null;
+        const saved = await dairyMeasurementConfigService.upsertConfig({
+            organizationId: dairyId,
+            centerId,
+            ...parsed.data,
+            updatedBy: req.user?.userId || null,
+        });
+        res.json({ success: true, data: saved });
     }
     catch (err) {
         next(err);
@@ -1199,7 +1309,7 @@ router.post('/:id/sync-foundation', authenticate, authorizeRoles('SUPER_ADMIN'),
 // 4. Create New Dairy with Real Coordinates & Address (Super Admin Only)
 router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, next) => {
     try {
-        const { name, businessPhone, businessEmail, addressLine1, district, state, pincode, latitude, longitude, formattedAddress, placeId, villageLocality, city, primaryAdminName, primaryAdminMobile, bankDetails, } = req.body || {};
+        const { name, businessPhone, businessEmail, addressLine1, district, state, pincode, latitude, longitude, formattedAddress, placeId, villageLocality, city, primaryAdminName, primaryAdminMobile, bankDetails, timezone: rawTimezone, morningShiftStartHour: rawShiftStart, morningShiftEndHour: rawShiftEnd, measurementConfig: rawMeasurementConfig, } = req.body || {};
         if (!name || typeof name !== 'string' || name.trim().length < 3) {
             res.status(400).json({ success: false, error: 'Dairy name must be at least 3 characters long.' });
             return;
@@ -1292,16 +1402,21 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
         // 4. Transactional DB creation BEFORE dispatching invitation email
         try {
             await db.withTransaction(async (client) => {
+                const dairyTz = typeof rawTimezone === 'string' && rawTimezone.trim() ? rawTimezone.trim() : 'Asia/Kolkata';
+                const shiftStart = Number.isInteger(Number(rawShiftStart)) ? Number(rawShiftStart) : 5;
+                const shiftEnd = Number.isInteger(Number(rawShiftEnd)) ? Number(rawShiftEnd) : 14;
                 await client.query(`INSERT INTO organizations (
             id, name, code, status, primary_admin_activated, activated_at,
             latitude, longitude, formatted_address,
             place_id, address_line1, village_locality, city, district, state,
-            postal_code, country, business_phone, business_email, location_updated_at
+            postal_code, country, business_phone, business_email, timezone,
+            morning_shift_start_hour, morning_shift_end_hour, location_updated_at
           ) VALUES (
             $1, $2, $3, 'ACTIVE', FALSE, NULL,
             $4, $5, $6,
             $7, $8, $9, $10, $11, $12,
-            $13, 'India', $14, $15, NOW()
+            $13, 'India', $14, $15, $16,
+            $17, $18, NOW()
           );`, [
                     orgId,
                     name.trim(),
@@ -1318,6 +1433,9 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                     pincode || '',
                     businessPhone || cleanedMobile,
                     normalizedEmail,
+                    dairyTz,
+                    shiftStart,
+                    shiftEnd,
                 ]);
                 await client.query(`INSERT INTO dairy_centers (
             id, organization_id, code, name, address_line1, village_town,
@@ -1420,6 +1538,23 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                 expiresInHours: 48,
             }),
         ]);
+        // Persist initial versioned measurement & rate-matching configuration
+        try {
+            const parsedMc = rawMeasurementConfig
+                ? DairyMeasurementConfigSchema.safeParse(rawMeasurementConfig)
+                : null;
+            await dairyMeasurementConfigService.upsertConfig({
+                organizationId: orgId,
+                centerId: null,
+                ...(parsedMc?.success ? parsedMc.data : {}),
+                morningShiftStartHour: Number.isInteger(Number(rawShiftStart)) ? Number(rawShiftStart) : undefined,
+                morningShiftEndHour: Number.isInteger(Number(rawShiftEnd)) ? Number(rawShiftEnd) : undefined,
+                updatedBy: req.user?.userId || null,
+            });
+        }
+        catch (mcErr) {
+            logger.warn({ error: mcErr?.message, orgId }, 'Failed persisting initial measurement config on dairy creation');
+        }
         try {
             await db.query(`UPDATE dairy_admin_invitations
          SET delivery_status = $2,

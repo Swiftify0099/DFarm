@@ -265,7 +265,7 @@ rateRouter.post(
   validateRequest({ body: RateCalculationRequestSchema }),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { centerId, milkCategory, fat, snf, netWeight, quantity, measurementUnit, businessDate, versionId } = req.body;
+      const { centerId, milkCategory, fat, snf, degree, netWeight, quantity, measurementUnit, businessDate, versionId } = req.body;
       const organizationId = req.auth?.organizationId || '';
       const weight = Number(netWeight ?? quantity);
 
@@ -274,11 +274,12 @@ rateRouter.post(
         organizationId,
         milkCategory as MilkCategory,
         Number(fat),
-        Number(snf),
+        snf !== undefined && snf !== null ? Number(snf) : null,
         weight,
         versionId,
         businessDate,
-        measurementUnit || 'KG'
+        measurementUnit,
+        degree !== undefined && degree !== null ? Number(degree) : null
       );
       ApiResponse.success(res, result);
     } catch (err) {

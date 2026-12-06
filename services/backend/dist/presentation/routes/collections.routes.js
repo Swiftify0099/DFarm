@@ -230,8 +230,9 @@ const handleOpenSession = async (req, res, next) => {
         }
         await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
         const deviceId = req.user?.deviceId || req.body?.deviceId || 'KIOSK_MAIN';
-        const shift = req.body?.shift || 'MORNING';
-        const timezone = req.headers['x-timezone'] || req.body?.timezone || undefined;
+        const rawShift = typeof req.body?.shift === 'string' ? req.body.shift.trim().toUpperCase() : '';
+        const shift = rawShift === 'MORNING' || rawShift === 'EVENING' ? rawShift : undefined;
+        const timezone = req.body?.timezone || req.headers['x-timezone'] || undefined;
         const session = await openSessionUseCase.execute({
             centerId,
             organizationId,
@@ -454,16 +455,21 @@ const handleIntakeTransaction = async (req, res, next) => {
         };
         const intakeTenantDb = await tenantDbManager.getStrictTenantDb(resolvedOrgId);
         await ensureStaffActorInTenantDb(intakeTenantDb, resolvedOrgId, operatorId);
+        const rawWeight = body.weightLiters ?? body.netWeight ?? body.quantity;
+        const rawFat = body.fatPercentage ?? body.fat;
+        const rawSnf = body.snfPercentage !== undefined ? body.snfPercentage : body.snf;
+        const rawDegree = body.degreeValue !== undefined ? body.degreeValue : body.clrDensity;
         const result = await processMilkIntakeUseCase.execute({
             organizationId: resolvedOrgId,
             sessionId: body.sessionId,
             sessionCode: body.sessionCode,
             customerId: customer.id,
             milkCategory: body.milkCategory || body.category,
-            weightLiters: Number(body.weightLiters || body.netWeight || body.quantity),
-            fatPercentage: Number(body.fatPercentage || body.fat),
-            snfPercentage: Number(body.snfPercentage || body.snf),
-            clrDensity: body.clrDensity !== undefined && body.clrDensity !== null ? Number(body.clrDensity) : null,
+            weightLiters: Number(rawWeight),
+            fatPercentage: Number(rawFat),
+            snfPercentage: rawSnf !== undefined && rawSnf !== null && rawSnf !== '' ? Number(rawSnf) : null,
+            clrDensity: rawDegree !== undefined && rawDegree !== null && rawDegree !== '' ? Number(rawDegree) : null,
+            degreeValue: rawDegree !== undefined && rawDegree !== null && rawDegree !== '' ? Number(rawDegree) : null,
             temperatureC: body.temperatureC !== undefined && body.temperatureC !== null ? Number(body.temperatureC) : null,
             identificationMethod: body.identificationMethod || 'MANUAL_SEARCH',
             deviceId: body.deviceId || 'KIOSK_MAIN',
@@ -1080,6 +1086,7 @@ router.get('/quality/readings', authenticate, authorizePermission('collections:v
         mc.milk_category,
         mc.fat_percentage,
         mc.snf_percentage,
+        mc.clr_density,
         mc.net_weight,
         c.farmer_code,
         c.full_name
@@ -1099,8 +1106,8 @@ router.get('/quality/readings', authenticate, authorizePermission('collections:v
             shift: r.shift_type,
             milkCategory: r.milk_category,
             fatPercentage: Number(r.fat_percentage),
-            snfPercentage: Number(r.snf_percentage),
-            clrDensity: null,
+            snfPercentage: r.snf_percentage !== null && r.snf_percentage !== undefined ? Number(r.snf_percentage) : null,
+            clrDensity: r.clr_density !== null && r.clr_density !== undefined ? Number(r.clr_density) : null,
             weightLiters: Number(r.net_weight),
             validationStatus: 'VALID',
             readingSource: 'HARDWARE_INTERFACE',

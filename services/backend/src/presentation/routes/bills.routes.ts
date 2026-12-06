@@ -56,11 +56,17 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
       return;
     }
 
+    const includeItems = String(req.query['includeItems'] ?? '').toLowerCase() === 'true';
     const query = `
       SELECT 
         mb.id,
         mb.bill_number,
         mb.bill_status,
+        mb.payment_status,
+        mb.amount_paid,
+        mb.remaining_payable,
+        mb.paid_at,
+        mb.last_payment_reference,
         mb.customer_id,
         mb.organization_id,
         mb.total_milk_weight,
@@ -68,6 +74,7 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
         mb.feed_purchases_debit,
         mb.other_credits_amount,
         mb.other_debits_amount,
+        mb.total_debits,
         mb.settled_payouts_amount,
         mb.closing_balance,
         mb.net_payable_amount,
@@ -88,6 +95,25 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
     `;
     const client = await getStrictPaymentTenantDb(organizationId);
     const result = await client.query(query, [organizationId]);
+    const itemsByBill = new Map<string, any[]>();
+    if (includeItems && result.rows.length > 0) {
+      const billIds = result.rows.map((r: any) => r.id);
+      const itemsRes = await client.query(
+        `SELECT id, bill_id, item_type, reference_id, item_date, shift_type, milk_category,
+                quantity, measurement_unit, fat_percentage, snf_percentage, rate_per_unit,
+                amount, direction, description, created_at
+         FROM monthly_bill_items
+         WHERE bill_id = ANY($1::uuid[])
+         ORDER BY item_date ASC, created_at ASC;`,
+        [billIds]
+      );
+      for (const row of itemsRes.rows) {
+        const list = itemsByBill.get(row.bill_id) ?? [];
+        list.push(mapBillItemRow(row));
+        itemsByBill.set(row.bill_id, list);
+      }
+    }
+
     const bills = result.rows.map((b: any) => {
       const periodStart = toIsoDateOnly(b.start_date) ?? '';
       const periodEnd = toIsoDateOnly(b.end_date) ?? '';
@@ -95,15 +121,23 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
       const grossMilkAmount = Number(b.gross_milk_amount ?? 0);
       const feedPurchasesDebit = Number(b.feed_purchases_debit ?? 0);
       const netPayableAmount = Number(b.net_payable_amount ?? 0);
-      const amountPaid = Number(b.settled_payouts_amount ?? 0);
-      const outstandingBalance = Number(b.closing_balance ?? netPayableAmount);
+      const amountPaid = b.amount_paid != null ? Number(b.amount_paid) : 0;
+      const remainingPayable = b.remaining_payable != null
+        ? Number(b.remaining_payable)
+        : Math.max(0, netPayableAmount - amountPaid);
+      const paymentStatus = String(
+        b.payment_status ?? (netPayableAmount <= 0 ? 'PAID' : amountPaid >= netPayableAmount ? 'PAID' : amountPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID')
+      );
+      const billStatus = String(b.bill_status ?? 'GENERATED');
       const otherAdjustments = Number(b.other_credits_amount ?? 0) - Number(b.other_debits_amount ?? 0);
 
       return {
         id: b.id,
         dairyId: b.organization_id ?? organizationId,
         billNumber: b.bill_number,
-        status: b.bill_status,
+        billStatus,
+        paymentStatus,
+        status: paymentStatus === 'PAID' ? 'PAID' : billStatus,
         customerId: b.customer_id,
         customerCode: b.farmer_code ?? null,
         customerName: b.full_name ?? null,
@@ -113,19 +147,113 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
         totalMilkWeight,
         grossMilkAmount,
         feedPurchasesDebit,
+        totalDebits: Number(b.total_debits ?? feedPurchasesDebit),
         otherAdjustments,
         netPayableAmount,
+        settledPayoutsAmount: Number(b.settled_payouts_amount ?? 0),
         amountPaid,
-        outstandingBalance,
+        remainingPayable,
+        outstandingBalance: remainingPayable,
+        paidAt: b.paid_at ? new Date(b.paid_at).toISOString() : null,
+        lastPaymentReference: b.last_payment_reference ?? null,
         generatedBy: b.generated_by ?? 'System',
         generatedAt: b.generated_at
           ? new Date(b.generated_at).toISOString()
           : b.created_at
           ? new Date(b.created_at).toISOString()
           : new Date().toISOString(),
+        ...(includeItems ? { items: itemsByBill.get(b.id) ?? [] } : {}),
       };
     });
     res.json({ success: true, count: bills.length, data: bills });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/:billId', authenticate, authorizePermission('bills:view_own', 'billing:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const billId = req.params['billId'] as string;
+    const explicitOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string);
+    if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+      res.status(403).json({ success: false, error: 'Cross-dairy bills access blocked.' });
+      return;
+    }
+    const organizationId = req.user?.role === 'SUPER_ADMIN'
+      ? (explicitOrg || req.user?.organizationId)
+      : req.user?.organizationId;
+    if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+      res.status(403).json({ success: false, error: 'Operational bills require an isolated dairy tenant.' });
+      return;
+    }
+
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const billRes = await client.query(
+      `SELECT mb.*, bp.period_name, bp.start_date, bp.end_date, c.farmer_code, c.full_name
+       FROM monthly_bills mb
+       LEFT JOIN billing_periods bp ON bp.id = mb.billing_period_id
+       JOIN customers c ON c.id = mb.customer_id
+       WHERE mb.id = $1 AND mb.organization_id = $2
+       LIMIT 1;`,
+      [billId, organizationId]
+    );
+    if (billRes.rows.length === 0) {
+      res.status(404).json({ success: false, error: 'Bill not found' });
+      return;
+    }
+    const b = billRes.rows[0];
+    if (req.user?.role === 'FARMER_CUSTOMER' && b.customer_id !== req.user.userId) {
+      res.status(403).json({ success: false, error: 'Cross-customer bill access blocked.' });
+      return;
+    }
+
+    const itemsRes = await client.query(
+      `SELECT id, bill_id, item_type, reference_id, item_date, shift_type, milk_category,
+              quantity, measurement_unit, fat_percentage, snf_percentage, rate_per_unit,
+              amount, direction, description, created_at
+       FROM monthly_bill_items
+       WHERE bill_id = $1
+       ORDER BY item_date ASC, created_at ASC;`,
+      [billId]
+    );
+    const netPayableAmount = Number(b.net_payable_amount ?? 0);
+    const amountPaid = b.amount_paid != null ? Number(b.amount_paid) : 0;
+    const remainingPayable = b.remaining_payable != null ? Number(b.remaining_payable) : Math.max(0, netPayableAmount - amountPaid);
+    const paymentStatus = String(b.payment_status ?? (netPayableAmount <= 0 ? 'PAID' : amountPaid >= netPayableAmount ? 'PAID' : amountPaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID'));
+    const billStatus = String(b.bill_status ?? 'GENERATED');
+    const periodStart = toIsoDateOnly(b.start_date) ?? '';
+    const periodEnd = toIsoDateOnly(b.end_date) ?? '';
+
+    res.json({
+      success: true,
+      data: {
+        id: b.id,
+        dairyId: b.organization_id ?? organizationId,
+        billNumber: b.bill_number,
+        billStatus,
+        paymentStatus,
+        status: paymentStatus === 'PAID' ? 'PAID' : billStatus,
+        customerId: b.customer_id,
+        customerCode: b.farmer_code ?? null,
+        customerName: b.full_name ?? null,
+        periodStart,
+        periodEnd,
+        cycleName: b.period_name ?? (periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : 'Settlement Cycle'),
+        totalMilkWeight: Number(b.total_milk_weight ?? 0),
+        grossMilkAmount: Number(b.gross_milk_amount ?? 0),
+        feedPurchasesDebit: Number(b.feed_purchases_debit ?? 0),
+        otherDebits: Number(b.advances_debit ?? 0) + Number(b.deductions_debit ?? 0) + Number(b.other_debits_amount ?? 0),
+        totalDebits: Number(b.total_debits ?? 0),
+        netPayableAmount,
+        settledPayoutsAmount: Number(b.settled_payouts_amount ?? 0),
+        amountPaid,
+        remainingPayable,
+        paidAt: b.paid_at ? new Date(b.paid_at).toISOString() : null,
+        lastPaymentReference: b.last_payment_reference ?? null,
+        generatedAt: b.generated_at ? new Date(b.generated_at).toISOString() : new Date().toISOString(),
+        items: itemsRes.rows.map(mapBillItemRow),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -280,9 +408,11 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
       const closingBalancePaise = totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
       const netPayablePaise = Math.max(0, closingBalancePaise);
 
+      const initialPaymentStatus = netPayablePaise <= 0 ? 'PAID' : 'UNPAID';
       const billRes = await tx.query(
         `INSERT INTO monthly_bills (
           billing_period_id, customer_id, center_id, organization_id, bill_number, bill_status,
+          payment_status, amount_paid, remaining_payable,
           total_cow_milk_weight, total_cow_milk_amount, cow_collections_count,
           total_buffalo_milk_weight, total_buffalo_milk_amount, buffalo_collections_count,
           total_milk_collections_count, total_milk_weight, gross_milk_amount,
@@ -292,13 +422,14 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           generated_at, generated_by
          ) VALUES (
           $1, $2, $3, $4, $5, 'GENERATED',
-          $6, $7, $8,
-          $9, $10, $11,
-          $12, $13, $14,
-          $15, $16,
-          $17, $18, $19, $20, $21,
-          $22, $23, $24, $25,
-          NOW(), $26
+          $6, 0, $7,
+          $8, $9, $10,
+          $11, $12, $13,
+          $14, $15, $16,
+          $17, $18,
+          $19, $20, $21, $22, $23,
+          $24, $25, $26, $27,
+          NOW(), $28
          ) RETURNING id;`,
         [
           billingPeriodId,
@@ -306,6 +437,8 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           centerId,
           organizationId,
           billNumber,
+          initialPaymentStatus,
+          netPayablePaise / 100,
           Number(collRow.cow_weight || 0),
           Number(collRow.cow_amount || 0),
           Number(collRow.cow_count || 0),
@@ -329,10 +462,102 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
           req.user?.userId || null,
         ]
       );
+      const createdBillId = billRes.rows[0].id as string;
+
+      // Populate date-wise itemized milk collection statements
+      const milkItemsRes = await tx.query(
+        `SELECT id, business_date, shift_type, milk_category, net_weight,
+                COALESCE(measurement_unit, CASE WHEN pricing_unit = 'PER_LITER' THEN 'LITERS' ELSE 'KG' END) AS measurement_unit,
+                fat_percentage, snf_percentage, applied_rate_per_unit, total_amount
+         FROM milk_collections
+         WHERE customer_id = $1
+           AND business_date BETWEEN $2 AND $3
+           AND COALESCE(transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
+         ORDER BY business_date ASC, created_at ASC;`,
+        [resolvedTenantCustomerId, effectiveStart, effectiveEnd]
+      );
+      for (const mc of milkItemsRes.rows) {
+        const unit = mc.measurement_unit === 'LITERS' ? 'LITERS' : 'KG';
+        const itemDate = toIsoDateOnly(mc.business_date) ?? effectiveStart;
+        await tx.query(
+          `INSERT INTO monthly_bill_items (
+            bill_id, item_type, reference_id, item_date, shift_type, milk_category,
+            quantity, measurement_unit, fat_percentage, snf_percentage, rate_per_unit,
+            amount, direction, description
+          ) VALUES (
+            $1, 'MILK_COLLECTION', $2, $3, $4, $5,
+            $6, $7, $8, $9, $10,
+            $11, 'CREDIT', $12
+          );`,
+          [
+            createdBillId,
+            mc.id,
+            itemDate,
+            mc.shift_type || null,
+            mc.milk_category || null,
+            Number(mc.net_weight ?? 0),
+            unit,
+            mc.fat_percentage != null ? Number(mc.fat_percentage) : null,
+            mc.snf_percentage != null ? Number(mc.snf_percentage) : null,
+            mc.applied_rate_per_unit != null ? Number(mc.applied_rate_per_unit) : null,
+            Number(mc.total_amount ?? 0),
+            `${mc.milk_category || 'Milk'} collection (${itemDate})`,
+          ]
+        );
+      }
+
+      // Populate non-milk ledger debits/credits for complete date-wise itemized accountability
+      const ledgerItemsRes = await tx.query(
+        `SELECT id, transaction_type, amount, description, created_at
+         FROM ledger_transactions
+         WHERE customer_id = $1
+           AND organization_id = $2
+           AND created_at::date BETWEEN $3 AND $4
+           AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
+           AND transaction_type IN (
+             'FEED_PURCHASE_DEBIT', 'ADVANCE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT',
+             'DEDUCTION_DEBIT', 'AUTHORIZED_DEDUCTION_DEBIT',
+             'LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT',
+             'LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT',
+             'PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT'
+           )
+         ORDER BY created_at ASC;`,
+        [resolvedTenantCustomerId, organizationId, effectiveStart, effectiveEnd]
+      );
+      for (const lt of ledgerItemsRes.rows) {
+        const txType = String(lt.transaction_type || '');
+        const itemType =
+          txType === 'FEED_PURCHASE_DEBIT' ? 'FEED_PURCHASE' :
+          txType.includes('ADVANCE') ? 'ADVANCE_RECOVERY' :
+          txType.includes('DEDUCTION') ? 'DEDUCTION' :
+          txType.includes('PAYOUT') ? 'SETTLED_PAYMENT' :
+          txType === 'CUSTOMER_INCENTIVE_CREDIT' ? 'INCENTIVE_CREDIT' :
+          'LEDGER_ADJUSTMENT';
+        const direction =
+          txType.endsWith('_CREDIT') ? 'CREDIT' : 'DEBIT';
+        await tx.query(
+          `INSERT INTO monthly_bill_items (
+            bill_id, item_type, reference_id, item_date, quantity, measurement_unit,
+            amount, direction, description
+          ) VALUES (
+            $1, $2, $3, $4, 1, 'COUNT',
+            $5, $6, $7
+          );`,
+          [
+            createdBillId,
+            itemType,
+            lt.id,
+            toIsoDateOnly(lt.created_at) ?? effectiveStart,
+            Number(lt.amount ?? 0),
+            direction,
+            lt.description || itemType,
+          ]
+        );
+      }
 
       return {
         ok: true,
-        id: billRes.rows[0].id as string,
+        id: createdBillId,
         centerId,
         customerCode: (customer.farmer_code as string) || null,
         customerName: customer.full_name as string,
@@ -340,6 +565,10 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         periodStart: effectiveStart,
         periodEnd: effectiveEnd,
         cycleName: resolvedCycleName,
+        billStatus: 'GENERATED',
+        paymentStatus: initialPaymentStatus,
+        amountPaid: 0,
+        remainingPayable: netPayablePaise / 100,
         totalMilkWeight: totalWeight,
         grossMilkAmount: grossMilkPaise / 100,
         feedPurchasesDebit: feedDebitPaise / 100,
@@ -381,7 +610,9 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         id: outcome.id,
         dairyId: organizationId,
         billNumber,
-        status: 'GENERATED',
+        billStatus: outcome.billStatus,
+        paymentStatus: outcome.paymentStatus,
+        status: outcome.paymentStatus === 'PAID' ? 'PAID' : outcome.billStatus,
         customerId: outcome.customerId,
         customerCode: outcome.customerCode,
         customerName: outcome.customerName,
@@ -393,6 +624,8 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         feedPurchasesDebit: outcome.feedPurchasesDebit,
         totalDebits: outcome.totalDebits,
         netPayableAmount: outcome.netPayableAmount,
+        amountPaid: outcome.amountPaid,
+        remainingPayable: outcome.remainingPayable,
         generatedAt: new Date().toISOString(),
       },
     });
@@ -400,6 +633,26 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
     next(err);
   }
 });
+
+function mapBillItemRow(row: any) {
+  return {
+    id: row.id,
+    billId: row.bill_id,
+    itemType: row.item_type,
+    referenceId: row.reference_id ?? null,
+    itemDate: toIsoDateOnly(row.item_date) ?? '',
+    shiftType: row.shift_type ?? null,
+    milkCategory: row.milk_category ?? null,
+    quantity: Number(row.quantity ?? 0),
+    measurementUnit: row.measurement_unit ?? 'KG',
+    fatPercentage: row.fat_percentage != null ? Number(row.fat_percentage) : null,
+    snfPercentage: row.snf_percentage != null ? Number(row.snf_percentage) : null,
+    ratePerUnit: row.rate_per_unit != null ? Number(row.rate_per_unit) : null,
+    amount: Number(row.amount ?? 0),
+    direction: row.direction ?? 'CREDIT',
+    description: row.description ?? null,
+  };
+}
 
 function toIsoDateOnly(value: unknown): string | null {
   if (!value) return null;

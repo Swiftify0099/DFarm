@@ -375,6 +375,8 @@ export class PostgresDatabase {
             '055_snf_formula_provenance_and_timestamps.sql',
             '056_feed_accounting_supplier_payments_cash_ledger.sql',
             '057_provisional_approval_and_reporting_indexes.sql',
+            '058_dairy_measurement_and_shift_config.sql',
+            '059_rates_collections_billing_payout_pnl.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

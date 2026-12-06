@@ -429,6 +429,9 @@ export const apiClient = {
         },
         body: JSON.stringify({
           timezone: payload.configuration?.timezone,
+          morningShiftStartHour: payload.configuration?.morningShiftStartHour,
+          morningShiftEndHour: payload.configuration?.morningShiftEndHour,
+          measurementConfig: payload.configuration?.measurementConfig,
           actorId: actor.id,
         }),
       },
@@ -437,6 +440,31 @@ export const apiClient = {
     if (!body?.success || !body.data) {
       throw new Error(body?.error || 'Backend did not confirm dairy configuration update')
     }
+    return body.data
+  },
+
+  async getDairyMeasurementConfig(dairyId: string): Promise<{ activeConfig: any; history: any[] }> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch measurement configuration'
+    )
+    return body.data
+  },
+
+  async updateDairyMeasurementConfig(dairyId: string, config: Record<string, any>): Promise<any> {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
+      {
+        method: 'PUT',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(config),
+      },
+      'Failed to save measurement configuration'
+    )
     return body.data
   },
 

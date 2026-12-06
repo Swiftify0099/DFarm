@@ -197,7 +197,7 @@ export const RecentIntakeTable: React.FC<RecentIntakeTableProps> = ({ refreshTri
       header: 'Fat / SNF',
       render: (txn: CollectionTransaction) => (
         <span className="font-mono text-xs text-dfarm-text-secondary tabular-nums">
-          {txn.fatPercentage.toFixed(1)}% / {txn.snfPercentage.toFixed(1)}%
+          {txn.fatPercentage.toFixed(1)}% / {txn.snfPercentage !== null && txn.snfPercentage !== undefined ? `${txn.snfPercentage.toFixed(1)}%` : '—'}
         </span>
       ),
     },
@@ -385,7 +385,7 @@ export const RecentIntakeTable: React.FC<RecentIntakeTableProps> = ({ refreshTri
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-dfarm-border/60 text-xs">
                   <span className="font-mono text-[11px] text-dfarm-text-secondary tabular-nums">
                     {txn.weightLiters.toFixed(2)} L • {txn.fatPercentage.toFixed(1)}% /{' '}
-                    {txn.snfPercentage.toFixed(1)}% • ₹{txn.appliedRatePerLiter.toFixed(2)}/L
+                    {txn.snfPercentage !== null && txn.snfPercentage !== undefined ? `${txn.snfPercentage.toFixed(1)}%` : '—'} • ₹{txn.appliedRatePerLiter.toFixed(2)}/L
                   </span>
                   <span className="font-mono font-extrabold text-sm text-dfarm-text tabular-nums shrink-0">
                     ₹{txn.totalAmount.toFixed(2)}

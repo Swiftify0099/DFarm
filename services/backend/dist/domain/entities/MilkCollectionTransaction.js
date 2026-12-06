@@ -5,7 +5,9 @@ export class MilkCollectionTransaction {
         // Domain validation using value objects
         new MilkWeight(props.weightLiters);
         new FatPercentage(props.fatPercentage, props.milkCategory);
-        new SnfPercentage(props.snfPercentage, props.milkCategory);
+        if (props.snfPercentage !== null && props.snfPercentage !== undefined) {
+            new SnfPercentage(props.snfPercentage, props.milkCategory);
+        }
         new Money(props.totalAmount);
         this.props = { ...props };
     }
@@ -44,6 +46,21 @@ export class MilkCollectionTransaction {
     }
     get snfPercentage() {
         return this.props.snfPercentage;
+    }
+    get clrDensity() {
+        return this.props.clrDensity;
+    }
+    get measurementConfigId() {
+        return this.props.measurementConfigId;
+    }
+    get measurementConfigVersion() {
+        return this.props.measurementConfigVersion;
+    }
+    get pricingRule() {
+        return this.props.pricingRule;
+    }
+    get appliedRateSnapshot() {
+        return this.props.appliedRateSnapshot;
     }
     get date() {
         return this.props.date;

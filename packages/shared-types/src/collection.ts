@@ -151,12 +151,21 @@ export interface BulkCollectionItemDTO {
   milkCategory: MilkCategory;
   quantityLiters?: number;
   weightLiters?: number;
-  fat?: number;
-  fatPercentage?: number;
-  snf?: number;
-  snfPercentage?: number;
+  fat?: number | null;
+  fatPercentage?: number | null;
+  snf?: number | null;
+  snfPercentage?: number | null;
   clrDensity?: number | null;
+  degreeValue?: number | null;
   temperatureC?: number | null;
+  measurementConfigId?: string | null;
+  measurementConfigVersion?: number | null;
+  appliedRateSnapshot?: Record<string, unknown> | null;
+  pricingRule?: string | null;
+  globalPolicyVersionIds?: {
+    globalRatePolicyVersionId?: string | null;
+    fatSnfPolicyVersionId?: string | null;
+  } | null;
   collectionTimestamp: string;
   deviceCapturedAt?: string;
   businessDate: string;

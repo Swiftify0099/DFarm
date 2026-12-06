@@ -46,11 +46,19 @@ export class PostgresRateChartRepository implements IRateChartRepository {
         rc.name,
         rc.milk_category,
         rc.pricing_type,
+        rc.axes_mode AS chart_axes_mode,
         rcv.id AS version_id,
         rcv.version_number,
+        rcv.axes_mode AS version_axes_mode,
         rcv.base_rate,
         rcv.base_fat,
         rcv.base_snf,
+        rcv.fat_min,
+        rcv.fat_max,
+        rcv.snf_min,
+        rcv.snf_max,
+        rcv.degree_min,
+        rcv.degree_max,
         rcv.formula_definition,
         rcv.effective_from
       FROM rate_charts rc
@@ -105,7 +113,7 @@ export class PostgresRateChartRepository implements IRateChartRepository {
     let cellsResult;
     try {
       cellsResult = await client.query(
-        `SELECT fat_percentage, snf_percentage, rate_per_unit 
+        `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit 
          FROM rate_chart_cells 
          WHERE rate_chart_version_id = $1`,
         [row.version_id]
@@ -120,7 +128,8 @@ export class PostgresRateChartRepository implements IRateChartRepository {
 
     const cells: RateMatrixCell[] = cellsResult.rows.map((c: any) => ({
       fat: Number(c.fat_percentage),
-      snf: Number(c.snf_percentage),
+      snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+      degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
       ratePerLiter: Number(c.rate_per_unit),
     }));
 
@@ -137,6 +146,10 @@ export class PostgresRateChartRepository implements IRateChartRepository {
       row.base_snf !== null && row.base_snf !== undefined && Number.isFinite(Number(row.base_snf))
         ? Number(row.base_snf)
         : undefined;
+    const parsedBaseDegree =
+      formula.baseDegree !== null && formula.baseDegree !== undefined && Number.isFinite(Number(formula.baseDegree))
+        ? Number(formula.baseDegree)
+        : undefined;
     const parsedFatFactor =
       formula.fatFactor !== null && formula.fatFactor !== undefined && Number.isFinite(Number(formula.fatFactor))
         ? Number(formula.fatFactor)
@@ -144,6 +157,10 @@ export class PostgresRateChartRepository implements IRateChartRepository {
     const parsedSnfFactor =
       formula.snfFactor !== null && formula.snfFactor !== undefined && Number.isFinite(Number(formula.snfFactor))
         ? Number(formula.snfFactor)
+        : undefined;
+    const parsedDegreeFactor =
+      formula.degreeFactor !== null && formula.degreeFactor !== undefined && Number.isFinite(Number(formula.degreeFactor))
+        ? Number(formula.degreeFactor)
         : undefined;
 
     if (cells.length === 0 && (!Number.isFinite(parsedBaseRate) || parsedBaseRate <= 0)) {
@@ -154,20 +171,43 @@ export class PostgresRateChartRepository implements IRateChartRepository {
       );
     }
 
+    const pricingType: RateChartProps['pricingType'] =
+      row.pricing_type === 'GRID' ||
+      row.pricing_type === 'TWO_AXIS_FORMULA' ||
+      row.pricing_type === 'TOTAL_SOLIDS_FORMULA' ||
+      row.pricing_type === 'FORMULA'
+        ? row.pricing_type
+        : 'FORMULA';
+
+    const axesMode =
+      row.version_axes_mode ||
+      row.chart_axes_mode ||
+      (formula.axesMode as RateChartProps['axesMode']) ||
+      undefined;
+
     const props: RateChartProps = {
       id: row.chart_id,
       organizationId: row.organization_id,
       centerId: row.center_id,
       name: row.name,
       milkCategory: row.milk_category,
-      pricingType: row.pricing_type === 'GRID' ? 'GRID' : 'FORMULA',
+      pricingType,
+      axesMode,
       version: row.version_number,
       versionId: row.version_id,
       baseRatePerLiter: Number.isFinite(parsedBaseRate) ? parsedBaseRate : 0,
       baseFat: parsedBaseFat,
       baseSnf: parsedBaseSnf,
+      baseDegree: parsedBaseDegree,
       fatFactor: parsedFatFactor,
       snfFactor: parsedSnfFactor,
+      degreeFactor: parsedDegreeFactor,
+      fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : null,
+      fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : null,
+      snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : null,
+      snfMax: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : null,
+      degreeMin: row.degree_min !== null && row.degree_min !== undefined ? Number(row.degree_min) : null,
+      degreeMax: row.degree_max !== null && row.degree_max !== undefined ? Number(row.degree_max) : null,
       cells,
       isActive: true,
       effectiveFrom: row.effective_from?.toISOString?.() || String(row.effective_from),

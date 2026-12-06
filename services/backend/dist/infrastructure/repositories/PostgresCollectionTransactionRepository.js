@@ -40,12 +40,16 @@ export class PostgresCollectionTransactionRepository {
             milkCategory: row.milk_category,
             weightLiters: Number(row.net_weight),
             fatPercentage: Number(row.fat_percentage),
-            snfPercentage: Number(row.snf_percentage),
+            snfPercentage: row.snf_percentage !== null && row.snf_percentage !== undefined ? Number(row.snf_percentage) : null,
             clrDensity: row.clr_density != null ? Number(row.clr_density) : null,
             temperatureC: row.temperature_c != null ? Number(row.temperature_c) : null,
             appliedRatePerLiter: Number(row.applied_rate_per_unit),
             rateChartVersion: row.rate_chart_version || 1,
             rateChartVersionId: row.rate_chart_version_id || null,
+            measurementConfigId: row.measurement_config_id || null,
+            measurementConfigVersion: row.measurement_config_version != null ? Number(row.measurement_config_version) : null,
+            pricingRule: row.pricing_rule || null,
+            appliedRateSnapshot: row.applied_rate_snapshot || null,
             totalAmount: Number(row.total_amount),
             identificationMethod: row.identification_method || 'MANUAL_SEARCH',
             syncStatus: 'SYNCED_CLOUD',
@@ -256,6 +260,7 @@ export class PostgresCollectionTransactionRepository {
           weight_source, fat_source, snf_source, clr_source, manual_override, override_reason,
           raw_scale_frame, raw_analyzer_frame, device_id, scale_device_id, analyzer_device_id,
           snf_formula_version, snf_formula_expression,
+          measurement_config_id, measurement_config_version, pricing_rule, applied_rate_snapshot,
           device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
@@ -265,7 +270,8 @@ export class PostgresCollectionTransactionRepository {
           $19, $20, $21, $22, $23, $24,
           $25, $26, $27, $28, $29,
           $30, $31,
-          COALESCE($32::timestamptz, NOW()), NOW(), COALESCE($32::timestamptz, NOW()), NOW()
+          $32, $33, $34, $35::jsonb,
+          COALESCE($36::timestamptz, NOW()), NOW(), COALESCE($36::timestamptz, NOW()), NOW()
         )
         ON CONFLICT (organization_id, idempotency_key) DO NOTHING;
       `;
@@ -301,6 +307,10 @@ export class PostgresCollectionTransactionRepository {
                 prov.analyzerDeviceId || null,
                 prov.snfFormulaVersion ?? null,
                 prov.snfFormulaExpression || null,
+                t.measurementConfigId || null,
+                t.measurementConfigVersion ?? null,
+                t.pricingRule || null,
+                t.appliedRateSnapshot ? JSON.stringify(t.appliedRateSnapshot) : null,
                 capturedAtIso,
             ]);
             // 4. Update kiosk_shift_sessions totals atomically within organization scope
@@ -529,6 +539,7 @@ export class PostgresCollectionTransactionRepository {
           weight_source, fat_source, snf_source, clr_source, manual_override, override_reason,
           raw_scale_frame, raw_analyzer_frame, device_id, scale_device_id, analyzer_device_id,
           snf_formula_version, snf_formula_expression,
+          measurement_config_id, measurement_config_version, pricing_rule, applied_rate_snapshot,
           device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
@@ -538,7 +549,8 @@ export class PostgresCollectionTransactionRepository {
           $19, $20, $21, $22, $23, $24,
           $25, $26, $27, $28, $29,
           $30, $31,
-          COALESCE($32::timestamptz, NOW()), NOW(), COALESCE($32::timestamptz, NOW()), NOW()
+          $32, $33, $34, $35::jsonb,
+          COALESCE($36::timestamptz, NOW()), NOW(), COALESCE($36::timestamptz, NOW()), NOW()
         )
         ON CONFLICT (organization_id, idempotency_key) DO NOTHING
         RETURNING id;
@@ -575,6 +587,10 @@ export class PostgresCollectionTransactionRepository {
                 prov.analyzerDeviceId || null,
                 prov.snfFormulaVersion ?? null,
                 prov.snfFormulaExpression || null,
+                t.measurementConfigId || null,
+                t.measurementConfigVersion ?? null,
+                t.pricingRule || null,
+                t.appliedRateSnapshot ? JSON.stringify(t.appliedRateSnapshot) : null,
                 capturedAtIso,
             ]);
             const wasInserted = Boolean(insertRes && insertRes.rows.length > 0 && insertRes.rows[0]?.id === t.id);

@@ -673,21 +673,92 @@ export const api = {
         meta: res.meta || { canSelfApprove: false, otherCheckersCount: 1 },
       }
     },
+    getCells: async (versionId: string) => {
+      return apiRequest<{
+        success: boolean
+        data: {
+          versionId: string
+          axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          milkCategory: 'COW' | 'BUFFALO'
+          cells: Array<{ fat: number; snf: number | null; degree: number | null; ratePerLiter: number }>
+        }
+      }>(`/rate-charts/versions/${encodeURIComponent(versionId)}/cells`)
+    },
+    extractOcr: async (params: {
+      fileBase64: string
+      mimeType: string
+      fileName?: string
+      milkCategory?: 'COW' | 'BUFFALO'
+      targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+      centerId?: string
+    }) => {
+      return apiRequest<{
+        success: boolean
+        data: {
+          provider: string
+          modelId: string
+          milkCategory: 'COW' | 'BUFFALO'
+          axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          warnings: string[]
+          cells: Array<{
+            id: string
+            fatPercentage: number | null
+            snfPercentage: number | null
+            degreePercentage: number | null
+            ratePerUnit: number | null
+            confidence: number | null
+            status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID'
+            reasons: string[]
+            rawText?: string | null
+          }>
+          summary: {
+            totalExtracted: number
+            validCount: number
+            uncertainCount: number
+            missingCount: number
+            invalidCount: number
+          }
+          requiresAdminReview: boolean
+          autoPublished: boolean
+        }
+      }>('/rate-charts/ocr-extract', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      })
+    },
     createDraftVersion: async (
       params: {
         title: string
         milkCategory: 'COW' | 'BUFFALO'
+        pricingMode?: 'MANUAL_MATRIX' | 'FORMULA' | 'VISION_OCR'
+        pricingType?: 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA'
+        axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
         baseRatePerLiter: number
+        baseFat?: number
+        baseSnf?: number | null
+        baseDegree?: number | null
         minFat: number
         maxFat: number
         fatStep: number
-        minSnf: number
-        maxSnf: number
-        snfStep: number
+        minSnf?: number | null
+        maxSnf?: number | null
+        snfStep?: number
+        minDegree?: number | null
+        maxDegree?: number | null
+        degreeStep?: number
         fatFactor?: number
         snfFactor?: number
+        degreeFactor?: number
         effectiveDate: string
         changeNotes: string
+        centerId?: string | null
+        cells?: Array<{
+          fatPercentage: number
+          snfPercentage?: number | null
+          degreePercentage?: number | null
+          ratePerUnit: number
+        }>
+        ocrSourceMetadata?: Record<string, any> | null
       },
       operatorName: string,
     ) => {
@@ -700,12 +771,19 @@ export const api = {
       versionId: string,
       params: {
         title?: string
+        axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
         baseRatePerLiter?: number
         baseFat?: number
-        baseSnf?: number
+        baseSnf?: number | null
         fatFactor?: number
         snfFactor?: number
         changeNotes?: string
+        cells?: Array<{
+          fatPercentage: number
+          snfPercentage?: number | null
+          degreePercentage?: number | null
+          ratePerUnit: number
+        }>
       }
     ) => {
       return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}`, {
@@ -731,11 +809,36 @@ export const api = {
         body: JSON.stringify({ operatorName }),
       })
     },
-    previewRate: async (params: { milkCategory: 'COW' | 'BUFFALO'; fat: number; snf: number; volume?: number }) => {
+    previewRate: async (params: {
+      milkCategory: 'COW' | 'BUFFALO'
+      fat: number
+      snf?: number | null
+      degreeValue?: number | null
+      volume?: number
+      centerId?: string | null
+    }) => {
       return apiRequest('/rate-charts/preview', {
         method: 'POST',
         body: JSON.stringify(params),
       })
+    },
+  },
+
+  measurementConfig: {
+    get: async (dairyId: string, centerId?: string | null) => {
+      const qs = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      return apiRequest<{ success: boolean; data: { activeConfig: any; history: any[] } }>(
+        `/dairies/${encodeURIComponent(dairyId)}/measurement-config${qs}`
+      )
+    },
+    update: async (dairyId: string, payload: Record<string, any>) => {
+      return apiRequest<{ success: boolean; data: any }>(
+        `/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      )
     },
   },
 
@@ -791,9 +894,14 @@ export const api = {
 
   // Billing
   billing: {
-    getBills: async (): Promise<DairyBill[]> => {
-      const res = await apiRequest<{ success: boolean; data: any[] }>('/bills')
+    getBills: async (includeItems = false): Promise<DairyBill[]> => {
+      const q = includeItems ? '?includeItems=true' : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bills${q}`)
       return Array.isArray(res.data) ? res.data.map((b) => normalizeDairyBill(b)) : []
+    },
+    getBillById: async (billId: string): Promise<DairyBill> => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bills/${encodeURIComponent(billId)}`)
+      return normalizeDairyBill(res?.data ?? res)
     },
     generateBill: async (
       customerId: string,
@@ -1245,6 +1353,34 @@ export const api = {
       }
       return res.data
     },
+    getPayableCustomers: async (): Promise<
+      Array<{
+        customerId: string
+        farmerCode: string
+        fullName: string
+        mobileNumber: string
+        centerId: string
+        payableBalance: number
+        bankVerificationStatus: string
+        openBills: Array<{
+          id: string
+          periodStart: string
+          periodEnd: string
+          netPayable: number
+          amountPaid: number
+          remainingPayable: number
+          paymentStatus: string
+        }>
+        openBillsCount: number
+      }>
+    > => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/payments/payable-customers')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getBatches: async (): Promise<any[]> => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/payments/batches')
+      return Array.isArray(res.data) ? res.data : []
+    },
     getOverview: async (centerId?: string): Promise<PaymentOverviewMetrics> => {
       const q = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
       const res = await apiRequest<{ success: boolean; data: PaymentOverviewMetrics }>(`/payments/overview${q}`)
@@ -1621,12 +1757,90 @@ export const api = {
       const q = params ? '?' + new URLSearchParams(params).toString() : ''
       return apiRequest<any>(`/reports/collections${q}`)
     },
+    getCollectionTrends: async (params?: { days?: number; fromDate?: string; toDate?: string; centerId?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.days) q.set('days', String(params.days))
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<{ success: boolean; data: import('@/types').CollectionTrendPoint[] }>(`/reports/collection-trends${qStr}`)
+    },
     getFeed: async (params?: Record<string, string>) => {
       const q = params ? '?' + new URLSearchParams(params).toString() : ''
       return apiRequest<any>(`/reports/feed${q}`)
     },
     getLedger: async () => {
       return apiRequest<any>('/reports/ledger')
+    },
+    getProfitLoss: async (params?: { fromDate?: string; toDate?: string; centerId?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<{ success: boolean; data: import('@/types').DairyProfitLossReport }>(`/reports/profit-loss${qStr}`)
+    },
+    getOperatingExpenses: async (params?: { fromDate?: string; toDate?: string; centerId?: string; category?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.category) q.set('category', params.category)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<{
+        success: boolean
+        summary: { count: number; totalOperatingExpenses: number }
+        data: import('@/types').DairyOperatingExpense[]
+      }>(`/reports/operating-expenses${qStr}`)
+    },
+    recordOperatingExpense: async (payload: {
+      expenseDate: string
+      category: string
+      description: string
+      amount: number
+      paymentMode: string
+      paymentReference?: string
+      centerId?: string | null
+      idempotencyKey?: string
+    }) => {
+      return apiRequest<{ success: boolean; data: import('@/types').DairyOperatingExpense }>('/reports/operating-expenses', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    downloadCsvExport: async (
+      type: 'collections' | 'profit-loss',
+      params?: { fromDate?: string; toDate?: string; shift?: string; milkCategory?: string; centerId?: string },
+    ): Promise<void> => {
+      const q = new URLSearchParams({ type, format: 'csv' })
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      const { token, dairyId } = getStoredAuth()
+      const baseUrl = getApiBaseUrl()
+      const res = await fetch(`${baseUrl}/reports/export?${q.toString()}`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(dairyId ? { 'x-dairy-tenant-id': dairyId } : {}),
+        },
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => null)
+        throw new Error(err?.error || `Export failed with status ${res.status}`)
+      }
+      const csvText = await res.text()
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `dfarm-${type}-${new Date().toISOString().slice(0, 10)}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
     },
     getExportUrl: (type: string, format: string = 'csv') => {
       const baseUrl = getApiBaseUrl()

@@ -25,6 +25,7 @@ export const MeasurementPanel: React.FC = () => {
     updateMeasurements,
     tareScale,
     snfFormula,
+    measurementConfig,
     collectionWorkflowState,
     activeAttempt,
   } = useHardware()
@@ -295,7 +296,8 @@ export const MeasurementPanel: React.FC = () => {
           max={16.0}
         />
 
-        {/* 3. SNF % */}
+        {/* 3. SNF % (rendered only if enabled in Dairy Measurement Config) */}
+        {measurementConfig.snfEnabled && (
         <ReadingCard
           orderNumber={3}
           label="SNF"
@@ -307,7 +309,7 @@ export const MeasurementPanel: React.FC = () => {
           hardwareConnected={measurements.analyzerConnected}
           status={
             measurements.snf === 0
-              ? 'warning'
+              ? (measurementConfig.snfRequired ? 'warning' : 'valid')
               : measurements.snf >= 6.0 && measurements.snf <= 12.0
               ? 'valid'
               : 'error'
@@ -316,7 +318,7 @@ export const MeasurementPanel: React.FC = () => {
             measurementProvenance.snfSource === 'DERIVED'
               ? 'Derived from CLR'
               : measurements.snf === 0
-              ? 'Enter or Derive'
+              ? (measurementConfig.snfRequired ? 'Enter or Derive' : 'Optional')
               : measurements.snf >= 6.0 && measurements.snf <= 12.0
               ? 'Within Bounds'
               : 'Out of Bounds'
@@ -338,11 +340,13 @@ export const MeasurementPanel: React.FC = () => {
             ) : undefined
           }
         />
+        )}
 
-        {/* 4. CLR / Density */}
+        {/* 4. CLR / Density (rendered only if enabled in Dairy Measurement Config or SNF derivation) */}
+        {(measurementConfig.degreeEnabled || (measurementConfig.snfEnabled && autoDeriveSnfFromClr)) && (
         <ReadingCard
-          orderNumber={4}
-          label="CLR / Density"
+          orderNumber={measurementConfig.snfEnabled ? 4 : 3}
+          label="Degree (CLR)"
           value={measurements.clrDensity}
           unit="CLR"
           decimals={1}
@@ -351,7 +355,7 @@ export const MeasurementPanel: React.FC = () => {
           hardwareConnected={measurements.analyzerConnected}
           status={
             measurements.clrDensity === null
-              ? 'valid'
+              ? (measurementConfig.degreeEnabled && measurementConfig.degreeRequired ? 'warning' : 'valid')
               : measurements.clrDensity >= snfFormula.minValidClr &&
                 measurements.clrDensity <= snfFormula.maxValidClr
               ? 'valid'
@@ -359,7 +363,7 @@ export const MeasurementPanel: React.FC = () => {
           }
           statusNote={
             measurements.clrDensity === null
-              ? 'Optional / Derive'
+              ? (measurementConfig.degreeEnabled && measurementConfig.degreeRequired ? 'Required CLR' : 'Optional / Derive')
               : measurementProvenance.clrSource === 'DERIVED'
               ? 'Derived from SNF'
               : 'Lactometer'
@@ -371,7 +375,7 @@ export const MeasurementPanel: React.FC = () => {
           max={45}
           allowEmpty={true}
           footerAction={
-            measurements.snf > 0 && measurements.fat > 0 ? (
+            measurementConfig.snfEnabled && measurements.snf > 0 && measurements.fat > 0 ? (
               <button
                 type="button"
                 onClick={handleDeriveClrNow}
@@ -382,6 +386,7 @@ export const MeasurementPanel: React.FC = () => {
             ) : undefined
           }
         />
+        )}
       </div>
 
       {/* Single-Line Compact Validation Status + SNF Formula Bar */}

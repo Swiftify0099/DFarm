@@ -67,7 +67,17 @@ export class UnionBankSubmissionService {
      * Dispatches or exports an approved payout batch to Union Bank of India.
      */
     static async submitBatch(params, auth) {
-        const { batchId, submissionType, fileFormat = 'UNION_BANK_BULK_NEFT_CSV', } = params;
+        const { batchId, fileFormat = 'UNION_BANK_BULK_NEFT_CSV', } = params;
+        const rawSubType = String(params.submissionType ||
+            params.submissionMode ||
+            (String(fileFormat).includes('CAPS') ? 'CAPS_PORTAL_EXPORT' : 'BULK_FILE_EXPORT'))
+            .trim()
+            .toUpperCase();
+        const submissionType = rawSubType === 'HOST_TO_HOST_API'
+            ? 'HOST_TO_HOST_API'
+            : rawSubType === 'CAPS_PORTAL_EXPORT' || String(fileFormat).includes('CAPS')
+                ? 'CAPS_PORTAL_EXPORT'
+                : 'BULK_FILE_EXPORT';
         if (!batchId || !batchId.trim()) {
             throw new BadRequestError('batchId is required for Union Bank submission', 'INVALID_BATCH_ID');
         }
@@ -107,6 +117,45 @@ export class UnionBankSubmissionService {
                     throw new ConflictError(`Bank submission '${sub.submission_reference}' has ambiguous TIMEOUT_UNKNOWN state. Run status inquiry before retrying.`, 'SUBMISSION_TIMEOUT_INQUIRY_REQUIRED');
                 }
                 if (['SUBMITTED_TO_BANK', 'ACKNOWLEDGED', 'PROCESSING', 'COMPLETED'].includes(sub.status)) {
+                    let replayFileContent = sub.file_content || undefined;
+                    if (!replayFileContent) {
+                        try {
+                            const itemsRes = await client.query(`SELECT bi.id AS item_id, bi.payout_id, bi.amount, bi.bank_ifsc, bi.beneficiary_reference, c.farmer_code, c.full_name, c.bank_account_number
+                 FROM payment_batch_items bi
+                 JOIN customers c ON c.id = bi.customer_id
+                 WHERE bi.batch_id = $1
+                 ORDER BY c.farmer_code ASC;`, [sub.batch_id]);
+                            const debitAcc = await resolveDairyAuthorizedDebitAccount(client, organizationId, params.debitAccountNumber);
+                            const tracker = createLegacyPlaintextTracker('UnionBankSubmissionService.replay');
+                            const replayItems = itemsRes.rows.map((r) => ({
+                                itemId: r.item_id,
+                                payoutId: r.payout_id,
+                                farmerCode: r.farmer_code,
+                                customerName: r.full_name,
+                                bankAccount: decryptStoredBankAccountFailClosed(r.bank_account_number, {
+                                    contextName: `Farmer ${r.farmer_code}`,
+                                    tracker,
+                                }).accountNumber,
+                                bankIfsc: r.bank_ifsc,
+                                amount: Number(r.amount),
+                                referenceNumber: r.beneficiary_reference || `REF-${batch.batch_number}-${r.farmer_code}`,
+                                narration: `Milk Payment ${batch.batch_number} - ${r.farmer_code}`,
+                            }));
+                            tracker.flushSummary(organizationId);
+                            if (replayItems.length > 0) {
+                                const regenerated = UnionBankFileGenerator.generateFile({
+                                    batchId: sub.batch_id,
+                                    batchNumber: batch.batch_number,
+                                    organizationId,
+                                    debitAccountNumber: debitAcc,
+                                    valueDate: (sub.submitted_at ? new Date(sub.submitted_at) : new Date()).toISOString().slice(0, 10),
+                                    items: replayItems,
+                                }, (sub.file_format || fileFormat));
+                                replayFileContent = regenerated.content;
+                            }
+                        }
+                        catch { }
+                    }
                     return {
                         mode: 'REPLAY',
                         result: {
@@ -118,6 +167,7 @@ export class UnionBankSubmissionService {
                             submissionType: sub.submission_type,
                             fileFormat: sub.file_format,
                             fileName: sub.file_name,
+                            fileContent: replayFileContent,
                             fileHashSha256: sub.file_hash_sha256,
                             totalRecords: Number(sub.total_records),
                             totalAmount: Number(sub.total_amount),
@@ -206,29 +256,59 @@ export class UnionBankSubmissionService {
             const isHostToHost = submissionType === 'HOST_TO_HOST_API';
             const initialSubmissionStatus = isHostToHost ? 'GENERATED' : 'SUBMITTED_TO_BANK';
             const initialBatchStatus = isHostToHost ? 'PROCESSING' : 'SUBMITTED_TO_BANK';
-            await client.query(`INSERT INTO bank_submissions (
-           id, organization_id, batch_id, bank_name, submission_type, file_format,
-           file_name, file_hash_sha256, file_checksum, total_records, total_amount,
-           submission_reference, idempotency_key, status, submitted_by, submitted_at, created_at, updated_at
-         ) VALUES (
-           $1, $2, $3, 'Union Bank of India', $4, $5,
-           $6, $7, $7, $8, $9,
-           $10, $11, $12, $13, NOW(), NOW(), NOW()
-         );`, [
-                submissionId,
-                organizationId,
-                batchId,
-                submissionType,
-                fileFormat,
-                generatedFile.fileName,
-                generatedFile.checksumSha256,
-                generatedFile.totalRecords,
-                generatedFile.totalAmount,
-                submissionRef,
-                stableIdempotencyKey,
-                initialSubmissionStatus,
-                auth.userId,
-            ]);
+            try {
+                await client.query(`INSERT INTO bank_submissions (
+             id, organization_id, batch_id, bank_name, submission_type, file_format,
+             file_name, file_content, file_hash_sha256, file_checksum, total_records, total_amount,
+             submission_reference, idempotency_key, status, submitted_by, submitted_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, 'Union Bank of India', $4, $5,
+             $6, $7, $8, $8, $9, $10,
+             $11, $12, $13, $14, NOW(), NOW(), NOW()
+           );`, [
+                    submissionId,
+                    organizationId,
+                    batchId,
+                    submissionType,
+                    fileFormat,
+                    generatedFile.fileName,
+                    generatedFile.content,
+                    generatedFile.checksumSha256,
+                    generatedFile.totalRecords,
+                    generatedFile.totalAmount,
+                    submissionRef,
+                    stableIdempotencyKey,
+                    initialSubmissionStatus,
+                    auth.userId,
+                ]);
+            }
+            catch (colErr) {
+                if (colErr?.code !== '42703')
+                    throw colErr;
+                await client.query(`INSERT INTO bank_submissions (
+             id, organization_id, batch_id, bank_name, submission_type, file_format,
+             file_name, file_hash_sha256, file_checksum, total_records, total_amount,
+             submission_reference, idempotency_key, status, submitted_by, submitted_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, 'Union Bank of India', $4, $5,
+             $6, $7, $7, $8, $9,
+             $10, $11, $12, $13, NOW(), NOW(), NOW()
+           );`, [
+                    submissionId,
+                    organizationId,
+                    batchId,
+                    submissionType,
+                    fileFormat,
+                    generatedFile.fileName,
+                    generatedFile.checksumSha256,
+                    generatedFile.totalRecords,
+                    generatedFile.totalAmount,
+                    submissionRef,
+                    stableIdempotencyKey,
+                    initialSubmissionStatus,
+                    auth.userId,
+                ]);
+            }
             await client.query(`UPDATE payment_batches
          SET status = $1,
              bank_submission_id = $2,

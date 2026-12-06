@@ -317,11 +317,15 @@ export interface CollectionTransaction {
   milkCategory: MilkCategory
   weightLiters: number
   fatPercentage: number
-  snfPercentage: number
+  snfPercentage: number | null
   clrDensity: number | null
   appliedRatePerLiter: number
   rateChartVersion: number
   rateChartVersionId?: string | null
+  measurementConfigId?: string | null
+  measurementConfigVersion?: number | null
+  pricingRule?: string | null
+  appliedRateSnapshot?: Record<string, unknown> | null
   totalAmount: number
   identificationMethod: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH'
   syncStatus: TransactionSyncStatus
@@ -467,33 +471,43 @@ export interface RateChartCacheItem {
   isOrganizationWide?: boolean
   milkCategory: MilkCategory
   pricingType?: 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA' | 'FORMULA'
+  axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
   version: number
   effectiveFrom: string
   effectiveTo?: string
   baseFat: number
   baseSnf: number
+  baseDegree?: number
   baseRate: number
   calculationFormula?: string
   ratePerFatUnit?: number
   ratePerSnfUnit?: number
   fatFactor?: number
   snfFactor?: number
+  degreeFactor?: number
   minFat?: number
   maxFat?: number
   minSnf?: number
   maxSnf?: number
+  minDegree?: number
+  maxDegree?: number
   gridMatrix?: Record<string, Record<string, number>>
-  cells?: Array<{ fat: number; snf: number; ratePerLiter: number }>
+  cells?: Array<{ fat: number; snf?: number | null; degree?: number | null; ratePerLiter: number }>
+  globalPolicySnapshot?: import('@dfarm/shared-types').AuthoritativeGlobalPolicyInput | null
   etag?: string
   updatedAt: string
 }
 
 export interface RateCalculationResult {
   ratePerLiter: number
+  totalAmount?: number
   version: number
   isValid: boolean
   error?: string
   rateChartId?: string
+  axesMode?: string
+  calculationRule?: string
+  snapshot?: Record<string, unknown> | null
 }
 
 // 9b. Storage Quota & Persistence Status

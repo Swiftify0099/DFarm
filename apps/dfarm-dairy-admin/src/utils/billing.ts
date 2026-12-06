@@ -73,17 +73,40 @@ export function normalizeDairyBill(raw: any, defaults: Partial<DairyBill> = {}):
   )
 
   const amountPaid = toFiniteNumber(
-    source.amountPaid ?? source.settledPayoutsAmount ?? source.settled_payouts_amount ?? defaults.amountPaid,
+    source.amountPaid ?? source.amount_paid ?? defaults.amountPaid,
     0,
   )
 
-  const outstandingBalance = toFiniteNumber(
-    source.outstandingBalance ??
+  const remainingPayable = toFiniteNumber(
+    source.remainingPayable ??
+      source.remaining_payable ??
+      source.outstandingBalance ??
       source.closingBalance ??
-      source.closing_balance ??
-      defaults.outstandingBalance,
-    netPayableAmount,
+      defaults.remainingPayable,
+    Math.max(0, netPayableAmount - amountPaid),
   )
+
+  const outstandingBalance = toFiniteNumber(
+    source.outstandingBalance ?? remainingPayable ?? defaults.outstandingBalance,
+    remainingPayable,
+  )
+
+  const billStatus = String(
+    source.billStatus ?? source.bill_status ?? defaults.billStatus ?? source.status ?? 'GENERATED',
+  )
+
+  const derivedPaymentStatus =
+    netPayableAmount <= 0
+      ? 'PAID'
+      : amountPaid >= netPayableAmount
+      ? 'PAID'
+      : amountPaid > 0
+      ? 'PARTIALLY_PAID'
+      : 'UNPAID'
+
+  const paymentStatus = String(
+    source.paymentStatus ?? source.payment_status ?? defaults.paymentStatus ?? derivedPaymentStatus,
+  ) as DairyBill['paymentStatus']
 
   const defaultCycle =
     periodStart && periodEnd ? `${periodStart} to ${periodEnd}` : 'Settlement Cycle'
@@ -111,12 +134,22 @@ export function normalizeDairyBill(raw: any, defaults: Partial<DairyBill> = {}):
     otherAdjustments,
     netPayableAmount,
     amountPaid,
+    remainingPayable,
     outstandingBalance,
-    status: String(source.status ?? source.billStatus ?? source.bill_status ?? defaults.status ?? 'GENERATED') as DairyBill['status'],
+    billStatus,
+    paymentStatus,
+    status: String(
+      paymentStatus === 'PAID'
+        ? 'PAID'
+        : source.status ?? billStatus ?? defaults.status ?? 'GENERATED',
+    ) as DairyBill['status'],
     generatedAt: String(source.generatedAt ?? source.createdAt ?? defaults.generatedAt ?? new Date().toISOString()),
     generatedBy: String(source.generatedBy ?? defaults.generatedBy ?? 'System'),
-    settledAt: source.settledAt ?? defaults.settledAt,
+    paidAt: source.paidAt ?? source.paid_at ?? null,
+    lastPaymentReference: source.lastPaymentReference ?? source.last_payment_reference ?? null,
+    settledAt: source.settledAt ?? source.paidAt ?? defaults.settledAt,
     notes: source.notes ?? defaults.notes,
+    items: Array.isArray(source.items) ? source.items : defaults.items,
   }
 }
 
@@ -125,6 +158,7 @@ export function normalizeDairyBill(raw: any, defaults: Partial<DairyBill> = {}):
  */
 export function getBillBadgeVariant(status: string): 'approved' | 'pending' | 'rejected' {
   switch (String(status || '').toUpperCase()) {
+    case 'PAID':
     case 'SETTLED':
     case 'APPROVED':
     case 'FINALIZED':
@@ -134,6 +168,7 @@ export function getBillBadgeVariant(status: string): 'approved' | 'pending' | 'r
     case 'GENERATING':
     case 'UNDER_REVIEW':
     case 'PARTIALLY_PAID':
+    case 'UNPAID':
       return 'pending'
     default:
       return 'rejected'

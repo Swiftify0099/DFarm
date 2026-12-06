@@ -6,6 +6,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -84,10 +85,22 @@ export default function BillsScreen() {
                       <Text style={styles.billNo}>Bill #{item.billNumber}</Text>
                     </View>
                   </View>
-                  <ClayBadge
-                    label={item.status}
-                    variant={item.status === 'DISBURSED' ? 'success' : 'pending'}
-                  />
+                  <View style={styles.badgeCol}>
+                    <ClayBadge
+                      label={item.billStatus || item.status}
+                      variant="neutral"
+                    />
+                    <ClayBadge
+                      label={item.paymentStatus}
+                      variant={
+                        item.paymentStatus === 'PAID'
+                          ? 'success'
+                          : item.paymentStatus === 'PARTIALLY_PAID'
+                          ? 'warning'
+                          : 'pending'
+                      }
+                    />
+                  </View>
                 </View>
 
                 <View style={styles.billGrid}>
@@ -111,7 +124,9 @@ export default function BillsScreen() {
 
                 <View style={styles.billFooter}>
                   <View>
-                    <Text style={styles.netLabel}>Net Direct Bank Payout</Text>
+                    <Text style={styles.netLabel}>
+                      Net Payable (Paid ₹{(item.amountPaid ?? 0).toFixed(2)} • Due ₹{(item.remainingPayable ?? item.netPayableAmount ?? 0).toFixed(2)})
+                    </Text>
                     <Text style={styles.netAmount}>
                       ₹{((item.netPayableAmount ?? 0)).toFixed(2)}
                     </Text>
@@ -136,14 +151,21 @@ export default function BillsScreen() {
           title="Billing Statement"
           subtitle={selectedBill.cycleLabel}
         >
-          <View style={styles.modalContent}>
+          <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
             <View style={styles.modalStatusRow}>
-              <ClayBadge
-                label={selectedBill.status}
-                variant={
-                  selectedBill.status === 'DISBURSED' ? 'success' : 'pending'
-                }
-              />
+              <View style={styles.badgeRow}>
+                <ClayBadge label={selectedBill.billStatus || selectedBill.status} variant="neutral" />
+                <ClayBadge
+                  label={selectedBill.paymentStatus}
+                  variant={
+                    selectedBill.paymentStatus === 'PAID'
+                      ? 'success'
+                      : selectedBill.paymentStatus === 'PARTIALLY_PAID'
+                      ? 'warning'
+                      : 'pending'
+                  }
+                />
+              </View>
               <Text style={styles.billIdText}>Invoice #{selectedBill.billNumber}</Text>
             </View>
 
@@ -178,19 +200,51 @@ export default function BillsScreen() {
                   -₹{((selectedBill.otherDeductions ?? 0)).toFixed(2)}
                 </Text>
               </View>
+              <View style={styles.row}>
+                <Text style={styles.rowLabel}>Amount Paid to Date</Text>
+                <Text style={styles.paidVal}>
+                  ₹{((selectedBill.amountPaid ?? 0)).toFixed(2)}
+                </Text>
+              </View>
               <View style={[styles.row, styles.netRow]}>
-                <Text style={styles.netRowLabel}>Net Paid to Bank</Text>
+                <Text style={styles.netRowLabel}>Remaining Payable Balance</Text>
                 <Text style={styles.netRowVal}>
-                  ₹{((selectedBill.netPayableAmount ?? 0)).toFixed(2)}
+                  ₹{((selectedBill.remainingPayable ?? selectedBill.netPayableAmount ?? 0)).toFixed(2)}
                 </Text>
               </View>
             </View>
+
+            {Array.isArray(selectedBill.items) && selectedBill.items.length > 0 && (
+              <View style={styles.itemsSection}>
+                <Text style={styles.itemsTitle}>
+                  Date-Wise Statement ({selectedBill.items.length} entries)
+                </Text>
+                {selectedBill.items.map((line) => (
+                  <View key={line.id} style={styles.lineItemRow}>
+                    <View style={styles.lineItemLeft}>
+                      <Text style={styles.lineItemDate}>
+                        {line.itemDate}{line.shiftType ? ` (${line.shiftType.slice(0, 1)})` : ''}
+                      </Text>
+                      <Text style={styles.lineItemMeta}>
+                        {line.itemType === 'MILK_COLLECTION'
+                          ? `${line.milkCategory || 'MILK'} • ${line.quantity.toFixed(1)} ${line.measurementUnit} • Fat ${line.fatPercentage ?? '—'}% / SNF ${line.snfPercentage ?? '—'}% @ ₹${(line.ratePerUnit ?? 0).toFixed(2)}`
+                          : line.description || line.itemType.replace(/_/g, ' ')}
+                      </Text>
+                    </View>
+                    <Text style={line.direction === 'DEBIT' ? styles.lineAmtDebit : styles.lineAmtCredit}>
+                      {line.direction === 'DEBIT' ? '-' : '+'}₹{line.amount.toFixed(2)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
 
             {selectedBill.disbursedDate && (
               <View style={styles.disbursalBox}>
                 <Text style={styles.disbursalTitle}>Bank Settlement Details:</Text>
                 <Text style={styles.disbursalDate}>
-                  Disbursed directly via NEFT/UPI on {selectedBill.disbursedDate}
+                  Paid via {selectedBill.paymentMode || 'NEFT/UPI'} on {selectedBill.disbursedDate}
+                  {selectedBill.lastPaymentReference ? ` (Ref: ${selectedBill.lastPaymentReference})` : ''}
                 </Text>
               </View>
             )}
@@ -202,7 +256,7 @@ export default function BillsScreen() {
               size="md"
               style={styles.closeBtn}
             />
-          </View>
+          </ScrollView>
         </ClayModal>
       )}
     </SafeAreaView>
@@ -293,9 +347,70 @@ const styles = StyleSheet.create({
     color: '#2E7D32',
     fontWeight: '700',
   },
+  modalScroll: {
+    maxHeight: 520,
+  },
   modalContent: {
     paddingTop: 4,
     gap: 14,
+  },
+  badgeCol: {
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  badgeRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  paidVal: {
+    ...DFARM_TYPOGRAPHY.bodyMd,
+    fontWeight: '700',
+    color: '#2E7D32',
+  },
+  itemsSection: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: DFARM_RADIUS.md,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    padding: 12,
+    gap: 8,
+  },
+  itemsTitle: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '800',
+    color: DFARM_COLORS.primaryText,
+  },
+  lineItemRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: DFARM_COLORS.border,
+    paddingTop: 6,
+    gap: 8,
+  },
+  lineItemLeft: {
+    flex: 1,
+  },
+  lineItemDate: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.primaryText,
+  },
+  lineItemMeta: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11,
+    color: DFARM_COLORS.secondaryText,
+  },
+  lineAmtCredit: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: '#2E7D32',
+  },
+  lineAmtDebit: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: '#D32F2F',
   },
   modalStatusRow: {
     flexDirection: 'row',

@@ -25,8 +25,69 @@ export const DairyProfilePage: React.FC = () => {
   const { user, amcEntitlement, timezone, refreshSession, setLiveAmcEntitlement } = useAuth()
   const dairyId = user?.dairyId || ''
 
-  const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES'>('PROFILE')
+  const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES' | 'MEASUREMENTS'>('PROFILE')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [mcDraft, setMcDraft] = useState<{
+    fatEnabled: boolean
+    fatRequired: boolean
+    fatUsedForRate: boolean
+    snfEnabled: boolean
+    snfRequired: boolean
+    snfUsedForRate: boolean
+    degreeEnabled: boolean
+    degreeRequired: boolean
+    degreeUsedForRate: boolean
+    morningShiftStartHour: number
+    morningShiftEndHour: number
+  } | null>(null)
+
+  const { data: measurementResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', dairyId],
+    enabled: Boolean(dairyId),
+    queryFn: () => api.measurementConfig.get(dairyId),
+  })
+
+  const activeMc = mcDraft || measurementResp?.data?.activeConfig || {
+    fatEnabled: true,
+    fatRequired: true,
+    fatUsedForRate: true,
+    snfEnabled: true,
+    snfRequired: true,
+    snfUsedForRate: true,
+    degreeEnabled: false,
+    degreeRequired: false,
+    degreeUsedForRate: false,
+    morningShiftStartHour: 5,
+    morningShiftEndHour: 14,
+  }
+
+  const updateMeasurementMutation = useMutation({
+    mutationFn: () => {
+      if (!dairyId) throw new Error('Dairy ID required')
+      return api.measurementConfig.update(dairyId, {
+        fatEnabled: activeMc.fatEnabled,
+        fatRequired: activeMc.fatRequired,
+        fatUsedForRate: activeMc.fatUsedForRate,
+        snfEnabled: activeMc.snfEnabled,
+        snfRequired: activeMc.snfRequired,
+        snfUsedForRate: activeMc.snfUsedForRate,
+        degreeEnabled: activeMc.degreeEnabled,
+        degreeRequired: activeMc.degreeRequired,
+        degreeUsedForRate: activeMc.degreeUsedForRate,
+        morningShiftStartHour: Number(activeMc.morningShiftStartHour),
+        morningShiftEndHour: Number(activeMc.morningShiftEndHour),
+      })
+    },
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig', dairyId] })
+      setMcDraft(null)
+      setNotice({
+        type: 'success',
+        message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (Axes: ${res.data?.pricingAxesMode || ''}).`,
+      })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed updating measurement configuration' }),
+  })
 
   const { data: liveProfile } = useQuery({
     queryKey: ['dairyProfileConfig', dairyId],
@@ -179,6 +240,9 @@ export const DairyProfilePage: React.FC = () => {
           </ClayButton>
           <ClayButton variant={activeTab === 'SALES_RATES' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('SALES_RATES')} leftIcon={<DollarSign size={14} />}>
             Dairy Sales Rates
+          </ClayButton>
+          <ClayButton variant={activeTab === 'MEASUREMENTS' ? 'primary' : 'secondary'} size="sm" onClick={() => setActiveTab('MEASUREMENTS')} leftIcon={<Sliders size={14} />}>
+            Measurement &amp; Shifts
           </ClayButton>
         </div>
       </div>
@@ -386,6 +450,104 @@ export const DairyProfilePage: React.FC = () => {
                     <span className="font-mono font-black text-sm text-[#FF6A00]">₹{Number(sr.ratePerLiter).toFixed(2)}/L</span>
                     {sr.isActive && <ClayBadge variant="approved" className="ml-2">ACTIVE</ClayBadge>}
                   </div>
+                </div>
+              ))}
+            </div>
+          </ClayCard>
+        </div>
+      )}
+
+      {activeTab === 'MEASUREMENTS' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <ClayCard className="md:col-span-2 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-[#F1E7E0]">
+              <div>
+                <h3 className="text-sm font-bold text-[#211B18]">Collection Measurement, Rate Matching &amp; Shift Windows</h3>
+                <p className="text-[11px] text-[#817A75]">
+                  Degree uses CLR Lactometer Degrees (never substituted for Specific Gravity). Changes create a new immutable config version.
+                </p>
+              </div>
+              <ClayBadge variant="approved">v{measurementResp?.data?.activeConfig?.versionNumber || 1}</ClayBadge>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
+                <strong className="block text-[#211B18]">Fat %</strong>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatEnabled} disabled /> Enabled</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatRequired} disabled /> Required</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatUsedForRate} disabled /> Used for Rate</label>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
+                <strong className="block text-[#211B18]">SNF %</strong>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfEnabled: e.target.checked, snfRequired: e.target.checked ? activeMc.snfRequired : false, snfUsedForRate: e.target.checked ? activeMc.snfUsedForRate : false })} /> Enabled
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.snfRequired} disabled={!activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfRequired: e.target.checked })} /> Required
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.snfUsedForRate} disabled={!activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfUsedForRate: e.target.checked })} /> Used for Rate
+                </label>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
+                <strong className="block text-[#211B18]">Degree (CLR)</strong>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? activeMc.degreeRequired : false, degreeUsedForRate: e.target.checked ? activeMc.degreeUsedForRate : false })} /> Enabled
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.degreeRequired} disabled={!activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeRequired: e.target.checked })} /> Required
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={activeMc.degreeUsedForRate} disabled={!activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeUsedForRate: e.target.checked })} /> Used for Rate
+                </label>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <ClayInput
+                label="Morning Shift Start Hour (0–22)"
+                type="number"
+                min={0}
+                max={22}
+                value={activeMc.morningShiftStartHour}
+                onChange={(e) => setMcDraft({ ...activeMc, morningShiftStartHour: Number(e.target.value) })}
+              />
+              <ClayInput
+                label="Evening Shift Cutover Hour (1–23)"
+                type="number"
+                min={1}
+                max={23}
+                value={activeMc.morningShiftEndHour}
+                onChange={(e) => setMcDraft({ ...activeMc, morningShiftEndHour: Number(e.target.value) })}
+              />
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <ClayButton
+                type="button"
+                variant="primary"
+                size="md"
+                isLoading={updateMeasurementMutation.isPending}
+                onClick={() => updateMeasurementMutation.mutate()}
+                leftIcon={<Save size={15} />}
+              >
+                Save Versioned Configuration
+              </ClayButton>
+            </div>
+          </ClayCard>
+
+          <ClayCard className="space-y-3">
+            <h3 className="text-sm font-bold text-[#211B18] pb-2 border-b border-[#F1E7E0]">Configuration History</h3>
+            <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+              {(measurementResp?.data?.history || []).map((h: any, idx: number) => (
+                <div key={h.id || idx} className="p-2.5 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0]">
+                  <div className="flex items-center justify-between font-bold">
+                    <span>v{h.versionNumber} • {h.pricingAxesMode}</span>
+                    {h.isActive && <ClayBadge variant="approved">ACTIVE</ClayBadge>}
+                  </div>
+                  <p className="text-[11px] text-[#817A75]">
+                    SNF: {h.snfEnabled ? (h.snfRequired ? 'Req' : 'Opt') : 'Off'} • CLR: {h.degreeEnabled ? (h.degreeRequired ? 'Req' : 'Opt') : 'Off'} • Shift: {h.morningShiftStartHour}:00–{h.morningShiftEndHour}:00
+                  </p>
                 </div>
               ))}
             </div>

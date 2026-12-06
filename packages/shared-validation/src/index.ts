@@ -681,19 +681,23 @@ export const CreateRateVersionSchema = z.object({
 });
 
 export const RateMatrixCellSchema = z.object({
-  fatPercentage: z.number().refine(val => Math.round(val * 10) === val * 10, {
+  fatPercentage: z.number().refine(val => Math.round(val * 10) === Math.round(val * 100) / 10, {
     message: 'Fat percentage must have at most 1 decimal place (0.1 step)',
   }),
-  snfPercentage: z.number().refine(val => Math.round(val * 10) === val * 10, {
+  snfPercentage: z.number().refine(val => Math.round(val * 10) === Math.round(val * 100) / 10, {
     message: 'SNF percentage must have at most 1 decimal place (0.1 step)',
-  }),
+  }).nullable().optional(),
+  degreePercentage: z.number().refine(val => Math.round(val * 10) === Math.round(val * 100) / 10, {
+    message: 'Degree (CLR) must have at most 1 decimal place (0.1 step)',
+  }).nullable().optional(),
   ratePerUnit: z.number().positive('Rate per unit must be greater than 0').refine(
-    val => Math.round(val * 100) === val * 100,
+    val => Math.round(val * 100) === Math.round(val * 1000) / 10,
     { message: 'Rate per unit must have at most 2 decimal places' }
   ),
 });
 
 export const RateMatrixSubmissionSchema = z.object({
+  axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional().default('FAT_SNF'),
   cells: z.array(RateMatrixCellSchema).min(1, 'Matrix must contain at least 1 rate cell'),
 });
 
@@ -701,7 +705,8 @@ export const RateCalculationRequestSchema = z.object({
   centerId: z.string().uuid('Valid Center UUID required'),
   milkCategory: z.nativeEnum(MilkCategory),
   fat: z.number().min(1.5).max(15.0),
-  snf: z.number().min(5.0).max(13.0),
+  snf: z.number().min(5.0).max(13.0).nullable().optional(),
+  degree: z.number().min(15.0).max(45.0).nullable().optional(),
   netWeight: z.number().positive('Net weight must be positive').optional(),
   quantity: z.number().positive('Quantity must be positive').optional(),
   measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
@@ -717,58 +722,77 @@ export const RateCalculationRequestSchema = z.object({
 
 export const RatePreviewCalculationSchema = z.object({
   fat: z.number().min(1.5).max(15.0),
-  snf: z.number().min(5.0).max(13.0),
+  snf: z.number().min(5.0).max(13.0).nullable().optional(),
+  degree: z.number().min(15.0).max(45.0).nullable().optional(),
   netWeight: z.number().positive('Net weight must be positive'),
   measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
 });
 
 /**
  * Validates a rate matrix for duplicates, decimal precision, valid step, and range integrity.
+ * Supports FAT_ONLY, FAT_SNF, and FAT_SNF_DEGREE axes modes.
  */
 export function validateRateMatrix(
-  cells: Array<{ fatPercentage: number; snfPercentage: number; ratePerUnit: number }>,
-  category: MilkCategory
+  cells: Array<{ fatPercentage: number; snfPercentage?: number | null; degreePercentage?: number | null; ratePerUnit: number }>,
+  category: MilkCategory,
+  axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' = 'FAT_SNF'
 ): {
   isValid: boolean;
   totalCells: number;
-  duplicateCells: Array<{ fat: number; snf: number }>;
+  duplicateCells: Array<{ fat: number; snf: number | null; degree: number | null }>;
   errors: string[];
 } {
   const errors: string[] = [];
   const seen = new Set<string>();
-  const duplicateCells: Array<{ fat: number; snf: number }> = [];
+  const duplicateCells: Array<{ fat: number; snf: number | null; degree: number | null }> = [];
 
-  const fatBounds = category === MilkCategory.COW ? { min: 2.8, max: 6.0 } : { min: 5.0, max: 12.0 };
-  const snfBounds = category === MilkCategory.COW ? { min: 7.8, max: 10.2 } : { min: 8.2, max: 11.5 };
+  const fatBounds = category === MilkCategory.COW ? { min: 2.0, max: 8.5 } : { min: 4.0, max: 15.0 };
+  const snfBounds = category === MilkCategory.COW ? { min: 7.0, max: 11.0 } : { min: 7.5, max: 12.5 };
+  const degreeBounds = { min: 15.0, max: 45.0 };
 
   for (const cell of cells) {
     const roundedFat = Math.round(cell.fatPercentage * 10) / 10;
-    const roundedSnf = Math.round(cell.snfPercentage * 10) / 10;
+    const hasSnf = cell.snfPercentage !== null && cell.snfPercentage !== undefined;
+    const roundedSnf = hasSnf ? Math.round(cell.snfPercentage! * 10) / 10 : null;
+    const hasDeg = cell.degreePercentage !== null && cell.degreePercentage !== undefined;
+    const roundedDeg = hasDeg ? Math.round(cell.degreePercentage! * 10) / 10 : null;
 
-    // Check bounds for milk category
-    if (roundedFat < fatBounds.min || roundedFat > fatBounds.max) {
+    if (!Number.isFinite(cell.fatPercentage) || roundedFat < fatBounds.min || roundedFat > fatBounds.max) {
       errors.push(`Fat ${roundedFat}% is out of bounds for ${category} (allowed: ${fatBounds.min}-${fatBounds.max}%)`);
     }
-    if (roundedSnf < snfBounds.min || roundedSnf > snfBounds.max) {
-      errors.push(`SNF ${roundedSnf}% is out of bounds for ${category} (allowed: ${snfBounds.min}-${snfBounds.max}%)`);
+
+    if (axesMode === 'FAT_ONLY') {
+      if (hasSnf) {
+        errors.push(`FAT_ONLY rate matrix must not specify SNF values (found SNF=${roundedSnf} at Fat=${roundedFat}).`);
+      }
+      if (hasDeg) {
+        errors.push(`FAT_ONLY rate matrix must not specify Degree values (found Degree=${roundedDeg} at Fat=${roundedFat}).`);
+      }
+    } else {
+      if (!hasSnf || roundedSnf === null || !Number.isFinite(cell.snfPercentage!)) {
+        errors.push(`SNF % is required for ${axesMode} rate matrix at Fat=${roundedFat}%.`);
+      } else if (roundedSnf < snfBounds.min || roundedSnf > snfBounds.max) {
+        errors.push(`SNF ${roundedSnf}% is out of bounds for ${category} (allowed: ${snfBounds.min}-${snfBounds.max}%)`);
+      }
+      if (axesMode === 'FAT_SNF_DEGREE') {
+        if (!hasDeg || roundedDeg === null || !Number.isFinite(cell.degreePercentage!)) {
+          errors.push(`Degree (CLR) is required for FAT_SNF_DEGREE rate matrix at Fat=${roundedFat}%, SNF=${roundedSnf}%.`);
+        } else if (roundedDeg < degreeBounds.min || roundedDeg > degreeBounds.max) {
+          errors.push(`Degree (CLR) ${roundedDeg} is out of bounds (allowed: ${degreeBounds.min}-${degreeBounds.max}).`);
+        }
+      } else if (hasDeg) {
+        errors.push(`FAT_SNF rate matrix must not specify Degree values (found Degree=${roundedDeg} at Fat=${roundedFat}, SNF=${roundedSnf}).`);
+      }
     }
 
-    // Check step precision
-    if (Math.round(cell.fatPercentage * 10) !== cell.fatPercentage * 10) {
-      errors.push(`Fat ${cell.fatPercentage} has invalid decimal precision (must be 1 decimal)`);
-    }
-    if (Math.round(cell.snfPercentage * 10) !== cell.snfPercentage * 10) {
-      errors.push(`SNF ${cell.snfPercentage} has invalid decimal precision (must be 1 decimal)`);
-    }
-    if (cell.ratePerUnit <= 0) {
-      errors.push(`Rate ${cell.ratePerUnit} at Fat: ${roundedFat}, SNF: ${roundedSnf} must be positive`);
+    if (!Number.isFinite(cell.ratePerUnit) || cell.ratePerUnit <= 0) {
+      errors.push(`Rate ${cell.ratePerUnit} at Fat: ${roundedFat}${roundedSnf !== null ? `, SNF: ${roundedSnf}` : ''} must be positive`);
     }
 
-    // Check duplicate key
-    const key = `${roundedFat.toFixed(1)}_${roundedSnf.toFixed(1)}`;
+    const key = `${roundedFat.toFixed(1)}_${roundedSnf !== null ? roundedSnf.toFixed(1) : 'NA'}_${roundedDeg !== null ? roundedDeg.toFixed(1) : 'NA'}`;
     if (seen.has(key)) {
-      duplicateCells.push({ fat: roundedFat, snf: roundedSnf });
-      errors.push(`Duplicate cell detected at Fat: ${roundedFat}%, SNF: ${roundedSnf}%`);
+      duplicateCells.push({ fat: roundedFat, snf: roundedSnf, degree: roundedDeg });
+      errors.push(`Duplicate cell detected at Fat: ${roundedFat}%${roundedSnf !== null ? `, SNF: ${roundedSnf}%` : ''}${roundedDeg !== null ? `, Degree: ${roundedDeg}` : ''}`);
     } else {
       seen.add(key);
     }
@@ -781,6 +805,29 @@ export function validateRateMatrix(
     errors,
   };
 }
+
+export const DairyMeasurementConfigSchema = z.object({
+  centerId: z.string().uuid().optional().nullable(),
+  fatEnabled: z.boolean().default(true),
+  fatRequired: z.boolean().default(true),
+  fatUsedForRate: z.boolean().default(true),
+  snfEnabled: z.boolean().default(true),
+  snfRequired: z.boolean().default(true),
+  snfUsedForRate: z.boolean().default(true),
+  degreeEnabled: z.boolean().default(false),
+  degreeRequired: z.boolean().default(false),
+  degreeUsedForRate: z.boolean().default(false),
+  degreeFieldMeaning: z.literal('CLR_LACTOMETER_DEGREE').default('CLR_LACTOMETER_DEGREE'),
+  degreeUnit: z.literal('CLR').default('CLR'),
+  morningShiftStartHour: z.number().int().min(0).max(23).default(4),
+  morningShiftEndHour: z.number().int().min(1).max(24).default(15),
+  fatMin: z.number().min(1.0).max(15.0).nullable().optional(),
+  fatMax: z.number().min(1.0).max(15.0).nullable().optional(),
+  snfMin: z.number().min(4.0).max(15.0).nullable().optional(),
+  snfMax: z.number().min(4.0).max(15.0).nullable().optional(),
+  degreeMin: z.number().min(10.0).max(50.0).nullable().optional(),
+  degreeMax: z.number().min(10.0).max(50.0).nullable().optional(),
+});
 
 // ==============================================================================
 // PHASE 16: EMPLOYEE MANAGEMENT, ATTENDANCE & PAYROLL SCHEMAS

@@ -12,7 +12,7 @@ export function useBills() {
   const billsQuery = useQuery({
     queryKey: ['bills', 'list', session?.dairyId, session?.customerId],
     queryFn: async (): Promise<BillStatement[]> => {
-      const response = await apiClient.get<any>('/bills');
+      const response = await apiClient.get<any>('/bills?includeItems=true');
       const list = Array.isArray(response.data)
         ? response.data
         : Array.isArray(response.data?.data)

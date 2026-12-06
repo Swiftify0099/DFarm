@@ -1,20 +1,55 @@
-import React, { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import React, { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import {
-  ClayCard,
-  ClayButton,
+  ClayAlert,
   ClayBadge,
-  ClaySelect,
+  ClayButton,
+  ClayCard,
   ClayInput,
+  ClaySelect,
   ClayTable,
-  Column,
 } from '@/components/ui'
-import { BarChart3, Download, Printer, Filter, Calendar, FileText, CheckCircle2 } from 'lucide-react'
+import { BarChart3, CheckCircle2, Download, PlusCircle, Printer } from 'lucide-react'
+
+const EXPENSE_CATEGORIES = [
+  { label: 'Electricity / Power', value: 'ELECTRICITY' },
+  { label: 'Rent / Facility', value: 'RENT' },
+  { label: 'Salary & Wages', value: 'SALARY_WAGES' },
+  { label: 'Chiller / Machine Maintenance', value: 'MAINTENANCE' },
+  { label: 'Milk Transport', value: 'TRANSPORT' },
+  { label: 'Packaging & Cans', value: 'PACKAGING' },
+  { label: 'Testing Chemicals / Lab', value: 'CHEMICALS_LAB' },
+  { label: 'Other Operating Expense', value: 'OTHER' },
+]
+
+const EXPENSE_MODES = [
+  { label: 'Cash', value: 'CASH' },
+  { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
+  { label: 'UPI', value: 'UPI' },
+  { label: 'Cheque', value: 'CHEQUE' },
+  { label: 'Online', value: 'ONLINE' },
+]
 
 export const ReportsHub: React.FC = () => {
-  const [selectedReportId, setSelectedReportId] = useState('1')
-  const [dateFilter, setDateFilter] = useState('2026-11-15')
+  const queryClient = useQueryClient()
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const monthStartIso = useMemo(() => `${new Date().toISOString().slice(0, 7)}-01`, [])
+
+  const [selectedReportId, setSelectedReportId] = useState('18')
+  const [dateFilter, setDateFilter] = useState(todayIso)
+  const [fromDate, setFromDate] = useState(monthStartIso)
+  const [toDate, setToDate] = useState(todayIso)
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [isExporting, setIsExporting] = useState(false)
+
+  // Operating expense entry form
+  const [expDate, setExpDate] = useState(todayIso)
+  const [expCategory, setExpCategory] = useState('ELECTRICITY')
+  const [expMode, setExpMode] = useState('CASH')
+  const [expAmount, setExpAmount] = useState('')
+  const [expDescription, setExpDescription] = useState('')
+  const [expReference, setExpReference] = useState('')
 
   const { data: transactions = [] } = useQuery({
     queryKey: ['collectionTransactions'],
@@ -61,43 +96,262 @@ export const ReportsHub: React.FC = () => {
     queryFn: () => api.ledger.getEntries(),
   })
 
-  // 17 Approved Business Reports Catalog
+  const { data: pnlRes, isLoading: isPnlLoading } = useQuery({
+    queryKey: ['dairyProfitLoss', fromDate, toDate],
+    queryFn: () => api.reports.getProfitLoss({ fromDate, toDate }),
+  })
+  const pnl = pnlRes?.data
+
+  const { data: opExpRes, isLoading: isOpExpLoading } = useQuery({
+    queryKey: ['dairyOperatingExpenses', fromDate, toDate],
+    queryFn: () => api.reports.getOperatingExpenses({ fromDate, toDate }),
+  })
+  const operatingExpenses = opExpRes?.data || []
+
+  const recordExpenseMutation = useMutation({
+    mutationFn: () =>
+      api.reports.recordOperatingExpense({
+        expenseDate: expDate,
+        category: expCategory,
+        paymentMode: expMode,
+        amount: Number(expAmount),
+        description: expDescription.trim(),
+        paymentReference: expReference.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['dairyProfitLoss'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyOperatingExpenses'] })
+      setExpAmount('')
+      setExpDescription('')
+      setExpReference('')
+      setNotice({
+        type: 'success',
+        message: `Operating expense posted (${res.data.category}: ₹${res.data.amount.toFixed(2)}). P&L refreshed.`,
+      })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err?.message || 'Failed to record operating expense.' })
+    },
+  })
+
+  const handleDownloadCsv = async () => {
+    setIsExporting(true)
+    setNotice(null)
+    try {
+      const exportType = selectedReportId === '18' || selectedReportId === '19' ? 'profit-loss' : 'collections'
+      await api.reports.downloadCsvExport(exportType, { fromDate, toDate })
+      setNotice({ type: 'success', message: `Downloaded ${exportType} CSV report for ${fromDate} to ${toDate}.` })
+    } catch (err: any) {
+      setNotice({ type: 'danger', message: err?.message || 'Failed to download CSV export.' })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   const reportCatalog = [
+    { id: '18', name: '18. Dairy Profit & Loss Statement (P&L)', category: 'Finance' },
+    { id: '19', name: '19. Operating Expenses Register & Entry', category: 'Finance' },
     { id: '1', name: '1. Daily Milk Collection Report', category: 'Milk Intake' },
-    { id: '2', name: '2. Monthly Milk Collection Report', category: 'Milk Intake' },
+    { id: '2', name: '2. Date Range Milk Collection Report', category: 'Milk Intake' },
     { id: '3', name: '3. Customer-Wise Collection Report', category: 'Milk Intake' },
     { id: '4', name: '4. Cow Milk Collection Report', category: 'Milk Intake' },
     { id: '5', name: '5. Buffalo Milk Collection Report', category: 'Milk Intake' },
     { id: '6', name: '6. Fat Quality Analysis Report', category: 'Quality' },
-    { id: '7', name: '7. SNF Quality Analysis Report', category: 'Quality' },
-    { id: '8', name: '8. Collection Amount Report', category: 'Finance' },
-    { id: '9', name: '9. Customer Ledger Balance Report', category: 'Finance' },
+    { id: '7', name: '7. SNF & Degree Quality Analysis Report', category: 'Quality' },
+    { id: '8', name: '8. Collection Value & Rate Audit Report', category: 'Finance' },
+    { id: '9', name: '9. Customer Ledger Transactions Report', category: 'Finance' },
     { id: '10', name: '10. Monthly Bill Settlement Report', category: 'Finance' },
     { id: '11', name: '11. Pending Balance Report', category: 'Finance' },
     { id: '12', name: '12. Payment Disbursement Report', category: 'Finance' },
-    { id: '13', name: '13. Cattle Feed Sales Report', category: 'Inventory' },
-    { id: '14', name: '14. Feed Stock Balance Report', category: 'Inventory' },
+    { id: '13', name: '13. Cattle Feed Sales, COGS & Gross Profit', category: 'Inventory' },
+    { id: '14', name: '14. Feed Stock Balance & Valuation Report', category: 'Inventory' },
     { id: '15', name: '15. Shift Collection Session Report', category: 'Operations' },
     { id: '16', name: '16. Device Telemetry & Health Report', category: 'Hardware' },
     { id: '17', name: '17. Offline Synchronization Report', category: 'Hardware' },
   ]
 
-  // Render report content based on selected report ID
   const renderReportContent = () => {
     switch (selectedReportId) {
-      case '1': { // Daily Milk Collection
-        const dailyTxns = transactions.filter((t) => t.date === dateFilter)
-        const totalLiters = dailyTxns.reduce((sum, t) => sum + t.weightLiters, 0)
-        const totalAmount = dailyTxns.reduce((sum, t) => sum + t.totalAmount, 0)
+      case '18': {
+        if (isPnlLoading || !pnl) {
+          return <div className="p-8 text-center text-xs text-[#817A75]">Computing Dairy Profit &amp; Loss from authoritative ledgers...</div>
+        }
+        return (
+          <div className="space-y-4">
+            {!pnl.isComplete && (
+              <ClayAlert
+                type="warning"
+                message={`Partial P&L Notice (${pnl.completenessStatus}): ${pnl.incompleteReasons.join(' ')}`}
+              />
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-3.5 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75] block">Total Operating Revenue</span>
+                <span className="font-black text-lg text-[#211B18]">
+                  ₹{pnl.revenue.totalOperatingRevenue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-[#817A75] block mt-1">
+                  Milk Sales ₹{pnl.revenue.milkSalesRevenue.toFixed(2)} + Feed Net ₹{pnl.revenue.feedNetSalesRevenue.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="p-3.5 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
+                <span className="text-[#817A75] block">Direct Costs (Procurement + COGS)</span>
+                <span className="font-black text-lg text-[#211B18]">
+                  ₹{pnl.directCosts.totalDirectCosts.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-[#817A75] block mt-1">
+                  Milk ₹{pnl.directCosts.milkProcurementCost.toFixed(2)} + Feed WAC ₹{pnl.directCosts.feedCogs.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200">
+                <span className="text-amber-800 block">Operating Expenses</span>
+                <span className="font-black text-lg text-amber-950">
+                  ₹{pnl.operatingExpenses.totalOperatingExpenses.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-amber-800 block mt-1">
+                  {pnl.operatingExpenses.expenseCount} posted entries
+                </span>
+              </div>
+
+              <div className={`p-3.5 rounded-xl border ${pnl.netProfitLoss >= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                <span className="text-[#817A75] block">Net Operating Result ({pnl.completenessStatus})</span>
+                <span className={`font-black text-lg ${pnl.netProfitLoss >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
+                  ₹{pnl.netProfitLoss.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+                <span className="text-[10px] text-[#817A75] block mt-1">
+                  Gross Profit: ₹{pnl.grossProfit.toFixed(2)}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-4 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-[#817A75]">Farmer Payables Settled (Balance Sheet Cashflow — Excluded from P&amp;L Expenses):</span>
+                <span className="font-bold text-[#211B18]">₹{pnl.settlements.farmerPayoutsSettled.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#817A75]">Farmer Payouts In-Flight (Pending / Submitted / Approved):</span>
+                <span className="font-bold text-[#211B18]">₹{pnl.settlements.farmerPayoutsInFlight.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#817A75]">Current Farmer Ledger Payables Outstanding:</span>
+                <span className="font-bold text-[#FF6A00]">₹{pnl.settlements.farmerPayablesOutstanding.toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
+        )
+      }
+
+      case '19': {
+        return (
+          <div className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                recordExpenseMutation.mutate()
+              }}
+              className="p-4 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#211B18]">Record Dairy Operating Expense</h4>
+                <span className="text-[11px] font-bold text-[#FF6A00]">
+                  Period Total: ₹{(opExpRes?.summary?.totalOperatingExpenses ?? 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <ClayInput label="Expense Date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
+                <ClaySelect
+                  label="Category"
+                  options={EXPENSE_CATEGORIES}
+                  value={expCategory}
+                  onChange={(e) => setExpCategory(e.target.value as string)}
+                />
+                <ClaySelect
+                  label="Payment Mode"
+                  options={EXPENSE_MODES}
+                  value={expMode}
+                  onChange={(e) => setExpMode(e.target.value as string)}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <ClayInput
+                  label="Amount (₹)"
+                  type="number"
+                  step="0.01"
+                  min="1"
+                  placeholder="0.00"
+                  value={expAmount}
+                  onChange={(e) => setExpAmount(e.target.value)}
+                  required
+                />
+                <ClayInput
+                  label="Description"
+                  type="text"
+                  placeholder="Chiller electricity bill / diesel / wages"
+                  value={expDescription}
+                  onChange={(e) => setExpDescription(e.target.value)}
+                  required
+                />
+                <ClayInput
+                  label="Reference / Voucher #"
+                  type="text"
+                  placeholder="Optional receipt number"
+                  value={expReference}
+                  onChange={(e) => setExpReference(e.target.value)}
+                />
+              </div>
+              <div className="flex justify-end">
+                <ClayButton
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  isLoading={recordExpenseMutation.isPending}
+                  leftIcon={<PlusCircle size={14} />}
+                >
+                  Post Operating Expense
+                </ClayButton>
+              </div>
+            </form>
+
+            <ClayTable
+              columns={[
+                { key: 'expenseDate', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.expenseDate}</span> },
+                { key: 'category', header: 'Category', render: (r: any) => <ClayBadge variant="neutral">{r.category}</ClayBadge> },
+                { key: 'description', header: 'Description', render: (r: any) => <span className="text-xs font-medium text-[#211B18]">{r.description}</span> },
+                { key: 'paymentMode', header: 'Mode', render: (r: any) => <span className="text-xs text-[#817A75]">{r.paymentMode}</span> },
+                { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs text-red-700">₹{Number(r.amount).toFixed(2)}</span> },
+              ]}
+              data={operatingExpenses}
+              keyExtractor={(r: any) => r.id}
+              isLoading={isOpExpLoading}
+              emptyMessage="No operating expenses posted in this date range"
+            />
+          </div>
+        )
+      }
+
+      case '1':
+      case '2': {
+        const filteredTxns =
+          selectedReportId === '1'
+            ? transactions.filter((t) => t.date === dateFilter)
+            : transactions.filter((t) => (!fromDate || t.date >= fromDate) && (!toDate || t.date <= toDate))
+        const totalLiters = filteredTxns.reduce((sum, t) => sum + t.weightLiters, 0)
+        const totalAmount = filteredTxns.reduce((sum, t) => sum + t.totalAmount, 0)
         return (
           <div className="space-y-4">
             <div className="p-4 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] flex items-center justify-between text-xs">
               <div>
-                <span className="text-[#817A75]">Total Volume on {dateFilter}:</span>
+                <span className="text-[#817A75]">
+                  {selectedReportId === '1' ? `Total Volume on ${dateFilter}:` : `Total Volume (${fromDate} to ${toDate}):`}
+                </span>
                 <p className="font-extrabold text-lg text-[#211B18] mt-0.5">{totalLiters.toFixed(1)} L</p>
               </div>
               <div className="text-right">
-                <span className="text-[#817A75]">Total Milk Payout Due:</span>
+                <span className="text-[#817A75]">Total Milk Procurement Value:</span>
                 <p className="font-extrabold text-lg text-[#FF6A00] mt-0.5">₹{totalAmount.toFixed(2)}</p>
               </div>
             </div>
@@ -105,29 +359,67 @@ export const ReportsHub: React.FC = () => {
               columns={[
                 { key: 'transactionId', header: 'Txn ID', render: (r: any) => <span className="font-mono text-xs">{r.transactionId}</span> },
                 { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
-                { key: 'shift', header: 'Shift', render: (r: any) => <span>{r.shift}</span> },
+                { key: 'date', header: 'Date / Shift', render: (r: any) => <span className="text-xs">{r.date} ({r.shift})</span> },
                 { key: 'milkCategory', header: 'Type', render: (r: any) => <span>{r.milkCategory}</span> },
                 { key: 'weightLiters', header: 'Quantity', render: (r: any) => <span className="font-bold">{r.weightLiters.toFixed(1)} L</span> },
                 { key: 'fatPercentage', header: 'Fat %', render: (r: any) => <span>{r.fatPercentage}%</span> },
-                { key: 'snfPercentage', header: 'SNF %', render: (r: any) => <span>{r.snfPercentage}%</span> },
+                { key: 'snfPercentage', header: 'SNF %', render: (r: any) => <span>{r.snfPercentage != null ? `${r.snfPercentage}%` : '—'}</span> },
                 { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
               ]}
-              data={dailyTxns}
+              data={filteredTxns}
               keyExtractor={(r: any) => r.id}
-              emptyMessage="No collections recorded on this date"
+              emptyMessage="No collections recorded in selected window"
             />
           </div>
         )
       }
 
-      case '4': { // Cow Milk Collection
-        const cowTxns = transactions.filter((t) => t.milkCategory === 'COW')
-        const liters = cowTxns.reduce((sum, t) => sum + t.weightLiters, 0)
+      case '3': {
+        const grouped = Object.values(
+          transactions.reduce<Record<string, any>>((acc, t) => {
+            const key = t.customerId || t.customerCode
+            if (!acc[key]) {
+              acc[key] = {
+                id: key,
+                customerCode: t.customerCode,
+                customerName: t.customerName,
+                count: 0,
+                liters: 0,
+                amount: 0,
+              }
+            }
+            acc[key].count += 1
+            acc[key].liters += Number(t.weightLiters || 0)
+            acc[key].amount += Number(t.totalAmount || 0)
+            return acc
+          }, {}),
+        )
+        return (
+          <ClayTable
+            columns={[
+              { key: 'customerCode', header: 'Code', render: (r: any) => <span className="font-mono font-bold text-xs">{r.customerCode}</span> },
+              { key: 'customerName', header: 'Farmer Name', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
+              { key: 'count', header: 'Deliveries', render: (r: any) => <span className="text-xs">{r.count}</span> },
+              { key: 'liters', header: 'Total Volume', render: (r: any) => <span className="font-bold text-xs">{r.liters.toFixed(1)} L</span> },
+              { key: 'amount', header: 'Total Value', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{r.amount.toFixed(2)}</span> },
+            ]}
+            data={grouped}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No customer deliveries found"
+          />
+        )
+      }
+
+      case '4':
+      case '5': {
+        const category = selectedReportId === '4' ? 'COW' : 'BUFFALO'
+        const catTxns = transactions.filter((t) => t.milkCategory === category)
+        const liters = catTxns.reduce((sum, t) => sum + t.weightLiters, 0)
         return (
           <div className="space-y-4">
             <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] text-xs">
-              <span className="font-bold text-[#FF6A00]">Total Cow Milk Intake: </span>
-              <span className="font-extrabold text-[#211B18]">{liters.toFixed(1)} Liters across {cowTxns.length} deliveries</span>
+              <span className="font-bold text-[#FF6A00]">Total {category} Milk Intake: </span>
+              <span className="font-extrabold text-[#211B18]">{liters.toFixed(1)} Liters across {catTxns.length} deliveries</span>
             </div>
             <ClayTable
               columns={[
@@ -137,38 +429,70 @@ export const ReportsHub: React.FC = () => {
                 { key: 'fatPercentage', header: 'Fat', render: (r: any) => <span>{r.fatPercentage}%</span> },
                 { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
               ]}
-              data={cowTxns}
+              data={catTxns}
               keyExtractor={(r: any) => r.id}
             />
           </div>
         )
       }
 
-      case '5': { // Buffalo Milk Collection
-        const bufTxns = transactions.filter((t) => t.milkCategory === 'BUFFALO')
-        const liters = bufTxns.reduce((sum, t) => sum + t.weightLiters, 0)
+      case '6':
+      case '7':
+      case '8': {
         return (
-          <div className="space-y-4">
-            <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] text-xs">
-              <span className="font-bold text-[#211B18]">Total Buffalo Milk Intake: </span>
-              <span className="font-extrabold text-[#FF6A00]">{liters.toFixed(1)} Liters across {bufTxns.length} deliveries</span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'date', header: 'Date & Shift', render: (r: any) => <span>{r.date} ({r.shift})</span> },
-                { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold">{r.customerName}</span> },
-                { key: 'weightLiters', header: 'Liters', render: (r: any) => <span className="font-bold">{r.weightLiters.toFixed(1)} L</span> },
-                { key: 'fatPercentage', header: 'Fat', render: (r: any) => <span>{r.fatPercentage}%</span> },
-                { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
-              ]}
-              data={bufTxns}
-              keyExtractor={(r: any) => r.id}
-            />
-          </div>
+          <ClayTable
+            columns={[
+              { key: 'date', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.date} ({r.shift})</span> },
+              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
+              { key: 'milkCategory', header: 'Category', render: (r: any) => <span>{r.milkCategory}</span> },
+              { key: 'fatPercentage', header: 'Fat %', render: (r: any) => <span className="font-bold">{r.fatPercentage}%</span> },
+              { key: 'snfPercentage', header: 'SNF %', render: (r: any) => <span>{r.snfPercentage != null ? `${r.snfPercentage}%` : '—'}</span> },
+              { key: 'appliedRatePerLiter', header: 'Rate', render: (r: any) => <span className="font-mono text-xs">₹{Number(r.appliedRatePerLiter || 0).toFixed(2)}</span> },
+              { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{Number(r.totalAmount || 0).toFixed(2)}</span> },
+            ]}
+            data={transactions}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No collection quality records available"
+          />
         )
       }
 
-      case '11': { // Pending Balance Report
+      case '9': {
+        return (
+          <ClayTable
+            columns={[
+              { key: 'entryDate', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.date || r.createdAt}</span> },
+              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName || r.customerId}</span> },
+              { key: 'transactionType', header: 'Type', render: (r: any) => <ClayBadge variant="neutral">{r.type || r.transactionType}</ClayBadge> },
+              { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs">₹{Number(r.amount || 0).toFixed(2)}</span> },
+              { key: 'runningBalance', header: 'Balance', render: (r: any) => <span className="font-mono text-xs">₹{Number(r.runningBalance || 0).toFixed(2)}</span> },
+            ]}
+            data={ledgers}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No ledger entries recorded"
+          />
+        )
+      }
+
+      case '10': {
+        return (
+          <ClayTable
+            columns={[
+              { key: 'billNumber', header: 'Bill #', render: (r: any) => <span className="font-mono font-bold text-xs">{r.billNumber}</span> },
+              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
+              { key: 'netPayableAmount', header: 'Net Payable', render: (r: any) => <span className="font-bold text-xs">₹{Number(r.netPayableAmount || 0).toFixed(2)}</span> },
+              { key: 'amountPaid', header: 'Paid', render: (r: any) => <span className="font-bold text-xs text-emerald-700">₹{Number(r.amountPaid || 0).toFixed(2)}</span> },
+              { key: 'remainingPayable', header: 'Remaining', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{Number(r.remainingPayable || 0).toFixed(2)}</span> },
+              { key: 'paymentStatus', header: 'Payment Status', render: (r: any) => <ClayBadge variant={r.paymentStatus === 'PAID' ? 'approved' : 'pending'}>{r.paymentStatus}</ClayBadge> },
+            ]}
+            data={bills}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No monthly bills generated"
+          />
+        )
+      }
+
+      case '11': {
         const totalPending = customers.reduce((sum, c) => sum + c.summary.pendingBalance, 0)
         return (
           <div className="space-y-4">
@@ -191,7 +515,24 @@ export const ReportsHub: React.FC = () => {
         )
       }
 
-      case '13': { // Cattle Feed Sales, COGS & Gross Profit Report
+      case '12': {
+        return (
+          <ClayTable
+            columns={[
+              { key: 'payoutNumber', header: 'Payout #', render: (r: any) => <span className="font-mono font-bold text-xs">{r.payoutNumber || r.referenceNumber || r.id}</span> },
+              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
+              { key: 'paymentMode', header: 'Mode', render: (r: any) => <ClayBadge variant="neutral">{r.paymentMode}</ClayBadge> },
+              { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{Number(r.amount || 0).toFixed(2)}</span> },
+              { key: 'status', header: 'Lifecycle', render: (r: any) => <ClayBadge variant={r.status === 'SETTLED' || r.status === 'PAID' ? 'approved' : 'pending'}>{r.status}</ClayBadge> },
+            ]}
+            data={payments}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No customer payout disbursements recorded"
+          />
+        )
+      }
+
+      case '13': {
         const totalRevenue = feedSales.reduce((sum, s) => sum + Number(s.totalAmount || 0), 0)
         const totalCogs = feedSales.reduce((sum, s) => sum + Number(s.totalCogs || 0), 0)
         const grossProfit = totalRevenue - totalCogs
@@ -247,7 +588,7 @@ export const ReportsHub: React.FC = () => {
         )
       }
 
-      case '14': { // Feed Stock Balance & Valuation Report
+      case '14': {
         const totalCostVal = feedProducts.reduce((sum, p) => sum + Number(p.stockValueAtCost ?? 0), 0)
         const totalRetailVal = feedProducts.reduce((sum, p) => sum + Number(p.stockRetailValue ?? (p.availableStock * p.sellingRate)), 0)
         return (
@@ -308,32 +649,43 @@ export const ReportsHub: React.FC = () => {
         )
       }
 
-      case '16': { // Device Health
+      case '15': {
         return (
-          <div className="space-y-4">
-            <ClayTable
-              columns={[
-                { key: 'deviceId', header: 'Device ID', render: (r: any) => <span className="font-mono font-bold text-xs">{r.deviceId}</span> },
-                { key: 'deviceName', header: 'Station Name', render: (r: any) => <span className="font-bold text-xs">{r.deviceName}</span> },
-                { key: 'firmwareVersion', header: 'Firmware', render: (r: any) => <span className="font-mono text-xs">{r.firmwareVersion}</span> },
-                { key: 'hardwareHealth', header: 'Hardware Health', render: (r: any) => <ClayBadge variant={r.hardwareHealth === 'HEALTHY' ? 'approved' : 'warning'}>{r.hardwareHealth}</ClayBadge> },
-                { key: 'status', header: 'Connectivity', render: (r: any) => <ClayBadge variant={r.status === 'ONLINE' ? 'online' : 'offline'}>{r.status}</ClayBadge> },
-              ]}
-              data={devices}
-              keyExtractor={(r: any) => r.id}
-            />
-          </div>
+          <ClayTable
+            columns={[
+              { key: 'sessionDate', header: 'Date / Shift', render: (r: any) => <span className="font-mono text-xs">{r.businessDate || r.sessionDate} ({r.shift || r.shiftType})</span> },
+              { key: 'operatorName', header: 'Operator', render: (r: any) => <span className="font-bold text-xs">{r.operatorName || 'Operator'}</span> },
+              { key: 'status', header: 'Status', render: (r: any) => <ClayBadge variant={r.status === 'OPEN' ? 'active' : 'neutral'}>{r.status}</ClayBadge> },
+              { key: 'totalTransactions', header: 'Collections', render: (r: any) => <span className="text-xs">{r.totalTransactions ?? 0}</span> },
+              { key: 'totalLiters', header: 'Total Volume', render: (r: any) => <span className="font-bold text-xs">{Number(r.totalLiters ?? r.totalMilkLiters ?? 0).toFixed(1)} L</span> },
+            ]}
+            data={sessions}
+            keyExtractor={(r: any) => r.id || r.sessionId}
+            emptyMessage="No shift sessions recorded"
+          />
         )
       }
 
-      default: {
+      case '16':
+      case '17': {
         return (
-          <div className="p-8 text-center text-[#817A75]">
-            <p className="font-bold text-[#211B18] text-sm">Report Data Reconciled</p>
-            <p className="text-xs mt-1">Authorized audit records for this reporting category are live and synchronized.</p>
-          </div>
+          <ClayTable
+            columns={[
+              { key: 'deviceId', header: 'Device ID', render: (r: any) => <span className="font-mono font-bold text-xs">{r.deviceId}</span> },
+              { key: 'deviceName', header: 'Station Name', render: (r: any) => <span className="font-bold text-xs">{r.deviceName}</span> },
+              { key: 'firmwareVersion', header: 'Firmware', render: (r: any) => <span className="font-mono text-xs">{r.firmwareVersion}</span> },
+              { key: 'hardwareHealth', header: 'Hardware Health', render: (r: any) => <ClayBadge variant={r.hardwareHealth === 'HEALTHY' ? 'approved' : 'warning'}>{r.hardwareHealth}</ClayBadge> },
+              { key: 'status', header: 'Connectivity', render: (r: any) => <ClayBadge variant={r.status === 'ONLINE' ? 'online' : 'offline'}>{r.status}</ClayBadge> },
+            ]}
+            data={devices}
+            keyExtractor={(r: any) => r.id}
+            emptyMessage="No collection station telemetry found"
+          />
         )
       }
+
+      default:
+        return null
     }
   }
 
@@ -341,15 +693,14 @@ export const ReportsHub: React.FC = () => {
 
   return (
     <div className="space-y-6 text-left">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
             <BarChart3 size={28} className="text-[#FF6A00]" />
-            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Dairy Business Reports Hub</h1>
+            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Dairy Business Reports &amp; P&amp;L Hub</h1>
           </div>
           <p className="text-xs text-[#817A75] mt-1 font-medium">
-            17 authoritative business intelligence reports covering milk intake, quality trends, financial settlement, and device telemetry.
+            Authoritative operational, billing, feed COGS, operating expense, and Dairy Profit &amp; Loss reporting.
           </p>
         </div>
 
@@ -357,7 +708,8 @@ export const ReportsHub: React.FC = () => {
           <ClayButton
             variant="secondary"
             size="sm"
-            onClick={() => alert('Downloading official reconciled CSV report...')}
+            isLoading={isExporting}
+            onClick={handleDownloadCsv}
             leftIcon={<Download size={14} />}
           >
             Export CSV
@@ -373,32 +725,53 @@ export const ReportsHub: React.FC = () => {
         </div>
       </div>
 
-      {/* Report Selector & Date Filter */}
+      {notice && (
+        <ClayAlert
+          type={notice.type}
+          message={notice.message}
+          action={
+            <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
+              Dismiss
+            </button>
+          }
+        />
+      )}
+
       <ClayCard className="!p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <ClaySelect
             label="Select Official Report"
             options={reportCatalog.map((r) => ({ label: r.name, value: r.id }))}
             value={selectedReportId}
             onChange={(e) => setSelectedReportId(e.target.value as string)}
           />
-
           <ClayInput
-            label="Reference Date"
+            label="Reference Date (Daily)"
             type="date"
             value={dateFilter}
             onChange={(e) => setDateFilter(e.target.value)}
           />
+          <ClayInput
+            label="From Date (Range / P&L)"
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+          />
+          <ClayInput
+            label="To Date (Range / P&L)"
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+          />
         </div>
       </ClayCard>
 
-      {/* Selected Report Surface */}
       <ClayCard>
         <div className="flex items-center justify-between pb-3 border-b border-[#F1E7E0] mb-4">
           <div>
             <h3 className="text-base font-bold text-[#211B18]">{selectedReportMeta?.name}</h3>
             <p className="text-xs text-[#817A75] mt-0.5">
-              Category: <span className="font-semibold text-[#FF6A00]">{selectedReportMeta?.category}</span> • As of {dateFilter}
+              Category: <span className="font-semibold text-[#FF6A00]">{selectedReportMeta?.category}</span> • Window: {fromDate} to {toDate}
             </p>
           </div>
           <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">

@@ -199,11 +199,11 @@ export class ReportsService {
   public static async getBillingReport(auth: AuthContext, periodId?: string, centerId?: string) {
     const orgId = auth.organizationId;
     let q = `
-      SELECT mb.status, COUNT(mb.id) as total_bills,
-             COALESCE(SUM(mb.gross_amount), 0) as total_gross,
-             COALESCE(SUM(mb.total_deductions), 0) as total_deductions,
+      SELECT mb.bill_status, COUNT(mb.id) as total_bills,
+             COALESCE(SUM(mb.gross_milk_amount), 0) as total_gross,
+             COALESCE(SUM(mb.total_debits), 0) as total_deductions,
              COALESCE(SUM(mb.net_payable_amount), 0) as total_net_payable,
-             COALESCE(SUM(mb.total_quantity_liters), 0) as total_liters
+             COALESCE(SUM(mb.total_milk_weight), 0) as total_liters
       FROM monthly_bills mb
       WHERE mb.organization_id = $1
     `;

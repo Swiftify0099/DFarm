@@ -55,8 +55,8 @@ export class SessionClosedError extends DomainError {
 }
 
 export class SessionConflictError extends DomainError {
-  constructor(message: string, code = 'ACTIVE_SESSION_ALREADY_EXISTS') {
-    super(message, code, 409);
+  constructor(message: string, code = 'ACTIVE_SESSION_ALREADY_EXISTS', details?: unknown) {
+    super(message, code, 409, details);
   }
 }
 

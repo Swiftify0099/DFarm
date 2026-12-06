@@ -179,7 +179,7 @@ export class DashboardService {
       let billQuery = `
         SELECT COUNT(id) as count, COALESCE(SUM(net_payable_amount), 0) as amount
         FROM monthly_bills
-        WHERE organization_id = $1 AND status IN ('DRAFT', 'SUBMITTED', 'PENDING_APPROVAL')
+        WHERE organization_id = $1 AND bill_status IN ('DRAFT', 'GENERATED', 'UNDER_REVIEW')
       `;
       const billParams: any[] = [orgId];
       if (filterCenter) {

@@ -4,8 +4,10 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { paymentRouter } from '../../modules/payments/payment.routes.js';
+import { payoutService } from '../../modules/payments/payout.service.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { toPaiseHalfUp, fromPaise } from '@dfarm/shared-types';
 const router = Router();
 function resolveStrictPaymentsOrgId(req, res, bodyOrgId) {
     const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
@@ -36,49 +38,103 @@ function resolveStrictPaymentsOrgId(req, res, bodyOrgId) {
     }
     return organizationId;
 }
-// 1. Get Payment Records for Dairy
+// 1. Get Payment Records for Dairy (Consolidated onto customer_payouts lifecycle, excluding MANUAL_ADJUSTMENT)
 router.get('/', authenticate, authorizePermission('billing:read', 'billing:manage', 'passbook:view_own'), async (req, res, next) => {
     try {
         const organizationId = resolveStrictPaymentsOrgId(req, res);
         if (!organizationId)
             return;
         const filterCustomerId = (req.user?.role === 'FARMER_CUSTOMER' ? req.user.userId : req.query['customerId']);
-        // Query ledger payments strictly on target dairy tenant DB
-        let query = `
-      SELECT 
-        lt.id,
-        lt.customer_id,
-        lt.amount,
-        lt.description,
-        lt.created_at,
-        c.farmer_code,
-        c.full_name
-      FROM ledger_transactions lt
-      JOIN customers c ON c.id = lt.customer_id
-      WHERE c.organization_id = $1 AND lt.direction = 'DEBIT' AND lt.reference_entity IN ('CUSTOMER_PAYMENT', 'MANUAL_ADJUSTMENT', 'CUSTOMER_PAYOUT', 'PAYMENT_BATCH')
-    `;
-        const params = [organizationId];
-        if (filterCustomerId) {
-            query += ` AND (lt.customer_id = $2 OR c.global_customer_id = $2)`;
-            params.push(filterCustomerId);
-        }
-        query += `
-      ORDER BY lt.created_at DESC
-      LIMIT 100;
-    `;
+        const statusFilter = typeof req.query['status'] === 'string' && req.query['status'].trim() ? req.query['status'].trim().toUpperCase() : null;
         const client = await getStrictPaymentTenantDb(organizationId);
-        const result = await client.query(query, params);
-        const payments = result.rows.map((p) => ({
+        let payoutsRows = [];
+        try {
+            const params = [organizationId];
+            let query = `
+        SELECT
+          cp.id,
+          cp.customer_id,
+          cp.amount,
+          cp.payment_method,
+          cp.reference_number,
+          cp.status,
+          cp.notes,
+          cp.batch_id,
+          cp.linked_bill_id,
+          cp.settled_at,
+          cp.created_at,
+          cp.approved_at,
+          cp.failure_reason,
+          c.farmer_code,
+          c.full_name,
+          pb.batch_number,
+          u.full_name AS verified_by_name
+        FROM customer_payouts cp
+        JOIN customers c ON c.id = cp.customer_id
+        LEFT JOIN payment_batches pb ON pb.id = cp.batch_id
+        LEFT JOIN users u ON u.id = cp.approved_by
+        WHERE cp.organization_id = $1
+      `;
+            if (filterCustomerId) {
+                params.push(filterCustomerId);
+                query += ` AND (cp.customer_id = $${params.length} OR c.global_customer_id = $${params.length})`;
+            }
+            if (statusFilter) {
+                params.push(statusFilter);
+                query += ` AND UPPER(cp.status) = $${params.length}`;
+            }
+            query += ` ORDER BY COALESCE(cp.settled_at, cp.created_at) DESC LIMIT 150;`;
+            const resPayouts = await client.query(query, params);
+            payoutsRows = resPayouts.rows;
+        }
+        catch (err) {
+            if (err?.code !== '42703')
+                throw err;
+            const params = [organizationId];
+            let query = `
+        SELECT
+          cp.id,
+          cp.customer_id,
+          cp.amount,
+          cp.payment_method,
+          cp.reference_number,
+          cp.status,
+          cp.notes,
+          cp.batch_id,
+          cp.settled_at,
+          cp.created_at,
+          c.farmer_code,
+          c.full_name
+        FROM customer_payouts cp
+        JOIN customers c ON c.id = cp.customer_id
+        WHERE cp.organization_id = $1
+      `;
+            if (filterCustomerId) {
+                params.push(filterCustomerId);
+                query += ` AND (cp.customer_id = $${params.length} OR c.global_customer_id = $${params.length})`;
+            }
+            query += ` ORDER BY COALESCE(cp.settled_at, cp.created_at) DESC LIMIT 150;`;
+            const resPayouts = await client.query(query, params);
+            payoutsRows = resPayouts.rows;
+        }
+        const payments = payoutsRows.map((p) => ({
             id: p.id,
+            receiptNumber: `RCP-PAY-${String(p.id).slice(0, 8).toUpperCase()}`,
             customerId: p.customer_id,
             customerCode: p.farmer_code ?? null,
             customerName: p.full_name ?? null,
             amount: Number(p.amount),
-            paymentMethod: 'BANK_TRANSFER',
-            transactionReference: `PAY-${p.id.slice(0, 8)}`,
-            status: 'COMPLETED',
-            disbursedAt: p.created_at ? new Date(p.created_at).toISOString() : new Date().toISOString(),
-            notes: p.description,
+            paymentMethod: p.payment_method || 'BANK_TRANSFER',
+            transactionReference: p.reference_number || null,
+            status: String(p.status || 'DRAFT').toUpperCase(),
+            linkedBillId: p.linked_bill_id || null,
+            batchId: p.batch_id || null,
+            batchNumber: p.batch_number || null,
+            paymentDate: (p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString().slice(0, 10) : '',
+            disbursedAt: (p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString() : new Date().toISOString(),
+            verifiedBy: p.verified_by_name || 'Authorized Staff',
+            failureReason: p.failure_reason || null,
+            notes: p.notes || null,
         }));
         res.json({ success: true, count: payments.length, data: payments });
     }
@@ -86,21 +142,163 @@ router.get('/', authenticate, authorizePermission('billing:read', 'billing:manag
         next(err);
     }
 });
-// 2. Record Customer Payment / Payout
+// 1b. Payable Customers View — strictly lists farmers with positive payable balance (> 0) and open bills
+router.get('/payable-customers', authenticate, authorizePermission('billing:read', 'billing:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveStrictPaymentsOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const resCust = await client.query(`SELECT
+         c.id AS customer_id,
+         c.farmer_code,
+         c.full_name,
+         c.normalized_mobile_number AS mobile_number,
+         c.primary_center_id,
+         c.bank_verification_status,
+         cla.current_balance,
+         cla.last_transaction_at
+       FROM customer_ledger_accounts cla
+       JOIN customers c ON c.id = cla.customer_id
+       WHERE cla.organization_id = $1
+         AND cla.current_balance > 0.005
+         AND COALESCE(c.is_deleted, FALSE) = FALSE
+       ORDER BY cla.current_balance DESC, c.farmer_code ASC;`, [organizationId]);
+        const openBillsMap = new Map();
+        try {
+            const billsRes = await client.query(`SELECT mb.id, mb.customer_id, bp.start_date AS billing_period_start, bp.end_date AS billing_period_end,
+                mb.net_payable_amount,
+                COALESCE(mb.amount_paid, 0) AS amount_paid,
+                COALESCE(mb.remaining_payable, mb.net_payable_amount) AS remaining_payable,
+                COALESCE(mb.payment_status, 'UNPAID') AS payment_status
+         FROM monthly_bills mb
+         LEFT JOIN billing_periods bp ON bp.id = mb.billing_period_id
+         WHERE mb.organization_id = $1
+           AND mb.bill_status IN ('APPROVED', 'FINALIZED', 'GENERATED')
+           AND COALESCE(mb.remaining_payable, mb.net_payable_amount) > 0.005
+         ORDER BY COALESCE(bp.end_date, mb.created_at::date) DESC;`, [organizationId]);
+            for (const b of billsRes.rows) {
+                const cid = String(b.customer_id);
+                if (!openBillsMap.has(cid))
+                    openBillsMap.set(cid, []);
+                openBillsMap.get(cid).push({
+                    id: b.id,
+                    periodStart: b.billing_period_start,
+                    periodEnd: b.billing_period_end,
+                    netPayable: Number(b.net_payable_amount),
+                    amountPaid: Number(b.amount_paid || 0),
+                    remainingPayable: Number(b.remaining_payable),
+                    paymentStatus: b.payment_status,
+                });
+            }
+        }
+        catch { }
+        const payableCustomers = resCust.rows.map((r) => {
+            const openBills = openBillsMap.get(String(r.customer_id)) || [];
+            return {
+                customerId: r.customer_id,
+                farmerCode: r.farmer_code,
+                fullName: r.full_name,
+                mobileNumber: r.mobile_number,
+                centerId: r.primary_center_id,
+                payableBalance: Number(Number(r.current_balance).toFixed(2)),
+                bankVerificationStatus: r.bank_verification_status || 'UNVERIFIED',
+                lastTransactionAt: r.last_transaction_at ? new Date(r.last_transaction_at).toISOString() : null,
+                openBills,
+                openBillsCount: openBills.length,
+            };
+        });
+        res.json({ success: true, count: payableCustomers.length, data: payableCustomers });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 1c. List Payment Settlement Batches for Dairy Admin Register
+router.get('/batches', authenticate, authorizePermission('billing:read', 'billing:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveStrictPaymentsOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const resBatches = await client.query(`SELECT
+         pb.id,
+         pb.batch_number,
+         pb.status,
+         pb.total_amount,
+         pb.total_beneficiaries,
+         pb.billing_period_start,
+         pb.billing_period_end,
+         pb.payment_method,
+         pb.bank_submission_id,
+         pb.bank_batch_reference,
+         pb.bank_channel,
+         pb.created_at,
+         pb.approved_at,
+         pb.submitted_at,
+         pb.completed_at,
+         bs.file_name,
+         bs.file_format,
+         bs.file_hash_sha256
+       FROM payment_batches pb
+       LEFT JOIN bank_submissions bs ON bs.id = pb.bank_submission_id
+       WHERE pb.organization_id = $1
+       ORDER BY pb.created_at DESC
+       LIMIT 50;`, [organizationId]);
+        res.json({
+            success: true,
+            count: resBatches.rows.length,
+            data: resBatches.rows.map((b) => ({
+                id: b.id,
+                batchNumber: b.batch_number,
+                status: b.status,
+                totalAmount: Number(b.total_amount || 0),
+                totalBeneficiaries: Number(b.total_beneficiaries || 0),
+                billingPeriodStart: b.billing_period_start,
+                billingPeriodEnd: b.billing_period_end,
+                paymentMethod: b.payment_method,
+                bankSubmissionId: b.bank_submission_id || null,
+                bankBatchReference: b.bank_batch_reference || null,
+                bankChannel: b.bank_channel || null,
+                fileName: b.file_name || null,
+                fileFormat: b.file_format || null,
+                fileHashSha256: b.file_hash_sha256 || null,
+                createdAt: b.created_at,
+                approvedAt: b.approved_at,
+                submittedAt: b.submitted_at,
+                completedAt: b.completed_at,
+            })),
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2. Record Customer Payment / Payout (Consolidated onto customer_payouts lifecycle + overpayment guard + linkedBillId)
 router.post('/', authenticate, authorizePermission('billing:manage'), async (req, res, next) => {
     try {
-        const { customerId, amount, paymentMethod, transactionReference, notes, operatorName, idempotencyKey: bodyIdempotencyKey, organizationId: bodyOrganizationId, } = req.body;
+        const { customerId, amount, paymentMethod, transactionReference, referenceNumber, linkedBillId, confirmImmediate = true, allowOverpaymentAdvance = false, notes, idempotencyKey: bodyIdempotencyKey, organizationId: bodyOrganizationId, } = req.body;
         if (!customerId || amount === undefined || amount === null) {
             res.status(400).json({ success: false, error: 'customerId and amount are required' });
             return;
         }
         const numAmount = Number(amount);
-        const amountPaise = Math.round((numAmount + Number.EPSILON) * 100);
+        const amountPaise = toPaiseHalfUp(numAmount);
         if (!Number.isFinite(numAmount) || amountPaise <= 0) {
             res.status(400).json({ success: false, error: 'Payment amount must be a positive finite number' });
             return;
         }
-        const roundedAmount = amountPaise / 100;
+        const roundedAmount = fromPaise(amountPaise);
+        const normalizedMethod = String(paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
+        const rawRef = String(transactionReference || referenceNumber || '').trim();
+        if (confirmImmediate !== false && !rawRef) {
+            res.status(400).json({
+                success: false,
+                code: 'MISSING_PAYMENT_REFERENCE',
+                error: 'A genuine transaction reference / bank UTR / cash voucher number is required to confirm payment settlement.',
+            });
+            return;
+        }
         const organizationId = resolveStrictPaymentsOrgId(req, res, bodyOrganizationId);
         if (!organizationId)
             return;
@@ -108,11 +306,11 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
         const callerIdempKey = typeof bodyIdempotencyKey === 'string' && bodyIdempotencyKey.trim().length > 0
             ? bodyIdempotencyKey.trim()
             : null;
-        const paymentId = crypto.randomUUID();
-        const effectiveIdempKey = callerIdempKey || `PAY-${paymentId}`;
+        const payoutId = crypto.randomUUID();
+        const effectiveIdempKey = callerIdempKey || `PAYOUT-${payoutId}`;
         const outcome = await tenantDb.withTransaction(async (tx) => {
             await ensureAuthorizedSuperAdminInTenantDb(tx, organizationId, req.user);
-            const custRes = await tx.query(`SELECT id, organization_id, primary_center_id
+            const custRes = await tx.query(`SELECT id, organization_id, primary_center_id, farmer_code, full_name
          FROM customers
          WHERE (id = $1 OR global_customer_id = $1)
          LIMIT 1;`, [customerId]);
@@ -128,68 +326,143 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                 return { ok: false, errorStatus: 400, error: 'Customer or operator centerId could not be resolved' };
             }
             if (callerIdempKey) {
-                const existingRes = await tx.query(`SELECT id, amount, customer_id, balance_after
-           FROM ledger_transactions
-           WHERE idempotency_key = $1 AND organization_id = $2
+                const existingPayout = await tx.query(`SELECT cp.id, cp.amount, cp.customer_id, cp.status, cp.payment_method, cp.reference_number,
+                  cp.linked_bill_id, cla.current_balance
+           FROM customer_payouts cp
+           LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = cp.customer_id
+           WHERE cp.idempotency_key = $1 AND cp.organization_id = $2
            LIMIT 1;`, [callerIdempKey, organizationId]);
-                if (existingRes.rows.length > 0) {
-                    const existing = existingRes.rows[0];
+                if (existingPayout.rows.length > 0) {
+                    const ep = existingPayout.rows[0];
                     return {
                         ok: true,
                         isReplay: true,
-                        id: existing.id,
-                        customerId: existing.customer_id,
-                        amount: Number(existing.amount),
-                        balanceAfter: Number(existing.balance_after),
+                        id: ep.id,
+                        customerId: ep.customer_id,
+                        centerId,
+                        amount: Number(ep.amount),
+                        balanceAfter: Number(ep.current_balance || 0),
+                        status: ep.status,
+                        paymentMethod: ep.payment_method,
+                        transactionReference: ep.reference_number,
+                        linkedBillId: ep.linked_bill_id || null,
                     };
                 }
             }
-            let accRes = await tx.query(`SELECT id, current_balance
+            const accRes = await tx.query(`SELECT id, current_balance
          FROM customer_ledger_accounts
          WHERE customer_id = $1 AND organization_id = $2
          FOR UPDATE;`, [effectiveCustomerId, organizationId]);
-            if (accRes.rows.length === 0) {
-                accRes = await tx.query(`INSERT INTO customer_ledger_accounts (id, customer_id, organization_id, current_balance)
-           VALUES (gen_random_uuid(), $1, $2, 0.00)
-           ON CONFLICT (customer_id) DO UPDATE SET updated_at = NOW()
-           RETURNING id, current_balance;`, [effectiveCustomerId, organizationId]);
+            const oldBalancePaise = accRes.rows.length > 0 ? toPaiseHalfUp(Number(accRes.rows[0].current_balance || 0)) : 0;
+            if (!allowOverpaymentAdvance && amountPaise > oldBalancePaise) {
+                return {
+                    ok: false,
+                    errorStatus: 409,
+                    error: `OVERPAYMENT_NOT_ALLOWED: Payout amount ₹${roundedAmount.toFixed(2)} exceeds customer payable balance ₹${fromPaise(oldBalancePaise > 0 ? oldBalancePaise : 0).toFixed(2)}.`,
+                };
             }
-            const accountId = accRes.rows[0].id;
-            const oldBalancePaise = Math.round((Number(accRes.rows[0].current_balance || 0) + Number.EPSILON) * 100);
-            const balanceAfter = (oldBalancePaise - amountPaise) / 100;
-            await tx.query(`INSERT INTO ledger_transactions (
-           id, organization_id, center_id, customer_id, transaction_type,
-           direction, amount, balance_after, reference_entity, reference_id,
-           description, idempotency_key, created_by
+            if (linkedBillId) {
+                const billRes = await tx.query(`SELECT id, customer_id, net_payable_amount, COALESCE(remaining_payable, net_payable_amount) AS remaining_payable
+           FROM monthly_bills
+           WHERE id = $1 AND organization_id = $2
+           FOR UPDATE;`, [linkedBillId, organizationId]);
+                if (billRes.rows.length === 0) {
+                    return { ok: false, errorStatus: 404, error: 'Linked monthly bill not found' };
+                }
+                if (billRes.rows[0].customer_id !== effectiveCustomerId) {
+                    return { ok: false, errorStatus: 403, error: 'Linked bill belongs to a different customer' };
+                }
+                const remPaise = toPaiseHalfUp(Number(billRes.rows[0].remaining_payable));
+                if (amountPaise > remPaise) {
+                    return {
+                        ok: false,
+                        errorStatus: 409,
+                        error: `OVERPAYMENT_NOT_ALLOWED: Amount ₹${roundedAmount.toFixed(2)} exceeds bill remaining payable ₹${fromPaise(remPaise).toFixed(2)}.`,
+                    };
+                }
+            }
+            const initialStatus = confirmImmediate !== false ? 'APPROVED' : 'SUBMITTED';
+            await tx.query(`INSERT INTO customer_payouts (
+           id, organization_id, center_id, customer_id, amount, currency,
+           payment_method, reference_number, status, notes, linked_bill_id,
+           idempotency_key, created_by, approved_by, approved_at, submitted_at, created_at, updated_at
          ) VALUES (
-           $1, $2, $3, $4, 'PAYMENT_PAYOUT_DEBIT',
-           'DEBIT', $5, $6, 'CUSTOMER_PAYMENT', $1,
-           $7, $8, $9
+           $1, $2, $3, $4, $5, 'INR',
+           $6, $7, $8, $9, $10,
+           $11, $12, $13, NOW(), NOW(), NOW(), NOW()
          );`, [
-                paymentId,
+                payoutId,
                 organizationId,
                 centerId,
                 effectiveCustomerId,
                 roundedAmount,
-                balanceAfter,
-                `Disbursed ₹${roundedAmount} via ${paymentMethod || 'BANK_TRANSFER'} Ref: ${transactionReference || 'N/A'} by ${operatorName || req.user?.fullName || 'Admin'}: ${notes || ''}`,
+                normalizedMethod,
+                rawRef || null,
+                initialStatus,
+                notes || null,
+                linkedBillId || null,
                 effectiveIdempKey,
                 req.user.userId,
-            ]);
-            await tx.query(`INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $4),
-                ($1, $3, 'CASH_BANK', 'CREDIT', $4);`, [paymentId, accountId, centerId, roundedAmount]);
-            await tx.query(`UPDATE customer_ledger_accounts
-         SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
-         WHERE id = $2 AND organization_id = $3;`, [balanceAfter, accountId, organizationId]);
+                confirmImmediate !== false ? req.user.userId : null,
+            ]).catch(async (err) => {
+                if (err?.code !== '42703')
+                    throw err;
+                await tx.query(`INSERT INTO customer_payouts (
+             id, organization_id, center_id, customer_id, amount, currency,
+             payment_method, reference_number, status, notes,
+             idempotency_key, created_by, approved_by, approved_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, 'INR',
+             $6, $7, $8, $9,
+             $10, $11, $12, NOW(), NOW(), NOW()
+           );`, [
+                    payoutId,
+                    organizationId,
+                    centerId,
+                    effectiveCustomerId,
+                    roundedAmount,
+                    normalizedMethod,
+                    rawRef || null,
+                    initialStatus,
+                    notes || null,
+                    effectiveIdempKey,
+                    req.user.userId,
+                    confirmImmediate !== false ? req.user.userId : null,
+                ]);
+            });
+            if (confirmImmediate === false) {
+                return {
+                    ok: true,
+                    isReplay: false,
+                    id: payoutId,
+                    centerId,
+                    customerId: effectiveCustomerId,
+                    amount: roundedAmount,
+                    balanceAfter: fromPaise(oldBalancePaise),
+                    status: 'SUBMITTED',
+                    paymentMethod: normalizedMethod,
+                    transactionReference: rawRef || null,
+                    linkedBillId: linkedBillId || null,
+                };
+            }
+            const settled = await payoutService.confirmPayoutInTransaction(tx, payoutId, {
+                userId: req.user.userId,
+                role: req.user.role,
+                organizationId,
+                centerId,
+            }, organizationId, rawRef, new Date());
             return {
                 ok: true,
                 isReplay: false,
-                id: paymentId,
+                id: payoutId,
                 centerId,
                 customerId: effectiveCustomerId,
                 amount: roundedAmount,
-                balanceAfter,
+                balanceAfter: Number(settled.customerBalanceAfter ?? fromPaise(oldBalancePaise - amountPaise)),
+                status: 'SETTLED',
+                paymentMethod: normalizedMethod,
+                transactionReference: rawRef,
+                linkedBillId: linkedBillId || null,
             };
         });
         if (!outcome.ok) {
@@ -213,8 +486,9 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
                         customerId: outcome.customerId,
                         amount: outcome.amount,
                         balanceAfter: outcome.balanceAfter,
-                        paymentMethod: paymentMethod || 'BANK_TRANSFER',
-                        transactionReference: transactionReference || `PAY-${outcome.id.slice(0, 8)}`,
+                        status: outcome.status,
+                        paymentMethod: outcome.paymentMethod,
+                        transactionReference: outcome.transactionReference,
                     },
                 });
             }
@@ -223,16 +497,19 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
         res.status(outcome.isReplay ? 200 : 201).json({
             success: true,
             message: outcome.isReplay
-                ? `Payment of ₹${outcome.amount} already recorded (idempotent replay)`
-                : `Payment of ₹${outcome.amount} recorded successfully`,
+                ? `Payout of ₹${outcome.amount} already recorded (idempotent replay)`
+                : `Payout of ₹${outcome.amount} (${outcome.status}) recorded successfully`,
             data: {
                 id: outcome.id,
+                receiptNumber: `RCP-PAY-${String(outcome.id).slice(0, 8).toUpperCase()}`,
                 customerId: outcome.customerId,
                 amount: outcome.amount,
                 balanceAfter: outcome.balanceAfter,
-                status: 'COMPLETED',
+                paymentMethod: outcome.paymentMethod,
+                status: outcome.status,
+                linkedBillId: outcome.linkedBillId,
                 isIdempotentReplay: outcome.isReplay,
-                transactionReference: transactionReference || `PAY-${outcome.id.slice(0, 8)}`,
+                transactionReference: outcome.transactionReference,
             },
         });
     }

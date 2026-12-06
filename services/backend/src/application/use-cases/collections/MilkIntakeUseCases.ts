@@ -13,11 +13,18 @@ import { buildBoundedIdempotencyKey } from '../../../shared/utils/idempotency.js
 import {
   CustomerNotFoundError,
   SessionClosedError,
+  SessionConflictError,
   DomainValidationError,
   ForbiddenTenantError,
 } from '../../../domain/errors/index.js';
 import type { MeasurementProvenanceDTO } from '@dfarm/shared-types';
+import {
+  derivePricingAxesMode,
+  validateMeasurementInputsAgainstConfig,
+} from '@dfarm/shared-types';
 import { snfFormulaService } from '../../services/SnfFormulaService.js';
+import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
+import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
 import { FatPercentage, SnfPercentage, MilkWeight } from '../../../domain/value-objects/index.js';
 import { financialPolicyResolutionService } from '../../../domain/services/FinancialPolicyResolutionService.js';
 
@@ -29,8 +36,9 @@ export interface ProcessMilkIntakeDTO {
   milkCategory: MilkCategory;
   weightLiters: number;
   fatPercentage: number;
-  snfPercentage: number;
+  snfPercentage: number | null;
   clrDensity?: number | null;
+  degreeValue?: number | null;
   temperatureC?: number | null;
   identificationMethod: IdentificationMethod;
   deviceId?: string;
@@ -79,12 +87,7 @@ export class ProcessMilkIntakeUseCase {
       };
     }
 
-    // 2. Validate Domain Value Objects
-    new MilkWeight(dto.weightLiters);
-    new FatPercentage(dto.fatPercentage, dto.milkCategory);
-    new SnfPercentage(dto.snfPercentage, dto.milkCategory);
-
-    // 3. Verify Customer & Permissions
+    // 2. Verify Customer & Permissions
     const customer = await this.customerRepo.findById(dto.customerId, orgId);
     if (!customer) {
       throw new CustomerNotFoundError(dto.customerId);
@@ -93,6 +96,32 @@ export class ProcessMilkIntakeUseCase {
       throw new ForbiddenTenantError('Cross-dairy collection blocked: customer belongs to a different organization.');
     }
     customer.validateCanDeliver(dto.milkCategory);
+
+    // 3. Validate Dairy Measurement Configuration & Domain Value Objects
+    const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
+    const effectiveDegree = dto.degreeValue ?? dto.clrDensity ?? null;
+    const effectiveSnf = dto.snfPercentage !== undefined ? dto.snfPercentage : null;
+
+    const configValidation = validateMeasurementInputsAgainstConfig({
+      config: measurementConfig,
+      milkCategory: dto.milkCategory,
+      weightLiters: dto.weightLiters,
+      fatPercentage: dto.fatPercentage,
+      snfPercentage: effectiveSnf,
+      degreeValue: effectiveDegree,
+    });
+    if (!configValidation.isValid) {
+      throw new DomainValidationError(
+        configValidation.errors.join('; ') || 'Measurement inputs failed dairy configuration validation',
+        configValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION'
+      );
+    }
+
+    new MilkWeight(dto.weightLiters);
+    new FatPercentage(dto.fatPercentage, dto.milkCategory);
+    if (effectiveSnf !== null) {
+      new SnfPercentage(effectiveSnf, dto.milkCategory);
+    }
 
     // 4. Verify Active Session
     const resolvedOrgId = orgId;
@@ -119,6 +148,24 @@ export class ProcessMilkIntakeUseCase {
       throw new ForbiddenTenantError('Cross-dairy collection blocked: session belongs to a different organization.');
     }
 
+    const serverClock = await getAuthoritativeServerTimeContext({
+      organizationId: resolvedOrgId,
+      centerId: session.centerId || customer.centerId,
+    });
+    if (session.businessDate < serverClock.businessDate) {
+      throw new SessionConflictError(
+        `Stale open shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) must be closed before recording collections on ${serverClock.businessDate}.`,
+        'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
+        {
+          staleSessionId: session.id,
+          staleSessionCode: session.sessionCode,
+          staleBusinessDate: session.businessDate,
+          staleShift: session.shift,
+          serverBusinessDate: serverClock.businessDate,
+        }
+      );
+    }
+
     // 5. Authoritative Rate & Amount Calculation
     const rateChart = await this.rateChartRepo.getActiveRateChart(
       customer.centerId,
@@ -127,12 +174,22 @@ export class ProcessMilkIntakeUseCase {
       session.businessDate
     );
 
+    const expectedAxesMode = derivePricingAxesMode(measurementConfig);
+    if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
+      throw new DomainValidationError(
+        `Active ${dto.milkCategory} rate chart uses '${rateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`,
+        'RATE_AXES_CONFIG_MISMATCH'
+      );
+    }
+
     const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
       rateChart,
       milkCategory: dto.milkCategory,
       weightLiters: dto.weightLiters,
       fatPercentage: dto.fatPercentage,
-      snfPercentage: dto.snfPercentage,
+      snfPercentage: effectiveSnf,
+      degreeValue: effectiveDegree,
+      axesModeOverride: expectedAxesMode,
       businessDate: session.businessDate,
     });
     const appliedRate = calculation.ratePerLiter;
@@ -169,12 +226,16 @@ export class ProcessMilkIntakeUseCase {
       milkCategory: dto.milkCategory,
       weightLiters: dto.weightLiters,
       fatPercentage: dto.fatPercentage,
-      snfPercentage: dto.snfPercentage,
-      clrDensity: dto.clrDensity ?? null,
+      snfPercentage: effectiveSnf,
+      clrDensity: effectiveDegree,
       temperatureC: dto.temperatureC ?? null,
       appliedRatePerLiter: appliedRate,
       rateChartVersion: rateChart.version,
       rateChartVersionId: (rateChart as any).versionId || null,
+      measurementConfigId: measurementConfig.id || null,
+      measurementConfigVersion: measurementConfig.versionNumber,
+      pricingRule: calculation.snapshot.calculationRule,
+      appliedRateSnapshot: { ...calculation.snapshot },
       totalAmount,
       identificationMethod: dto.identificationMethod,
       syncStatus: 'SYNCED_CLOUD',
@@ -194,7 +255,7 @@ export class ProcessMilkIntakeUseCase {
       totalAmount,
       weightLiters: dto.weightLiters,
       fatPercentage: dto.fatPercentage,
-      snfPercentage: dto.snfPercentage,
+      snfPercentage: effectiveSnf ?? 0,
       milkCategory: dto.milkCategory,
       customerId: customer.id,
       organizationId: resolvedOrgId,

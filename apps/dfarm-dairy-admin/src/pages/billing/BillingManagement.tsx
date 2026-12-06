@@ -26,6 +26,12 @@ export const BillingManagement: React.FC = () => {
   const [selectedBill, setSelectedBill] = useState<DairyBill | null>(null)
   const [showStatementModal, setShowStatementModal] = useState(false)
 
+  const { data: selectedBillDetail, isLoading: isBillDetailLoading } = useQuery({
+    queryKey: ['dairyBillDetail', selectedBill?.id],
+    queryFn: () => api.billing.getBillById(selectedBill!.id),
+    enabled: Boolean(showStatementModal && selectedBill?.id),
+  })
+
   // Bill Generation State
   const [targetCustomerId, setTargetCustomerId] = useState('')
   const [periodStart, setPeriodStart] = useState('2026-11-01')
@@ -130,20 +136,30 @@ export const BillingManagement: React.FC = () => {
     },
     {
       key: 'netPayable',
-      header: 'Net Payable',
+      header: 'Net / Paid / Due',
       render: (r) => (
-        <span className="font-black text-sm text-[#FF6A00]">
-          ₹{toFiniteNumber(r.netPayableAmount, 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-        </span>
+        <div className="text-xs">
+          <span className="font-black text-sm text-[#FF6A00]">
+            ₹{toFiniteNumber(r.netPayableAmount, 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </span>
+          <p className="text-[10px] text-[#817A75]">
+            Paid: ₹{formatFixed(r.amountPaid, 2)} • Due: ₹{formatFixed(r.remainingPayable, 2)}
+          </p>
+        </div>
       ),
     },
     {
       key: 'status',
-      header: 'Status',
+      header: 'Bill & Payment',
       render: (r) => (
-        <ClayBadge variant={getBillBadgeVariant(r.status)}>
-          {r.status}
-        </ClayBadge>
+        <div className="flex flex-col gap-1">
+          <ClayBadge variant={getBillBadgeVariant(r.billStatus || r.status)}>
+            {r.billStatus || r.status}
+          </ClayBadge>
+          <ClayBadge variant={getBillBadgeVariant(r.paymentStatus || 'UNPAID')}>
+            {r.paymentStatus || 'UNPAID'}
+          </ClayBadge>
+        </div>
       ),
     },
     {
@@ -265,18 +281,88 @@ export const BillingManagement: React.FC = () => {
                 <span className="text-[#817A75]">Less: Feed Purchases Deducted:</span>
                 <span className="font-bold text-red-700">- ₹{formatFixed(selectedBill.totalFeedDeduction, 2)}</span>
               </div>
-              <div className="flex items-center justify-between pt-2">
-                <span className="text-sm font-bold text-[#211B18]">Net Payable to Farmer:</span>
-                <span className="text-lg font-black text-[#FF6A00]">
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                <span className="text-[#817A75]">Net Payable to Farmer:</span>
+                <span className="font-black text-[#FF6A00]">
                   ₹{formatFixed(selectedBill.netPayableAmount, 2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F1E7E0]/60">
+                <span className="text-[#817A75]">Amount Paid ({selectedBill.paymentStatus}):</span>
+                <span className="font-bold text-emerald-700">₹{formatFixed(selectedBill.amountPaid, 2)}</span>
+              </div>
+              <div className="flex items-center justify-between pt-2">
+                <span className="text-sm font-bold text-[#211B18]">Remaining Balance Due:</span>
+                <span className="text-lg font-black text-[#211B18]">
+                  ₹{formatFixed(selectedBill.remainingPayable, 2)}
                 </span>
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#211B18]">Date-Wise Itemized Statement</span>
+                <span className="text-[11px] text-[#817A75]">
+                  {isBillDetailLoading ? 'Loading line items...' : `${(selectedBillDetail?.items || []).length} entries`}
+                </span>
+              </div>
+              <div className="max-h-56 overflow-y-auto border border-[#F1E7E0] rounded-xl">
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-[#FFF5EE] text-[#817A75] uppercase sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-1.5">Date</th>
+                      <th className="px-2.5 py-1.5">Type</th>
+                      <th className="px-2.5 py-1.5">Qty / Quality</th>
+                      <th className="px-2.5 py-1.5 text-right">Rate</th>
+                      <th className="px-2.5 py-1.5 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1E7E0]">
+                    {(selectedBillDetail?.items || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-4 text-center text-[#817A75]">
+                          {isBillDetailLoading ? 'Fetching statement items...' : 'No itemized rows recorded for this bill.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      (selectedBillDetail?.items || []).map((item) => (
+                        <tr key={item.id}>
+                          <td className="px-2.5 py-1.5 font-mono text-[#211B18]">
+                            {item.itemDate}
+                            {item.shiftType ? ` (${item.shiftType.slice(0, 1)})` : ''}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-[#211B18]">
+                            {item.itemType.replace(/_/g, ' ')}
+                            {item.milkCategory ? ` • ${item.milkCategory}` : ''}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-[#817A75]">
+                            {item.itemType === 'MILK_COLLECTION'
+                              ? `${Number(item.quantity).toFixed(1)} ${item.measurementUnit} (${item.fatPercentage ?? '—'}/${item.snfPercentage ?? '—'})`
+                              : item.description || 'Ledger entry'}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono">
+                            {item.ratePerUnit != null ? `₹${Number(item.ratePerUnit).toFixed(2)}` : '—'}
+                          </td>
+                          <td className={`px-2.5 py-1.5 text-right font-bold ${item.direction === 'DEBIT' ? 'text-red-700' : 'text-emerald-700'}`}>
+                            {item.direction === 'DEBIT' ? '-' : '+'}₹{Number(item.amount).toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div className="flex items-center justify-between pt-3 border-t border-[#F1E7E0]">
-              <ClayBadge variant={getBillBadgeVariant(selectedBill.status)}>
-                {selectedBill.status}
-              </ClayBadge>
+              <div className="flex items-center gap-1.5">
+                <ClayBadge variant={getBillBadgeVariant(selectedBill.billStatus || selectedBill.status)}>
+                  Bill: {selectedBill.billStatus || selectedBill.status}
+                </ClayBadge>
+                <ClayBadge variant={getBillBadgeVariant(selectedBill.paymentStatus)}>
+                  Pay: {selectedBill.paymentStatus}
+                </ClayBadge>
+              </div>
 
               <div className="flex items-center gap-2">
                 <ClayButton

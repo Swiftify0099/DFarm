@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import type { ShiftType } from '@/types'
+import { formatDateInTimeZone, resolveShiftInTimeZone } from '@dfarm/shared-types'
 import { ClayModal, ClayButton } from '@/components/ui'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
@@ -17,32 +18,26 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
   onClose,
   onSessionOpened,
 }) => {
-  const { openSession, refreshSession, serverTimeContext } = useHardware()
+  const { openSession, refreshSession, serverTimeContext, measurementConfig } = useHardware()
   const { operator } = useAuth()
 
   const dairyTimezone = serverTimeContext?.timezone || operator?.timezone || 'Asia/Kolkata'
   const nowRef = serverTimeContext?.serverTime ? new Date(serverTimeContext.serverTime) : new Date()
-  const hourStr = new Intl.DateTimeFormat('en-US', {
-    timeZone: dairyTimezone,
-    hour: 'numeric',
-    hour12: false,
-  }).format(nowRef)
   const localBusinessDate =
-    serverTimeContext?.businessDate ||
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: dairyTimezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(nowRef)
+    serverTimeContext?.businessDate || formatDateInTimeZone(nowRef, dairyTimezone)
 
-  // Default to server-configured shift if available, else derive in dairy timezone (IST before 14:00 = MORNING)
+  const shiftBounds = {
+    morningStartHour:
+      serverTimeContext?.morningShiftStartHour ?? measurementConfig?.morningShiftStartHour ?? 4,
+    morningEndHour:
+      serverTimeContext?.morningShiftEndHour ?? measurementConfig?.morningShiftEndHour ?? 15,
+  }
+
+  // Default to server-configured shift if available, else derive using dairy timezone + configured bounds
   const defaultShift: ShiftType =
     serverTimeContext?.shift === 'MORNING' || serverTimeContext?.shift === 'EVENING'
       ? serverTimeContext.shift
-      : Number(hourStr) < 14
-      ? 'MORNING'
-      : 'EVENING'
+      : resolveShiftInTimeZone(nowRef, dairyTimezone, shiftBounds)
   const [shift, setShift] = useState<ShiftType>(defaultShift)
   const [businessDate, setBusinessDate] = useState<string>(localBusinessDate)
   const deviceId = operator?.deviceId || 'KIOSK_MAIN'

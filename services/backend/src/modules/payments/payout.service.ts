@@ -10,7 +10,7 @@ import {
 import type { AuthContext } from '../../middleware/authenticate.js';
 import { formatPaymentReceipt } from './payment-receipt-formatter.js';
 import { PaymentProviderFactory } from './providers/provider.factory.js';
-import { UserRole, NotificationEventType } from '@dfarm/shared-types';
+import { UserRole, NotificationEventType, toPaiseHalfUp, fromPaise } from '@dfarm/shared-types';
 import {
   ensureAuthorizedSuperAdminInTenantDb,
   flushDeferredNotifications,
@@ -455,12 +455,22 @@ export class PayoutService {
     // Lock the payout row
     const lockRes = await client.query(
       `SELECT id, status, organization_id, customer_id, center_id, amount, currency, batch_id,
-              payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
+              linked_bill_id, payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
        FROM customer_payouts
        WHERE id = $1
        FOR UPDATE;`,
       [payoutId]
-    );
+    ).catch(async (err: any) => {
+      if (err?.code !== '42703') throw err;
+      return client.query(
+        `SELECT id, status, organization_id, customer_id, center_id, amount, currency, batch_id,
+                payment_method, reference_number, settled_at, ledger_transaction_id, idempotency_key
+         FROM customer_payouts
+         WHERE id = $1
+         FOR UPDATE;`,
+        [payoutId]
+      );
+    });
     if (lockRes.rows.length === 0) {
       throw new NotFoundError(`Payout '${payoutId}' not found`, 'PAYOUT_NOT_FOUND');
     }
@@ -537,11 +547,54 @@ export class PayoutService {
 
     const enriched = {
       ...receipt,
+      linkedBillId: payout.linked_bill_id || null,
       customerId: receipt.customerId || payout.customer_id,
       organizationId: receipt.organizationId || payout.organization_id,
       centerId: receipt.centerId || payout.center_id,
       isIdempotentReplay: Boolean(receipt.isIdempotentReplay),
     };
+
+    // Update linked monthly_bill payment tracking atomically inside the SAME transaction ONLY when confirmed settled
+    if (payout.linked_bill_id && !enriched.isIdempotentReplay) {
+      const billRes = await client.query(
+        `SELECT id, customer_id, organization_id, net_payable_amount, amount_paid, remaining_payable
+         FROM monthly_bills
+         WHERE id = $1 AND organization_id = $2
+         FOR UPDATE;`,
+        [payout.linked_bill_id, organizationId]
+      );
+      if (billRes.rows.length > 0) {
+        const bill = billRes.rows[0];
+        if (bill.customer_id === payout.customer_id) {
+          const totalNetPaise = toPaiseHalfUp(Number(bill.net_payable_amount || 0));
+          const prevPaidPaise = toPaiseHalfUp(Number(bill.amount_paid || 0));
+          const deltaPaise = toPaiseHalfUp(Number(payout.amount));
+          const nextPaidPaise = prevPaidPaise + deltaPaise;
+          const nextRemainingPaise = Math.max(0, totalNetPaise - nextPaidPaise);
+          const nextPaymentStatus = nextRemainingPaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
+
+          await client.query(
+            `UPDATE monthly_bills
+             SET amount_paid = $1,
+                 remaining_payable = $2,
+                 payment_status = $3,
+                 paid_at = CASE WHEN $3 = 'PAID' THEN $4 ELSE paid_at END,
+                 last_payment_reference = $5,
+                 updated_at = NOW()
+             WHERE id = $6 AND organization_id = $7;`,
+            [
+              fromPaise(nextPaidPaise),
+              fromPaise(nextRemainingPaise),
+              nextPaymentStatus,
+              settledAt,
+              trimmedRef,
+              bill.id,
+              organizationId,
+            ]
+          );
+        }
+      }
+    }
 
     if (enriched.customerName) {
       enriched.formattedReceipt = formatPaymentReceipt({

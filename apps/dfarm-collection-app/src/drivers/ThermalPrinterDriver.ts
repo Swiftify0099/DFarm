@@ -81,7 +81,9 @@ export class ThermalPrinterDriver {
     // Itemized Weighment Details
     appendText(`Volume (L)  : ${txn.weightLiters.toFixed(2)} L\n`)
     appendText(`Fat %       : ${txn.fatPercentage.toFixed(2)} %\n`)
-    appendText(`SNF %       : ${txn.snfPercentage.toFixed(2)} %\n`)
+    if (txn.snfPercentage !== null && txn.snfPercentage !== undefined) {
+      appendText(`SNF %       : ${txn.snfPercentage.toFixed(2)} %\n`)
+    }
     if (txn.clrDensity) {
       appendText(`CLR Density : ${txn.clrDensity.toFixed(1)}\n`)
     }
@@ -197,7 +199,7 @@ export class ThermalPrinterDriver {
         <div class="divider"></div>
         <div class="row"><span>Net Volume:</span><span class="bold">${txn.weightLiters.toFixed(2)} L</span></div>
         <div class="row"><span>Fat %:</span><span>${txn.fatPercentage.toFixed(2)} %</span></div>
-        <div class="row"><span>SNF %:</span><span>${txn.snfPercentage.toFixed(2)} %</span></div>
+        ${txn.snfPercentage !== null && txn.snfPercentage !== undefined ? `<div class="row"><span>SNF %:</span><span>${txn.snfPercentage.toFixed(2)} %</span></div>` : ''}
         ${txn.clrDensity ? `<div class="row"><span>CLR Density:</span><span>${txn.clrDensity.toFixed(1)}</span></div>` : ''}
         <div class="row"><span>Rate / L:</span><span>Rs. ${txn.appliedRatePerLiter.toFixed(2)}</span></div>
         <div class="divider"></div>

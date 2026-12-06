@@ -204,6 +204,7 @@ export declare class BatchService {
         totalAmount: number;
         checksumSha256: string;
         downloadToken: string;
+        fileContent: string;
         expiresInSeconds: number;
     }>;
     downloadBatch(token: string): import("./serializers/IBankFileSerializer.js").SerializedBankFile;

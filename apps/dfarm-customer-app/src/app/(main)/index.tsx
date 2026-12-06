@@ -54,7 +54,8 @@ export default function DashboardScreen() {
     }, [refetchCollections, refetchLedger])
   );
 
-  const todayRecord = collections[0];
+  const todayIso = new Date().toISOString().split('T')[0];
+  const todayRecord = collections.find((c) => c.collectionDate === todayIso) ?? null;
 
   return (
     <SafeAreaView style={styles.container}>

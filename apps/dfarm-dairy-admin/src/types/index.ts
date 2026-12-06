@@ -344,17 +344,26 @@ export interface MilkQualityReading {
 // 9. Milk Rate Chart
 export interface RateChartCell {
   fat: number
-  snf: number
+  snf: number | null
+  degree?: number | null
+  ratePerLiter?: number
   rate: number
 }
+
+export type RateAxesMode = 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
 
 export interface MilkRateChart {
   id: string
   chartId?: string
   versionId?: string | null
   dairyId: string
+  centerId?: string | null
+  centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'
   title: string
   milkCategory: MilkCategory
+  pricingType?: 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA' | 'FORMULA'
+  pricingMode?: 'MANUAL_MATRIX' | 'FORMULA' | 'VISION_OCR'
+  axesMode?: RateAxesMode
   version: number
   status: 'DRAFT' | 'SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'ACTIVE' | 'PUBLISHED' | 'REJECTED' | 'ARCHIVED'
   lifecycleStatus?: string
@@ -362,15 +371,23 @@ export interface MilkRateChart {
   baseRatePerLiter: number | null
   baseFat?: number | null
   baseSnf?: number | null
+  baseDegree?: number | null
   fatFactor?: number | null
   snfFactor?: number | null
+  degreeFactor?: number | null
   minFat: number
   maxFat: number
   fatStep: number
-  minSnf: number
-  maxSnf: number
+  minSnf: number | null
+  maxSnf: number | null
   snfStep: number
+  minDegree?: number | null
+  maxDegree?: number | null
+  degreeStep?: number | null
   rateMatrix: RateChartCell[]
+  cells?: Array<{ fat: number; snf: number | null; degree: number | null; ratePerLiter: number }>
+  cellCount?: number
+  ocrSourceMetadata?: Record<string, any> | null
   createdAt: string
   createdBy: string
   submittedBy?: string | null
@@ -410,6 +427,24 @@ export interface CustomerLedgerEntry {
   reason?: string
 }
 
+export interface DairyBillItem {
+  id: string
+  billId: string
+  itemType: string
+  referenceId?: string | null
+  itemDate: string
+  shiftType?: string | null
+  milkCategory?: string | null
+  quantity: number
+  measurementUnit: string
+  fatPercentage?: number | null
+  snfPercentage?: number | null
+  ratePerUnit?: number | null
+  amount: number
+  direction: 'CREDIT' | 'DEBIT'
+  description?: string | null
+}
+
 // 11. Billing and Monthly Settlement
 export interface DairyBill {
   id: string
@@ -427,7 +462,10 @@ export interface DairyBill {
   otherAdjustments: number
   netPayableAmount: number
   amountPaid: number
+  remainingPayable: number
   outstandingBalance: number
+  billStatus: string
+  paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID' | (string & {})
   status:
     | 'DRAFT'
     | 'GENERATING'
@@ -436,14 +474,89 @@ export interface DairyBill {
     | 'APPROVED'
     | 'FINALIZED'
     | 'PARTIALLY_PAID'
+    | 'PAID'
     | 'SETTLED'
     | 'CORRECTION_REQUIRED'
     | 'CANCELLED'
     | (string & {})
   generatedAt: string
   generatedBy: string
+  paidAt?: string | null
+  lastPaymentReference?: string | null
   settledAt?: string
   notes?: string
+  items?: DairyBillItem[]
+}
+
+export interface CollectionTrendPoint {
+  date: string
+  cowLiters: number
+  buffaloLiters: number
+  totalLiters: number
+  totalAmount: number
+  collectionCount: number
+}
+
+export interface DairyOperatingExpense {
+  id: string
+  centerId?: string | null
+  expenseDate: string
+  category:
+    | 'ELECTRICITY'
+    | 'RENT'
+    | 'SALARY_WAGES'
+    | 'MAINTENANCE'
+    | 'TRANSPORT'
+    | 'PACKAGING'
+    | 'CHEMICALS_LAB'
+    | 'OTHER'
+  description: string
+  amount: number
+  paymentMode: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE' | 'ONLINE'
+  paymentReference?: string | null
+  status: 'POSTED' | 'REVERSED'
+  createdAt?: string | null
+}
+
+export interface DairyProfitLossReport {
+  period: {
+    fromDate: string | null
+    toDate: string | null
+    centerId: string | null
+  }
+  isComplete: boolean
+  completenessStatus: 'COMPLETE' | 'PARTIAL'
+  incompleteReasons: string[]
+  revenue: {
+    milkSalesRevenue: number
+    milkSalesLiters: number
+    milkSaleCount: number
+    feedGrossSalesRevenue: number
+    feedReturnsAmount: number
+    feedNetSalesRevenue: number
+    totalOperatingRevenue: number
+  }
+  directCosts: {
+    milkProcurementCost: number
+    milkProcurementLiters: number
+    milkCollectionCount: number
+    feedCogs: number
+    feedCostBasisComplete: boolean
+    totalDirectCosts: number
+  }
+  grossProfit: number
+  operatingExpenses: {
+    totalOperatingExpenses: number
+    expenseCount: number
+    byCategory: Record<string, number>
+  }
+  netProfitLoss: number
+  settlements: {
+    farmerPayoutsSettled: number
+    farmerPayoutsInFlight: number
+    farmerPayablesOutstanding: number
+    note: string
+  }
 }
 
 // 12. Feed Inventory and Sales
@@ -727,7 +840,7 @@ export interface PaymentRecord {
   transactionReference: string
   linkedBillId?: string
   linkedLedgerEntryId: string
-  status: 'SUCCESS' | 'RECONCILED' | 'FAILED' | 'VOID'
+  status: 'SUCCESS' | 'RECONCILED' | 'FAILED' | 'VOID' | 'SETTLED' | 'SUBMITTED' | 'APPROVED' | 'DRAFT' | 'PENDING_APPROVAL'
   bankAccountLast4?: string
   reconciledAt?: string
   verifiedBy: string

@@ -11,8 +11,12 @@ export declare function getHourInTimeZone(dateOrIso?: Date | string, timeZone?: 
 /**
  * Determines canonical dairy shift ('MORNING' | 'EVENING') in the dairy timezone.
  * Standard Indian dairy windows: Morning [04:00..14:59], Evening [15:00..03:59].
+ * Supports configurable dairy shift boundaries (morningStartHour, morningEndHour).
  */
-export declare function resolveShiftInTimeZone(dateOrIso?: Date | string, timeZone?: string): 'MORNING' | 'EVENING';
+export declare function resolveShiftInTimeZone(dateOrIso?: Date | string, timeZone?: string, boundaries?: {
+    morningStartHour?: number;
+    morningEndHour?: number;
+}): 'MORNING' | 'EVENING';
 /**
  * Formats an ISO timestamp for display inside the dairy timezone.
  */

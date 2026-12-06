@@ -1786,49 +1786,61 @@ export declare const CreateRateVersionSchema: z.ZodObject<{
 }>;
 export declare const RateMatrixCellSchema: z.ZodObject<{
     fatPercentage: z.ZodEffects<z.ZodNumber, number, number>;
-    snfPercentage: z.ZodEffects<z.ZodNumber, number, number>;
+    snfPercentage: z.ZodOptional<z.ZodNullable<z.ZodEffects<z.ZodNumber, number, number>>>;
+    degreePercentage: z.ZodOptional<z.ZodNullable<z.ZodEffects<z.ZodNumber, number, number>>>;
     ratePerUnit: z.ZodEffects<z.ZodNumber, number, number>;
 }, "strip", z.ZodTypeAny, {
     fatPercentage: number;
-    snfPercentage: number;
     ratePerUnit: number;
+    snfPercentage?: number | null | undefined;
+    degreePercentage?: number | null | undefined;
 }, {
     fatPercentage: number;
-    snfPercentage: number;
     ratePerUnit: number;
+    snfPercentage?: number | null | undefined;
+    degreePercentage?: number | null | undefined;
 }>;
 export declare const RateMatrixSubmissionSchema: z.ZodObject<{
+    axesMode: z.ZodDefault<z.ZodOptional<z.ZodEnum<["FAT_ONLY", "FAT_SNF", "FAT_SNF_DEGREE"]>>>;
     cells: z.ZodArray<z.ZodObject<{
         fatPercentage: z.ZodEffects<z.ZodNumber, number, number>;
-        snfPercentage: z.ZodEffects<z.ZodNumber, number, number>;
+        snfPercentage: z.ZodOptional<z.ZodNullable<z.ZodEffects<z.ZodNumber, number, number>>>;
+        degreePercentage: z.ZodOptional<z.ZodNullable<z.ZodEffects<z.ZodNumber, number, number>>>;
         ratePerUnit: z.ZodEffects<z.ZodNumber, number, number>;
     }, "strip", z.ZodTypeAny, {
         fatPercentage: number;
-        snfPercentage: number;
         ratePerUnit: number;
+        snfPercentage?: number | null | undefined;
+        degreePercentage?: number | null | undefined;
     }, {
         fatPercentage: number;
-        snfPercentage: number;
         ratePerUnit: number;
+        snfPercentage?: number | null | undefined;
+        degreePercentage?: number | null | undefined;
     }>, "many">;
 }, "strip", z.ZodTypeAny, {
+    axesMode: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE";
     cells: {
         fatPercentage: number;
-        snfPercentage: number;
         ratePerUnit: number;
+        snfPercentage?: number | null | undefined;
+        degreePercentage?: number | null | undefined;
     }[];
 }, {
     cells: {
         fatPercentage: number;
-        snfPercentage: number;
         ratePerUnit: number;
+        snfPercentage?: number | null | undefined;
+        degreePercentage?: number | null | undefined;
     }[];
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
 }>;
 export declare const RateCalculationRequestSchema: z.ZodEffects<z.ZodEffects<z.ZodObject<{
     centerId: z.ZodString;
     milkCategory: z.ZodNativeEnum<typeof MilkCategory>;
     fat: z.ZodNumber;
-    snf: z.ZodNumber;
+    snf: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degree: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     netWeight: z.ZodOptional<z.ZodNumber>;
     quantity: z.ZodOptional<z.ZodNumber>;
     measurementUnit: z.ZodDefault<z.ZodEnum<["KG", "LITERS"]>>;
@@ -1839,40 +1851,44 @@ export declare const RateCalculationRequestSchema: z.ZodEffects<z.ZodEffects<z.Z
     milkCategory: MilkCategory;
     measurementUnit: "KG" | "LITERS";
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     netWeight?: number | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }, {
     centerId: string;
     milkCategory: MilkCategory;
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     netWeight?: number | undefined;
     measurementUnit?: "KG" | "LITERS" | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }>, {
     centerId: string;
     milkCategory: MilkCategory;
     measurementUnit: "KG" | "LITERS";
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     netWeight?: number | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }, {
     centerId: string;
     milkCategory: MilkCategory;
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     netWeight?: number | undefined;
     measurementUnit?: "KG" | "LITERS" | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }>, {
     netWeight: number;
@@ -1880,53 +1896,125 @@ export declare const RateCalculationRequestSchema: z.ZodEffects<z.ZodEffects<z.Z
     milkCategory: MilkCategory;
     measurementUnit: "KG" | "LITERS";
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }, {
     centerId: string;
     milkCategory: MilkCategory;
     fat: number;
-    snf: number;
     businessDate?: string | undefined;
     netWeight?: number | undefined;
     measurementUnit?: "KG" | "LITERS" | undefined;
     quantity?: number | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
     versionId?: string | undefined;
 }>;
 export declare const RatePreviewCalculationSchema: z.ZodObject<{
     fat: z.ZodNumber;
-    snf: z.ZodNumber;
+    snf: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degree: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     netWeight: z.ZodNumber;
     measurementUnit: z.ZodDefault<z.ZodEnum<["KG", "LITERS"]>>;
 }, "strip", z.ZodTypeAny, {
     netWeight: number;
     measurementUnit: "KG" | "LITERS";
     fat: number;
-    snf: number;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
 }, {
     netWeight: number;
     fat: number;
-    snf: number;
     measurementUnit?: "KG" | "LITERS" | undefined;
+    snf?: number | null | undefined;
+    degree?: number | null | undefined;
 }>;
 /**
  * Validates a rate matrix for duplicates, decimal precision, valid step, and range integrity.
+ * Supports FAT_ONLY, FAT_SNF, and FAT_SNF_DEGREE axes modes.
  */
 export declare function validateRateMatrix(cells: Array<{
     fatPercentage: number;
-    snfPercentage: number;
+    snfPercentage?: number | null;
+    degreePercentage?: number | null;
     ratePerUnit: number;
-}>, category: MilkCategory): {
+}>, category: MilkCategory, axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'): {
     isValid: boolean;
     totalCells: number;
     duplicateCells: Array<{
         fat: number;
-        snf: number;
+        snf: number | null;
+        degree: number | null;
     }>;
     errors: string[];
 };
+export declare const DairyMeasurementConfigSchema: z.ZodObject<{
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    fatEnabled: z.ZodDefault<z.ZodBoolean>;
+    fatRequired: z.ZodDefault<z.ZodBoolean>;
+    fatUsedForRate: z.ZodDefault<z.ZodBoolean>;
+    snfEnabled: z.ZodDefault<z.ZodBoolean>;
+    snfRequired: z.ZodDefault<z.ZodBoolean>;
+    snfUsedForRate: z.ZodDefault<z.ZodBoolean>;
+    degreeEnabled: z.ZodDefault<z.ZodBoolean>;
+    degreeRequired: z.ZodDefault<z.ZodBoolean>;
+    degreeUsedForRate: z.ZodDefault<z.ZodBoolean>;
+    degreeFieldMeaning: z.ZodDefault<z.ZodLiteral<"CLR_LACTOMETER_DEGREE">>;
+    degreeUnit: z.ZodDefault<z.ZodLiteral<"CLR">>;
+    morningShiftStartHour: z.ZodDefault<z.ZodNumber>;
+    morningShiftEndHour: z.ZodDefault<z.ZodNumber>;
+    fatMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    fatMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    snfMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    snfMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degreeMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degreeMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+}, "strip", z.ZodTypeAny, {
+    fatEnabled: boolean;
+    fatRequired: boolean;
+    fatUsedForRate: boolean;
+    snfEnabled: boolean;
+    snfRequired: boolean;
+    snfUsedForRate: boolean;
+    degreeEnabled: boolean;
+    degreeRequired: boolean;
+    degreeUsedForRate: boolean;
+    degreeFieldMeaning: "CLR_LACTOMETER_DEGREE";
+    degreeUnit: "CLR";
+    morningShiftStartHour: number;
+    morningShiftEndHour: number;
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+}, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    fatEnabled?: boolean | undefined;
+    fatRequired?: boolean | undefined;
+    fatUsedForRate?: boolean | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+}>;
 export declare const PayrollRunStatusSchema: z.ZodNativeEnum<typeof PayrollRunStatus>;
 export declare const PayslipPaymentStatusSchema: z.ZodNativeEnum<typeof PayslipPaymentStatus>;
 export declare const SalaryPaymentStatusSchema: z.ZodNativeEnum<typeof SalaryPaymentStatus>;

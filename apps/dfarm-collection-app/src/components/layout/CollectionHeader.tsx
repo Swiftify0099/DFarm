@@ -148,7 +148,9 @@ export const CollectionHeader: React.FC = () => {
               <div className="hidden xl:flex items-center gap-1.5 text-xs text-dfarm-text-muted border-l border-dfarm-border pl-3 font-medium">
                 <Calendar className="w-3.5 h-3.5 text-dfarm-orange shrink-0" />
                 <span className="text-dfarm-text font-semibold whitespace-nowrap">{formattedDate}</span>
-                <span className="text-[10px] font-mono text-dfarm-text-muted">IST</span>
+                <span className="text-[10px] font-mono text-dfarm-text-muted">
+                  {serverTimeContext?.timezone || activeSession?.timezone || operator?.timezone || 'Asia/Kolkata'}
+                </span>
               </div>
             )}
           </div>

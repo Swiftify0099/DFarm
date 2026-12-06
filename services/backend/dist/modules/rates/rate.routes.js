@@ -216,10 +216,10 @@ rateRouter.post('/sync', handleRateSync);
 // 2. POST /api/v1/rates/calculate - Authoritative backend calculation
 rateRouter.post('/calculate', validateRequest({ body: RateCalculationRequestSchema }), async (req, res, next) => {
     try {
-        const { centerId, milkCategory, fat, snf, netWeight, quantity, measurementUnit, businessDate, versionId } = req.body;
+        const { centerId, milkCategory, fat, snf, degree, netWeight, quantity, measurementUnit, businessDate, versionId } = req.body;
         const organizationId = req.auth?.organizationId || '';
         const weight = Number(netWeight ?? quantity);
-        const result = await RateService.calculateRate(centerId || req.auth?.primaryCenterId, organizationId, milkCategory, Number(fat), Number(snf), weight, versionId, businessDate, measurementUnit || 'KG');
+        const result = await RateService.calculateRate(centerId || req.auth?.primaryCenterId, organizationId, milkCategory, Number(fat), snf !== undefined && snf !== null ? Number(snf) : null, weight, versionId, businessDate, measurementUnit, degree !== undefined && degree !== null ? Number(degree) : null);
         ApiResponse.success(res, result);
     }
     catch (err) {

@@ -29,7 +29,18 @@ import {
   RefreshCw,
   Building,
   ShieldAlert,
+  BarChart3,
 } from 'lucide-react'
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts'
 import type {
   LiveCollectionFeedItem,
   SessionMonitoringItem,
@@ -153,6 +164,20 @@ export const Dashboard: React.FC = () => {
     enabled: Boolean(user?.dairyId),
     refetchInterval: 30000,
   })
+
+  // 6. Date-wise Milk Collection Trends Graph Data
+  const { data: collectionTrendsRes } = useQuery({
+    queryKey: ['dairyCollectionTrends', user?.dairyId, selectedCenterId, dateMode, fromDate, toDate],
+    queryFn: () =>
+      api.reports.getCollectionTrends({
+        days: 14,
+        ...(dateMode === 'RANGE' ? { fromDate, toDate } : {}),
+        centerId: selectedCenterId,
+      }),
+    enabled: Boolean(user?.dairyId),
+    refetchInterval: isLive ? false : 30000,
+  })
+  const collectionTrends = collectionTrendsRes?.data || []
 
   const centerOptions = useMemo(
     () => [
@@ -801,6 +826,43 @@ export const Dashboard: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+            </div>
+          )}
+        </ClayCard>
+      </div>
+
+      {/* ======================================================================== */}
+      {/* SECTION A2: DATE-WISE MILK COLLECTION TRENDS GRAPH                      */}
+      {/* ======================================================================== */}
+      <div>
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 size={18} className="text-[#FF6A00]" />
+            <h2 className="text-base font-bold text-[#211B18]">Date-Wise Milk Collection Trends</h2>
+          </div>
+          <span className="text-[11px] text-[#817A75] font-medium">
+            Cow vs Buffalo Intake (Liters / KG)
+          </span>
+        </div>
+
+        <ClayCard className="!p-4">
+          {collectionTrends.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[#817A75]">
+              No collection trend points recorded for the selected window.
+            </div>
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={collectionTrends}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#F1E7E0" />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#817A75' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#817A75' }} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Bar dataKey="cowLiters" name="Cow Milk" stackId="milk" fill="#FF6A00" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="buffaloLiters" name="Buffalo Milk" stackId="milk" fill="#4A3B32" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           )}
         </ClayCard>

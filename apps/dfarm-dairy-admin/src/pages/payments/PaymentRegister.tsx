@@ -43,7 +43,32 @@ export const PaymentRegister: React.FC = () => {
   const { user } = useAuth()
 
   // Active Tab
-  const [activeTab, setActiveTab] = useState<'overview' | 'create-batch' | 'review-approve' | 'bank-submission' | 'reconciliation'>('overview')
+  const [activeTab, setActiveTab] = useState<'overview' | 'payable-customers' | 'create-batch' | 'review-approve' | 'bank-submission' | 'reconciliation'>('overview')
+  const [linkedBillId, setLinkedBillId] = useState<string>('')
+  const [lastExportResult, setLastExportResult] = useState<{
+    fileName?: string
+    fileContent?: string
+    fileHashSha256?: string
+    submissionReference?: string
+    totalRecords?: number
+    totalAmount?: number
+    isIdempotentReplay?: boolean
+  } | null>(null)
+
+  const triggerBrowserFileDownload = (fileName: string, content: string) => {
+    try {
+      const mime = fileName.endsWith('.csv') ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;'
+      const blob = new Blob([content], { type: mime })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    } catch {}
+  }
 
   // Modals & Selections
   const [showRecordModal, setShowRecordModal] = useState(false)
@@ -97,16 +122,28 @@ export const PaymentRegister: React.FC = () => {
     queryFn: () => api.centers.getAll(),
   })
 
+  const { data: payableCustomers = [] } = useQuery({
+    queryKey: ['payableCustomers'],
+    queryFn: () => api.payments.getPayableCustomers(),
+  })
+
+  const { data: batches = [] } = useQuery({
+    queryKey: ['paymentBatches'],
+    queryFn: () => api.payments.getBatches(),
+  })
+
   // 2. Mutations
   const recordPaymentMutation = useMutation({
     mutationFn: (params: any) => api.payments.recordPayment(params, user?.fullName || 'Dairy Admin'),
     onSuccess: (newPay) => {
       queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
+      queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
       setShowRecordModal(false)
       setPayAmount('')
       setPayRef('')
       setPayNotes('')
+      setLinkedBillId('')
       setNotice({
         type: 'success',
         message: `Disbursement receipt ${newPay.receiptNumber} recorded for ${newPay.customerName}.`,
@@ -150,9 +187,22 @@ export const PaymentRegister: React.FC = () => {
       api.payments.submitToUnionBank(batchId, 'BULK_FILE_EXPORT', format),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
+      queryClient.invalidateQueries({ queryKey: ['paymentBatches'] })
+      setLastExportResult({
+        fileName: res.fileName,
+        fileContent: res.fileContent,
+        fileHashSha256: res.fileHashSha256,
+        submissionReference: res.submissionReference,
+        totalRecords: res.totalRecords,
+        totalAmount: res.totalAmount,
+        isIdempotentReplay: res.isIdempotentReplay,
+      })
+      if (res.fileContent && res.fileName) {
+        triggerBrowserFileDownload(res.fileName, res.fileContent)
+      }
       setNotice({
         type: 'success',
-        message: `Batch submitted to Union Bank of India. Submission Reference: ${res.submissionReference}. File ${res.fileName} generated.`,
+        message: `${res.isIdempotentReplay ? 'Idempotent Replay: ' : ''}Batch submitted to Union Bank of India (${res.submissionReference}). ${res.fileName ? `File ${res.fileName} downloaded.` : ''}`,
       })
       if (selectedBatch) {
         setSelectedBatch({ ...selectedBatch, status: 'SUBMITTED_TO_BANK' })
@@ -242,7 +292,7 @@ export const PaymentRegister: React.FC = () => {
       render: (r) => (
         <div className="text-xs">
           <p className="font-semibold text-[#211B18]">{r.paymentMethod}</p>
-          <p className="text-[10px] text-[#817A75] font-mono">{r.transactionReference}</p>
+          <p className="text-[10px] text-[#817A75] font-mono">{r.transactionReference || 'Pending UTR'}</p>
         </div>
       ),
     },
@@ -250,7 +300,15 @@ export const PaymentRegister: React.FC = () => {
       key: 'status',
       header: 'Status',
       render: (r) => (
-        <ClayBadge variant={r.status === 'RECONCILED' || r.status === 'SUCCESS' ? 'approved' : 'neutral'}>
+        <ClayBadge
+          variant={
+            r.status === 'SETTLED' || r.status === 'RECONCILED' || r.status === 'SUCCESS'
+              ? 'approved'
+              : r.status === 'FAILED'
+                ? 'rejected'
+                : 'neutral'
+          }
+        >
           {r.status}
         </ClayBadge>
       ),
@@ -278,10 +336,11 @@ export const PaymentRegister: React.FC = () => {
   // Tabs Definition
   const tabs = [
     { id: 'overview', label: '1. Payment Overview', icon: <Receipt size={14} /> },
-    { id: 'create-batch', label: '2. Create Settlement Batch', icon: <Calculator size={14} /> },
-    { id: 'review-approve', label: '3. Batch Review & Approval', icon: <CheckCircle size={14} /> },
-    { id: 'bank-submission', label: '4. Union Bank Payout', icon: <Building2 size={14} /> },
-    { id: 'reconciliation', label: '5. Reconciliation & UTR', icon: <RefreshCw size={14} /> },
+    { id: 'payable-customers', label: `2. Payable Customers (${payableCustomers.length})`, icon: <CheckCircle size={14} /> },
+    { id: 'create-batch', label: '3. Create Settlement Batch', icon: <Calculator size={14} /> },
+    { id: 'review-approve', label: '4. Batch Review & Approval', icon: <CheckCircle size={14} /> },
+    { id: 'bank-submission', label: '5. Union Bank Payout', icon: <Building2 size={14} /> },
+    { id: 'reconciliation', label: '6. Reconciliation & UTR', icon: <RefreshCw size={14} /> },
   ]
 
   return (
@@ -417,7 +476,82 @@ export const PaymentRegister: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
-      {/* TAB 2: CREATE SETTLEMENT BATCH (Section 10.B) */}
+      {/* TAB 2: PAYABLE CUSTOMERS (Positive Payable Dues Only) */}
+      {/* ========================================================================= */}
+      {activeTab === 'payable-customers' && (
+        <div className="space-y-4">
+          <ClayCard className="p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-[#F1E7E0] pb-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#211B18]">Customers with Positive Payable Dues</h2>
+                <p className="text-xs text-[#817A75]">Only farmers owed money (&gt; ₹0.00) appear here. Balances update to ₹0.00 only upon confirmed payout settlement.</p>
+              </div>
+              <ClayBadge variant="active">{payableCustomers.length} Payable</ClayBadge>
+            </div>
+
+            {payableCustomers.length === 0 ? (
+              <p className="text-xs text-[#817A75] py-6 text-center">No pending positive payable dues across dairy ledger accounts.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#FFF5EE] text-[#817A75] font-bold border-b border-[#F1E7E0]">
+                    <tr>
+                      <th className="p-2.5">Farmer</th>
+                      <th className="p-2.5">Bank KYC</th>
+                      <th className="p-2.5">Open Bills</th>
+                      <th className="p-2.5 text-right">Net Payable Due (₹)</th>
+                      <th className="p-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1E7E0]">
+                    {payableCustomers.map((pc) => (
+                      <tr key={pc.customerId} className="hover:bg-[#FFF8F2]/60">
+                        <td className="p-2.5">
+                          <span className="font-bold text-[#FF6A00]">{pc.farmerCode}</span>{' '}
+                          <span className="font-semibold text-[#211B18]">{pc.fullName}</span>
+                          <p className="text-[10px] text-[#817A75]">{pc.mobileNumber}</p>
+                        </td>
+                        <td className="p-2.5">
+                          <ClayBadge variant={pc.bankVerificationStatus === 'VERIFIED' ? 'approved' : 'warning'}>
+                            {pc.bankVerificationStatus}
+                          </ClayBadge>
+                        </td>
+                        <td className="p-2.5">
+                          {pc.openBillsCount > 0 ? (
+                            <span className="font-mono">{pc.openBillsCount} bill(s) (₹{pc.openBills.reduce((s, b) => s + b.remainingPayable, 0).toFixed(2)})</span>
+                          ) : (
+                            <span className="text-[#817A75]">Unbilled Ledger Balance</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-black text-emerald-700">
+                          ₹{pc.payableBalance.toFixed(2)}
+                        </td>
+                        <td className="p-2.5 text-right">
+                          <ClayButton
+                            variant="primary"
+                            size="sm"
+                            onClick={() => {
+                              setPayCustId(pc.customerId)
+                              setPayAmount(pc.payableBalance.toFixed(2))
+                              setLinkedBillId(pc.openBills[0]?.id || '')
+                              setShowRecordModal(true)
+                            }}
+                          >
+                            Pay Customer
+                          </ClayButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </ClayCard>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 3: CREATE SETTLEMENT BATCH (Section 10.B) */}
       {/* ========================================================================= */}
       {activeTab === 'create-batch' && (
         <div className="space-y-6">
@@ -789,6 +923,57 @@ export const PaymentRegister: React.FC = () => {
                 </ClayButton>
               </div>
             </div>
+
+            {batches.length > 0 && (
+              <div className="pt-3 border-t border-[#F1E7E0] space-y-2">
+                <p className="text-xs font-bold text-[#211B18]">Recent Settlement Batches (Click to Select)</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {batches.slice(0, 9).map((b: any) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setReconBatchId(b.id)}
+                      className={`p-2.5 rounded-xl border text-left text-xs transition-colors cursor-pointer ${
+                        reconBatchId === b.id ? 'border-[#FF6A00] bg-[#FFF5EE]' : 'border-[#F1E7E0] bg-[#FCF8F5]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="font-mono">{b.batchNumber}</span>
+                        <ClayBadge variant={b.status === 'APPROVED' || b.status === 'COMPLETED' ? 'approved' : 'pending'}>
+                          {b.status}
+                        </ClayBadge>
+                      </div>
+                      <p className="text-[11px] text-[#817A75] mt-1">
+                        {b.totalBeneficiaries} farmers • ₹{Number(b.totalAmount || 0).toFixed(2)}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {lastExportResult && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="text-emerald-900 block">
+                    {lastExportResult.fileName} ({lastExportResult.totalRecords} records • ₹{Number(lastExportResult.totalAmount || 0).toFixed(2)})
+                  </strong>
+                  <span className="font-mono text-[10px] text-emerald-700">
+                    Ref: {lastExportResult.submissionReference} • SHA-256: {lastExportResult.fileHashSha256}
+                  </span>
+                </div>
+                {lastExportResult.fileContent && lastExportResult.fileName && (
+                  <ClayButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => triggerBrowserFileDownload(lastExportResult.fileName!, lastExportResult.fileContent!)}
+                    leftIcon={<Upload size={13} />}
+                  >
+                    Re-Download File
+                  </ClayButton>
+                )}
+              </div>
+            )}
           </ClayCard>
         </div>
       )}
@@ -935,6 +1120,7 @@ export const PaymentRegister: React.FC = () => {
               amount: amtNum,
               paymentMethod: payMethod,
               transactionReference: payRef,
+              linkedBillId: linkedBillId || undefined,
               notes: payNotes,
             })
           }}

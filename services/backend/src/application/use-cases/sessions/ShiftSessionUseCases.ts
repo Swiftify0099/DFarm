@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { IShiftSessionRepository } from '../../ports/index.js';
 import { KioskShiftSession, ShiftType } from '../../../domain/entities/KioskShiftSession.js';
 import { DomainValidationError, SessionConflictError } from '../../../domain/errors/index.js';
+import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
 
 function assertRequiredContext(params: {
   organizationId?: string;
@@ -39,26 +40,35 @@ export class GetActiveShiftSessionUseCase {
     }
 
     const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
+    const timeCtx = await getAuthoritativeServerTimeContext({
+      organizationId: ctx.organizationId,
+      centerId: ctx.centerId,
+      requestedTimezone: params.timezone,
+    });
+    const tz = timeCtx.timezone;
+    const businessDate = timeCtx.businessDate;
+    const shift: ShiftType = timeCtx.shift;
+
     const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
     if (existing) {
+      if (existing.businessDate < businessDate) {
+        throw new SessionConflictError(
+          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before continuing on ${businessDate}.`,
+          'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
+          {
+            staleSessionId: existing.id,
+            staleSessionCode: existing.sessionCode,
+            staleBusinessDate: existing.businessDate,
+            staleShift: existing.shift,
+            serverBusinessDate: businessDate,
+            serverShift: shift,
+          }
+        );
+      }
       return existing;
     }
 
-    // Auto-open a session for current date & shift using authoritative timezone
     const now = new Date();
-    const tz = params.timezone || 'Asia/Kolkata';
-    let businessDate: string;
-    let currentHour: number;
-    try {
-      businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-      const hourStr = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(now);
-      currentHour = parseInt(hourStr, 10) || now.getHours();
-    } catch {
-      businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
-      currentHour = now.getHours();
-    }
-
-    const shift: ShiftType = currentHour >= 4 && currentHour < 15 ? 'MORNING' : 'EVENING';
     const datePart = businessDate.replace(/-/g, '');
     const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
 
@@ -131,26 +141,35 @@ export class OpenShiftSessionUseCase {
     }
 
     const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
+    const timeCtx = await getAuthoritativeServerTimeContext({
+      organizationId: ctx.organizationId,
+      centerId: ctx.centerId,
+      requestedTimezone: params.timezone,
+    });
+    const tz = timeCtx.timezone;
+    const shift: ShiftType = params.shift || timeCtx.shift;
+    const businessDate = params.businessDate || timeCtx.businessDate;
+
     const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
     if (existing) {
+      if (existing.businessDate !== businessDate || existing.shift !== shift) {
+        throw new SessionConflictError(
+          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before opening ${businessDate} ${shift}.`,
+          'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
+          {
+            staleSessionId: existing.id,
+            staleSessionCode: existing.sessionCode,
+            staleBusinessDate: existing.businessDate,
+            staleShift: existing.shift,
+            requestedBusinessDate: businessDate,
+            requestedShift: shift,
+          }
+        );
+      }
       return existing;
     }
 
     const now = new Date();
-    const tz = params.timezone || 'Asia/Kolkata';
-    let currentHour: number;
-    let computedDate: string;
-    try {
-      computedDate = new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-      const hourStr = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hour12: false }).format(now);
-      currentHour = parseInt(hourStr, 10) || now.getHours();
-    } catch {
-      computedDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(now);
-      currentHour = now.getHours();
-    }
-
-    const shift: ShiftType = params.shift || (currentHour >= 4 && currentHour < 15 ? 'MORNING' : 'EVENING');
-    const businessDate = params.businessDate || computedDate;
     const datePart = businessDate.replace(/-/g, '');
     const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
 

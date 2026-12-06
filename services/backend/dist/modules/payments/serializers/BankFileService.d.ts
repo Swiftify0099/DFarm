@@ -15,6 +15,7 @@ export declare class BankFileService {
         totalAmount: number;
         checksumSha256: string;
         downloadToken: string;
+        fileContent: string;
         expiresInSeconds: number;
     }>;
     static getExportByToken(token: string): SerializedBankFile;

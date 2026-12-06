@@ -4,10 +4,26 @@
 // ==============================================================================
 
 import { AppError } from '../../shared/errors/app-error.js';
-import { MilkCategory, RateSyncResponseDTO, RateSyncChartDTO, CenterScope, formatDateInTimeZone } from '@dfarm/shared-types';
+import {
+  MilkCategory,
+  RateSyncResponseDTO,
+  RateSyncChartDTO,
+  CenterScope,
+  formatDateInTimeZone,
+  derivePricingAxesMode,
+  validateMeasurementInputsAgainstConfig,
+  toPaiseHalfUp,
+  type PricingAxesMode,
+  type AuthoritativeGlobalPolicyInput,
+} from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
-import { roundHalfUp } from '../../domain/services/FinancialPolicyResolutionService.js';
+import {
+  financialPolicyResolutionService,
+  type PricingCalculationSnapshot,
+} from '../../domain/services/FinancialPolicyResolutionService.js';
+import { RateChart } from '../../domain/entities/RateChart.js';
+import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import type {
   RateChartDTO,
@@ -396,18 +412,76 @@ export class RateService {
    * Configure matrix cells for a DRAFT version.
    * STRICT IMMUTABILITY: Cannot modify an already PUBLISHED version!
    */
+  private static buildRateChartEntity(
+    row: any,
+    cells: Array<{ fat: number; snf: number | null; degree: number | null; ratePerLiter: number }>
+  ): RateChart {
+    const formula = row.formula_definition || {};
+    const pricingType =
+      row.pricing_type === 'GRID' ||
+      row.pricing_type === 'TWO_AXIS_FORMULA' ||
+      row.pricing_type === 'TOTAL_SOLIDS_FORMULA' ||
+      row.pricing_type === 'FORMULA'
+        ? row.pricing_type
+        : 'FORMULA';
+
+    const axesMode: PricingAxesMode =
+      row.axes_mode ||
+      row.version_axes_mode ||
+      row.chart_axes_mode ||
+      formula.axesMode ||
+      'FAT_SNF';
+
+    return new RateChart({
+      id: row.rate_chart_id || row.chart_id || row.id,
+      organizationId: row.organization_id,
+      centerId: row.center_id || null,
+      name: row.chart_name || row.name || 'Rate Chart',
+      milkCategory: row.milk_category,
+      pricingType,
+      axesMode,
+      version: Number(row.version_number || 1),
+      versionId: row.version_id || row.id,
+      baseRatePerLiter:
+        row.base_rate !== null && row.base_rate !== undefined && Number.isFinite(Number(row.base_rate))
+          ? Number(row.base_rate)
+          : (cells[0]?.ratePerLiter ?? 0),
+      baseFat: row.base_fat !== null && row.base_fat !== undefined ? Number(row.base_fat) : undefined,
+      baseSnf: row.base_snf !== null && row.base_snf !== undefined ? Number(row.base_snf) : undefined,
+      baseDegree:
+        formula.baseDegree !== null && formula.baseDegree !== undefined ? Number(formula.baseDegree) : undefined,
+      fatFactor:
+        formula.fatFactor !== null && formula.fatFactor !== undefined ? Number(formula.fatFactor) : undefined,
+      snfFactor:
+        formula.snfFactor !== null && formula.snfFactor !== undefined ? Number(formula.snfFactor) : undefined,
+      degreeFactor:
+        formula.degreeFactor !== null && formula.degreeFactor !== undefined
+          ? Number(formula.degreeFactor)
+          : undefined,
+      fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : null,
+      fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : null,
+      snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : null,
+      snfMax: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : null,
+      degreeMin: row.degree_min !== null && row.degree_min !== undefined ? Number(row.degree_min) : null,
+      degreeMax: row.degree_max !== null && row.degree_max !== undefined ? Number(row.degree_max) : null,
+      cells,
+      isActive: true,
+      effectiveFrom: row.effective_from instanceof Date ? row.effective_from.toISOString() : String(row.effective_from || ''),
+    });
+  }
+
   public static async updateMatrixCells(
     rateChartId: string,
     versionId: string,
     organizationId: string,
-    cells: Array<{ fatPercentage: number; snfPercentage: number; ratePerUnit: number }>,
+    cells: Array<{ fatPercentage: number; snfPercentage?: number | null; degreePercentage?: number | null; ratePerUnit: number }>,
     updatedBy: string
   ): Promise<{ versionId: string; cellCount: number; isValid: boolean }> {
     const chart = await this.getRateChartById(rateChartId, organizationId);
     const tenantDb = await getTenantRateDb(organizationId);
 
     const vRes = await tenantDb.query(
-      `SELECT id, status, version_number FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`,
+      `SELECT id, status, version_number, axes_mode FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2;`,
       [versionId, rateChartId]
     );
 
@@ -426,8 +500,10 @@ export class RateService {
       );
     }
 
+    const axesMode: PricingAxesMode = (version.axes_mode || (chart as any).axesMode || 'FAT_SNF') as PricingAxesMode;
+
     // Validate cells using shared validation engine
-    const validation = validateRateMatrix(cells, chart.milkCategory as MilkCategory);
+    const validation = validateRateMatrix(cells, chart.milkCategory as MilkCategory, axesMode);
     if (!validation.isValid) {
       throw new AppError(
         `Matrix validation failed: ${validation.errors.join('; ')}`,
@@ -443,10 +519,12 @@ export class RateService {
       );
 
       for (const cell of cells) {
+        const snfVal = axesMode === 'FAT_ONLY' ? null : (cell.snfPercentage ?? null);
+        const degreeVal = axesMode === 'FAT_SNF_DEGREE' ? (cell.degreePercentage ?? null) : null;
         await client.query(
-          `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, rate_per_unit)
-           VALUES ($1, $2, $3, $4);`,
-          [versionId, cell.fatPercentage, cell.snfPercentage, cell.ratePerUnit]
+          `INSERT INTO rate_chart_cells (rate_chart_version_id, fat_percentage, snf_percentage, degree_percentage, rate_per_unit)
+           VALUES ($1, $2, $3, $4, $5);`,
+          [versionId, cell.fatPercentage, snfVal, degreeVal, cell.ratePerUnit]
         );
       }
 
@@ -462,7 +540,7 @@ export class RateService {
           organizationId,
           updatedBy,
           versionId,
-          JSON.stringify({ cellCount: cells.length, versionNumber: version.version_number }),
+          JSON.stringify({ cellCount: cells.length, versionNumber: version.version_number, axesMode }),
         ]
       );
 
@@ -475,14 +553,15 @@ export class RateService {
   }
 
   /**
-   * Preview calculation against a specific version (DRAFT or published).
+   * Preview calculation against a specific version (DRAFT or published) using authoritative pricing engine.
    */
   public static async previewCalculation(
     rateChartId: string,
     versionId: string,
     dto: {
       fat: number;
-      snf: number;
+      snf?: number | null;
+      degree?: number | null;
       netWeight: number;
       measurementUnit?: string;
     },
@@ -490,53 +569,72 @@ export class RateService {
   ): Promise<{
     versionId: string;
     fat: number;
-    snf: number;
+    snf: number | null;
+    degree: number | null;
     netWeight: number;
     measurementUnit: string;
     pricingUnit: string;
     appliedRate: number;
     totalAmount: number;
     calculationRule: string;
+    roundingMode: string;
   }> {
-    const roundedFat = Math.round(dto.fat * 10) / 10;
-    const roundedSnf = Math.round(dto.snf * 10) / 10;
-
     if (!organizationId) {
       throw new AppError('Organization context required for rate preview calculation', 400, 'MISSING_ORGANIZATION_ID');
     }
     await this.getRateChartById(rateChartId, organizationId);
     const client = await getTenantRateDb(organizationId);
 
-    const cellRes = await client.query(
-      `SELECT rate_per_unit
-       FROM rate_chart_cells
-       WHERE rate_chart_version_id = $1
-         AND ROUND(fat_percentage::numeric, 1) = $2
-         AND ROUND(snf_percentage::numeric, 1) = $3;`,
-      [versionId, roundedFat, roundedSnf]
+    const vRes = await client.query(
+      `SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name AS chart_name
+       FROM rate_chart_versions rcv
+       JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+       WHERE rcv.id = $1 AND rcv.rate_chart_id = $2 AND rc.organization_id = $3;`,
+      [versionId, rateChartId, organizationId]
     );
-
-    if (cellRes.rows.length === 0) {
-      throw new AppError(
-        `RATE_CELL_NOT_FOUND: No exact rate cell found in version ${versionId} for Fat: ${roundedFat}%, SNF: ${roundedSnf}%`,
-        404,
-        'RATE_CELL_NOT_FOUND'
-      );
+    if (vRes.rows.length === 0) {
+      throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
     }
+    const versionRow = vRes.rows[0];
+    const cellsRes = await client.query(
+      `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+       FROM rate_chart_cells
+       WHERE rate_chart_version_id = $1;`,
+      [versionId]
+    );
+    const cells = cellsRes.rows.map((c: any) => ({
+      fat: Number(c.fat_percentage),
+      snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+      degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
+      ratePerLiter: Number(c.rate_per_unit),
+    }));
 
-    const appliedRate = parseFloat(cellRes.rows[0].rate_per_unit);
-    const totalAmount = Math.round((dto.netWeight * appliedRate + Number.EPSILON) * 100) / 100;
+    const rateChart = this.buildRateChartEntity(versionRow, cells);
+    const dairyTz = await resolveDairyTimezone(organizationId, versionRow.center_id);
+    const bizDate = formatDateInTimeZone(new Date(), dairyTz);
+
+    const { ratePerLiter, totalAmount, snapshot } = await financialPolicyResolutionService.calculateAuthoritativePrice({
+      rateChart,
+      milkCategory: versionRow.milk_category,
+      weightLiters: dto.netWeight,
+      fatPercentage: dto.fat,
+      snfPercentage: dto.snf ?? null,
+      degreeValue: dto.degree ?? null,
+      businessDate: bizDate,
+    });
 
     return {
       versionId,
-      fat: roundedFat,
-      snf: roundedSnf,
+      fat: snapshot.rawFat,
+      snf: snapshot.rawSnf,
+      degree: snapshot.rawDegree ?? null,
       netWeight: dto.netWeight,
-      measurementUnit: dto.measurementUnit || 'KG',
-      pricingUnit: 'PER_KG',
-      appliedRate,
+      measurementUnit: dto.measurementUnit || versionRow.measurement_unit || 'LITERS',
+      pricingUnit: versionRow.pricing_unit || 'PER_LITER',
+      appliedRate: ratePerLiter,
       totalAmount,
-      calculationRule: 'EXACT_FAT_SNF_MATRIX_CELL',
+      calculationRule: snapshot.calculationRule,
+      roundingMode: snapshot.roundingMode,
     };
   }
 
@@ -777,43 +875,48 @@ export class RateService {
 
   /**
    * Authoritative backend rate calculation.
-   * STRICT ENFORCEMENT:
-   * - Canonical unit is KILOGRAM (KG).
-   * - Explicit quantity unit verification.
-   * - Exact matrix cell lookup; NO guessing, NO interpolation.
-   * - Returns RATE_CELL_NOT_FOUND (404) on missing cell.
-   * - Half-Even banker's rounding to 2 decimals.
+   * Uses identical shared pricing engine (`calculateAuthoritativeMilkPrice`) + Dairy Measurement Config.
    */
   public static async calculateRate(
     centerId: string,
     organizationId: string,
     milkCategory: MilkCategory,
     fat: number,
-    snf: number,
+    snf: number | null | undefined,
     netWeight: number,
     overrideVersionId?: string,
     businessDate?: string,
-    explicitUnit: string = 'KG'
+    explicitUnit?: string,
+    degree?: number | null
   ): Promise<RateCalculationResultDTO> {
-    // Unit validation: Disallow silent conversions
-    if (explicitUnit.toUpperCase() !== 'KG' && explicitUnit.toUpperCase() !== 'KILOGRAM') {
-      throw new AppError(
-        `CANONICAL_UNIT_MISMATCH: Milk weighing source unit must be explicit 'KG'. Received '${explicitUnit}'. Never assume 1 KG = 1 Liter.`,
-        400,
-        'MEASUREMENT_UNIT_MISMATCH'
-      );
-    }
-
     if (netWeight <= 0) {
       throw new AppError('Net weight must be greater than 0', 400, 'INVALID_NET_WEIGHT');
+    }
+
+    const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, centerId);
+    const normalizedSnf = snf !== undefined && snf !== null ? Number(snf) : null;
+    const normalizedDegree = degree !== undefined && degree !== null ? Number(degree) : null;
+    const configValidation = validateMeasurementInputsAgainstConfig({
+      config: measurementConfig,
+      milkCategory,
+      weightLiters: netWeight,
+      fatPercentage: fat,
+      snfPercentage: normalizedSnf,
+      degreeValue: normalizedDegree,
+    });
+    if (!configValidation.isValid) {
+      throw new AppError(
+        configValidation.errors.join('; ') || 'Invalid measurement inputs for dairy configuration',
+        400,
+        configValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION'
+      );
     }
 
     const client = await getTenantRateDb(organizationId);
     let version: any;
     if (overrideVersionId) {
       const vRes = await client.query(
-        `SELECT rcv.id as version_id, rcv.version_number, rcv.rate_chart_id, rc.name, rc.milk_category,
-                rcv.status, rcv.is_approved, rcv.pricing_unit, rcv.measurement_unit
+        `SELECT rcv.*, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode
          FROM rate_chart_versions rcv
          JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
          WHERE rcv.id = $1 AND rc.organization_id = $2;`,
@@ -824,49 +927,87 @@ export class RateService {
       }
       version = vRes.rows[0];
     } else {
-      version = await this.getActiveRateVersion(centerId, organizationId, milkCategory, businessDate);
+      const activeMeta = await this.getActiveRateVersion(centerId, organizationId, milkCategory, businessDate);
+      const vRes = await client.query(
+        `SELECT rcv.*, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode
+         FROM rate_chart_versions rcv
+         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+         WHERE rcv.id = $1 AND rc.organization_id = $2;`,
+        [activeMeta.version_id, organizationId]
+      );
+      version = vRes.rows[0] || activeMeta;
     }
 
-    const roundedFat = Math.round(fat * 10) / 10;
-    const roundedSnf = Math.round(snf * 10) / 10;
+    const versionUnit = String(version.measurement_unit || 'LITERS').toUpperCase();
+    if (explicitUnit && explicitUnit.trim()) {
+      const normReq = explicitUnit.trim().toUpperCase().replace(/^KILOGRAMS?$/, 'KG').replace(/^LITRE?S?$|^L$/, 'LITERS');
+      const normChart = versionUnit.replace(/^KILOGRAMS?$/, 'KG').replace(/^LITRE?S?$|^L$/, 'LITERS');
+      if (normReq !== normChart) {
+        throw new AppError(
+          `CANONICAL_UNIT_MISMATCH: Rate chart measurement unit is '${normChart}', received '${explicitUnit}'. Never assume 1 KG = 1 Liter.`,
+          400,
+          'MEASUREMENT_UNIT_MISMATCH'
+        );
+      }
+    }
 
-    // Strict exact cell query
-    const cellRes = await client.query(
-      `SELECT rate_per_unit 
-       FROM rate_chart_cells 
-       WHERE rate_chart_version_id = $1 
-         AND ROUND(fat_percentage::numeric, 1) = $2 
-         AND ROUND(snf_percentage::numeric, 1) = $3;`,
-      [version.version_id, roundedFat, roundedSnf]
+    const cellsRes = await client.query(
+      `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+       FROM rate_chart_cells
+       WHERE rate_chart_version_id = $1;`,
+      [version.id || version.version_id]
     );
+    const cells = cellsRes.rows.map((c: any) => ({
+      fat: Number(c.fat_percentage),
+      snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+      degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
+      ratePerLiter: Number(c.rate_per_unit),
+    }));
 
-    if (cellRes.rows.length === 0) {
+    const rateChart = this.buildRateChartEntity(version, cells);
+    const expectedAxesMode = derivePricingAxesMode(measurementConfig);
+    if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
       throw new AppError(
-        `Controlled Pricing Error: No approved rate cell found for ${milkCategory} at Fat: ${roundedFat}%, SNF: ${roundedSnf}% in rate version ${version.version_number}`,
-        404,
-        'RATE_CELL_NOT_FOUND'
+        `Active ${milkCategory} rate chart uses '${rateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`,
+        400,
+        'RATE_AXES_CONFIG_MISMATCH'
       );
     }
 
-    const appliedRate = parseFloat(cellRes.rows[0].rate_per_unit);
-    // Standard commercial half-up rounding (ROUND_HALF_UP) to paise precision
-    const totalAmount = roundHalfUp(netWeight * appliedRate, 2);
+    const dairyTz = await resolveDairyTimezone(organizationId, centerId);
+    const cleanDate =
+      businessDate && /^\d{4}-\d{2}-\d{2}/.test(businessDate)
+        ? businessDate.slice(0, 10)
+        : formatDateInTimeZone(businessDate || new Date(), dairyTz);
+
+    const { ratePerLiter, totalAmount, snapshot } = await financialPolicyResolutionService.calculateAuthoritativePrice({
+      rateChart,
+      milkCategory,
+      weightLiters: netWeight,
+      fatPercentage: fat,
+      snfPercentage: normalizedSnf,
+      degreeValue: normalizedDegree,
+      axesModeOverride: expectedAxesMode,
+      businessDate: cleanDate,
+    });
 
     return {
       rateChartId: version.rate_chart_id,
       rateChartName: version.name,
-      rateVersionId: version.version_id,
-      rateVersionNumber: version.version_number,
+      rateVersionId: version.id || version.version_id,
+      rateVersionNumber: Number(version.version_number),
       milkCategory,
-      fatPercentage: roundedFat,
-      snfPercentage: roundedSnf,
+      fatPercentage: snapshot.rawFat,
+      snfPercentage: snapshot.rawSnf,
+      degreeValue: snapshot.rawDegree ?? null,
+      axesMode: snapshot.axesMode,
       netWeight,
-      appliedRate,
-      pricingUnit: (version.pricing_unit || 'PER_KG') as 'PER_KG' | 'PER_LITER',
-      measurementUnit: 'KG',
+      appliedRate: ratePerLiter,
+      pricingUnit: (version.pricing_unit || 'PER_LITER') as 'PER_KG' | 'PER_LITER',
+      measurementUnit: (version.measurement_unit === 'KG' ? 'KG' : 'LITERS') as 'KG' | 'LITERS',
       totalAmount,
-      calculationRule: 'EXACT_FAT_SNF_MATRIX_CELL',
-      roundingMode: 'HALF_EVEN_2_DECIMALS',
+      calculationRule: snapshot.calculationRule,
+      roundingMode: 'ROUND_HALF_UP_2_DECIMALS',
     };
   }
 
@@ -932,6 +1073,8 @@ export class RateService {
         : 'rc.center_id = $3 AND rc.center_id IS NOT NULL';
     }
 
+    const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, normalizedCenterId);
+
     for (const category of categories) {
       const chartQuery = `
         SELECT 
@@ -941,10 +1084,12 @@ export class RateService {
           rc.name,
           rc.milk_category,
           rc.pricing_type,
+          rc.axes_mode AS chart_axes_mode,
           CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope,
           rcv.id AS version_id,
           rcv.version_number,
           rcv.status,
+          rcv.axes_mode AS version_axes_mode,
           rcv.base_rate,
           rcv.base_fat,
           rcv.base_snf,
@@ -952,6 +1097,8 @@ export class RateService {
           rcv.fat_max,
           rcv.snf_min,
           rcv.snf_max,
+          rcv.degree_min,
+          rcv.degree_max,
           rcv.formula_definition,
           rcv.effective_from,
           rcv.effective_to
@@ -1034,35 +1181,40 @@ export class RateService {
         ) {
           throw new AppError('Ambiguous chart metadata: mismatched center_id in CENTER_SPECIFIC scope', 500, 'AMBIGUOUS_SCOPE_METADATA');
         }
-        const cells: Array<{ fat: number; snf: number; ratePerLiter: number }> = [];
+        const cells: Array<{ fat: number; snf?: number | null; degree?: number | null; ratePerLiter: number }> = [];
         const gridMatrix: Record<string, Record<string, number>> = {};
 
         if (row.pricing_type === 'GRID') {
           const cellsRes = await client.query(
-            `SELECT fat_percentage, snf_percentage, rate_per_unit
+            `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
              FROM rate_chart_cells
              WHERE rate_chart_version_id = $1
-             ORDER BY fat_percentage ASC, snf_percentage ASC;`,
+             ORDER BY fat_percentage ASC, snf_percentage ASC NULLS FIRST, degree_percentage ASC NULLS FIRST;`,
             [row.version_id]
           );
 
           if (cellsRes && cellsRes.rows) {
             for (const c of cellsRes.rows) {
               const fatNum = Number(c.fat_percentage);
-              const snfNum = Number(c.snf_percentage);
+              const snfNum = c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null;
+              const degNum = c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null;
               const rateNum = Number(c.rate_per_unit);
               cells.push({
                 fat: fatNum,
                 snf: snfNum,
+                degree: degNum,
                 ratePerLiter: rateNum,
               });
 
               const fatKey = fatNum.toFixed(1);
-              const snfKey = snfNum.toFixed(1);
+              const secKey =
+                snfNum !== null
+                  ? (degNum !== null ? `${snfNum.toFixed(1)}|${degNum.toFixed(1)}` : snfNum.toFixed(1))
+                  : '__FAT_ONLY__';
               if (!gridMatrix[fatKey]) {
                 gridMatrix[fatKey] = {};
               }
-              gridMatrix[fatKey][snfKey] = rateNum;
+              gridMatrix[fatKey][secKey] = rateNum;
             }
           }
         }
@@ -1081,6 +1233,12 @@ export class RateService {
             ? Number(row.base_snf)
             : (cells[0]?.snf ?? 0);
 
+        const globalPolicySnapshot = await financialPolicyResolutionService.resolveCombinedGlobalPolicy({
+          businessDate: targetBusinessDate,
+          milkCategory: category,
+        });
+        const chartAxesMode = (row.version_axes_mode || row.chart_axes_mode || formula.axesMode || 'FAT_SNF') as PricingAxesMode;
+
         charts.push({
           chartId: row.chart_id,
           versionId: row.version_id,
@@ -1088,6 +1246,7 @@ export class RateService {
           name: row.name,
           milkCategory: row.milk_category,
           pricingType: row.pricing_type as any,
+          axesMode: chartAxesMode,
           centerScope: row.center_scope,
           centerId: row.center_id,
           effectiveFrom: row.effective_from instanceof Date ? row.effective_from.toISOString() : String(row.effective_from),
@@ -1095,16 +1254,21 @@ export class RateService {
           baseRate: parsedBaseRate,
           baseFat: parsedBaseFat,
           baseSnf: parsedBaseSnf,
+          baseDegree: formula.baseDegree !== undefined && formula.baseDegree !== null ? Number(formula.baseDegree) : undefined,
           fatFactor: formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : undefined,
           snfFactor: formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : undefined,
+          degreeFactor: formula.degreeFactor !== undefined && formula.degreeFactor !== null ? Number(formula.degreeFactor) : undefined,
           fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : undefined,
           fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : undefined,
           snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : undefined,
           snfMax: row.snf_max !== null && row.snf_max !== undefined ? Number(row.snf_max) : undefined,
+          degreeMin: row.degree_min !== null && row.degree_min !== undefined ? Number(row.degree_min) : undefined,
+          degreeMax: row.degree_max !== null && row.degree_max !== undefined ? Number(row.degree_max) : undefined,
           formulaDefinition: row.formula_definition || null,
           cells,
           gridMatrix,
           cellCount: cells.length,
+          globalPolicySnapshot,
         });
       }
     }
@@ -1115,6 +1279,7 @@ export class RateService {
       scope,
       syncedAt: new Date().toISOString(),
       charts,
+      measurementConfig,
     };
   }
 
@@ -1132,7 +1297,9 @@ export class RateService {
     centerId?: string | null;
     milkCategory: 'COW' | 'BUFFALO';
     fat: number;
-    snf: number;
+    snf: number | null;
+    degree?: number | null;
+    axesMode?: PricingAxesMode;
     weightLiters: number;
     ratePerLiter: number;
     totalAmount: number;
@@ -1140,24 +1307,26 @@ export class RateService {
     rateChartVersionId?: string;
     rateChartId?: string;
     rateChartVersionNumber?: number;
+    appliedRateSnapshot?: Partial<PricingCalculationSnapshot> | null;
   }): Promise<{
     isValid: boolean;
     rateChartVersionId: string;
     versionNumber: number;
     authoritativeRate: number;
     authoritativeTotal: number;
+    snapshot?: PricingCalculationSnapshot;
     errorCode?: string;
     errorMessage?: string;
   }> {
     // Strict input finite & positive validation
     if (
       !Number.isFinite(params.fat) ||
-      !Number.isFinite(params.snf) ||
+      (params.snf !== null && params.snf !== undefined && (!Number.isFinite(params.snf) || params.snf <= 0)) ||
+      (params.degree !== null && params.degree !== undefined && !Number.isFinite(params.degree)) ||
       !Number.isFinite(params.weightLiters) ||
       !Number.isFinite(params.ratePerLiter) ||
       !Number.isFinite(params.totalAmount) ||
       params.fat <= 0 ||
-      params.snf <= 0 ||
       params.weightLiters <= 0 ||
       params.ratePerLiter <= 0 ||
       params.totalAmount <= 0
@@ -1181,7 +1350,7 @@ export class RateService {
 
     if (params.rateChartVersionId) {
       versionQuery = `
-        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.name as chart_name
+        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
         FROM rate_chart_versions rcv
         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
         WHERE rcv.id = $1 AND rc.organization_id = $2;
@@ -1189,10 +1358,9 @@ export class RateService {
       versionParams = [params.rateChartVersionId, params.organizationId];
     } else if (params.rateChartVersionNumber) {
       // RULE: If exact historical chart version is specified, strictly match that version number!
-      // Never fall back to latest chart.
       if (params.rateChartId) {
         versionQuery = `
-          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.name as chart_name
+          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
           FROM rate_chart_versions rcv
           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
           WHERE rcv.rate_chart_id = $1 AND rcv.version_number = $2 AND rc.organization_id = $3;
@@ -1200,7 +1368,7 @@ export class RateService {
         versionParams = [params.rateChartId, params.rateChartVersionNumber, params.organizationId];
       } else {
         versionQuery = `
-          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.name as chart_name
+          SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
           FROM rate_chart_versions rcv
           JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
           WHERE rc.organization_id = $1
@@ -1213,9 +1381,10 @@ export class RateService {
         versionParams = [params.organizationId, params.milkCategory, params.rateChartVersionNumber, params.centerId || null];
       }
     } else {
-      // If version not explicitly specified, lookup active version for businessDate
+      const dairyTz = await resolveDairyTimezone(params.organizationId, params.centerId);
+      const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(params.businessDate, dairyTz);
       versionQuery = `
-        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.name as chart_name
+        SELECT rcv.*, rc.organization_id, rc.center_id, rc.milk_category, rc.pricing_type, rc.axes_mode AS chart_axes_mode, rc.name as chart_name
         FROM rate_chart_versions rcv
         JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
         WHERE rc.organization_id = $1
@@ -1224,11 +1393,11 @@ export class RateService {
           AND (rc.center_id = $3 OR rc.center_id IS NULL)
           AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
           AND rcv.effective_from <= $4::timestamptz
-          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $4::timestamptz)
+          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
         ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
         LIMIT 1;
       `;
-      versionParams = [params.organizationId, params.milkCategory, params.centerId || null, params.businessDate];
+      versionParams = [params.organizationId, params.milkCategory, params.centerId || null, endUtcIso, startUtcIso];
     }
 
     const vRes = await client.query(versionQuery, versionParams);
@@ -1247,7 +1416,7 @@ export class RateService {
 
     const version = vRes.rows[0];
 
-    // Verify center scope: if chart is center-specific and center doesn't match or is missing
+    // Verify center scope
     if (version.center_id && params.centerId && version.center_id !== params.centerId) {
       return {
         isValid: false,
@@ -1284,7 +1453,7 @@ export class RateService {
       };
     }
 
-    // Verify effective dates against businessDate inside dairy timezone (prevents midnight UTC rejection)
+    // Verify effective dates against businessDate inside dairy timezone
     const dairyTz = await resolveDairyTimezone(params.organizationId, params.centerId);
     const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(params.businessDate, dairyTz);
     const dayStartMs = new Date(startUtcIso).getTime();
@@ -1304,170 +1473,111 @@ export class RateService {
       };
     }
 
-    // 2. Authoritative Rate Evaluation
-    let authoritativeRate = 0;
-    const roundedFat = Math.round(params.fat * 10) / 10;
-    const roundedSnf = Math.round(params.snf * 10) / 10;
+    const cellsRes = await client.query(
+      `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+       FROM rate_chart_cells
+       WHERE rate_chart_version_id = $1;`,
+      [version.id]
+    );
+    const cells = cellsRes.rows.map((c: any) => ({
+      fat: Number(c.fat_percentage),
+      snf: c.snf_percentage !== null && c.snf_percentage !== undefined ? Number(c.snf_percentage) : null,
+      degree: c.degree_percentage !== null && c.degree_percentage !== undefined ? Number(c.degree_percentage) : null,
+      ratePerLiter: Number(c.rate_per_unit),
+    }));
 
-    // Version-specific Fat and SNF Limits Check
-    const fatMin = version.fat_min !== null && version.fat_min !== undefined ? Number(version.fat_min) : null;
-    const fatMax = version.fat_max !== null && version.fat_max !== undefined ? Number(version.fat_max) : null;
-    const snfMin = version.snf_min !== null && version.snf_min !== undefined ? Number(version.snf_min) : null;
-    const snfMax = version.snf_max !== null && version.snf_max !== undefined ? Number(version.snf_max) : null;
-
-    if (
-      (fatMin !== null && roundedFat < fatMin) ||
-      (fatMax !== null && roundedFat > fatMax) ||
-      (snfMin !== null && roundedSnf < snfMin) ||
-      (snfMax !== null && roundedSnf > snfMax)
-    ) {
+    const rateChart = this.buildRateChartEntity(version, cells);
+    if (params.axesMode && rateChart.axesMode && rateChart.axesMode !== params.axesMode) {
       return {
         isValid: false,
         rateChartVersionId: version.id,
         versionNumber: version.version_number,
         authoritativeRate: 0,
         authoritativeTotal: 0,
-        errorCode: 'FAT_SNF_OUT_OF_BOUNDS',
-        errorMessage: `Measurement values (Fat: ${roundedFat}%, SNF: ${roundedSnf}%) are outside authorized rate chart version bounds [Fat: ${fatMin ?? '-'}-${fatMax ?? '-'}%, SNF: ${snfMin ?? '-'}-${snfMax ?? '-'}%]`,
+        errorCode: 'RATE_AXES_CONFIG_MISMATCH',
+        errorMessage: `Rate chart axes '${rateChart.axesMode}' conflict with collection measurement config axes '${params.axesMode}'.`,
       };
     }
 
-    if (version.pricing_type === 'GRID') {
-      const cellQuery = `
-        SELECT rate_per_unit 
-        FROM rate_chart_cells 
-        WHERE rate_chart_version_id = $1 
-          AND fat_percentage = $2 
-          AND snf_percentage = $3;
-      `;
-      const cellRes = await client.query(cellQuery, [version.id, roundedFat, roundedSnf]);
+    // Resolve pinned global policy versions when present in offline snapshot (never overwrite historical calculation with newer policy)
+    let pinnedGlobalPolicy: AuthoritativeGlobalPolicyInput | null | undefined;
+    if (params.appliedRateSnapshot) {
+      const snap = params.appliedRateSnapshot;
+      if (!snap.globalRatePolicyVersionId && !snap.fatSnfPolicyVersionId) {
+        pinnedGlobalPolicy = null;
+      } else {
+        pinnedGlobalPolicy = await financialPolicyResolutionService.resolveCombinedGlobalPolicy({
+          businessDate: params.businessDate,
+          milkCategory: params.milkCategory,
+          pinnedRatePolicyVersionId: snap.globalRatePolicyVersionId || null,
+          pinnedFatSnfPolicyVersionId: snap.fatSnfPolicyVersionId || null,
+        });
+      }
+    }
 
-      if (cellRes.rows.length === 0) {
+    try {
+      const calc = await financialPolicyResolutionService.calculateAuthoritativePrice({
+        rateChart,
+        milkCategory: params.milkCategory,
+        weightLiters: params.weightLiters,
+        fatPercentage: params.fat,
+        snfPercentage: params.snf,
+        degreeValue: params.degree ?? null,
+        axesModeOverride: params.axesMode,
+        businessDate: params.businessDate,
+        pinnedGlobalPolicy,
+      });
+
+      const authoritativeRate = calc.ratePerLiter;
+      const authoritativeTotal = calc.totalAmount;
+
+      // Exact BigInt paise check (disallowing sub-paise drift or stale rates)
+      const submittedRatePaise = toPaiseHalfUp(params.ratePerLiter);
+      const authoritativeRatePaise = toPaiseHalfUp(authoritativeRate);
+      if (submittedRatePaise !== authoritativeRatePaise || Math.abs(params.ratePerLiter - Number(authoritativeRatePaise) / 100) > 1e-6) {
         return {
           isValid: false,
           rateChartVersionId: version.id,
           versionNumber: version.version_number,
-          authoritativeRate: 0,
+          authoritativeRate,
           authoritativeTotal: 0,
-          errorCode: 'RATE_CELL_NOT_FOUND',
-          errorMessage: `No approved rate cell found for ${params.milkCategory} at Fat: ${roundedFat}%, SNF: ${roundedSnf}% in rate version ${version.version_number}`,
+          errorCode: 'RATE_MISMATCH',
+          errorMessage: `Submitted rate ${params.ratePerLiter} does not match authoritative rate ${authoritativeRate} in rate version ${version.version_number}`,
         };
       }
 
-      authoritativeRate = parseFloat(cellRes.rows[0].rate_per_unit);
-    } else if (version.pricing_type === 'TWO_AXIS_FORMULA' || version.pricing_type === 'FORMULA') {
-      // TWO_AXIS_FORMULA - Strict factor evaluation without arbitrary invented fallbacks
-      const formula = version.formula_definition;
-      const baseRate = version.base_rate !== null && version.base_rate !== undefined ? Number(version.base_rate) : null;
-      const baseFat = version.base_fat !== null && version.base_fat !== undefined ? Number(version.base_fat) : null;
-      const baseSnf = version.base_snf !== null && version.base_snf !== undefined ? Number(version.base_snf) : null;
-      const fatFactor = formula && formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : null;
-      const snfFactor = formula && formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : null;
-
-      if (
-        baseRate === null ||
-        !Number.isFinite(baseRate) ||
-        baseFat === null ||
-        !Number.isFinite(baseFat) ||
-        baseSnf === null ||
-        !Number.isFinite(baseSnf) ||
-        fatFactor === null ||
-        !Number.isFinite(fatFactor) ||
-        snfFactor === null ||
-        !Number.isFinite(snfFactor)
-      ) {
+      const submittedTotalPaise = toPaiseHalfUp(params.totalAmount);
+      const authoritativeTotalPaise = toPaiseHalfUp(authoritativeTotal);
+      if (submittedTotalPaise !== authoritativeTotalPaise || Math.abs(params.totalAmount - Number(authoritativeTotalPaise) / 100) > 1e-6) {
         return {
           isValid: false,
           rateChartVersionId: version.id,
           versionNumber: version.version_number,
-          authoritativeRate: 0,
-          authoritativeTotal: 0,
-          errorCode: 'INVALID_FORMULA_DEFINITION',
-          errorMessage: `Two-axis formula rate chart version ${version.version_number} has incomplete or non-finite parameters (baseRate, fatFactor, or snfFactor missing)`,
+          authoritativeRate,
+          authoritativeTotal,
+          errorCode: 'TOTAL_AMOUNT_MISMATCH',
+          errorMessage: `Submitted total amount ${params.totalAmount} does not match authoritative amount ${authoritativeTotal}`,
         };
       }
 
-      const calculated = baseRate + (roundedFat - baseFat) * fatFactor + (roundedSnf - baseSnf) * snfFactor;
-      authoritativeRate = roundHalfUp(calculated, 2);
-    } else if (version.pricing_type === 'TOTAL_SOLIDS_FORMULA') {
-      // TOTAL_SOLIDS_FORMULA: Rate = (Fat * fatFactor) + (SNF * snfFactor)
-      const formula = version.formula_definition;
-      const fatFactor = formula && formula.fatFactor !== undefined && formula.fatFactor !== null ? Number(formula.fatFactor) : null;
-      const snfFactor = formula && formula.snfFactor !== undefined && formula.snfFactor !== null ? Number(formula.snfFactor) : null;
-
-      if (
-        fatFactor === null ||
-        !Number.isFinite(fatFactor) ||
-        snfFactor === null ||
-        !Number.isFinite(snfFactor)
-      ) {
-        return {
-          isValid: false,
-          rateChartVersionId: version.id,
-          versionNumber: version.version_number,
-          authoritativeRate: 0,
-          authoritativeTotal: 0,
-          errorCode: 'INVALID_FORMULA_DEFINITION',
-          errorMessage: `Total Solids formula rate chart version ${version.version_number} has incomplete or non-finite parameters (fatFactor or snfFactor missing)`,
-        };
-      }
-
-      const calculated = (roundedFat * fatFactor) + (roundedSnf * snfFactor);
-      authoritativeRate = roundHalfUp(calculated, 2);
-    } else {
-      // Unsupported pricing model fails closed immediately
       return {
-        isValid: false,
-        rateChartVersionId: version.id,
-        versionNumber: version.version_number,
-        authoritativeRate: 0,
-        authoritativeTotal: 0,
-        errorCode: 'UNSUPPORTED_PRICING_MODEL',
-        errorMessage: `Rate chart pricing type '${version.pricing_type}' is unsupported`,
-      };
-    }
-
-    // Verify rate mismatch - exact supported currency precision (paise)
-    const submittedRatePaise = Math.round(params.ratePerLiter * 100);
-    const authoritativeRatePaise = Math.round(authoritativeRate * 100);
-    const isRateSubPaise = Math.abs(params.ratePerLiter - (submittedRatePaise / 100)) > 1e-9;
-
-    if (submittedRatePaise !== authoritativeRatePaise || isRateSubPaise) {
-      return {
-        isValid: false,
-        rateChartVersionId: version.id,
-        versionNumber: version.version_number,
-        authoritativeRate,
-        authoritativeTotal: 0,
-        errorCode: 'RATE_MISMATCH',
-        errorMessage: `Submitted rate ${params.ratePerLiter} does not match authoritative rate ${authoritativeRate} in rate version ${version.version_number}`,
-      };
-    }
-
-    // Verify total amount with standard commercial half-up rounding to exact paise
-    const authoritativeTotal = roundHalfUp(params.weightLiters * authoritativeRate, 2);
-    const submittedTotalPaise = Math.round(params.totalAmount * 100);
-    const authoritativeTotalPaise = Math.round(authoritativeTotal * 100);
-    const isTotalSubPaise = Math.abs(params.totalAmount - (submittedTotalPaise / 100)) > 1e-9;
-
-    if (submittedTotalPaise !== authoritativeTotalPaise || isTotalSubPaise) {
-      return {
-        isValid: false,
+        isValid: true,
         rateChartVersionId: version.id,
         versionNumber: version.version_number,
         authoritativeRate,
         authoritativeTotal,
-        errorCode: 'TOTAL_AMOUNT_MISMATCH',
-        errorMessage: `Submitted total amount ${params.totalAmount} does not match authoritative amount ${authoritativeTotal}`,
+        snapshot: calc.snapshot,
+      };
+    } catch (calcErr: any) {
+      return {
+        isValid: false,
+        rateChartVersionId: version.id,
+        versionNumber: version.version_number,
+        authoritativeRate: 0,
+        authoritativeTotal: 0,
+        errorCode: calcErr?.code || 'RATE_CALCULATION_FAILED',
+        errorMessage: calcErr?.message || 'Historical rate verification failed',
       };
     }
-
-    return {
-      isValid: true,
-      rateChartVersionId: version.id,
-      versionNumber: version.version_number,
-      authoritativeRate,
-      authoritativeTotal,
-    };
   }
 }

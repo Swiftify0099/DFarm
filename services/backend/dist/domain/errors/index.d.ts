@@ -26,7 +26,7 @@ export declare class SessionClosedError extends DomainError {
     constructor(sessionCode: string);
 }
 export declare class SessionConflictError extends DomainError {
-    constructor(message: string, code?: string);
+    constructor(message: string, code?: string, details?: unknown);
 }
 export declare class RateCellNotFoundError extends DomainError {
     constructor(category: string, fat: number, snf: number, version: number | string);
