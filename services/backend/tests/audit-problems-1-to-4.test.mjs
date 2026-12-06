@@ -234,6 +234,25 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(cfg1Res.body.data.pricingAxesMode, 'FAT_ONLY');
     const cfg1Version = Number(cfg1Res.body.data.versionNumber);
 
+    const configuredShift = sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata', {
+      morningStartHour: 5,
+      morningEndHour: 14,
+    });
+    if (configuredShift !== openSession.shift) {
+      await tenant.tenantDb.query(
+        `UPDATE kiosk_shift_sessions SET status = 'CLOSED', closed_at = NOW() WHERE id = $1;`,
+        [openSession.sessionId]
+      );
+      openSession = {
+        ...(await seedKioskSession(tenant, {
+          businessDate: today,
+          shift: configuredShift,
+          status: 'OPEN',
+        })),
+        shift: configuredShift,
+      };
+    }
+
     // 2. Create a FAT_ONLY Manual Matrix draft with exact supplied cells (NO formula fallback)
     const draftRes = await api
       .post('/api/v1/rate-charts/draft')
@@ -323,7 +342,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
         deviceId: 'KIOSK-TEST-01',
         idempotencyKey: `ok-fatonly-${Date.now()}`,
       });
-    assert.equal(okFatOnlyRes.status, 201);
+    assert.equal(okFatOnlyRes.status, 201, JSON.stringify(okFatOnlyRes.body));
     assert.equal(okFatOnlyRes.body.data.appliedRatePerLiter, 42.0);
     assert.equal(okFatOnlyRes.body.data.totalAmount, 525.0);
 

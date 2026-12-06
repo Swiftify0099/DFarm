@@ -292,12 +292,19 @@ export class OfflineSessionAuthorizationService {
                 errorMessage: `Offline authorization session (${auth.sessionCode || auth.sessionId}) does not match session (${params.session.sessionCode})`,
             };
         }
-        // 5. Business date binding
+        // 5. Business date & shift binding
         if (auth.businessDate !== params.session.businessDate || (params.businessDate && auth.businessDate !== params.businessDate)) {
             return {
                 isValid: false,
                 errorCode: 'OFFLINE_BUSINESS_DATE_MISMATCH',
                 errorMessage: `Offline authorization date (${auth.businessDate}) does not match session date (${params.session.businessDate})`,
+            };
+        }
+        if (params.session.shift && auth.shift && auth.shift !== params.session.shift) {
+            return {
+                isValid: false,
+                errorCode: 'OFFLINE_SESSION_MISMATCH',
+                errorMessage: `Offline authorization shift (${auth.shift}) does not match session shift (${params.session.shift})`,
             };
         }
         // 6. Max reconciliation retention check (e.g. 30 days)

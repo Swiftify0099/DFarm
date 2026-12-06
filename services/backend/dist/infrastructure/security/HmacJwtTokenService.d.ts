@@ -17,8 +17,9 @@ export interface TokenClaims {
     exp?: number;
 }
 export declare class HmacJwtTokenService implements ITokenService {
-    private readonly secret;
+    private readonly explicitSecret?;
     constructor(secret?: string);
+    private getSecret;
     signToken(payload: {
         userId: string;
         organizationId?: string;

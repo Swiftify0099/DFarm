@@ -51,9 +51,12 @@ export class GetActiveShiftSessionUseCase {
 
     const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
     if (existing) {
-      if (existing.businessDate < businessDate) {
+      if (
+        existing.businessDate < businessDate ||
+        (existing.businessDate === businessDate && existing.shift !== shift)
+      ) {
         throw new SessionConflictError(
-          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before continuing on ${businessDate}.`,
+          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before continuing on ${businessDate} ${shift}.`,
           'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
           {
             staleSessionId: existing.id,
@@ -240,7 +243,11 @@ export class CloseShiftSessionUseCase {
       throw new DomainValidationError('Session code is required.', 'INVALID_SESSION_CODE');
     }
 
-    const session = await this.sessionRepo.findByCode(params.sessionCode.trim(), ctx.organizationId);
+    const cleanCodeOrId = params.sessionCode.trim();
+    let session = await this.sessionRepo.findByCode(cleanCodeOrId, ctx.organizationId);
+    if (!session && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCodeOrId)) {
+      session = await this.sessionRepo.findById(cleanCodeOrId, ctx.organizationId);
+    }
     if (!session) {
       throw new DomainValidationError(`Shift session ${params.sessionCode} was not found.`, 'SESSION_NOT_FOUND');
     }
@@ -265,7 +272,11 @@ export class ReopenShiftSessionUseCase {
       throw new DomainValidationError('Session code is required.', 'INVALID_SESSION_CODE');
     }
 
-    const session = await this.sessionRepo.findByCode(params.sessionCode.trim(), ctx.organizationId);
+    const cleanCodeOrId = params.sessionCode.trim();
+    let session = await this.sessionRepo.findByCode(cleanCodeOrId, ctx.organizationId);
+    if (!session && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCodeOrId)) {
+      session = await this.sessionRepo.findById(cleanCodeOrId, ctx.organizationId);
+    }
     if (!session) {
       throw new DomainValidationError(`Shift session ${params.sessionCode} was not found.`, 'SESSION_NOT_FOUND');
     }

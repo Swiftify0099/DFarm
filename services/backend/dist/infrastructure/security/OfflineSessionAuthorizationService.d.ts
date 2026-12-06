@@ -54,6 +54,7 @@ export declare class OfflineSessionAuthorizationService {
             organizationId: string;
             centerId: string;
             businessDate: string;
+            shift?: 'MORNING' | 'EVENING';
             deviceIdentifier: string;
             openedAt?: string;
             closedAt?: string | null;

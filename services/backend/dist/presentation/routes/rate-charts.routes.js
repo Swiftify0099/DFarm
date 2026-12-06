@@ -566,6 +566,25 @@ router.post('/draft', authenticate, authorizePermission('CREATE_RATE_CHART', 'ra
                 return;
             }
         }
+        if (!isManualOrOcrMatrix && !hasCells && axesMode === 'FAT_SNF_DEGREE') {
+            const dNum = degreeFactorVal !== undefined && degreeFactorVal !== null && degreeFactorVal !== '' ? Number(degreeFactorVal) : NaN;
+            if (degree === null || !Number.isFinite(degree) || degree < 10 || degree > 50) {
+                res.status(400).json({
+                    success: false,
+                    code: 'DEGREE_FORMULA_PARAMS_REQUIRED',
+                    error: 'FAT_SNF_DEGREE formula mode requires a finite baseDegree (10 - 50 CLR).',
+                });
+                return;
+            }
+            if (!Number.isFinite(dNum) || dNum <= 0) {
+                res.status(400).json({
+                    success: false,
+                    code: 'DEGREE_FORMULA_PARAMS_REQUIRED',
+                    error: 'FAT_SNF_DEGREE formula mode requires a finite positive degreeFactor (> 0).',
+                });
+                return;
+            }
+        }
         const pricingType = isManualOrOcrMatrix || hasCells
             ? 'GRID'
             : rawPricingType === 'TOTAL_SOLIDS_FORMULA'
@@ -774,37 +793,55 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
             : body.baseSnf !== undefined
                 ? (body.baseSnf !== null ? Number(body.baseSnf) : null)
                 : (ver.base_snf !== null ? Number(ver.base_snf) : null);
+        if (!Number.isFinite(nextBaseRate) || nextBaseRate <= 0) {
+            res.status(400).json({ success: false, error: 'baseRatePerLiter must be a positive finite number.' });
+            return;
+        }
+        if (!Number.isFinite(nextBaseFat) || nextBaseFat < 1.0 || nextBaseFat > 15.0) {
+            res.status(400).json({ success: false, error: 'baseFat must be between 1.0% and 15.0%.' });
+            return;
+        }
+        if (nextAxesMode !== 'FAT_ONLY' && (nextBaseSnf === null || !Number.isFinite(nextBaseSnf) || nextBaseSnf < 4.0 || nextBaseSnf > 15.0)) {
+            res.status(400).json({ success: false, error: 'baseSnf must be between 4.0% and 15.0% for SNF-enabled charts.' });
+            return;
+        }
         const existingFormula = ver.formula_definition || {};
-        const nextFormula = {
-            ...existingFormula,
-            axesMode: nextAxesMode,
-            ...(body.fatFactor !== undefined ? { fatFactor: Number(body.fatFactor) } : {}),
-            ...(body.snfFactor !== undefined ? { snfFactor: Number(body.snfFactor) } : {}),
-            ...(body.title ? { versionTitle: body.title } : {}),
-        };
-        try {
-            await client.query(`UPDATE rate_chart_versions
-           SET base_rate = $2,
-               base_fat = $3,
-               base_snf = $4,
-               axes_mode = $5,
-               formula_definition = $6::jsonb,
-               notes = COALESCE($7, notes),
-               updated_at = NOW()
-           WHERE id = $1;`, [versionId, nextBaseRate, nextBaseFat, nextBaseSnf, nextAxesMode, JSON.stringify(nextFormula), body.changeNotes || null]);
+        const isFormulaDraft = !Array.isArray(body.cells) && String(existingFormula.pricingType || '') !== 'GRID';
+        const nextDegreeFactor = body.degreeFactor !== undefined && body.degreeFactor !== null && body.degreeFactor !== ''
+            ? Number(body.degreeFactor)
+            : existingFormula.degreeFactor;
+        const nextBaseDegree = body.baseDegree !== undefined && body.baseDegree !== null && body.baseDegree !== ''
+            ? Number(body.baseDegree)
+            : existingFormula.baseDegree;
+        if (isFormulaDraft && nextAxesMode === 'FAT_SNF_DEGREE') {
+            if (nextBaseDegree === null || nextBaseDegree === undefined || !Number.isFinite(Number(nextBaseDegree)) || Number(nextBaseDegree) < 10 || Number(nextBaseDegree) > 50) {
+                res.status(400).json({
+                    success: false,
+                    code: 'DEGREE_FORMULA_PARAMS_REQUIRED',
+                    error: 'FAT_SNF_DEGREE formula mode requires a finite baseDegree (10 - 50 CLR).',
+                });
+                return;
+            }
+            if (nextDegreeFactor === null || nextDegreeFactor === undefined || !Number.isFinite(Number(nextDegreeFactor)) || Number(nextDegreeFactor) <= 0) {
+                res.status(400).json({
+                    success: false,
+                    code: 'DEGREE_FORMULA_PARAMS_REQUIRED',
+                    error: 'FAT_SNF_DEGREE formula mode requires a finite positive degreeFactor (> 0).',
+                });
+                return;
+            }
         }
-        catch (err) {
-            if (!isMissingSchemaError(err))
-                throw err;
-            await client.query(`UPDATE rate_chart_versions
-           SET base_rate = $2,
-               base_fat = $3,
-               base_snf = $4,
-               formula_definition = $5::jsonb
-           WHERE id = $1;`, [versionId, nextBaseRate, nextBaseFat, nextBaseSnf ?? 0, JSON.stringify(nextFormula)]);
-        }
-        if (Array.isArray(body.cells) && body.cells.length > 0) {
-            const updatedCells = body.cells.map((cell) => ({
+        let updatedCells = null;
+        if (Array.isArray(body.cells)) {
+            if (body.cells.length === 0) {
+                res.status(400).json({
+                    success: false,
+                    code: 'MANUAL_MATRIX_CELLS_REQUIRED',
+                    error: 'Manual matrix draft requires at least one valid positive rate cell.',
+                });
+                return;
+            }
+            const parsedCells = body.cells.map((cell) => ({
                 fat: Number(cell.fatPercentage ?? cell.fat),
                 snf: nextAxesMode === 'FAT_ONLY'
                     ? null
@@ -818,7 +855,8 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                     : null,
                 rate: Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate),
             }));
-            const validation = validateRateMatrix(updatedCells.map((c) => ({
+            updatedCells = parsedCells;
+            const validation = validateRateMatrix(parsedCells.map((c) => ({
                 fatPercentage: c.fat,
                 snfPercentage: c.snf,
                 degreePercentage: c.degree,
@@ -832,8 +870,79 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                 });
                 return;
             }
-            await batchInsertRateCells(client, versionId, updatedCells, true);
         }
+        const nextFormula = {
+            ...existingFormula,
+            axesMode: nextAxesMode,
+            ...(body.fatFactor !== undefined ? { fatFactor: Number(body.fatFactor) } : {}),
+            ...(body.snfFactor !== undefined ? { snfFactor: Number(body.snfFactor) } : {}),
+            ...(nextAxesMode === 'FAT_SNF_DEGREE' && nextDegreeFactor !== undefined ? { degreeFactor: nextDegreeFactor } : {}),
+            ...(nextAxesMode === 'FAT_SNF_DEGREE' && nextBaseDegree !== undefined ? { baseDegree: nextBaseDegree } : {}),
+            ...(body.minFat !== undefined ? { minFat: Number(body.minFat) } : {}),
+            ...(body.maxFat !== undefined ? { maxFat: Number(body.maxFat) } : {}),
+            ...(body.fatStep !== undefined ? { fatStep: Number(body.fatStep) } : {}),
+            ...(body.minSnf !== undefined ? { minSnf: body.minSnf !== null ? Number(body.minSnf) : null } : {}),
+            ...(body.maxSnf !== undefined ? { maxSnf: body.maxSnf !== null ? Number(body.maxSnf) : null } : {}),
+            ...(body.snfStep !== undefined ? { snfStep: Number(body.snfStep) } : {}),
+            ...(body.minDegree !== undefined ? { minDegree: body.minDegree !== null ? Number(body.minDegree) : null } : {}),
+            ...(body.maxDegree !== undefined ? { maxDegree: body.maxDegree !== null ? Number(body.maxDegree) : null } : {}),
+            ...(body.degreeStep !== undefined ? { degreeStep: Number(body.degreeStep) } : {}),
+            ...(body.title ? { versionTitle: body.title } : {}),
+        };
+        const tz = await resolveDairyTimezone(organizationId, null);
+        const nextEffectiveFrom = typeof body.effectiveDate === 'string' && body.effectiveDate.trim()
+            ? (/^\d{4}-\d{2}-\d{2}$/.test(body.effectiveDate.trim())
+                ? getTimeZoneDayBounds(body.effectiveDate.trim(), tz).startUtcIso
+                : body.effectiveDate.trim())
+            : null;
+        await client.withTransaction(async (tx) => {
+            try {
+                await tx.query(`UPDATE rate_chart_versions
+             SET base_rate = $2,
+                 base_fat = $3,
+                 base_snf = $4,
+                 axes_mode = $5,
+                 formula_definition = $6::jsonb,
+                 notes = COALESCE($7, notes),
+                 fat_min = COALESCE($8, fat_min),
+                 fat_max = COALESCE($9, fat_max),
+                 snf_min = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($10, snf_min) END,
+                 snf_max = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($11, snf_max) END,
+                 degree_min = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($12, degree_min) ELSE NULL END,
+                 degree_max = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($13, degree_max) ELSE NULL END,
+                 effective_from = COALESCE($14::timestamptz, effective_from),
+                 updated_at = NOW()
+             WHERE id = $1;`, [
+                    versionId,
+                    nextBaseRate,
+                    nextBaseFat,
+                    nextBaseSnf,
+                    nextAxesMode,
+                    JSON.stringify(nextFormula),
+                    body.changeNotes || null,
+                    body.minFat !== undefined ? Number(body.minFat) : null,
+                    body.maxFat !== undefined ? Number(body.maxFat) : null,
+                    body.minSnf !== undefined && body.minSnf !== null ? Number(body.minSnf) : null,
+                    body.maxSnf !== undefined && body.maxSnf !== null ? Number(body.maxSnf) : null,
+                    body.minDegree !== undefined && body.minDegree !== null ? Number(body.minDegree) : null,
+                    body.maxDegree !== undefined && body.maxDegree !== null ? Number(body.maxDegree) : null,
+                    nextEffectiveFrom,
+                ]);
+            }
+            catch (err) {
+                if (!isMissingSchemaError(err))
+                    throw err;
+                await tx.query(`UPDATE rate_chart_versions
+             SET base_rate = $2,
+                 base_fat = $3,
+                 base_snf = $4,
+                 formula_definition = $5::jsonb
+             WHERE id = $1;`, [versionId, nextBaseRate, nextBaseFat, nextBaseSnf ?? 0, JSON.stringify(nextFormula)]);
+            }
+            if (updatedCells) {
+                await batchInsertRateCells(tx, versionId, updatedCells, true);
+            }
+        });
         res.json({ success: true, message: 'Draft rate chart version updated.', data: { versionId } });
     }
     catch (err) {
@@ -1025,6 +1134,7 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
             : null;
         const safePublisherId = mirroredPublisher?.id || null;
         const requestedVersionId = typeof req.body?.versionId === 'string' && req.body.versionId.trim() ? req.body.versionId.trim() : null;
+        const orgDefaultTz = await resolveDairyTimezone(organizationId, null);
         const activation = await client.withTransaction(async (tx) => {
             // Resolve either chartId (+ optional versionId) OR direct versionId
             let targetChartId = paramId;
@@ -1101,9 +1211,38 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
                 await tx.query(`UPDATE rate_charts SET is_active = FALSE WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NULL AND id <> $3;`, [versionRow.organization_id, versionRow.milk_category, targetChartId]);
             }
             await tx.query(`UPDATE rate_charts SET is_active = TRUE WHERE id = $1;`, [targetChartId]);
-            await tx.query(`UPDATE rate_chart_versions
-           SET status = 'SUPERSEDED', updated_at = NOW()
-           WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED');`, [targetChartId, versionRow.id]).catch(() => { });
+            const effFromDate = versionRow.effective_from ? new Date(versionRow.effective_from) : null;
+            let tzForActivate = orgDefaultTz;
+            if (versionRow.center_id) {
+                const tzRes = await tx
+                    .query(`SELECT COALESCE(cs.business_timezone, dc.timezone) AS tz
+               FROM dairy_centers dc
+               LEFT JOIN center_settings cs ON cs.center_id = dc.id
+               WHERE dc.id = $1 AND dc.organization_id = $2
+               LIMIT 1;`, [versionRow.center_id, organizationId])
+                    .catch(() => ({ rows: [] }));
+                const candidateTz = tzRes.rows[0]?.tz;
+                if (typeof candidateTz === 'string' && candidateTz.trim()) {
+                    tzForActivate = candidateTz.trim();
+                }
+            }
+            const todayStr = formatDateInTimeZone(new Date(), tzForActivate);
+            const todayEndMs = new Date(getTimeZoneDayBounds(todayStr, tzForActivate).endUtcIso).getTime();
+            const isFutureEffective = Boolean(effFromDate && Number.isFinite(effFromDate.getTime()) && effFromDate.getTime() > todayEndMs);
+            if (isFutureEffective && effFromDate) {
+                const capIso = new Date(effFromDate.getTime() - 1).toISOString();
+                await tx.query(`UPDATE rate_chart_versions
+             SET effective_to = COALESCE(effective_to, $3::timestamptz), updated_at = NOW()
+             WHERE rate_chart_id = $1 AND id <> $2 AND status = 'PUBLISHED' AND effective_from < $4::timestamptz;`, [targetChartId, versionRow.id, capIso, effFromDate.toISOString()]).catch(() => { });
+                await tx.query(`UPDATE rate_chart_versions
+             SET status = 'SUPERSEDED', updated_at = NOW()
+             WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED') AND effective_from >= $3::timestamptz;`, [targetChartId, versionRow.id, effFromDate.toISOString()]).catch(() => { });
+            }
+            else {
+                await tx.query(`UPDATE rate_chart_versions
+             SET status = 'SUPERSEDED', updated_at = NOW()
+             WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED');`, [targetChartId, versionRow.id]).catch(() => { });
+            }
             if (safePublisherId) {
                 await tx.query(`UPDATE rate_chart_versions
              SET is_approved = TRUE,

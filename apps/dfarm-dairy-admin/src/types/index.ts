@@ -329,10 +329,10 @@ export interface MilkQualityReading {
   customerCode: string
   customerName: string
   category: MilkCategory
-  fat: number
-  snf: number
-  clrDensity: number
-  temperatureCelsius: number
+  fat: number | null
+  snf: number | null
+  clrDensity: number | null
+  temperatureCelsius?: number | null
   adulterationStatus: 'CLEAN' | 'SUSPECTED_WATER' | 'SUSPECTED_CHEMICAL'
   readingValid: boolean
   sensorTelemetry: {
@@ -839,6 +839,8 @@ export interface PaymentRecord {
   paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'
   transactionReference: string
   linkedBillId?: string
+  billAllocations?: Array<{ billId: string; amount: number }>
+  createdBy?: string | null
   linkedLedgerEntryId: string
   status: 'SUCCESS' | 'RECONCILED' | 'FAILED' | 'VOID' | 'SETTLED' | 'SUBMITTED' | 'APPROVED' | 'DRAFT' | 'PENDING_APPROVAL'
   bankAccountLast4?: string
@@ -932,6 +934,8 @@ export interface PaymentBatchRecord {
     | 'CALCULATED'
     | 'UNDER_REVIEW'
     | 'APPROVED'
+    | 'FILE_READY'
+    | 'FILE_EXPORTED'
     | 'SUBMITTED'
     | 'SUBMITTED_TO_BANK'
     | 'PROCESSING'

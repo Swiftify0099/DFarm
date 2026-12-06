@@ -233,7 +233,11 @@ export function useCustomerRealtimeSync() {
         }
         if (isCancelledRef.current) return;
 
-        const url = new URL(`${API_BASE_URL}/customers/events`);
+        const originBase =
+          typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : 'http://localhost';
+        const url = new URL(`${API_BASE_URL}/customers/events`, originBase);
         url.searchParams.set('ticket', ticket);
         url.searchParams.set('organizationId', dairyId);
         if (lastEventIdRef.current) {

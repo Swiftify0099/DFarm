@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getStoredAuth, getApiBaseUrl } from '@/api/client'
+import { getStoredAuth, getApiBaseUrl, authorizedFetch } from '@/api/client'
 
 export type RealtimeConnectionState = 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' | 'ERROR'
 
@@ -112,14 +112,26 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
       try {
         // Step 1: Request short-lived, purpose-specific SSE ticket via authenticated POST
         // Long-lived access tokens are NEVER exposed in the EventSource URL
-        const ticketRes = await fetch(`${baseUrl}/dairy-admin/events/ticket`, {
+        const ticketRes = await authorizedFetch('/dairy-admin/events/ticket', {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
             'X-Dairy-Tenant-Id': dairyId,
           },
         })
+
+        if (ticketRes.status === 401 || ticketRes.status === 403) {
+          if (!isCancelledRef.current) {
+            setConnectionState('ERROR')
+          }
+          return
+        }
+
+        if (ticketRes.status === 429) {
+          const retryAfter = Number.parseInt(String(ticketRes.headers.get('Retry-After') || '30'), 10)
+          const waitMs = Math.min(60000, Math.max(15000, (Number.isFinite(retryAfter) ? retryAfter : 30) * 1000))
+          retryDelay = waitMs
+          throw new Error(`Rate limited acquiring SSE ticket: 429`)
+        }
 
         if (!ticketRes.ok) {
           throw new Error(`Failed to acquire SSE ticket: ${ticketRes.status}`)
@@ -133,7 +145,8 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
         if (isCancelledRef.current) return
 
         // Step 2: Construct authenticated EventSource URL using purpose-specific ticket
-        const url = new URL(`${baseUrl}/dairy-admin/events`)
+        const originBase = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+        const url = new URL(`${baseUrl}/dairy-admin/events`, originBase)
         url.searchParams.set('ticket', ticketData.ticket)
         url.searchParams.set('organizationId', dairyId)
         if (centerId && centerId !== 'ALL') {
@@ -164,8 +177,8 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
           es.close()
           eventSourceRef.current = null
 
-          const nextDelay = Math.min(15000, retryDelay)
-          retryDelay = Math.min(15000, retryDelay * 1.5)
+          const nextDelay = Math.min(60000, retryDelay)
+          retryDelay = Math.min(60000, retryDelay * 2)
 
           reconnectTimeoutRef.current = window.setTimeout(() => {
             if (!isCancelledRef.current) {
@@ -245,9 +258,11 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
       } catch {
         if (!isCancelledRef.current) {
           setConnectionState('ERROR')
+          const backoffMs = Math.min(60000, Math.max(5000, retryDelay))
+          retryDelay = Math.min(60000, backoffMs * 2)
           reconnectTimeoutRef.current = window.setTimeout(() => {
             if (!isCancelledRef.current) connectSse()
-          }, 5000)
+          }, backoffMs)
         }
       }
     }
@@ -269,29 +284,14 @@ export function useDairyAdminRealtimeEvents(options: UseDairyAdminRealtimeOption
 
   const effectiveConnectionState: RealtimeConnectionState = enabled ? connectionState : 'DISCONNECTED'
 
-  // Resilient fallback polling when enabled and disconnected or on error
+  // Note: When SSE is disconnected, component queries use their own bounded refetchInterval.
+  // Avoid running a duplicate global invalidation interval here so disconnected sessions never double-poll.
   useEffect(() => {
-    const { token, dairyId } = getStoredAuth()
-    if (!enabled || !token || !dairyId) {
-      return
-    }
-
-    if (effectiveConnectionState === 'DISCONNECTED' || effectiveConnectionState === 'ERROR') {
-      fallbackPollingTimerRef.current = window.setInterval(() => {
-        invalidateAuthoritativeData('RESYNC_REQUIRED')
-      }, 15000)
-    } else if (fallbackPollingTimerRef.current !== null) {
+    if (fallbackPollingTimerRef.current !== null) {
       window.clearInterval(fallbackPollingTimerRef.current)
       fallbackPollingTimerRef.current = null
     }
-
-    return () => {
-      if (fallbackPollingTimerRef.current !== null) {
-        window.clearInterval(fallbackPollingTimerRef.current)
-        fallbackPollingTimerRef.current = null
-      }
-    }
-  }, [enabled, effectiveConnectionState, invalidateAuthoritativeData])
+  }, [enabled, effectiveConnectionState])
 
   return {
     connectionState: effectiveConnectionState,

@@ -63,9 +63,19 @@ import {
 import { type EnrolledFaceTemplate } from '@/face-ai'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 
+interface StaleOpenSessionInfo {
+  staleSessionId?: string
+  staleSessionCode: string
+  staleBusinessDate?: string
+  staleShift?: ShiftType
+  serverBusinessDate?: string
+  serverShift?: ShiftType
+}
+
 interface HardwareContextType {
   devices: HardwareDevice[]
   activeSession: ActiveCollectionSession | null
+  staleOpenSession: StaleOpenSessionInfo | null
   sessionError: string | null
   faceState: FaceRecognitionState
   rfidState: RfidScanState
@@ -267,6 +277,7 @@ export async function fetchAuthorizedActiveSession(
 export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [devices, setDevices] = useState<HardwareDevice[]>([])
   const [activeSession, setActiveSession] = useState<ActiveCollectionSession | null>(null)
+  const [staleOpenSession, setStaleOpenSession] = useState<StaleOpenSessionInfo | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [manualCustomer, setManualCustomer] = useState<CustomerIdentity | null>(null)
   const [faceState, setFaceState] = useState<FaceRecognitionState>(defaultFaceState)
@@ -642,6 +653,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       centerId && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? centerId.trim() : undefined
     if (!token || !dairyId) {
       setActiveSession(null)
+      setStaleOpenSession(null)
       setSessionError(null)
       return
     }
@@ -649,10 +661,12 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const session = await fetchAuthorizedActiveSession(resolvedDeviceId, cleanCenterId)
       if (session) {
         setActiveSession(session)
+        setStaleOpenSession(null)
         setSessionError(null)
         await localDB.saveActiveSession(session)
       } else {
         setActiveSession(null)
+        setStaleOpenSession(null)
         setSessionError(null)
         if (dairyId) {
           await localDB.clearActiveSession(undefined, dairyId, cleanCenterId)
@@ -661,13 +675,30 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
     } catch (networkErr: any) {
+      const errCode = networkErr?.code || networkErr?.errorCode
+      const details = networkErr?.details
+      if (errCode === 'STALE_OPEN_SESSION_CLOSURE_REQUIRED' && details?.staleSessionCode) {
+        setActiveSession(null)
+        setStaleOpenSession({
+          staleSessionId: details.staleSessionId,
+          staleSessionCode: String(details.staleSessionCode),
+          staleBusinessDate: details.staleBusinessDate,
+          staleShift: details.staleShift,
+          serverBusinessDate: details.serverBusinessDate,
+          serverShift: details.serverShift,
+        })
+        setSessionError(networkErr?.message || 'Previous open shift session must be closed before continuing.')
+        return
+      }
       console.warn('[HardwareContext] Network error fetching active session, hydrating from IndexedDB:', networkErr)
       const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, resolvedDeviceId)
       if (cached && cached.status === 'OPEN') {
         setActiveSession(cached)
+        setStaleOpenSession(null)
         setSessionError(null)
       } else {
         setActiveSession(null)
+        setStaleOpenSession(null)
         setSessionError(networkErr?.message || 'Unable to verify or auto-open shift session on server.')
       }
     }
@@ -677,6 +708,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     async (params?: { shift?: ShiftType; businessDate?: string }): Promise<ActiveCollectionSession> => {
       const newSession = await sessionsApi.openSession(params)
       setActiveSession(newSession)
+      setStaleOpenSession(null)
       setSessionError(null)
       await localDB.saveActiveSession(newSession)
       return newSession
@@ -687,6 +719,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const closeSession = useCallback(async (sessionCode: string): Promise<ActiveCollectionSession> => {
     const closed = await sessionsApi.closeSession(sessionCode)
     setActiveSession(closed)
+    setStaleOpenSession(null)
+    setSessionError(null)
     await localDB.saveActiveSession(closed)
     return closed
   }, [])
@@ -1629,6 +1663,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       value={{
         devices,
         activeSession,
+        staleOpenSession,
         sessionError,
         faceState,
         rfidState,

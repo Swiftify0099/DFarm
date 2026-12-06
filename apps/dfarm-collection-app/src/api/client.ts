@@ -167,53 +167,85 @@ export const setStoredOperatorAuth = (
   }
 }
 
+export const COLLECTION_AUTH_EXPIRED_EVENT = 'dfarm:collection-auth-expired'
+
 export const clearStoredOperatorAuth = () => {
   localStorage.removeItem(STORAGE_KEYS.TOKEN)
   localStorage.removeItem(STORAGE_KEYS.DAIRY_ID)
   localStorage.removeItem(STORAGE_KEYS.OPERATOR)
 }
 
-let inFlightTokenRefresh: Promise<string | null> | null = null
+function notifyCollectionAuthExpired() {
+  clearStoredOperatorAuth()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(COLLECTION_AUTH_EXPIRED_EVENT))
+    window.dispatchEvent(new Event('dfarm:operator-auth-changed'))
+  }
+}
 
-async function refreshAccessTokenOnce(): Promise<string | null> {
+const PUBLIC_COLLECTION_AUTH_ENDPOINTS = new Set([
+  '/auth/device/challenge',
+  '/auth/operator/otp/request',
+  '/auth/operator/otp/verify',
+  '/auth/refresh-token',
+  '/auth/logout',
+  '/auth/health',
+])
+
+let inFlightTokenRefresh: Promise<{ token: string | null; rejected: boolean }> | null = null
+
+async function refreshAccessTokenOnce(): Promise<{ token: string | null; rejected: boolean }> {
   if (inFlightTokenRefresh) return inFlightTokenRefresh
 
   inFlightTokenRefresh = (async () => {
     const { refreshToken, dairyId, deviceId, operator } = getStoredOperatorAuth()
-    if (!refreshToken) return null
-
-    const baseUrl = getApiBaseUrl()
-    const res = await fetch(`${baseUrl}/auth/refresh-token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    })
-
-    if (!res.ok) {
-      return null
+    if (!refreshToken) {
+      return { token: null, rejected: true }
     }
 
-    const data = await res.json()
-    const nextToken: string | undefined = data?.token || data?.accessToken
-    const nextRefreshToken: string | undefined = data?.refreshToken || refreshToken
-    if (!nextToken) return null
+    try {
+      const baseUrl = getApiBaseUrl()
+      const res = await fetch(`${baseUrl}/auth/refresh-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      })
 
-    const nextClaims = decodeJwtClaimsUnsafe(nextToken)
-    if (!nextClaims?.deviceId || (deviceId && nextClaims.deviceId !== deviceId)) {
-      return null
+      if (res.status === 401 || res.status === 403) {
+        return { token: null, rejected: true }
+      }
+
+      if (!res.ok) {
+        return { token: null, rejected: false }
+      }
+
+      const data = await res.json()
+      const nextToken: string | undefined = data?.token || data?.accessToken
+      const nextRefreshToken: string | undefined = data?.refreshToken || refreshToken
+      if (!nextToken) {
+        return { token: null, rejected: false }
+      }
+
+      const nextClaims = decodeJwtClaimsUnsafe(nextToken)
+      if (!nextClaims?.deviceId || (deviceId && nextClaims.deviceId !== deviceId)) {
+        return { token: null, rejected: true }
+      }
+
+      const updatedOperator: OperatorSession | null = operator
+        ? {
+            ...operator,
+            deviceId: nextClaims.deviceId,
+            sessionToken: nextToken,
+            refreshToken: nextRefreshToken,
+          }
+        : null
+
+      setStoredOperatorAuth(nextToken, dairyId || undefined, updatedOperator)
+      return { token: nextToken, rejected: false }
+    } catch {
+      // Network error (offline terminal) — preserve local session for offline operation
+      return { token: null, rejected: false }
     }
-
-    const updatedOperator: OperatorSession | null = operator
-      ? {
-          ...operator,
-          deviceId: nextClaims.deviceId,
-          sessionToken: nextToken,
-          refreshToken: nextRefreshToken,
-        }
-      : null
-
-    setStoredOperatorAuth(nextToken, dairyId || undefined, updatedOperator)
-    return nextToken
   })()
 
   try {
@@ -277,13 +309,17 @@ async function apiRequest<T = any>(
     if (timer) clearTimeout(timer)
   }
 
-  if (response.status === 401 && !_retriedAfterRefresh && !cleanEndpoint.startsWith('/auth/')) {
-    const refreshedToken = await refreshAccessTokenOnce().catch(() => null)
-    if (refreshedToken) {
+  const cleanEndpointPath = cleanEndpoint.split('?')[0]
+  if (response.status === 401 && !_retriedAfterRefresh && !PUBLIC_COLLECTION_AUTH_ENDPOINTS.has(cleanEndpointPath)) {
+    const refreshResult = await refreshAccessTokenOnce()
+    if (refreshResult.token) {
       return apiRequest<T>(endpoint, {
         ...options,
         _retriedAfterRefresh: true,
       })
+    }
+    if (refreshResult.rejected) {
+      notifyCollectionAuthExpired()
     }
   }
 
@@ -307,6 +343,10 @@ async function apiRequest<T = any>(
     if (resolvedCode) err.code = resolvedCode
     if (errJson?.errorCode || errJson?.error?.code) {
       err.errorCode = errJson?.errorCode || errJson?.error?.code
+    }
+    const resolvedDetails = errJson?.details || errJson?.error?.details
+    if (resolvedDetails) {
+      err.details = resolvedDetails
     }
     throw err
   }
@@ -1459,6 +1499,15 @@ export const ratesApi = {
     try {
       let activeScopeCenterId = cleanCenterId
       let { response } = await fetchSyncForScope(activeScopeCenterId, true)
+
+      if (response.status === 401) {
+        const refreshResult = await refreshAccessTokenOnce()
+        if (refreshResult.token) {
+          ;({ response } = await fetchSyncForScope(activeScopeCenterId, true))
+        } else if (refreshResult.rejected) {
+          notifyCollectionAuthExpired()
+        }
+      }
 
       if (response.status === 403 && activeScopeCenterId) {
         activeScopeCenterId = undefined

@@ -16,6 +16,8 @@ import { renderPrivacyPolicyHtml, renderPublicHomeHtml } from './presentation/pa
 
 export function createApp(): Express {
   const app = express();
+  // Trust Render / Cloudflare reverse-proxy X-Forwarded-For headers for accurate rate-limiting IP resolution
+  app.set('trust proxy', 1);
 
   app.use(helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },

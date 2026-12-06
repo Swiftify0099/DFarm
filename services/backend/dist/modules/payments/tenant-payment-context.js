@@ -178,8 +178,8 @@ export async function recomputeBatchAggregatesInTransaction(client, batchId, org
        COALESCE(SUM(CASE WHEN status = 'FAILED' THEN amount ELSE 0 END), 0)::numeric(12,2) AS failed_amount,
        COUNT(CASE WHEN status = 'REVERSED' THEN 1 END)::int AS reversed_count,
        COUNT(CASE WHEN status = 'UNKNOWN' THEN 1 END)::int AS unknown_count,
-       COUNT(CASE WHEN status IN ('PENDING', 'CALCULATED', 'APPROVED', 'SUBMITTED', 'SUBMITTED_TO_BANK', 'PROCESSING') THEN 1 END)::int AS pending_count,
-       COALESCE(SUM(CASE WHEN status IN ('PENDING', 'CALCULATED', 'APPROVED', 'SUBMITTED', 'SUBMITTED_TO_BANK', 'PROCESSING') THEN amount ELSE 0 END), 0)::numeric(12,2) AS pending_amount
+       COUNT(CASE WHEN status IN ('PENDING', 'CALCULATED', 'APPROVED', 'FILE_READY', 'FILE_EXPORTED', 'SUBMITTED', 'SUBMITTED_TO_BANK', 'PROCESSING') THEN 1 END)::int AS pending_count,
+       COALESCE(SUM(CASE WHEN status IN ('PENDING', 'CALCULATED', 'APPROVED', 'FILE_READY', 'FILE_EXPORTED', 'SUBMITTED', 'SUBMITTED_TO_BANK', 'PROCESSING') THEN amount ELSE 0 END), 0)::numeric(12,2) AS pending_amount
      FROM payment_batch_items
      WHERE batch_id = $1;`, [batchId]);
     const stats = statsRes.rows[0];

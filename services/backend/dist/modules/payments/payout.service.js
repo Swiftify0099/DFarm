@@ -81,11 +81,27 @@ export class PayoutService {
                 if (payout.organization_id !== organizationId) {
                     throw new ForbiddenError('Cross-organization payout access prohibited', 'CROSS_ORG_ACCESS_DENIED');
                 }
-                if (payout.created_by === auth.userId &&
-                    auth.role !== UserRole.DAIRY_OWNER &&
-                    auth.role !== UserRole.SUPER_ADMIN &&
-                    auth.role !== UserRole.DAIRY_ADMIN) {
-                    throw new ForbiddenError('Separation of duties policy: You cannot approve a payout you created. An independent supervisor or owner must approve it.', 'SELF_APPROVAL_PROHIBITED');
+                if (payout.created_by === auth.userId) {
+                    const roleUpper = String(auth.role || '').toUpperCase();
+                    const isOwnerOrPlatform = roleUpper === UserRole.DAIRY_OWNER ||
+                        roleUpper === UserRole.SUPER_ADMIN ||
+                        roleUpper === 'PRIMARY_DAIRY_ADMIN';
+                    if (!isOwnerOrPlatform) {
+                        if (roleUpper === UserRole.DAIRY_ADMIN) {
+                            const otherCheckerRes = await client.query(`SELECT COUNT(*)::int AS c
+                 FROM users
+                 WHERE organization_id = $1
+                   AND UPPER(COALESCE(status, 'ACTIVE')) = 'ACTIVE'
+                   AND UPPER(role) IN ('PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN')
+                   AND id <> $2;`, [organizationId, auth.userId]);
+                            if (Number(otherCheckerRes.rows[0]?.c || 0) > 0) {
+                                throw new ForbiddenError('Maker-Checker segregation of duties: Another checker exists in this dairy. You cannot self-approve a payout you created.', 'SELF_APPROVAL_PROHIBITED');
+                            }
+                        }
+                        else {
+                            throw new ForbiddenError('Separation of duties policy: You cannot approve a payout you created. An independent supervisor or owner must approve it.', 'SELF_APPROVAL_PROHIBITED');
+                        }
+                    }
                 }
                 try {
                     const res = await client.query('SELECT public.approve_customer_payout($1, $2, $3) AS result;', [payoutId, auth.userId, comments || null]);
@@ -388,18 +404,60 @@ export class PayoutService {
             centerId: receipt.centerId || payout.center_id,
             isIdempotentReplay: Boolean(receipt.isIdempotentReplay),
         };
-        // Update linked monthly_bill payment tracking atomically inside the SAME transaction ONLY when confirmed settled
-        if (payout.linked_bill_id && !enriched.isIdempotentReplay) {
-            const billRes = await client.query(`SELECT id, customer_id, organization_id, net_payable_amount, amount_paid, remaining_payable
-         FROM monthly_bills
-         WHERE id = $1 AND organization_id = $2
-         FOR UPDATE;`, [payout.linked_bill_id, organizationId]);
-            if (billRes.rows.length > 0) {
-                const bill = billRes.rows[0];
-                if (bill.customer_id === payout.customer_id) {
+        // Update all allocated monthly_bills atomically inside the SAME transaction ONLY when confirmed settled
+        let resolvedAllocations = [];
+        if (!enriched.isIdempotentReplay) {
+            try {
+                const allocRowsRes = await client.query(`SELECT bill_id, allocated_amount
+           FROM payment_bill_allocations
+           WHERE payout_id = $1 AND organization_id = $2
+           ORDER BY bill_id ASC;`, [payout.id, organizationId]);
+                resolvedAllocations = allocRowsRes.rows.map((r) => ({
+                    billId: String(r.bill_id),
+                    amount: Number(r.allocated_amount),
+                }));
+            }
+            catch (allocErr) {
+                if (allocErr?.code !== '42P01')
+                    throw allocErr;
+            }
+            if (resolvedAllocations.length === 0 && payout.bill_allocations) {
+                const rawJson = typeof payout.bill_allocations === 'string'
+                    ? JSON.parse(payout.bill_allocations)
+                    : payout.bill_allocations;
+                if (Array.isArray(rawJson)) {
+                    resolvedAllocations = rawJson
+                        .filter((item) => item?.billId && Number(item?.amount) > 0)
+                        .map((item) => ({ billId: String(item.billId), amount: Number(item.amount) }));
+                }
+            }
+            if (resolvedAllocations.length === 0 && payout.linked_bill_id) {
+                resolvedAllocations = [
+                    { billId: String(payout.linked_bill_id), amount: Number(payout.amount) },
+                ];
+            }
+            if (resolvedAllocations.length > 0) {
+                const billIds = Array.from(new Set(resolvedAllocations.map((a) => a.billId))).sort();
+                const billsRes = await client.query(`SELECT id, customer_id, organization_id, net_payable_amount,
+                  COALESCE(amount_paid, 0) AS amount_paid,
+                  COALESCE(remaining_payable, net_payable_amount) AS remaining_payable
+           FROM monthly_bills
+           WHERE id = ANY($1::uuid[]) AND organization_id = $2
+           ORDER BY id ASC
+           FOR UPDATE;`, [billIds, organizationId]);
+                const billsById = new Map(billsRes.rows.map((row) => [String(row.id), row]));
+                for (const alloc of resolvedAllocations) {
+                    const bill = billsById.get(alloc.billId);
+                    if (!bill || bill.customer_id !== payout.customer_id) {
+                        throw new BadRequestError(`Allocated bill '${alloc.billId}' is invalid or belongs to another customer`, 'INVALID_BILL_ALLOCATION');
+                    }
+                    const deltaPaise = toPaiseHalfUp(alloc.amount);
                     const totalNetPaise = toPaiseHalfUp(Number(bill.net_payable_amount || 0));
                     const prevPaidPaise = toPaiseHalfUp(Number(bill.amount_paid || 0));
-                    const deltaPaise = toPaiseHalfUp(Number(payout.amount));
+                    const prevRemPaise = toPaiseHalfUp(Number(bill.remaining_payable ?? bill.net_payable_amount ?? 0));
+                    if (deltaPaise <= 0 || deltaPaise > prevRemPaise) {
+                        throw new ConflictError(`Allocated amount ₹${fromPaise(deltaPaise).toFixed(2)} exceeds bill '${bill.id}' remaining payable ₹${fromPaise(prevRemPaise).toFixed(2)}.`, 'BILL_ALLOCATION_EXCEEDS_REMAINING');
+                    }
                     const nextPaidPaise = prevPaidPaise + deltaPaise;
                     const nextRemainingPaise = Math.max(0, totalNetPaise - nextPaidPaise);
                     const nextPaymentStatus = nextRemainingPaise === 0 ? 'PAID' : 'PARTIALLY_PAID';
@@ -422,6 +480,7 @@ export class PayoutService {
                 }
             }
         }
+        enriched.billAllocations = resolvedAllocations;
         if (enriched.customerName) {
             enriched.formattedReceipt = formatPaymentReceipt({
                 organizationName: enriched.organizationName || 'DFarm Cooperative',

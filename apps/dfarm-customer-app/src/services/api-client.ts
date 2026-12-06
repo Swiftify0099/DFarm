@@ -472,8 +472,55 @@ export function isRetryableFaceInferenceError(error: any): boolean {
   return isTimeoutError(normalized) || normalized.isRetryable === true;
 }
 
+const PUBLIC_CUSTOMER_AUTH_ENDPOINTS = new Set([
+  '/auth/request-otp',
+  '/auth/verify-otp',
+  '/auth/customer/request-otp',
+  '/auth/customer/verify-otp',
+  '/auth/refresh-token',
+  '/auth/logout',
+  '/auth/otp/send',
+  '/auth/otp/verify',
+]);
+
+type AuthExpiredListener = () => void;
+const authExpiredListeners = new Set<AuthExpiredListener>();
+
+export function subscribeCustomerAuthExpired(listener: AuthExpiredListener): () => void {
+  authExpiredListeners.add(listener);
+  return () => {
+    authExpiredListeners.delete(listener);
+  };
+}
+
+function notifyCustomerAuthExpired(): void {
+  for (const listener of authExpiredListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+function decodeJwtTokenTypeUnsafe(token: string | null | undefined): string | undefined {
+  try {
+    if (!token || typeof token !== 'string') return undefined;
+    const parts = token.trim().split('.');
+    if (parts.length !== 3 || !parts[1]) return undefined;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    if (typeof atob !== 'function') return undefined;
+    const parsed = JSON.parse(atob(padded));
+    return typeof parsed?.tokenType === 'string' ? parsed.tokenType : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 class ApiClientService {
   private client: AxiosInstance;
+  private refreshPromise: Promise<{ accessToken: string | null; rejected: boolean }> | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -488,6 +535,61 @@ class ApiClientService {
     });
 
     this.setupInterceptors();
+  }
+
+  private async refreshAccessTokenOnce(): Promise<{ accessToken: string | null; rejected: boolean }> {
+    if (this.refreshPromise) {
+      return this.refreshPromise;
+    }
+
+    this.refreshPromise = (async () => {
+      const [accessToken, refreshToken, currentStatus] = await Promise.all([
+        secureStorage.getAccessToken(),
+        secureStorage.getRefreshToken(),
+        secureStorage.getAuthStatus(),
+      ]);
+
+      if (!refreshToken || refreshToken === accessToken) {
+        return { accessToken: null, rejected: true };
+      }
+
+      const tokenType = decodeJwtTokenTypeUnsafe(refreshToken);
+      if (tokenType && tokenType !== 'refresh') {
+        return { accessToken: null, rejected: true };
+      }
+
+      try {
+        const res = await axios.post(`${API_BASE_URL}/auth/refresh-token`, {
+          refreshToken,
+        });
+
+        const newAccessToken: string | undefined = res.data?.accessToken || res.data?.token;
+        if (!newAccessToken) {
+          return { accessToken: null, rejected: false };
+        }
+
+        await secureStorage.saveSession({
+          accessToken: newAccessToken,
+          refreshToken: res.data?.refreshToken || refreshToken,
+          status: currentStatus || 'APPROVED',
+        });
+
+        return { accessToken: newAccessToken, rejected: false };
+      } catch (refreshErr: any) {
+        const status = refreshErr?.response?.status;
+        if (status === 401 || status === 403) {
+          return { accessToken: null, rejected: true };
+        }
+        // Preserve session on transient 5xx / network errors
+        return { accessToken: null, rejected: false };
+      }
+    })();
+
+    try {
+      return await this.refreshPromise;
+    } finally {
+      this.refreshPromise = null;
+    }
   }
 
   private setupInterceptors() {
@@ -541,31 +643,22 @@ class ApiClientService {
       },
       async (error) => {
         const originalRequest = error.config;
+        const requestUrl = String(originalRequest?.url || '').split('?')[0];
+        const isPublicAuthRequest = PUBLIC_CUSTOMER_AUTH_ENDPOINTS.has(requestUrl);
 
-        if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+        if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isPublicAuthRequest) {
           originalRequest._retry = true;
-          const refreshToken = await secureStorage.getRefreshToken();
+          const refreshResult = await this.refreshAccessTokenOnce();
 
-          if (refreshToken) {
-            try {
-              const res = await axios.post(`${API_BASE_URL}/auth/refresh-token`, {
-                refreshToken,
-              });
+          if (refreshResult.accessToken) {
+            originalRequest.headers = originalRequest.headers || {};
+            originalRequest.headers.Authorization = `Bearer ${refreshResult.accessToken}`;
+            return this.client(originalRequest);
+          }
 
-              const newAccessToken = res.data.accessToken;
-              await secureStorage.saveSession({
-                accessToken: newAccessToken,
-                refreshToken: res.data.refreshToken || refreshToken,
-                status: 'APPROVED',
-              });
-
-              originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-              return this.client(originalRequest);
-            } catch {
-              await secureStorage.clearSession();
-            }
-          } else {
+          if (refreshResult.rejected) {
             await secureStorage.clearSession();
+            notifyCustomerAuthExpired();
           }
         }
 

@@ -1,12 +1,34 @@
 import { Router } from 'express';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
+import { authenticatedTelemetryRateLimiter } from '../../middleware/rate-limit.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import { buildStatusPredicate, customerParticipationService, normalizeMilkCategoryFilter, normalizeShiftFilter, } from '../../application/services/CustomerParticipationService.js';
 export const dairyAdminRoutes = Router();
+const METRICS_CACHE_TTL_MS = 3000;
+const metricsShortCache = new Map();
+function getCachedMetrics(key) {
+    const entry = metricsShortCache.get(key);
+    if (!entry)
+        return null;
+    if (Date.now() > entry.expiresAt) {
+        metricsShortCache.delete(key);
+        return null;
+    }
+    return entry.payload;
+}
+function setCachedMetrics(key, payload) {
+    if (metricsShortCache.size > 500) {
+        metricsShortCache.clear();
+    }
+    metricsShortCache.set(key, {
+        expiresAt: Date.now() + METRICS_CACHE_TTL_MS,
+        payload,
+    });
+}
 /**
  * Authorizes caller role and resolves the bounded organizationId without touching any database.
  */
@@ -246,7 +268,7 @@ dairyAdminRoutes.get('/events', authenticateSseStream, async (req, res) => {
 // 2. OVERVIEW METRICS (POSTGRESQL-AUTHORITATIVE)
 // Endpoint: GET /api/v1/dairy-admin/metrics
 // ============================================================================
-dairyAdminRoutes.get('/metrics', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/metrics', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)
@@ -263,6 +285,13 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req, res, next) => {
         const shift = normalizeShiftFilter(req.query['shift']);
         const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']));
         const transactionStatus = String(req.query['transactionStatus'] || 'COMPLETED').trim().toUpperCase();
+        const cacheKey = `${organizationId}:${centerId || 'ALL'}:${todayDate}:${fromDate || ''}:${toDate || ''}:${shift}:${milkCategory}:${transactionStatus}`;
+        const cached = getCachedMetrics(cacheKey);
+        if (cached) {
+            res.setHeader('Cache-Control', 'private, max-age=3');
+            res.json({ success: true, data: cached });
+            return;
+        }
         // 1. Authoritative milk collection totals from PostgreSQL with real backend-enforced filters
         const collQueryParams = [organizationId];
         const collFilterClauses = [];
@@ -442,44 +471,47 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req, res, next) => {
             transactionStatus,
             includeCustomers: false,
         });
+        const responseData = {
+            businessDate: todayDate,
+            fromDate,
+            toDate,
+            shift,
+            milkCategory,
+            transactionStatus,
+            organizationId,
+            centerId: centerId && centerId !== 'ALL' ? centerId : null,
+            totalMilkLiters: Number(Number(collStats.total_liters || 0).toFixed(2)),
+            totalAmount: Number(Number(collStats.total_amount || 0).toFixed(2)),
+            transactionCount: Number(collStats.transaction_count || 0),
+            cowLiters: Number(Number(collStats.cow_liters || 0).toFixed(2)),
+            buffaloLiters: Number(Number(collStats.buffalo_liters || 0).toFixed(2)),
+            activeSessionsCount,
+            totalStationsCount,
+            onlineStationsCount,
+            degradedStationsCount,
+            offlineStationsCount,
+            blockedStationsCount,
+            pendingSyncCount,
+            manualReviewCount,
+            rejectedCount,
+            totalCustomers: Number(custCounts.total_customers || 0),
+            activeCustomers: Number(custCounts.active_customers || 0),
+            pendingApprovals: Number(custCounts.pending_approvals || 0),
+            totalApprovedCustomers: participation.totalApprovedCustomers,
+            deliveredCount: participation.deliveredCount,
+            notDeliveredCount: participation.notDeliveredCount,
+            cowDeliveringCustomers: participation.cowDeliveringCustomers,
+            buffaloDeliveringCustomers: participation.buffaloDeliveringCustomers,
+            lastCollectionTime: collStats.latest_collection_time
+                ? new Date(collStats.latest_collection_time).toISOString()
+                : null,
+            lastUpdated: new Date().toISOString(),
+        };
+        setCachedMetrics(cacheKey, responseData);
+        res.setHeader('Cache-Control', 'private, max-age=3');
         res.json({
             success: true,
-            data: {
-                businessDate: todayDate,
-                fromDate,
-                toDate,
-                shift,
-                milkCategory,
-                transactionStatus,
-                organizationId,
-                centerId: centerId && centerId !== 'ALL' ? centerId : null,
-                totalMilkLiters: Number(Number(collStats.total_liters || 0).toFixed(2)),
-                totalAmount: Number(Number(collStats.total_amount || 0).toFixed(2)),
-                transactionCount: Number(collStats.transaction_count || 0),
-                cowLiters: Number(Number(collStats.cow_liters || 0).toFixed(2)),
-                buffaloLiters: Number(Number(collStats.buffalo_liters || 0).toFixed(2)),
-                activeSessionsCount,
-                totalStationsCount,
-                onlineStationsCount,
-                degradedStationsCount,
-                offlineStationsCount,
-                blockedStationsCount,
-                pendingSyncCount,
-                manualReviewCount,
-                rejectedCount,
-                totalCustomers: Number(custCounts.total_customers || 0),
-                activeCustomers: Number(custCounts.active_customers || 0),
-                pendingApprovals: Number(custCounts.pending_approvals || 0),
-                totalApprovedCustomers: participation.totalApprovedCustomers,
-                deliveredCount: participation.deliveredCount,
-                notDeliveredCount: participation.notDeliveredCount,
-                cowDeliveringCustomers: participation.cowDeliveringCustomers,
-                buffaloDeliveringCustomers: participation.buffaloDeliveringCustomers,
-                lastCollectionTime: collStats.latest_collection_time
-                    ? new Date(collStats.latest_collection_time).toISOString()
-                    : null,
-                lastUpdated: new Date().toISOString(),
-            },
+            data: responseData,
         });
     }
     catch (err) {
@@ -490,7 +522,7 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req, res, next) => {
 // 3. CENTRE-WISE LIVE OVERVIEW
 // Endpoint: GET /api/v1/dairy-admin/centers/metrics
 // ============================================================================
-dairyAdminRoutes.get('/centers/metrics', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/centers/metrics', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)
@@ -653,7 +685,7 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req, res, next) =>
 // 4. LIVE COLLECTION ACTIVITY FEED (PII-REDACTED)
 // Endpoint: GET /api/v1/dairy-admin/collections/feed
 // ============================================================================
-dairyAdminRoutes.get('/collections/feed', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/collections/feed', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)
@@ -821,7 +853,7 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req, res, next) =
 // 5. SESSION MONITORING
 // Endpoint: GET /api/v1/dairy-admin/sessions
 // ============================================================================
-dairyAdminRoutes.get('/sessions', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/sessions', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)
@@ -893,7 +925,7 @@ dairyAdminRoutes.get('/sessions', authenticate, async (req, res, next) => {
 // 6. STATION MONITORING (STATUS CLASSIFICATION & TELEMETRY)
 // Endpoint: GET /api/v1/dairy-admin/stations
 // ============================================================================
-dairyAdminRoutes.get('/stations', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/stations', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)
@@ -1195,7 +1227,7 @@ dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req, res, ne
 // 8. CUSTOMER PARTICIPATION SUMMARY & BREAKDOWN
 // Endpoint: GET /api/v1/dairy-admin/participation
 // ============================================================================
-dairyAdminRoutes.get('/participation', authenticate, async (req, res, next) => {
+dairyAdminRoutes.get('/participation', authenticate, authenticatedTelemetryRateLimiter, async (req, res, next) => {
     try {
         const tenant = await resolveStrictTenantContext(req, res);
         if (!tenant)

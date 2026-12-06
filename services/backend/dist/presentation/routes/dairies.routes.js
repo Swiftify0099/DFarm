@@ -1393,18 +1393,44 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
         const orgCode = `DF-${districtCode}-${randomSuffix}`;
         const centerCode = 'C-01';
         const adminUsername = `admin_${cleanedMobile}_${orgId.slice(0, 6)}`;
+        // Validate measurementConfig upfront BEFORE opening dairy creation transaction
+        let parsedMcData = {};
+        if (rawMeasurementConfig !== undefined && rawMeasurementConfig !== null) {
+            const parsedMc = DairyMeasurementConfigSchema.safeParse(rawMeasurementConfig);
+            if (!parsedMc.success) {
+                res.status(400).json({
+                    success: false,
+                    code: 'INVALID_MEASUREMENT_CONFIG',
+                    error: `Invalid measurementConfig: ${parsedMc.error.issues.map((i) => i.message).join('; ')}`,
+                });
+                return;
+            }
+            parsedMcData = parsedMc.data;
+        }
+        const resolvedShiftStart = Number.isInteger(Number(rawShiftStart))
+            ? Number(rawShiftStart)
+            : (parsedMcData.morningShiftStartHour ?? 5);
+        const resolvedShiftEnd = Number.isInteger(Number(rawShiftEnd))
+            ? Number(rawShiftEnd)
+            : (parsedMcData.morningShiftEndHour ?? 14);
+        const initialMcCandidate = dairyMeasurementConfigService.buildValidatedCandidate({
+            organizationId: orgId,
+            centerId: null,
+            ...parsedMcData,
+            morningShiftStartHour: resolvedShiftStart,
+            morningShiftEndHour: resolvedShiftEnd,
+        });
         const now = new Date().toISOString();
         const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
         const rawToken = crypto.randomBytes(32).toString('hex');
         const tokenHash = sha256Hex(rawToken);
         const activationUrlForEmail = `${activationBaseUrl}?token=${encodeURIComponent(rawToken)}&dairyCode=${encodeURIComponent(orgCode)}`;
         const portalUrl = `${activationBaseUrl}?dairyCode=${encodeURIComponent(orgCode)}`;
-        // 4. Transactional DB creation BEFORE dispatching invitation email
+        // 4. Transactional DB creation BEFORE dispatching invitation email (atomic with initial measurementConfig)
+        let persistedMeasurementConfig = initialMcCandidate;
         try {
             await db.withTransaction(async (client) => {
                 const dairyTz = typeof rawTimezone === 'string' && rawTimezone.trim() ? rawTimezone.trim() : 'Asia/Kolkata';
-                const shiftStart = Number.isInteger(Number(rawShiftStart)) ? Number(rawShiftStart) : 5;
-                const shiftEnd = Number.isInteger(Number(rawShiftEnd)) ? Number(rawShiftEnd) : 14;
                 await client.query(`INSERT INTO organizations (
             id, name, code, status, primary_admin_activated, activated_at,
             latitude, longitude, formatted_address,
@@ -1434,8 +1460,8 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                     businessPhone || cleanedMobile,
                     normalizedEmail,
                     dairyTz,
-                    shiftStart,
-                    shiftEnd,
+                    resolvedShiftStart,
+                    resolvedShiftEnd,
                 ]);
                 await client.query(`INSERT INTO dairy_centers (
             id, organization_id, code, name, address_line1, village_town,
@@ -1481,6 +1507,11 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
             id, dairy_id, admin_id, email, token_hash, status, delivery_status,
             created_by, created_at, expires_at
           ) VALUES ($1, $2, $3, $4, $5, 'PENDING', 'PENDING', $6, NOW(), $7::timestamptz);`, [invitationId, orgId, adminId, normalizedEmail, tokenHash, req.user?.userId || null, expiresAt]);
+                const cpSavedMc = await dairyMeasurementConfigService.persistConfigInTransaction(client, initialMcCandidate, { updatedBy: req.user?.userId || null, isControlPlane: true, skipOrganizationUpdate: true });
+                if (!cpSavedMc) {
+                    throw new DomainError('Failed persisting initial dairy measurement configuration in control-plane transaction.', 'MEASUREMENT_CONFIG_PERSISTENCE_FAILED', 500);
+                }
+                persistedMeasurementConfig = cpSavedMc;
             });
         }
         catch (err) {
@@ -1538,22 +1569,19 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                 expiresInHours: 48,
             }),
         ]);
-        // Persist initial versioned measurement & rate-matching configuration
-        try {
-            const parsedMc = rawMeasurementConfig
-                ? DairyMeasurementConfigSchema.safeParse(rawMeasurementConfig)
-                : null;
-            await dairyMeasurementConfigService.upsertConfig({
-                organizationId: orgId,
-                centerId: null,
-                ...(parsedMc?.success ? parsedMc.data : {}),
-                morningShiftStartHour: Number.isInteger(Number(rawShiftStart)) ? Number(rawShiftStart) : undefined,
-                morningShiftEndHour: Number.isInteger(Number(rawShiftEnd)) ? Number(rawShiftEnd) : undefined,
+        // Persist initial versioned measurement & rate-matching configuration into tenant DB when provisioned
+        let measurementConfigSyncStatus = 'PENDING_TENANT_PROVISIONING';
+        if (tenantDbMapping && tenantDbMapping.provisioningStatus !== 'FAILED') {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+            const tenantSavedMc = await tenantDb.withTransaction((tx) => dairyMeasurementConfigService.persistConfigInTransaction(tx, initialMcCandidate, {
                 updatedBy: req.user?.userId || null,
-            });
-        }
-        catch (mcErr) {
-            logger.warn({ error: mcErr?.message, orgId }, 'Failed persisting initial measurement config on dairy creation');
+                isControlPlane: false,
+            }));
+            if (!tenantSavedMc) {
+                throw new DomainError('Initial dairy measurement configuration could not be persisted to tenant database.', 'MEASUREMENT_CONFIG_PERSISTENCE_FAILED', 500);
+            }
+            persistedMeasurementConfig = tenantSavedMc;
+            measurementConfigSyncStatus = 'SYNCED';
         }
         try {
             await db.query(`UPDATE dairy_admin_invitations
@@ -1644,6 +1672,8 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                 collectionStaffTrained: false,
                 readinessScore: 25,
             },
+            measurementConfig: persistedMeasurementConfig,
+            measurementConfigSyncStatus,
             createdAt: now,
             updatedAt: now,
         };
@@ -1663,6 +1693,8 @@ router.post('/', authenticate, authorizeRoles('SUPER_ADMIN'), async (req, res, n
                 dairy: dairyRecord,
                 admin: adminRecord,
                 bankDetails: savedBankDetails,
+                measurementConfig: persistedMeasurementConfig,
+                measurementConfigSyncStatus,
                 activationPortalUrl: portalUrl,
                 emailDelivery: emailResult,
                 tenantDatabase: tenantDbMapping,

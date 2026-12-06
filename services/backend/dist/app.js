@@ -15,6 +15,8 @@ import { healthRoutes } from './modules/health/health.routes.js';
 import { renderPrivacyPolicyHtml, renderPublicHomeHtml } from './presentation/pages/publicPages.js';
 export function createApp() {
     const app = express();
+    // Trust Render / Cloudflare reverse-proxy X-Forwarded-For headers for accurate rate-limiting IP resolution
+    app.set('trust proxy', 1);
     app.use(helmet({
         crossOriginResourcePolicy: { policy: 'cross-origin' },
         referrerPolicy: { policy: 'strict-origin-when-cross-origin' },

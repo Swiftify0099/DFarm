@@ -16,7 +16,7 @@ export interface SseTicketClaims {
 }
 export declare class SseTicketService {
     private static instance;
-    private readonly secret;
+    private readonly explicitSecret?;
     private consumedTickets;
     private cleanupInterval;
     private tableInitialized;
@@ -25,6 +25,7 @@ export declare class SseTicketService {
     private isPurgingTickets;
     private readonly inFlightBackgroundWork;
     constructor(secret?: string);
+    private getSecret;
     private trackBackgroundWork;
     getInFlightBackgroundWorkCount(): number;
     static getInstance(): SseTicketService;

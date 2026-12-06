@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiClient } from '../../services/api-client';
+import { apiClient, subscribeCustomerAuthExpired } from '../../services/api-client';
 import { secureStorage } from '../../services/secure-storage';
 import {
   RequestOtpRequest,
@@ -14,6 +15,13 @@ import {
 
 export function useAuth() {
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    return subscribeCustomerAuthExpired(() => {
+      queryClient.setQueryData(['auth', 'session'], null);
+      queryClient.removeQueries({ queryKey: ['customers', 'memberships'] });
+    });
+  }, [queryClient]);
 
   const sessionQuery = useQuery({
     queryKey: ['auth', 'session'],
@@ -134,8 +142,9 @@ export function useAuth() {
 
   const logoutMutation = useMutation({
     mutationFn: async () => {
+      const refreshToken = await secureStorage.getRefreshToken();
       try {
-        await apiClient.post('/auth/logout');
+        await apiClient.post('/auth/logout', refreshToken ? { refreshToken } : undefined);
       } catch {
         // Continue clearing client session even if network fails
       }

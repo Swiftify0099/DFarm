@@ -59,6 +59,99 @@ function makeCellKey(fat: number, snf: number | null, degree: number | null): st
   return `${fat.toFixed(2)}|${snf === null ? 'NONE' : snf.toFixed(2)}|${degree === null ? 'NONE' : degree.toFixed(2)}`
 }
 
+function getMatrixAxisBounds(category: 'COW' | 'BUFFALO') {
+  return {
+    fat: category === 'COW' ? { min: 2.0, max: 8.5 } : { min: 4.0, max: 15.0 },
+    snf: category === 'COW' ? { min: 7.0, max: 11.0 } : { min: 7.5, max: 12.5 },
+    degree: { min: 15.0, max: 45.0 },
+  }
+}
+
+function revalidateOcrRows(
+  rows: EditableOcrCell[],
+  milkCategory: 'COW' | 'BUFFALO',
+  axesMode: RateAxesMode
+): EditableOcrCell[] {
+  const bounds = getMatrixAxisBounds(milkCategory)
+  const coordCounts = new Map<string, number>()
+
+  for (const row of rows) {
+    const fStr = row.fatPercentage.trim()
+    const sStr = row.snfPercentage.trim()
+    const dStr = row.degreePercentage.trim()
+    const f = fStr ? Math.round(Number(fStr) * 10) / 10 : NaN
+    const s = axesMode === 'FAT_ONLY' ? null : (sStr ? Math.round(Number(sStr) * 10) / 10 : NaN)
+    const d = axesMode === 'FAT_SNF_DEGREE' ? (dStr ? Math.round(Number(dStr) * 10) / 10 : NaN) : null
+    if (Number.isFinite(f) && (s === null || Number.isFinite(s)) && (d === null || Number.isFinite(d))) {
+      const k = `${f.toFixed(1)}_${s !== null ? s.toFixed(1) : 'NA'}_${d !== null ? d.toFixed(1) : 'NA'}`
+      coordCounts.set(k, (coordCounts.get(k) || 0) + 1)
+    }
+  }
+
+  return rows.map((row) => {
+    const reasons: string[] = []
+    let status: EditableOcrCell['status'] = 'VALID'
+    const fStr = row.fatPercentage.trim()
+    const sStr = row.snfPercentage.trim()
+    const dStr = row.degreePercentage.trim()
+    const rStr = row.ratePerUnit.trim()
+
+    const f = fStr ? Number(fStr) : NaN
+    const s = axesMode === 'FAT_ONLY' ? null : (sStr ? Number(sStr) : NaN)
+    const d = axesMode === 'FAT_SNF_DEGREE' ? (dStr ? Number(dStr) : NaN) : null
+    const r = rStr ? Number(rStr) : NaN
+
+    if (!fStr || !Number.isFinite(f)) {
+      status = 'INVALID'
+      reasons.push('Missing Fat %')
+    } else if (Math.round(f * 10) / 10 < bounds.fat.min || Math.round(f * 10) / 10 > bounds.fat.max) {
+      status = 'INVALID'
+      reasons.push(`Fat ${f}% out of bounds (${bounds.fat.min}-${bounds.fat.max}%)`)
+    }
+
+    if (axesMode !== 'FAT_ONLY') {
+      if (!sStr || s === null || !Number.isFinite(s)) {
+        status = 'INVALID'
+        reasons.push('Missing SNF %')
+      } else if (Math.round(s * 10) / 10 < bounds.snf.min || Math.round(s * 10) / 10 > bounds.snf.max) {
+        status = 'INVALID'
+        reasons.push(`SNF ${s}% out of bounds (${bounds.snf.min}-${bounds.snf.max}%)`)
+      }
+    }
+
+    if (axesMode === 'FAT_SNF_DEGREE') {
+      if (!dStr || d === null || !Number.isFinite(d)) {
+        status = 'INVALID'
+        reasons.push('Missing Degree (CLR)')
+      } else if (Math.round(d * 10) / 10 < bounds.degree.min || Math.round(d * 10) / 10 > bounds.degree.max) {
+        status = 'INVALID'
+        reasons.push(`Degree ${d} CLR out of bounds (${bounds.degree.min}-${bounds.degree.max})`)
+      }
+    }
+
+    if (!rStr) {
+      if (status === 'VALID') status = 'MISSING'
+      reasons.push('Rate value missing')
+    } else if (!Number.isFinite(r) || r <= 0 || r > 500) {
+      status = 'INVALID'
+      reasons.push('Rate must be > 0 and <= 500')
+    }
+
+    if (Number.isFinite(f) && (s === null || Number.isFinite(s)) && (d === null || Number.isFinite(d))) {
+      const rf = Math.round(f * 10) / 10
+      const rs = s !== null ? Math.round(s * 10) / 10 : null
+      const rd = d !== null ? Math.round(d * 10) / 10 : null
+      const k = `${rf.toFixed(1)}_${rs !== null ? rs.toFixed(1) : 'NA'}_${rd !== null ? rd.toFixed(1) : 'NA'}`
+      if ((coordCounts.get(k) || 0) > 1) {
+        if (status === 'VALID') status = 'UNCERTAIN'
+        reasons.push('Duplicate axis coordinate')
+      }
+    }
+
+    return { ...row, status, reasons }
+  })
+}
+
 export const RateChartManagement: React.FC = () => {
   const queryClient = useQueryClient()
   const { user, timezone, hasPermission } = useAuth()
@@ -112,6 +205,8 @@ export const RateChartManagement: React.FC = () => {
   const [baseRate, setBaseRate] = useState('36.00')
   const [fatFactor, setFatFactor] = useState('4.2')
   const [snfFactor, setSnfFactor] = useState('1.8')
+  const [degreeFactor, setDegreeFactor] = useState('0.5')
+  const [modalDegreeSlice, setModalDegreeSlice] = useState<string>('')
   const [effectiveDate, setEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [changeNotes, setChangeNotes] = useState('')
   const [matrixInputs, setMatrixInputs] = useState<Record<string, string>>({})
@@ -151,13 +246,15 @@ export const RateChartManagement: React.FC = () => {
     enabled: Boolean(user?.dairyId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId)
-      const active = res.data?.activeConfig
-      if (active?.pricingAxesMode) {
-        setAxesMode(active.pricingAxesMode as RateAxesMode)
-      }
-      return active || null
+      return res.data?.activeConfig || null
     },
   })
+
+  React.useEffect(() => {
+    if (!editingDraftId && mcResp?.pricingAxesMode) {
+      setAxesMode(mcResp.pricingAxesMode as RateAxesMode)
+    }
+  }, [mcResp?.pricingAxesMode, editingDraftId])
 
   const charts = rateResponse?.charts || []
   const checkerMeta = rateResponse?.meta || { canSelfApprove: false, otherCheckersCount: 1 }
@@ -214,21 +311,56 @@ export const RateChartManagement: React.FC = () => {
     return Number.isFinite(num) && num > 0 ? num : (degreeAxisValues[0] ?? 28.0)
   }, [targetDegree, degreeAxisValues])
 
-  // Validate manual matrix cells before draft save
+  // Validate manual matrix cells before draft save (aligned with backend validateRateMatrix)
   const manualMatrixValidation = useMemo(() => {
+    const bounds = getMatrixAxisBounds(milkCategory)
     if (manualCreationType === 'FORMULA') {
-      return { isValid: true, cells: [], missingCount: 0, invalidCount: 0, errors: [] as string[] }
+      const errors: string[] = []
+      const br = Number(baseRate)
+      const ff = Number(fatFactor)
+      const sf = axesMode === 'FAT_ONLY' ? 0 : Number(snfFactor)
+      const f0 = Number(minFat)
+      const s0 = axesMode === 'FAT_ONLY' ? null : Number(minSnf)
+      if (!Number.isFinite(br) || br <= 0) errors.push('Base Rate must be > 0.')
+      if (!Number.isFinite(f0) || f0 < 1.0 || f0 > 15.0) errors.push('Base/Min Fat must be between 1.0% and 15.0%.')
+      if (s0 !== null && (!Number.isFinite(s0) || s0 < 4.0 || s0 > 15.0)) errors.push('Base/Min SNF must be between 4.0% and 15.0%.')
+      if (!Number.isFinite(ff) || ff <= 0) errors.push('Fat Factor must be > 0.')
+      if (axesMode !== 'FAT_ONLY' && (!Number.isFinite(sf) || sf < 0)) errors.push('SNF Factor must be >= 0.')
+      if (axesMode === 'FAT_SNF_DEGREE') {
+        const df = Number(degreeFactor)
+        if (!Number.isFinite(currentConfiguredDegree) || currentConfiguredDegree < 10 || currentConfiguredDegree > 50) {
+          errors.push('Base Degree (CLR) must be between 10 and 50.')
+        }
+        if (!Number.isFinite(df) || df <= 0) {
+          errors.push('Degree Factor (₹ per +1 CLR) must be > 0 for FAT_SNF_DEGREE formula mode.')
+        }
+      }
+      return { isValid: errors.length === 0, cells: [], missingCount: 0, invalidCount: 0, errors }
     }
     const cells: Array<{ fatPercentage: number; snfPercentage?: number | null; degreePercentage?: number | null; ratePerUnit: number }> = []
     let missingCount = 0
     let invalidCount = 0
     const errors: string[] = []
+    const seenCoords = new Set<string>()
 
     if (fatAxisValues.length === 0) {
       errors.push('Define valid Min Fat, Max Fat, and Fat Step.')
+    } else if (fatAxisValues.some((f) => f < bounds.fat.min || f > bounds.fat.max)) {
+      errors.push(`Fat % values for ${milkCategory} must be within ${bounds.fat.min}% - ${bounds.fat.max}%.`)
     }
-    if (axesMode !== 'FAT_ONLY' && snfAxisValues.length === 0) {
-      errors.push('Define valid Min SNF, Max SNF, and SNF Step.')
+    if (axesMode !== 'FAT_ONLY') {
+      if (snfAxisValues.length === 0) {
+        errors.push('Define valid Min SNF, Max SNF, and SNF Step.')
+      } else if (snfAxisValues.some((s) => s < bounds.snf.min || s > bounds.snf.max)) {
+        errors.push(`SNF % values for ${milkCategory} must be within ${bounds.snf.min}% - ${bounds.snf.max}%.`)
+      }
+    }
+    if (axesMode === 'FAT_SNF_DEGREE') {
+      if (degreeAxisValues.length === 0) {
+        errors.push('Define valid Min CLR Degree, Max CLR Degree, and Degree Step.')
+      } else if (degreeAxisValues.some((d) => d < bounds.degree.min || d > bounds.degree.max)) {
+        errors.push(`Degree (CLR) values must be within ${bounds.degree.min} - ${bounds.degree.max}.`)
+      }
     }
 
     for (const f of fatAxisValues) {
@@ -242,7 +374,13 @@ export const RateChartManagement: React.FC = () => {
           if (!Number.isFinite(val) || val <= 0) {
             invalidCount++
           } else {
-            cells.push({ fatPercentage: f, snfPercentage: null, degreePercentage: null, ratePerUnit: val })
+            const dupKey = `${(Math.round(f * 10) / 10).toFixed(1)}_NA_NA`
+            if (seenCoords.has(dupKey)) {
+              errors.push(`Duplicate cell coordinate at Fat ${f.toFixed(1)}%`)
+            } else {
+              seenCoords.add(dupKey)
+              cells.push({ fatPercentage: f, snfPercentage: null, degreePercentage: null, ratePerUnit: val })
+            }
           }
         }
       } else {
@@ -258,12 +396,18 @@ export const RateChartManagement: React.FC = () => {
               if (!Number.isFinite(val) || val <= 0) {
                 invalidCount++
               } else {
-                cells.push({
-                  fatPercentage: f,
-                  snfPercentage: s,
-                  degreePercentage: d,
-                  ratePerUnit: val,
-                })
+                const dupKey = `${(Math.round(f * 10) / 10).toFixed(1)}_${(Math.round(s * 10) / 10).toFixed(1)}_${d !== null ? (Math.round(d * 10) / 10).toFixed(1) : 'NA'}`
+                if (seenCoords.has(dupKey)) {
+                  errors.push(`Duplicate cell coordinate at Fat ${f.toFixed(1)}%, SNF ${s.toFixed(1)}%`)
+                } else {
+                  seenCoords.add(dupKey)
+                  cells.push({
+                    fatPercentage: f,
+                    snfPercentage: s,
+                    degreePercentage: d,
+                    ratePerUnit: val,
+                  })
+                }
               }
             }
           }
@@ -282,7 +426,7 @@ export const RateChartManagement: React.FC = () => {
       invalidCount,
       errors,
     }
-  }, [manualCreationType, fatAxisValues, snfAxisValues, degreeAxisValues, axesMode, matrixInputs])
+  }, [manualCreationType, milkCategory, baseRate, fatFactor, snfFactor, degreeFactor, minFat, minSnf, currentConfiguredDegree, fatAxisValues, snfAxisValues, degreeAxisValues, axesMode, matrixInputs])
 
   const createDraftMutation = useMutation({
     mutationFn: () => {
@@ -294,10 +438,25 @@ export const RateChartManagement: React.FC = () => {
             manualCreationType === 'FORMULA'
               ? parseFloat(baseRate)
               : manualMatrixValidation.cells[0]?.ratePerUnit,
-          baseFat: fatAxisValues[0],
-          baseSnf: axesMode === 'FAT_ONLY' ? null : (snfAxisValues[0] ?? null),
+          baseFat: manualCreationType === 'FORMULA' ? parseFloat(minFat) : fatAxisValues[0],
+          baseSnf: axesMode === 'FAT_ONLY' ? null : (manualCreationType === 'FORMULA' ? parseFloat(minSnf) : (snfAxisValues[0] ?? null)),
+          baseDegree: axesMode === 'FAT_SNF_DEGREE' ? currentConfiguredDegree : null,
+          minFat: parseFloat(minFat),
+          maxFat: parseFloat(maxFat),
+          fatStep: parseFloat(fatStep),
+          minSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
+          maxSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(maxSnf),
+          snfStep: parseFloat(snfStep),
+          minDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(minDegree) : null,
+          maxDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(maxDegree) : null,
+          degreeStep: parseFloat(degreeStep),
+          effectiveDate,
           ...(manualCreationType === 'FORMULA'
-            ? { fatFactor: parseFloat(fatFactor), snfFactor: parseFloat(snfFactor) }
+            ? {
+                fatFactor: parseFloat(fatFactor),
+                snfFactor: axesMode === 'FAT_ONLY' ? 0 : parseFloat(snfFactor),
+                ...(axesMode === 'FAT_SNF_DEGREE' ? { degreeFactor: parseFloat(degreeFactor) } : {}),
+              }
             : { cells: manualMatrixValidation.cells }),
           changeNotes: changeNotes || 'Updated manual matrix draft',
         })
@@ -343,14 +502,19 @@ export const RateChartManagement: React.FC = () => {
           baseRatePerLiter: parseFloat(baseRate),
           baseFat: parseFloat(minFat),
           baseSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
+          baseDegree: axesMode === 'FAT_SNF_DEGREE' ? currentConfiguredDegree : null,
           minFat: parseFloat(minFat),
           maxFat: parseFloat(maxFat),
           fatStep: parseFloat(fatStep),
           minSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(minSnf),
           maxSnf: axesMode === 'FAT_ONLY' ? null : parseFloat(maxSnf),
           snfStep: parseFloat(snfStep),
+          minDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(minDegree) : null,
+          maxDegree: axesMode === 'FAT_SNF_DEGREE' ? parseFloat(maxDegree) : null,
+          degreeStep: parseFloat(degreeStep),
           fatFactor: parseFloat(fatFactor),
           snfFactor: axesMode === 'FAT_ONLY' ? 0 : parseFloat(snfFactor),
+          ...(axesMode === 'FAT_SNF_DEGREE' ? { degreeFactor: parseFloat(degreeFactor) } : {}),
           effectiveDate,
           changeNotes: changeNotes || 'Formula rate revision',
           centerId: targetCenterId || null,
@@ -383,21 +547,18 @@ export const RateChartManagement: React.FC = () => {
         ratePerUnit: number
       }> = []
       const targetMode = ocrMeta?.axesMode || axesMode
+      const validatedRows = revalidateOcrRows(ocrCells, ocrMilkCategory, targetMode)
+      const blockingRow = validatedRows.find((r) => r.status === 'INVALID' || r.status === 'MISSING' || r.reasons.some((msg) => msg.includes('Duplicate')))
+      if (blockingRow) {
+        setOcrCells(validatedRows)
+        throw new Error(`Fix invalid/missing/duplicate cell(s) before saving Draft: ${blockingRow.reasons.join('; ')}`)
+      }
 
-      for (const cell of ocrCells) {
-        const f = Number(cell.fatPercentage)
-        const s = targetMode === 'FAT_ONLY' ? null : Number(cell.snfPercentage)
-        const d = targetMode === 'FAT_SNF_DEGREE' ? Number(cell.degreePercentage) : null
-        const r = Number(cell.ratePerUnit)
-        if (
-          !Number.isFinite(f) ||
-          (s !== null && !Number.isFinite(s)) ||
-          (d !== null && !Number.isFinite(d)) ||
-          !Number.isFinite(r) ||
-          r <= 0
-        ) {
-          throw new Error(`Invalid or missing cell value at Fat=${cell.fatPercentage || '?'} Rate=${cell.ratePerUnit || '?'}. Fix all missing/invalid cells before saving Draft.`)
-        }
+      for (const cell of validatedRows) {
+        const f = Number(cell.fatPercentage.trim())
+        const s = targetMode === 'FAT_ONLY' ? null : Number(cell.snfPercentage.trim())
+        const d = targetMode === 'FAT_SNF_DEGREE' ? Number(cell.degreePercentage.trim()) : null
+        const r = Number(cell.ratePerUnit.trim())
         validCells.push({ fatPercentage: f, snfPercentage: s, degreePercentage: d, ratePerUnit: r })
       }
       if (validCells.length === 0) {
@@ -493,9 +654,14 @@ export const RateChartManagement: React.FC = () => {
     setMinSnf(String(chart.minSnf ?? 8.0))
     setMaxSnf(String(chart.maxSnf ?? 9.0))
     setSnfStep(String(chart.snfStep ?? 0.5))
+    setMinDegree(String(chart.minDegree ?? 26.0))
+    setMaxDegree(String(chart.maxDegree ?? 30.0))
+    setDegreeStep(String(chart.degreeStep ?? 2.0))
+    setTargetDegree(String(chart.baseDegree ?? chart.minDegree ?? 28.0))
     setBaseRate(String(chart.baseRatePerLiter ?? 35))
     setFatFactor(String(chart.fatFactor ?? 4.2))
     setSnfFactor(String(chart.snfFactor ?? 1.8))
+    setDegreeFactor(String(chart.degreeFactor ?? 0.5))
     setEffectiveDate(chart.effectiveDate || formatDateInTz(new Date(), timezone))
     setChangeNotes(chart.changeNotes || '')
 
@@ -1056,11 +1222,14 @@ export const RateChartManagement: React.FC = () => {
             )}
 
             {manualCreationType === 'FORMULA' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <ClayInput label="Base Rate (₹/L)" type="number" step="0.01" value={baseRate} onChange={(e) => setBaseRate(e.target.value)} />
                 <ClayInput label="Fat Factor (₹ per +1% Fat)" type="number" step="0.1" value={fatFactor} onChange={(e) => setFatFactor(e.target.value)} />
                 {axesMode !== 'FAT_ONLY' && (
                   <ClayInput label="SNF Factor (₹ per +1% SNF)" type="number" step="0.1" value={snfFactor} onChange={(e) => setSnfFactor(e.target.value)} />
+                )}
+                {axesMode === 'FAT_SNF_DEGREE' && (
+                  <ClayInput label="Degree Factor (₹ per +1 CLR)" type="number" step="0.1" value={degreeFactor} onChange={(e) => setDegreeFactor(e.target.value)} />
                 )}
               </div>
             ) : (
@@ -1308,7 +1477,11 @@ export const RateChartManagement: React.FC = () => {
                                 value={cell.fatPercentage}
                                 onChange={(e) =>
                                   setOcrCells((prev) =>
-                                    prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value, status: 'VALID' } : row))
+                                    revalidateOcrRows(
+                                      prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value } : row)),
+                                      ocrMilkCategory,
+                                      ocrMeta.axesMode
+                                    )
                                   )
                                 }
                                 className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
@@ -1322,7 +1495,11 @@ export const RateChartManagement: React.FC = () => {
                                   value={cell.snfPercentage}
                                   onChange={(e) =>
                                     setOcrCells((prev) =>
-                                      prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value, status: 'VALID' } : row))
+                                      revalidateOcrRows(
+                                        prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value } : row)),
+                                        ocrMilkCategory,
+                                        ocrMeta.axesMode
+                                      )
                                     )
                                   }
                                   className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
@@ -1337,7 +1514,11 @@ export const RateChartManagement: React.FC = () => {
                                   value={cell.degreePercentage}
                                   onChange={(e) =>
                                     setOcrCells((prev) =>
-                                      prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value, status: 'VALID' } : row))
+                                      revalidateOcrRows(
+                                        prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value } : row)),
+                                        ocrMilkCategory,
+                                        ocrMeta.axesMode
+                                      )
                                     )
                                   }
                                   className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
@@ -1351,7 +1532,11 @@ export const RateChartManagement: React.FC = () => {
                                 value={cell.ratePerUnit}
                                 onChange={(e) =>
                                   setOcrCells((prev) =>
-                                    prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value, status: 'VALID' } : row))
+                                    revalidateOcrRows(
+                                      prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value } : row)),
+                                      ocrMilkCategory,
+                                      ocrMeta.axesMode
+                                    )
                                   )
                                 }
                                 className="w-24 px-1.5 py-1 border rounded font-mono text-xs bg-white font-bold"
@@ -1405,6 +1590,23 @@ export const RateChartManagement: React.FC = () => {
             {loadingModalCells ? (
               <p className="text-sm text-[#817A75]">Loading persisted matrix cells from database...</p>
             ) : modalGrid.rawCells.length > 0 ? (
+              <div className="space-y-2">
+                {modalGrid.degrees.length > 1 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-[#817A75]">CLR Degree Slice:</span>
+                    <select
+                      value={modalDegreeSlice || String(modalGrid.degrees[0])}
+                      onChange={(e) => setModalDegreeSlice(e.target.value)}
+                      className="px-2.5 py-1 text-xs rounded-lg border border-[#F1E7E0] bg-white font-mono font-semibold"
+                    >
+                      {modalGrid.degrees.map((d) => (
+                        <option key={d} value={String(d)}>
+                          {d.toFixed(1)} CLR
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               <div className="overflow-x-auto border border-[#F1E7E0] rounded-xl max-h-80">
                 {modalGrid.modeVal === 'FAT_ONLY' ? (
                   <table className="w-full text-xs border-collapse text-center">
@@ -1445,8 +1647,13 @@ export const RateChartManagement: React.FC = () => {
                         <tr key={fat} className="hover:bg-[#FFF5EE]/40">
                           <td className="p-2 font-bold bg-[#FCF8F5] border border-[#F1E7E0]">{fat.toFixed(1)}%</td>
                           {modalGrid.snfs.map((snf) => {
-                            const firstDegree = modalGrid.degrees.length > 0 ? modalGrid.degrees[0] : null
-                            const cellRate = modalGrid.lookup.get(makeCellKey(fat, snf, firstDegree))
+                            const activeDegree =
+                              modalGrid.degrees.length > 0
+                                ? (Number(modalDegreeSlice) && modalGrid.degrees.includes(Number(modalDegreeSlice))
+                                    ? Number(modalDegreeSlice)
+                                    : modalGrid.degrees[0])
+                                : null
+                            const cellRate = modalGrid.lookup.get(makeCellKey(fat, snf, activeDegree))
                             return (
                               <td key={snf} className="p-2 font-mono font-bold text-[#FF6A00] border border-[#F1E7E0]">
                                 {cellRate !== undefined ? `₹${cellRate.toFixed(2)}` : '—'}
@@ -1458,6 +1665,7 @@ export const RateChartManagement: React.FC = () => {
                     </tbody>
                   </table>
                 )}
+              </div>
               </div>
             ) : (
               <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] text-xs">

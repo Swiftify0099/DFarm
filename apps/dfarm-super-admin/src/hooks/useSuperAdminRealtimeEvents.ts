@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getApiBaseUrl } from '@/api/client'
+import { getApiBaseUrl, authorizedSafeFetch } from '@/api/client'
 import { queryKeys } from '@/api/queryKeys'
 import { useAuth } from '@/context/AuthContext'
 
@@ -155,7 +155,7 @@ export function useSuperAdminRealtimeEvents(options: UseSuperAdminRealtimeOption
       const baseUrl = getApiBaseUrl()
 
       try {
-        const ticketRes = await fetch(`${baseUrl}/super-admin/events/ticket`, {
+        const ticketRes = await authorizedSafeFetch(`${baseUrl}/super-admin/events/ticket`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -183,7 +183,8 @@ export function useSuperAdminRealtimeEvents(options: UseSuperAdminRealtimeOption
 
         if (isCancelledRef.current) return
 
-        const url = new URL(`${baseUrl}/super-admin/events`)
+        const originBase = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+        const url = new URL(`${baseUrl}/super-admin/events`, originBase)
         url.searchParams.set('ticket', String(ticket))
         if (lastEventIdRef.current) {
           url.searchParams.set('lastEventId', lastEventIdRef.current)

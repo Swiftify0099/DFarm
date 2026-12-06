@@ -401,6 +401,7 @@ export class PostgresDatabase {
       '057_provisional_approval_and_reporting_indexes.sql',
       '058_dairy_measurement_and_shift_config.sql',
       '059_rates_collections_billing_payout_pnl.sql',
+      '060_payment_bill_allocations_and_bank_export_statuses.sql',
     ];
 
     const possibleDirs = [

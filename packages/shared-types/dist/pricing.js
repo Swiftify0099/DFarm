@@ -143,18 +143,34 @@ export function calculateAuthoritativeMilkPrice(params) {
         const fatFactor = chart.fatFactor ?? null;
         const baseSnf = chart.baseSnf ?? null;
         const snfFactor = chart.snfFactor ?? null;
-        if (baseRate === null || !Number.isFinite(baseRate) || baseRate <= 0 || baseFat === null || !Number.isFinite(baseFat) || fatFactor === null || !Number.isFinite(fatFactor)) {
-            return makeFailure('INVALID_FORMULA_DEFINITION', `Formula rate chart v${chart.versionNumber} is missing valid baseRate, baseFat, or fatFactor.`);
+        if (baseRate === null ||
+            !Number.isFinite(baseRate) ||
+            baseRate <= 0 ||
+            baseFat === null ||
+            !Number.isFinite(baseFat) ||
+            fatFactor === null ||
+            !Number.isFinite(fatFactor) ||
+            fatFactor <= 0) {
+            return makeFailure('INVALID_FORMULA_DEFINITION', `Formula rate chart v${chart.versionNumber} is missing valid baseRate (> 0), baseFat, or fatFactor (> 0).`);
         }
         let calculated = baseRate + (roundedFat - baseFat) * fatFactor;
         if (axesMode !== 'FAT_ONLY') {
-            if (baseSnf === null || !Number.isFinite(baseSnf) || snfFactor === null || !Number.isFinite(snfFactor)) {
-                return makeFailure('INVALID_FORMULA_DEFINITION', `Formula rate chart v${chart.versionNumber} is missing valid baseSnf or snfFactor.`);
+            if (baseSnf === null || !Number.isFinite(baseSnf) || snfFactor === null || !Number.isFinite(snfFactor) || snfFactor < 0) {
+                return makeFailure('INVALID_FORMULA_DEFINITION', `Formula rate chart v${chart.versionNumber} is missing valid baseSnf or snfFactor (>= 0).`);
             }
             calculated += (roundedSnf - baseSnf) * snfFactor;
         }
-        if (axesMode === 'FAT_SNF_DEGREE' && chart.degreeFactor !== undefined && chart.degreeFactor !== null && chart.baseDegree !== undefined && chart.baseDegree !== null) {
-            calculated += (roundedDeg - chart.baseDegree) * chart.degreeFactor;
+        if (axesMode === 'FAT_SNF_DEGREE') {
+            const baseDegree = chart.baseDegree ?? null;
+            const degreeFactor = chart.degreeFactor ?? null;
+            if (baseDegree === null ||
+                !Number.isFinite(baseDegree) ||
+                degreeFactor === null ||
+                !Number.isFinite(degreeFactor) ||
+                degreeFactor <= 0) {
+                return makeFailure('INVALID_FORMULA_DEFINITION', `Formula rate chart v${chart.versionNumber} is missing required baseDegree or degreeFactor (> 0) for FAT_SNF_DEGREE mode.`);
+            }
+            calculated += (roundedDeg - baseDegree) * degreeFactor;
         }
         baseRatePerLiter = roundHalfUp(calculated, 2);
         if (!Number.isFinite(baseRatePerLiter) || baseRatePerLiter <= 0) {
@@ -165,15 +181,22 @@ export function calculateAuthoritativeMilkPrice(params) {
         calculationRule = 'TOTAL_SOLIDS_FORMULA';
         const fatFactor = chart.fatFactor ?? null;
         const snfFactor = chart.snfFactor ?? null;
-        if (fatFactor === null || !Number.isFinite(fatFactor) || (axesMode !== 'FAT_ONLY' && (snfFactor === null || !Number.isFinite(snfFactor)))) {
-            return makeFailure('INVALID_FORMULA_DEFINITION', `Total Solids formula rate chart v${chart.versionNumber} is missing valid fatFactor or snfFactor.`);
+        if (fatFactor === null ||
+            !Number.isFinite(fatFactor) ||
+            fatFactor <= 0 ||
+            (axesMode !== 'FAT_ONLY' && (snfFactor === null || !Number.isFinite(snfFactor) || snfFactor < 0))) {
+            return makeFailure('INVALID_FORMULA_DEFINITION', `Total Solids formula rate chart v${chart.versionNumber} is missing valid fatFactor (> 0) or snfFactor (>= 0).`);
         }
         let calculated = roundedFat * fatFactor;
         if (axesMode !== 'FAT_ONLY' && snfFactor !== null && roundedSnf !== null) {
             calculated += roundedSnf * snfFactor;
         }
-        if (axesMode === 'FAT_SNF_DEGREE' && chart.degreeFactor !== undefined && chart.degreeFactor !== null && roundedDeg !== null) {
-            calculated += roundedDeg * chart.degreeFactor;
+        if (axesMode === 'FAT_SNF_DEGREE') {
+            const degreeFactor = chart.degreeFactor ?? null;
+            if (degreeFactor === null || !Number.isFinite(degreeFactor) || degreeFactor <= 0 || roundedDeg === null) {
+                return makeFailure('INVALID_FORMULA_DEFINITION', `Total Solids formula rate chart v${chart.versionNumber} is missing required degreeFactor (> 0) for FAT_SNF_DEGREE mode.`);
+            }
+            calculated += roundedDeg * degreeFactor;
         }
         baseRatePerLiter = roundHalfUp(calculated, 2);
         if (!Number.isFinite(baseRatePerLiter) || baseRatePerLiter <= 0) {

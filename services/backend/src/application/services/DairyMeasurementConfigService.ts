@@ -4,7 +4,7 @@ import {
   derivePricingAxesMode,
   validateMeasurementConfigDefinition,
 } from '@dfarm/shared-types';
-import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { DomainValidationError } from '../../domain/errors/index.js';
 
 function mapRowToConfig(row: any, organizationId: string): DairyMeasurementConfigDTO {
@@ -134,6 +134,37 @@ export class DairyMeasurementConfigService {
     };
   }
 
+  public async getConfigById(
+    organizationId: string,
+    configId: string
+  ): Promise<DairyMeasurementConfigDTO | null> {
+    if (!organizationId || !configId || !configId.trim()) {
+      return null;
+    }
+    const cleanId = configId.trim();
+    try {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const tRes = await tenantDb.query(
+        `SELECT * FROM dairy_measurement_configs
+         WHERE organization_id = $1 AND id = $2
+         LIMIT 1;`,
+        [organizationId, cleanId]
+      );
+      if (tRes.rows.length > 0) return mapRowToConfig(tRes.rows[0], organizationId);
+    } catch {}
+    try {
+      const controlDb = tenantDbManager.getControlPlaneDb();
+      const cRes = await controlDb.query(
+        `SELECT * FROM dairy_measurement_configs
+         WHERE organization_id = $1 AND id = $2
+         LIMIT 1;`,
+        [organizationId, cleanId]
+      );
+      if (cRes.rows.length > 0) return mapRowToConfig(cRes.rows[0], organizationId);
+    } catch {}
+    return null;
+  }
+
   public async getConfigByVersion(
     organizationId: string,
     versionNumber: number,
@@ -187,7 +218,6 @@ export class DairyMeasurementConfigService {
     organizationId: string,
     centerId?: string | null
   ): Promise<DairyMeasurementConfigDTO[]> {
-    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const params: any[] = [organizationId];
     let sql = `SELECT * FROM dairy_measurement_configs WHERE organization_id = $1`;
     if (centerId) {
@@ -195,11 +225,25 @@ export class DairyMeasurementConfigService {
       sql += ` AND (center_id = $2 OR center_id IS NULL)`;
     }
     sql += ` ORDER BY version_number DESC, created_at DESC LIMIT 50;`;
-    const res = await tenantDb.query(sql, params);
-    return res.rows.map((r: any) => mapRowToConfig(r, organizationId));
+
+    try {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const res = await tenantDb.query(sql, params);
+      if (res.rows.length > 0) {
+        return res.rows.map((r: any) => mapRowToConfig(r, organizationId));
+      }
+    } catch (err: any) {
+      if (!(err instanceof TenantDatabaseUnavailableError)) {
+        throw err;
+      }
+    }
+
+    const controlDb = tenantDbManager.getControlPlaneDb();
+    const cpRes = await controlDb.query(sql, params);
+    return cpRes.rows.map((r: any) => mapRowToConfig(r, organizationId));
   }
 
-  public async upsertConfig(params: {
+  public buildValidatedCandidate(params: {
     organizationId: string;
     centerId?: string | null;
     fatEnabled?: boolean;
@@ -219,8 +263,7 @@ export class DairyMeasurementConfigService {
     snfMax?: number | null;
     degreeMin?: number | null;
     degreeMax?: number | null;
-    updatedBy?: string | null;
-  }): Promise<DairyMeasurementConfigDTO> {
+  }): DairyMeasurementConfigDTO {
     if (!params.organizationId) {
       throw new DomainValidationError('organizationId is required to save dairy measurement config.');
     }
@@ -254,130 +297,163 @@ export class DairyMeasurementConfigService {
     if (validationErrors.length > 0) {
       throw new DomainValidationError(validationErrors.join(' '), 'INVALID_MEASUREMENT_CONFIG');
     }
+    return candidate;
+  }
 
-    const persistToDb = async (dbClient: any, isControlPlane: boolean): Promise<any> => {
-      return dbClient.withTransaction(async (tx: any) => {
-        if (candidate.centerId) {
-          const centerCheck = await tx.query(
-            `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-            [candidate.centerId, params.organizationId]
-          );
-          if (centerCheck.rows.length === 0) {
-            if (isControlPlane) return null;
-            throw new DomainValidationError('Target collection center does not belong to this dairy.');
-          }
-        }
-
-        let validUpdatedBy: string | null = null;
-        if (params.updatedBy) {
-          const uRes = await tx.query(
-            `SELECT id FROM users WHERE id = $1 LIMIT 1;`,
-            [params.updatedBy]
-          );
-          if (uRes.rows.length > 0) validUpdatedBy = uRes.rows[0].id;
-        }
-
-        const centerFilter = candidate.centerId ? 'center_id = $2' : 'center_id IS NULL';
-        const scopeParams = candidate.centerId
-          ? [params.organizationId, candidate.centerId]
-          : [params.organizationId];
-
-        const maxVerRes = await tx.query(
-          `SELECT COALESCE(MAX(version_number), 0)::int AS max_ver
-           FROM dairy_measurement_configs
-           WHERE organization_id = $1 AND ${centerFilter};`,
-          scopeParams
-        );
-        const nextVersion = Number(maxVerRes.rows[0]?.max_ver || 0) + 1;
-
-        await tx.query(
-          `UPDATE dairy_measurement_configs
-           SET is_active = FALSE, updated_at = NOW()
-           WHERE organization_id = $1 AND ${centerFilter} AND is_active = TRUE;`,
-          scopeParams
-        );
-
-        const ins = await tx.query(
-          `INSERT INTO dairy_measurement_configs (
-             organization_id, center_id, version_number, is_active,
-             fat_enabled, fat_required, fat_used_for_rate,
-             snf_enabled, snf_required, snf_used_for_rate,
-             degree_enabled, degree_required, degree_used_for_rate,
-             degree_field_meaning, degree_unit, pricing_axes_mode,
-             morning_shift_start_hour, morning_shift_end_hour,
-             fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, updated_by
-           ) VALUES (
-             $1, $2, $3, TRUE,
-             $4, $5, $6,
-             $7, $8, $9,
-             $10, $11, $12,
-             $13, $14, $15,
-             $16, $17,
-             $18, $19, $20, $21, $22, $23, $24
-           )
-           RETURNING *;`,
-          [
-            params.organizationId,
-            candidate.centerId || null,
-            nextVersion,
-            candidate.fatEnabled,
-            candidate.fatRequired,
-            candidate.fatUsedForRate,
-            candidate.snfEnabled,
-            candidate.snfRequired,
-            candidate.snfUsedForRate,
-            candidate.degreeEnabled,
-            candidate.degreeRequired,
-            candidate.degreeUsedForRate,
-            candidate.degreeFieldMeaning,
-            candidate.degreeUnit,
-            candidate.pricingAxesMode,
-            candidate.morningShiftStartHour,
-            candidate.morningShiftEndHour,
-            candidate.fatMin,
-            candidate.fatMax,
-            candidate.snfMin,
-            candidate.snfMax,
-            candidate.degreeMin,
-            candidate.degreeMax,
-            validUpdatedBy,
-          ]
-        );
-
-        if (isControlPlane && !candidate.centerId) {
-          await tx.query(
-            `UPDATE organizations
-             SET morning_shift_start_hour = $2,
-                 morning_shift_end_hour = $3,
-                 updated_at = NOW()
-             WHERE id = $1;`,
-            [params.organizationId, candidate.morningShiftStartHour, candidate.morningShiftEndHour]
-          );
-        }
-
-        return ins.rows[0];
-      });
-    };
-
-    let savedRow: any = null;
-    try {
-      const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
-      savedRow = await persistToDb(tenantDb, false);
-    } catch (err: any) {
-      if (err instanceof DomainValidationError) throw err;
+  public async persistConfigInTransaction(
+    tx: any,
+    candidate: DairyMeasurementConfigDTO,
+    options: { updatedBy?: string | null; isControlPlane?: boolean; skipOrganizationUpdate?: boolean } = {}
+  ): Promise<DairyMeasurementConfigDTO | null> {
+    if (candidate.centerId) {
+      const centerCheck = await tx.query(
+        `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [candidate.centerId, candidate.organizationId]
+      );
+      if (centerCheck.rows.length === 0) {
+        if (options.isControlPlane) return null;
+        throw new DomainValidationError('Target collection center does not belong to this dairy.');
+      }
     }
 
-    try {
-      const controlDb = tenantDbManager.getControlPlaneDb();
-      const cpRow = await persistToDb(controlDb, true);
-      if (!savedRow && cpRow) savedRow = cpRow;
-    } catch {}
+    let validUpdatedBy: string | null = null;
+    if (options.updatedBy) {
+      const uRes = await tx.query(`SELECT id FROM users WHERE id = $1 LIMIT 1;`, [options.updatedBy]);
+      if (uRes.rows.length > 0) validUpdatedBy = uRes.rows[0].id;
+    }
 
-    if (!savedRow) {
+    const centerFilter = candidate.centerId ? 'center_id = $2' : 'center_id IS NULL';
+    const scopeParams = candidate.centerId
+      ? [candidate.organizationId, candidate.centerId]
+      : [candidate.organizationId];
+
+    const maxVerRes = await tx.query(
+      `SELECT COALESCE(MAX(version_number), 0)::int AS max_ver
+       FROM dairy_measurement_configs
+       WHERE organization_id = $1 AND ${centerFilter};`,
+      scopeParams
+    );
+    const nextVersion = Number(maxVerRes.rows[0]?.max_ver || 0) + 1;
+
+    await tx.query(
+      `UPDATE dairy_measurement_configs
+       SET is_active = FALSE, updated_at = NOW()
+       WHERE organization_id = $1 AND ${centerFilter} AND is_active = TRUE;`,
+      scopeParams
+    );
+
+    const ins = await tx.query(
+      `INSERT INTO dairy_measurement_configs (
+         organization_id, center_id, version_number, is_active,
+         fat_enabled, fat_required, fat_used_for_rate,
+         snf_enabled, snf_required, snf_used_for_rate,
+         degree_enabled, degree_required, degree_used_for_rate,
+         degree_field_meaning, degree_unit, pricing_axes_mode,
+         morning_shift_start_hour, morning_shift_end_hour,
+         fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, updated_by
+       ) VALUES (
+         $1, $2, $3, TRUE,
+         $4, $5, $6,
+         $7, $8, $9,
+         $10, $11, $12,
+         $13, $14, $15,
+         $16, $17,
+         $18, $19, $20, $21, $22, $23, $24
+       )
+       RETURNING *;`,
+      [
+        candidate.organizationId,
+        candidate.centerId || null,
+        nextVersion,
+        candidate.fatEnabled,
+        candidate.fatRequired,
+        candidate.fatUsedForRate,
+        candidate.snfEnabled,
+        candidate.snfRequired,
+        candidate.snfUsedForRate,
+        candidate.degreeEnabled,
+        candidate.degreeRequired,
+        candidate.degreeUsedForRate,
+        candidate.degreeFieldMeaning,
+        candidate.degreeUnit,
+        candidate.pricingAxesMode,
+        candidate.morningShiftStartHour,
+        candidate.morningShiftEndHour,
+        candidate.fatMin,
+        candidate.fatMax,
+        candidate.snfMin,
+        candidate.snfMax,
+        candidate.degreeMin,
+        candidate.degreeMax,
+        validUpdatedBy,
+      ]
+    );
+
+    if (options.isControlPlane && !candidate.centerId && !options.skipOrganizationUpdate) {
+      await tx.query(
+        `UPDATE organizations
+         SET morning_shift_start_hour = $2,
+             morning_shift_end_hour = $3,
+             updated_at = NOW()
+         WHERE id = $1;`,
+        [candidate.organizationId, candidate.morningShiftStartHour, candidate.morningShiftEndHour]
+      );
+    }
+
+    return mapRowToConfig(ins.rows[0], candidate.organizationId);
+  }
+
+  public async upsertConfig(params: {
+    organizationId: string;
+    centerId?: string | null;
+    fatEnabled?: boolean;
+    fatRequired?: boolean;
+    fatUsedForRate?: boolean;
+    snfEnabled?: boolean;
+    snfRequired?: boolean;
+    snfUsedForRate?: boolean;
+    degreeEnabled?: boolean;
+    degreeRequired?: boolean;
+    degreeUsedForRate?: boolean;
+    morningShiftStartHour?: number;
+    morningShiftEndHour?: number;
+    fatMin?: number | null;
+    fatMax?: number | null;
+    snfMin?: number | null;
+    snfMax?: number | null;
+    degreeMin?: number | null;
+    degreeMax?: number | null;
+    updatedBy?: string | null;
+  }): Promise<DairyMeasurementConfigDTO> {
+    const candidate = this.buildValidatedCandidate(params);
+
+    let savedConfig: DairyMeasurementConfigDTO | null = null;
+    try {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(params.organizationId);
+      savedConfig = await tenantDb.withTransaction((tx) =>
+        this.persistConfigInTransaction(tx, candidate, { updatedBy: params.updatedBy, isControlPlane: false })
+      );
+    } catch (err: any) {
+      if (!(err instanceof TenantDatabaseUnavailableError)) {
+        throw err;
+      }
+    }
+
+    const controlDb = tenantDbManager.getControlPlaneDb();
+    try {
+      const cpSaved = await controlDb.withTransaction((tx) =>
+        this.persistConfigInTransaction(tx, candidate, { updatedBy: params.updatedBy, isControlPlane: true })
+      );
+      if (!savedConfig && cpSaved) savedConfig = cpSaved;
+    } catch (cpErr: any) {
+      if (!savedConfig) throw cpErr;
+    }
+
+    if (!savedConfig) {
       throw new DomainValidationError('Failed to persist dairy measurement configuration.');
     }
 
-    return mapRowToConfig(savedRow, params.organizationId);
+    return savedConfig;
   }
 }
 

@@ -14,7 +14,7 @@ import { ClayCard, ClayBadge, ClayButton } from '@/components/ui'
 import { OpenSessionModal } from '@/pages/sessions/OpenSessionModal'
 import { MilkCategoryToggle } from './MilkCategoryToggle'
 import { SaveTransactionButton } from './SaveTransactionButton'
-import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play, BarChart3 } from 'lucide-react'
+import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play, BarChart3, XCircle } from 'lucide-react'
 
 interface TransactionSummaryPanelProps {
   customer: CustomerIdentity | null
@@ -29,6 +29,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 }) => {
   const {
     activeSession,
+    staleOpenSession,
     sessionError,
     measurements,
     measurementProvenance,
@@ -36,6 +37,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     isNetworkOnline,
     refreshSession,
     openSession,
+    closeSession,
     reopenSession,
     refreshOfflineCount,
     resetIntakeCycle,
@@ -57,6 +59,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const { operator } = useAuth()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isOpeningSession, setIsOpeningSession] = useState(false)
+  const [isClosingStaleSession, setIsClosingStaleSession] = useState(false)
   const [isOpenModalOpen, setIsOpenModalOpen] = useState(false)
   const [sessionOpenError, setSessionOpenError] = useState<string | null>(null)
   const [isReopening, setIsReopening] = useState(false)
@@ -88,6 +91,20 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       setSessionOpenError(err?.message || 'Failed to open shift session.')
     } finally {
       setIsOpeningSession(false)
+    }
+  }
+
+  const handleCloseStaleSession = async () => {
+    if (!staleOpenSession?.staleSessionCode) return
+    setIsClosingStaleSession(true)
+    setSessionOpenError(null)
+    try {
+      await closeSession(staleOpenSession.staleSessionCode)
+      await refreshSession()
+    } catch (err: any) {
+      setSessionOpenError(err?.message || `Failed to close session ${staleOpenSession.staleSessionCode}.`)
+    } finally {
+      setIsClosingStaleSession(false)
     }
   }
 
@@ -732,12 +749,27 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {staleOpenSession && (
+                <ClayButton
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={handleCloseStaleSession}
+                  disabled={isClosingStaleSession || isOpeningSession}
+                  leftIcon={<XCircle className="w-3.5 h-3.5" />}
+                  className="min-h-[40px] text-xs"
+                >
+                  {isClosingStaleSession
+                    ? 'Closing Previous Shift...'
+                    : `Close Previous Shift (${staleOpenSession.staleSessionCode})`}
+                </ClayButton>
+              )}
               <ClayButton
                 type="button"
                 variant="primary"
                 size="sm"
                 onClick={handleQuickOpenSession}
-                disabled={isOpeningSession}
+                disabled={isOpeningSession || isClosingStaleSession}
                 leftIcon={<Play className="w-3.5 h-3.5" />}
                 className="min-h-[40px] text-xs"
               >
@@ -748,7 +780,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
                 variant="outline"
                 size="sm"
                 onClick={() => setIsOpenModalOpen(true)}
-                disabled={isOpeningSession}
+                disabled={isOpeningSession || isClosingStaleSession}
                 className="min-h-[40px] text-xs"
               >
                 Choose Shift / Date

@@ -55,6 +55,20 @@ export const getApiBaseUrl = (): string => {
 const getApiRoot = getApiBaseUrl
 
 const SUPER_ADMIN_SESSION_KEY = 'dfarm_super_admin_session'
+export const SUPER_ADMIN_AUTH_EXPIRED_EVENT = 'dfarm:super-admin-auth-expired'
+
+function clearSuperAdminSessionStorage(): void {
+  try {
+    localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+  } catch {}
+}
+
+function notifySuperAdminAuthExpired(): void {
+  clearSuperAdminSessionStorage()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(SUPER_ADMIN_AUTH_EXPIRED_EVENT))
+  }
+}
 
 // Authenticated headers helper
 const getAuthHeaders = (): Record<string, string> => {
@@ -124,13 +138,113 @@ function buildApiError(body: any, fallback: string, status?: number): Error {
   return err
 }
 
+let inFlightSuperAdminRefresh: Promise<{ token: string | null; rejected: boolean }> | null = null
+
+export async function refreshSuperAdminAccessToken(): Promise<{ token: string | null; rejected: boolean }> {
+  if (inFlightSuperAdminRefresh) return inFlightSuperAdminRefresh
+
+  inFlightSuperAdminRefresh = (async () => {
+    let session: SuperAdminSession | null = null
+    try {
+      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
+      session = stored ? (JSON.parse(stored) as SuperAdminSession) : null
+    } catch {
+      session = null
+    }
+
+    if (!session?.refreshToken) {
+      return { token: null, rejected: true }
+    }
+
+    try {
+      const res = await safeFetch(`${getApiRoot()}/auth/refresh-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: session.refreshToken }),
+      })
+
+      if (res.status === 401 || res.status === 403) {
+        return { token: null, rejected: true }
+      }
+      if (!res.ok) {
+        return { token: null, rejected: false }
+      }
+
+      const data = await res.json().catch(() => null)
+      const nextToken: string | undefined = data?.token || data?.accessToken
+      if (!nextToken) {
+        return { token: null, rejected: false }
+      }
+
+      const nextExpiresAt =
+        data?.expiresAt ||
+        (typeof data?.expiresIn === 'number'
+          ? new Date(Date.now() + data.expiresIn * 1000).toISOString()
+          : session.expiresAt)
+
+      const updated: SuperAdminSession = {
+        ...session,
+        token: nextToken,
+        refreshToken: data?.refreshToken || session.refreshToken,
+        expiresAt: nextExpiresAt,
+      }
+      try {
+        localStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(updated))
+      } catch {}
+      return { token: nextToken, rejected: false }
+    } catch {
+      return { token: null, rejected: false }
+    }
+  })()
+
+  try {
+    return await inFlightSuperAdminRefresh
+  } finally {
+    inFlightSuperAdminRefresh = null
+  }
+}
+
+export async function authorizedSafeFetch(
+  url: string,
+  options: RequestInit & { _retriedAfterRefresh?: boolean } = {},
+  timeoutMs?: number
+): Promise<Response> {
+  const { _retriedAfterRefresh = false, ...fetchOptions } = options
+  const res = await safeFetch(url, fetchOptions, timeoutMs)
+
+  if (res.status === 401 && !_retriedAfterRefresh) {
+    const refreshResult = await refreshSuperAdminAccessToken()
+    if (refreshResult.token) {
+      const mergedHeaders = {
+        ...(fetchOptions.headers as Record<string, string> | undefined),
+        ...getAuthHeaders(),
+        Authorization: `Bearer ${refreshResult.token}`,
+      }
+      return authorizedSafeFetch(
+        url,
+        {
+          ...fetchOptions,
+          headers: mergedHeaders,
+          _retriedAfterRefresh: true,
+        },
+        timeoutMs
+      )
+    }
+    if (refreshResult.rejected) {
+      notifySuperAdminAuthExpired()
+    }
+  }
+
+  return res
+}
+
 async function fetchJsonOrThrow(
   url: string,
   options: RequestInit = {},
   fallbackError = 'Request failed',
   timeoutMs?: number
 ): Promise<any> {
-  const res = await safeFetch(url, options, timeoutMs)
+  const res = await authorizedSafeFetch(url, options, timeoutMs)
   const body = await res.json().catch(() => null)
   if (!res.ok) {
     throw buildApiError(body, fallbackError, res.status)
@@ -179,6 +293,7 @@ export const apiClient = {
 
     const session: SuperAdminSession = {
       token: data.token,
+      refreshToken: data.refreshToken,
       user: {
         id: data.user.id,
         fullName: data.user.fullName || data.user.name || '',
@@ -197,7 +312,9 @@ export const apiClient = {
         createdAt: data.user.createdAt || new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       },
-      expiresAt: data.expiresAt || new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      expiresAt:
+        data.expiresAt ||
+        new Date(Date.now() + (typeof data.expiresIn === 'number' ? data.expiresIn : 24 * 3600) * 1000).toISOString(),
     }
 
     try {
@@ -209,12 +326,28 @@ export const apiClient = {
   async getActiveSession(): Promise<SuperAdminSession | null> {
     try {
       const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-      if (stored) {
-        const session = JSON.parse(stored) as SuperAdminSession
-        if (session?.token && session?.expiresAt && new Date(session.expiresAt) > new Date()) {
-          return session
+      if (!stored) return null
+      const session = JSON.parse(stored) as SuperAdminSession
+      if (!session?.token || !session?.expiresAt || new Date(session.expiresAt) <= new Date()) {
+        clearSuperAdminSessionStorage()
+        return null
+      }
+
+      // Verify stored token against authoritative backend /auth/admin/me (and refresh on 401 if possible)
+      try {
+        const res = await authorizedSafeFetch(`${getApiRoot()}/auth/admin/me`, {
+          headers: getAuthHeaders(),
+        })
+        if (res.status === 401 || res.status === 403) {
+          clearSuperAdminSessionStorage()
+          return null
         }
-        localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+        const refreshedStored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
+        if (!refreshedStored) return null
+        return JSON.parse(refreshedStored) as SuperAdminSession
+      } catch {
+        // Network timeout or transient error: preserve unexpired local session
+        return session
       }
     } catch {}
     return null
@@ -222,14 +355,18 @@ export const apiClient = {
 
   async logout(): Promise<void> {
     const authHeaders = getAuthHeaders()
+    let refreshToken: string | undefined
     try {
-      localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
+      refreshToken = stored ? (JSON.parse(stored) as SuperAdminSession)?.refreshToken : undefined
     } catch {}
-    if (authHeaders['Authorization']) {
+    clearSuperAdminSessionStorage()
+    if (authHeaders['Authorization'] || refreshToken) {
       try {
         await safeFetch(`${getApiRoot()}/auth/logout`, {
           method: 'POST',
           headers: authHeaders,
+          body: JSON.stringify({ refreshToken }),
         })
       } catch {}
     }
@@ -1253,7 +1390,7 @@ export const apiClient = {
   // ============================================================================
   async getTenantDatabaseOverview(dairyId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/overview`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/overview`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1263,7 +1400,7 @@ export const apiClient = {
 
   async getTenantTables(dairyId: string): Promise<any[]> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1273,7 +1410,7 @@ export const apiClient = {
 
   async getTableSchema(dairyId: string, tableName: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/schema`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/schema`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1304,7 +1441,7 @@ export const apiClient = {
     if (params.filterField) query.set('filterField', params.filterField)
     if (params.filterValue) query.set('filterValue', params.filterValue)
 
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records?${query.toString()}`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records?${query.toString()}`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1314,7 +1451,7 @@ export const apiClient = {
 
   async getRecordById(dairyId: string, tableName: string, recordId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1324,7 +1461,7 @@ export const apiClient = {
 
   async insertRecord(dairyId: string, tableName: string, data: any, reason?: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records`, {
       method: 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify({ data, reason: reason || 'Super Admin Controlled CRUD' }),
@@ -1336,7 +1473,7 @@ export const apiClient = {
 
   async updateRecord(dairyId: string, tableName: string, recordId: string, updates: any, reason?: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
       method: 'PUT',
       headers: getAuthHeaders(),
       body: JSON.stringify({ updates, reason: reason || 'Super Admin Controlled Update' }),
@@ -1348,7 +1485,7 @@ export const apiClient = {
 
   async deleteRecord(dairyId: string, tableName: string, recordId: string, reason?: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/tables/${encodeURIComponent(tableName)}/records/${encodeURIComponent(recordId)}`, {
       method: 'DELETE',
       headers: getAuthHeaders(),
       body: JSON.stringify({ reason: reason || 'Super Admin Controlled Deletion' }),
@@ -1360,7 +1497,7 @@ export const apiClient = {
 
   async verifyConnection(dairyId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/verify-connection`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/verify-connection`, {
       method: 'POST',
       headers: getAuthHeaders(),
     })
@@ -1371,7 +1508,7 @@ export const apiClient = {
 
   async validateSchema(dairyId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/validate-schema`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/validate-schema`, {
       method: 'POST',
       headers: getAuthHeaders(),
     })
@@ -1382,7 +1519,7 @@ export const apiClient = {
 
   async getMigrationHistory(dairyId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/migrations`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/migrations`, {
       headers: getAuthHeaders(),
     })
     const body = await res.json()
@@ -1392,7 +1529,7 @@ export const apiClient = {
 
   async reconcileMapping(dairyId: string): Promise<any> {
     const apiRoot = getApiRoot()
-    const res = await safeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/reconcile-mapping`, {
+    const res = await authorizedSafeFetch(`${apiRoot}/super-admin/tenants/${encodeURIComponent(dairyId)}/database/actions/reconcile-mapping`, {
       method: 'POST',
       headers: getAuthHeaders(),
     })

@@ -78,12 +78,20 @@ export const PaymentRegister: React.FC = () => {
   const [showBatchDetailModal, setShowBatchDetailModal] = useState(false)
   const [notice, setNotice] = useState<{ type: 'success' | 'danger' | 'warning' | 'info'; message: string } | null>(null)
 
+  const generatePaymentIntentKey = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `PAY-INTENT-${crypto.randomUUID()}`
+      : `PAY-INTENT-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
   // Single Payment Form State
   const [payCustId, setPayCustId] = useState('')
   const [payAmount, setPayAmount] = useState('')
   const [payMethod, setPayMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'>('BANK_TRANSFER')
   const [payRef, setPayRef] = useState('')
   const [payNotes, setPayNotes] = useState('')
+  const [paymentIntentKey, setPaymentIntentKey] = useState<string>(() => generatePaymentIntentKey())
+  const [billAllocationsMap, setBillAllocationsMap] = useState<Record<string, string>>({})
+  const [confirmImmediateIntent, setConfirmImmediateIntent] = useState<boolean>(false)
   const [errorMsg, setErrorMsg] = useState('')
 
   // Create Batch State
@@ -122,10 +130,68 @@ export const PaymentRegister: React.FC = () => {
     queryFn: () => api.centers.getAll(),
   })
 
-  const { data: payableCustomers = [] } = useQuery({
+  const { data: payableResp } = useQuery({
     queryKey: ['payableCustomers'],
-    queryFn: () => api.payments.getPayableCustomers(),
+    queryFn: async () =>
+      typeof api.payments.getPayableCustomersWithPolicy === 'function'
+        ? api.payments.getPayableCustomersWithPolicy()
+        : {
+            customers: await api.payments.getPayableCustomers(),
+            makerCheckerPolicy: { otherCheckersCount: 1, canSelfApprove: false, requiresCheckerApproval: true },
+          },
   })
+  const payableCustomers = payableResp?.customers || []
+  const makerCheckerPolicy = payableResp?.makerCheckerPolicy || {
+    otherCheckersCount: 1,
+    canSelfApprove: false,
+    requiresCheckerApproval: true,
+  }
+
+  const selectedPayableCustomer = React.useMemo(
+    () => payableCustomers.find((pc) => pc.customerId === payCustId) || null,
+    [payableCustomers, payCustId]
+  )
+
+  const buildAutoAllocationsMap = (
+    bills: Array<{ id: string; remainingPayable: number }>,
+    targetAmount: number
+  ): Record<string, string> => {
+    let remainingPaise = Math.max(0, Math.round((targetAmount + Number.EPSILON) * 100))
+    const next: Record<string, string> = {}
+    // Allocate oldest open bills first
+    const ordered = [...bills].reverse()
+    for (const b of ordered) {
+      if (remainingPaise <= 0) {
+        next[b.id] = '0.00'
+        continue
+      }
+      const billRemPaise = Math.max(0, Math.round((Number(b.remainingPayable || 0) + Number.EPSILON) * 100))
+      const allocPaise = Math.min(remainingPaise, billRemPaise)
+      next[b.id] = (allocPaise / 100).toFixed(2)
+      remainingPaise -= allocPaise
+    }
+    return next
+  }
+
+  const openRecordModalForCustomer = (customerId: string) => {
+    const pc = payableCustomers.find((item) => item.customerId === customerId)
+    const defaultAmt = pc ? pc.payableBalance : 0
+    setPayCustId(customerId)
+    setPayAmount(pc ? pc.payableBalance.toFixed(2) : '')
+    setPayRef('')
+    setPayNotes('')
+    setErrorMsg('')
+    setPaymentIntentKey(generatePaymentIntentKey())
+    setConfirmImmediateIntent(makerCheckerPolicy.canSelfApprove && makerCheckerPolicy.otherCheckersCount === 0)
+    if (pc && pc.openBills.length > 0) {
+      setBillAllocationsMap(buildAutoAllocationsMap(pc.openBills, defaultAmt))
+      setLinkedBillId(pc.openBills[0]?.id || '')
+    } else {
+      setBillAllocationsMap({})
+      setLinkedBillId('')
+    }
+    setShowRecordModal(true)
+  }
 
   const { data: batches = [] } = useQuery({
     queryKey: ['paymentBatches'],
@@ -144,12 +210,40 @@ export const PaymentRegister: React.FC = () => {
       setPayRef('')
       setPayNotes('')
       setLinkedBillId('')
+      setBillAllocationsMap({})
+      setPaymentIntentKey(generatePaymentIntentKey())
       setNotice({
         type: 'success',
-        message: `Disbursement receipt ${newPay.receiptNumber} recorded for ${newPay.customerName}.`,
+        message:
+          newPay.status === 'SUBMITTED'
+            ? `Payout request ${newPay.receiptNumber} submitted for Checker approval.`
+            : `Disbursement receipt ${newPay.receiptNumber} (${newPay.status}) recorded for ${newPay.customerName || 'customer'}.`,
       })
     },
     onError: (err: any) => setErrorMsg(err.message || 'Failed to record payment'),
+  })
+
+  const approvePayoutMutation = useMutation({
+    mutationFn: (payoutId: string) => api.payments.approvePayout(payoutId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
+      queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
+      queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      setNotice({ type: 'success', message: 'Payout approved by Checker. Ready to confirm settlement.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Payout approval failed' }),
+  })
+
+  const confirmPayoutMutation = useMutation({
+    mutationFn: ({ payoutId, paymentReference }: { payoutId: string; paymentReference: string }) =>
+      api.payments.confirmPayout(payoutId, paymentReference),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['paymentRecords'] })
+      queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
+      queryClient.invalidateQueries({ queryKey: ['payableCustomers'] })
+      setNotice({ type: 'success', message: 'Payout confirmed settled & posted to ledger.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err.message || 'Payout confirmation failed' }),
   })
 
   const createBatchMutation = useMutation({
@@ -200,16 +294,41 @@ export const PaymentRegister: React.FC = () => {
       if (res.fileContent && res.fileName) {
         triggerBrowserFileDownload(res.fileName, res.fileContent)
       }
+      const isFileExportStatus = res.status === 'FILE_READY' || res.status === 'FILE_EXPORTED'
+      setNotice({
+        type: isFileExportStatus ? 'info' : 'success',
+        message: isFileExportStatus
+          ? `${res.isIdempotentReplay ? 'Idempotent Replay: ' : ''}Union Bank bulk file exported (${res.submissionReference}). ${res.fileName ? `File ${res.fileName} downloaded.` : ''} Batch status is FILE_EXPORTED — upload the file to Union Bank portal, then click "Mark Uploaded to Bank Portal".`
+          : `${res.isIdempotentReplay ? 'Idempotent Replay: ' : ''}Batch submitted to Union Bank of India (${res.submissionReference}). ${res.fileName ? `File ${res.fileName} downloaded.` : ''}`,
+      })
+      if (selectedBatch) {
+        setSelectedBatch({
+          ...selectedBatch,
+          status: isFileExportStatus ? 'FILE_EXPORTED' : 'SUBMITTED_TO_BANK',
+        })
+      }
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Union Bank export failed' })
+    },
+  })
+
+  const markSubmittedToBankMutation = useMutation({
+    mutationFn: ({ batchId, ref }: { batchId: string; ref?: string }) =>
+      api.payments.markBatchSubmittedToBank(batchId, ref),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['paymentBatches'] })
+      queryClient.invalidateQueries({ queryKey: ['paymentOverview'] })
       setNotice({
         type: 'success',
-        message: `${res.isIdempotentReplay ? 'Idempotent Replay: ' : ''}Batch submitted to Union Bank of India (${res.submissionReference}). ${res.fileName ? `File ${res.fileName} downloaded.` : ''}`,
+        message: 'Batch marked as SUBMITTED_TO_BANK after portal upload.',
       })
       if (selectedBatch) {
         setSelectedBatch({ ...selectedBatch, status: 'SUBMITTED_TO_BANK' })
       }
     },
     onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Union Bank submission failed' })
+      setNotice({ type: 'danger', message: err.message || 'Failed to mark batch submitted to bank' })
     },
   })
 
@@ -318,17 +437,45 @@ export const PaymentRegister: React.FC = () => {
       header: 'Actions',
       align: 'right',
       render: (r) => (
-        <ClayButton
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setSelectedPayment(r)
-            setShowReceiptModal(true)
-          }}
-          leftIcon={<Receipt size={12} />}
-        >
-          Receipt
-        </ClayButton>
+        <div className="flex items-center justify-end gap-1.5">
+          {r.status === 'SUBMITTED' && (
+            <ClayButton
+              variant="primary"
+              size="sm"
+              disabled={Boolean(r.createdBy && user?.id && r.createdBy === user.id && makerCheckerPolicy.requiresCheckerApproval)}
+              isLoading={approvePayoutMutation.isPending}
+              onClick={() => approvePayoutMutation.mutate(r.id)}
+            >
+              Approve
+            </ClayButton>
+          )}
+          {r.status === 'APPROVED' && (
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              isLoading={confirmPayoutMutation.isPending}
+              onClick={() => {
+                const ref = r.transactionReference || prompt('Enter genuine Bank UTR / Payment Reference:') || ''
+                if (ref.trim()) {
+                  confirmPayoutMutation.mutate({ payoutId: r.id, paymentReference: ref.trim() })
+                }
+              }}
+            >
+              Settle
+            </ClayButton>
+          )}
+          <ClayButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setSelectedPayment(r)
+              setShowReceiptModal(true)
+            }}
+            leftIcon={<Receipt size={12} />}
+          >
+            Receipt
+          </ClayButton>
+        </div>
       ),
     },
   ]
@@ -371,10 +518,7 @@ export const PaymentRegister: React.FC = () => {
           <ClayButton
             variant="primary"
             size="sm"
-            onClick={() => {
-              setPayCustId(customers[0]?.id || '')
-              setShowRecordModal(true)
-            }}
+            onClick={() => openRecordModalForCustomer(payableCustomers[0]?.customerId || customers[0]?.id || '')}
             leftIcon={<PlusCircle size={15} />}
           >
             Record Single Payout
@@ -530,12 +674,7 @@ export const PaymentRegister: React.FC = () => {
                           <ClayButton
                             variant="primary"
                             size="sm"
-                            onClick={() => {
-                              setPayCustId(pc.customerId)
-                              setPayAmount(pc.payableBalance.toFixed(2))
-                              setLinkedBillId(pc.openBills[0]?.id || '')
-                              setShowRecordModal(true)
-                            }}
+                            onClick={() => openRecordModalForCustomer(pc.customerId)}
                           >
                             Pay Customer
                           </ClayButton>
@@ -900,7 +1039,7 @@ export const PaymentRegister: React.FC = () => {
                   isLoading={submitUnionBankMutation.isPending}
                   leftIcon={<Upload size={15} />}
                 >
-                  Submit & Export Union Bank Bulk NEFT CSV
+                  Export Union Bank Bulk NEFT CSV
                 </ClayButton>
 
                 <ClayButton
@@ -921,6 +1060,18 @@ export const PaymentRegister: React.FC = () => {
                 >
                   Export Union Bank CAPS File
                 </ClayButton>
+
+                {reconBatchId && (
+                  <ClayButton
+                    variant="secondary"
+                    size="md"
+                    onClick={() => markSubmittedToBankMutation.mutate({ batchId: reconBatchId })}
+                    isLoading={markSubmittedToBankMutation.isPending}
+                    leftIcon={<CheckCircle size={15} />}
+                  >
+                    Mark Uploaded to Bank Portal
+                  </ClayButton>
+                )}
               </div>
             </div>
 
@@ -1098,29 +1249,59 @@ export const PaymentRegister: React.FC = () => {
       {/* Record Single Payment Modal */}
       <ClayModal
         isOpen={showRecordModal}
-        onClose={() => setShowRecordModal(false)}
+        onClose={() => {
+          setShowRecordModal(false)
+          setPaymentIntentKey(generatePaymentIntentKey())
+        }}
         title="Record Single Payout Disbursement"
-        subtitle="Credits disbursement against farmer account ledger with bank UTR"
+        subtitle="Multi-bill allocation & idempotent payout lifecycle"
       >
         <form
           onSubmit={(e) => {
             e.preventDefault()
+            if (recordPaymentMutation.isPending) return
             const amtNum = parseFloat(payAmount)
             if (isNaN(amtNum) || amtNum <= 0) {
               setErrorMsg('Please enter a valid positive payment amount')
               return
             }
-            if (!payRef || payRef.trim().length < 4) {
-              setErrorMsg('A valid transaction reference / UTR is required')
+            if (confirmImmediateIntent && (!payRef || payRef.trim().length < 4)) {
+              setErrorMsg('A valid transaction reference / UTR is required to settle immediately')
               return
             }
+
+            const openBills = selectedPayableCustomer?.openBills || []
+            const allocations: Array<{ billId: string; amount: number }> = []
+            let allocSumPaise = 0
+            for (const b of openBills) {
+              const rawVal = parseFloat(billAllocationsMap[b.id] || '0')
+              const paise = Number.isFinite(rawVal) ? Math.round((rawVal + Number.EPSILON) * 100) : 0
+              if (paise > 0) {
+                const remPaise = Math.round((Number(b.remainingPayable) + Number.EPSILON) * 100)
+                if (paise > remPaise) {
+                  setErrorMsg(`Allocation for bill ${b.periodStart}–${b.periodEnd} exceeds remaining due ₹${b.remainingPayable.toFixed(2)}.`)
+                  return
+                }
+                allocSumPaise += paise
+                allocations.push({ billId: b.id, amount: paise / 100 })
+              }
+            }
+            const totalAmtPaise = Math.round((amtNum + Number.EPSILON) * 100)
+            if (allocSumPaise > totalAmtPaise) {
+              setErrorMsg(`Total bill allocations (₹${(allocSumPaise / 100).toFixed(2)}) exceed payment amount (₹${amtNum.toFixed(2)}).`)
+              return
+            }
+
             setErrorMsg('')
             recordPaymentMutation.mutate({
               customerId: payCustId,
               amount: amtNum,
               paymentMethod: payMethod,
-              transactionReference: payRef,
-              linkedBillId: linkedBillId || undefined,
+              transactionReference: payRef.trim(),
+              linkedBillId: allocations.length === 1 ? allocations[0].billId : undefined,
+              billAllocations: allocations.length > 0 ? allocations : undefined,
+              confirmImmediate: confirmImmediateIntent,
+              idempotencyKey: paymentIntentKey,
               notes: payNotes,
             })
           }}
@@ -1132,7 +1313,20 @@ export const PaymentRegister: React.FC = () => {
             label="Select Farmer"
             options={customers.map((c) => ({ label: `${c.customerCode} — ${c.fullName}`, value: c.id }))}
             value={payCustId}
-            onChange={(e) => setPayCustId(e.target.value as string)}
+            onChange={(e) => {
+              const nextId = e.target.value as string
+              const pc = payableCustomers.find((item) => item.customerId === nextId)
+              setPayCustId(nextId)
+              setPaymentIntentKey(generatePaymentIntentKey())
+              if (pc) {
+                setPayAmount(pc.payableBalance.toFixed(2))
+                setBillAllocationsMap(buildAutoAllocationsMap(pc.openBills, pc.payableBalance))
+                setLinkedBillId(pc.openBills[0]?.id || '')
+              } else {
+                setBillAllocationsMap({})
+                setLinkedBillId('')
+              }
+            }}
             required
           />
 
@@ -1143,7 +1337,15 @@ export const PaymentRegister: React.FC = () => {
               step="0.01"
               placeholder="e.g. 5000.00"
               value={payAmount}
-              onChange={(e) => setPayAmount(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value
+                setPayAmount(nextVal)
+                setPaymentIntentKey(generatePaymentIntentKey())
+                const parsed = parseFloat(nextVal)
+                if (selectedPayableCustomer && selectedPayableCustomer.openBills.length > 0 && Number.isFinite(parsed) && parsed >= 0) {
+                  setBillAllocationsMap(buildAutoAllocationsMap(selectedPayableCustomer.openBills, parsed))
+                }
+              }}
               required
             />
 
@@ -1156,16 +1358,79 @@ export const PaymentRegister: React.FC = () => {
                 { label: 'Bank Cheque', value: 'CHEQUE' },
               ]}
               value={payMethod}
-              onChange={(e) => setPayMethod(e.target.value as any)}
+              onChange={(e) => {
+                setPayMethod(e.target.value as any)
+                setPaymentIntentKey(generatePaymentIntentKey())
+              }}
             />
           </div>
 
+          {selectedPayableCustomer && selectedPayableCustomer.openBills.length > 0 && (
+            <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-[#211B18]">
+                  Bill-Level Allocations ({selectedPayableCustomer.openBills.length} Open Bill{selectedPayableCustomer.openBills.length > 1 ? 's' : ''})
+                </span>
+                <span className="font-mono text-[#817A75]">
+                  Total Due: ₹{selectedPayableCustomer.openBills.reduce((s, b) => s + Number(b.remainingPayable || 0), 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {selectedPayableCustomer.openBills.map((bill) => (
+                  <div key={bill.id} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold text-[#211B18] block truncate">
+                        {bill.periodStart || 'Cycle'} – {bill.periodEnd || ''}
+                      </span>
+                      <span className="text-[10px] text-[#817A75]">
+                        Remaining: ₹{Number(bill.remainingPayable || 0).toFixed(2)} ({bill.paymentStatus})
+                      </span>
+                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max={Number(bill.remainingPayable || 0)}
+                      aria-label={`Allocate amount for bill ${bill.id}`}
+                      value={billAllocationsMap[bill.id] ?? '0.00'}
+                      onChange={(e) => {
+                        setBillAllocationsMap((prev) => ({ ...prev, [bill.id]: e.target.value }))
+                        setPaymentIntentKey(generatePaymentIntentKey())
+                      }}
+                      className="w-28 px-2 py-1 rounded-lg border border-[#D0C5BD] bg-white font-mono text-right text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {makerCheckerPolicy.requiresCheckerApproval ? (
+            <ClayAlert
+              type="info"
+              message="Maker-Checker policy active: This payout will be submitted for independent Checker approval before settlement."
+            />
+          ) : (
+            <label className="flex items-center gap-2 text-xs font-medium text-[#211B18] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmImmediateIntent}
+                onChange={(e) => {
+                  setConfirmImmediateIntent(e.target.checked)
+                  setPaymentIntentKey(generatePaymentIntentKey())
+                }}
+                className="rounded border-[#D0C5BD] text-[#FF6A00]"
+              />
+              Approve & Settle Immediately (Single-Checker / Owner Mode)
+            </label>
+          )}
+
           <ClayInput
-            label="Transaction Reference / Bank UTR"
+            label={confirmImmediateIntent ? 'Transaction Reference / Bank UTR' : 'Transaction Reference / UTR (Optional until settlement)'}
             placeholder="e.g. UBI-UTR-98218291"
             value={payRef}
             onChange={(e) => setPayRef(e.target.value)}
-            required
+            required={confirmImmediateIntent}
           />
 
           <ClayInput
@@ -1175,13 +1440,16 @@ export const PaymentRegister: React.FC = () => {
             onChange={(e) => setPayNotes(e.target.value)}
           />
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
-            <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowRecordModal(false)}>
-              Cancel
-            </ClayButton>
-            <ClayButton variant="primary" size="md" type="submit" isLoading={recordPaymentMutation.isPending}>
-              Confirm Disbursement Receipt
-            </ClayButton>
+          <div className="flex items-center justify-between pt-3 border-t border-[#F1E7E0]">
+            <span className="text-[10px] font-mono text-[#817A75]">Intent: {paymentIntentKey.slice(0, 18)}</span>
+            <div className="flex items-center gap-2">
+              <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowRecordModal(false)}>
+                Cancel
+              </ClayButton>
+              <ClayButton variant="primary" size="md" type="submit" isLoading={recordPaymentMutation.isPending}>
+                {confirmImmediateIntent ? 'Confirm Disbursement Receipt' : 'Submit Payout for Approval'}
+              </ClayButton>
+            </div>
           </div>
         </form>
       </ClayModal>

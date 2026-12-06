@@ -79,8 +79,25 @@ const DairyProfilePage = lazy(() =>
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 5000,
+      staleTime: 15000,
       refetchOnWindowFocus: false,
+      retry: (failureCount, error: any) => {
+        const status = Number(error?.status || 0)
+        if (status === 400 || status === 401 || status === 403 || status === 404 || status === 409 || status === 422) {
+          return false
+        }
+        if (status === 429) {
+          return failureCount < 1
+        }
+        return failureCount < 1
+      },
+      retryDelay: (attemptIndex, error: any) => {
+        const jitter = Math.floor(Math.random() * 500)
+        if (error?.status === 429 && Number(error?.retryAfterSeconds) > 0) {
+          return Math.min(60000, Number(error.retryAfterSeconds) * 1000 + jitter)
+        }
+        return Math.min(30000, 1500 * 2 ** attemptIndex + jitter)
+      },
     },
   },
 })

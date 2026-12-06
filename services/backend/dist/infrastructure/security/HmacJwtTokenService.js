@@ -1,19 +1,28 @@
 import crypto from 'node:crypto';
 import { UnauthorizedError } from '../../domain/errors/index.js';
-import { validateKeyEntropyAndByteLength } from '../../config/env.js';
+import { config, validateKeyEntropyAndByteLength } from '../../config/env.js';
 export class HmacJwtTokenService {
-    secret;
+    explicitSecret;
     constructor(secret) {
-        const resolved = secret ||
-            process.env['JWT_SECRET'] ||
+        this.explicitSecret = secret;
+        // Validate production secret eagerly at construction time
+        this.getSecret();
+    }
+    getSecret() {
+        if (this.explicitSecret) {
+            return this.explicitSecret;
+        }
+        const resolved = process.env['JWT_SECRET'] ||
+            config.JWT_SECRET ||
             'super-secret-jwt-token-with-at-least-32-characters-long';
-        if (process.env['NODE_ENV'] === 'production' && !secret) {
+        const isProd = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
+        if (isProd) {
             if (!process.env['JWT_SECRET'] || resolved === 'super-secret-jwt-token-with-at-least-32-characters-long') {
                 throw new Error('CRITICAL: Production JWT_SECRET must be explicitly configured.');
             }
             validateKeyEntropyAndByteLength(resolved, 'JWT_SECRET');
         }
-        this.secret = resolved;
+        return resolved;
     }
     signToken(payload, expiresInSeconds = 86400) {
         const now = Math.floor(Date.now() / 1000);
@@ -31,7 +40,7 @@ export class HmacJwtTokenService {
         const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
         const payloadB64 = Buffer.from(JSON.stringify(claims)).toString('base64url');
         const signature = crypto
-            .createHmac('sha256', this.secret)
+            .createHmac('sha256', this.getSecret())
             .update(`${headerB64}.${payloadB64}`)
             .digest('base64url');
         return `${headerB64}.${payloadB64}.${signature}`;
@@ -62,7 +71,7 @@ export class HmacJwtTokenService {
             throw new UnauthorizedError('Unsupported JWT algorithm or token header');
         }
         const expectedSignature = crypto
-            .createHmac('sha256', this.secret)
+            .createHmac('sha256', this.getSecret())
             .update(`${headerB64}.${payloadB64}`)
             .digest('base64url');
         // Timing-safe signature check

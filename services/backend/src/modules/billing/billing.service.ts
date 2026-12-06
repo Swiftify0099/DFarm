@@ -478,18 +478,16 @@ export class BillingService {
         const periodStartDate = toDateOnly(period.start_date);
         const periodEndDate = toDateOnly(period.end_date);
 
-        // A. Opening balance immediately before start_date
+        // A. Opening balance immediately before start_date (consistent sum of prior credits minus debits)
         const opBalRes = await client.query(
-          `SELECT balance_after 
+          `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0.00) AS opening_balance
            FROM ledger_transactions 
            WHERE customer_id = $1 
-             AND created_at::date < $2::date
-           ORDER BY created_at DESC, id DESC 
-           LIMIT 1;`,
+             AND created_at::date < $2::date;`,
           [cust.id, periodStartDate]
         );
         const openingBalancePaise =
-          opBalRes.rows.length > 0 ? toPaise(opBalRes.rows[0].balance_after) : 0;
+          opBalRes.rows.length > 0 ? toPaise(opBalRes.rows[0].opening_balance) : 0;
         const openingBalance = fromPaise(openingBalancePaise);
 
         // B. Milk Collections during period (includes COMPLETED and ADJUSTED; excludes REVERSED and CANCELLED)
@@ -702,6 +700,12 @@ export class BillingService {
                settled_payouts_amount = $18,
                closing_balance = $19,
                net_payable_amount = $20,
+               remaining_payable = GREATEST(0.00, $20::numeric - COALESCE(amount_paid, 0.00)),
+               payment_status = CASE
+                 WHEN GREATEST(0.00, $20::numeric - COALESCE(amount_paid, 0.00)) <= 0.00 THEN 'PAID'
+                 WHEN COALESCE(amount_paid, 0.00) > 0.00 THEN 'PARTIALLY_PAID'
+                 ELSE 'UNPAID'
+               END,
                is_negative_balance = $21,
                bill_status = 'GENERATED',
                generated_at = NOW(),
@@ -738,9 +742,11 @@ export class BillingService {
           // Delete existing line items for clean recalculation
           await client.query(`DELETE FROM monthly_bill_items WHERE bill_id = $1;`, [billId]);
         } else {
+          const initialPaymentStatus = netPayablePaise <= 0 ? 'PAID' : 'UNPAID';
           const insertBillRes = await client.query(
             `INSERT INTO monthly_bills (
                billing_period_id, customer_id, center_id, organization_id, bill_number, bill_status,
+               payment_status, amount_paid, remaining_payable,
                opening_balance, total_cow_milk_weight, total_cow_milk_amount, cow_collections_count,
                total_buffalo_milk_weight, total_buffalo_milk_amount, buffalo_collections_count,
                total_milk_collections_count, total_milk_weight, gross_milk_amount,
@@ -750,13 +756,14 @@ export class BillingService {
                generated_at, generated_by
              ) VALUES (
                $1, $2, $3, $4, $5, 'GENERATED',
-               $6, $7, $8, $9,
-               $10, $11, $12,
-               $13, $14, $15,
-               $16, $17, $18, $19,
-               $20, $21, $22, $23,
-               $24, $25, $26,
-               NOW(), $27
+               $6, 0.00, $7,
+               $8, $9, $10, $11,
+               $12, $13, $14,
+               $15, $16, $17,
+               $18, $19, $20, $21,
+               $22, $23, $24, $25,
+               $26, $27, $28,
+               NOW(), $29
              ) RETURNING id;`,
             [
               periodId,
@@ -764,6 +771,8 @@ export class BillingService {
               period.center_id,
               period.organization_id,
               billNumber,
+              initialPaymentStatus,
+              netPayableAmount,
               openingBalance,
               totalCowWeight,
               totalCowAmount,

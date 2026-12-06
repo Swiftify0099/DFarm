@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
 import type { OperatorSession } from '@/types'
-import { authApi, getStoredOperatorAuth, clearStoredOperatorAuth } from '@/api/client'
+import { authApi, getStoredOperatorAuth, clearStoredOperatorAuth, getApiBaseUrl, COLLECTION_AUTH_EXPIRED_EVENT } from '@/api/client'
 import { stationCredentialStore } from '@/services/device-crypto'
 import { networkManager } from '@/services/network-manager'
 
@@ -32,6 +32,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(false)
   }, [])
 
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      setOperator(null)
+    }
+    window.addEventListener(COLLECTION_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    return () => {
+      window.removeEventListener(COLLECTION_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    }
+  }, [])
+
   const requestOtp = async (mobileNumber: string) => {
     const res = await authApi.requestOtp(mobileNumber)
     return { success: res.success, previewOtp: res.previewOtp || '' }
@@ -52,10 +62,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   const logout = () => {
+    const { token, refreshToken } = getStoredOperatorAuth()
     setOperator(null)
     clearStoredOperatorAuth()
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('dfarm:operator-auth-changed'))
+    }
+    if (token || refreshToken) {
+      fetch(`${getApiBaseUrl()}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ refreshToken: refreshToken || undefined }),
+      }).catch(() => {})
     }
   }
 

@@ -5,6 +5,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { useQueryClient } from '@tanstack/react-query'
 import type { DairyAdminUser, DairyAmcEntitlement, Permission } from '@/types'
 import { api } from '@/api'
+import { DAIRY_ADMIN_AUTH_EXPIRED_EVENT } from '@/api/client'
 
 interface AuthContextType {
   user: DairyAdminUser | null
@@ -107,6 +108,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
     }
   }, [])
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      queryClient.clear()
+      setUser(null)
+      setAmcEntitlement(null)
+      setServerBusinessDate(null)
+    }
+    window.addEventListener(DAIRY_ADMIN_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    return () => {
+      window.removeEventListener(DAIRY_ADMIN_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    }
+  }, [queryClient])
 
   const sendOtp = useCallback(async (mobile: string) => {
     return api.auth.sendOtp(mobile)

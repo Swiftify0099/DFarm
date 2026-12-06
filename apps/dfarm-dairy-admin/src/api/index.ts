@@ -1,7 +1,7 @@
 // DFarm Dairy Admin Web — API Bridge
 // Provides typed asynchronous API services backed strictly by backend contracts.
 
-import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, getApiBaseUrl, ApiError } from './client'
+import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, authorizedFetch, getApiBaseUrl, ApiError } from './client'
 import { normalizeDairyBill } from '@/utils/billing'
 import { dairyIndexedDb } from '@/services/dairy-indexeddb'
 import type {
@@ -58,6 +58,12 @@ const normalizeRfidUid = (raw: string): string =>
     .trim()
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, '')
+
+const toNullableNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
 
 const buildFeedIdempotencyKey = (prefix: string): string => {
   const uniquePart =
@@ -230,7 +236,7 @@ export const api = {
         lastLoginAt: new Date().toISOString(),
         permissions: Array.isArray(data.user?.permissions) ? data.user.permissions : [],
       }
-      setStoredAuth(user.sessionToken, user.dairyId, user)
+      setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
       return user
     },
     getCurrentUser: (): DairyAdminUser | null => {
@@ -286,7 +292,23 @@ export const api = {
       return null
     },
     logout: async () => {
+      const { token, refreshToken } = getStoredAuth()
       clearStoredAuth()
+      if (token || refreshToken) {
+        try {
+          const baseUrl = getApiBaseUrl()
+          await fetch(`${baseUrl}/auth/logout`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({ refreshToken: refreshToken || undefined }),
+          })
+        } catch {
+          // Best-effort revocation; local auth is already cleared
+        }
+      }
     },
   },
 
@@ -648,8 +670,41 @@ export const api = {
   // Quality
   quality: {
     getReadings: async (): Promise<MilkQualityReading[]> => {
-      const res = await apiRequest<{ success: boolean; data: MilkQualityReading[] }>('/collections/quality/readings')
-      return Array.isArray(res.data) ? res.data : []
+      const { dairyId } = getStoredAuth()
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/collections/quality/readings')
+      if (!Array.isArray(res.data)) return []
+      return res.data.map((r: any) => {
+        const timestamp = r.timestamp || new Date().toISOString()
+        const rawCategory = String(r.category ?? r.milkCategory ?? 'COW').toUpperCase()
+        const category: MilkQualityReading['category'] = rawCategory === 'BUFFALO' ? 'BUFFALO' : 'COW'
+        const rawAdulteration = r.adulterationStatus
+        const adulterationStatus: MilkQualityReading['adulterationStatus'] =
+          rawAdulteration === 'SUSPECTED_WATER' || rawAdulteration === 'SUSPECTED_CHEMICAL'
+            ? rawAdulteration
+            : 'CLEAN'
+        const readingValid = r.readingValid ?? (r.validationStatus ? r.validationStatus === 'VALID' : true)
+
+        return {
+          id: String(r.id ?? ''),
+          dairyId: String(r.dairyId ?? r.organizationId ?? dairyId ?? ''),
+          timestamp,
+          date: r.date || r.businessDate || formatIstDate(timestamp),
+          shift: (r.shift || 'MORNING') as MilkQualityReading['shift'],
+          customerCode: String(r.customerCode ?? r.customerId ?? '—'),
+          customerName: String(r.customerName ?? 'Unknown Farmer'),
+          category,
+          fat: toNullableNumber(r.fat ?? r.fatPercentage),
+          snf: toNullableNumber(r.snf ?? r.snfPercentage),
+          clrDensity: toNullableNumber(r.clrDensity),
+          temperatureCelsius: toNullableNumber(r.temperatureCelsius),
+          adulterationStatus,
+          readingValid,
+          sensorTelemetry: r.sensorTelemetry ?? {
+            opticalLactometerOk: readingValid,
+            weightCellStable: true,
+          },
+        }
+      })
     },
   },
 
@@ -775,8 +830,20 @@ export const api = {
         baseRatePerLiter?: number
         baseFat?: number
         baseSnf?: number | null
+        baseDegree?: number | null
+        minFat?: number
+        maxFat?: number
+        fatStep?: number
+        minSnf?: number | null
+        maxSnf?: number | null
+        snfStep?: number
+        minDegree?: number | null
+        maxDegree?: number | null
+        degreeStep?: number
         fatFactor?: number
         snfFactor?: number
+        degreeFactor?: number
+        effectiveDate?: string
         changeNotes?: string
         cells?: Array<{
           fatPercentage: number
@@ -1377,6 +1444,50 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/payments/payable-customers')
       return Array.isArray(res.data) ? res.data : []
     },
+    getPayableCustomersWithPolicy: async (): Promise<{
+      customers: Array<{
+        customerId: string
+        farmerCode: string
+        fullName: string
+        mobileNumber: string
+        centerId: string
+        payableBalance: number
+        bankVerificationStatus: string
+        openBills: Array<{
+          id: string
+          periodStart: string
+          periodEnd: string
+          netPayable: number
+          amountPaid: number
+          remainingPayable: number
+          paymentStatus: string
+        }>
+        openBillsCount: number
+      }>
+      makerCheckerPolicy: {
+        otherCheckersCount: number
+        canSelfApprove: boolean
+        requiresCheckerApproval: boolean
+      }
+    }> => {
+      const res = await apiRequest<{
+        success: boolean
+        data: any[]
+        makerCheckerPolicy?: {
+          otherCheckersCount: number
+          canSelfApprove: boolean
+          requiresCheckerApproval: boolean
+        }
+      }>('/payments/payable-customers')
+      return {
+        customers: Array.isArray(res.data) ? res.data : [],
+        makerCheckerPolicy: res.makerCheckerPolicy || {
+          otherCheckersCount: 1,
+          canSelfApprove: false,
+          requiresCheckerApproval: true,
+        },
+      }
+    },
     getBatches: async (): Promise<any[]> => {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/payments/batches')
       return Array.isArray(res.data) ? res.data : []
@@ -1483,6 +1594,27 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any[] }>(`/payments/beneficiaries/${customerId}/history`)
       return res.data || []
     },
+    markBatchSubmittedToBank: async (batchId: string, bankAcknowledgementRef?: string, notes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/payments/batches/${batchId}/mark-submitted`, {
+        method: 'POST',
+        body: JSON.stringify({ bankAcknowledgementRef, notes }),
+      })
+      return res.data
+    },
+    approvePayout: async (payoutId: string, comments?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/payments/payouts/${payoutId}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ comments }),
+      })
+      return res.data
+    },
+    confirmPayout: async (payoutId: string, paymentReference: string, notes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/payments/payouts/${payoutId}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ paymentReference, notes }),
+      })
+      return res.data
+    },
     recordPayment: async (
       params: {
         customerId: string
@@ -1490,6 +1622,9 @@ export const api = {
         paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'
         transactionReference: string
         linkedBillId?: string
+        billAllocations?: Array<{ billId: string; amount: number }>
+        confirmImmediate?: boolean
+        idempotencyKey?: string
         notes?: string
       },
       operatorName: string,
@@ -1819,11 +1954,9 @@ export const api = {
       if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
       if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
-      const { token, dairyId } = getStoredAuth()
-      const baseUrl = getApiBaseUrl()
-      const res = await fetch(`${baseUrl}/reports/export?${q.toString()}`, {
+      const { dairyId } = getStoredAuth()
+      const res = await authorizedFetch(`/reports/export?${q.toString()}`, {
         headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
           ...(dairyId ? { 'x-dairy-tenant-id': dairyId } : {}),
         },
       })

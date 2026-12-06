@@ -28,6 +28,7 @@ export interface SuperAdminUser {
 
 export interface SuperAdminSession {
   token: string
+  refreshToken?: string
   user: SuperAdminUser
   expiresAt: string // ISO string timestamp
 }

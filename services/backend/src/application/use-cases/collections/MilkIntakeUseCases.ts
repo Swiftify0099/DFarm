@@ -152,15 +152,31 @@ export class ProcessMilkIntakeUseCase {
       organizationId: resolvedOrgId,
       centerId: session.centerId || customer.centerId,
     });
-    if (session.businessDate < serverClock.businessDate) {
+    if (
+      session.businessDate < serverClock.businessDate ||
+      (session.businessDate === serverClock.businessDate && session.shift !== serverClock.shift)
+    ) {
       throw new SessionConflictError(
-        `Stale open shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) must be closed before recording collections on ${serverClock.businessDate}.`,
+        `Stale open shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) must be closed before recording collections for ${serverClock.businessDate} ${serverClock.shift}.`,
         'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
         {
           staleSessionId: session.id,
           staleSessionCode: session.sessionCode,
           staleBusinessDate: session.businessDate,
           staleShift: session.shift,
+          serverBusinessDate: serverClock.businessDate,
+          serverShift: serverClock.shift,
+        }
+      );
+    }
+    if (session.businessDate > serverClock.businessDate) {
+      throw new SessionConflictError(
+        `Shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) cannot accept collections before its business date (${serverClock.businessDate}).`,
+        'FUTURE_SESSION_NOT_ACTIVE',
+        {
+          sessionId: session.id,
+          sessionCode: session.sessionCode,
+          sessionBusinessDate: session.businessDate,
           serverBusinessDate: serverClock.businessDate,
         }
       );

@@ -357,9 +357,26 @@ export class BulkCollectionSyncUseCase {
         }
 
         // Resolve exact historical measurement config version preserved at collection time (never overwrite with newer config)
+        const requestedConfigId = (item as any).measurementConfigId;
         const requestedConfigVersion = (item as any).measurementConfigVersion;
         let measurementConfig;
-        if (typeof requestedConfigVersion === 'number' && Number.isFinite(requestedConfigVersion)) {
+        if (typeof requestedConfigId === 'string' && requestedConfigId.trim()) {
+          measurementConfig = await dairyMeasurementConfigService.getConfigById(
+            orgId,
+            requestedConfigId.trim()
+          );
+          if (!measurementConfig) {
+            results.push({
+              clientIntakeUuid,
+              idempotencyKey,
+              status: 'REJECTED',
+              isIdempotentReplay: false,
+              errorCode: 'MEASUREMENT_CONFIG_VERSION_NOT_FOUND',
+              errorMessage: `Historical measurement configuration '${requestedConfigId}' was not found for this dairy.`,
+            });
+            continue;
+          }
+        } else if (typeof requestedConfigVersion === 'number' && Number.isFinite(requestedConfigVersion)) {
           measurementConfig = await dairyMeasurementConfigService.getConfigByVersion(
             orgId,
             requestedConfigVersion,
@@ -502,7 +519,7 @@ export class BulkCollectionSyncUseCase {
           continue;
         }
 
-        // Business date matching
+        // Business date & shift matching
         const businessDate = item.businessDate || session.businessDate;
         if (session.businessDate && item.businessDate && session.businessDate !== item.businessDate) {
           results.push({
@@ -512,6 +529,17 @@ export class BulkCollectionSyncUseCase {
             isIdempotentReplay: false,
             errorCode: 'SESSION_BUSINESS_DATE_MISMATCH',
             errorMessage: `Session date ${session.businessDate} does not match transaction date ${item.businessDate}`,
+          });
+          continue;
+        }
+        if (session.shift && item.shift && session.shift !== item.shift) {
+          results.push({
+            clientIntakeUuid,
+            idempotencyKey,
+            status: 'REJECTED',
+            isIdempotentReplay: false,
+            errorCode: 'SESSION_SHIFT_MISMATCH',
+            errorMessage: `Session shift ${session.shift} does not match transaction shift ${item.shift}`,
           });
           continue;
         }
@@ -576,6 +604,7 @@ export class BulkCollectionSyncUseCase {
               organizationId: session.organizationId,
               centerId: session.centerId,
               businessDate: session.businessDate,
+              shift: session.shift,
               deviceIdentifier: session.deviceIdentifier,
               openedAt: session.openedAt,
               closedAt: session.closedAt,
@@ -608,6 +637,7 @@ export class BulkCollectionSyncUseCase {
               organizationId: session.organizationId,
               centerId: session.centerId,
               businessDate: session.businessDate,
+              shift: session.shift,
               deviceIdentifier: session.deviceIdentifier,
               openedAt: session.openedAt,
               closedAt: session.closedAt,

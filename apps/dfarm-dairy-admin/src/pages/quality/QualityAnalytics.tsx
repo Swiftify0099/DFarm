@@ -21,6 +21,12 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 
+const formatReadingMetric = (value: number | null | undefined, suffix = ''): string => {
+  if (value === null || value === undefined) return '—'
+  const num = Number(value)
+  return Number.isFinite(num) ? `${num.toFixed(1)}${suffix}` : '—'
+}
+
 export const QualityAnalytics: React.FC = () => {
   const [filterCat, setFilterCat] = useState('ALL')
 
@@ -37,14 +43,21 @@ export const QualityAnalytics: React.FC = () => {
   // Chart data points directly from real readings
   const chartData = useMemo(
     () =>
-      readings.map((r) => ({
-        time: new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        fat: r.fat,
-        snf: r.snf,
-        clr: r.clrDensity,
-        category: r.category,
-        customer: r.customerName,
-      })),
+      readings.map((r) => {
+        const parsedTime = r.timestamp ? new Date(r.timestamp) : null
+        const time =
+          parsedTime && !Number.isNaN(parsedTime.getTime())
+            ? parsedTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '—'
+        return {
+          time,
+          fat: r.fat ?? null,
+          snf: r.snf ?? null,
+          clr: r.clrDensity ?? null,
+          category: r.category,
+          customer: r.customerName,
+        }
+      }),
     [readings]
   )
 
@@ -53,14 +66,21 @@ export const QualityAnalytics: React.FC = () => {
     {
       key: 'timestamp',
       header: 'Time / Shift',
-      render: (r) => (
-        <div>
-          <span className="font-semibold text-xs text-[#211B18]">
-            {new Date(r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </span>
-          <p className="text-[10px] text-[#817A75]">{r.date} ({r.shift})</p>
-        </div>
-      ),
+      render: (r) => {
+        const parsedTime = r.timestamp ? new Date(r.timestamp) : null
+        const timeLabel =
+          parsedTime && !Number.isNaN(parsedTime.getTime())
+            ? parsedTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '—'
+        return (
+          <div>
+            <span className="font-semibold text-xs text-[#211B18]">{timeLabel}</span>
+            <p className="text-[10px] text-[#817A75]">
+              {r.date || '—'} ({r.shift || '—'})
+            </p>
+          </div>
+        )
+      },
     },
     {
       key: 'customerName',
@@ -68,51 +88,57 @@ export const QualityAnalytics: React.FC = () => {
       render: (r) => (
         <div>
           <span className="font-extrabold text-[#FF6A00] text-xs bg-[#FFE9DC] px-2 py-0.5 rounded">
-            {r.customerCode}
+            {r.customerCode || '—'}
           </span>
-          <span className="font-bold text-[#211B18] text-sm ml-2">{r.customerName}</span>
+          <span className="font-bold text-[#211B18] text-sm ml-2">{r.customerName || 'Unknown Farmer'}</span>
         </div>
       ),
     },
     {
       key: 'category',
       header: 'Category',
-      render: (r) => (
-        <ClayBadge
-          variant={r.category === 'COW' ? 'cow' : 'buffalo'}
-          icon={r.category === 'COW' ? <CowVisual size={14} /> : <BuffaloVisual size={14} />}
-        >
-          {r.category}
-        </ClayBadge>
-      ),
+      render: (r) => {
+        const category = r.category ?? '—'
+        return (
+          <ClayBadge
+            variant={category === 'COW' ? 'cow' : category === 'BUFFALO' ? 'buffalo' : 'neutral'}
+            icon={category === 'COW' ? <CowVisual size={14} /> : category === 'BUFFALO' ? <BuffaloVisual size={14} /> : undefined}
+          >
+            {category}
+          </ClayBadge>
+        )
+      },
     },
     {
       key: 'fat',
       header: 'Fat %',
       render: (r) => (
-        <span className="font-extrabold text-xs text-[#FF6A00]">{r.fat.toFixed(1)}%</span>
+        <span className="font-extrabold text-xs text-[#FF6A00]">{formatReadingMetric(r.fat, '%')}</span>
       ),
     },
     {
       key: 'snf',
       header: 'SNF %',
       render: (r) => (
-        <span className="font-extrabold text-xs text-emerald-800">{r.snf.toFixed(1)}%</span>
+        <span className="font-extrabold text-xs text-emerald-800">{formatReadingMetric(r.snf, '%')}</span>
       ),
     },
     {
       key: 'clrDensity',
       header: 'CLR Density',
-      render: (r) => <span className="font-mono text-xs">{r.clrDensity.toFixed(1)}</span>,
+      render: (r) => <span className="font-mono text-xs">{formatReadingMetric(r.clrDensity)}</span>,
     },
     {
       key: 'adulterationStatus',
       header: 'Adulteration Sensor',
-      render: (r) => (
-        <ClayBadge variant={r.adulterationStatus === 'CLEAN' ? 'approved' : 'rejected'}>
-          {r.adulterationStatus}
-        </ClayBadge>
-      ),
+      render: (r) => {
+        const status = r.adulterationStatus || 'CLEAN'
+        return (
+          <ClayBadge variant={status === 'CLEAN' ? 'approved' : 'rejected'}>
+            {status}
+          </ClayBadge>
+        )
+      },
     },
   ],
   []

@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import { UnauthorizedError, ForbiddenError } from '../../domain/errors/index.js';
 import { db } from '../database/PostgresPool.js';
-import { validateKeyEntropyAndByteLength } from '../../config/env.js';
+import { config, validateKeyEntropyAndByteLength } from '../../config/env.js';
 export class SseTicketService {
     static instance;
-    secret;
+    explicitSecret;
     // Bounded map of consumed ticket JTIs with expiration timestamps as fast local cache
     consumedTickets = new Map();
     cleanupInterval = null;
@@ -14,16 +14,8 @@ export class SseTicketService {
     isPurgingTickets = false;
     inFlightBackgroundWork = new Set();
     constructor(secret) {
-        const resolved = secret ||
-            process.env['JWT_SECRET'] ||
-            'super-secret-jwt-token-with-at-least-32-characters-long';
-        if (process.env['NODE_ENV'] === 'production' && !secret) {
-            if (!process.env['JWT_SECRET'] || resolved === 'super-secret-jwt-token-with-at-least-32-characters-long') {
-                throw new Error('CRITICAL: Production JWT_SECRET must be explicitly configured for SSE ticket signing.');
-            }
-            validateKeyEntropyAndByteLength(resolved, 'JWT_SECRET');
-        }
-        this.secret = resolved;
+        this.explicitSecret = secret;
+        this.getSecret();
         // Ensure redemptions table exists in database
         this.ensureRedemptionTable().catch(() => { });
         // Periodically purge expired tickets from replay cache and database (every 60 seconds)
@@ -35,6 +27,22 @@ export class SseTicketService {
         if (this.cleanupInterval.unref) {
             this.cleanupInterval.unref();
         }
+    }
+    getSecret() {
+        if (this.explicitSecret) {
+            return this.explicitSecret;
+        }
+        const resolved = process.env['JWT_SECRET'] ||
+            config.JWT_SECRET ||
+            'super-secret-jwt-token-with-at-least-32-characters-long';
+        const isProd = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
+        if (isProd) {
+            if (!process.env['JWT_SECRET'] || resolved === 'super-secret-jwt-token-with-at-least-32-characters-long') {
+                throw new Error('CRITICAL: Production JWT_SECRET must be explicitly configured for SSE ticket signing.');
+            }
+            validateKeyEntropyAndByteLength(resolved, 'JWT_SECRET');
+        }
+        return resolved;
     }
     trackBackgroundWork(promise) {
         this.inFlightBackgroundWork.add(promise);
@@ -114,7 +122,7 @@ export class SseTicketService {
         const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
         const payloadB64 = Buffer.from(JSON.stringify(claims)).toString('base64url');
         const signature = crypto
-            .createHmac('sha256', this.secret)
+            .createHmac('sha256', this.getSecret())
             .update(`${headerB64}.${payloadB64}`)
             .digest('base64url');
         return `${headerB64}.${payloadB64}.${signature}`;
@@ -140,7 +148,7 @@ export class SseTicketService {
         }
         // Timing-safe signature verification
         const expectedSignature = crypto
-            .createHmac('sha256', this.secret)
+            .createHmac('sha256', this.getSecret())
             .update(`${headerB64}.${payloadB64}`)
             .digest('base64url');
         const sigBuf = Buffer.from(signature);

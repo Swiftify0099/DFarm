@@ -1,6 +1,6 @@
 export type UnionBankEnvironment = 'UAT' | 'PRODUCTION';
 export type UnionBankFileFormat = 'UNION_BANK_BULK_NEFT_CSV' | 'UNION_BANK_CAPS_TXT';
-export type UnionBankItemStatus = 'PENDING' | 'SUBMITTED_TO_BANK' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REVERSED' | 'UNKNOWN';
+export type UnionBankItemStatus = 'PENDING' | 'FILE_READY' | 'FILE_EXPORTED' | 'SUBMITTED_TO_BANK' | 'PROCESSING' | 'PAID' | 'FAILED' | 'REVERSED' | 'UNKNOWN';
 export interface UnionBankConfig {
     environment: UnionBankEnvironment;
     corporateId?: string;

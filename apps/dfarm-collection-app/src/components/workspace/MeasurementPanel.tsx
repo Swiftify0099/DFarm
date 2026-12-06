@@ -276,7 +276,8 @@ export const MeasurementPanel: React.FC = () => {
           status={
             measurements.fat === 0
               ? 'warning'
-              : measurements.fat >= 2.0 && measurements.fat <= 15.0
+              : measurements.fat >= (measurementConfig.fatMin ?? 2.0) &&
+                measurements.fat <= (measurementConfig.fatMax ?? 15.0)
               ? 'valid'
               : 'error'
           }
@@ -285,7 +286,8 @@ export const MeasurementPanel: React.FC = () => {
               ? measurements.analyzerConnected
                 ? 'Awaiting Analyzer'
                 : 'Enter Fat %'
-              : measurements.fat >= 2.0 && measurements.fat <= 15.0
+              : measurements.fat >= (measurementConfig.fatMin ?? 2.0) &&
+                measurements.fat <= (measurementConfig.fatMax ?? 15.0)
               ? 'Within Bounds'
               : 'Out of Bounds'
           }
@@ -310,7 +312,8 @@ export const MeasurementPanel: React.FC = () => {
           status={
             measurements.snf === 0
               ? (measurementConfig.snfRequired ? 'warning' : 'valid')
-              : measurements.snf >= 6.0 && measurements.snf <= 12.0
+              : measurements.snf >= (measurementConfig.snfMin ?? 6.0) &&
+                measurements.snf <= (measurementConfig.snfMax ?? 12.0)
               ? 'valid'
               : 'error'
           }
@@ -319,7 +322,8 @@ export const MeasurementPanel: React.FC = () => {
               ? 'Derived from CLR'
               : measurements.snf === 0
               ? (measurementConfig.snfRequired ? 'Enter or Derive' : 'Optional')
-              : measurements.snf >= 6.0 && measurements.snf <= 12.0
+              : measurements.snf >= (measurementConfig.snfMin ?? 6.0) &&
+                measurements.snf <= (measurementConfig.snfMax ?? 12.0)
               ? 'Within Bounds'
               : 'Out of Bounds'
           }
@@ -356,8 +360,8 @@ export const MeasurementPanel: React.FC = () => {
           status={
             measurements.clrDensity === null
               ? (measurementConfig.degreeEnabled && measurementConfig.degreeRequired ? 'warning' : 'valid')
-              : measurements.clrDensity >= snfFormula.minValidClr &&
-                measurements.clrDensity <= snfFormula.maxValidClr
+              : measurements.clrDensity >= (measurementConfig.degreeMin ?? 15.0) &&
+                measurements.clrDensity <= (measurementConfig.degreeMax ?? 45.0)
               ? 'valid'
               : 'error'
           }

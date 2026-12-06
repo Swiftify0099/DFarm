@@ -103,6 +103,11 @@ export const FeedInventory: React.FC = () => {
   const [salePaymentRef, setSalePaymentRef] = useState('')
   const [saleCenterId, setSaleCenterId] = useState('')
   const [saleNotes, setSaleNotes] = useState('')
+  const [saleIdempotencyKey, setSaleIdempotencyKey] = useState<string>(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `FS-${crypto.randomUUID()}`
+      : `FS-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  )
 
   // Supplier Purchase form
   const [purSupplierId, setPurSupplierId] = useState('')
@@ -325,6 +330,11 @@ export const FeedInventory: React.FC = () => {
     )
     setSaleQty('1')
     setSaleCenterId('')
+    setSaleIdempotencyKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `FS-${crypto.randomUUID()}`
+        : `FS-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    )
     setShowSaleModal(true)
   }
 
@@ -421,6 +431,11 @@ export const FeedInventory: React.FC = () => {
       setSaleNotes('')
       setSalePaymentRef('')
       setSaleQty('1')
+      setSaleIdempotencyKey(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `FS-${crypto.randomUUID()}`
+          : `FS-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      )
       const settlementText =
         newSale.paymentMode === 'LEDGER_DEBIT' || newSale.paymentMode === 'CREDIT'
           ? `₹${newSale.totalAmount.toFixed(2)} debited from farmer account ledger.`
@@ -1458,6 +1473,7 @@ export const FeedInventory: React.FC = () => {
               centerId: saleCenterId || undefined,
               paymentReference: salePaymentMode !== 'LEDGER_DEBIT' ? salePaymentRef.trim() || undefined : undefined,
               notes: saleNotes.trim() || undefined,
+              idempotencyKey: saleIdempotencyKey,
             })
           }}
           className="space-y-4 text-left"

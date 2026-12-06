@@ -7,11 +7,25 @@ import { SessionSummaryModal } from './SessionSummaryModal'
 import { Clock, Milk, Wallet, Activity, Users, Printer, XCircle, PlusCircle, CheckCircle } from 'lucide-react'
 
 export const SessionManagement: React.FC = () => {
-  const { activeSession, refreshSession, reopenSession } = useHardware()
+  const { activeSession, staleOpenSession, sessionError, refreshSession, closeSession, reopenSession } = useHardware()
   const [isCloseModalOpen, setIsCloseModalOpen] = useState(false)
   const [isOpenModalOpen, setIsOpenModalOpen] = useState(false)
   const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false)
   const [isReopening, setIsReopening] = useState(false)
+  const [isClosingStale, setIsClosingStale] = useState(false)
+
+  const handleCloseStale = async () => {
+    if (!staleOpenSession?.staleSessionCode) return
+    setIsClosingStale(true)
+    try {
+      await closeSession(staleOpenSession.staleSessionCode)
+      await refreshSession()
+    } catch (err: any) {
+      alert(`Close previous shift failed: ${err.message}`)
+    } finally {
+      setIsClosingStale(false)
+    }
+  }
 
   const handleReopen = async () => {
     if (!activeSession?.sessionCode) return
@@ -34,19 +48,41 @@ export const SessionManagement: React.FC = () => {
             <Clock className="w-8 h-8" />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-text-primary">No Active Collection Session</h3>
+            <h3 className="text-lg font-bold text-text-primary">
+              {staleOpenSession ? 'Previous Shift Must Be Closed' : 'No Active Collection Session'}
+            </h3>
             <p className="text-xs text-text-secondary mt-1">
-              Start a new morning or evening shift session to begin recording milk intakes.
+              {staleOpenSession
+                ? sessionError || `Previous open shift session ${staleOpenSession.staleSessionCode} (${staleOpenSession.staleBusinessDate || ''} ${staleOpenSession.staleShift || ''}) must be closed before continuing.`
+                : 'Start a new morning or evening shift session to begin recording milk intakes.'}
             </p>
           </div>
-          <ClayButton
-            variant="primary"
-            onClick={() => setIsOpenModalOpen(true)}
-            className="flex items-center space-x-2 mx-auto"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>Open Shift Session</span>
-          </ClayButton>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {staleOpenSession && (
+              <ClayButton
+                variant="danger"
+                onClick={handleCloseStale}
+                disabled={isClosingStale}
+                className="flex items-center space-x-2"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>
+                  {isClosingStale
+                    ? 'Closing Previous Shift...'
+                    : `Close Previous Shift (${staleOpenSession.staleSessionCode})`}
+                </span>
+              </ClayButton>
+            )}
+            <ClayButton
+              variant="primary"
+              onClick={() => setIsOpenModalOpen(true)}
+              disabled={isClosingStale}
+              className="flex items-center space-x-2"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>Open Shift Session</span>
+            </ClayButton>
+          </div>
         </ClayCard>
 
         <OpenSessionModal

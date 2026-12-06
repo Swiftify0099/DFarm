@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
+import { authenticatedTelemetryRateLimiter } from '../../middleware/rate-limit.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
@@ -13,6 +14,29 @@ import {
 } from '../../application/services/CustomerParticipationService.js';
 
 export const dairyAdminRoutes = Router();
+
+const METRICS_CACHE_TTL_MS = 3000;
+const metricsShortCache = new Map<string, { expiresAt: number; payload: Record<string, any> }>();
+
+function getCachedMetrics(key: string): Record<string, any> | null {
+  const entry = metricsShortCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    metricsShortCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setCachedMetrics(key: string, payload: Record<string, any>): void {
+  if (metricsShortCache.size > 500) {
+    metricsShortCache.clear();
+  }
+  metricsShortCache.set(key, {
+    expiresAt: Date.now() + METRICS_CACHE_TTL_MS,
+    payload,
+  });
+}
 
 /**
  * Authorizes caller role and resolves the bounded organizationId without touching any database.
@@ -291,7 +315,7 @@ dairyAdminRoutes.get('/events', authenticateSseStream, async (req: Request, res:
 // 2. OVERVIEW METRICS (POSTGRESQL-AUTHORITATIVE)
 // Endpoint: GET /api/v1/dairy-admin/metrics
 // ============================================================================
-dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/metrics', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;
@@ -308,6 +332,14 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
     const shift = normalizeShiftFilter(req.query['shift'] as string);
     const milkCategory = normalizeMilkCategoryFilter((req.query['milkCategory'] || req.query['category']) as string);
     const transactionStatus = String(req.query['transactionStatus'] || 'COMPLETED').trim().toUpperCase();
+
+    const cacheKey = `${organizationId}:${centerId || 'ALL'}:${todayDate}:${fromDate || ''}:${toDate || ''}:${shift}:${milkCategory}:${transactionStatus}`;
+    const cached = getCachedMetrics(cacheKey);
+    if (cached) {
+      res.setHeader('Cache-Control', 'private, max-age=3');
+      res.json({ success: true, data: cached });
+      return;
+    }
 
     // 1. Authoritative milk collection totals from PostgreSQL with real backend-enforced filters
     const collQueryParams: any[] = [organizationId];
@@ -516,9 +548,7 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
       includeCustomers: false,
     });
 
-    res.json({
-      success: true,
-      data: {
+    const responseData = {
         businessDate: todayDate,
         fromDate,
         toDate,
@@ -553,7 +583,12 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
           ? new Date(collStats.latest_collection_time).toISOString()
           : null,
         lastUpdated: new Date().toISOString(),
-      },
+    };
+    setCachedMetrics(cacheKey, responseData);
+    res.setHeader('Cache-Control', 'private, max-age=3');
+    res.json({
+      success: true,
+      data: responseData,
     });
   } catch (err) {
     next(err);
@@ -564,7 +599,7 @@ dairyAdminRoutes.get('/metrics', authenticate, async (req: Request, res: Respons
 // 3. CENTRE-WISE LIVE OVERVIEW
 // Endpoint: GET /api/v1/dairy-admin/centers/metrics
 // ============================================================================
-dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/centers/metrics', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;
@@ -752,7 +787,7 @@ dairyAdminRoutes.get('/centers/metrics', authenticate, async (req: Request, res:
 // 4. LIVE COLLECTION ACTIVITY FEED (PII-REDACTED)
 // Endpoint: GET /api/v1/dairy-admin/collections/feed
 // ============================================================================
-dairyAdminRoutes.get('/collections/feed', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/collections/feed', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;
@@ -925,7 +960,7 @@ dairyAdminRoutes.get('/collections/feed', authenticate, async (req: Request, res
 // 5. SESSION MONITORING
 // Endpoint: GET /api/v1/dairy-admin/sessions
 // ============================================================================
-dairyAdminRoutes.get('/sessions', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/sessions', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;
@@ -1004,7 +1039,7 @@ dairyAdminRoutes.get('/sessions', authenticate, async (req: Request, res: Respon
 // 6. STATION MONITORING (STATUS CLASSIFICATION & TELEMETRY)
 // Endpoint: GET /api/v1/dairy-admin/stations
 // ============================================================================
-dairyAdminRoutes.get('/stations', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/stations', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;
@@ -1351,7 +1386,7 @@ dairyAdminRoutes.post('/stations/:id/unblock', authenticate, async (req: Request
 // 8. CUSTOMER PARTICIPATION SUMMARY & BREAKDOWN
 // Endpoint: GET /api/v1/dairy-admin/participation
 // ============================================================================
-dairyAdminRoutes.get('/participation', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+dairyAdminRoutes.get('/participation', authenticate, authenticatedTelemetryRateLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const tenant = await resolveStrictTenantContext(req, res);
     if (!tenant) return;

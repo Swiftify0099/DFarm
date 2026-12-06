@@ -9,6 +9,8 @@ export type UnionBankFileFormat = 'UNION_BANK_BULK_NEFT_CSV' | 'UNION_BANK_CAPS_
 
 export type UnionBankItemStatus =
   | 'PENDING'
+  | 'FILE_READY'
+  | 'FILE_EXPORTED'
   | 'SUBMITTED_TO_BANK'
   | 'PROCESSING'
   | 'PAID'

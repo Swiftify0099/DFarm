@@ -96,7 +96,7 @@ export class BankFileService {
       }
 
       // 2. Validate Batch Status
-      if (!['APPROVED', 'SUBMITTED', 'SUBMITTED_TO_BANK'].includes(batch.status)) {
+      if (!['APPROVED', 'FILE_READY', 'FILE_EXPORTED', 'SUBMITTED', 'SUBMITTED_TO_BANK'].includes(batch.status)) {
         throw new BadRequestError(
           `Batch must be in APPROVED or SUBMITTED status before bank file export (current status: '${batch.status}')`,
           'BATCH_NOT_APPROVED_FOR_EXPORT'
@@ -191,11 +191,11 @@ export class BankFileService {
       // 6. Serialize Bank File (fail-closed inside serialize if debit account invalid/missing)
       const serialized = await serializer.serialize(exportDetail);
 
-      // 7. Update Batch Status to SUBMITTED if currently APPROVED
+      // 7. Update Batch Status to FILE_EXPORTED if currently APPROVED (never claim SUBMITTED_TO_BANK on download)
       if (batch.status === 'APPROVED') {
         await client.query(
           `UPDATE payment_batches
-           SET status = 'SUBMITTED', updated_at = NOW()
+           SET status = 'FILE_EXPORTED', updated_at = NOW()
            WHERE id = $1 AND organization_id = $2;`,
           [batchId, organizationId]
         );

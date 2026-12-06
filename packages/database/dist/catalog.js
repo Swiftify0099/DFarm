@@ -67,6 +67,7 @@ export const MIGRATION_MANIFEST = [
     { version: '057', filename: '057_provisional_approval_and_reporting_indexes.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Provisional customer approval linkage, encrypted bank/face reconciliation flags, and customer participation / dashboard filter indexes' },
     { version: '058', filename: '058_dairy_measurement_and_shift_config.sql', target: MigrationTarget.SHARED, description: 'Versioned dairy-wise measurement, rate-matching axes, and shift boundary configurations' },
     { version: '059', filename: '059_rates_collections_billing_payout_pnl.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-axis rate cells, nullable SNF for Fat-only dairies, bill payment state, durable bank file content, payout bill linkage, and dairy operating expenses' },
+    { version: '060', filename: '060_payment_bill_allocations_and_bank_export_statuses.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-bill payment allocations table, org-scoped payout idempotency index, and FILE_READY/FILE_EXPORTED bank export states' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

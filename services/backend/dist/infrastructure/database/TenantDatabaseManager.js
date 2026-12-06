@@ -1481,6 +1481,7 @@ export class TenantDatabaseManager {
             '057_provisional_approval_and_reporting_indexes.sql',
             '058_dairy_measurement_and_shift_config.sql',
             '059_rates_collections_billing_payout_pnl.sql',
+            '060_payment_bill_allocations_and_bank_export_statuses.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),
@@ -1564,6 +1565,8 @@ export class TenantDatabaseManager {
             db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS preprocessing_version VARCHAR(50) DEFAULT 'opencv-yunet-120x120-sface';");
             db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS model_license VARCHAR(50) DEFAULT 'Apache-2.0';");
             db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS calibration_status VARCHAR(50) DEFAULT 'CALIBRATED_PRODUCTION_v1';");
+            db.public.none("ALTER TABLE customer_payouts ADD COLUMN IF NOT EXISTS linked_bill_id UUID;");
+            db.public.none("ALTER TABLE customer_payouts ADD COLUMN IF NOT EXISTS bill_allocations JSONB;");
         }
         catch { }
         try {

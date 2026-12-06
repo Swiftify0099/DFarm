@@ -1004,13 +1004,26 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
         );
         if (existingSaleRes.rows.length > 0) {
           const existing = existingSaleRes.rows[0];
-          const purchaseDate = existing.created_at ? new Date(existing.created_at).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
           const replayMode =
             existing.payment_mode === 'CREDIT' || existing.payment_mode === 'LEDGER_DEBIT'
               ? 'LEDGER_DEBIT'
               : existing.payment_channel === 'ONLINE' || existing.payment_mode === 'ONLINE'
               ? 'ONLINE'
               : 'CASH';
+          const existingQty = Number(existing.quantity || qty);
+          if (
+            String(existing.customer_id) !== customerId ||
+            String(existing.product_id || productId) !== productId ||
+            Math.abs(existingQty - qty) > 0.0001 ||
+            replayMode !== paymentChannel
+          ) {
+            return {
+              ok: false,
+              errorStatus: 409,
+              error: 'IDEMPOTENCY_PAYLOAD_MISMATCH: Idempotency key was already used for a different feed sale.',
+            } as const;
+          }
+          const purchaseDate = existing.created_at ? new Date(existing.created_at).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
           return {
             ok: true,
             isReplay: true,

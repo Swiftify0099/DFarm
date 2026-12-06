@@ -95,14 +95,23 @@ export const Dashboard: React.FC = () => {
   const {
     data: metrics,
     isError: isMetricsError,
+    error: metricsError,
     refetch: refetchMetrics,
     dataUpdatedAt,
   } = useQuery({
     queryKey: ['dairyAdminMetrics', user?.dairyId, filterParams],
     queryFn: () => api.dairyAdmin.getMetrics(filterParams),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 15000,
+    staleTime: 15000,
+    refetchInterval: (query) => {
+      if (isLive) return false
+      const err: any = query.state.error
+      if (err?.status === 429) return false
+      return 30000
+    },
   })
+  const isRateLimited429 = Number((metricsError as any)?.status) === 429
+  const retryAfterSec = (metricsError as any)?.retryAfterSeconds
 
   // 2. Centre-Wise Live Metrics
   const {
@@ -111,7 +120,8 @@ export const Dashboard: React.FC = () => {
     queryKey: ['dairyAdminCentersMetrics', user?.dairyId, filterParams],
     queryFn: () => api.dairyAdmin.getCentersMetrics(filterParams),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 15000,
+    staleTime: 15000,
+    refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
 
   // 3. Live Collection Activity Feed
@@ -126,7 +136,8 @@ export const Dashboard: React.FC = () => {
         limit: 25,
       }),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 15000,
+    staleTime: 15000,
+    refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
 
   // 4. Session Monitoring
@@ -142,7 +153,8 @@ export const Dashboard: React.FC = () => {
         shift: selectedShift,
       }),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 15000,
+    staleTime: 15000,
+    refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
 
   // 5. Customer Delivery Participation (PostgreSQL DISTINCT farmer tracking)
@@ -154,7 +166,8 @@ export const Dashboard: React.FC = () => {
         includeCustomers: showParticipationTable,
       }),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 30000,
+    staleTime: 30000,
+    refetchInterval: isLive || isRateLimited429 ? false : 60000,
   })
 
   // General dashboard summary (unified with same center/date/shift filters)
@@ -162,7 +175,8 @@ export const Dashboard: React.FC = () => {
     queryKey: ['dashboardSummary', user?.dairyId],
     queryFn: () => api.dashboard.getSummary(),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: 30000,
+    staleTime: 30000,
+    refetchInterval: isRateLimited429 ? false : 60000,
   })
 
   // 6. Date-wise Milk Collection Trends Graph Data
@@ -175,7 +189,8 @@ export const Dashboard: React.FC = () => {
         centerId: selectedCenterId,
       }),
     enabled: Boolean(user?.dairyId),
-    refetchInterval: isLive ? false : 30000,
+    staleTime: 30000,
+    refetchInterval: isLive || isRateLimited429 ? false : 60000,
   })
   const collectionTrends = collectionTrendsRes?.data || []
 
@@ -419,7 +434,7 @@ export const Dashboard: React.FC = () => {
                 ) : (
                   <>
                     <span className="h-2 w-2 rounded-full bg-stone-400"></span>
-                    <span className="text-stone-600">POLLING (15s FALLBACK)</span>
+                    <span className="text-stone-600">POLLING (30s FALLBACK)</span>
                   </>
                 )}
               </div>
@@ -575,9 +590,13 @@ export const Dashboard: React.FC = () => {
       {/* Error state */}
       {isMetricsError && (
         <ClayAlert
-          type="danger"
-          title="Failed to Load Authoritative Metrics"
-          message="Could not retrieve real-time metrics from PostgreSQL. Fallback polling will retry automatically."
+          type={isRateLimited429 ? 'warning' : 'danger'}
+          title={isRateLimited429 ? 'Metrics Temporarily Rate-Limited (HTTP 429)' : 'Failed to Load Authoritative Metrics'}
+          message={
+            isRateLimited429
+              ? `Too many metrics refresh requests were sent${retryAfterSec ? ` — retry in ~${retryAfterSec}s` : ''}. Automatic polling has paused cleanly${metrics ? '; last fetched metrics remain displayed' : ''}.`
+              : 'Could not retrieve real-time metrics from PostgreSQL. Click Refresh to retry.'
+          }
         />
       )}
 

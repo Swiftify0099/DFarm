@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import type { SuperAdminUser, SuperAdminSession, PlatformPermission } from '@/types'
-import { apiClient } from '@/api/client'
+import { apiClient, SUPER_ADMIN_AUTH_EXPIRED_EVENT } from '@/api/client'
 
 interface AuthContextType {
   user: SuperAdminUser | null
@@ -36,6 +36,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     checkSession()
   }, [checkSession])
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      setSession(null)
+    }
+    window.addEventListener(SUPER_ADMIN_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    return () => {
+      window.removeEventListener(SUPER_ADMIN_AUTH_EXPIRED_EVENT, handleAuthExpired)
+    }
+  }, [])
 
   // Periodic expiration checker
   useEffect(() => {

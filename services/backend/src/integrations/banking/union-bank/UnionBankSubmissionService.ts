@@ -221,7 +221,7 @@ export class UnionBankSubmissionService {
           );
         }
 
-        if (['SUBMITTED_TO_BANK', 'ACKNOWLEDGED', 'PROCESSING', 'COMPLETED'].includes(sub.status)) {
+        if (['FILE_READY', 'FILE_EXPORTED', 'SUBMITTED_TO_BANK', 'ACKNOWLEDGED', 'PROCESSING', 'COMPLETED'].includes(sub.status)) {
           let replayFileContent: string | undefined = sub.file_content || undefined;
           if (!replayFileContent) {
             try {
@@ -401,8 +401,8 @@ export class UnionBankSubmissionService {
       const submissionId = crypto.randomUUID();
       const submissionRef = `UBI-SUB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const isHostToHost = submissionType === 'HOST_TO_HOST_API';
-      const initialSubmissionStatus = isHostToHost ? 'GENERATED' : 'SUBMITTED_TO_BANK';
-      const initialBatchStatus = isHostToHost ? 'PROCESSING' : 'SUBMITTED_TO_BANK';
+      const initialSubmissionStatus = isHostToHost ? 'GENERATED' : 'FILE_READY';
+      const initialBatchStatus = isHostToHost ? 'PROCESSING' : 'FILE_EXPORTED';
 
       try {
         await client.query(
@@ -477,35 +477,49 @@ export class UnionBankSubmissionService {
 
       await client.query(
         `UPDATE payment_batch_items
-         SET status = 'SUBMITTED_TO_BANK',
+         SET status = $1,
              updated_at = NOW()
-         WHERE batch_id = $1;`,
-        [batchId]
+         WHERE batch_id = $2;`,
+        [isHostToHost ? 'SUBMITTED_TO_BANK' : 'FILE_EXPORTED', batchId]
       );
 
-      // Keep customer_payouts in SUBMITTED (never pre-mark SETTLED/PAID!)
-      await client.query(
-        `UPDATE customer_payouts
-         SET status = 'SUBMITTED',
-             submitted_at = NOW(),
-             updated_at = NOW()
-         WHERE batch_id = $1
-           AND organization_id = $2;`,
-        [batchId, organizationId]
-      );
+      // Keep customer_payouts in APPROVED on manual file export (never pre-mark SUBMITTED_TO_BANK or SETTLED!)
+      if (isHostToHost) {
+        await client.query(
+          `UPDATE customer_payouts
+           SET status = 'SUBMITTED',
+               submitted_at = NOW(),
+               updated_at = NOW()
+           WHERE batch_id = $1
+             AND organization_id = $2;`,
+          [batchId, organizationId]
+        );
+      }
 
       if (!isHostToHost) {
         await client.query(
           `INSERT INTO payment_approvals (
              organization_id, entity_type, entity_id, approver_id, action, comments
-           ) VALUES ($1, 'BATCH', $2, $3, 'SUBMITTED', $4);`,
+           ) VALUES ($1, 'BATCH', $2, $3, 'EXPORTED', $4);`,
           [
             organizationId,
             batchId,
             auth.userId,
-            `Generated & exported Union Bank bulk file (${fileFormat}) for debit ${debitAccountMask}. Ref: ${submissionRef}`,
+            `Exported Union Bank bulk file (${fileFormat}) for debit ${debitAccountMask} (file ready; awaiting manual bank portal upload). Ref: ${submissionRef}`,
           ]
-        );
+        ).catch(async () => {
+          await client.query(
+            `INSERT INTO payment_approvals (
+               organization_id, entity_type, entity_id, approver_id, action, comments
+             ) VALUES ($1, 'BATCH', $2, $3, 'SUBMITTED', $4);`,
+            [
+              organizationId,
+              batchId,
+              auth.userId,
+              `Exported Union Bank bulk file (${fileFormat}) for debit ${debitAccountMask} (FILE_EXPORTED; not yet submitted to bank). Ref: ${submissionRef}`,
+            ]
+          );
+        });
 
         logger.info(
           {

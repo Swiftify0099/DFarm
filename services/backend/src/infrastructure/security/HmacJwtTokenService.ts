@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { ITokenService } from '../../application/ports/index.js';
 import { UnauthorizedError } from '../../domain/errors/index.js';
-import { validateKeyEntropyAndByteLength } from '../../config/env.js';
+import { config, validateKeyEntropyAndByteLength } from '../../config/env.js';
 
 export interface TokenClaims {
   userId: string;
@@ -22,20 +22,30 @@ export interface TokenClaims {
 }
 
 export class HmacJwtTokenService implements ITokenService {
-  private readonly secret: string;
+  private readonly explicitSecret?: string;
 
   constructor(secret?: string) {
+    this.explicitSecret = secret;
+    // Validate production secret eagerly at construction time
+    this.getSecret();
+  }
+
+  private getSecret(): string {
+    if (this.explicitSecret) {
+      return this.explicitSecret;
+    }
     const resolved =
-      secret ||
       process.env['JWT_SECRET'] ||
+      config.JWT_SECRET ||
       'super-secret-jwt-token-with-at-least-32-characters-long';
-    if (process.env['NODE_ENV'] === 'production' && !secret) {
+    const isProd = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
+    if (isProd) {
       if (!process.env['JWT_SECRET'] || resolved === 'super-secret-jwt-token-with-at-least-32-characters-long') {
         throw new Error('CRITICAL: Production JWT_SECRET must be explicitly configured.');
       }
       validateKeyEntropyAndByteLength(resolved, 'JWT_SECRET');
     }
-    this.secret = resolved;
+    return resolved;
   }
 
   public signToken(
@@ -71,7 +81,7 @@ export class HmacJwtTokenService implements ITokenService {
     const payloadB64 = Buffer.from(JSON.stringify(claims)).toString('base64url');
 
     const signature = crypto
-      .createHmac('sha256', this.secret)
+      .createHmac('sha256', this.getSecret())
       .update(`${headerB64}.${payloadB64}`)
       .digest('base64url');
 
@@ -123,7 +133,7 @@ export class HmacJwtTokenService implements ITokenService {
     }
 
     const expectedSignature = crypto
-      .createHmac('sha256', this.secret)
+      .createHmac('sha256', this.getSecret())
       .update(`${headerB64}.${payloadB64}`)
       .digest('base64url');
 

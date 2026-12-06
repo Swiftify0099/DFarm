@@ -183,7 +183,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     queryKey: ['pendingRegistrations', user?.dairyId],
     queryFn: () => api.customers.getPending(),
     enabled: isAuthenticated && Boolean(user?.dairyId),
-    refetchInterval: 10000,
+    staleTime: 30000,
+    refetchInterval: 45000,
   })
 
   const pendingCount = useMemo(

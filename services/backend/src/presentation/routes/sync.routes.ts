@@ -60,7 +60,7 @@ const handleBulkSync = async (req: Request, res: Response, next: NextFunction): 
     const authenticatedDeviceId = req.user?.deviceId;
     const requestId = (req.headers['x-request-id'] as string) || `req-${Date.now().toString(36)}`;
 
-    const { batchId, schemaVersion, deviceId, transactions } = req.body;
+    const { batchId, schemaVersion, deviceId, offlineAuthorizationToken, transactions } = req.body;
 
     if (!Array.isArray(transactions)) {
       res.status(400).json({ success: false, error: 'Invalid batch: transactions must be an array' });
@@ -77,6 +77,7 @@ const handleBulkSync = async (req: Request, res: Response, next: NextFunction): 
         batchId: batchId || `batch-${Date.now().toString(36)}`,
         schemaVersion: schemaVersion || 1,
         deviceId: deviceId || 'KIOSK_MAIN',
+        offlineAuthorizationToken,
         transactions,
       },
     });

@@ -21,14 +21,16 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
     queryKey: ['notifications', user?.dairyId],
     queryFn: () => api.notifications.getAll(),
     enabled,
-    refetchInterval: 15000,
+    staleTime: 30000,
+    refetchInterval: 60000,
   })
 
   const { data: devices = [] } = useQuery({
     queryKey: ['devices', user?.dairyId],
     queryFn: () => api.devices.getAll(),
     enabled,
-    refetchInterval: 15000,
+    staleTime: 30000,
+    refetchInterval: 60000,
   })
 
   const unreadCount = useMemo(

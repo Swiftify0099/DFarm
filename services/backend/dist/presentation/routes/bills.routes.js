@@ -330,6 +330,13 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
             const collRow = collRes.rows[0] || {};
             const totalWeight = Number(collRow.total_weight || 0);
             const grossMilkPaise = Math.round((Number(collRow.total_amount || 0) + Number.EPSILON) * 100);
+            // Opening balance carried from before periodStart
+            const opBalRes = await tx.query(`SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0.00) AS opening_balance
+         FROM ledger_transactions
+         WHERE customer_id = $1
+           AND organization_id = $2
+           AND created_at::date < $3::date;`, [resolvedTenantCustomerId, organizationId, effectiveStart]);
+            const openingBalancePaise = Math.round((Number(opBalRes.rows[0]?.opening_balance || 0) + Number.EPSILON) * 100);
             // Sum period debits, credits & settled payouts from immutable ledger_transactions
             const ledgerPeriodRes = await tx.query(`SELECT
            COALESCE(SUM(CASE WHEN transaction_type = 'FEED_PURCHASE_DEBIT' THEN amount ELSE 0 END), 0) AS feed_debits,
@@ -351,12 +358,13 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
             const settledPayoutsPaise = Math.round((Number(lp.settled_payouts || 0) + Number.EPSILON) * 100);
             const totalCreditsPaise = grossMilkPaise + otherCreditsPaise;
             const totalDebitsPaise = feedDebitPaise + advanceDebitPaise + deductionDebitPaise + otherDebitPaise;
-            const closingBalancePaise = totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
+            const closingBalancePaise = openingBalancePaise + totalCreditsPaise - totalDebitsPaise - settledPayoutsPaise;
             const netPayablePaise = Math.max(0, closingBalancePaise);
             const initialPaymentStatus = netPayablePaise <= 0 ? 'PAID' : 'UNPAID';
             const billRes = await tx.query(`INSERT INTO monthly_bills (
           billing_period_id, customer_id, center_id, organization_id, bill_number, bill_status,
           payment_status, amount_paid, remaining_payable,
+          opening_balance,
           total_cow_milk_weight, total_cow_milk_amount, cow_collections_count,
           total_buffalo_milk_weight, total_buffalo_milk_amount, buffalo_collections_count,
           total_milk_collections_count, total_milk_weight, gross_milk_amount,
@@ -367,6 +375,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
          ) VALUES (
           $1, $2, $3, $4, $5, 'GENERATED',
           $6, 0, $7,
+          $29,
           $8, $9, $10,
           $11, $12, $13,
           $14, $15, $16,
@@ -403,6 +412,7 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
                 netPayablePaise / 100,
                 closingBalancePaise < 0,
                 req.user?.userId || null,
+                openingBalancePaise / 100,
             ]);
             const createdBillId = billRes.rows[0].id;
             // Populate date-wise itemized milk collection statements
