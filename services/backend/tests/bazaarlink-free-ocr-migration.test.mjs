@@ -7,6 +7,7 @@ const {
   resolveVisionOcrConfig,
   validateVisionOcrConfig,
   sanitizeUpstreamErrorText,
+  normalizeVisionOcrPayload,
   isBazaarLinkBaseUrl,
   isBazaarLinkApiKey,
   shouldRenderPdfToImages,
@@ -777,6 +778,415 @@ describe('DFarm BazaarLink Free-Tier Vision OCR & Server-Side PDF-to-Image Migra
       assert.equal(res429.body.error.details.retryAfter, '45');
       assert.equal(JSON.stringify(res429.body).includes(secretRouteKey), false);
       assert.equal(hits429, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('16. Regression: normalizes singleton array wrapper, preserves COW + FAT_ONLY over JPEG data URI in streaming & non-streaming modes, and rejects malformed arrays with safe diagnostics', async () => {
+    const jpegRawBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+    const jpegBase64 = jpegRawBytes.toString('base64');
+    const jpegDataUri = `data:image/jpeg;base64,${jpegBase64}`;
+    const secretKey = 'sk-bl-regression-secret-key-9911';
+
+    const canonicalFatOnlyPayload = {
+      milkCategory: 'COW',
+      axesMode: 'FAT_ONLY',
+      warnings: [],
+      rows: [
+        { fat: 3.5, snf: null, degree: null, ratePerLiter: 41.5, confidence: 0.95, rawText: null },
+        { fat: 4.0, snf: null, degree: null, ratePerLiter: null, confidence: 0.35, rawText: 'smudged' },
+        { fat: null, snf: null, degree: null, ratePerLiter: 44.0, confidence: 0.4, rawText: '?' },
+      ],
+    };
+
+    // Direct helper sanity checks
+    const normObj = normalizeVisionOcrPayload(canonicalFatOnlyPayload, 'qwen/qwen3.7-flash');
+    assert.equal(normObj.diagnostics.expectedRootType, 'object');
+    assert.equal(normObj.diagnostics.actualRootType, 'object');
+    assert.equal(normObj.diagnostics.singletonArrayUnwrapped, false);
+    assert.equal(normObj.diagnostics.modelId, 'qwen/qwen3.7-flash');
+
+    const normSingleton = normalizeVisionOcrPayload([canonicalFatOnlyPayload], 'qwen/qwen3.7-flash');
+    assert.equal(normSingleton.diagnostics.expectedRootType, 'object');
+    assert.equal(normSingleton.diagnostics.actualRootType, 'array');
+    assert.equal(normSingleton.diagnostics.arrayLength, 1);
+    assert.equal(normSingleton.diagnostics.singletonArrayUnwrapped, true);
+
+    // 1. Canonical object (non-streaming) + prompt verification + JPEG forwarding
+    const capturedNonStream = [];
+    const nonStreamService = new VisionOcrService({
+      fetchImpl: async (url, init) => {
+        capturedNonStream.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ message: { content: JSON.stringify(canonicalFatOnlyPayload) } }],
+          }),
+        };
+      },
+    });
+
+    const nonStreamRes = await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+        VISION_OCR_API_KEY: secretKey,
+        VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+      },
+      () =>
+        nonStreamService.extractRateMatrix({
+          fileBase64: jpegDataUri,
+          fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+          milkCategoryHint: 'COW',
+          mimeType: 'image/jpeg',
+          targetAxesMode: 'FAT_ONLY',
+        })
+    );
+
+    assert.equal(capturedNonStream.length, 1);
+    assert.equal(capturedNonStream[0].headers['X-Free-Fallback'], 'false');
+    assert.equal(capturedNonStream[0].body.response_format.type, 'json_schema');
+    assert.equal(capturedNonStream[0].body.response_format.json_schema.strict, true);
+    const sentPrompt = capturedNonStream[0].body.messages[1].content[0].text;
+    assert.match(sentPrompt, /Return exactly one JSON object/i);
+    assert.match(sentPrompt, /Never return a top-level JSON array/i);
+    assert.match(sentPrompt, /Never wrap the response in Markdown/i);
+    assert.match(sentPrompt, /milkCategory, axesMode, warnings, rows/i);
+    assert.match(sentPrompt, /Canonical JSON example:/i);
+    assert.equal(capturedNonStream[0].body.messages[1].content[1].type, 'image_url');
+    assert.equal(capturedNonStream[0].body.messages[1].content[1].image_url.url, jpegDataUri);
+
+    assert.equal(nonStreamRes.milkCategory, 'COW');
+    assert.equal(nonStreamRes.axesMode, 'FAT_ONLY');
+    assert.equal(nonStreamRes.cells.length, 3);
+    assert.equal(nonStreamRes.cells[0].fatPercentage, 3.5);
+    assert.equal(nonStreamRes.cells[0].snfPercentage, null);
+    assert.equal(nonStreamRes.cells[0].degreePercentage, null);
+    assert.equal(nonStreamRes.cells[0].ratePerUnit, 41.5);
+    assert.equal(nonStreamRes.cells[0].confidence, 0.95);
+    assert.equal(nonStreamRes.cells[0].status, 'VALID');
+    assert.equal(nonStreamRes.cells[1].status, 'MISSING');
+    assert.equal(nonStreamRes.cells[1].confidence, 0.35);
+    assert.equal(nonStreamRes.cells[2].status, 'INVALID');
+    assert.equal(nonStreamRes.cells[2].confidence, 0.4);
+
+    // 2. Actual failing singleton-array shape over SSE streaming (including Markdown fence + model drift guard)
+    const singletonArrayJson =
+      '```json\n' +
+      JSON.stringify([
+        {
+          milkCategory: 'BUFFALO', // Even if model drifts, requested COW must be preserved
+          axesMode: 'FAT_SNF', // Even if model drifts, requested FAT_ONLY must be preserved
+          warnings: [],
+          rows: [
+            { fat: 3.5, snf: 8.5, degree: 28, ratePerLiter: 41.5, confidence: 0.95, rawText: null },
+            { fat: 4.0, snf: null, degree: null, ratePerLiter: null, confidence: 0.5, rawText: 'unreadable' },
+          ],
+        },
+      ]) +
+      '\n```';
+    const mid = Math.floor(singletonArrayJson.length / 2);
+
+    const sseSingletonService = new VisionOcrService({
+      fetchImpl: async () => {
+        const encoder = new TextEncoder();
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  model: 'qwen/qwen3.7-flash',
+                  choices: [{ delta: { content: singletonArrayJson.slice(0, mid) } }],
+                })}\n\n`
+              )
+            );
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  model: 'qwen/qwen3.7-flash',
+                  choices: [{ delta: { content: singletonArrayJson.slice(mid) } }],
+                })}\n\n`
+              )
+            );
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+          body,
+        };
+      },
+    });
+
+    const sseRes = await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+        VISION_OCR_API_KEY: secretKey,
+        VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+      },
+      () =>
+        sseSingletonService.extractRateMatrix({
+          fileBase64: jpegDataUri,
+          fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+          milkCategoryHint: 'COW',
+          mimeType: 'image/jpeg',
+          targetAxesMode: 'FAT_ONLY',
+        })
+    );
+
+    assert.equal(sseRes.milkCategory, 'COW');
+    assert.equal(sseRes.axesMode, 'FAT_ONLY');
+    assert.equal(sseRes.cells.length, 2);
+    assert.equal(sseRes.cells[0].fatPercentage, 3.5);
+    assert.equal(sseRes.cells[0].snfPercentage, null);
+    assert.equal(sseRes.cells[0].degreePercentage, null);
+    assert.equal(sseRes.cells[0].ratePerUnit, 41.5);
+    assert.equal(sseRes.cells[0].status, 'VALID');
+    assert.equal(sseRes.cells[1].status, 'MISSING');
+    assert.equal(sseRes.cells[1].confidence, 0.5);
+
+    // 3. Reject multiple payload objects, empty array, nested array, and invalid object inside singleton array
+    const rejectionCases = [
+      {
+        label: 'multiple payload objects',
+        rawContent: JSON.stringify([canonicalFatOnlyPayload, canonicalFatOnlyPayload]),
+        expectedLength: 2,
+        expectedUnwrapped: false,
+      },
+      {
+        label: 'empty array',
+        rawContent: JSON.stringify([]),
+        expectedLength: 0,
+        expectedUnwrapped: false,
+      },
+      {
+        label: 'nested array',
+        rawContent: JSON.stringify([[canonicalFatOnlyPayload]]),
+        expectedLength: 1,
+        expectedUnwrapped: false,
+      },
+      {
+        label: 'invalid empty rows object inside singleton array',
+        rawContent: JSON.stringify([{ milkCategory: 'COW', axesMode: 'FAT_ONLY', warnings: [], rows: [] }]),
+        expectedLength: 1,
+        expectedUnwrapped: true,
+      },
+      {
+        label: 'invalid row field type inside singleton array',
+        rawContent: JSON.stringify([
+          {
+            milkCategory: 'COW',
+            axesMode: 'FAT_ONLY',
+            warnings: [],
+            rows: [{ fat: 'not-a-number', snf: null, degree: null, ratePerLiter: 41.5 }],
+          },
+        ]),
+        expectedLength: 1,
+        expectedUnwrapped: true,
+      },
+    ];
+
+    for (const tc of rejectionCases) {
+      const rejectService = new VisionOcrService({
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ message: { content: tc.rawContent } }],
+          }),
+        }),
+      });
+
+      await assert.rejects(
+        () =>
+          withEnv(
+            {
+              VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+              VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+              VISION_OCR_API_KEY: secretKey,
+              VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+            },
+            () =>
+              rejectService.extractRateMatrix({
+                fileBase64: jpegDataUri,
+                fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+                milkCategoryHint: 'COW',
+                mimeType: 'image/jpeg',
+                targetAxesMode: 'FAT_ONLY',
+              })
+          ),
+        (err) => {
+          assert.equal(err.code, 'VISION_OCR_SCHEMA_MISMATCH', `Failed code for ${tc.label}`);
+          assert.equal(err.statusCode, 502, `Failed statusCode for ${tc.label}`);
+          assert.equal(err.details?.expectedRootType, 'object', `Failed expectedRootType for ${tc.label}`);
+          assert.equal(err.details?.actualRootType, 'array', `Failed actualRootType for ${tc.label}`);
+          assert.equal(err.details?.arrayLength, tc.expectedLength, `Failed arrayLength for ${tc.label}`);
+          assert.equal(
+            err.details?.singletonArrayUnwrapped,
+            tc.expectedUnwrapped,
+            `Failed singletonArrayUnwrapped for ${tc.label}`
+          );
+          assert.equal(err.details?.modelId, 'qwen/qwen3.7-flash', `Failed modelId for ${tc.label}`);
+          const serialized = JSON.stringify({ message: err.message, details: err.details });
+          assert.equal(serialized.includes(secretKey), false, `API key leaked in ${tc.label}`);
+          assert.equal(serialized.includes(jpegBase64), false, `Raw Base64 leaked in ${tc.label}`);
+          assert.equal(serialized.includes(tc.rawContent), false, `Full provider response leaked in ${tc.label}`);
+          return true;
+        }
+      );
+    }
+
+    // 4. End-to-end Route test: JPEG Base64 + COW + FAT_ONLY + singleton array SSE + preview-only DB check + multi-array 502
+    const originalFetch = globalThis.fetch;
+    try {
+      const beforeCharts = await tenant.tenantDb.query(
+        `SELECT COUNT(*)::int AS cnt FROM rate_charts WHERE organization_id = $1;`,
+        [tenant.orgId]
+      );
+      const beforeVersions = await tenant.tenantDb.query(
+        `SELECT COUNT(*)::int AS cnt FROM rate_chart_versions rcv JOIN rate_charts rc ON rc.id = rcv.rate_chart_id WHERE rc.organization_id = $1;`,
+        [tenant.orgId]
+      );
+
+      const routeSingletonPayload = JSON.stringify([
+        {
+          milkCategory: 'COW',
+          axesMode: 'FAT_ONLY',
+          warnings: [],
+          rows: [
+            { fat: 3.5, snf: null, degree: null, ratePerLiter: 41.5, confidence: 0.95, rawText: null },
+          ],
+        },
+      ]);
+
+      let capturedRouteBody = null;
+      globalThis.fetch = async (_url, init) => {
+        capturedRouteBody = JSON.parse(init.body);
+        const encoder = new TextEncoder();
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  model: 'qwen/qwen3.7-flash',
+                  choices: [{ delta: { content: routeSingletonPayload } }],
+                })}\n\n`
+              )
+            );
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream' }),
+          body,
+        };
+      };
+
+      const routeOkRes = await withEnv(
+        {
+          VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+          VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+          VISION_OCR_API_KEY: secretKey,
+          VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: jpegDataUri,
+              fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+              milkCategory: 'COW',
+              mimeType: 'image/jpeg',
+              targetAxesMode: 'FAT_ONLY',
+            })
+      );
+
+      assert.equal(routeOkRes.status, 200);
+      assert.equal(routeOkRes.body.success, true);
+      assert.equal(routeOkRes.body.data.milkCategory, 'COW');
+      assert.equal(routeOkRes.body.data.axesMode, 'FAT_ONLY');
+      assert.equal(routeOkRes.body.data.requiresAdminReview, true);
+      assert.equal(routeOkRes.body.data.autoPublished, false);
+      assert.equal(routeOkRes.body.data.cells.length, 1);
+      assert.equal(routeOkRes.body.data.cells[0].fatPercentage, 3.5);
+      assert.equal(routeOkRes.body.data.cells[0].snfPercentage, null);
+      assert.equal(routeOkRes.body.data.cells[0].degreePercentage, null);
+      assert.equal(routeOkRes.body.data.cells[0].ratePerUnit, 41.5);
+      assert.equal(capturedRouteBody.messages[1].content[1].image_url.url, jpegDataUri);
+
+      const afterCharts = await tenant.tenantDb.query(
+        `SELECT COUNT(*)::int AS cnt FROM rate_charts WHERE organization_id = $1;`,
+        [tenant.orgId]
+      );
+      const afterVersions = await tenant.tenantDb.query(
+        `SELECT COUNT(*)::int AS cnt FROM rate_chart_versions rcv JOIN rate_charts rc ON rc.id = rcv.rate_chart_id WHERE rc.organization_id = $1;`,
+        [tenant.orgId]
+      );
+      assert.equal(afterCharts.rows[0].cnt, beforeCharts.rows[0].cnt);
+      assert.equal(afterVersions.rows[0].cnt, beforeVersions.rows[0].cnt);
+
+      // Route rejection check for multi-element array -> 502 VISION_OCR_SCHEMA_MISMATCH without leaks
+      globalThis.fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          model: 'qwen/qwen3.7-flash',
+          choices: [
+            {
+              message: {
+                content: JSON.stringify([canonicalFatOnlyPayload, canonicalFatOnlyPayload]),
+              },
+            },
+          ],
+        }),
+      });
+
+      const routeErrRes = await withEnv(
+        {
+          VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+          VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+          VISION_OCR_API_KEY: secretKey,
+          VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: jpegDataUri,
+              fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+              milkCategory: 'COW',
+              mimeType: 'image/jpeg',
+              targetAxesMode: 'FAT_ONLY',
+            })
+      );
+
+      assert.equal(routeErrRes.status, 502);
+      assert.equal(routeErrRes.body.success, false);
+      assert.equal(routeErrRes.body.error.code, 'VISION_OCR_SCHEMA_MISMATCH');
+      assert.equal(routeErrRes.body.error.details.expectedRootType, 'object');
+      assert.equal(routeErrRes.body.error.details.actualRootType, 'array');
+      assert.equal(routeErrRes.body.error.details.arrayLength, 2);
+      assert.equal(routeErrRes.body.error.details.singletonArrayUnwrapped, false);
+      assert.equal(routeErrRes.body.error.details.modelId, 'qwen/qwen3.7-flash');
+      const errBodyStr = JSON.stringify(routeErrRes.body);
+      assert.equal(errBodyStr.includes(secretKey), false);
+      assert.equal(errBodyStr.includes(jpegBase64), false);
     } finally {
       globalThis.fetch = originalFetch;
     }

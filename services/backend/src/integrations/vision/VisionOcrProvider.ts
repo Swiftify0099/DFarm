@@ -91,6 +91,111 @@ const RawOcrPayloadSchema = z.object({
   rows: z.array(RawOcrRowSchema).min(1, 'Vision model returned no rate table rows'),
 });
 
+export interface VisionOcrSchemaDiagnostics {
+  expectedRootType: 'object';
+  actualRootType: string;
+  arrayLength?: number;
+  singletonArrayUnwrapped: boolean;
+  modelId?: string;
+}
+
+export interface NormalizedVisionOcrPayload {
+  candidate: Record<string, unknown>;
+  diagnostics: VisionOcrSchemaDiagnostics;
+}
+
+function describeJsonRootType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+/**
+ * Normalizes a parsed Vision OCR JSON response into a candidate root object.
+ * Unwraps a singleton top-level array `[payload]` only when it contains a single
+ * non-null object; rejects empty arrays, multi-element arrays, nested arrays,
+ * and non-object roots with safe VISION_OCR_SCHEMA_MISMATCH diagnostics.
+ */
+export function normalizeVisionOcrPayload(
+  parsedRaw: unknown,
+  modelId?: string
+): NormalizedVisionOcrPayload {
+  const safeModelId = sanitizeSafeDiagnosticField(modelId, 120);
+  const actualRootType = describeJsonRootType(parsedRaw);
+
+  const buildDetails = (
+    extra: Partial<VisionOcrSchemaDiagnostics> & Record<string, unknown> = {}
+  ): Record<string, unknown> => ({
+    expectedRootType: 'object',
+    actualRootType,
+    singletonArrayUnwrapped: false,
+    ...(safeModelId ? { modelId: safeModelId } : {}),
+    ...extra,
+  });
+
+  if (Array.isArray(parsedRaw)) {
+    const arrayLength = parsedRaw.length;
+    if (arrayLength === 0) {
+      throw new AppError(
+        'Vision OCR payload violated structured schema: expected object, received empty array (length 0).',
+        502,
+        'VISION_OCR_SCHEMA_MISMATCH',
+        buildDetails({ arrayLength })
+      );
+    }
+
+    if (arrayLength > 1) {
+      throw new AppError(
+        `Vision OCR payload violated structured schema: expected single object, received top-level array of length ${arrayLength}. Multiple payload objects cannot be silently merged or truncated.`,
+        502,
+        'VISION_OCR_SCHEMA_MISMATCH',
+        buildDetails({ arrayLength })
+      );
+    }
+
+    const inner = parsedRaw[0];
+    const innerType = describeJsonRootType(inner);
+    if (inner === null || typeof inner !== 'object' || Array.isArray(inner)) {
+      throw new AppError(
+        `Vision OCR payload violated structured schema: expected object inside singleton array, received ${innerType}.`,
+        502,
+        'VISION_OCR_SCHEMA_MISMATCH',
+        buildDetails({ arrayLength, elementType: innerType })
+      );
+    }
+
+    return {
+      candidate: inner as Record<string, unknown>,
+      diagnostics: {
+        expectedRootType: 'object',
+        actualRootType,
+        arrayLength,
+        singletonArrayUnwrapped: true,
+        ...(safeModelId ? { modelId: safeModelId } : {}),
+      },
+    };
+  }
+
+  if (parsedRaw === null || typeof parsedRaw !== 'object') {
+    throw new AppError(
+      `Vision OCR payload violated structured schema: expected object, received ${actualRootType}.`,
+      502,
+      'VISION_OCR_SCHEMA_MISMATCH',
+      buildDetails()
+    );
+  }
+
+  return {
+    candidate: parsedRaw as Record<string, unknown>,
+    diagnostics: {
+      expectedRootType: 'object',
+      actualRootType,
+      singletonArrayUnwrapped: false,
+      ...(safeModelId ? { modelId: safeModelId } : {}),
+    },
+  };
+}
+
 const SUPPORTED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
@@ -654,7 +759,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
         {
           role: 'system',
           content:
-            'You are a deterministic dairy rate chart digitization extractor. Return ONLY strict JSON matching the schema. Never invent, interpolate, or smooth missing cells—set unreadable cells to null with low confidence and record a warning.',
+            'You are a deterministic dairy rate chart digitization extractor. Return ONLY exactly one top-level JSON object matching the schema. Never return a top-level JSON array and never wrap the response in Markdown. Never invent, interpolate, or smooth missing values—use null for unreadable values with low confidence and record a warning.',
         },
         {
           role: 'user',
@@ -977,17 +1082,41 @@ export class VisionOcrService {
       ].join('\n');
     }
 
+    const canonicalExample = JSON.stringify({
+      milkCategory,
+      axesMode,
+      warnings: [],
+      rows: [
+        {
+          fat: 3.5,
+          snf: axesMode === 'FAT_ONLY' ? null : 8.5,
+          degree: axesMode === 'FAT_SNF_DEGREE' ? 28 : null,
+          ratePerLiter: 41.5,
+          confidence: 0.95,
+          rawText: null,
+        },
+      ],
+    });
+
     const prompt = [
       `Extract the dairy milk procurement rate table from this ${isPdf ? (imageDataUrls ? 'multi-page PDF (rendered as ordered page images)' : 'PDF') : 'image'} (${mimeType}).`,
       pageCountNote,
       `Target Dairy Configuration: milkCategory=${milkCategory}, axesMode=${axesMode}.`,
+      `Preserve the requested milkCategory ("${milkCategory}") and pricing axesMode ("${axesMode}") in the output.`,
       axesMode === 'FAT_ONLY'
         ? 'Map each row to (fat, ratePerLiter) with snf=null and degree=null.'
         : axesMode === 'FAT_SNF_DEGREE'
           ? 'Map each cell to (fat, snf, degree, ratePerLiter) where degree is CLR lactometer degree.'
           : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.',
-      'Do NOT invent or interpolate missing cells. Set missing/unreadable rates or axis headers to null and include confidence between 0 and 1.',
-      'For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
+      'Output format rules:',
+      '- Return exactly one JSON object.',
+      '- Never return a top-level JSON array.',
+      '- Never wrap the response in Markdown code fences.',
+      '- Include the exact root fields: milkCategory, axesMode, warnings, rows.',
+      '- Every item in rows must contain the exact fields: fat, snf, degree, ratePerLiter, confidence, rawText.',
+      '- Never invent or interpolate missing values; use null for unreadable or missing values and include confidence between 0 and 1.',
+      '- For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
+      `Canonical JSON example: ${canonicalExample}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -1004,7 +1133,10 @@ export class VisionOcrService {
       config,
     });
 
+    const resolvedModelId = providerResp.modelId || config.modelId;
+
     const cleanedJsonText = providerResp.rawContent
+      .trim()
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
@@ -1020,17 +1152,40 @@ export class VisionOcrService {
       );
     }
 
-    const validated = RawOcrPayloadSchema.safeParse(parsedRaw);
+    const { candidate, diagnostics } = normalizeVisionOcrPayload(parsedRaw, resolvedModelId);
+    const validated = RawOcrPayloadSchema.safeParse(candidate);
     if (!validated.success) {
+      const safeIssues = validated.error.issues.map((i) => ({
+        path: i.path.join('.'),
+        code: i.code,
+        message: sanitizeSafeDiagnosticField(i.message, 160) || 'Invalid field',
+      }));
+      const issueSummary = safeIssues
+        .map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
+        .join('; ');
       throw new AppError(
-        `Vision OCR payload violated structured schema: ${validated.error.issues.map((i) => i.message).join('; ')}`,
+        `Vision OCR payload violated structured schema: ${issueSummary}`,
         502,
-        'VISION_OCR_SCHEMA_MISMATCH'
+        'VISION_OCR_SCHEMA_MISMATCH',
+        {
+          ...diagnostics,
+          issues: safeIssues,
+        }
       );
     }
 
     const payload = validated.data;
     const warnings = [...(payload.warnings || [])];
+    if (input.milkCategoryHint && payload.milkCategory && payload.milkCategory !== input.milkCategoryHint) {
+      warnings.push(
+        `Model reported milkCategory=${payload.milkCategory}; preserved requested milkCategory=${input.milkCategoryHint}.`
+      );
+    }
+    if (input.targetAxesMode && payload.axesMode && payload.axesMode !== input.targetAxesMode) {
+      warnings.push(
+        `Model reported axesMode=${payload.axesMode}; preserved requested axesMode=${input.targetAxesMode}.`
+      );
+    }
     const seenKeys = new Map<string, number>();
     const cells: ExtractedRateMatrixCell[] = [];
 
@@ -1149,8 +1304,8 @@ export class VisionOcrService {
 
     return {
       provider: config.provider,
-      modelId: providerResp.modelId || config.modelId,
-      milkCategory: (payload.milkCategory as 'COW' | 'BUFFALO' | null) || milkCategory,
+      modelId: resolvedModelId,
+      milkCategory: input.milkCategoryHint || (payload.milkCategory as 'COW' | 'BUFFALO' | null) || 'COW',
       axesMode,
       warnings,
       cells,
