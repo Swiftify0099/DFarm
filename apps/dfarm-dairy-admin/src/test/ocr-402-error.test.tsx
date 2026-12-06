@@ -117,7 +117,77 @@ describe('Dairy Admin Rate Chart Vision OCR HTTP 402 & Draft-Only Safeguard', ()
     await waitFor(() => {
       expect(screen.getByText(/account credits are exhausted/i)).toBeTruthy()
       expect(screen.getByText(/Add credits in OpenRouter billing/i)).toBeTruthy()
+      expect(screen.queryByText(/Verify the configured model ID/i)).toBeNull()
     })
+  })
+
+  it('displays Retry-After wait hint for in-flight budget 402 without retrying automatically or leaking secrets', async () => {
+    const extractSpy = vi.spyOn(api.rateCharts, 'extractOcr').mockRejectedValue(
+      new ApiError(
+        'Vision OCR provider rejected the request (HTTP 402): in-flight request spending budget is exhausted.',
+        'VISION_OCR_INSUFFICIENT_CREDITS',
+        502,
+        {
+          upstreamStatus: 402,
+          retryAfter: '45',
+          metadata: {
+            reason: 'IN_FLIGHT_BUDGET_EXHAUSTED',
+            limit_source: 'IN_FLIGHT_BUDGET',
+            remedy_hint: 'Wait briefly or add credits before retrying',
+          },
+        },
+      ),
+    )
+
+    const { container } = renderRateChartPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: /C\. Vision OCR Import/i }))
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['fake-png'], 'chart.png', { type: 'image/png' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(screen.getByText(/in-flight request spending budget is exhausted/i)).toBeTruthy()
+      expect(screen.getByText(/Wait briefly or add credits before retrying/i)).toBeTruthy()
+      expect(screen.getByText(/Retry after: 45s\./i)).toBeTruthy()
+    })
+    expect(extractSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('displays free-tier quota limitation message on HTTP 429 VISION_OCR_QUOTA_EXCEEDED without retrying', async () => {
+    const extractSpy = vi.spyOn(api.rateCharts, 'extractOcr').mockRejectedValue(
+      new ApiError(
+        'Vision OCR free-tier quota or rate limit exceeded (HTTP 429). Paid fallback is disabled (X-Free-Fallback: false) so no paid model was used.',
+        'VISION_OCR_QUOTA_EXCEEDED',
+        429,
+        {
+          upstreamStatus: 429,
+          quotaExhausted: true,
+          paidFallbackDisabled: true,
+          retryAfter: '60',
+          metadata: {
+            reason: 'FREE_QUOTA_OR_RATE_LIMIT_EXCEEDED',
+            limit_source: 'FREE_TIER_QUOTA',
+            remedy_hint: 'Free quota exhausted; wait for RPM/daily reset (00:00 UTC) rather than switching to paid routing',
+          },
+        },
+        60,
+      ),
+    )
+
+    const { container } = renderRateChartPage()
+
+    fireEvent.click(await screen.findByRole('button', { name: /C\. Vision OCR Import/i }))
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['fake-png'], 'chart.png', { type: 'image/png' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(screen.getByText(/free-tier quota or rate limit exceeded/i)).toBeTruthy()
+      expect(screen.getByText(/Paid fallback is disabled/i)).toBeTruthy()
+      expect(screen.getByText(/Retry after: 60s\./i)).toBeTruthy()
+    })
+    expect(extractSpy).toHaveBeenCalledTimes(1)
   })
 
   it('keeps valid Vision OCR extraction as un-published draft preview requiring human review', async () => {

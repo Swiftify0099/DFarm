@@ -1,5 +1,6 @@
 import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
+import { type PdfPageRenderer } from './PdfPageRenderer.js';
 export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL';
 export interface VisionOcrProviderConfig {
     provider: VisionProviderType;
@@ -52,6 +53,7 @@ export interface VisionProviderClient {
     readonly name: VisionProviderType;
     extractStructuredTable(params: {
         documentDataUrl: string;
+        imageDataUrls?: string[];
         isPdf: boolean;
         fileName: string;
         prompt: string;
@@ -59,12 +61,17 @@ export interface VisionProviderClient {
     }): Promise<VisionProviderTransportResponse>;
 }
 export declare function isOpenRouterApiKey(apiKey: string): boolean;
+export declare function isBazaarLinkApiKey(apiKey: string): boolean;
 export declare function isDirectOpenAiApiKey(apiKey: string): boolean;
 export declare function parseVisionBaseUrl(apiBaseUrl: string): URL | null;
 export declare function isOpenAiBaseUrl(apiBaseUrl: string): boolean;
 export declare function isOpenRouterBaseUrl(apiBaseUrl: string): boolean;
+export declare function isBazaarLinkBaseUrl(apiBaseUrl: string): boolean;
+export declare function shouldRenderPdfToImages(config: Pick<VisionOcrProviderConfig, 'provider' | 'apiBaseUrl' | 'modelId'>): boolean;
 export declare function sanitizeUpstreamErrorText(rawText: string): string;
 export declare function buildUpstream402InsufficientCreditsError(rawBody: string, retryAfterHeader?: string | null): AppError;
+export declare function parseRetryAfterSecondsValue(retryAfterHeader?: string | null): number | undefined;
+export declare function buildUpstream429QuotaExceededError(rawBody: string, retryAfterHeader?: string | null, reasonOverride?: string): AppError;
 export declare function buildSafeUpstreamHttpErrorMessage(status: number): string;
 export declare function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig;
 export declare function validateVisionOcrConfig(config: VisionOcrProviderConfig): void;
@@ -74,6 +81,7 @@ export declare class OpenAICompatibleVisionClient implements VisionProviderClien
     constructor(provider?: VisionProviderType, fetchImpl?: typeof fetch);
     extractStructuredTable(params: {
         documentDataUrl: string;
+        imageDataUrls?: string[];
         isPdf: boolean;
         fileName: string;
         prompt: string;
@@ -84,12 +92,15 @@ export declare class OpenAICompatibleVisionClient implements VisionProviderClien
 export declare class VisionOcrService {
     private readonly customClient?;
     private readonly customFetch?;
+    private readonly pdfRenderer;
     constructor(options?: {
         client?: VisionProviderClient;
         fetchImpl?: typeof fetch;
+        pdfRenderer?: PdfPageRenderer;
     });
     validateDocumentInput(input: VisionOcrExtractInput, config: VisionOcrProviderConfig): {
         cleanBase64: string;
+        buffer: Buffer;
         mimeType: string;
         isPdf: boolean;
         documentDataUrl: string;

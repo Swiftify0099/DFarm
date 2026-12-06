@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { derivePricingAxesMode, } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
+import { defaultPdfPageRenderer } from './PdfPageRenderer.js';
 const RawOcrRowSchema = z.object({
     fat: z.number().nullable().optional(),
     snf: z.number().nullable().optional(),
@@ -30,9 +31,12 @@ const SUPPORTED_VISION_PROVIDERS = new Set([
 export function isOpenRouterApiKey(apiKey) {
     return /^sk-or-/i.test(String(apiKey || '').trim());
 }
+export function isBazaarLinkApiKey(apiKey) {
+    return /^sk-bl-/i.test(String(apiKey || '').trim());
+}
 export function isDirectOpenAiApiKey(apiKey) {
     const trimmed = String(apiKey || '').trim();
-    return /^sk-(?!or-)/i.test(trimmed);
+    return /^sk-(?!or-|bl-)/i.test(trimmed);
 }
 export function parseVisionBaseUrl(apiBaseUrl) {
     try {
@@ -56,6 +60,19 @@ export function isOpenRouterBaseUrl(apiBaseUrl) {
         return false;
     const host = parsed.hostname.toLowerCase();
     return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+}
+export function isBazaarLinkBaseUrl(apiBaseUrl) {
+    const parsed = parseVisionBaseUrl(apiBaseUrl);
+    if (!parsed)
+        return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'bazaarlink.ai' || host === 'api.bazaarlink.ai' || host.endsWith('.bazaarlink.ai');
+}
+export function shouldRenderPdfToImages(config) {
+    if (isBazaarLinkBaseUrl(config.apiBaseUrl)) {
+        return true;
+    }
+    return config.provider === 'OPENAI_COMPATIBLE' && /qwen/i.test(String(config.modelId || ''));
 }
 export function sanitizeUpstreamErrorText(rawText) {
     if (!rawText)
@@ -120,6 +137,12 @@ export function buildUpstream402InsufficientCreditsError(rawBody, retryAfterHead
         message =
             'Vision OCR provider rejected the request (HTTP 402): the configured API key spending limit has been reached. Increase the key spending limit or configure a funded key.';
     }
+    else if (/\b(?:budget[_-]?cap|credit[_-]?limit)\b/i.test(combinedSignals)) {
+        defaultReason = 'ACCOUNT_BUDGET_CAP_REACHED';
+        defaultLimitSource = 'ACCOUNT_BUDGET';
+        message =
+            'Vision OCR provider rejected the request (HTTP 402): account budget cap or credit limit reached. Paid fallback is disabled for free-tier OCR.';
+    }
     else if (/insufficient[_-]?credits?|account[_-]?credits?|more\s+credits?|credit\s+balance|no\s+credits?|\bcredits?\b/i.test(combinedSignals)) {
         defaultReason = 'ACCOUNT_CREDITS_EXHAUSTED';
         defaultLimitSource = 'ACCOUNT_CREDITS';
@@ -141,6 +164,62 @@ export function buildUpstream402InsufficientCreditsError(rawBody, retryAfterHead
     };
     return new AppError(message, 502, 'VISION_OCR_INSUFFICIENT_CREDITS', details);
 }
+export function parseRetryAfterSecondsValue(retryAfterHeader) {
+    if (!retryAfterHeader)
+        return undefined;
+    const trimmed = String(retryAfterHeader).trim();
+    if (!trimmed)
+        return undefined;
+    if (/^\d+$/.test(trimmed)) {
+        const secs = Number.parseInt(trimmed, 10);
+        return secs > 0 ? secs : 1;
+    }
+    const parsedMs = Date.parse(trimmed);
+    if (!Number.isNaN(parsedMs)) {
+        const diffSec = Math.ceil((parsedMs - Date.now()) / 1000);
+        return diffSec > 0 ? diffSec : 1;
+    }
+    return undefined;
+}
+export function buildUpstream429QuotaExceededError(rawBody, retryAfterHeader, reasonOverride) {
+    let parsed = null;
+    if (rawBody && rawBody.trim()) {
+        try {
+            parsed = JSON.parse(rawBody);
+        }
+        catch {
+            parsed = null;
+        }
+    }
+    const errObj = parsed?.error && typeof parsed.error === 'object'
+        ? parsed.error
+        : parsed && typeof parsed === 'object'
+            ? parsed
+            : {};
+    const upstreamErrorCode = sanitizeSafeDiagnosticField(errObj?.code ?? parsed?.code, 64);
+    const upstreamErrorType = sanitizeSafeDiagnosticField(errObj?.type ?? parsed?.type, 64);
+    const retryAfter = sanitizeSafeDiagnosticField(retryAfterHeader, 64);
+    const retryAfterSeconds = parseRetryAfterSecondsValue(retryAfterHeader);
+    const waitNote = retryAfter
+        ? ` Wait ${/^\d+$/.test(retryAfter) ? `${retryAfter}s` : retryAfter} before trying again.`
+        : ' Wait for the free quota or rate-limit window to reset before trying again.';
+    const message = `Vision OCR free-tier quota or rate limit exceeded (HTTP 429). Paid fallback is disabled (X-Free-Fallback: false) so no paid model was used.${waitNote}`;
+    const details = {
+        upstreamStatus: 429,
+        quotaExhausted: true,
+        paidFallbackDisabled: true,
+        ...(upstreamErrorCode ? { upstreamErrorCode } : {}),
+        ...(upstreamErrorType ? { upstreamErrorType } : {}),
+        ...(retryAfter ? { retryAfter } : {}),
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        metadata: {
+            reason: reasonOverride || upstreamErrorCode || 'FREE_QUOTA_OR_RATE_LIMIT_EXCEEDED',
+            limit_source: 'FREE_TIER_QUOTA',
+            remedy_hint: 'Free quota exhausted; wait for RPM/daily reset (00:00 UTC) rather than switching to paid routing',
+        },
+    };
+    return new AppError(message, 429, 'VISION_OCR_QUOTA_EXCEEDED', details);
+}
 export function buildSafeUpstreamHttpErrorMessage(status) {
     if (status === 401 || status === 403) {
         return `Vision OCR provider authentication failed (HTTP ${status}). Verify backend Vision OCR provider, base URL, and API key configuration.`;
@@ -149,7 +228,7 @@ export function buildSafeUpstreamHttpErrorMessage(status) {
         return 'Vision OCR provider rejected the request due to a payment, available-credit, or spending-limit issue (HTTP 402).';
     }
     if (status === 429) {
-        return 'Vision OCR provider rate limit exceeded (HTTP 429). Please retry shortly.';
+        return 'Vision OCR free-tier quota or rate limit exceeded (HTTP 429). Paid fallback is disabled; wait before retrying.';
     }
     if (status >= 500) {
         return `Vision OCR provider upstream service error (HTTP ${status}). Please try again shortly.`;
@@ -164,7 +243,7 @@ export function resolveVisionOcrConfig(overrides) {
             : '';
     const normalizedProvider = (explicitProvider || 'OPENAI').toUpperCase();
     if (!SUPPORTED_VISION_PROVIDERS.has(normalizedProvider)) {
-        throw new AppError(`Unsupported VISION_OCR_PROVIDER '${explicitProvider}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL. For OpenRouter, set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.`, 503, 'VISION_OCR_INVALID_PROVIDER');
+        throw new AppError(`Unsupported VISION_OCR_PROVIDER '${explicitProvider}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL. For BazaarLink, set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://api.bazaarlink.ai/v1.`, 503, 'VISION_OCR_INVALID_PROVIDER');
     }
     const provider = normalizedProvider;
     const defaultBaseUrl = provider === 'OPENAI' ? 'https://api.openai.com/v1' : '';
@@ -208,7 +287,7 @@ export function validateVisionOcrConfig(config) {
     }
     if (!config.apiBaseUrl) {
         throw new AppError(config.provider === 'OPENAI_COMPATIBLE'
-            ? 'VISION_OCR_BASE_URL is not configured for OPENAI_COMPATIBLE Vision OCR provider (e.g. https://openrouter.ai/api/v1 for OpenRouter).'
+            ? 'VISION_OCR_BASE_URL is not configured for OPENAI_COMPATIBLE Vision OCR provider (e.g. https://api.bazaarlink.ai/v1 for BazaarLink).'
             : 'VISION_OCR_BASE_URL is not configured for the Vision OCR provider.', 503, 'VISION_OCR_NOT_CONFIGURED');
     }
     const parsedUrl = parseVisionBaseUrl(config.apiBaseUrl);
@@ -217,32 +296,45 @@ export function validateVisionOcrConfig(config) {
     }
     const openAiUrl = isOpenAiBaseUrl(config.apiBaseUrl);
     const openRouterUrl = isOpenRouterBaseUrl(config.apiBaseUrl);
+    const bazaarLinkUrl = isBazaarLinkBaseUrl(config.apiBaseUrl);
     if (config.provider === 'OPENAI' && !openAiUrl) {
-        throw new AppError(`Provider mismatch: VISION_OCR_PROVIDER=OPENAI cannot target '${config.apiBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for OpenRouter or other OpenAI-compatible endpoints.`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
+        throw new AppError(`Provider mismatch: VISION_OCR_PROVIDER=OPENAI cannot target '${config.apiBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for BazaarLink, OpenRouter, or other OpenAI-compatible endpoints.`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
     if (config.provider === 'OPENAI_COMPATIBLE' && openAiUrl) {
-        throw new AppError('Provider mismatch: VISION_OCR_PROVIDER=OPENAI_COMPATIBLE cannot target api.openai.com. Use VISION_OCR_PROVIDER=OPENAI for direct OpenAI access, or set VISION_OCR_BASE_URL=https://openrouter.ai/api/v1 for OpenRouter.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
+        throw new AppError('Provider mismatch: VISION_OCR_PROVIDER=OPENAI_COMPATIBLE cannot target api.openai.com. Use VISION_OCR_PROVIDER=OPENAI for direct OpenAI access, or set VISION_OCR_BASE_URL=https://api.bazaarlink.ai/v1 for BazaarLink.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
-    if (config.provider === 'QWEN_VL' && (openAiUrl || openRouterUrl)) {
+    if (config.provider === 'QWEN_VL' && (openAiUrl || openRouterUrl || bazaarLinkUrl)) {
         throw new AppError(`Provider mismatch: VISION_OCR_PROVIDER=QWEN_VL is for self-hosted Qwen VL endpoints and cannot target '${config.apiBaseUrl}'.`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
-    // Never send an OpenRouter credential to api.openai.com or OPENAI provider
-    if (isOpenRouterApiKey(config.apiKey) && (config.provider === 'OPENAI' || openAiUrl)) {
-        throw new AppError('Vision OCR provider/key mismatch: an OpenRouter API key cannot be sent to OpenAI (api.openai.com). Set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
+    // Never send an OpenRouter or BazaarLink credential to api.openai.com or mismatched providers
+    if (isBazaarLinkApiKey(config.apiKey) && !bazaarLinkUrl) {
+        throw new AppError('Vision OCR provider/key mismatch: a BazaarLink API key requires VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://api.bazaarlink.ai/v1.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
+    }
+    if (isOpenRouterApiKey(config.apiKey) && (config.provider === 'OPENAI' || openAiUrl || bazaarLinkUrl)) {
+        throw new AppError('Vision OCR provider/key mismatch: an OpenRouter API key cannot be sent to OpenAI or BazaarLink. Set VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
     if (isOpenRouterApiKey(config.apiKey) && config.provider === 'QWEN_VL') {
         throw new AppError('Vision OCR provider/key mismatch: an OpenRouter API key requires VISION_OCR_PROVIDER=OPENAI_COMPATIBLE and VISION_OCR_BASE_URL=https://openrouter.ai/api/v1.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
-    if (isDirectOpenAiApiKey(config.apiKey) && openRouterUrl) {
-        throw new AppError('Vision OCR provider/key mismatch: an OpenAI API key cannot be used with OpenRouter (openrouter.ai). Configure an OpenRouter VISION_OCR_API_KEY or switch VISION_OCR_PROVIDER=OPENAI.', 503, 'VISION_OCR_PROVIDER_MISMATCH');
+    if (isDirectOpenAiApiKey(config.apiKey) && (openRouterUrl || bazaarLinkUrl)) {
+        throw new AppError(`Vision OCR provider/key mismatch: an OpenAI API key cannot be used with ${bazaarLinkUrl ? 'BazaarLink (api.bazaarlink.ai)' : 'OpenRouter (openrouter.ai)'}. Configure the provider's VISION_OCR_API_KEY or switch VISION_OCR_PROVIDER=OPENAI.`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
     if (!config.apiKey && (config.provider === 'OPENAI' || config.provider === 'OPENAI_COMPATIBLE')) {
         throw new AppError('VISION_OCR_API_KEY is not configured in backend environment secrets.', 503, 'VISION_OCR_CREDENTIALS_MISSING');
     }
     if (!config.modelId) {
         throw new AppError(config.provider === 'OPENAI_COMPATIBLE'
-            ? 'VISION_OCR_MODEL_ID is not configured for OPENAI_COMPATIBLE provider (e.g. openai/gpt-4.1-mini on OpenRouter).'
+            ? 'VISION_OCR_MODEL_ID is not configured for OPENAI_COMPATIBLE provider (e.g. qwen/qwen3.7-flash on BazaarLink).'
             : 'VISION_OCR_MODEL_ID is not configured for the Vision OCR provider.', 503, 'VISION_OCR_NOT_CONFIGURED');
+    }
+    if (bazaarLinkUrl) {
+        const normalizedModel = config.modelId.trim().toLowerCase();
+        if (normalizedModel === 'auto' || normalizedModel === 'auto:free') {
+            throw new AppError(`VISION_OCR_MODEL_ID '${config.modelId}' is blocked on BazaarLink to prevent automatic paid routing or non-vision auto selection. Configure an explicit free vision model such as 'qwen/qwen3.7-flash'.`, 503, 'VISION_OCR_PAID_FALLBACK_BLOCKED');
+        }
+        if (!config.modelId.includes('/')) {
+            throw new AppError(`Invalid VISION_OCR_MODEL_ID '${config.modelId}' for BazaarLink. Use a provider-qualified free vision model ID (e.g. qwen/qwen3.7-flash).`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
+        }
     }
     if (openRouterUrl && !config.modelId.includes('/')) {
         throw new AppError(`Invalid VISION_OCR_MODEL_ID '${config.modelId}' for OpenRouter. OpenRouter requires a provider-qualified vision model ID supporting structured outputs (e.g. openai/gpt-4.1-mini).`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
@@ -256,10 +348,26 @@ export class OpenAICompatibleVisionClient {
         this.fetchImpl = fetchImpl;
     }
     async extractStructuredTable(params) {
-        const { documentDataUrl, isPdf, fileName, prompt, config } = params;
+        const { documentDataUrl, imageDataUrls, isPdf, fileName, prompt, config } = params;
         validateVisionOcrConfig(config);
+        const useBazaarLink = isBazaarLinkBaseUrl(config.apiBaseUrl);
+        const useOpenRouterOptions = isOpenRouterBaseUrl(config.apiBaseUrl);
         const userContent = [{ type: 'text', text: prompt }];
-        if (isPdf) {
+        if (Array.isArray(imageDataUrls) && imageDataUrls.length > 0) {
+            for (const imageUrl of imageDataUrls) {
+                userContent.push({
+                    type: 'image_url',
+                    image_url: {
+                        url: imageUrl,
+                        detail: 'high',
+                    },
+                });
+            }
+        }
+        else if (isPdf) {
+            if (useBazaarLink) {
+                throw new AppError('Direct PDF file input is not supported on BazaarLink free vision models. Convert PDF pages to images server-side first.', 400, 'PDF_OCR_NOT_SUPPORTED');
+            }
             userContent.push({
                 type: 'file',
                 file: {
@@ -277,12 +385,15 @@ export class OpenAICompatibleVisionClient {
                 },
             });
         }
-        const useOpenRouterOptions = isOpenRouterBaseUrl(config.apiBaseUrl);
         const headers = {
             'Content-Type': 'application/json',
         };
         if (config.apiKey) {
             headers['Authorization'] = `Bearer ${config.apiKey}`;
+        }
+        if (useBazaarLink) {
+            // Mandatory BazaarLink safeguard: never fall back from free quota to paid routing
+            headers['X-Free-Fallback'] = 'false';
         }
         if (useOpenRouterOptions) {
             headers['X-Title'] = 'DFarm Smart Dairy';
@@ -354,12 +465,21 @@ export class OpenAICompatibleVisionClient {
             });
             if (!resp.ok) {
                 const rawErrBody = await resp.text().catch(() => '');
+                const retryAfterHeader = resp.headers?.get?.('retry-after') ?? null;
                 if (resp.status === 402) {
-                    const retryAfterHeader = resp.headers?.get?.('retry-after') ?? null;
                     throw buildUpstream402InsufficientCreditsError(rawErrBody, retryAfterHeader);
+                }
+                if (resp.status === 429) {
+                    throw buildUpstream429QuotaExceededError(rawErrBody, retryAfterHeader);
                 }
                 const mappedStatus = resp.status === 401 || resp.status === 403 || resp.status >= 500 ? 502 : 400;
                 throw new AppError(buildSafeUpstreamHttpErrorMessage(resp.status), mappedStatus, 'VISION_OCR_PROVIDER_ERROR');
+            }
+            if (useBazaarLink) {
+                const degradedFallback = resp.headers?.get?.('x-bl-free-fallback');
+                if (degradedFallback && degradedFallback.trim() !== '') {
+                    throw buildUpstream429QuotaExceededError('', resp.headers?.get?.('retry-after') ?? null, `PAID_FALLBACK_DETECTED_${degradedFallback.trim().toUpperCase()}`);
+                }
             }
             const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
             if (contentType.includes('text/event-stream') && resp.body) {
@@ -427,8 +547,16 @@ export class OpenAICompatibleVisionClient {
             }
             if (parsed?.error) {
                 const upstreamCode = Number(parsed.error?.code);
-                if (upstreamCode === 402) {
+                const upstreamCodeStr = String(parsed.error?.code || '').toLowerCase();
+                const upstreamTypeStr = String(parsed.error?.type || '').toLowerCase();
+                if (upstreamCode === 402 || upstreamCodeStr === 'insufficient_credits' || upstreamCodeStr === 'spend_limit_exceeded') {
                     throw buildUpstream402InsufficientCreditsError(JSON.stringify(parsed));
+                }
+                if (upstreamCode === 429 ||
+                    upstreamCodeStr === 'tier_rpm_limit_exceeded' ||
+                    upstreamCodeStr === 'rate_limit_exceeded' ||
+                    upstreamTypeStr === 'rate_limit_exceeded') {
+                    throw buildUpstream429QuotaExceededError(JSON.stringify(parsed));
                 }
                 const statusForMsg = Number.isFinite(upstreamCode) && upstreamCode >= 400 && upstreamCode <= 599 ? upstreamCode : 502;
                 throw new AppError(buildSafeUpstreamHttpErrorMessage(statusForMsg), 502, 'VISION_OCR_PROVIDER_ERROR');
@@ -482,9 +610,11 @@ export class OpenAICompatibleVisionClient {
 export class VisionOcrService {
     customClient;
     customFetch;
+    pdfRenderer;
     constructor(options) {
         this.customClient = options?.client;
         this.customFetch = options?.fetchImpl;
+        this.pdfRenderer = options?.pdfRenderer || defaultPdfPageRenderer;
     }
     validateDocumentInput(input, config) {
         const mimeType = String(input.mimeType || '').trim().toLowerCase();
@@ -525,6 +655,7 @@ export class VisionOcrService {
         const cleanBase64 = buf.toString('base64');
         return {
             cleanBase64,
+            buffer: buf,
             mimeType: normalizedMime,
             isPdf,
             documentDataUrl: `data:${normalizedMime};base64,${cleanBase64}`,
@@ -532,13 +663,28 @@ export class VisionOcrService {
     }
     async extractRateMatrix(input, configOverrides) {
         const config = resolveVisionOcrConfig(configOverrides);
-        const { mimeType, isPdf, documentDataUrl } = this.validateDocumentInput(input, config);
+        const { buffer, mimeType, isPdf, documentDataUrl } = this.validateDocumentInput(input, config);
         validateVisionOcrConfig(config);
         const axesMode = input.targetAxesMode ||
             (input.measurementConfig ? derivePricingAxesMode(input.measurementConfig) : 'FAT_SNF');
         const milkCategory = input.milkCategoryHint || 'COW';
+        const safeFileName = input.fileName || (isPdf ? 'rate-chart.pdf' : 'rate-chart.png');
+        let imageDataUrls;
+        let pageCountNote = '';
+        if (isPdf && shouldRenderPdfToImages(config)) {
+            const renderedPages = await this.pdfRenderer.renderPdfBufferToImages(buffer);
+            if (renderedPages.length === 0) {
+                throw new AppError('PDF rendered zero pages and cannot be processed for Vision OCR.', 400, 'INVALID_PDF_DOCUMENT');
+            }
+            imageDataUrls = renderedPages.map((p) => p.dataUrl);
+            pageCountNote = [
+                `This PDF ("${safeFileName}") was converted server-side into ${renderedPages.length} ordered page image(s): Page 1 through Page ${renderedPages.length}, attached in exact sequential order.`,
+                `Page-order rules: Extract rows sequentially from Page 1 to Page ${renderedPages.length}. Never merge, interleave, or mix table rows or column headers across different pages. Do not skip any page.`,
+            ].join('\n');
+        }
         const prompt = [
-            `Extract the dairy milk procurement rate table from this ${isPdf ? 'PDF' : 'image'} (${mimeType}).`,
+            `Extract the dairy milk procurement rate table from this ${isPdf ? (imageDataUrls ? 'multi-page PDF (rendered as ordered page images)' : 'PDF') : 'image'} (${mimeType}).`,
+            pageCountNote,
             `Target Dairy Configuration: milkCategory=${milkCategory}, axesMode=${axesMode}.`,
             axesMode === 'FAT_ONLY'
                 ? 'Map each row to (fat, ratePerLiter) with snf=null and degree=null.'
@@ -547,12 +693,15 @@ export class VisionOcrService {
                     : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.',
             'Do NOT invent or interpolate missing cells. Set missing/unreadable rates or axis headers to null and include confidence between 0 and 1.',
             'For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
-        ].join('\n');
+        ]
+            .filter(Boolean)
+            .join('\n');
         const client = this.customClient || new OpenAICompatibleVisionClient(config.provider, this.customFetch || fetch);
         const providerResp = await client.extractStructuredTable({
             documentDataUrl,
+            imageDataUrls,
             isPdf,
-            fileName: input.fileName || (isPdf ? 'rate-chart.pdf' : 'rate-chart.png'),
+            fileName: safeFileName,
             prompt,
             config,
         });

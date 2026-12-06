@@ -1060,13 +1060,24 @@ export const RateChartManagement: React.FC = () => {
         }))
       )
     } catch (err: any) {
+      const isInsufficientCredits = err?.code === 'VISION_OCR_INSUFFICIENT_CREDITS'
+      const isQuotaExceeded = err?.code === 'VISION_OCR_QUOTA_EXCEEDED'
       const remedyHint =
-        err?.code === 'VISION_OCR_INSUFFICIENT_CREDITS' && err?.details?.metadata?.remedy_hint
+        (isInsufficientCredits || isQuotaExceeded) && err?.details?.metadata?.remedy_hint
           ? ` (${err.details.metadata.remedy_hint})`
           : ''
+      const retryAfterRaw =
+        isInsufficientCredits || isQuotaExceeded
+          ? (err?.details?.retryAfter ?? err?.retryAfterSeconds)
+          : undefined
+      const retryAfterTrimmed =
+        retryAfterRaw !== undefined && retryAfterRaw !== null ? String(retryAfterRaw).trim() : ''
+      const retryAfterHint = retryAfterTrimmed
+        ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
+        : ''
       setNotice({
         type: 'danger',
-        message: `${err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.'}${remedyHint}`,
+        message: `${err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.'}${remedyHint}${retryAfterHint}`,
       })
     } finally {
       setOcrLoading(false)

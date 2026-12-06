@@ -96,6 +96,11 @@ declare const envSchema: z.ZodObject<{
     VISION_OCR_MODEL_ID: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
     VISION_OCR_TIMEOUT_MS: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
     VISION_OCR_MAX_FILE_BYTES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_PDF_MAX_PAGES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_PDF_SCALE: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_PDF_MAX_DIMENSION_PX: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_PDF_MAX_TOTAL_IMAGE_BYTES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_PDF_TIMEOUT_MS: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
 }, z.core.$strip>;
 export type EnvConfig = z.infer<typeof envSchema>;
 export declare function validateKeyEntropyAndByteLength(key: string, keyName?: string): void;

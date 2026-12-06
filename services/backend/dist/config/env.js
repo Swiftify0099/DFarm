@@ -144,6 +144,11 @@ const envSchema = z.object({
     VISION_OCR_MODEL_ID: z.preprocess(emptyStringToUndefined, z.string().optional()),
     VISION_OCR_TIMEOUT_MS: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
     VISION_OCR_MAX_FILE_BYTES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+    VISION_OCR_PDF_MAX_PAGES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+    VISION_OCR_PDF_SCALE: z.preprocess(emptyStringToUndefined, z.coerce.number().positive().optional()),
+    VISION_OCR_PDF_MAX_DIMENSION_PX: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+    VISION_OCR_PDF_MAX_TOTAL_IMAGE_BYTES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+    VISION_OCR_PDF_TIMEOUT_MS: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
 });
 const KNOWN_INSECURE_SECRETS = new Set([
     'super-secret-jwt-token-with-at-least-32-characters-long',

@@ -664,13 +664,13 @@ describe('Phase 1-3 Regression Suite: AMC Duplicate Plan, Measurement Config 500
         (err) => err.code === 'DOCUMENT_TOO_LARGE' && err.statusCode === 413
       );
 
-      // Upstream 403, 429, 500, 502, 503 mapping
-      for (const [httpStatus, expectedMapped] of [
-        [403, 502],
-        [429, 400],
-        [500, 502],
-        [502, 502],
-        [503, 502],
+      // Upstream 403, 500, 502, 503 mapping (and 429 -> dedicated VISION_OCR_QUOTA_EXCEEDED)
+      for (const [httpStatus, expectedMapped, expectedCode] of [
+        [403, 502, 'VISION_OCR_PROVIDER_ERROR'],
+        [429, 429, 'VISION_OCR_QUOTA_EXCEEDED'],
+        [500, 502, 'VISION_OCR_PROVIDER_ERROR'],
+        [502, 502, 'VISION_OCR_PROVIDER_ERROR'],
+        [503, 502, 'VISION_OCR_PROVIDER_ERROR'],
       ]) {
         const s = new VisionOcrService({
           fetchImpl: async () => ({ ok: false, status: httpStatus, text: async () => 'upstream err' }),
@@ -686,25 +686,38 @@ describe('Phase 1-3 Regression Suite: AMC Duplicate Plan, Measurement Config 500
                 modelId: 'openai/gpt-4.1-mini',
               }
             ),
-          (err) => err.code === 'VISION_OCR_PROVIDER_ERROR' && err.statusCode === expectedMapped
+          (err) => err.code === expectedCode && err.statusCode === expectedMapped
         );
       }
 
-      // Route test: HTTP 402 maps to 502 VISION_OCR_INSUFFICIENT_CREDITS, and valid OCR never auto-publishes
+      // Route test: HTTP 402 & SSE 402 map to 502 VISION_OCR_INSUFFICIENT_CREDITS with safe metadata, and valid OCR never auto-publishes
       const originalFetch = globalThis.fetch;
       try {
+        const routeSecretKey = 'sk-or-v1-route-402-secret-999999';
         globalThis.fetch = async () => ({
           ok: false,
           status: 402,
-          headers: new Headers(),
-          text: async () => JSON.stringify({ error: { code: 402, message: 'Insufficient credits' } }),
+          headers: new Headers({ 'retry-after': '120' }),
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 402,
+                type: 'insufficient_credits',
+                message: `Insufficient credits for Bearer ${routeSecretKey}`,
+                metadata: {
+                  reason: 'ACCOUNT_CREDITS_EXHAUSTED',
+                  limit_source: 'ACCOUNT_CREDITS',
+                  remedy_hint: 'Add credits at openrouter.ai/settings/credits',
+                },
+              },
+            }),
         });
 
         const err402Res = await withEnv(
           {
             VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
             VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
-            VISION_OCR_API_KEY: 'sk-or-v1-route-402-test',
+            VISION_OCR_API_KEY: routeSecretKey,
             VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
           },
           () =>
@@ -719,8 +732,81 @@ describe('Phase 1-3 Regression Suite: AMC Duplicate Plan, Measurement Config 500
               })
         );
         assert.equal(err402Res.status, 502);
+        assert.equal(err402Res.body.success, false);
         assert.equal(err402Res.body.error.code, 'VISION_OCR_INSUFFICIENT_CREDITS');
+        assert.notEqual(err402Res.body.error.code, 'VISION_OCR_PROVIDER_ERROR');
         assert.equal(err402Res.body.error.details.upstreamStatus, 402);
+        assert.equal(err402Res.body.error.details.metadata.reason, 'ACCOUNT_CREDITS_EXHAUSTED');
+        assert.equal(err402Res.body.error.details.metadata.limit_source, 'ACCOUNT_CREDITS');
+        assert.equal(
+          err402Res.body.error.details.metadata.remedy_hint,
+          'Add credits at openrouter.ai/settings/credits'
+        );
+        assert.equal(err402Res.body.error.details.retryAfter, '120');
+        assert.equal(JSON.stringify(err402Res.body).includes(routeSecretKey), false);
+
+        // Route test: mid-stream SSE error.code === 402 maps identically to 502 VISION_OCR_INSUFFICIENT_CREDITS
+        globalThis.fetch = async () => {
+          const encoder = new TextEncoder();
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(': OPENROUTER PROCESSING\n\n'));
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    error: {
+                      code: 402,
+                      message: `API key limit reached for Bearer ${routeSecretKey}`,
+                      metadata: {
+                        reason: 'API_KEY_SPENDING_LIMIT_REACHED',
+                        limit_source: 'API_KEY',
+                        remedy_hint: 'Increase the OpenRouter API key spending limit',
+                      },
+                    },
+                  })}\n\n`
+                )
+              );
+              controller.close();
+            },
+          });
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/event-stream; charset=utf-8' }),
+            body,
+          };
+        };
+
+        const sse402Res = await withEnv(
+          {
+            VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+            VISION_OCR_BASE_URL: 'https://openrouter.ai/api/v1',
+            VISION_OCR_API_KEY: routeSecretKey,
+            VISION_OCR_MODEL_ID: 'openai/gpt-4.1-mini',
+          },
+          () =>
+            api
+              .post('/api/v1/rate-charts/ocr-extract')
+              .set('Authorization', `Bearer ${dairyAdminToken}`)
+              .send({
+                fileBase64: SAMPLE_PNG_BASE64,
+                mimeType: 'image/png',
+                fileName: 'chart.png',
+                milkCategory: 'COW',
+              })
+        );
+        assert.equal(sse402Res.status, 502);
+        assert.equal(sse402Res.body.success, false);
+        assert.equal(sse402Res.body.error.code, 'VISION_OCR_INSUFFICIENT_CREDITS');
+        assert.notEqual(sse402Res.body.error.code, 'VISION_OCR_PROVIDER_ERROR');
+        assert.equal(sse402Res.body.error.details.upstreamStatus, 402);
+        assert.equal(sse402Res.body.error.details.metadata.reason, 'API_KEY_SPENDING_LIMIT_REACHED');
+        assert.equal(sse402Res.body.error.details.metadata.limit_source, 'API_KEY');
+        assert.equal(
+          sse402Res.body.error.details.metadata.remedy_hint,
+          'Increase the OpenRouter API key spending limit'
+        );
+        assert.equal(JSON.stringify(sse402Res.body).includes(routeSecretKey), false);
 
         // Valid response creates preview only (zero rate_charts rows created/published)
         const beforeCharts = await tenant.tenantDb.query(
