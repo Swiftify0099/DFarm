@@ -60,6 +60,24 @@ export interface VisionProviderClient {
         config: VisionOcrProviderConfig;
     }): Promise<VisionProviderTransportResponse>;
 }
+export interface VisionOcrSchemaDiagnostics {
+    expectedRootType: 'object';
+    actualRootType: string;
+    arrayLength?: number;
+    singletonArrayUnwrapped: boolean;
+    modelId?: string;
+}
+export interface NormalizedVisionOcrPayload {
+    candidate: Record<string, unknown>;
+    diagnostics: VisionOcrSchemaDiagnostics;
+}
+/**
+ * Normalizes a parsed Vision OCR JSON response into a candidate root object.
+ * Unwraps a singleton top-level array `[payload]` only when it contains a single
+ * non-null object; rejects empty arrays, multi-element arrays, nested arrays,
+ * and non-object roots with safe VISION_OCR_SCHEMA_MISMATCH diagnostics.
+ */
+export declare function normalizeVisionOcrPayload(parsedRaw: unknown, modelId?: string): NormalizedVisionOcrPayload;
 export declare function isOpenRouterApiKey(apiKey: string): boolean;
 export declare function isBazaarLinkApiKey(apiKey: string): boolean;
 export declare function isDirectOpenAiApiKey(apiKey: string): boolean;
