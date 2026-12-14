@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import PDFDocument from 'pdfkit';
 import { Router } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
@@ -800,6 +801,110 @@ router.post('/batches/:batchId/mark-submitted', authenticate, authorizePermissio
             return;
         }
         res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/payouts/:payoutId/receipt', authenticate, authorizePermission('billing:read', 'payouts:maker', 'payouts:approve', 'ledger:read'), async (req, res, next) => {
+    try {
+        const payoutId = String(req.params['payoutId']);
+        const explicitOrg = req.headers['x-dairy-tenant-id'] ||
+            req.headers['x-dairy-id'] ||
+            req.query['organizationId'];
+        if (explicitOrg &&
+            req.user?.organizationId &&
+            explicitOrg !== req.user.organizationId &&
+            req.user?.role !== 'SUPER_ADMIN') {
+            res.status(403).json({ success: false, error: 'Cross-dairy payout receipt access blocked.' });
+            return;
+        }
+        const organizationId = req.user?.role === 'SUPER_ADMIN'
+            ? explicitOrg || req.user?.organizationId
+            : req.user?.organizationId;
+        if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+            res.status(403).json({ success: false, error: 'Payout receipts require an isolated dairy tenant.' });
+            return;
+        }
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const pRes = await client.query(`SELECT cp.*, c.full_name, c.farmer_code, c.normalized_mobile_number AS phone_number,
+                dc.name AS center_name, dc.code AS center_code,
+                o.name AS organization_name
+         FROM customer_payouts cp
+         JOIN customers c ON c.id = cp.customer_id
+         LEFT JOIN dairy_centers dc ON dc.id = cp.center_id
+         LEFT JOIN organizations o ON o.id = cp.organization_id
+         WHERE cp.id = $1 AND cp.organization_id = $2
+         LIMIT 1;`, [payoutId, organizationId]);
+        if (pRes.rows.length === 0) {
+            res.status(404).json({ success: false, error: 'Payout record not found.' });
+            return;
+        }
+        const p = pRes.rows[0];
+        const selfCustomerId = req.user?.userId;
+        if ((req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') &&
+            p.customer_id !== selfCustomerId &&
+            p.customer_id !== req.user?.globalCustomerId) {
+            res.status(403).json({ success: false, error: 'Farmers can only view their own payment receipts.' });
+            return;
+        }
+        if (String(req.query['format'] || '').toLowerCase() === 'pdf') {
+            const doc = new PDFDocument({ size: 'A5', margin: 28 });
+            const chunks = [];
+            doc.on('data', (c) => chunks.push(c));
+            await new Promise((resolve, reject) => {
+                doc.on('end', () => resolve());
+                doc.on('error', (err) => reject(err));
+                doc.rect(28, 28, 364, 54).fill('#134e4a');
+                doc.fillColor('#ffffff').fontSize(13).font('Helvetica-Bold')
+                    .text(String(p.organization_name || 'DFarm Cooperative Dairy').toUpperCase(), 38, 38);
+                doc.fontSize(9).font('Helvetica')
+                    .text(`PAYMENT DISBURSEMENT VOUCHER | ${p.center_name || 'Main Center'}`, 38, 56);
+                doc.fillColor('#0f172a').fontSize(10).font('Helvetica-Bold').text('Payment Receipt Details', 28, 98);
+                doc.font('Helvetica').fontSize(9).fillColor('#334155')
+                    .text(`Voucher ID: ${p.id.slice(0, 12).toUpperCase()}`, 28, 116)
+                    .text(`Farmer: ${p.full_name} (${p.farmer_code || '-'})`, 28, 132)
+                    .text(`Method: ${p.payment_method} | Status: ${p.status}`, 28, 148)
+                    .text(`Reference: ${p.reference_number || 'Direct Counter'}`, 28, 164)
+                    .text(`Bank Account: ${p.bank_account_mask || '-'} (${p.bank_ifsc || '-'})`, 28, 180)
+                    .text(`Date: ${(p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString().slice(0, 19).replace('T', ' ') : ''}`, 28, 196);
+                doc.rect(28, 218, 364, 38).fillAndStroke('#ecfdf5', '#10b981');
+                doc.fillColor('#065f46').fontSize(12).font('Helvetica-Bold')
+                    .text(`AMOUNT PAID: INR ${Number(p.amount || 0).toFixed(2)}`, 40, 231);
+                if (p.notes) {
+                    doc.fillColor('#475569').fontSize(8.5).font('Helvetica').text(`Notes: ${p.notes}`, 28, 270, { width: 364 });
+                }
+                doc.end();
+            });
+            const pdfBuf = Buffer.concat(chunks);
+            res.setHeader('Content-Type', 'application/pdf');
+            res.setHeader('Content-Disposition', `inline; filename="Payment-Voucher-${p.id.slice(0, 8)}.pdf"`);
+            res.send(pdfBuf);
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                id: p.id,
+                organizationId: p.organization_id,
+                organizationName: p.organization_name,
+                centerName: p.center_name,
+                centerCode: p.center_code,
+                customerId: p.customer_id,
+                farmerName: p.full_name,
+                farmerCode: p.farmer_code,
+                amount: Number(p.amount || 0),
+                currency: p.currency || 'INR',
+                paymentMethod: p.payment_method,
+                status: p.status,
+                referenceNumber: p.reference_number,
+                bankAccountMask: p.bank_account_mask,
+                bankIfsc: p.bank_ifsc,
+                notes: p.notes,
+                settledAt: p.settled_at ? new Date(p.settled_at).toISOString() : null,
+                createdAt: p.created_at ? new Date(p.created_at).toISOString() : null,
+            },
+        });
     }
     catch (err) {
         next(err);

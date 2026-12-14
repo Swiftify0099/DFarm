@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { requirePermission } from '../middleware/authorize.js';
-import { DairyMilkSaleCreateSchema, DairySalesRateConfigSchema, SnfFormulaConfigSchema, } from '@dfarm/shared-validation';
+import { BulkDispatchCreateSchema, BulkDispatchReceiveSchema, BulkDispatchSettlementSchema, BulkMilkBuyerSchema, DairyMilkSaleCreateSchema, DairySalesRateConfigSchema, RetailMilkSaleCreateSchema, RetailMilkSaleReturnSchema, SnfFormulaConfigSchema, } from '@dfarm/shared-validation';
 import { dairyMilkSaleService } from '../../application/services/DairyMilkSaleService.js';
 import { snfFormulaService } from '../../application/services/SnfFormulaService.js';
+import { retailAndBulkMilkSalesService } from '../../application/services/RetailAndBulkMilkSalesService.js';
 export const dairySalesRoutes = Router();
 // 1. Active & historical Dairy Milk Sales Rates (separate from farmer buy rates)
 dairySalesRoutes.get('/rates', authenticate, requirePermission('MANAGE_DAIRY_SALES_RATES', 'sales:milk_debit', 'sales:read', 'collections:intake', 'collections:read', 'VIEW_RATE_CHARTS', 'rate_charts:read', 'settings:manage', 'collections:record_dairy_sale', 'collections:create_milk_intake', 'sales:manage_rates', 'rates:view'), async (req, res, next) => {
@@ -246,6 +247,228 @@ dairySalesRoutes.get('/', authenticate, requirePermission('sales:read', 'collect
             limit: req.query['limit'] ? Number(req.query['limit']) : 100,
         });
         res.json({ success: true, count: rows.length, data: rows });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+function resolveSalesOrgId(req, res) {
+    const requestedOrg = req.headers['x-dairy-tenant-id'] ||
+        req.headers['x-dairy-id'] ||
+        req.query['organizationId'] ||
+        req.body?.organizationId;
+    if (requestedOrg &&
+        req.user?.organizationId &&
+        requestedOrg !== req.user.organizationId &&
+        req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy sales access blocked.' });
+        return undefined;
+    }
+    const orgId = req.user?.role === 'SUPER_ADMIN'
+        ? requestedOrg || req.user?.organizationId
+        : req.user?.organizationId;
+    if (!orgId) {
+        res.status(400).json({ success: false, error: 'organizationId is required.' });
+        return undefined;
+    }
+    return orgId;
+}
+dairySalesRoutes.get('/retail', authenticate, requirePermission('sales:retail', 'sales:read', 'reports:dairy_read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId)
+            return;
+        const sales = await retailAndBulkMilkSalesService.listRetailSales(organizationId, {
+            centerId: req.query['centerId'],
+            businessDate: req.query['date'],
+            paymentMode: req.query['paymentMode'],
+            customerId: req.query['customerId'],
+            limit: req.query['limit'] ? Number(req.query['limit']) : 100,
+        });
+        res.json({ success: true, count: sales.length, data: sales });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/retail', authenticate, requirePermission('sales:retail', 'sales:milk_debit', 'billing:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = RetailMilkSaleCreateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const outcome = await retailAndBulkMilkSalesService.createRetailSale(organizationId, { userId: req.user.userId, centerId: req.user.centerId }, parsed.data);
+        res.status(outcome.isReplay ? 200 : 201).json({
+            success: true,
+            isIdempotentReplay: outcome.isReplay,
+            data: outcome.sale,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/retail/:saleId/return', authenticate, requirePermission('sales:return', 'sales:retail', 'billing:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = RetailMilkSaleReturnSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const outcome = await retailAndBulkMilkSalesService.returnRetailSale(organizationId, String(req.params['saleId']), { userId: req.user.userId }, parsed.data);
+        res.json({
+            success: true,
+            isIdempotentReplay: outcome.isReplay,
+            data: outcome.sale,
+            returnRecord: outcome.returnRecord,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.get('/bulk-buyers', authenticate, requirePermission('dispatch:read', 'dispatch:manage', 'sales:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId)
+            return;
+        const buyers = await retailAndBulkMilkSalesService.listBulkBuyers(organizationId);
+        res.json({ success: true, count: buyers.length, data: buyers });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/bulk-buyers', authenticate, requirePermission('dispatch:manage', 'settings:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = BulkMilkBuyerSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const created = await retailAndBulkMilkSalesService.createBulkBuyer(organizationId, req.user.userId, {
+            ...parsed.data,
+            buyerType: parsed.data.buyerType,
+        });
+        res.status(201).json({ success: true, data: created });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.get('/bulk-dispatch', authenticate, requirePermission('dispatch:read', 'dispatch:manage', 'sales:read', 'reports:dairy_read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId)
+            return;
+        const list = await retailAndBulkMilkSalesService.listBulkDispatches(organizationId, {
+            buyerId: req.query['buyerId'],
+            status: req.query['status'],
+            fromDate: req.query['fromDate'],
+            toDate: req.query['toDate'],
+            limit: req.query['limit'] ? Number(req.query['limit']) : 100,
+        });
+        res.json({ success: true, count: list.length, data: list });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.get('/bulk-dispatch/:dispatchId', authenticate, requirePermission('dispatch:read', 'dispatch:manage', 'sales:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId)
+            return;
+        const detail = await retailAndBulkMilkSalesService.getBulkDispatchDetail(organizationId, String(req.params['dispatchId']));
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/bulk-dispatch', authenticate, requirePermission('dispatch:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = BulkDispatchCreateSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const outcome = await retailAndBulkMilkSalesService.createBulkDispatch(organizationId, { userId: req.user.userId, centerId: req.user.centerId }, parsed.data);
+        res.status(outcome.isReplay ? 200 : 201).json({
+            success: true,
+            isIdempotentReplay: outcome.isReplay,
+            data: outcome.dispatch,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/bulk-dispatch/:dispatchId/receive', authenticate, requirePermission('dispatch:manage', 'dispatch:settle'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = BulkDispatchReceiveSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const updated = await retailAndBulkMilkSalesService.recordBulkDispatchAcceptance(organizationId, String(req.params['dispatchId']), req.user.userId, parsed.data);
+        res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+dairySalesRoutes.post('/bulk-dispatch/:dispatchId/settle', authenticate, requirePermission('dispatch:settle', 'dispatch:manage', 'accounts:cashbook_manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveSalesOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const parsed = BulkDispatchSettlementSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const outcome = await retailAndBulkMilkSalesService.settleBulkDispatch(organizationId, String(req.params['dispatchId']), req.user.userId, parsed.data);
+        res.json({
+            success: true,
+            isIdempotentReplay: outcome.isReplay,
+            data: outcome.dispatch,
+            settlement: outcome.settlement,
+        });
     }
     catch (err) {
         next(err);

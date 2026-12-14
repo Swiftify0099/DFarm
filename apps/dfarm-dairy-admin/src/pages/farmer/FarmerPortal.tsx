@@ -1,0 +1,284 @@
+import React, { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '@/api'
+import { useAuth } from '@/context/AuthContext'
+import { useTranslation } from '@/i18n/I18nContext'
+import {
+  ClayAlert,
+  ClayBadge,
+  ClayButton,
+  ClayCard,
+  ClayInput,
+  ClayModal,
+  ClaySelect,
+  ClayStatCard,
+  ClayTable,
+  Column,
+} from '@/components/ui'
+import { BookOpen, Droplet, FileText, Gift, HandCoins, PlusCircle, Printer } from 'lucide-react'
+
+export type FarmerPortalSection = 'HOME' | 'COLLECTIONS' | 'LEDGER' | 'BILLS' | 'BONUS'
+
+export const FarmerPortal: React.FC<{ initialSection?: FarmerPortalSection }> = ({
+  initialSection = 'HOME',
+}) => {
+  const queryClient = useQueryClient()
+  const { user } = useAuth()
+  const { t } = useTranslation()
+
+  const [section, setSection] = useState<FarmerPortalSection>(initialSection)
+  const [showReqModal, setShowReqModal] = useState(false)
+  const [reqAmount, setReqAmount] = useState('')
+  const [reqReason, setReqReason] = useState('')
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+
+  const customerId = user?.id || ''
+
+  const { data: collections = [] } = useQuery({
+    queryKey: ['farmerCollections', user?.dairyId, customerId],
+    queryFn: () => api.collections.getFarmerHistory(100),
+    enabled: Boolean(customerId),
+  })
+
+  const { data: ledgerSummary } = useQuery({
+    queryKey: ['farmerLedgerSummary', user?.dairyId, customerId],
+    queryFn: () => api.ledger.getCustomerSummary(customerId),
+    enabled: Boolean(customerId),
+  })
+
+  const { data: ledgerEntries = [] } = useQuery({
+    queryKey: ['farmerLedgerEntries', user?.dairyId, customerId],
+    queryFn: () => api.ledger.getEntries(customerId),
+    enabled: Boolean(customerId),
+  })
+
+  const { data: advances = [] } = useQuery({
+    queryKey: ['farmerAdvances', user?.dairyId, customerId],
+    queryFn: () => api.advances.list({ customerId }),
+    enabled: Boolean(customerId),
+  })
+
+  const { data: bills = [] } = useQuery({
+    queryKey: ['farmerBills', user?.dairyId, customerId],
+    queryFn: () => api.billing.getBills(false),
+    enabled: Boolean(customerId),
+  })
+
+  const { data: bonusRows = [] } = useQuery({
+    queryKey: ['farmerBonus', user?.dairyId, customerId],
+    queryFn: () => api.bonus.listMyStatements(),
+    enabled: Boolean(customerId),
+  })
+
+  // Keep synced when navigating via sidebar routes
+  React.useEffect(() => {
+    setSection(initialSection)
+  }, [initialSection])
+
+  const requestAdvanceMutation = useMutation({
+    mutationFn: () =>
+      api.advances.request({
+        customerId,
+        requestedAmount: Number(reqAmount),
+        reason: reqReason.trim(),
+        recoveryType: 'MONTHLY_BILL_DEDUCTION',
+        idempotencyKey: `FARMER-ADV-${customerId}-${Date.now()}`,
+      }),
+    onSuccess: (adv) => {
+      queryClient.invalidateQueries({ queryKey: ['farmerAdvances'] })
+      setShowReqModal(false)
+      setReqAmount('')
+      setReqReason('')
+      setNotice({ type: 'success', message: `Advance request ${adv?.advanceNumber || ''} submitted for supervisor approval.` })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Unable to submit advance request.' }),
+  })
+
+  const activeAdvanceTotal = useMemo(
+    () => advances.filter((a) => a.status === 'ACTIVE').reduce((s, a) => s + Number(a.outstandingAmount || 0), 0),
+    [advances]
+  )
+  const totalMilkLiters = useMemo(
+    () => collections.reduce((s: number, c: any) => s + Number(c.weightLiters ?? c.quantityLiters ?? c.netWeight ?? 0), 0),
+    [collections]
+  )
+  const totalBonusEarned = useMemo(
+    () => bonusRows.filter((b: any) => b.payoutStatus === 'POSTED').reduce((s: number, b: any) => s + Number(b.finalBonusAmount || 0), 0),
+    [bonusRows]
+  )
+
+  const collectionCols: Column<any>[] = [
+    { key: 'date', header: 'Date / Shift', render: (r) => <span className="font-mono text-xs">{r.date || r.businessDate} ({r.shift || r.shiftType})</span> },
+    { key: 'category', header: 'Milk', render: (r) => <ClayBadge variant="neutral">{r.milkCategory || r.category}</ClayBadge> },
+    { key: 'weight', header: 'Qty (L)', align: 'right', render: (r) => <span className="font-bold text-xs">{Number(r.weightLiters ?? r.netWeight ?? 0).toFixed(2)}</span> },
+    { key: 'quality', header: 'FAT / SNF', render: (r) => <span className="text-xs font-mono">{r.fatPercentage ?? '—'} / {r.snfPercentage ?? '—'}</span> },
+    { key: 'amount', header: 'Amount', align: 'right', render: (r) => <span className="font-black text-xs text-emerald-700">₹{Number(r.totalAmount || 0).toFixed(2)}</span> },
+  ]
+
+  return (
+    <div className="space-y-6 text-left">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-black text-[#211B18] tracking-tight">
+            {user?.fullName || 'Farmer Producer'} {user?.customerCode ? `(${user.customerCode})` : ''}
+          </h1>
+          <p className="text-xs text-[#817A75] mt-1">
+            {user?.dairyName} • {t('app.subtitle')}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <ClayButton size="sm" variant="secondary" onClick={() => window.print()} leftIcon={<Printer size={14} />}>
+            Print Passbook View
+          </ClayButton>
+          <ClayButton size="sm" variant="primary" onClick={() => setShowReqModal(true)} leftIcon={<PlusCircle size={14} />}>
+            Request Advance
+          </ClayButton>
+        </div>
+      </div>
+
+      {notice && <ClayAlert type={notice.type} message={notice.message} />}
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <ClayStatCard
+          title="Khata Payable Balance"
+          value={`₹${Number(ledgerSummary?.currentBalance ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+          subtitle="Current settled milk balance"
+        />
+        <ClayStatCard
+          title="Milk Supplied (Recent)"
+          value={`${totalMilkLiters.toFixed(1)} L`}
+          subtitle={`${collections.length} pour receipts`}
+        />
+        <ClayStatCard
+          title="Active Advance Due"
+          value={`₹${activeAdvanceTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+          subtitle={`${advances.filter((a) => a.status === 'ACTIVE').length} active advances`}
+        />
+        <ClayStatCard
+          title="Annual Bonus Credited"
+          value={`₹${totalBonusEarned.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`}
+          subtitle={`${bonusRows.length} scheme allocations`}
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <ClayButton size="sm" variant={section === 'HOME' ? 'primary' : 'ghost'} onClick={() => setSection('HOME')}>Overview</ClayButton>
+        <ClayButton size="sm" variant={section === 'COLLECTIONS' ? 'primary' : 'ghost'} onClick={() => setSection('COLLECTIONS')} leftIcon={<Droplet size={14} />}>My Milk Diary</ClayButton>
+        <ClayButton size="sm" variant={section === 'LEDGER' ? 'primary' : 'ghost'} onClick={() => setSection('LEDGER')} leftIcon={<HandCoins size={14} />}>Khata &amp; Advances</ClayButton>
+        <ClayButton size="sm" variant={section === 'BILLS' ? 'primary' : 'ghost'} onClick={() => setSection('BILLS')} leftIcon={<FileText size={14} />}>My Bills ({bills.length})</ClayButton>
+        <ClayButton size="sm" variant={section === 'BONUS' ? 'primary' : 'ghost'} onClick={() => setSection('BONUS')} leftIcon={<Gift size={14} />}>Bonus ({bonusRows.length})</ClayButton>
+      </div>
+
+      {(section === 'HOME' || section === 'COLLECTIONS') && (
+        <ClayCard className="p-4 space-y-3">
+          <h3 className="font-bold text-sm text-[#211B18] flex items-center gap-2">
+            <Droplet size={16} className="text-[#FF6A00]" /> Milk Collection Diary
+          </h3>
+          <ClayTable columns={collectionCols} data={collections.slice(0, section === 'HOME' ? 10 : 100)} keyExtractor={(r) => String(r.id || r.transactionCode || `${r.date}-${r.totalAmount}`)} emptyMessage="No milk collections recorded yet." />
+        </ClayCard>
+      )}
+
+      {(section === 'HOME' || section === 'LEDGER') && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <ClayCard className="p-4 space-y-3">
+            <h3 className="font-bold text-sm flex items-center gap-2"><HandCoins size={16} className="text-[#FF6A00]" /> My Advances &amp; Recoveries</h3>
+            {advances.length === 0 ? <p className="text-xs text-[#817A75]">No advances on record.</p> : (
+              <div className="space-y-2">
+                {advances.map((a: any) => (
+                  <div key={a.id} className="p-3 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5] text-xs flex justify-between items-center">
+                    <div>
+                      <span className="font-mono font-bold">{a.advanceNumber}</span>
+                      <p className="text-[11px] text-[#817A75]">{a.advanceDate} • {a.reason}</p>
+                      <p className="text-[10px] text-[#817A75]">Principal ₹{Number(a.principalAmount).toFixed(2)} • Recovered ₹{Number(a.totalRecoveredAmount).toFixed(2)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-black text-[#FF6A00]">₹{Number(a.outstandingAmount).toFixed(2)}</p>
+                      <ClayBadge variant={a.status === 'FULLY_RECOVERED' ? 'approved' : a.status === 'REJECTED' ? 'rejected' : 'warning'}>{a.status}</ClayBadge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ClayCard>
+
+          <ClayCard className="p-4 space-y-3">
+            <h3 className="font-bold text-sm flex items-center gap-2"><BookOpen size={16} className="text-[#FF6A00]" /> Recent Khata Transactions</h3>
+            {ledgerEntries.length === 0 ? <p className="text-xs text-[#817A75]">No ledger entries yet.</p> : (
+              <div className="max-h-72 overflow-y-auto divide-y divide-[#F1E7E0] text-xs">
+                {ledgerEntries.slice(0, 25).map((e: any) => (
+                  <div key={e.id} className="py-2 flex justify-between">
+                    <div>
+                      <p className="font-semibold text-[#211B18]">{e.description || e.transactionType}</p>
+                      <p className="text-[10px] text-[#817A75]">{String(e.timestamp || '').slice(0, 10)}</p>
+                    </div>
+                    <span className={`font-bold ${e.direction === 'CREDIT' ? 'text-emerald-700' : 'text-red-700'}`}>
+                      {e.direction === 'CREDIT' ? '+' : '-'}₹{Number(e.amount).toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </ClayCard>
+        </div>
+      )}
+
+      {(section === 'HOME' || section === 'BILLS') && (
+        <ClayCard className="p-4 space-y-3">
+          <h3 className="font-bold text-sm flex items-center gap-2"><FileText size={16} className="text-[#FF6A00]" /> Milk Bills &amp; Settlement PDFs</h3>
+          {bills.length === 0 ? <p className="text-xs text-[#817A75]">No bills generated yet.</p> : (
+            <div className="space-y-2">
+              {bills.map((b: any) => (
+                <div key={b.id} className="p-3 rounded-xl border border-[#F1E7E0] flex flex-wrap justify-between items-center gap-2 text-xs">
+                  <div>
+                    <span className="font-mono font-bold text-[#211B18]">{b.billNumber}</span>
+                    <span className="ml-2 text-[#817A75]">{b.periodStart} to {b.periodEnd}</span>
+                    <p className="text-[11px] text-[#817A75]">Milk ₹{Number(b.totalMilkAmount || 0).toFixed(2)} • Net ₹{Number(b.netPayableAmount || 0).toFixed(2)} • Paid ₹{Number(b.amountPaid || 0).toFixed(2)}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <ClayBadge variant={b.paymentStatus === 'PAID' ? 'approved' : 'warning'}>{b.paymentStatus}</ClayBadge>
+                    <ClayButton size="sm" variant="secondary" onClick={() => api.billing.downloadPdf(b.id, b.billNumber)} leftIcon={<Printer size={13} />}>
+                      PDF / Print
+                    </ClayButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </ClayCard>
+      )}
+
+      {(section === 'HOME' || section === 'BONUS') && (
+        <ClayCard className="p-4 space-y-3">
+          <h3 className="font-bold text-sm flex items-center gap-2"><Gift size={16} className="text-[#FF6A00]" /> Annual Bonus Statements</h3>
+          {bonusRows.length === 0 ? <p className="text-xs text-[#817A75]">No bonus schemes allocated to your account yet.</p> : (
+            <div className="space-y-2">
+              {bonusRows.map((b: any) => (
+                <div key={b.id} className="p-3 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5] flex justify-between items-center text-xs">
+                  <div>
+                    <span className="font-bold text-[#211B18]">{b.schemeName} ({b.financialYear})</span>
+                    <p className="text-[11px] text-[#817A75]">{Number(b.totalLiters).toFixed(1)} L • Avg Fat {b.avgFat ?? '—'}% • {b.calculationModel}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-black text-emerald-700 text-sm">₹{Number(b.finalBonusAmount).toFixed(2)}</span>
+                    <p className="text-[10px] font-bold text-[#817A75]">{b.payoutStatus}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </ClayCard>
+      )}
+
+      <ClayModal isOpen={showReqModal} onClose={() => setShowReqModal(false)} title="Request Advance Payment">
+        <form onSubmit={(e) => { e.preventDefault(); requestAdvanceMutation.mutate() }} className="space-y-3 text-left">
+          <ClayInput label="Amount Needed (₹)" type="number" min="100" step="1" value={reqAmount} onChange={(e) => setReqAmount(e.target.value)} required />
+          <ClayInput label="Reason" placeholder="e.g. Cattle fodder / domestic expense" value={reqReason} onChange={(e) => setReqReason(e.target.value)} required />
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="ghost" type="button" onClick={() => setShowReqModal(false)}>Cancel</ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={requestAdvanceMutation.isPending}>Submit Request</ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+    </div>
+  )
+}

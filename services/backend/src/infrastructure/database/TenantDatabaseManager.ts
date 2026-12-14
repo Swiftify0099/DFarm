@@ -1863,6 +1863,10 @@ export class TenantDatabaseManager {
       '059_rates_collections_billing_payout_pnl.sql',
       '060_payment_bill_allocations_and_bank_export_statuses.sql',
       '061_automatic_shift_windows.sql',
+      '062_advances_lifecycle_and_tenant_hardening.sql',
+      '063_retail_milk_sales_and_bulk_dispatch.sql',
+      '064_annual_bonus_and_incentives.sql',
+      '065_dairy_support_helpdesk_and_bill_reversals.sql',
     ];
 
     const possibleDirs = [
@@ -1955,6 +1959,7 @@ export class TenantDatabaseManager {
       db.public.none("ALTER TABLE face_model_versions ADD COLUMN IF NOT EXISTS calibration_status VARCHAR(50) DEFAULT 'CALIBRATED_PRODUCTION_v1';");
       db.public.none("ALTER TABLE customer_payouts ADD COLUMN IF NOT EXISTS linked_bill_id UUID;");
       db.public.none("ALTER TABLE customer_payouts ADD COLUMN IF NOT EXISTS bill_allocations JSONB;");
+      db.public.none("ALTER TABLE customer_advances ALTER COLUMN disbursed_by DROP NOT NULL;");
     } catch {}
 
     try {

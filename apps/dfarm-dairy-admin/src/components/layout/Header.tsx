@@ -5,13 +5,14 @@ import { Bell, LogOut, Shield, Wifi, WifiOff } from 'lucide-react'
 import { ClayBadge } from '@/components/ui'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
+import { LanguageSelector } from '@/i18n/I18nContext'
 
 interface HeaderProps {
   onToggleMobileSidebar: () => void
 }
 
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
-  const { user, logout, timezone, serverBusinessDate, isAuthenticated } = useAuth()
+  const { user, logout, timezone, serverBusinessDate, isAuthenticated, isFarmer, selectFarmerDairy } = useAuth()
   const [showNotifications, setShowNotifications] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
 
@@ -20,7 +21,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
   const { data: notifications = [] } = useQuery({
     queryKey: ['notifications', user?.dairyId],
     queryFn: () => api.notifications.getAll(),
-    enabled,
+    enabled: enabled && !isFarmer,
     staleTime: 30000,
     refetchInterval: 60000,
   })
@@ -28,7 +29,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
   const { data: devices = [] } = useQuery({
     queryKey: ['devices', user?.dairyId],
     queryFn: () => api.devices.getAll(),
-    enabled,
+    enabled: enabled && !isFarmer,
     staleTime: 30000,
     refetchInterval: 60000,
   })
@@ -85,22 +86,40 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
         </div>
       </div>
 
-      {/* Right: Operational Status, Alerts & Admin Profile */}
-      <div className="flex items-center gap-3 sm:gap-4">
-        {/* Device Sync Status Pill */}
-        <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-[#FFF5EE] border border-[#F1E7E0] rounded-full text-xs">
-          {offlineDevices.length === 0 ? (
-            <>
-              <Wifi size={14} className="text-emerald-600 animate-pulse" />
-              <span className="font-semibold text-emerald-800">All Devices Synced</span>
-            </>
-          ) : (
-            <>
-              <WifiOff size={14} className="text-amber-600" />
-              <span className="font-semibold text-amber-800">{offlineDevices.length} Offline</span>
-            </>
-          )}
-        </div>
+      {/* Right: Language Selector, Operational Status, Alerts & Profile */}
+      <div className="flex items-center gap-2 sm:gap-3">
+        {isFarmer && user?.memberships && user.memberships.length > 1 && (
+          <select
+            aria-label="Select Dairy Membership"
+            value={user.dairyId}
+            onChange={(e) => selectFarmerDairy(e.target.value)}
+            className="hidden sm:block text-xs font-bold bg-[#FFF5EE] border border-[#F1E7E0] rounded-xl px-2.5 py-1.5 text-[#211B18]"
+          >
+            {user.memberships.map((m) => (
+              <option key={m.organizationId} value={m.organizationId}>
+                {m.dairyName} ({m.farmerCode || 'Member'})
+              </option>
+            ))}
+          </select>
+        )}
+
+        <LanguageSelector />
+
+        {!isFarmer && (
+          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-[#FFF5EE] border border-[#F1E7E0] rounded-full text-xs">
+            {offlineDevices.length === 0 ? (
+              <>
+                <Wifi size={14} className="text-emerald-600 animate-pulse" />
+                <span className="font-semibold text-emerald-800">All Devices Synced</span>
+              </>
+            ) : (
+              <>
+                <WifiOff size={14} className="text-amber-600" />
+                <span className="font-semibold text-amber-800">{offlineDevices.length} Offline</span>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Notifications Bell */}
         <div className="relative">

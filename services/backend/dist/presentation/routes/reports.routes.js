@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import PDFDocument from 'pdfkit';
 import { Router } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
@@ -6,6 +7,9 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 import { computeFeedFinancialSummary, round2 } from '../../application/services/FeedAccountingService.js';
+import { advanceService } from '../../application/services/AdvanceService.js';
+import { retailAndBulkMilkSalesService } from '../../application/services/RetailAndBulkMilkSalesService.js';
+import { annualBonusService } from '../../application/services/AnnualBonusService.js';
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ALLOWED_EXPENSE_CATEGORIES = new Set([
     'ELECTRICITY', 'RENT', 'SALARY_WAGES', 'MAINTENANCE',
@@ -26,6 +30,10 @@ function escapeCsvCell(v) {
 }
 const router = Router();
 function resolveAuthorizedOrgId(req, res) {
+    if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+        res.status(403).json({ success: false, error: 'Dairy-wide operational reports are restricted to authorized staff.' });
+        return undefined;
+    }
     const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
         req.headers['x-dairy-id'] ||
         req.headers['x-organization-id'] ||
@@ -662,6 +670,530 @@ router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'r
         next(err);
     }
 });
+async function streamSimpleReportPdf(res, title, subtitle, lines) {
+    const doc = new PDFDocument({ size: 'A4', margin: 36 });
+    const chunks = [];
+    doc.on('data', (c) => chunks.push(c));
+    await new Promise((resolve, reject) => {
+        doc.on('end', () => resolve());
+        doc.on('error', (err) => reject(err));
+        doc.rect(36, 36, 523, 52).fill('#0f766e');
+        doc.fillColor('#ffffff').fontSize(14).font('Helvetica-Bold').text(title, 48, 46);
+        doc.fontSize(9).font('Helvetica').text(subtitle, 48, 66);
+        let y = 104;
+        doc.fillColor('#1e293b').fontSize(9).font('Helvetica');
+        for (const line of lines) {
+            if (y > 760) {
+                doc.addPage();
+                y = 48;
+            }
+            doc.text(line, 36, y, { width: 523 });
+            y += 15;
+        }
+        doc.end();
+    });
+    const pdfBuf = Buffer.concat(chunks);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="dfarm-report-${Date.now()}.pdf"`);
+    res.send(pdfBuf);
+}
+router.get('/advances', authenticate, authorizePermission('reports:dairy_read', 'advances:read', 'billing:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const centerId = req.query['centerId'] || null;
+        const report = await advanceService.getOutstandingReport(organizationId, centerId);
+        const format = String(req.query['format'] || 'json').toLowerCase();
+        if (format === 'csv') {
+            const header = 'AdvanceNumber,AdvanceDate,FarmerCode,FarmerName,Center,Principal,Recovered,Outstanding,Status\n';
+            const rows = report.activeAdvances.map((a) => [
+                escapeCsvCell(a.advanceNumber),
+                escapeCsvCell(a.advanceDate),
+                escapeCsvCell(a.farmerCode || ''),
+                escapeCsvCell(a.customerName || ''),
+                escapeCsvCell(a.centerName || ''),
+                a.principalAmount.toFixed(2),
+                a.totalRecoveredAmount.toFixed(2),
+                a.outstandingAmount.toFixed(2),
+                escapeCsvCell(a.status),
+            ].join(',')).join('\n');
+            res.setHeader('Content-Type', 'text/csv');
+            res.setHeader('Content-Disposition', `attachment; filename="dfarm-advances-${Date.now()}.csv"`);
+            res.send(header + rows + '\n');
+            return;
+        }
+        if (format === 'pdf') {
+            await streamSimpleReportPdf(res, 'FARMER ADVANCES & RECOVERY REPORT', `Total Active Outstanding: INR ${report.summary.totalActiveOutstanding.toFixed(2)} | Total Recovered: INR ${report.summary.totalRecovered.toFixed(2)}`, report.activeAdvances.map((a) => `${a.advanceDate} | ${a.advanceNumber} | ${a.customerName || ''} (${a.farmerCode || '-'}) | Principal INR ${a.principalAmount.toFixed(2)} | Recovered INR ${a.totalRecoveredAmount.toFixed(2)} | Outstanding INR ${a.outstandingAmount.toFixed(2)} [${a.status}]`));
+            return;
+        }
+        res.json({ success: true, data: report });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/bonus', authenticate, authorizePermission('reports:dairy_read', 'bonus:read', 'billing:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const financialYear = req.query['financialYear'];
+        const schemes = await annualBonusService.listSchemes(organizationId, financialYear);
+        const totalEstimated = round2(schemes.reduce((acc, s) => acc + s.totalEstimatedPayout, 0));
+        const totalPosted = round2(schemes.filter((s) => s.status === 'POSTED').reduce((acc, s) => acc + s.totalPostedAmount, 0));
+        const format = String(req.query['format'] || 'json').toLowerCase();
+        if (format === 'csv') {
+            const header = 'SchemeCode,Name,FY,StartDate,EndDate,Model,Status,EligibleFarmers,EstimatedPayout,PostedAmount\n';
+            const rows = schemes.map((s) => [
+                escapeCsvCell(s.schemeCode),
+                escapeCsvCell(s.name),
+                escapeCsvCell(s.financialYear),
+                escapeCsvCell(s.startDate),
+                escapeCsvCell(s.endDate),
+                escapeCsvCell(s.calculationModel),
+                escapeCsvCell(s.status),
+                s.eligibleFarmersCount,
+                s.totalEstimatedPayout.toFixed(2),
+                s.totalPostedAmount.toFixed(2),
+            ].join(',')).join('\n');
+            res.setHeader('Content-Type', 'text/csv');
+            res.setHeader('Content-Disposition', `attachment; filename="dfarm-bonus-${Date.now()}.csv"`);
+            res.send(header + rows + '\n');
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                summary: { schemeCount: schemes.length, totalEstimated, totalPosted },
+                schemes,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/milk-sales', authenticate, authorizePermission('reports:dairy_read', 'sales:read', 'dispatch:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate']) ? req.query['fromDate'] : undefined;
+        const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate']) ? req.query['toDate'] : undefined;
+        const retailSales = await retailAndBulkMilkSalesService.listRetailSales(organizationId, { limit: 250 });
+        const bulkDispatches = await retailAndBulkMilkSalesService.listBulkDispatches(organizationId, {
+            fromDate,
+            toDate,
+            limit: 250,
+        });
+        const filteredRetail = retailSales.filter((s) => {
+            if (fromDate && s.businessDate < fromDate)
+                return false;
+            if (toDate && s.businessDate > toDate)
+                return false;
+            return true;
+        });
+        const rfidRes = await client.query(`SELECT COUNT(*)::int AS cnt, COALESCE(SUM(quantity_liters), 0) AS liters, COALESCE(SUM(total_amount), 0) AS revenue
+         FROM dairy_milk_sales
+         WHERE organization_id = $1
+           AND COALESCE(transaction_status, 'COMPLETED') = 'COMPLETED'
+           ${fromDate ? `AND business_date >= '${fromDate}'::date` : ''}
+           ${toDate ? `AND business_date <= '${toDate}'::date` : ''};`, [organizationId]);
+        const retailNetRevenue = round2(filteredRetail.filter((s) => s.status !== 'CANCELLED').reduce((acc, s) => acc + s.netAmount, 0));
+        const retailLiters = round2(filteredRetail.filter((s) => s.status !== 'CANCELLED').reduce((acc, s) => acc + (s.quantityLiters - s.returnedQuantityLiters), 0));
+        const bulkDispatchedLiters = round2(bulkDispatches.filter((d) => d.status !== 'CANCELLED').reduce((acc, d) => acc + d.dispatchedQuantityLiters, 0));
+        const bulkAcceptedLiters = round2(bulkDispatches.filter((d) => ['PARTIALLY_ACCEPTED', 'ACCEPTED', 'SETTLED'].includes(d.status)).reduce((acc, d) => acc + Number(d.acceptedQuantityLiters ?? 0), 0));
+        const bulkNetReceivable = round2(bulkDispatches.filter((d) => ['PARTIALLY_ACCEPTED', 'ACCEPTED', 'SETTLED'].includes(d.status)).reduce((acc, d) => acc + d.netReceivableAmount, 0));
+        const bulkSettled = round2(bulkDispatches.reduce((acc, d) => acc + d.settledAmount, 0));
+        const format = String(req.query['format'] || 'json').toLowerCase();
+        if (format === 'csv') {
+            const header = 'Channel,Code,Date,Counterparty,Category,Liters,NetValue,Status\n';
+            const rLines = filteredRetail.map((s) => [
+                escapeCsvCell(`RETAIL_${s.paymentMode}`),
+                escapeCsvCell(s.saleCode),
+                escapeCsvCell(s.businessDate),
+                escapeCsvCell(s.buyerName),
+                escapeCsvCell(s.milkCategory),
+                (s.quantityLiters - s.returnedQuantityLiters).toFixed(2),
+                s.netAmount.toFixed(2),
+                escapeCsvCell(s.status),
+            ].join(','));
+            const bLines = bulkDispatches.map((d) => [
+                escapeCsvCell('BULK_DISPATCH'),
+                escapeCsvCell(d.challanNumber),
+                escapeCsvCell(d.dispatchDate),
+                escapeCsvCell(d.buyerName || ''),
+                escapeCsvCell(d.milkCategory),
+                Number(d.acceptedQuantityLiters ?? d.dispatchedQuantityLiters).toFixed(2),
+                d.netReceivableAmount.toFixed(2),
+                escapeCsvCell(d.status),
+            ].join(','));
+            res.setHeader('Content-Type', 'text/csv');
+            res.setHeader('Content-Disposition', `attachment; filename="dfarm-milk-sales-${Date.now()}.csv"`);
+            res.send(header + [...rLines, ...bLines].join('\n') + '\n');
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                summary: {
+                    rfidDebitCount: Number(rfidRes.rows[0]?.cnt || 0),
+                    rfidDebitLiters: round2(Number(rfidRes.rows[0]?.liters || 0)),
+                    rfidDebitRevenue: round2(Number(rfidRes.rows[0]?.revenue || 0)),
+                    retailCount: filteredRetail.length,
+                    retailLiters,
+                    retailNetRevenue,
+                    bulkDispatchCount: bulkDispatches.length,
+                    bulkDispatchedLiters,
+                    bulkAcceptedLiters,
+                    bulkNetReceivable,
+                    bulkSettled,
+                    bulkOutstanding: round2(Math.max(0, bulkNetReceivable - bulkSettled)),
+                },
+                retailSales: filteredRetail,
+                bulkDispatches,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/cash-bank-book', authenticate, authorizePermission('reports:dairy_read', 'accounts:cashbook_read', 'billing:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate']) ? req.query['fromDate'] : null;
+        const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate']) ? req.query['toDate'] : null;
+        const entries = [];
+        const dairyCashRes = await client.query(`SELECT id, entry_date, entry_type, payment_channel, direction, amount,
+                payment_reference, counterparty_name, description, occurred_at
+         FROM dairy_cash_bank_entries
+         WHERE organization_id = $1
+           ${fromDate ? `AND entry_date >= '${fromDate}'::date` : ''}
+           ${toDate ? `AND entry_date <= '${toDate}'::date` : ''}
+         ORDER BY occurred_at DESC LIMIT 300;`, [organizationId]);
+        for (const r of dairyCashRes.rows) {
+            entries.push({
+                id: r.id,
+                source: 'DAIRY_TREASURY',
+                entryDate: toDateOnly(r.entry_date),
+                entryType: r.entry_type,
+                paymentChannel: r.payment_channel,
+                direction: r.direction,
+                amount: round2(Number(r.amount)),
+                paymentReference: r.payment_reference ?? null,
+                counterparty: r.counterparty_name ?? null,
+                description: r.description,
+                occurredAt: r.occurred_at ? new Date(r.occurred_at).toISOString() : new Date().toISOString(),
+            });
+        }
+        const feedCashRes = await client.query(`SELECT id, occurred_at::date AS entry_date, entry_type, payment_channel, direction, amount,
+                payment_reference, description, occurred_at
+         FROM feed_cash_bank_ledger
+         WHERE organization_id = $1
+           ${fromDate ? `AND occurred_at::date >= '${fromDate}'::date` : ''}
+           ${toDate ? `AND occurred_at::date <= '${toDate}'::date` : ''}
+         ORDER BY occurred_at DESC LIMIT 200;`, [organizationId]);
+        for (const r of feedCashRes.rows) {
+            entries.push({
+                id: r.id,
+                source: 'FEED_STORE',
+                entryDate: toDateOnly(r.entry_date),
+                entryType: r.entry_type,
+                paymentChannel: r.payment_channel,
+                direction: r.direction,
+                amount: round2(Number(r.amount)),
+                paymentReference: r.payment_reference ?? null,
+                counterparty: null,
+                description: r.description,
+                occurredAt: r.occurred_at ? new Date(r.occurred_at).toISOString() : new Date().toISOString(),
+            });
+        }
+        const expRes = await client.query(`SELECT id, expense_date, category, payment_mode, amount, payment_reference, description, created_at
+         FROM dairy_operating_expenses
+         WHERE organization_id = $1 AND status = 'POSTED'
+           ${fromDate ? `AND expense_date >= '${fromDate}'::date` : ''}
+           ${toDate ? `AND expense_date <= '${toDate}'::date` : ''}
+         ORDER BY expense_date DESC LIMIT 200;`, [organizationId]);
+        for (const r of expRes.rows) {
+            entries.push({
+                id: r.id,
+                source: 'OPERATING_EXPENSE',
+                entryDate: toDateOnly(r.expense_date),
+                entryType: `EXPENSE_${r.category}`,
+                paymentChannel: r.payment_mode,
+                direction: 'OUTFLOW',
+                amount: round2(Number(r.amount)),
+                paymentReference: r.payment_reference ?? null,
+                counterparty: null,
+                description: r.description,
+                occurredAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+            });
+        }
+        const payoutRes = await client.query(`SELECT cp.id, COALESCE(cp.settled_at, cp.created_at)::date AS entry_date, cp.payment_method, cp.amount,
+                cp.reference_number, c.full_name, cp.notes, cp.settled_at, cp.created_at
+         FROM customer_payouts cp
+         JOIN customers c ON c.id = cp.customer_id
+         WHERE cp.organization_id = $1
+           AND cp.status IN ('SETTLED', 'DISBURSED', 'PAID')
+           ${fromDate ? `AND COALESCE(cp.settled_at, cp.created_at)::date >= '${fromDate}'::date` : ''}
+           ${toDate ? `AND COALESCE(cp.settled_at, cp.created_at)::date <= '${toDate}'::date` : ''}
+         ORDER BY COALESCE(cp.settled_at, cp.created_at) DESC LIMIT 200;`, [organizationId]);
+        for (const r of payoutRes.rows) {
+            entries.push({
+                id: r.id,
+                source: 'FARMER_PAYOUT',
+                entryDate: toDateOnly(r.entry_date),
+                entryType: 'FARMER_MILK_PAYOUT',
+                paymentChannel: r.payment_method,
+                direction: 'OUTFLOW',
+                amount: round2(Number(r.amount)),
+                paymentReference: r.reference_number ?? null,
+                counterparty: r.full_name,
+                description: r.notes || `Farmer payout to ${r.full_name}`,
+                occurredAt: (r.settled_at || r.created_at) ? new Date(r.settled_at || r.created_at).toISOString() : new Date().toISOString(),
+            });
+        }
+        entries.sort((a, b) => (b.occurredAt || '').localeCompare(a.occurredAt || ''));
+        let totalCashIn = 0;
+        let totalCashOut = 0;
+        let totalBankIn = 0;
+        let totalBankOut = 0;
+        for (const e of entries) {
+            const isCash = e.paymentChannel === 'CASH';
+            if (e.direction === 'INFLOW') {
+                if (isCash)
+                    totalCashIn = round2(totalCashIn + e.amount);
+                else
+                    totalBankIn = round2(totalBankIn + e.amount);
+            }
+            else {
+                if (isCash)
+                    totalCashOut = round2(totalCashOut + e.amount);
+                else
+                    totalBankOut = round2(totalBankOut + e.amount);
+            }
+        }
+        if (String(req.query['format'] || '').toLowerCase() === 'csv') {
+            const header = 'Date,Source,Type,Channel,Direction,Amount,Counterparty,Reference,Description\n';
+            const rows = entries.map((e) => [
+                escapeCsvCell(e.entryDate),
+                escapeCsvCell(e.source),
+                escapeCsvCell(e.entryType),
+                escapeCsvCell(e.paymentChannel),
+                escapeCsvCell(e.direction),
+                e.amount.toFixed(2),
+                escapeCsvCell(e.counterparty || ''),
+                escapeCsvCell(e.paymentReference || ''),
+                escapeCsvCell(e.description),
+            ].join(',')).join('\n');
+            res.setHeader('Content-Type', 'text/csv');
+            res.setHeader('Content-Disposition', `attachment; filename="dfarm-cash-bank-book-${Date.now()}.csv"`);
+            res.send(header + rows + '\n');
+            return;
+        }
+        res.json({
+            success: true,
+            data: {
+                summary: {
+                    totalCashIn,
+                    totalCashOut,
+                    netCashBalance: round2(totalCashIn - totalCashOut),
+                    totalBankIn,
+                    totalBankOut,
+                    netBankBalance: round2(totalBankIn - totalBankOut),
+                    netCombinedCashAndBank: round2(totalCashIn + totalBankIn - totalCashOut - totalBankOut),
+                },
+                entries,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/cash-bank-book', authenticate, authorizePermission('accounts:cashbook_manage', 'expenses:manage', 'billing:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId || !req.user?.userId)
+            return;
+        const { entryDate, entryType, paymentChannel = 'CASH', direction, amount, paymentReference, counterpartyName, description, centerId, idempotencyKey, } = req.body || {};
+        const amt = round2(Number(amount));
+        if (!(amt > 0)) {
+            res.status(400).json({ success: false, error: 'Positive amount is required.' });
+            return;
+        }
+        if (!['INFLOW', 'OUTFLOW'].includes(String(direction).toUpperCase())) {
+            res.status(400).json({ success: false, error: 'direction must be INFLOW or OUTFLOW.' });
+            return;
+        }
+        if (!description || String(description).trim().length < 3) {
+            res.status(400).json({ success: false, error: 'Description (min 3 characters) is required.' });
+            return;
+        }
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const idem = String(idempotencyKey || `CASHBOOK-${organizationId}-${crypto.randomUUID()}`);
+        const ins = await client.query(`INSERT INTO dairy_cash_bank_entries (
+          organization_id, center_id, entry_date, entry_type, payment_channel, direction,
+          amount, payment_reference, counterparty_name, description, idempotency_key, actor_id, occurred_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9, $10, $11, $12, NOW()
+        )
+        ON CONFLICT (organization_id, idempotency_key) DO NOTHING
+        RETURNING *;`, [
+            organizationId,
+            centerId || req.user.centerId || null,
+            entryDate && ISO_DATE_RE.test(entryDate) ? entryDate : new Date().toISOString().slice(0, 10),
+            String(entryType || 'MANUAL_CASH_ENTRY').slice(0, 50),
+            ['CASH', 'ONLINE', 'BANK_TRANSFER', 'UPI', 'CHEQUE'].includes(String(paymentChannel).toUpperCase())
+                ? String(paymentChannel).toUpperCase()
+                : 'CASH',
+            String(direction).toUpperCase(),
+            amt,
+            paymentReference || null,
+            counterpartyName || null,
+            String(description).trim(),
+            idem,
+            req.user.userId,
+        ]);
+        res.status(201).json({ success: true, data: ins.rows[0] || { idempotencyKey: idem } });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/farmer-outstanding', authenticate, authorizePermission('reports:dairy_read', 'billing:read', 'ledger:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const rows = await client.query(`SELECT c.id, c.farmer_code, c.full_name, c.normalized_mobile_number AS phone_number, dc.name AS center_name,
+                COALESCE(cla.current_balance, 0) AS ledger_balance
+         FROM customers c
+         LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id
+         LEFT JOIN dairy_centers dc ON dc.id = c.primary_center_id
+         WHERE c.organization_id = $1 AND COALESCE(c.is_deleted, FALSE) = FALSE
+         ORDER BY c.farmer_code ASC, c.full_name ASC;`, [organizationId]);
+        const advRes = await client.query(`SELECT customer_id, COALESCE(SUM(outstanding_amount), 0) AS adv_outstanding
+         FROM customer_advances
+         WHERE organization_id = $1 AND status = 'ACTIVE' AND outstanding_amount > 0
+         GROUP BY customer_id;`, [organizationId]);
+        const advMap = new Map();
+        for (const a of advRes.rows) {
+            advMap.set(a.customer_id, round2(Number(a.adv_outstanding || 0)));
+        }
+        const billRes = await client.query(`SELECT customer_id, COALESCE(SUM(remaining_payable), 0) AS unpaid_bills
+         FROM monthly_bills
+         WHERE organization_id = $1 AND bill_status <> 'CANCELLED' AND payment_status IN ('UNPAID', 'PARTIALLY_PAID')
+         GROUP BY customer_id;`, [organizationId]);
+        const billMap = new Map();
+        for (const b of billRes.rows) {
+            billMap.set(b.customer_id, round2(Number(b.unpaid_bills || 0)));
+        }
+        const items = rows.rows.map((r) => ({
+            customerId: r.id,
+            farmerCode: r.farmer_code,
+            fullName: r.full_name,
+            phoneNumber: r.phone_number,
+            centerName: r.center_name,
+            ledgerBalance: round2(Number(r.ledger_balance || 0)),
+            activeAdvanceOutstanding: advMap.get(r.id) || 0,
+            unpaidBillsAmount: billMap.get(r.id) || 0,
+        }));
+        const totalDairyPayablesToFarmers = round2(items.filter((i) => i.ledgerBalance > 0).reduce((s, i) => s + i.ledgerBalance, 0));
+        const totalFarmerReceivablesFromDebtors = round2(items.filter((i) => i.ledgerBalance < 0).reduce((s, i) => s + Math.abs(i.ledgerBalance), 0));
+        res.json({
+            success: true,
+            data: {
+                summary: {
+                    farmersCount: items.length,
+                    totalDairyPayablesToFarmers,
+                    totalFarmerReceivablesFromDebtors,
+                    totalActiveAdvances: round2(items.reduce((s, i) => s + i.activeAdvanceOutstanding, 0)),
+                    totalUnpaidBills: round2(items.reduce((s, i) => s + i.unpaidBillsAmount, 0)),
+                },
+                farmers: items,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/staff-activity', authenticate, authorizePermission('reports:dairy_read', 'audit:read', 'dairy:read_staff'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const logsRes = await client.query(`SELECT a.id, a.action, a.entity_type, a.entity_id, a.created_at,
+                u.full_name AS user_name, u.role AS user_role
+         FROM audit_logs a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.organization_id = $1
+         ORDER BY a.created_at DESC
+         LIMIT 150;`, [organizationId]);
+        const collRes = await client.query(`SELECT COALESCE(u.full_name, mc.device_id, 'Counter Operator') AS staff_name,
+                COUNT(*)::int AS collection_count,
+                COALESCE(SUM(mc.net_weight), 0) AS total_liters
+         FROM milk_collections mc
+         JOIN dairy_centers dc ON dc.id = mc.center_id
+         LEFT JOIN kiosk_shift_sessions kss ON kss.id = mc.kiosk_shift_session_id
+         LEFT JOIN users u ON u.id = kss.opening_operator_id
+         WHERE dc.organization_id = $1
+         GROUP BY COALESCE(u.full_name, mc.device_id, 'Counter Operator');`, [organizationId]);
+        res.json({
+            success: true,
+            data: {
+                operatorCollections: collRes.rows,
+                recentAuditEvents: logsRes.rows,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/device-health', authenticate, authorizePermission('reports:dairy_read', 'devices:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const devsRes = await client.query(`SELECT d.id, d.device_identifier, d.device_type, d.status, d.last_seen_at,
+                dc.name AS center_name,
+                dss.last_upstream_sync_at, dss.last_downstream_sync_at, dss.client_app_version
+         FROM devices d
+         LEFT JOIN dairy_centers dc ON dc.id = d.center_id
+         LEFT JOIN device_sync_state dss ON dss.device_id = d.id
+         WHERE d.organization_id = $1
+         ORDER BY d.last_seen_at DESC NULLS LAST;`, [organizationId]);
+        const conflictsRes = await client.query(`SELECT scr.id, scr.entity_type, scr.conflict_reason, scr.recorded_at, scr.resolved_by
+         FROM sync_conflict_records scr
+         JOIN devices d ON d.id = scr.device_id
+         WHERE d.organization_id = $1
+         ORDER BY scr.recorded_at DESC LIMIT 50;`, [organizationId]);
+        res.json({
+            success: true,
+            data: {
+                devices: devsRes.rows,
+                activeCount: devsRes.rows.filter((d) => d.status === 'ACTIVE').length,
+                unresolvedConflicts: conflictsRes.rows.filter((c) => !c.resolved_by).length,
+                syncConflicts: conflictsRes.rows,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
 async function buildDairyProfitLossReport(client, opts) {
     const { organizationId, centerId = null, fromDate = null, toDate = null } = opts;
     // 1. Milk Procurement Cost (Farmer intake accrued liabilities)
@@ -689,7 +1221,7 @@ async function buildDairyProfitLossReport(client, opts) {
        AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
        ${collFilters.length > 0 ? `AND ${collFilters.join(' AND ')}` : ''};`, collParams);
     const mp = milkProcRes.rows[0] || {};
-    // 2. Dairy Milk Sales Revenue
+    // 2. Dairy Milk Sales Revenue (RFID debit + Retail POS + Bulk Plant/Union Dispatches)
     const mSalesParams = [organizationId];
     const mSalesFilters = [];
     if (centerId) {
@@ -713,6 +1245,72 @@ async function buildDairyProfitLossReport(client, opts) {
        AND COALESCE(dms.transaction_status, 'COMPLETED') = 'COMPLETED'
        ${mSalesFilters.length > 0 ? `AND ${mSalesFilters.join(' AND ')}` : ''};`, mSalesParams);
     const ms = milkSalesRes.rows[0] || {};
+    const retParams = [organizationId];
+    const retFilters = [];
+    if (centerId) {
+        retParams.push(centerId);
+        retFilters.push(`rms.center_id = $${retParams.length}`);
+    }
+    if (fromDate) {
+        retParams.push(fromDate);
+        retFilters.push(`rms.business_date >= $${retParams.length}::date`);
+    }
+    if (toDate) {
+        retParams.push(toDate);
+        retFilters.push(`rms.business_date <= $${retParams.length}::date`);
+    }
+    const retailRes = await client.query(`SELECT
+       COUNT(*)::int AS sale_count,
+       COALESCE(SUM(rms.quantity_liters - COALESCE(rms.returned_quantity_liters, 0)), 0) AS net_liters,
+       COALESCE(SUM(rms.net_amount), 0) AS net_revenue
+     FROM retail_milk_sales rms
+     WHERE rms.organization_id = $1
+       AND rms.status <> 'CANCELLED'
+       ${retFilters.length > 0 ? `AND ${retFilters.join(' AND ')}` : ''};`, retParams);
+    const rmsRow = retailRes.rows[0] || {};
+    const bulkParams = [organizationId];
+    const bulkFilters = [];
+    if (centerId) {
+        bulkParams.push(centerId);
+        bulkFilters.push(`bmd.center_id = $${bulkParams.length}`);
+    }
+    if (fromDate) {
+        bulkParams.push(fromDate);
+        bulkFilters.push(`bmd.dispatch_date >= $${bulkParams.length}::date`);
+    }
+    if (toDate) {
+        bulkParams.push(toDate);
+        bulkFilters.push(`bmd.dispatch_date <= $${bulkParams.length}::date`);
+    }
+    const bulkRes = await client.query(`SELECT
+       COUNT(*)::int AS dispatch_count,
+       COALESCE(SUM(COALESCE(bmd.accepted_quantity_liters, bmd.dispatched_quantity_liters)), 0) AS total_liters,
+       COALESCE(SUM(bmd.net_receivable_amount), 0) AS total_revenue
+     FROM bulk_milk_dispatches bmd
+     WHERE bmd.organization_id = $1
+       AND bmd.status IN ('PARTIALLY_ACCEPTED', 'ACCEPTED', 'SETTLED')
+       ${bulkFilters.length > 0 ? `AND ${bulkFilters.join(' AND ')}` : ''};`, bulkParams);
+    const bmdRow = bulkRes.rows[0] || {};
+    const bonusParams = [organizationId];
+    const bonusFilters = [];
+    if (centerId) {
+        bonusParams.push(centerId);
+        bonusFilters.push(`abs.center_id = $${bonusParams.length}`);
+    }
+    if (fromDate) {
+        bonusParams.push(fromDate);
+        bonusFilters.push(`abs.posted_at::date >= $${bonusParams.length}::date`);
+    }
+    if (toDate) {
+        bonusParams.push(toDate);
+        bonusFilters.push(`abs.posted_at::date <= $${bonusParams.length}::date`);
+    }
+    const bonusRes = await client.query(`SELECT COUNT(*)::int AS scheme_count, COALESCE(SUM(abs.total_posted_amount), 0) AS total_bonus
+     FROM annual_bonus_schemes abs
+     WHERE abs.organization_id = $1
+       AND abs.status = 'POSTED'
+       ${bonusFilters.length > 0 ? `AND ${bonusFilters.join(' AND ')}` : ''};`, bonusParams);
+    const bonusExpense = round2(Number(bonusRes.rows[0]?.total_bonus || 0));
     // 3. Feed Financial Summary (Net Revenue, WAC COGS, Completeness)
     const feedSummary = await computeFeedFinancialSummary(client, {
         organizationId,
@@ -769,22 +1367,31 @@ async function buildDairyProfitLossReport(client, opts) {
     const balRes = await client.query(`SELECT COALESCE(SUM(CASE WHEN current_balance > 0 THEN current_balance ELSE 0 END), 0) AS outstanding_payables
      FROM customer_ledger_accounts
      WHERE organization_id = $1;`, [organizationId]);
-    const milkSalesRevenue = round2(Number(ms.total_revenue || 0));
-    const milkSalesLiters = round2(Number(ms.total_liters || 0));
-    const milkSaleCount = Number(ms.sale_count || 0);
+    const rfidMilkSalesRevenue = round2(Number(ms.total_revenue || 0));
+    const rfidMilkSalesLiters = round2(Number(ms.total_liters || 0));
+    const rfidMilkSaleCount = Number(ms.sale_count || 0);
+    const retailMilkSalesRevenue = round2(Number(rmsRow.net_revenue || 0));
+    const retailMilkSalesLiters = round2(Number(rmsRow.net_liters || 0));
+    const retailMilkSaleCount = Number(rmsRow.sale_count || 0);
+    const bulkDispatchRevenue = round2(Number(bmdRow.total_revenue || 0));
+    const bulkDispatchLiters = round2(Number(bmdRow.total_liters || 0));
+    const bulkDispatchCount = Number(bmdRow.dispatch_count || 0);
+    const milkSalesRevenue = round2(rfidMilkSalesRevenue + retailMilkSalesRevenue);
+    const milkSalesLiters = round2(rfidMilkSalesLiters + retailMilkSalesLiters);
+    const milkSaleCount = rfidMilkSaleCount + retailMilkSaleCount;
     const milkProcurementCost = round2(Number(mp.total_procurement_cost || 0));
     const milkProcurementLiters = round2(Number(mp.total_liters || 0));
     const milkCollectionCount = Number(mp.collection_count || 0);
-    const totalOperatingRevenue = round2(milkSalesRevenue + feedSummary.netSalesRevenue);
-    const totalDirectCosts = round2(milkProcurementCost + feedSummary.totalCogs);
+    const totalOperatingRevenue = round2(milkSalesRevenue + bulkDispatchRevenue + feedSummary.netSalesRevenue);
+    const totalDirectCosts = round2(milkProcurementCost + feedSummary.totalCogs + bonusExpense);
     const grossProfit = round2(totalOperatingRevenue - totalDirectCosts);
     const netProfitLoss = round2(grossProfit - totalOperatingExpenses);
     const incompleteReasons = [];
     if (!feedSummary.costBasisComplete) {
         incompleteReasons.push('Feed weighted average cost (WAC) basis is incomplete for one or more products or sales.');
     }
-    if (milkCollectionCount > 0 && milkSaleCount === 0) {
-        incompleteReasons.push('No retail dairy milk sales recorded for period; bulk union/plant milk dispatch revenue is not tracked.');
+    if (milkCollectionCount > 0 && milkSaleCount === 0 && bulkDispatchCount === 0) {
+        incompleteReasons.push('No retail milk sales or accepted bulk plant dispatches recorded for selected period.');
     }
     if (expenseCount === 0) {
         incompleteReasons.push('No operating overhead expenses have been posted for the selected period.');
@@ -796,8 +1403,13 @@ async function buildDairyProfitLossReport(client, opts) {
         incompleteReasons,
         revenue: {
             milkSalesRevenue,
+            rfidMilkSalesRevenue,
+            retailMilkSalesRevenue,
             milkSalesLiters,
             milkSaleCount,
+            bulkDispatchRevenue,
+            bulkDispatchLiters,
+            bulkDispatchCount,
             feedGrossSalesRevenue: feedSummary.grossSalesRevenue,
             feedReturnsAmount: feedSummary.totalReturnsAmount,
             feedNetSalesRevenue: feedSummary.netSalesRevenue,
@@ -808,6 +1420,7 @@ async function buildDairyProfitLossReport(client, opts) {
             milkProcurementLiters,
             milkCollectionCount,
             feedCogs: feedSummary.totalCogs,
+            annualBonusExpense: bonusExpense,
             feedCostBasisComplete: feedSummary.costBasisComplete,
             totalDirectCosts,
         },

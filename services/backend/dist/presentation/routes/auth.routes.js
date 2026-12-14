@@ -333,9 +333,14 @@ router.get('/admin/me', authenticate, async (req, res, next) => {
            u.status AS user_status, 
            o.name AS org_name, 
            o.code AS org_code, 
-           o.status AS org_status
+           o.status AS org_status,
+           uca.center_id AS assigned_center_id,
+           dc.name AS center_name,
+           dc.code AS center_code
          FROM users u
          LEFT JOIN organizations o ON o.id = u.organization_id
+         LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+         LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
          WHERE u.id = $1
          LIMIT 1;`, [userId]);
             if (queryRes.rows.length > 0) {
@@ -357,7 +362,9 @@ router.get('/admin/me', authenticate, async (req, res, next) => {
         const roleCandidates = [row.secondary_role, row.base_role]
             .filter((r) => typeof r === 'string' && r.trim().length > 0)
             .map((r) => r.trim().toUpperCase());
-        const resolvedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
+        const { normalizeRoleKey } = await import('@dfarm/shared-types');
+        const resolvedRoleRaw = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
+        const resolvedRole = resolvedRoleRaw ? (normalizeRoleKey(resolvedRoleRaw) || resolvedRoleRaw) : undefined;
         if (!resolvedRole) {
             res.status(403).json({ success: false, error: 'Account role is not authorized for administrator access' });
             return;
@@ -409,6 +416,13 @@ router.get('/admin/me', authenticate, async (req, res, next) => {
                 dairyId: resolvedDairyId,
                 dairyName: row.org_name || (isPlatformStaff ? 'DFarm Platform Federation' : undefined),
                 dairyCode: row.org_code || (isPlatformStaff ? 'DF-PLATFORM' : undefined),
+                ...(row.assigned_center_id
+                    ? {
+                        centerId: row.assigned_center_id,
+                        centerName: row.center_name || undefined,
+                        centerCode: row.center_code || undefined,
+                    }
+                    : {}),
             },
         });
     }

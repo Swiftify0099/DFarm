@@ -1498,6 +1498,7 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
                 degreeValue: effDegree,
                 weightLiters: effVol,
                 ratePerLiter: calculation.ratePerLiter,
+                totalAmount: calculation.totalAmount,
                 totalPayable: calculation.totalAmount,
                 snapshot: calculation.snapshot,
                 isPreview: true,

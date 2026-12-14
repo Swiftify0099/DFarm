@@ -1172,6 +1172,13 @@ export class VisionOcrService {
             const conf = row.confidence !== undefined && row.confidence !== null && Number.isFinite(row.confidence)
                 ? Number(row.confidence)
                 : null;
+            const isPlausibleTransposedAxisRow = axisOrientationUncertain &&
+                axesMode !== 'FAT_ONLY' &&
+                fat !== null &&
+                snf !== null &&
+                (milkCategory === 'COW'
+                    ? snf >= 1.0 && snf <= 6.5 && fat >= 7.0 && fat <= snfMaxBound
+                    : snf >= 4.0 && snf < 7.5 && fat >= 7.5 && fat <= snfMaxBound);
             if (fat === null) {
                 status = 'INVALID';
                 reasons.push('Missing Fat axis value');
@@ -1186,8 +1193,15 @@ export class VisionOcrService {
                     reasons.push('Missing SNF axis value');
                 }
                 else if (snf < snfMinBound || snf > snfMaxBound) {
-                    status = 'INVALID';
-                    reasons.push(`SNF ${snf}% outside allowed range [${snfMinBound}..${snfMaxBound}]`);
+                    if (isPlausibleTransposedAxisRow) {
+                        if (status === 'VALID')
+                            status = 'UNCERTAIN';
+                        reasons.push(`SNF ${snf}% looks like transposed FAT column value — verify FAT vs SNF orientation manually`);
+                    }
+                    else {
+                        status = 'INVALID';
+                        reasons.push(`SNF ${snf}% outside allowed range [${snfMinBound}..${snfMaxBound}]`);
+                    }
                 }
             }
             if (axesMode === 'FAT_SNF_DEGREE') {

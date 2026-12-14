@@ -108,6 +108,42 @@ export const ReportsHub: React.FC = () => {
   })
   const operatingExpenses = opExpRes?.data || []
 
+  const { data: advReport } = useQuery({
+    queryKey: ['reportAdvances'],
+    queryFn: () => api.reports.getAdvances(),
+    enabled: selectedReportId === '20',
+  })
+  const { data: bonusReport } = useQuery({
+    queryKey: ['reportBonus'],
+    queryFn: () => api.reports.getBonus(),
+    enabled: selectedReportId === '21',
+  })
+  const { data: salesReport } = useQuery({
+    queryKey: ['reportMilkSales', fromDate, toDate],
+    queryFn: () => api.reports.getMilkSales({ fromDate, toDate }),
+    enabled: selectedReportId === '22',
+  })
+  const { data: cashBookReport } = useQuery({
+    queryKey: ['reportCashBook', fromDate, toDate],
+    queryFn: () => api.reports.getCashBankBook({ fromDate, toDate }),
+    enabled: selectedReportId === '23',
+  })
+  const { data: outstandingReport } = useQuery({
+    queryKey: ['reportFarmerOutstanding'],
+    queryFn: () => api.reports.getFarmerOutstanding(),
+    enabled: selectedReportId === '24',
+  })
+  const { data: staffActivityReport } = useQuery({
+    queryKey: ['reportStaffActivity'],
+    queryFn: () => api.reports.getStaffActivity(),
+    enabled: selectedReportId === '25',
+  })
+  const { data: deviceHealthReport } = useQuery({
+    queryKey: ['reportDeviceHealth'],
+    queryFn: () => api.reports.getDeviceHealth(),
+    enabled: selectedReportId === '26',
+  })
+
   const recordExpenseMutation = useMutation({
     mutationFn: () =>
       api.reports.recordOperatingExpense({
@@ -138,9 +174,19 @@ export const ReportsHub: React.FC = () => {
     setIsExporting(true)
     setNotice(null)
     try {
-      const exportType = selectedReportId === '18' || selectedReportId === '19' ? 'profit-loss' : 'collections'
-      await api.reports.downloadCsvExport(exportType, { fromDate, toDate })
-      setNotice({ type: 'success', message: `Downloaded ${exportType} CSV report for ${fromDate} to ${toDate}.` })
+      if (selectedReportId === '20') {
+        await api.reports.downloadReportFile('/reports/advances?format=csv', 'dfarm-advances.csv')
+      } else if (selectedReportId === '21') {
+        await api.reports.downloadReportFile('/reports/bonus?format=csv', 'dfarm-bonus.csv')
+      } else if (selectedReportId === '22') {
+        await api.reports.downloadReportFile(`/reports/milk-sales?fromDate=${fromDate}&toDate=${toDate}&format=csv`, 'dfarm-milk-sales.csv')
+      } else if (selectedReportId === '23') {
+        await api.reports.downloadReportFile(`/reports/cash-bank-book?fromDate=${fromDate}&toDate=${toDate}&format=csv`, 'dfarm-cash-bank-book.csv')
+      } else {
+        const exportType = selectedReportId === '18' || selectedReportId === '19' ? 'profit-loss' : 'collections'
+        await api.reports.downloadCsvExport(exportType, { fromDate, toDate })
+      }
+      setNotice({ type: 'success', message: `Downloaded CSV export for Report #${selectedReportId}.` })
     } catch (err: any) {
       setNotice({ type: 'danger', message: err?.message || 'Failed to download CSV export.' })
     } finally {
@@ -151,6 +197,13 @@ export const ReportsHub: React.FC = () => {
   const reportCatalog = [
     { id: '18', name: '18. Dairy Profit & Loss Statement (P&L)', category: 'Finance' },
     { id: '19', name: '19. Operating Expenses Register & Entry', category: 'Finance' },
+    { id: '20', name: '20. Farmer Advances & Recovery Report', category: 'Advances & Loans' },
+    { id: '21', name: '21. Annual Bonus & Incentive Expense Report', category: 'Annual Bonus' },
+    { id: '22', name: '22. Retail Milk Sales & Bulk Plant Dispatch Report', category: 'Milk Sales' },
+    { id: '23', name: '23. Unified Cash & Bank Book Report', category: 'Treasury' },
+    { id: '24', name: '24. Farmer Outstanding & Advances Exposure', category: 'Finance' },
+    { id: '25', name: '25. Staff Activity & Operator Collection Summary', category: 'Governance' },
+    { id: '26', name: '26. Live Device Registry & Offline Sync Health', category: 'Hardware' },
     { id: '1', name: '1. Daily Milk Collection Report', category: 'Milk Intake' },
     { id: '2', name: '2. Date Range Milk Collection Report', category: 'Milk Intake' },
     { id: '3', name: '3. Customer-Wise Collection Report', category: 'Milk Intake' },
@@ -677,9 +730,181 @@ export const ReportsHub: React.FC = () => {
               { key: 'hardwareHealth', header: 'Hardware Health', render: (r: any) => <ClayBadge variant={r.hardwareHealth === 'HEALTHY' ? 'approved' : 'warning'}>{r.hardwareHealth}</ClayBadge> },
               { key: 'status', header: 'Connectivity', render: (r: any) => <ClayBadge variant={r.status === 'ONLINE' ? 'online' : 'offline'}>{r.status}</ClayBadge> },
             ]}
-            data={devices}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No collection station telemetry found"
+              data={devices}
+              keyExtractor={(r: any) => r.id}
+              emptyMessage="No collection station telemetry found"
+            />
+        )
+      }
+
+      case '20': {
+        const list = advReport?.activeAdvances || []
+        return (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+              <span>Active Count: <strong>{advReport?.summary?.activeCount ?? 0}</strong></span>
+              <span>Principal: <strong>₹{Number(advReport?.summary?.totalDisbursedPrincipal || 0).toFixed(2)}</strong></span>
+              <span>Recovered: <strong className="text-emerald-700">₹{Number(advReport?.summary?.totalRecovered || 0).toFixed(2)}</strong></span>
+              <span>Active Outstanding: <strong className="text-[#FF6A00]">₹{Number(advReport?.summary?.totalActiveOutstanding || 0).toFixed(2)}</strong></span>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'advanceNumber', header: 'Advance #' },
+                { key: 'customerName', header: 'Farmer', render: (r: any) => <span>{r.customerName} ({r.farmerCode})</span> },
+                { key: 'principalAmount', header: 'Principal', align: 'right', render: (r: any) => `₹${Number(r.principalAmount).toFixed(2)}` },
+                { key: 'outstandingAmount', header: 'Outstanding', align: 'right', render: (r: any) => `₹${Number(r.outstandingAmount).toFixed(2)}` },
+                { key: 'status', header: 'Status' },
+              ]}
+              data={list}
+              keyExtractor={(r: any) => String(r.id || r.advanceNumber)}
+              emptyMessage="No advances found."
+            />
+          </div>
+        )
+      }
+
+      case '21': {
+        const schemes = bonusReport?.schemes || []
+        return (
+          <div className="space-y-3 text-xs">
+            <div className="flex gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+              <span>Total Schemes: <strong>{bonusReport?.summary?.schemeCount ?? schemes.length}</strong></span>
+              <span>Total Posted Expense: <strong className="text-emerald-700">₹{Number(bonusReport?.summary?.totalPosted || 0).toFixed(2)}</strong></span>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'schemeCode', header: 'Code' },
+                { key: 'name', header: 'Scheme Name' },
+                { key: 'financialYear', header: 'FY' },
+                { key: 'calculationModel', header: 'Model' },
+                { key: 'eligibleFarmersCount', header: 'Farmers', align: 'right' },
+                { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || r.totalEstimatedPayout || 0).toFixed(2)}` },
+                { key: 'status', header: 'Status' },
+              ]}
+              data={schemes}
+              keyExtractor={(r: any) => String(r.id || r.schemeCode)}
+              emptyMessage="No annual bonus schemes found."
+            />
+          </div>
+        )
+      }
+
+      case '22': {
+        const s = salesReport?.summary || {}
+        return (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Retail POS Sales</span>
+                <p className="font-black text-base">₹{Number(s.retailNetRevenue || 0).toFixed(2)} ({Number(s.retailLiters || 0).toFixed(1)} L)</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Bulk Dispatch Accepted</span>
+                <p className="font-black text-base">₹{Number(s.bulkNetReceivable || 0).toFixed(2)} ({Number(s.bulkAcceptedLiters || 0).toFixed(1)} L)</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">RFID Dairy Debit</span>
+                <p className="font-black text-base">₹{Number(s.rfidDebitRevenue || 0).toFixed(2)} ({Number(s.rfidDebitLiters || 0).toFixed(1)} L)</p>
+              </div>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'challanNumber', header: 'Challan #' },
+                { key: 'buyerName', header: 'Plant / Buyer' },
+                { key: 'dispatchedQuantityLiters', header: 'Dispatched L', align: 'right' },
+                { key: 'netReceivableAmount', header: 'Net Value ₹', align: 'right', render: (r: any) => `₹${Number(r.netReceivableAmount).toFixed(2)}` },
+                { key: 'paymentStatus', header: 'Payment' },
+              ]}
+              data={salesReport?.bulkDispatches || []}
+              keyExtractor={(r: any) => String(r.id || r.challanNumber)}
+              emptyMessage="No bulk dispatches in selected period."
+            />
+          </div>
+        )
+      }
+
+      case '23': {
+        const cb = cashBookReport?.summary || {}
+        return (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+              <span>Cash Net: <strong>₹{Number(cb.netCashBalance || 0).toFixed(2)}</strong></span>
+              <span>Bank Net: <strong>₹{Number(cb.netBankBalance || 0).toFixed(2)}</strong></span>
+              <span>Combined Cash+Bank: <strong className="text-emerald-700">₹{Number(cb.netCombinedCashAndBank || 0).toFixed(2)}</strong></span>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'entryDate', header: 'Date' },
+                { key: 'source', header: 'Module' },
+                { key: 'paymentChannel', header: 'Channel' },
+                { key: 'direction', header: 'Dir' },
+                { key: 'amount', header: 'Amount', align: 'right', render: (r: any) => `₹${Number(r.amount).toFixed(2)}` },
+                { key: 'description', header: 'Description' },
+              ]}
+              data={cashBookReport?.entries || []}
+              keyExtractor={(r: any) => String(r.id || `${r.entryDate}-${r.amount}`)}
+              emptyMessage="No cash/bank entries."
+            />
+          </div>
+        )
+      }
+
+      case '24': {
+        const os = outstandingReport?.summary || {}
+        return (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+              <span>Dairy Payables to Farmers: <strong className="text-emerald-700">₹{Number(os.totalDairyPayablesToFarmers || 0).toFixed(2)}</strong></span>
+              <span>Debtor Receivables: <strong className="text-red-700">₹{Number(os.totalFarmerReceivablesFromDebtors || 0).toFixed(2)}</strong></span>
+              <span>Active Advances: <strong>₹{Number(os.totalActiveAdvances || 0).toFixed(2)}</strong></span>
+              <span>Unpaid Bills: <strong>₹{Number(os.totalUnpaidBills || 0).toFixed(2)}</strong></span>
+            </div>
+            <ClayTable
+              columns={[
+                { key: 'farmerCode', header: 'Code' },
+                { key: 'fullName', header: 'Farmer' },
+                { key: 'ledgerBalance', header: 'Khata Balance', align: 'right', render: (r: any) => `₹${Number(r.ledgerBalance).toFixed(2)}` },
+                { key: 'activeAdvanceOutstanding', header: 'Active Advances', align: 'right', render: (r: any) => `₹${Number(r.activeAdvanceOutstanding).toFixed(2)}` },
+                { key: 'unpaidBillsAmount', header: 'Unpaid Bills', align: 'right', render: (r: any) => `₹${Number(r.unpaidBillsAmount).toFixed(2)}` },
+              ]}
+              data={outstandingReport?.farmers || []}
+              keyExtractor={(r: any) => r.customerId}
+              emptyMessage="No farmer balances found."
+            />
+          </div>
+        )
+      }
+
+      case '25': {
+        return (
+          <div className="space-y-4 text-xs">
+            <ClayTable
+              columns={[
+                { key: 'staff_name', header: 'Staff / Device' },
+                { key: 'collection_count', header: 'Collections', align: 'right' },
+                { key: 'total_liters', header: 'Total Liters', align: 'right', render: (r: any) => `${Number(r.total_liters || 0).toFixed(1)} L` },
+              ]}
+              data={staffActivityReport?.operatorCollections || []}
+              keyExtractor={(r: any) => String(r.staff_name || Math.random())}
+              emptyMessage="No operator collection stats."
+            />
+          </div>
+        )
+      }
+
+      case '26': {
+        return (
+          <ClayTable
+            columns={[
+              { key: 'device_identifier', header: 'Device ID' },
+              { key: 'device_type', header: 'Type' },
+              { key: 'center_name', header: 'Center' },
+              { key: 'status', header: 'Status' },
+              { key: 'last_upstream_sync_at', header: 'Last Sync' },
+            ]}
+            data={deviceHealthReport?.devices || []}
+            keyExtractor={(r: any) => String(r.id || r.device_identifier)}
+            emptyMessage="No registered devices."
           />
         )
       }

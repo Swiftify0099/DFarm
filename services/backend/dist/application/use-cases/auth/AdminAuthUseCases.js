@@ -6,6 +6,7 @@ import { logger } from '../../../shared/logger/index.js';
 import { permissionService } from '../../services/PermissionService.js';
 import { amcEntitlementService } from '../../services/AmcEntitlementService.js';
 import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
+import { normalizeRoleKey } from '@dfarm/shared-types';
 export async function resolveActiveAdminByPhone(e164Phone) {
     const clean10 = e164Phone.replace(/\D/g, '').slice(-10);
     if (clean10.length !== 10) {
@@ -22,9 +23,14 @@ export async function resolveActiveAdminByPhone(e164Phone) {
          u.status AS user_status,
          o.name AS org_name,
          o.code AS org_code,
-         o.status AS org_status
+         o.status AS org_status,
+         uca.center_id AS assigned_center_id,
+         dc.name AS center_name,
+         dc.code AS center_code
        FROM users u
        LEFT JOIN organizations o ON o.id = u.organization_id
+       LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+       LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
        WHERE (u.normalized_mobile_number = $1
            OR u.phone_number = $1
            OR u.mobile_number = $1
@@ -54,10 +60,11 @@ export async function resolveActiveAdminByPhone(e164Phone) {
     const roleCandidates = [row.secondary_role, row.base_role]
         .filter((r) => typeof r === 'string' && r.trim().length > 0)
         .map((r) => r.trim().toUpperCase());
-    const resolvedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
-    if (!resolvedRole) {
+    const rawMatchedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
+    if (!rawMatchedRole) {
         throw new UnauthorizedError('This account is not authorized for Administrator access.');
     }
+    const resolvedRole = normalizeRoleKey(rawMatchedRole) || rawMatchedRole;
     const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(resolvedRole);
     if (!isPlatformStaff) {
         if (!row.organization_id || !row.org_name || !row.org_code) {
@@ -69,8 +76,11 @@ export async function resolveActiveAdminByPhone(e164Phone) {
     }
     return {
         id: row.id,
-        fullName: row.full_name || 'Administrator',
+        fullName: row.full_name || 'Staff Member',
         organizationId: row.organization_id || null,
+        centerId: row.assigned_center_id || null,
+        centerName: row.center_name || null,
+        centerCode: row.center_code || null,
         role: resolvedRole,
         orgName: row.org_name || null,
         orgCode: row.org_code || null,
@@ -114,6 +124,7 @@ export class VerifyAdminOtpUseCase {
         const token = this.tokenService.signToken({
             userId: admin.id,
             organizationId: dairyId,
+            ...(admin.centerId ? { centerId: admin.centerId } : {}),
             role: admin.role,
             actorType: 'STAFF',
             tokenType: 'access',
@@ -121,6 +132,7 @@ export class VerifyAdminOtpUseCase {
         const refreshToken = this.tokenService.signToken({
             userId: admin.id,
             organizationId: dairyId,
+            ...(admin.centerId ? { centerId: admin.centerId } : {}),
             role: admin.role,
             actorType: 'STAFF',
             tokenType: 'refresh',
@@ -138,6 +150,7 @@ export class VerifyAdminOtpUseCase {
         }
         const timeCtx = await getAuthoritativeServerTimeContext({
             organizationId: isPlatformStaff ? undefined : dairyId,
+            centerId: admin.centerId || undefined,
         });
         return {
             token,
@@ -162,6 +175,7 @@ export class VerifyAdminOtpUseCase {
                 dairyId,
                 dairyName,
                 dairyCode,
+                ...(admin.centerId ? { centerId: admin.centerId, centerName: admin.centerName || undefined, centerCode: admin.centerCode || undefined } : {}),
             },
         };
     }

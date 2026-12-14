@@ -3,6 +3,9 @@ export interface ResolvedAdminRecord {
     id: string;
     fullName: string;
     organizationId: string | null;
+    centerId: string | null;
+    centerName: string | null;
+    centerCode: string | null;
     role: string;
     orgName: string | null;
     orgCode: string | null;

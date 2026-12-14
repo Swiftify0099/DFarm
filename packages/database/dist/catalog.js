@@ -69,6 +69,10 @@ export const MIGRATION_MANIFEST = [
     { version: '059', filename: '059_rates_collections_billing_payout_pnl.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-axis rate cells, nullable SNF for Fat-only dairies, bill payment state, durable bank file content, payout bill linkage, and dairy operating expenses' },
     { version: '060', filename: '060_payment_bill_allocations_and_bank_export_statuses.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-bill payment allocations table, org-scoped payout idempotency index, and FILE_READY/FILE_EXPORTED bank export states' },
     { version: '061', filename: '061_automatic_shift_windows.sql', target: MigrationTarget.SHARED, description: 'Independent Morning/Evening shift windows and closed intervals on dairy_measurement_configs and organizations' },
+    { version: '062', filename: '062_advances_lifecycle_and_tenant_hardening.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Farmer advance request/approve/disburse/recover lifecycle, recovery journal, tenant RLS, and extended ledger constraints' },
+    { version: '063', filename: '063_retail_milk_sales_and_bulk_dispatch.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Retail milk POS sales & returns, bulk plant/union dispatch & settlements, and dairy cash/bank book' },
+    { version: '064', filename: '064_annual_bonus_and_incentives.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Annual bonus schemes, farmer allocation engine, maker-checker approval, and audit logs' },
+    { version: '065', filename: '065_dairy_support_helpdesk_and_bill_reversals.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Tenant-scoped dairy support tickets, SLAs, FAQ/KB, and non-destructive monthly bill cancellation/reversal audit trail' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

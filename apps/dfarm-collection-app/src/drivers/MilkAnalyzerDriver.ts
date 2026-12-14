@@ -5,6 +5,17 @@
 // 2. Compact flag format: "F04.20 S08.70 C29.50 T24.5\r\n"
 // 3. Delimited format: "FAT: 4.20, SNF: 8.70, CLR: 29.50\r\n"
 
+import {
+  type AnalyzerModelTarget,
+  type CalibrationSeparationCapability,
+  createRawCaptureRecord,
+  getAnalyzerCalibrationCapabilities,
+  type ProtocolVerificationStatus,
+  type RawSerialCaptureRecord,
+  type SerialPortSettings,
+  stringToHex,
+} from '@dfarm/shared-types'
+
 export interface AnalyzerReading {
   fat: number | null
   snf: number | null
@@ -14,6 +25,10 @@ export interface AnalyzerReading {
   isBiologicallyValid: boolean
   validationErrors: string[]
   rawFrame: string
+  rawHex?: string
+  modelTarget?: AnalyzerModelTarget
+  protocolStatus?: ProtocolVerificationStatus
+  verifiedOnPhysicalHardware?: boolean
   timestamp: string
 }
 
@@ -27,6 +42,39 @@ export class MilkAnalyzerDriver {
   private readingListeners: Set<AnalyzerReadingListener> = new Set()
   private statusListeners: Set<AnalyzerStatusListener> = new Set()
   private lastReading: AnalyzerReading | null = null
+  private modelTarget: AnalyzerModelTarget = 'EKOMILK_ULTRA'
+  private protocolSettings: SerialPortSettings = {
+    baudRate: 19200,
+    dataBits: 8,
+    stopBits: 1,
+    parity: 'none',
+  }
+  private rawCaptures: RawSerialCaptureRecord[] = []
+  private lastAcceptedFrame: { rawFrame: string; atMs: number } | null = null
+
+  public setModelTarget(target: AnalyzerModelTarget): void {
+    this.modelTarget = target
+  }
+
+  public getModelTarget(): AnalyzerModelTarget {
+    return this.modelTarget
+  }
+
+  public getProtocolSettings(): SerialPortSettings {
+    return { ...this.protocolSettings }
+  }
+
+  public getRawCaptures(): RawSerialCaptureRecord[] {
+    return [...this.rawCaptures]
+  }
+
+  public clearRawCaptures(): void {
+    this.rawCaptures = []
+  }
+
+  public getCalibrationCapabilities(): CalibrationSeparationCapability[] {
+    return getAnalyzerCalibrationCapabilities(this.modelTarget)
+  }
 
   public isSupported(): boolean {
     return typeof navigator !== 'undefined' && 'serial' in navigator
@@ -44,7 +92,9 @@ export class MilkAnalyzerDriver {
     this.lastReading = null
   }
 
-  public async connect(baudRate = 19200): Promise<boolean> {
+  public async connect(baudRate = 19200, modelTarget?: AnalyzerModelTarget): Promise<boolean> {
+    if (modelTarget) this.modelTarget = modelTarget
+    this.protocolSettings = { baudRate, dataBits: 8, stopBits: 1, parity: 'none' }
     if (!this.isSupported()) {
       this.emitStatus('ERROR', 'Web Serial API is not supported in this browser. Please use Chrome or Edge.')
       return false
@@ -54,9 +104,9 @@ export class MilkAnalyzerDriver {
       this.serialPort = await (navigator as any).serial.requestPort()
       await this.serialPort.open({
         baudRate,
-        dataBits: 8,
-        stopBits: 1,
-        parity: 'none',
+        dataBits: this.protocolSettings.dataBits,
+        stopBits: this.protocolSettings.stopBits,
+        parity: this.protocolSettings.parity,
         bufferSize: 1024,
       })
 
@@ -71,7 +121,9 @@ export class MilkAnalyzerDriver {
 
   public parseFrame(rawLine: string): AnalyzerReading | null {
     const trimmed = rawLine.trim()
-    if (!trimmed) return null
+    if (!trimmed || trimmed.length < 5) return null
+    // Reject binary/garbled bytes caused by baud rate mismatch or missing MAX3232 RS232 conversion
+    if (/[^\x20-\x7E\r\n\t]/.test(rawLine)) return null
 
     let fatVal: number | null = null
     let snfVal: number | null = null
@@ -120,6 +172,11 @@ export class MilkAnalyzerDriver {
       validationErrors.push(`CLR density (${clrVal}) is outside expected milk density [18.0 - 38.0]`)
     }
 
+    const protocolStatus: ProtocolVerificationStatus =
+      this.modelTarget === 'GENERIC_ASCII'
+        ? 'GENERIC_ASCII_SUPPORTED'
+        : 'MODEL_PROTOCOL_UNVERIFIED_EXPERIMENTAL'
+
     return {
       fat: fatVal,
       snf: snfVal,
@@ -129,6 +186,10 @@ export class MilkAnalyzerDriver {
       isBiologicallyValid: validationErrors.length === 0,
       validationErrors,
       rawFrame: trimmed,
+      rawHex: stringToHex(rawLine),
+      modelTarget: this.modelTarget,
+      protocolStatus,
+      verifiedOnPhysicalHardware: false,
       timestamp: new Date().toISOString(),
     }
   }
@@ -153,8 +214,29 @@ export class MilkAnalyzerDriver {
           buffer = lines.pop() || ''
 
           for (const line of lines) {
+            if (!line.trim()) continue
+            const capture = createRawCaptureRecord({
+              deviceType: 'ANALYZER',
+              modelTarget: this.modelTarget,
+              rawAscii: line,
+              protocolSettings: this.protocolSettings,
+              verifiedOnPhysicalHardware: false,
+            })
+            this.rawCaptures = [capture, ...this.rawCaptures].slice(0, 100)
+
+            const nowMs = Date.now()
+            const trimmed = line.trim()
+            if (
+              this.lastAcceptedFrame &&
+              this.lastAcceptedFrame.rawFrame === trimmed &&
+              nowMs - this.lastAcceptedFrame.atMs <= 3000
+            ) {
+              continue
+            }
+
             const reading = this.parseFrame(line)
             if (reading) {
+              this.lastAcceptedFrame = { rawFrame: trimmed, atMs: nowMs }
               this.lastReading = reading
               this.emitReading(reading)
             }

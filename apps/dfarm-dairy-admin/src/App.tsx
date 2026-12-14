@@ -1,7 +1,7 @@
 import React, { Suspense, lazy } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { AuthProvider } from '@/context/AuthContext'
+import { AuthProvider, useAuth } from '@/context/AuthContext'
 
 // Entry login page is kept eager so /login has zero chunk waterfall
 import { Login } from '@/pages/auth/Login'
@@ -75,6 +75,27 @@ const ReportsHub = lazy(() =>
 const DairyProfilePage = lazy(() =>
   import('@/pages/profile/DairyProfile').then((m) => ({ default: m.DairyProfilePage }))
 )
+const AdvancesManagement = lazy(() =>
+  import('@/pages/advances/AdvancesManagement').then((m) => ({ default: m.AdvancesManagement }))
+)
+const MilkSalesAndDispatch = lazy(() =>
+  import('@/pages/sales/MilkSalesAndDispatch').then((m) => ({ default: m.MilkSalesAndDispatch }))
+)
+const AnnualBonusManagement = lazy(() =>
+  import('@/pages/bonus/AnnualBonusManagement').then((m) => ({ default: m.AnnualBonusManagement }))
+)
+const CashBankBook = lazy(() =>
+  import('@/pages/accounts/CashBankBook').then((m) => ({ default: m.CashBankBook }))
+)
+const SupportHelpdesk = lazy(() =>
+  import('@/pages/support/SupportHelpdesk').then((m) => ({ default: m.SupportHelpdesk }))
+)
+const LiveCollectionCounter = lazy(() =>
+  import('@/pages/collection/LiveCollectionCounter').then((m) => ({ default: m.LiveCollectionCounter }))
+)
+const FarmerPortal = lazy(() =>
+  import('@/pages/farmer/FarmerPortal').then((m) => ({ default: m.FarmerPortal }))
+)
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -119,6 +140,27 @@ const PageLoader: React.FC = () => (
   </div>
 )
 
+const StaffOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isFarmer } = useAuth()
+  if (isFarmer) {
+    return <Navigate to="/farmer/home" replace />
+  }
+  return <>{children}</>
+}
+
+const FarmerOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isFarmer } = useAuth()
+  if (!isFarmer) {
+    return <Navigate to="/dashboard" replace />
+  }
+  return <>{children}</>
+}
+
+const RoleLandingRedirect: React.FC = () => {
+  const { isFarmer } = useAuth()
+  return <Navigate to={isFarmer ? '/farmer/home' : '/dashboard'} replace />
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -132,47 +174,50 @@ export function App() {
               <Route path="/privacy" element={<PrivacyPolicyPage />} />
               <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
 
-              {/* Protected Dairy Admin Routes */}
+              {/* Protected Unified Dairy Operations & Farmer Portal */}
               <Route path="/" element={<AdminLayout />}>
-                <Route index element={<Navigate to="/dashboard" replace />} />
-                <Route path="dashboard" element={<Dashboard />} />
+                <Route index element={<RoleLandingRedirect />} />
 
-                {/* Customer Management */}
-                <Route path="customers/approvals" element={<PendingApprovals />} />
-                <Route path="customers/directory" element={<CustomerDirectory />} />
-                <Route path="customers/detail/:id" element={<CustomerDetail />} />
+                {/* Strictly Isolated Farmer Self-Service Routes */}
+                <Route path="farmer/home" element={<FarmerOnlyRoute><FarmerPortal initialSection="HOME" /></FarmerOnlyRoute>} />
+                <Route path="farmer/collections" element={<FarmerOnlyRoute><FarmerPortal initialSection="COLLECTIONS" /></FarmerOnlyRoute>} />
+                <Route path="farmer/ledger" element={<FarmerOnlyRoute><FarmerPortal initialSection="LEDGER" /></FarmerOnlyRoute>} />
+                <Route path="farmer/bills" element={<FarmerOnlyRoute><FarmerPortal initialSection="BILLS" /></FarmerOnlyRoute>} />
+                <Route path="farmer/bonus" element={<FarmerOnlyRoute><FarmerPortal initialSection="BONUS" /></FarmerOnlyRoute>} />
 
-                {/* Biometrics & Hardware */}
-                <Route path="biometrics/face-enrollment" element={<FaceEnrollmentList />} />
-                <Route path="rfid/cards" element={<RfidManagement />} />
+                {/* Dairy Support & Helpdesk (Shared layout with strict server & state isolation per role) */}
+                <Route path="support" element={<SupportHelpdesk />} />
 
-                {/* Milk Collections & Quality */}
-                <Route path="collection/sessions" element={<CollectionSessions />} />
-                <Route path="collection/register" element={<MilkCollectionRegister />} />
-                <Route path="quality/analytics" element={<QualityAnalytics />} />
-                <Route path="rate-charts" element={<RateChartManagement />} />
-
-                {/* Accounts & Settlements */}
-                <Route path="ledger" element={<CustomerLedgerView />} />
-                <Route path="billing" element={<BillingManagement />} />
-                <Route path="payments" element={<PaymentRegister />} />
-
-                {/* Feed & Inventory */}
-                <Route path="feed/inventory" element={<FeedInventory />} />
-                <Route path="feed/sales" element={<FeedInventory />} />
-
-                {/* Hardware & Sync */}
-                <Route path="devices" element={<DeviceManagement />} />
-
-                {/* Governance & Reporting */}
-                <Route path="reports" element={<ReportsHub />} />
-                <Route path="staff" element={<StaffManagement />} />
-                <Route path="audit" element={<AuditLogViewer />} />
-                <Route path="profile" element={<DairyProfilePage />} />
+                {/* Staff-Only Operational Routes (Blocked for FARMER_CUSTOMER) */}
+                <Route path="dashboard" element={<StaffOnlyRoute><Dashboard /></StaffOnlyRoute>} />
+                <Route path="customers/approvals" element={<StaffOnlyRoute><PendingApprovals /></StaffOnlyRoute>} />
+                <Route path="customers/directory" element={<StaffOnlyRoute><CustomerDirectory /></StaffOnlyRoute>} />
+                <Route path="customers/detail/:id" element={<StaffOnlyRoute><CustomerDetail /></StaffOnlyRoute>} />
+                <Route path="biometrics/face-enrollment" element={<StaffOnlyRoute><FaceEnrollmentList /></StaffOnlyRoute>} />
+                <Route path="rfid/cards" element={<StaffOnlyRoute><RfidManagement /></StaffOnlyRoute>} />
+                <Route path="collection/live" element={<StaffOnlyRoute><LiveCollectionCounter /></StaffOnlyRoute>} />
+                <Route path="collection/sessions" element={<StaffOnlyRoute><CollectionSessions /></StaffOnlyRoute>} />
+                <Route path="collection/register" element={<StaffOnlyRoute><MilkCollectionRegister /></StaffOnlyRoute>} />
+                <Route path="milk-sales" element={<StaffOnlyRoute><MilkSalesAndDispatch /></StaffOnlyRoute>} />
+                <Route path="quality/analytics" element={<StaffOnlyRoute><QualityAnalytics /></StaffOnlyRoute>} />
+                <Route path="rate-charts" element={<StaffOnlyRoute><RateChartManagement /></StaffOnlyRoute>} />
+                <Route path="advances" element={<StaffOnlyRoute><AdvancesManagement /></StaffOnlyRoute>} />
+                <Route path="bonus" element={<StaffOnlyRoute><AnnualBonusManagement /></StaffOnlyRoute>} />
+                <Route path="ledger" element={<StaffOnlyRoute><CustomerLedgerView /></StaffOnlyRoute>} />
+                <Route path="billing" element={<StaffOnlyRoute><BillingManagement /></StaffOnlyRoute>} />
+                <Route path="payments" element={<StaffOnlyRoute><PaymentRegister /></StaffOnlyRoute>} />
+                <Route path="cash-bank-book" element={<StaffOnlyRoute><CashBankBook /></StaffOnlyRoute>} />
+                <Route path="feed/inventory" element={<StaffOnlyRoute><FeedInventory /></StaffOnlyRoute>} />
+                <Route path="feed/sales" element={<StaffOnlyRoute><FeedInventory /></StaffOnlyRoute>} />
+                <Route path="devices" element={<StaffOnlyRoute><DeviceManagement /></StaffOnlyRoute>} />
+                <Route path="reports" element={<StaffOnlyRoute><ReportsHub /></StaffOnlyRoute>} />
+                <Route path="staff" element={<StaffOnlyRoute><StaffManagement /></StaffOnlyRoute>} />
+                <Route path="audit" element={<StaffOnlyRoute><AuditLogViewer /></StaffOnlyRoute>} />
+                <Route path="profile" element={<StaffOnlyRoute><DairyProfilePage /></StaffOnlyRoute>} />
               </Route>
 
               {/* Catch-all */}
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route path="*" element={<RoleLandingRedirect />} />
             </Routes>
           </Suspense>
         </BrowserRouter>

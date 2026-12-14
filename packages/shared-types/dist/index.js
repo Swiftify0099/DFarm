@@ -17,4 +17,6 @@ export * from './snf.js';
 export * from './sync.js';
 export * from './measurement.js';
 export * from './pricing.js';
+export * from './operations.js';
+export * from './hardware.js';
 //# sourceMappingURL=index.js.map

@@ -1232,10 +1232,16 @@ export const PaymentRegister: React.FC = () => {
                 <ClayButton
                   variant="secondary"
                   size="sm"
-                  onClick={() => alert('Printing payment disbursement voucher...')}
+                  onClick={async () => {
+                    try {
+                      await api.payments.downloadVoucherPdf(selectedPayment.id, selectedPayment.receiptNumber)
+                    } catch (err: any) {
+                      setErrorMsg(err?.message || 'Unable to generate payment voucher PDF.')
+                    }
+                  }}
                   leftIcon={<Printer size={14} />}
                 >
-                  Print Voucher
+                  Print Voucher / PDF
                 </ClayButton>
                 <ClayButton variant="ghost" size="sm" onClick={() => setShowReceiptModal(false)}>
                   Close

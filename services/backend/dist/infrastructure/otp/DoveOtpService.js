@@ -13,7 +13,11 @@ export const ALLOWED_ADMIN_ROLES = new Set([
     'DAIRY_OWNER',
     'CENTER_MANAGER',
     'SUPERVISOR',
+    'SHIFT_SUPERVISOR',
     'ACCOUNTANT',
+    'INVENTORY_MANAGER',
+    'COLLECTION_OPERATOR',
+    'REGISTRATION_OFFICER',
 ]);
 export const PLATFORM_ADMIN_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
 export class DoveOtpService {

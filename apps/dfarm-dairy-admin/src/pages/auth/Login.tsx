@@ -6,12 +6,15 @@ import { ClayCard } from '@/components/ui/ClayCard'
 import { ClayButton } from '@/components/ui/ClayButton'
 import { ClayInput } from '@/components/ui/ClayInput'
 import { ClayAlert } from '@/components/ui/ClayAlert'
-import { Phone, Shield, ArrowRight, CheckCircle2, Lock } from 'lucide-react'
+import { Phone, Shield, ArrowRight, CheckCircle2, Lock, Users, UserCheck } from 'lucide-react'
+import { useTranslation, LanguageSelector } from '@/i18n/I18nContext'
 
 export const Login: React.FC = () => {
   const navigate = useNavigate()
   const { sendOtp, loginWithOtp } = useAuth()
+  const { t } = useTranslation()
 
+  const [accountType, setAccountType] = useState<'STAFF' | 'FARMER'>('STAFF')
   const [step, setStep] = useState<'MOBILE' | 'OTP'>('MOBILE')
   const [mobileNumber, setMobileNumber] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -43,7 +46,7 @@ export const Login: React.FC = () => {
 
       setIsLoading(true)
       try {
-        const res = await sendOtp(mobileNumber)
+        const res = await sendOtp(mobileNumber, accountType)
         setSuccessMsg(res.message)
         if (res.previewOtp) {
           setDispatchedOtpPreview(res.previewOtp)
@@ -60,7 +63,7 @@ export const Login: React.FC = () => {
         setIsLoading(false)
       }
     },
-    [mobileNumber, sendOtp]
+    [accountType, mobileNumber, sendOtp]
   )
 
   const handleVerifyOtp = useCallback(
@@ -75,15 +78,15 @@ export const Login: React.FC = () => {
 
       setIsLoading(true)
       try {
-        await loginWithOtp(mobileNumber, otpCode)
-        navigate('/dashboard', { replace: true })
+        const authedUser = await loginWithOtp(mobileNumber, otpCode, accountType)
+        navigate(authedUser.role === 'FARMER_CUSTOMER' ? '/farmer/home' : '/dashboard', { replace: true })
       } catch (err: any) {
         setError(err.message || 'Verification failed')
       } finally {
         setIsLoading(false)
       }
     },
-    [loginWithOtp, mobileNumber, navigate, otpCode]
+    [accountType, loginWithOtp, mobileNumber, navigate, otpCode]
   )
 
   const handleBackToMobile = useCallback(() => {
@@ -95,25 +98,70 @@ export const Login: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#FFF5EE] flex flex-col justify-center items-center p-4 sm:p-6 text-center">
       {/* Brand header */}
-      <div className="mb-6 flex flex-col items-center">
+      <div className="mb-5 flex flex-col items-center">
+        <div className="mb-3">
+          <LanguageSelector />
+        </div>
         <DfarmLogo size={64} className="mb-3" />
         <h1 className="text-2xl sm:text-3xl font-black text-[#211B18] tracking-tight">
-          DFarm Dairy Admin
+          {t('app.title')}
         </h1>
         <p className="text-xs sm:text-sm text-[#817A75] mt-1 font-medium">
-          Authorized Individual Dairy Business Management Portal
+          {t('app.subtitle')}
         </p>
       </div>
 
       {/* Claymorphic Login Card */}
       <ClayCard className="w-full max-w-md !p-6 sm:!p-8 border-[#F1E7E0] shadow-xl text-left">
+        {/* Role Portal Selector: Staff Roles vs Farmer Producer */}
+        <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#FFF5EE] border border-[#F1E7E0] mb-5">
+          <button
+            type="button"
+            onClick={() => {
+              setAccountType('STAFF')
+              setStep('MOBILE')
+              setError('')
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              accountType === 'STAFF'
+                ? 'bg-white text-[#FF6A00] shadow-xs'
+                : 'text-[#817A75] hover:text-[#211B18]'
+            }`}
+          >
+            <UserCheck size={14} />
+            <span>{t('login.staffTab')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAccountType('FARMER')
+              setStep('MOBILE')
+              setError('')
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              accountType === 'FARMER'
+                ? 'bg-white text-[#FF6A00] shadow-xs'
+                : 'text-[#817A75] hover:text-[#211B18]'
+            }`}
+          >
+            <Users size={14} />
+            <span>{t('login.farmerTab')}</span>
+          </button>
+        </div>
+
         <div className="mb-5 pb-4 border-b border-[#F1E7E0]">
           <h2 className="text-lg font-bold text-[#211B18]">
-            {step === 'MOBILE' ? 'Operator Sign In' : 'Enter Verification Code'}
+            {step === 'MOBILE'
+              ? accountType === 'FARMER'
+                ? 'Farmer Producer Sign In'
+                : 'Dairy Staff & Admin Sign In'
+              : 'Enter Verification Code'}
           </h2>
           <p className="text-xs text-[#817A75] mt-1">
             {step === 'MOBILE'
-              ? 'Enter your registered mobile number provisioned by Super Admin'
+              ? accountType === 'FARMER'
+                ? 'Sign in to view your Milk Diary, Khata, Advances, Bills & Bonus'
+                : 'Owner, Manager, Accountant, Supervisor, Operator & Storekeeper sign in'
               : `Enter the 6-digit OTP code sent to +91 ${mobileNumber}`}
           </p>
         </div>

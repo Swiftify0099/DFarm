@@ -5,8 +5,10 @@ import {
   StyleSheet,
   FlatList,
   RefreshControl,
+  Pressable,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -16,27 +18,92 @@ import {
   ClayBadge,
   ClayHeader,
   ClayEmptyState,
+  ClayButton,
+  ClayModal,
+  ClayInput,
 } from '../../design-system';
 import { useLedger } from '../../features/ledger/useLedger';
+import { useAuth } from '../../features/auth/useAuth';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { customerOperationsService } from '../../services/operations.service';
 import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
 
+type KhataSectionTab = 'ENTRIES' | 'ADVANCES' | 'BONUS';
+
 export default function LedgerScreen() {
+  const queryClient = useQueryClient();
+  const { session } = useAuth();
+  const { t } = useCustomerTranslation();
   const { entries, summary, refetch } = useLedger();
+  const [activeTab, setActiveTab] = useState<KhataSectionTab>('ENTRIES');
   const [refreshing, setRefreshing] = useState(false);
+  const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
+  const [reqAmount, setReqAmount] = useState('');
+  const [reqReason, setReqReason] = useState('');
+  const [reqRecoveryType, setReqRecoveryType] = useState<'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS'>('MONTHLY_BILL_DEDUCTION');
+  const [reqError, setReqError] = useState<string | null>(null);
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
+
+  const advancesQuery = useQuery({
+    queryKey: ['customer-advances', session?.dairyId, session?.customerId],
+    queryFn: () => customerOperationsService.listMyAdvances(session?.customerId || undefined),
+    enabled: Boolean(session?.token),
+  });
+
+  const bonusQuery = useQuery({
+    queryKey: ['customer-bonuses', session?.dairyId, session?.customerId],
+    queryFn: () => customerOperationsService.listMyBonuses(),
+    enabled: Boolean(session?.token),
+  });
+
+  const requestAdvanceMutation = useMutation({
+    mutationFn: async () => {
+      const custId = session?.customerId;
+      if (!custId) throw new Error('Customer identity not loaded.');
+      const amt = Number.parseFloat(reqAmount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        throw new Error('Please enter a valid positive advance amount.');
+      }
+      if (!reqReason || reqReason.trim().length < 3) {
+        throw new Error('Please provide a clear reason (at least 3 characters).');
+      }
+      return customerOperationsService.requestAdvance({
+        customerId: custId,
+        requestedAmount: amt,
+        recoveryType: reqRecoveryType,
+        installmentCount: 1,
+        reason: reqReason,
+      });
+    },
+    onSuccess: async () => {
+      setAdvanceModalOpen(false);
+      setReqAmount('');
+      setReqReason('');
+      setReqError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['customer-advances'] }),
+        refetch(),
+      ]);
+    },
+    onError: (err: any) => {
+      setReqError(err?.message || 'Unable to submit advance request.');
+    },
+  });
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await refetch();
+      await Promise.all([refetch(), advancesQuery.refetch(), bonusQuery.refetch()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetch]);
+  }, [refetch, advancesQuery, bonusQuery]);
 
   useFocusEffect(
     useCallback(() => {
       refetch();
+      advancesQuery.refetch();
+      bonusQuery.refetch();
     }, [refetch])
   );
 
@@ -44,12 +111,17 @@ export default function LedgerScreen() {
   const totalCredits = summary?.totalMilkEarnings ?? 0;
   const totalFeedDebits = summary?.totalFeedDebits ?? 0;
   const totalDebits = summary?.totalDeductions ?? 0;
+  const advances = advancesQuery.data || [];
+  const totalOutstandingAdvance = advances
+    .filter((a) => ['DISBURSED', 'PARTIALLY_RECOVERED', 'APPROVED'].includes(a.status))
+    .reduce((acc, a) => acc + Number(a.outstandingAmount || 0), 0);
+  const bonuses = bonusQuery.data || [];
 
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Customer Khata"
-        subtitle="अधिकृत दुग्ध खाते व ताळेबंद"
+        title={t('khataTitle')}
+        subtitle={t('khataSubtitle')}
         rightElement={
           <ClayBadge
             label={realtimeState === 'CONNECTED' ? 'Live Sync' : 'Auto Sync'}
@@ -57,6 +129,30 @@ export default function LedgerScreen() {
           />
         }
       />
+
+      {/* Section Segmented Pills */}
+      <View style={styles.segmentRow}>
+        {(
+          [
+            { key: 'ENTRIES', label: t('tabEntries') },
+            { key: 'ADVANCES', label: `${t('tabAdvances')} (${advances.length})` },
+            { key: 'BONUS', label: `${t('tabBonus')} (${bonuses.length})` },
+          ] as Array<{ key: KhataSectionTab; label: string }>
+        ).map((tab) => {
+          const active = activeTab === tab.key;
+          return (
+            <Pressable
+              key={tab.key}
+              onPress={() => setActiveTab(tab.key)}
+              style={[styles.segmentPill, active && styles.segmentPillActive]}
+            >
+              <Text style={[styles.segmentText, active && styles.segmentTextActive]}>
+                {tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
       {/* Top Ledger Summary Card */}
       <View style={styles.summarySection}>
@@ -108,83 +204,250 @@ export default function LedgerScreen() {
         </View>
       </View>
 
-      {/* Ledger Transaction Stream */}
-      {entries.length === 0 ? (
-        <ClayEmptyState
-          title="No Ledger Entries"
-          description="Your Khata ledger does not have any recorded transactions yet."
-        />
-      ) : (
-        <FlatList
-          data={entries}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={handleRefresh}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
-            />
-          }
-          renderItem={({ item }) => {
-            const isCredit =
-              item.type === 'MILK_CREDIT' ||
-              (item.creditAmount ?? 0) > (item.debitAmount ?? 0);
-            const categoryLabel =
-              item.type === 'MILK_CREDIT'
-                ? 'Milk Intake Credit'
-                : item.type === 'FEED_DEBIT'
-                ? 'Cattle Feed Debit'
-                : item.type === 'FEED_RETURN_CREDIT'
-                ? 'Feed Return / Repayment'
-                : item.type === 'DAIRY_MILK_DEBIT'
-                ? 'Dairy Milk Purchase'
-                : item.type === 'CASH_ADVANCE_DEBIT'
-                ? 'Advance Debit'
-                : item.type === 'BANK_PAYOUT'
-                ? 'Bank Disbursal'
-                : isCredit
-                ? 'Ledger Credit'
-                : 'Ledger Adjustment';
+      {/* Section Content */}
+      {activeTab === 'ENTRIES' && (
+        entries.length === 0 ? (
+          <ClayEmptyState
+            title="No Ledger Entries"
+            description="Your Khata ledger does not have any recorded transactions yet."
+          />
+        ) : (
+          <FlatList
+            data={entries}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={DFARM_COLORS.primaryOrange}
+                colors={[DFARM_COLORS.primaryOrange]}
+              />
+            }
+            renderItem={({ item }) => {
+              const isCredit =
+                item.type === 'MILK_CREDIT' ||
+                (item.creditAmount ?? 0) > (item.debitAmount ?? 0);
+              const categoryLabel =
+                item.type === 'MILK_CREDIT'
+                  ? 'Milk Intake Credit'
+                  : item.type === 'FEED_DEBIT'
+                  ? 'Cattle Feed Debit'
+                  : item.type === 'FEED_RETURN_CREDIT'
+                  ? 'Feed Return / Repayment'
+                  : item.type === 'DAIRY_MILK_DEBIT'
+                  ? 'Dairy Milk Purchase'
+                  : item.type === 'CASH_ADVANCE_DEBIT'
+                  ? 'Advance Debit'
+                  : item.type === 'BANK_PAYOUT'
+                  ? 'Bank Disbursal'
+                  : isCredit
+                  ? 'Ledger Credit'
+                  : 'Ledger Adjustment';
 
-            return (
+              return (
+                <ClayCard variant="raised" style={styles.entryCard}>
+                  <View style={styles.entryHeader}>
+                    <View style={styles.entryLeft}>
+                      <ClayBadge
+                        label={categoryLabel}
+                        variant={isCredit ? 'cow' : 'neutral'}
+                      />
+                      <Text style={styles.entryDesc}>{item.description}</Text>
+                    </View>
+
+                    <View style={styles.entryAmountCol}>
+                      <Text
+                        style={[
+                          styles.entryAmount,
+                          isCredit ? styles.creditAmount : styles.debitAmount,
+                        ]}
+                      >
+                        {isCredit
+                          ? `+₹${((item.creditAmount ?? 0)).toFixed(2)}`
+                          : `-₹${((item.debitAmount ?? 0)).toFixed(2)}`}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.entryFooter}>
+                    <Text style={styles.footerRef}>Ref: #{item.referenceId || item.id}</Text>
+                    <Text style={styles.runningBalance}>
+                      Balance: ₹{((item.runningBalance ?? 0)).toFixed(2)}
+                    </Text>
+                  </View>
+                </ClayCard>
+              );
+            }}
+          />
+        )
+      )}
+
+      {activeTab === 'ADVANCES' && (
+        <View style={{ flex: 1 }}>
+          <View style={styles.actionBanner}>
+            <View>
+              <Text style={styles.breakdownLabel}>Outstanding Advance Balance</Text>
+              <Text style={styles.debitValue}>₹{totalOutstandingAdvance.toFixed(2)}</Text>
+            </View>
+            <ClayButton
+              title={t('requestAdvance')}
+              size="sm"
+              onPress={() => {
+                setReqError(null);
+                setAdvanceModalOpen(true);
+              }}
+            />
+          </View>
+          {advances.length === 0 ? (
+            <ClayEmptyState title={t('noAdvancesTitle')} description={t('noAdvancesDesc')} />
+          ) : (
+            <FlatList
+              data={advances}
+              keyExtractor={(item) => item.id}
+              contentContainerStyle={styles.listContent}
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={handleRefresh}
+                  tintColor={DFARM_COLORS.primaryOrange}
+                />
+              }
+              renderItem={({ item }) => (
+                <ClayCard variant="raised" style={styles.entryCard}>
+                  <View style={styles.entryHeader}>
+                    <View style={styles.entryLeft}>
+                      <ClayBadge
+                        label={item.status}
+                        variant={
+                          item.status === 'RECOVERED'
+                            ? 'success'
+                            : item.status === 'REJECTED'
+                            ? 'error'
+                            : 'pending'
+                        }
+                      />
+                      <Text style={styles.entryDesc}>
+                        #{item.advanceNumber} — {item.reason}
+                      </Text>
+                    </View>
+                    <View style={styles.entryAmountCol}>
+                      <Text style={styles.debitValue}>
+                        ₹{item.outstandingAmount.toFixed(2)}
+                      </Text>
+                      <Text style={styles.footerRef}>Outstanding</Text>
+                    </View>
+                  </View>
+                  <View style={styles.entryFooter}>
+                    <Text style={styles.footerRef}>
+                      Principal: ₹{item.principalAmount.toFixed(2)} | Recovered: ₹
+                      {item.totalRecoveredAmount.toFixed(2)}
+                    </Text>
+                    <Text style={styles.footerRef}>{item.recoveryType}</Text>
+                  </View>
+                </ClayCard>
+              )}
+            />
+          )}
+        </View>
+      )}
+
+      {activeTab === 'BONUS' && (
+        bonuses.length === 0 ? (
+          <ClayEmptyState title={t('noBonusTitle')} description={t('noBonusDesc')} />
+        ) : (
+          <FlatList
+            data={bonuses}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.listContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={handleRefresh}
+                tintColor={DFARM_COLORS.primaryOrange}
+              />
+            }
+            renderItem={({ item }) => (
               <ClayCard variant="raised" style={styles.entryCard}>
                 <View style={styles.entryHeader}>
                   <View style={styles.entryLeft}>
                     <ClayBadge
-                      label={categoryLabel}
-                      variant={isCredit ? 'cow' : 'neutral'}
+                      label={item.payoutStatus}
+                      variant={
+                        item.payoutStatus === 'POSTED'
+                          ? 'success'
+                          : item.payoutStatus === 'REVERSED'
+                          ? 'error'
+                          : 'orange'
+                      }
                     />
-                    <Text style={styles.entryDesc}>{item.description}</Text>
+                    <Text style={styles.entryDesc}>
+                      {item.schemeName} ({item.financialYear})
+                    </Text>
                   </View>
-
                   <View style={styles.entryAmountCol}>
-                    <Text
-                      style={[
-                        styles.entryAmount,
-                        isCredit ? styles.creditAmount : styles.debitAmount,
-                      ]}
-                    >
-                      {isCredit
-                        ? `+₹${((item.creditAmount ?? 0)).toFixed(2)}`
-                        : `-₹${((item.debitAmount ?? 0)).toFixed(2)}`}
+                    <Text style={[styles.entryAmount, styles.creditAmount]}>
+                      +₹{Number(item.finalBonusAmount || 0).toFixed(2)}
                     </Text>
                   </View>
                 </View>
-
                 <View style={styles.entryFooter}>
-                  <Text style={styles.footerRef}>Ref: #{item.referenceId || item.id}</Text>
+                  <Text style={styles.footerRef}>
+                    Milk: {Number(item.totalLiters || 0).toFixed(1)} L ({item.activeDays} days)
+                  </Text>
                   <Text style={styles.runningBalance}>
-                    Balance: ₹{((item.runningBalance ?? 0)).toFixed(2)}
+                    {item.ledgerTransactionId ? `Ref: ${item.ledgerTransactionId.slice(0, 8)}` : item.schemeCode}
                   </Text>
                 </View>
               </ClayCard>
-            );
-          }}
-        />
+            )}
+          />
+        )
       )}
+
+      <ClayModal
+        visible={advanceModalOpen}
+        onClose={() => setAdvanceModalOpen(false)}
+        title={t('requestAdvance')}
+        subtitle="Submitted to Dairy Supervisor/Admin for approval before disbursement"
+      >
+        <View style={{ gap: 12 }}>
+          <ClayInput
+            label="Requested Amount (₹)"
+            keyboardType="numeric"
+            placeholder="e.g. 2500"
+            value={reqAmount}
+            onChangeText={setReqAmount}
+          />
+          <View style={styles.segmentRow}>
+            {(['MONTHLY_BILL_DEDUCTION', 'INSTALLMENTS'] as const).map((mode) => (
+              <Pressable
+                key={mode}
+                onPress={() => setReqRecoveryType(mode)}
+                style={[styles.segmentPill, reqRecoveryType === mode && styles.segmentPillActive]}
+              >
+                <Text style={[styles.segmentText, reqRecoveryType === mode && styles.segmentTextActive]}>
+                  {mode === 'MONTHLY_BILL_DEDUCTION' ? 'Monthly Bill Recovery' : 'Installment Plan'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <ClayInput
+            label="Reason (Mandatory)"
+            placeholder="e.g. Cattle feed / veterinary emergency"
+            value={reqReason}
+            onChangeText={setReqReason}
+            multiline
+          />
+          {reqError && <Text style={styles.errorText}>{reqError}</Text>}
+          <ClayButton
+            title={requestAdvanceMutation.isPending ? 'Submitting...' : 'Submit Advance Request'}
+            loading={requestAdvanceMutation.isPending}
+            onPress={() => requestAdvanceMutation.mutate()}
+          />
+        </View>
+      </ClayModal>
     </SafeAreaView>
   );
 }
@@ -329,5 +592,46 @@ const styles = StyleSheet.create({
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
     color: DFARM_COLORS.primaryText,
+  },
+  segmentRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  segmentPill: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: DFARM_RADIUS.sm,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    backgroundColor: '#FFF9F5',
+    alignItems: 'center',
+  },
+  segmentPillActive: {
+    backgroundColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.primaryOrange,
+  },
+  segmentText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
+    textAlign: 'center',
+  },
+  segmentTextActive: {
+    color: '#FFFFFF',
+  },
+  actionBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  errorText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: '#D32F2F',
+    fontWeight: '600',
   },
 });

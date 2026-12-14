@@ -8,6 +8,14 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { advanceService } from '../../application/services/AdvanceService.js';
+import {
+  AdvanceApproveSchema,
+  AdvanceDisburseSchema,
+  AdvanceRecoverSchema,
+  AdvanceRejectSchema,
+  AdvanceRequestSchema,
+} from '@dfarm/shared-validation';
 
 const router = Router();
 const ledgerRepo = new PostgresLedgerRepository();
@@ -276,5 +284,304 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
     next(err);
   }
 });
+
+function resolveAdvanceOrgId(req: Request, res: Response): string | undefined {
+  const requestedOrgId =
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.headers['x-organization-id'] as string) ||
+    (req.query['organizationId'] as string) ||
+    (req.body?.organizationId as string);
+
+  if (
+    requestedOrgId &&
+    req.user?.organizationId &&
+    requestedOrgId !== req.user.organizationId &&
+    req.user?.role !== 'SUPER_ADMIN'
+  ) {
+    res.status(403).json({ success: false, error: 'Cross-dairy advance access blocked.' });
+    return undefined;
+  }
+
+  const orgId =
+    req.user?.role === 'SUPER_ADMIN'
+      ? requestedOrgId || req.user?.organizationId
+      : req.user?.organizationId;
+
+  if (!orgId) {
+    res.status(400).json({ success: false, error: 'Dairy organizationId context is required.' });
+    return undefined;
+  }
+  if (tenantDbManager.isPlatformFederationDairy(orgId)) {
+    res.status(403).json({ success: false, error: 'Advances require an isolated dairy tenant database.' });
+    return undefined;
+  }
+  return orgId;
+}
+
+router.get(
+  '/advances',
+  authenticate,
+  authorizePermission('advances:read', 'ledger:read', 'billing:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+
+      let customerId = req.query['customerId'] as string | undefined;
+      if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+        const selfId = req.user.userId;
+        if (customerId && customerId !== selfId && customerId !== req.user.globalCustomerId) {
+          res.status(403).json({ success: false, error: 'Farmers can only view their own advances.' });
+          return;
+        }
+        customerId = selfId;
+      }
+
+      const data = await advanceService.listAdvances(organizationId, {
+        customerId,
+        centerId: req.query['centerId'] as string | undefined,
+        status: req.query['status'] as string | undefined,
+        search: req.query['search'] as string | undefined,
+        limit: req.query['limit'] ? Number(req.query['limit']) : 100,
+      });
+      res.json({ success: true, count: data.length, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/advances/report',
+  authenticate,
+  authorizePermission('advances:read', 'reports:dairy_read', 'billing:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+        res.status(403).json({ success: false, error: 'Dairy advance reports are restricted to staff.' });
+        return;
+      }
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const report = await advanceService.getOutstandingReport(
+        organizationId,
+        (req.query['centerId'] as string) || null
+      );
+      res.json({ success: true, data: report });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/advances/:advanceId',
+  authenticate,
+  authorizePermission('advances:read', 'ledger:read', 'billing:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+      const restrictId = isFarmer
+        ? req.user?.userId
+        : undefined;
+      const detail = await advanceService.getAdvanceDetail(
+        organizationId,
+        String(req.params['advanceId']),
+        restrictId
+      );
+      res.json({ success: true, data: detail });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/advances/request',
+  authenticate,
+  authorizePermission('advances:request', 'advances:disburse', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+
+      const parsed = AdvanceRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+        });
+        return;
+      }
+
+      const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+      if (isFarmer) {
+        const selfId = req.user?.userId;
+        if (parsed.data.customerId !== selfId && parsed.data.customerId !== req.user?.globalCustomerId) {
+          res.status(403).json({ success: false, error: 'Farmers can only request advances for themselves.' });
+          return;
+        }
+      }
+
+      const created = await advanceService.requestAdvance(
+        organizationId,
+        {
+          userId: req.user!.userId,
+          role: req.user!.role,
+          actorType: req.user!.actorType,
+          fullName: req.user!.fullName,
+          centerId: req.user!.centerId,
+        },
+        parsed.data
+      );
+      res.status(201).json({ success: true, data: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/advances/:advanceId/approve',
+  authenticate,
+  authorizePermission('advances:approve', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const parsed = AdvanceApproveSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+        });
+        return;
+      }
+      const updated = await advanceService.approveAdvance(
+        organizationId,
+        String(req.params['advanceId']),
+        {
+          userId: req.user!.userId,
+          role: req.user!.role,
+          actorType: req.user!.actorType,
+          fullName: req.user!.fullName,
+          centerId: req.user!.centerId,
+        },
+        parsed.data
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/advances/:advanceId/reject',
+  authenticate,
+  authorizePermission('advances:approve', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const parsed = AdvanceRejectSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+        });
+        return;
+      }
+      const updated = await advanceService.rejectAdvance(
+        organizationId,
+        String(req.params['advanceId']),
+        {
+          userId: req.user!.userId,
+          role: req.user!.role,
+          actorType: req.user!.actorType,
+        },
+        parsed.data.rejectionReason
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/advances/:advanceId/disburse',
+  authenticate,
+  authorizePermission('advances:disburse', 'payouts:approve', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const parsed = AdvanceDisburseSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+        });
+        return;
+      }
+      const updated = await advanceService.disburseAdvance(
+        organizationId,
+        String(req.params['advanceId']),
+        {
+          userId: req.user!.userId,
+          role: req.user!.role,
+          actorType: req.user!.actorType,
+          fullName: req.user!.fullName,
+        },
+        parsed.data
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/advances/:advanceId/recover',
+  authenticate,
+  authorizePermission('advances:recover', 'advances:disburse', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveAdvanceOrgId(req, res);
+      if (!organizationId) return;
+      const parsed = AdvanceRecoverSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+        });
+        return;
+      }
+      const result = await advanceService.recoverAdvance(
+        organizationId,
+        String(req.params['advanceId']),
+        {
+          userId: req.user!.userId,
+          role: req.user!.role,
+          actorType: req.user!.actorType,
+        },
+        parsed.data
+      );
+      res.json({
+        success: true,
+        isIdempotentReplay: result.isReplay,
+        data: result.advance,
+        recovery: result.recovery,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 export const ledgerRoutes = router;
