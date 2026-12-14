@@ -110,10 +110,10 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
         onClick={() => {
           if (editable) inputRef.current?.focus()
         }}
-        className={`py-1 flex items-baseline gap-1.5 sm:gap-2 min-w-0 ${editable ? 'cursor-text' : ''}`}
+        className={`py-1.5 flex items-baseline gap-1.5 sm:gap-2 min-h-[54px] sm:min-h-[68px] xl:min-h-[76px] min-w-0 ${editable ? 'cursor-text' : ''}`}
       >
         {editable ? (
-          <div className="relative inline-block max-w-full align-baseline">
+          <div className="relative inline-block max-w-full min-w-[2.6ch] align-baseline">
             <span
               aria-hidden="true"
               className="invisible whitespace-pre pointer-events-none select-none reading-value-size block"
@@ -143,13 +143,13 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
             />
           </div>
         ) : (
-          <span className="reading-value-size text-dfarm-text truncate">
+          <span className="reading-value-size text-dfarm-text whitespace-nowrap">
             {value !== null && Number.isFinite(value)
               ? value.toFixed(resolvedDecimals)
               : '--.-'}
           </span>
         )}
-        <span className="reading-unit-size text-dfarm-text-muted shrink-0">
+        <span className="reading-unit-size text-dfarm-text-muted shrink-0 select-none">
           {unit}
         </span>
       </div>

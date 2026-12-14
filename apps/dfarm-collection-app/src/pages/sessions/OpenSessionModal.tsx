@@ -37,12 +37,14 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
       serverTimeContext?.eveningShiftEndHour ?? measurementConfig?.eveningShiftEndHour ?? 23,
   }
 
-  // Default to server-configured shift if available, else derive using dairy timezone + configured bounds
-  const defaultShift: ShiftType =
+  // Default to server-configured shift when inside an active collection window; preserve null outside shift hours
+  const resolvedShiftWindow: ShiftType | null =
     serverTimeContext?.shift === 'MORNING' || serverTimeContext?.shift === 'EVENING'
       ? serverTimeContext.shift
-      : resolveShiftInTimeZone(nowRef, dairyTimezone, shiftBounds) || 'MORNING'
-  const [shift, setShift] = useState<ShiftType>(defaultShift)
+      : resolveShiftInTimeZone(nowRef, dairyTimezone, shiftBounds)
+  const isCollectionWindowClosed =
+    resolvedShiftWindow === null || serverTimeContext?.isCollectionOpen === false
+  const [shift, setShift] = useState<ShiftType | null>(resolvedShiftWindow)
   const [businessDate, setBusinessDate] = useState<string>(localBusinessDate)
   const deviceId = operator?.deviceId || 'KIOSK_MAIN'
   const [isOpening, setIsOpening] = useState(false)
@@ -60,6 +62,12 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
   }, [isOpen, isOpening])
 
   const handleOpen = async () => {
+    if (!shift || isCollectionWindowClosed) {
+      setError(
+        `Milk collection is currently closed outside scheduled shift hours. ${serverTimeContext?.nextWindowLabel || 'Wait for the next active shift window'}.`
+      )
+      return
+    }
     setIsOpening(true)
     setError(null)
     try {
@@ -89,6 +97,15 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
         {error && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400 text-rose-700 text-xs">
             {error}
+          </div>
+        )}
+
+        {isCollectionWindowClosed && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs">
+            <strong className="block">Collection Window Currently Closed</strong>
+            <span>
+              {serverTimeContext?.nextWindowLabel || 'Automatic shift opening is disabled outside configured shift hours.'}
+            </span>
           </div>
         )}
 
@@ -171,7 +188,7 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
             variant="primary"
             size="sm"
             onClick={handleOpen}
-            disabled={isOpening}
+            disabled={isOpening || !shift || isCollectionWindowClosed}
             className="flex items-center space-x-1"
           >
             <Clock className="w-4 h-4 mr-1" />

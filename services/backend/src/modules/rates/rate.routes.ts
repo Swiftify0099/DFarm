@@ -202,11 +202,42 @@ export const handleRateSync = async (req: Request, res: Response, next: NextFunc
       }
     }
 
-    // Cryptographic SHA-256 ETag over tenant, center, scope, metadata, formula factors, and grid cells
+    // Cryptographic SHA-256 ETag over tenant, center, scope, active measurement config, metadata, formula factors, policy snapshot, and grid cells
+    const mc = payload.measurementConfig;
     const hashInput = JSON.stringify({
       organizationId,
       centerId: payload.centerId,
       scope,
+      measurementConfig: mc
+        ? {
+            id: mc.id ?? null,
+            organizationId: mc.organizationId ?? organizationId,
+            centerId: mc.centerId ?? null,
+            versionNumber: mc.versionNumber ?? 1,
+            source: mc.source ?? null,
+            pricingAxesMode: mc.pricingAxesMode,
+            fatEnabled: mc.fatEnabled,
+            fatRequired: mc.fatRequired,
+            fatUsedForRate: mc.fatUsedForRate,
+            snfEnabled: mc.snfEnabled,
+            snfRequired: mc.snfRequired,
+            snfUsedForRate: mc.snfUsedForRate,
+            degreeEnabled: mc.degreeEnabled,
+            degreeRequired: mc.degreeRequired,
+            degreeUsedForRate: mc.degreeUsedForRate,
+            morningShiftStartHour: mc.morningShiftStartHour,
+            morningShiftEndHour: mc.morningShiftEndHour,
+            eveningShiftStartHour: mc.eveningShiftStartHour ?? 16,
+            eveningShiftEndHour: mc.eveningShiftEndHour ?? 23,
+            fatMin: mc.fatMin ?? null,
+            fatMax: mc.fatMax ?? null,
+            snfMin: mc.snfMin ?? null,
+            snfMax: mc.snfMax ?? null,
+            degreeMin: mc.degreeMin ?? null,
+            degreeMax: mc.degreeMax ?? null,
+            updatedAt: mc.updatedAt ?? null,
+          }
+        : null,
       charts: payload.charts.map((c: any) => ({
         chartId: c.chartId,
         versionId: c.versionId,
@@ -214,17 +245,24 @@ export const handleRateSync = async (req: Request, res: Response, next: NextFunc
         centerScope: c.centerScope,
         centerId: c.centerId,
         pricingType: c.pricingType,
+        axesMode: c.axesMode,
         effectiveFrom: c.effectiveFrom,
         effectiveTo: c.effectiveTo,
         baseRate: c.baseRate,
         baseFat: c.baseFat,
         baseSnf: c.baseSnf,
+        baseDegree: c.baseDegree ?? null,
         fatFactor: c.fatFactor,
         snfFactor: c.snfFactor,
+        degreeFactor: c.degreeFactor ?? null,
         fatMin: c.fatMin,
         fatMax: c.fatMax,
         snfMin: c.snfMin,
         snfMax: c.snfMax,
+        degreeMin: c.degreeMin ?? null,
+        degreeMax: c.degreeMax ?? null,
+        formulaDefinition: c.formulaDefinition ?? null,
+        globalPolicySnapshot: c.globalPolicySnapshot ?? null,
         cells: c.cells,
       })),
     });

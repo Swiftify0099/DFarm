@@ -16,7 +16,7 @@ import {
   Wrench,
   Lock,
 } from 'lucide-react'
-import type { DairyMeasurementConfigDTO } from '@dfarm/shared-types'
+import { derivePricingAxesMode, type DairyMeasurementConfigDTO } from '@dfarm/shared-types'
 
 function formatHourClock(hour?: number): string {
   const h = Number(hour ?? 0)
@@ -96,6 +96,7 @@ export const ConfigurationPanel: React.FC = () => {
   }
 
   const effectiveConfig = serverConfig || measurementConfig
+  const effectiveAxesMode = derivePricingAxesMode(effectiveConfig)
   const morningStart =
     serverTimeContext?.morningShiftStartHour ?? effectiveConfig.morningShiftStartHour ?? 5
   const morningEnd =
@@ -131,7 +132,11 @@ export const ConfigurationPanel: React.FC = () => {
             <strong className="font-mono text-dfarm-text">
               {effectiveConfig.source || configSource}
             </strong>{' '}
-            (Config v{effectiveConfig.versionNumber || 1})
+            (Config v{effectiveConfig.versionNumber || 1} • Mode:{' '}
+            <strong className="font-mono text-dfarm-text">{effectiveAxesMode}</strong> • Scope:{' '}
+            <strong className="font-mono text-dfarm-text">
+              {effectiveConfig.centerId ? 'Center-Specific' : 'Organization-Wide'}
+            </strong>)
           </span>
         </div>
         <ClayButton
@@ -203,7 +208,7 @@ export const ConfigurationPanel: React.FC = () => {
               </h3>
             </div>
             <ClayBadge variant="success" size="sm">
-              {effectiveConfig.pricingAxesMode}
+              {effectiveAxesMode}
             </ClayBadge>
           </div>
 
@@ -212,7 +217,11 @@ export const ConfigurationPanel: React.FC = () => {
               <span className="text-text-secondary font-medium">Fat (%)</span>
               <span className="font-mono font-semibold text-text-primary">
                 {effectiveConfig.fatEnabled ? 'Enabled' : 'Disabled'} •{' '}
-                {effectiveConfig.fatRequired ? 'Required' : 'Optional'} •{' '}
+                {effectiveConfig.fatUsedForRate
+                  ? 'Required for Rate'
+                  : effectiveConfig.fatRequired
+                  ? 'Required'
+                  : 'Optional'} •{' '}
                 {effectiveConfig.fatUsedForRate ? 'Used in Rate' : 'Info Only'}
               </span>
             </div>
@@ -220,7 +229,13 @@ export const ConfigurationPanel: React.FC = () => {
               <span className="text-text-secondary font-medium">SNF (%)</span>
               <span className="font-mono font-semibold text-text-primary">
                 {effectiveConfig.snfEnabled ? 'Enabled' : 'Disabled'} •{' '}
-                {effectiveConfig.snfRequired ? 'Required' : 'Optional'} •{' '}
+                {!effectiveConfig.snfEnabled
+                  ? 'Off'
+                  : effectiveConfig.snfUsedForRate
+                  ? 'Required for Rate'
+                  : effectiveConfig.snfRequired
+                  ? 'Required'
+                  : 'Optional'} •{' '}
                 {effectiveConfig.snfUsedForRate ? 'Used in Rate' : 'Info Only'}
               </span>
             </div>
@@ -228,7 +243,13 @@ export const ConfigurationPanel: React.FC = () => {
               <span className="text-text-secondary font-medium">Degree (CLR)</span>
               <span className="font-mono font-semibold text-text-primary">
                 {effectiveConfig.degreeEnabled ? 'Enabled' : 'Disabled'} •{' '}
-                {effectiveConfig.degreeRequired ? 'Required' : 'Optional'} •{' '}
+                {!effectiveConfig.degreeEnabled
+                  ? 'Off'
+                  : effectiveConfig.degreeUsedForRate
+                  ? 'Required for Rate'
+                  : effectiveConfig.degreeRequired
+                  ? 'Required'
+                  : 'Optional'} •{' '}
                 {effectiveConfig.degreeUsedForRate ? 'Used in Rate' : 'Info Only'}
               </span>
             </div>

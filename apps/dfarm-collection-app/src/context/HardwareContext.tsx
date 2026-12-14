@@ -27,6 +27,7 @@ import type {
 import {
   DEFAULT_DAIRY_TIMEZONE,
   DEFAULT_SNF_FORMULA_CONFIG,
+  derivePricingAxesMode,
   getShiftScheduleContext,
   normalizeRfidUid,
   type RfidLookupReason,
@@ -43,6 +44,7 @@ import {
   rfidApi,
   salesApi,
   snfFormulaApi,
+  measurementConfigApi,
   amcApi,
   timeApi,
   getStoredOperatorAuth,
@@ -68,9 +70,9 @@ interface StaleOpenSessionInfo {
   staleSessionId?: string
   staleSessionCode: string
   staleBusinessDate?: string
-  staleShift?: ShiftType
+  staleShift?: ShiftType | null
   serverBusinessDate?: string
-  serverShift?: ShiftType
+  serverShift?: ShiftType | null
 }
 
 interface HardwareContextType {
@@ -223,20 +225,20 @@ function validateMeasurementFields(
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = []
   const fatEnabled = mc ? mc.fatEnabled : true
-  const fatReq = mc ? mc.fatRequired : true
+  const fatReq = mc ? Boolean(mc.fatRequired || mc.fatUsedForRate) : true
   const snfEnabled = mc ? mc.snfEnabled : true
-  const snfReq = mc ? mc.snfRequired : true
+  const snfReq = mc ? Boolean(mc.snfRequired || mc.snfUsedForRate) : true
   const degreeEnabled = mc ? mc.degreeEnabled : false
-  const degreeReq = mc ? mc.degreeRequired : false
+  const degreeReq = mc ? Boolean(mc.degreeRequired || mc.degreeUsedForRate) : false
 
   if (fatEnabled && (fatReq || merged.fat > 0)) {
-    const fMin = mc?.fatMin ?? 2.0
-    const fMax = mc?.fatMax ?? 15.0
+    const fMin = mc?.fatMin ?? (merged.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+    const fMax = mc?.fatMax ?? (merged.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
     if (merged.fat < fMin || merged.fat > fMax) errors.push(`Fat out of bounds (${fMin}% - ${fMax}%)`)
   }
   if (snfEnabled && (snfReq || merged.snf > 0)) {
-    const sMin = mc?.snfMin ?? 6.0
-    const sMax = mc?.snfMax ?? 12.0
+    const sMin = mc?.snfMin ?? (merged.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
+    const sMax = mc?.snfMax ?? (merged.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
     if (merged.snf < sMin || merged.snf > sMax) errors.push(`SNF out of bounds (${sMin}% - ${sMax}%)`)
   }
   if (degreeEnabled) {
@@ -318,6 +320,20 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const measurementConfigRef = useRef(measurementConfig)
   useEffect(() => {
     measurementConfigRef.current = measurementConfig
+    setMeasurements((prev) => {
+      const { valid, errors } = validateMeasurementFields(prev, measurementConfig)
+      if (
+        prev.readingsValid === valid &&
+        prev.validationErrors.join('|') === errors.join('|')
+      ) {
+        return prev
+      }
+      return {
+        ...prev,
+        readingsValid: valid,
+        validationErrors: errors,
+      }
+    })
   }, [measurementConfig])
   const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
     COW: null,
@@ -651,14 +667,23 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
 
         try {
-          const [chartsListRes, salesRatesRes, snfCfgRes, entitlementRes, srvTimeRes] = await Promise.allSettled([
+          const [chartsListRes, salesRatesRes, snfCfgRes, entitlementRes, srvTimeRes, mcDiagRes] = await Promise.allSettled([
             ratesApi.listDairyCharts(),
             salesApi.getActiveRates(activeDairyId, activeCenterId),
             snfFormulaApi.getActiveFormula(activeDairyId, activeCenterId),
             amcApi.getEntitlement(activeDairyId),
             timeApi.getServerTime(activeDairyId, activeCenterId),
+            measurementConfigApi.getDiagnostics(activeDairyId, activeCenterId),
           ])
 
+          if (mcDiagRes.status === 'fulfilled' && mcDiagRes.value?.activeConfig) {
+            const diagMc = {
+              ...mcDiagRes.value.activeConfig,
+              pricingAxesMode: derivePricingAxesMode(mcDiagRes.value.activeConfig),
+              source: (mcDiagRes.value.source as any) || mcDiagRes.value.activeConfig.source,
+            }
+            setMeasurementConfig(diagMc)
+          }
           if (chartsListRes.status === 'fulfilled' && chartsListRes.value) {
             setDairyRateChartsStatus(chartsListRes.value.charts)
             setRateGovernanceMeta(chartsListRes.value.meta)

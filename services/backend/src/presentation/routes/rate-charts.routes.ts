@@ -1853,6 +1853,15 @@ router.post(
         evalDate
       );
 
+      if (activeChart.axesMode && activeChart.axesMode !== expectedAxesMode) {
+        res.status(400).json({
+          success: false,
+          code: 'RATE_AXES_CONFIG_MISMATCH',
+          error: `Active ${milkCategory} rate chart uses '${activeChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`,
+        });
+        return;
+      }
+
       const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
         rateChart: activeChart,
         milkCategory,

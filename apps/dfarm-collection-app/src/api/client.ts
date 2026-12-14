@@ -1477,15 +1477,29 @@ export const ratesApi = {
   },
 
   getCachedMeasurementConfig: async (dairyId: string, centerId?: string): Promise<DairyMeasurementConfigDTO> => {
+    const cleanDairy = dairyId.trim().toLowerCase()
     const cleanCenterId =
       centerId && centerId.trim() && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID
         ? centerId.trim()
         : undefined
-    const scopeSuffix = `${dairyId.trim().toLowerCase()}_${(cleanCenterId || 'org_wide').trim().toLowerCase()}`
-    const cached =
-      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${scopeSuffix}`)) ||
-      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${dairyId.trim().toLowerCase()}`))
-    return cached || { ...DEFAULT_DAIRY_MEASUREMENT_CONFIG, organizationId: dairyId, centerId: cleanCenterId || null }
+    const scopeSuffix = `${cleanDairy}_${(cleanCenterId || 'org_wide').trim().toLowerCase()}`
+    const centerScoped = await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${scopeSuffix}`)
+    if (centerScoped) {
+      return {
+        ...centerScoped,
+        pricingAxesMode: derivePricingAxesMode(centerScoped),
+      }
+    }
+    const orgScoped =
+      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${cleanDairy}_org_wide`)) ||
+      (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${cleanDairy}`))
+    if (orgScoped && !orgScoped.centerId) {
+      return {
+        ...orgScoped,
+        pricingAxesMode: derivePricingAxesMode(orgScoped),
+      }
+    }
+    return { ...DEFAULT_DAIRY_MEASUREMENT_CONFIG, organizationId: dairyId, centerId: cleanCenterId || null }
   },
 
   /**
@@ -1512,7 +1526,8 @@ export const ratesApi = {
       allowEtag = true,
       retriedTransient = false
     ): Promise<{ status: number; response: Response }> => {
-      const storedEtag = allowEtag ? await localDB.getMetadata(etagMetaKey) : null
+      const hasCachedConfig = Boolean(await localDB.getMetadata(`measurement_config_${scopeSuffix}`))
+      const storedEtag = allowEtag && hasCachedConfig ? await localDB.getMetadata(etagMetaKey) : null
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Request-Id': crypto.randomUUID(),
@@ -1740,8 +1755,16 @@ export const ratesApi = {
           await localDB.saveRateChart(item)
         }
         if (res.data?.measurementConfig) {
-          await localDB.setMetadata(`measurement_config_${scopeSuffix}`, res.data.measurementConfig)
-          await localDB.setMetadata(`measurement_config_${dairyId.trim().toLowerCase()}`, res.data.measurementConfig)
+          const cleanDairy = dairyId.trim().toLowerCase()
+          const normalizedMc: DairyMeasurementConfigDTO = {
+            ...res.data.measurementConfig,
+            pricingAxesMode: derivePricingAxesMode(res.data.measurementConfig),
+          }
+          await localDB.setMetadata(`measurement_config_${scopeSuffix}`, normalizedMc)
+          if (!cleanCenterId || !normalizedMc.centerId) {
+            await localDB.setMetadata(`measurement_config_${cleanDairy}_org_wide`, normalizedMc)
+            await localDB.setMetadata(`measurement_config_${cleanDairy}`, normalizedMc)
+          }
         }
         await localDB.setMetadata(syncedMetaKey, new Date().toISOString())
         await localDB.setMetadata(verifiedMetaKey, new Date().toISOString())
@@ -1995,9 +2018,19 @@ export const measurementConfigApi = {
       data: { activeConfig: DairyMeasurementConfigDTO; source?: string; diagnostics?: Record<string, any> }
     }>(`/dairies/${encodeURIComponent(targetDairy)}/measurement-config${qs}`)
     if (res.data?.activeConfig) {
-      const scopeSuffix = `${targetDairy.trim().toLowerCase()}_${(cleanCenter || 'org_wide').trim().toLowerCase()}`
-      await localDB.setMetadata(`measurement_config_${scopeSuffix}`, res.data.activeConfig).catch(() => {})
-      await localDB.setMetadata(`measurement_config_${targetDairy.trim().toLowerCase()}`, res.data.activeConfig).catch(() => {})
+      const cleanDairy = targetDairy.trim().toLowerCase()
+      const scopeSuffix = `${cleanDairy}_${(cleanCenter || 'org_wide').trim().toLowerCase()}`
+      const normalizedMc: DairyMeasurementConfigDTO = {
+        ...res.data.activeConfig,
+        pricingAxesMode: derivePricingAxesMode(res.data.activeConfig),
+        source: (res.data.source as any) || res.data.activeConfig.source,
+      }
+      res.data.activeConfig = normalizedMc
+      await localDB.setMetadata(`measurement_config_${scopeSuffix}`, normalizedMc).catch(() => {})
+      if (!cleanCenter || !normalizedMc.centerId) {
+        await localDB.setMetadata(`measurement_config_${cleanDairy}_org_wide`, normalizedMc).catch(() => {})
+        await localDB.setMetadata(`measurement_config_${cleanDairy}`, normalizedMc).catch(() => {})
+      }
     }
     return res.data
   },

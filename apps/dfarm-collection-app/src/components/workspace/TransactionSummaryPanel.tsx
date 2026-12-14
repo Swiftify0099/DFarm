@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import type { CustomerIdentity, DairyMilkSaleQueueItem, MilkCategory, CollectionTransaction } from '@/types'
-import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone } from '@dfarm/shared-types'
+import { DEFAULT_DAIRY_TIMEZONE, derivePricingAxesMode, formatDateInTimeZone } from '@dfarm/shared-types'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
 import { ratesApi, salesApi } from '@/api/client'
@@ -88,11 +88,16 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const activeRateChart = rateCharts?.[measurements.milkCategory] || null
   const activeSalesRate = dairySalesRates?.[measurements.milkCategory] || null
 
+  const effectiveAxesMode = derivePricingAxesMode(measurementConfig)
   const effectiveSnfInput =
     measurementConfig.snfEnabled && measurements.snf > 0 ? measurements.snf : null
   const effectiveDegreeInput =
     measurementConfig.degreeEnabled && measurements.clrDensity !== null && measurements.clrDensity > 0
       ? measurements.clrDensity
+      : null
+  const pricingDegreeInput =
+    measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
+      ? effectiveDegreeInput
       : null
 
   const rateCalc = !isDairyDebitMode
@@ -103,7 +108,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         activeRateChart,
         {
           weightLiters: measurements.weightLiters,
-          degreeValue: effectiveDegreeInput,
+          degreeValue: pricingDegreeInput,
           measurementConfig,
         }
       )
@@ -188,9 +193,26 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       lockReason = 'Weighing scale is stabilizing.'
     }
   } else {
+    const fatMinBound =
+      measurementConfig.fatMin ?? (measurements.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+    const fatMaxBound =
+      measurementConfig.fatMax ?? (measurements.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
+    const snfMinBound =
+      measurementConfig.snfMin ?? (measurements.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
+    const snfMaxBound =
+      measurementConfig.snfMax ?? (measurements.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
+    const isSnfMandatory = Boolean(
+      measurementConfig.snfEnabled &&
+        (measurementConfig.snfRequired || measurementConfig.snfUsedForRate)
+    )
+    const isDegreeMandatory = Boolean(
+      measurementConfig.degreeEnabled &&
+        (measurementConfig.degreeRequired || measurementConfig.degreeUsedForRate)
+    )
+
     if (!activeRateChart) {
       canSubmit = false
-      lockReason = `No active rate chart synced for ${measurements.milkCategory}. Connect to internet to download rate charts.`
+      lockReason = `No active rate chart synced for ${measurements.milkCategory} (${effectiveAxesMode}, ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}). Connect to internet or ask Dairy Admin to publish & sync a matching ${measurements.milkCategory} chart.`
     } else if (!rateCalc.isValid) {
       canSubmit = false
       lockReason = rateCalc.error || `Invalid rate for ${measurements.milkCategory} Fat ${measurements.fat}% / SNF ${measurements.snf}%.`
@@ -206,27 +228,40 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     } else if (measurements.scaleConnected && !measurements.scaleStable) {
       canSubmit = false
       lockReason = 'Weighing scale is stabilizing. Please wait for stability lock.'
-    } else if (measurements.fat < (measurementConfig.fatMin ?? 2.0) || measurements.fat > (measurementConfig.fatMax ?? 15.0)) {
+    } else if (measurements.fat < fatMinBound || measurements.fat > fatMaxBound) {
       canSubmit = false
-      lockReason = `Milk Fat % is out of valid bounds (${measurementConfig.fatMin ?? 2.0}% - ${measurementConfig.fatMax ?? 15.0}%).`
+      lockReason = `Milk Fat % is out of valid bounds (${fatMinBound}% - ${fatMaxBound}%).`
     } else if (
-      measurementConfig.snfEnabled &&
-      measurementConfig.snfRequired &&
+      isSnfMandatory &&
       (effectiveSnfInput === null ||
-        effectiveSnfInput < (measurementConfig.snfMin ?? 6.0) ||
-        effectiveSnfInput > (measurementConfig.snfMax ?? 12.0))
+        effectiveSnfInput < snfMinBound ||
+        effectiveSnfInput > snfMaxBound)
     ) {
       canSubmit = false
-      lockReason = `Milk SNF % is out of valid bounds (${measurementConfig.snfMin ?? 6.0}% - ${measurementConfig.snfMax ?? 12.0}%).`
+      lockReason = `Milk SNF % is required and out of valid bounds (${snfMinBound}% - ${snfMaxBound}%).`
     } else if (
-      measurementConfig.degreeEnabled &&
-      measurementConfig.degreeRequired &&
+      measurementConfig.snfEnabled &&
+      effectiveSnfInput !== null &&
+      (effectiveSnfInput < snfMinBound || effectiveSnfInput > snfMaxBound)
+    ) {
+      canSubmit = false
+      lockReason = `Milk SNF % is out of valid bounds (${snfMinBound}% - ${snfMaxBound}%).`
+    } else if (
+      isDegreeMandatory &&
       (effectiveDegreeInput === null ||
         effectiveDegreeInput < (measurementConfig.degreeMin ?? 15) ||
         effectiveDegreeInput > (measurementConfig.degreeMax ?? 45))
     ) {
       canSubmit = false
       lockReason = `Degree (CLR) reading is required (${measurementConfig.degreeMin ?? 15} - ${measurementConfig.degreeMax ?? 45} CLR).`
+    } else if (
+      measurementConfig.degreeEnabled &&
+      effectiveDegreeInput !== null &&
+      (effectiveDegreeInput < (measurementConfig.degreeMin ?? 15) ||
+        effectiveDegreeInput > (measurementConfig.degreeMax ?? 45))
+    ) {
+      canSubmit = false
+      lockReason = `Degree (CLR) reading is out of valid bounds (${measurementConfig.degreeMin ?? 15} - ${measurementConfig.degreeMax ?? 45} CLR).`
     } else if (storageQuota?.isCritical) {
       canSubmit = false
       lockReason = 'Storage quota critical (>85%). Connect to internet to sync and free disk space.'
@@ -277,7 +312,15 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       const tz = activeSession?.timezone || serverTimeContext.timezone || DEFAULT_DAIRY_TIMEZONE
       const nowIso = new Date().toISOString()
       const businessDate = activeSession?.date || formatDateInTimeZone(new Date(), tz)
-      const shift = (activeSession?.shift || serverTimeContext.shift || 'MORNING') as any
+      const shift =
+        activeSession?.shift ||
+        (serverTimeContext.shift === 'MORNING' || serverTimeContext.shift === 'EVENING'
+          ? serverTimeContext.shift
+          : null)
+      if (!shift || !isCollectionWindowOpen) {
+        setSaleError(`Collection closed outside scheduled shift hours. ${closedWindowNotice}.`)
+        return
+      }
 
       // BRANCH A: SPECIAL DAIRY MILK DEBIT RFID SALE
       if (isDairyDebitMode && activeDairyDebitCard) {
@@ -433,7 +476,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         weightLiters: measurements.weightLiters,
         fatPercentage: measurements.fat,
         snfPercentage: effectiveSnfInput,
-        clrDensity: effectiveDegreeInput ?? measurements.clrDensity,
+        clrDensity: measurementConfig.degreeEnabled ? effectiveDegreeInput : null,
         temperatureC: measurements.temperatureCelsius,
         appliedRatePerLiter: ratePerLiter,
         rateChartVersion: version,
@@ -563,56 +606,49 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         {/* Mobile Compact 2-Column Summary (matching phone reference) */}
         <div className="grid grid-cols-2 gap-2.5 sm:hidden">
           <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border p-3 flex flex-col items-center justify-center text-center">
-            <span className="text-xl font-black text-dfarm-text font-mono tabular-nums leading-tight">
-              ₹{ratePerLiter.toFixed(2)}/L
+            <span className="summary-metric-value text-dfarm-text font-mono">
+              ₹{ratePerLiter.toFixed(2)}<span className="text-sm font-bold text-dfarm-text-muted ml-0.5">/L</span>
             </span>
-            <span className="text-[11px] text-dfarm-text-muted font-semibold mt-0.5">
-              Rate per Litre • {measurements.weightLiters.toFixed(2)} L
+            <span className="text-xs text-dfarm-text-muted font-semibold mt-1">
+              Rate / Litre • {measurements.weightLiters.toFixed(2)} L
             </span>
           </div>
 
           <div className="rounded-xl bg-dfarm-peach/75 border border-dfarm-orange/25 p-3 flex flex-col items-center justify-center text-center">
-            <span className="text-xl font-black text-dfarm-orange-hover font-mono tabular-nums leading-tight">
+            <span className="summary-total-value text-dfarm-orange-hover font-mono">
               ₹{totalAmount.toFixed(2)}
             </span>
-            <span className="text-[11px] font-bold text-dfarm-orange-hover mt-0.5">
+            <span className="text-xs font-bold text-dfarm-orange-hover mt-1">
               {isDairyDebitMode ? 'Total Sale Debit' : 'Net Credit Value'}
             </span>
           </div>
         </div>
 
-        {/* Desktop & Tablet 4-Column Metric Strip (matching desktop reference) */}
-        <div className="hidden sm:grid sm:grid-cols-4 gap-2.5 lg:gap-3">
-          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
-            <span className="text-[11px] font-semibold text-dfarm-text-muted">
-              {isDairyDebitMode ? 'Sale Rate / L' : 'Rate per Litre'}
+        {/* Desktop & Tablet 3-Column Prominent Financial Strip */}
+        <div className="hidden sm:grid sm:grid-cols-[1fr_1fr_1.35fr] gap-2.5 lg:gap-3.5 items-stretch">
+          <div className="rounded-2xl bg-dfarm-surface-alt border border-dfarm-border px-3.5 py-3 flex flex-col items-center justify-center text-center">
+            <span className="text-xs font-semibold text-dfarm-text-muted uppercase tracking-wide">
+              {isDairyDebitMode ? 'Sale Rate / Litre' : 'Rate per Litre'}
             </span>
-            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
-              ₹{ratePerLiter.toFixed(2)}
-            </span>
-          </div>
-
-          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
-            <span className="text-[11px] font-semibold text-dfarm-text-muted">Net Quantity</span>
-            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
-              {measurements.weightLiters.toFixed(2)} L
+            <span className="summary-metric-value text-dfarm-text font-mono mt-1">
+              ₹{ratePerLiter.toFixed(2)}<span className="text-sm font-bold text-dfarm-text-muted ml-1">/L</span>
             </span>
           </div>
 
-          <div className="rounded-xl bg-dfarm-surface-alt border border-dfarm-border px-3 py-2.5 flex flex-col items-center justify-center text-center">
-            <span className="text-[11px] font-semibold text-dfarm-text-muted">
-              {isDairyDebitMode ? 'Applied Sale Rate' : 'Calculated Rate'}
+          <div className="rounded-2xl bg-dfarm-surface-alt border border-dfarm-border px-3.5 py-3 flex flex-col items-center justify-center text-center">
+            <span className="text-xs font-semibold text-dfarm-text-muted uppercase tracking-wide">
+              Net Quantity
             </span>
-            <span className="text-lg lg:text-xl font-extrabold text-dfarm-text font-mono tabular-nums mt-0.5">
-              ₹{ratePerLiter.toFixed(2)}/L
+            <span className="summary-metric-value text-dfarm-text font-mono mt-1">
+              {measurements.weightLiters.toFixed(2)}<span className="text-sm font-bold text-dfarm-text-muted ml-1">L</span>
             </span>
           </div>
 
-          <div className="rounded-xl bg-dfarm-peach/80 border border-dfarm-orange/25 px-3 py-2.5 flex flex-col items-center justify-center text-center">
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-dfarm-orange-hover">
-              {isDairyDebitMode ? 'Total Sale Debit Value' : 'Net Intake Credit Value'}
+          <div className="rounded-2xl bg-dfarm-peach/80 border-2 border-dfarm-orange/35 px-4 py-3 flex flex-col items-center justify-center text-center shadow-xs">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-dfarm-orange-hover">
+              {isDairyDebitMode ? 'Total Sale Debit Value' : 'Total Payable / Net Credit'}
             </span>
-            <span className="text-2xl lg:text-[26px] font-black text-dfarm-text font-mono tabular-nums leading-tight mt-0.5">
+            <span className="summary-total-value text-dfarm-text font-mono mt-1">
               ₹{totalAmount.toFixed(2)}
             </span>
           </div>
@@ -640,15 +676,20 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
                 <span>
                   <strong className="text-dfarm-text">COW:</strong>{' '}
                   {rateCharts.COW
-                    ? `₹${Number(rateCharts.COW.baseRate || 0).toFixed(2)} base (v${rateCharts.COW.versionNumber || rateCharts.COW.version})`
+                    ? `₹${Number(rateCharts.COW.baseRate || 0).toFixed(2)} base (v${rateCharts.COW.versionNumber || rateCharts.COW.version} • ${rateCharts.COW.axesMode || 'FAT_SNF'})`
                     : 'Not synced'}
                 </span>
                 <span>
                   <strong className="text-dfarm-text">BUFFALO:</strong>{' '}
                   {rateCharts.BUFFALO
-                    ? `₹${Number(rateCharts.BUFFALO.baseRate || 0).toFixed(2)} base (v${rateCharts.BUFFALO.versionNumber || rateCharts.BUFFALO.version})`
+                    ? `₹${Number(rateCharts.BUFFALO.baseRate || 0).toFixed(2)} base (v${rateCharts.BUFFALO.versionNumber || rateCharts.BUFFALO.version} • ${rateCharts.BUFFALO.axesMode || 'FAT_SNF'})`
                     : 'Not synced'}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-dfarm-text-muted font-mono">
+                <span>Config v{measurementConfig.versionNumber || 1} ({effectiveAxesMode})</span>
+                <span>• Scope: {measurementConfig.centerId ? 'Center-Specific' : 'Org-Wide'}</span>
+                <span>• {rateSyncStatus.synced ? (rateSyncStatus.lastSyncedAt ? `Synced` : 'Cached') : 'Not Synced'}</span>
               </div>
               {rateSyncStatus.lastError && (
                 <p className="text-rose-700 font-medium">Rate sync error: {rateSyncStatus.lastError}</p>

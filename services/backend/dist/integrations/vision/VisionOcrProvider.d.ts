@@ -45,20 +45,42 @@ export interface VisionOcrExtractionResult {
         invalidCount: number;
     };
 }
+export interface VisionOcrDiagnosticDetails {
+    provider?: VisionProviderType;
+    modelId?: string;
+    finishReason?: string | null;
+    contentLength?: number;
+    parseStage?: string;
+    jsonErrorPosition?: number | null;
+    normalizationUsed?: boolean;
+    retryUsed?: boolean;
+    truncated?: boolean;
+    ambiguityReason?: string;
+    streamed?: boolean;
+    responseFormatUsed?: string;
+    upstreamStatus?: number;
+}
 export interface VisionProviderTransportResponse {
     rawContent: string;
     modelId?: string;
+    finishReason?: string | null;
+    provider?: VisionProviderType;
+    streamed?: boolean;
+    responseFormatUsed?: 'json_schema' | 'json_object' | 'text';
+}
+export interface VisionExtractTableParams {
+    documentDataUrl: string;
+    imageDataUrls?: string[];
+    isPdf: boolean;
+    fileName: string;
+    prompt: string;
+    config: VisionOcrProviderConfig;
+    responseFormatMode?: 'json_schema' | 'json_object';
+    streamMode?: boolean;
 }
 export interface VisionProviderClient {
     readonly name: VisionProviderType;
-    extractStructuredTable(params: {
-        documentDataUrl: string;
-        imageDataUrls?: string[];
-        isPdf: boolean;
-        fileName: string;
-        prompt: string;
-        config: VisionOcrProviderConfig;
-    }): Promise<VisionProviderTransportResponse>;
+    extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
 }
 export interface VisionOcrSchemaDiagnostics {
     expectedRootType: 'object';
@@ -93,18 +115,24 @@ export declare function buildUpstream429QuotaExceededError(rawBody: string, retr
 export declare function buildSafeUpstreamHttpErrorMessage(status: number): string;
 export declare function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig;
 export declare function validateVisionOcrConfig(config: VisionOcrProviderConfig): void;
+export declare function parseVisionOcrJsonContent(rawContent: string, meta: {
+    provider: VisionProviderType;
+    modelId: string;
+    finishReason?: string | null;
+    retryUsed?: boolean;
+    streamed?: boolean;
+    responseFormatUsed?: string;
+}): {
+    parsedRaw: unknown;
+    parseStage: string;
+    normalizationUsed: boolean;
+    contentLength: number;
+};
 export declare class OpenAICompatibleVisionClient implements VisionProviderClient {
     readonly name: VisionProviderType;
     private readonly fetchImpl;
     constructor(provider?: VisionProviderType, fetchImpl?: typeof fetch);
-    extractStructuredTable(params: {
-        documentDataUrl: string;
-        imageDataUrls?: string[];
-        isPdf: boolean;
-        fileName: string;
-        prompt: string;
-        config: VisionOcrProviderConfig;
-    }): Promise<VisionProviderTransportResponse>;
+    extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
     private readSseCompletionStream;
 }
 export declare class VisionOcrService {

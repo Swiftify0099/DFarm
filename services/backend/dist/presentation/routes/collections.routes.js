@@ -503,7 +503,8 @@ const handleIntakeTransaction = async (req, res, next) => {
         const rawWeight = body.weightLiters ?? body.netWeight ?? body.quantity;
         const rawFat = body.fatPercentage ?? body.fat;
         const rawSnf = body.snfPercentage !== undefined ? body.snfPercentage : body.snf;
-        const rawDegree = body.degreeValue !== undefined ? body.degreeValue : body.clrDensity;
+        const hasExplicitDegree = body.degreeValue !== undefined && body.degreeValue !== null && body.degreeValue !== '';
+        const hasClrDensity = body.clrDensity !== undefined && body.clrDensity !== null && body.clrDensity !== '';
         const result = await processMilkIntakeUseCase.execute({
             organizationId: resolvedOrgId,
             sessionId: body.sessionId,
@@ -513,8 +514,8 @@ const handleIntakeTransaction = async (req, res, next) => {
             weightLiters: Number(rawWeight),
             fatPercentage: Number(rawFat),
             snfPercentage: rawSnf !== undefined && rawSnf !== null && rawSnf !== '' ? Number(rawSnf) : null,
-            clrDensity: rawDegree !== undefined && rawDegree !== null && rawDegree !== '' ? Number(rawDegree) : null,
-            degreeValue: rawDegree !== undefined && rawDegree !== null && rawDegree !== '' ? Number(rawDegree) : null,
+            clrDensity: hasClrDensity ? Number(body.clrDensity) : null,
+            degreeValue: hasExplicitDegree ? Number(body.degreeValue) : null,
             temperatureC: body.temperatureC !== undefined && body.temperatureC !== null ? Number(body.temperatureC) : null,
             identificationMethod: body.identificationMethod || 'MANUAL_SEARCH',
             deviceId: body.deviceId || 'KIOSK_MAIN',

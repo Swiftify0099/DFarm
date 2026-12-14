@@ -51,7 +51,19 @@ export class ProcessMilkIntakeUseCase {
         customer.validateCanDeliver(dto.milkCategory);
         // 3. Validate Dairy Measurement Configuration & Domain Value Objects
         const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
-        const effectiveDegree = dto.degreeValue ?? dto.clrDensity ?? null;
+        const hasExplicitDegree = dto.degreeValue !== undefined && dto.degreeValue !== null;
+        const hasClrDensity = dto.clrDensity !== undefined && dto.clrDensity !== null;
+        const isInternalClrDerivationOnly = !hasExplicitDegree &&
+            hasClrDensity &&
+            !measurementConfig.degreeEnabled &&
+            measurementConfig.snfEnabled &&
+            dto.provenance?.snfSource === 'DERIVED';
+        if (isInternalClrDerivationOnly && !Number.isFinite(Number(dto.clrDensity))) {
+            throw new DomainValidationError('CLR density used for SNF derivation must be a finite number.', 'INVALID_MEASUREMENT_VALUE');
+        }
+        const effectiveDegree = isInternalClrDerivationOnly
+            ? null
+            : (dto.degreeValue ?? dto.clrDensity ?? null);
         const effectiveSnf = dto.snfPercentage !== undefined ? dto.snfPercentage : null;
         const configValidation = validateMeasurementInputsAgainstConfig({
             config: measurementConfig,
@@ -150,13 +162,16 @@ export class ProcessMilkIntakeUseCase {
         if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
             throw new DomainValidationError(`Active ${dto.milkCategory} rate chart uses '${rateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`, 'RATE_AXES_CONFIG_MISMATCH');
         }
+        const pricingDegreeValue = measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
+            ? effectiveDegree
+            : null;
         const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
             rateChart,
             milkCategory: dto.milkCategory,
             weightLiters: dto.weightLiters,
             fatPercentage: dto.fatPercentage,
             snfPercentage: effectiveSnf,
-            degreeValue: effectiveDegree,
+            degreeValue: pricingDegreeValue,
             axesModeOverride: expectedAxesMode,
             businessDate: session.businessDate,
         });
