@@ -565,3 +565,96 @@ export interface CollectionAttemptSession {
   transaction: CollectionTransaction | null
 }
 
+// 11. Authoritative Server Time & Shift Window Context
+export interface ServerTimeContext {
+  serverTime: string
+  timezone: string
+  businessDate: string
+  shift: ShiftType | null
+  isCollectionOpen: boolean
+  morningShiftStartHour?: number
+  morningShiftEndHour?: number
+  eveningShiftStartHour?: number
+  eveningShiftEndHour?: number
+  nextShift?: ShiftType
+  nextShiftStartHour?: number
+  nextWindowLabel?: string
+  nextWindowStartIso?: string
+  formattedTime12h?: string
+}
+
+// 12. Customer Ledger & Feed Operations
+export interface CustomerLedgerSummary {
+  customerId: string
+  customerCode?: string
+  customerName?: string
+  currentBalance: number
+  totalMilkEarnings: number
+  totalDeductions: number
+  totalAdvances: number
+  totalPayouts: number
+  totalFeedDebits: number
+  totalDairyMilkDebits: number
+  lastTransactionAt?: string | null
+}
+
+export interface CustomerLedgerEntry {
+  id: string
+  transactionDate: string
+  type: 'CREDIT' | 'DEBIT'
+  entryType?: 'CREDIT' | 'DEBIT'
+  direction?: 'CREDIT' | 'DEBIT'
+  transactionType: string
+  amount: number
+  debitAmount?: number
+  creditAmount?: number
+  runningBalance: number
+  description: string
+  referenceId?: string | null
+  source?: string | null
+}
+
+export interface FeedProductOption {
+  id: string
+  dairyId: string
+  code: string
+  sku?: string
+  name: string
+  description?: string
+  unit: string
+  baseUnit?: string
+  pricePerUnit: number
+  sellingPrice: number
+  sellingRate?: number
+  status: string
+  currentStock: number
+  availableStock: number
+  minimumStockLevel: number
+  categoryName?: string
+}
+
+export interface FeedSaleReceipt {
+  id: string
+  saleId: string
+  saleNumber: string
+  dairyId: string
+  centerId?: string
+  customerId: string
+  customerName: string
+  customerCode: string
+  productId: string
+  productName: string
+  unit: string
+  quantity: number
+  unitPrice: number
+  totalAmount: number
+  paymentMode: 'LEDGER_DEBIT' | 'CASH' | 'ONLINE'
+  paymentReference?: string | null
+  notes?: string
+  purchaseDate: string
+  balanceAfter?: number | null
+  remainingStock?: number | null
+  ledgerReference?: string | null
+  isIdempotentReplay?: boolean
+}
+

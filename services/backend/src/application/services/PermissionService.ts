@@ -92,6 +92,8 @@ const LEGACY_ROLE_COMPAT_TOKENS: Record<string, readonly string[]> = {
     'sessions:active',
     'collections:view_session',
     'hardware:kiosk_read',
+    'feed:read',
+    'feed:sell',
   ],
   SUPERVISOR: [
     'sessions:active',

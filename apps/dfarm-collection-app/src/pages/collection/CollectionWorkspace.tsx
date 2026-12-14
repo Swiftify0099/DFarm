@@ -6,7 +6,6 @@ import { CustomerIdentityPanel } from '@/components/workspace/CustomerIdentityPa
 import { CustomerDossierCard } from '@/components/workspace/CustomerDossierCard'
 import { MeasurementPanel } from '@/components/workspace/MeasurementPanel'
 import { TransactionSummaryPanel } from '@/components/workspace/TransactionSummaryPanel'
-import { RecentIntakeTable } from '@/components/workspace/RecentIntakeTable'
 import { AlertTriangle } from 'lucide-react'
 
 export const CollectionWorkspace: React.FC = () => {
@@ -17,10 +16,10 @@ export const CollectionWorkspace: React.FC = () => {
     manualCustomer,
     setManualCustomer,
     activeAttempt,
+    activeDairyDebitCard,
   } = useHardware()
   const { openOverlay } = useKioskOverlay()
   const [identificationMethod, setIdentificationMethod] = useState<string | null>(null)
-  const [refreshTxnTrigger, setRefreshTxnTrigger] = useState(0)
 
   // Active customer is resolved from state machine attempt, manual override, or biometric/RFID
   const activeCustomer = manualCustomer
@@ -49,7 +48,6 @@ export const CollectionWorkspace: React.FC = () => {
   const handleTransactionSaved = () => {
     setManualCustomer(null)
     setIdentificationMethod(null)
-    setRefreshTxnTrigger((prev) => prev + 1)
   }
 
   return (
@@ -88,10 +86,12 @@ export const CollectionWorkspace: React.FC = () => {
             onCustomerSelected={handleCustomerSelected}
             onOpenManualSearch={() => openOverlay('CUSTOMERS')}
           />
-          <CustomerDossierCard
-            customer={activeCustomer}
-            identificationMethod={effectiveMethod}
-          />
+          {(activeCustomer || activeDairyDebitCard) && (
+            <CustomerDossierCard
+              customer={activeCustomer}
+              identificationMethod={effectiveMethod}
+            />
+          )}
         </div>
 
         {/* Right Column: 2x2 Quality Telemetry + Intake Calculation & Save Action */}
@@ -104,9 +104,6 @@ export const CollectionWorkspace: React.FC = () => {
           />
         </div>
       </div>
-
-      {/* Full-Width Lower Region: Recent Intake Journal (Shift Intake / General) */}
-      <RecentIntakeTable refreshTrigger={refreshTxnTrigger} />
     </div>
   )
 }

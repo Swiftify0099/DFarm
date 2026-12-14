@@ -14,6 +14,41 @@ const ledgerRepo = new PostgresLedgerRepository();
 const getKhataSummary = new GetCustomerKhataSummaryUseCase(ledgerRepo);
 const getLedgerEntries = new GetCustomerLedgerEntriesUseCase(ledgerRepo);
 
+const DAIRY_WIDE_LEDGER_ROLES = new Set([
+  'SUPER_ADMIN',
+  'PLATFORM_OPERATOR',
+  'PRIMARY_DAIRY_ADMIN',
+  'DAIRY_ADMIN',
+  'DAIRY_OWNER',
+  'ACCOUNTANT',
+]);
+
+async function assertCustomerCenterAccessIfRestricted(
+  req: Request,
+  res: Response,
+  organizationId: string,
+  customerId: string
+): Promise<boolean> {
+  const callerRole = String(req.user?.role || '').trim().toUpperCase();
+  if (!req.user?.centerId || DAIRY_WIDE_LEDGER_ROLES.has(callerRole) || callerRole === 'FARMER_CUSTOMER') {
+    return true;
+  }
+  const client = await tenantDbManager.getStrictTenantDb(organizationId);
+  const custRes = await client.query(
+    `SELECT primary_center_id FROM customers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+    [customerId, organizationId]
+  );
+  if (custRes.rows.length > 0 && custRes.rows[0].primary_center_id && custRes.rows[0].primary_center_id !== req.user.centerId) {
+    res.status(403).json({
+      success: false,
+      code: 'CROSS_CENTER_ACCESS_DENIED',
+      error: 'Cross-center customer ledger access blocked.',
+    });
+    return false;
+  }
+  return true;
+}
+
 const handleGetBalanceSummary = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     let customerId = (req.params['customerId'] as string) || req.user?.userId;
@@ -50,6 +85,8 @@ const handleGetBalanceSummary = async (req: Request, res: Response, next: NextFu
       res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
       return;
     }
+    const allowedCenter = await assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId);
+    if (!allowedCenter) return;
     const data = await getKhataSummary.execute(customerId, organizationId);
     res.json({ success: true, data, balance: data.currentBalance, currentBalance: data.currentBalance });
   } catch (err) {
@@ -57,11 +94,11 @@ const handleGetBalanceSummary = async (req: Request, res: Response, next: NextFu
   }
 };
 
-router.get('/accounts/:customerId', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
-router.get('/summary', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
-router.get('/balance', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/accounts/:customerId', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/summary', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/balance', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
 
-router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     let customerId = req.user?.userId;
     if (req.user?.role === 'FARMER_CUSTOMER') {
@@ -95,6 +132,8 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
     }
 
     if (customerId) {
+      const allowedCenter = await assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId);
+      if (!allowedCenter) return;
       const limit = req.query['limit'] ? Number(req.query['limit']) : 50;
       const offset = req.query['offset'] ? Number(req.query['offset']) : 0;
       const data = await getLedgerEntries.execute(customerId, limit, offset, organizationId);
@@ -103,6 +142,15 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
     }
 
     const parsedLimit = Math.min(200, Math.max(1, Number(req.query['limit'] || 100)));
+    const callerRole = String(req.user?.role || '').trim().toUpperCase();
+    const restrictCenter = req.user?.centerId && !DAIRY_WIDE_LEDGER_ROLES.has(callerRole) ? req.user.centerId : null;
+    const queryParams: any[] = [organizationId];
+    let centerClause = '';
+    if (restrictCenter) {
+      queryParams.push(restrictCenter);
+      centerClause = `AND (c.primary_center_id = $${queryParams.length} OR c.primary_center_id IS NULL)`;
+    }
+    queryParams.push(parsedLimit);
     const query = `
       SELECT 
         lt.id,
@@ -120,11 +168,12 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
       JOIN customers c ON c.id = lt.customer_id
       WHERE lt.organization_id = $1
         AND c.organization_id = $1
+        ${centerClause}
       ORDER BY lt.created_at DESC
-      LIMIT $2;
+      LIMIT $${queryParams.length};
     `;
     const client = await tenantDbManager.getStrictTenantDb(organizationId);
-    const result = await client.query(query, [organizationId, parsedLimit]);
+    const result = await client.query(query, queryParams);
     const entries = result.rows.map((r: any) => ({
       id: r.id,
       customerId: r.customer_id,

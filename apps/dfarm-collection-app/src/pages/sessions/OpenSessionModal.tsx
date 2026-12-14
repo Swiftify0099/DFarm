@@ -28,16 +28,20 @@ export const OpenSessionModal: React.FC<OpenSessionModalProps> = ({
 
   const shiftBounds = {
     morningStartHour:
-      serverTimeContext?.morningShiftStartHour ?? measurementConfig?.morningShiftStartHour ?? 4,
+      serverTimeContext?.morningShiftStartHour ?? measurementConfig?.morningShiftStartHour ?? 5,
     morningEndHour:
-      serverTimeContext?.morningShiftEndHour ?? measurementConfig?.morningShiftEndHour ?? 15,
+      serverTimeContext?.morningShiftEndHour ?? measurementConfig?.morningShiftEndHour ?? 12,
+    eveningStartHour:
+      serverTimeContext?.eveningShiftStartHour ?? measurementConfig?.eveningShiftStartHour ?? 16,
+    eveningEndHour:
+      serverTimeContext?.eveningShiftEndHour ?? measurementConfig?.eveningShiftEndHour ?? 23,
   }
 
   // Default to server-configured shift if available, else derive using dairy timezone + configured bounds
   const defaultShift: ShiftType =
     serverTimeContext?.shift === 'MORNING' || serverTimeContext?.shift === 'EVENING'
       ? serverTimeContext.shift
-      : resolveShiftInTimeZone(nowRef, dairyTimezone, shiftBounds)
+      : resolveShiftInTimeZone(nowRef, dairyTimezone, shiftBounds) || 'MORNING'
   const [shift, setShift] = useState<ShiftType>(defaultShift)
   const [businessDate, setBusinessDate] = useState<string>(localBusinessDate)
   const deviceId = operator?.deviceId || 'KIOSK_MAIN'

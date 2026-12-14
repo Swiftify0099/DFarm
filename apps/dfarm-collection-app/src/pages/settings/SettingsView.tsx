@@ -7,7 +7,8 @@ import { pwaService } from '@/services/pwa-service'
 import { voiceAnnouncer } from '@/drivers/VoiceAnnouncerDriver'
 import { ClayCard, ClayButton, ClayBadge, ClayInput, ClaySelect, ConfirmationModal } from '@/components/ui'
 import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
-import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw, PlusCircle } from 'lucide-react'
+import { ConfigurationPanel } from './ConfigurationPanel'
+import { Settings, Volume2, ShieldCheck, Database, Sliders, RefreshCw, PlusCircle, SlidersHorizontal } from 'lucide-react'
 
 export const SettingsView: React.FC = () => {
   const { operator } = useAuth()
@@ -36,9 +37,27 @@ export const SettingsView: React.FC = () => {
   const [testSpeechStatus, setTestSpeechStatus] = useState<string | null>(null)
   const [isResetModalOpen, setIsResetModalOpen] = useState(false)
   const [isSyncingConfig, setIsSyncingConfig] = useState(false)
+  const [activeTab, setActiveTab] = useState<'general' | 'configuration'>('general')
 
   const perms = operator?.permissions || []
   const roleUpper = String(operator?.role || '').toUpperCase()
+  const canViewConfiguration =
+    Boolean(operator) &&
+    !['FARMER_CUSTOMER', 'GUEST_FARMER', 'CUSTOMER'].includes(roleUpper) &&
+    ([
+      'PRIMARY_DAIRY_ADMIN',
+      'DAIRY_ADMIN',
+      'DAIRY_OWNER',
+      'SUPER_ADMIN',
+      'CENTER_MANAGER',
+      'COLLECTION_MANAGER',
+      'COLLECTION_OPERATOR',
+      'SHIFT_SUPERVISOR',
+      'SUPERVISOR',
+    ].includes(roleUpper) ||
+      perms.some((p) =>
+        ['dairy:manage_config', 'collections:intake', 'devices:read', 'sessions:manage'].includes(p)
+      ))
   const canConfigureRates =
     ['PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'SUPER_ADMIN'].includes(roleUpper) ||
     perms.includes('PUBLISH_RATE_CHART') ||
@@ -131,18 +150,60 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* Top Header */}
-      <div>
-        <div className="flex items-center space-x-2">
-          <Settings className="w-5 h-5 text-primary-orange" />
-          <h2 className="text-xl font-bold text-text-primary">Kiosk Terminal Settings (F6)</h2>
+      {/* Top Header + Tabs */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center space-x-2">
+            <Settings className="w-5 h-5 text-primary-orange" />
+            <h2 className="text-xl font-bold text-text-primary">Kiosk Terminal Settings (F6)</h2>
+          </div>
+          <p className="text-xs text-text-muted mt-1">
+            Device configuration, hardware voice synthesizer testing, rate charts, and storage management.
+          </p>
         </div>
-        <p className="text-xs text-text-muted mt-1">
-          Device configuration, hardware voice synthesizer testing, rate charts, and storage management.
-        </p>
+
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-cream-dark border border-border-subtle self-start"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'general'}
+            onClick={() => setActiveTab('general')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              activeTab === 'general'
+                ? 'bg-primary-orange text-white shadow-sm'
+                : 'text-text-secondary hover:text-text-primary'
+            }`}
+          >
+            General
+          </button>
+          {canViewConfiguration && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'configuration'}
+              onClick={() => setActiveTab('configuration')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'configuration'
+                  ? 'bg-primary-orange text-white shadow-sm'
+                  : 'text-text-secondary hover:text-text-primary'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Configuration</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      {activeTab === 'configuration' && canViewConfiguration ? (
+        <ConfigurationPanel />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Dairy Tenant Identity Card */}
         <ClayCard className="p-5 bg-cream space-y-4">
           <div className="flex items-center space-x-2 pb-3 border-b border-border-subtle">
@@ -464,6 +525,8 @@ export const SettingsView: React.FC = () => {
 
       {/* Application Version & PWA Service Worker Diagnostics */}
       <PwaDiagnosticsCard />
+        </>
+      )}
 
       {/* Confirmation Modal */}
       <ConfirmationModal

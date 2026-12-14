@@ -1966,6 +1966,8 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     degreeUnit: z.ZodDefault<z.ZodLiteral<"CLR">>;
     morningShiftStartHour: z.ZodDefault<z.ZodNumber>;
     morningShiftEndHour: z.ZodDefault<z.ZodNumber>;
+    eveningShiftStartHour: z.ZodDefault<z.ZodNumber>;
+    eveningShiftEndHour: z.ZodDefault<z.ZodNumber>;
     fatMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     fatMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
     snfMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
@@ -1986,6 +1988,8 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     degreeUnit: "CLR";
     morningShiftStartHour: number;
     morningShiftEndHour: number;
+    eveningShiftStartHour: number;
+    eveningShiftEndHour: number;
     centerId?: string | null | undefined;
     fatMin?: number | null | undefined;
     fatMax?: number | null | undefined;
@@ -2012,6 +2016,8 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     degreeUnit?: "CLR" | undefined;
     morningShiftStartHour?: number | undefined;
     morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
     degreeMin?: number | null | undefined;
     degreeMax?: number | null | undefined;
 }>;

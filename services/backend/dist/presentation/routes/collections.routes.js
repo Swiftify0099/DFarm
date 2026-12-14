@@ -136,7 +136,7 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
         await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
         const deviceId = req.user?.deviceId || req.query['deviceId'] || req.headers['x-device-id'] || 'KIOSK_MAIN';
         const timezone = req.headers['x-timezone'] || req.query['timezone'] || undefined;
-        const session = await getActiveSessionUseCase.execute({
+        const result = await getActiveSessionUseCase.resolveState({
             centerId,
             organizationId,
             operatorId,
@@ -144,6 +144,46 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
             deviceIdentifier: deviceId,
             timezone,
         });
+        if (result.autoClosedSession) {
+            try {
+                const closed = result.autoClosedSession;
+                realtimePublisher.broadcast({
+                    eventId: `EVT-SESS-AUTOCLOSE-${closed.id}`,
+                    eventType: 'SESSION_CLOSED',
+                    schemaVersion: 1,
+                    organizationId: closed.organizationId,
+                    centerId: closed.centerId,
+                    entityId: closed.id,
+                    aggregateVersion: 1,
+                    occurredAt: closed.closedAt || new Date().toISOString(),
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        sessionId: closed.id,
+                        sessionCode: closed.sessionCode,
+                        shift: closed.shift,
+                        businessDate: closed.businessDate,
+                        totalLiters: closed.totals.totalLiters,
+                        transactionCount: closed.totals.transactionCount,
+                        totalAmount: closed.totals.totalAmount,
+                        autoClosed: true,
+                    },
+                });
+            }
+            catch { }
+        }
+        const session = result.session;
+        if (!session) {
+            res.json({
+                success: true,
+                data: null,
+                session: null,
+                isCollectionOpen: false,
+                schedule: result.schedule,
+                autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,
+                message: result.schedule.nextWindowLabel,
+            });
+            return;
+        }
         if (req.user?.organizationId && session.organizationId !== req.user.organizationId) {
             res.status(404).json({
                 success: false,
@@ -168,31 +208,36 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
             });
             sessionData.offlineAuthorization = offlineAuth;
         }
-        try {
-            realtimePublisher.broadcast({
-                eventId: `EVT-SESS-OPEN-${session.id}`,
-                eventType: 'SESSION_OPENED',
-                schemaVersion: 1,
-                organizationId: session.organizationId,
-                centerId: session.centerId,
-                entityId: session.id,
-                aggregateVersion: 1,
-                occurredAt: session.openedAt,
-                publishedAt: new Date().toISOString(),
-                payload: {
-                    sessionId: session.id,
-                    sessionCode: session.sessionCode,
-                    shift: session.shift,
-                    businessDate: session.businessDate,
-                    operatorName: session.openingOperatorName,
-                    deviceIdentifier: session.deviceIdentifier,
-                },
-            });
+        if (result.autoOpenedNewSession) {
+            try {
+                realtimePublisher.broadcast({
+                    eventId: `EVT-SESS-OPEN-${session.id}`,
+                    eventType: 'SESSION_OPENED',
+                    schemaVersion: 1,
+                    organizationId: session.organizationId,
+                    centerId: session.centerId,
+                    entityId: session.id,
+                    aggregateVersion: 1,
+                    occurredAt: session.openedAt,
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        sessionId: session.id,
+                        sessionCode: session.sessionCode,
+                        shift: session.shift,
+                        businessDate: session.businessDate,
+                        operatorName: session.openingOperatorName,
+                        deviceIdentifier: session.deviceIdentifier,
+                    },
+                });
+            }
+            catch { }
         }
-        catch { }
         res.json({
             success: true,
             data: sessionData,
+            isCollectionOpen: result.schedule.isCollectionOpen,
+            schedule: result.schedule,
+            autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,
         });
     }
     catch (err) {
@@ -398,9 +443,9 @@ const handleReopenSession = async (req, res, next) => {
         next(err);
     }
 };
-router.post('/sessions/:sessionCode/reopen', authenticate, authorizePermission('sessions:manage', 'sessions:open'), handleReopenSession);
-router.patch('/sessions/:sessionCode/reopen', authenticate, authorizePermission('sessions:manage', 'sessions:open'), handleReopenSession);
-router.post('/sessions/reopen', authenticate, authorizePermission('sessions:manage', 'sessions:open'), handleReopenSession);
+router.post('/sessions/:sessionCode/reopen', authenticate, authorizePermission('sessions:audit', 'dairy:manage_config'), handleReopenSession);
+router.patch('/sessions/:sessionCode/reopen', authenticate, authorizePermission('sessions:audit', 'dairy:manage_config'), handleReopenSession);
+router.post('/sessions/reopen', authenticate, authorizePermission('sessions:audit', 'dairy:manage_config'), handleReopenSession);
 // 4. Atomic Milk Intake Transaction
 const handleIntakeTransaction = async (req, res, next) => {
     try {

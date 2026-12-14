@@ -77,6 +77,7 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '058', filename: '058_dairy_measurement_and_shift_config.sql', target: MigrationTarget.SHARED, description: 'Versioned dairy-wise measurement, rate-matching axes, and shift boundary configurations' },
   { version: '059', filename: '059_rates_collections_billing_payout_pnl.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-axis rate cells, nullable SNF for Fat-only dairies, bill payment state, durable bank file content, payout bill linkage, and dairy operating expenses' },
   { version: '060', filename: '060_payment_bill_allocations_and_bank_export_statuses.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Multi-bill payment allocations table, org-scoped payout idempotency index, and FILE_READY/FILE_EXPORTED bank export states' },
+  { version: '061', filename: '061_automatic_shift_windows.sql', target: MigrationTarget.SHARED, description: 'Independent Morning/Evening shift windows and closed intervals on dairy_measurement_configs and organizations' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

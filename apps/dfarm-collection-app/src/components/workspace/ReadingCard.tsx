@@ -159,7 +159,7 @@ export const ReadingCard: React.FC<ReadingCardProps> = ({
         <div className="flex items-center gap-1.5 min-w-0">
           <span className={`w-2 h-2 rounded-full shrink-0 ${indicatorColors[status]}`} />
           <span className="reading-note-size text-dfarm-text-secondary">
-            {statusNote || (hardwareConnected ? 'Web Serial Active' : 'Device Not Connected')}
+            {statusNote || (hardwareConnected ? 'Auto Capture' : 'Manual Entry')}
           </span>
         </div>
 

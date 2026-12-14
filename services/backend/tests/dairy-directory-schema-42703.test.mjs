@@ -135,7 +135,7 @@ describe('Central Database Schema Mismatch (42703) & Dairy Directory Regression 
     assert.equal(res.rows[0].morning_shift_end_hour, 13);
 
     const fallbackSql = buildDairyDirectorySelect({ includeTimezone: false, includeShiftHours: false });
-    assert.match(fallbackSql, /4 AS morning_shift_start_hour, 15 AS morning_shift_end_hour/);
+    assert.match(fallbackSql, /5 AS morning_shift_start_hour, 12 AS morning_shift_end_hour/);
   });
 
   it('3: Missing morning_shift_start_hour (42703) is NOT concealed and is diagnosed with migration 058', async () => {

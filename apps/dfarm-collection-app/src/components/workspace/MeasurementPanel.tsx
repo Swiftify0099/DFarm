@@ -3,14 +3,12 @@ import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton } from '@/components/ui'
 import { ReadingCard } from './ReadingCard'
 import {
-  Activity,
   Scale,
   Droplet,
   Sparkles,
   AlertCircle,
   RefreshCw,
   Calculator,
-  CheckCircle2,
   FlaskConical,
   ClipboardList,
   Edit3,
@@ -247,14 +245,14 @@ export const MeasurementPanel: React.FC = () => {
               ? 'warning'
               : 'error'
           }
-          statusNote={
+            statusNote={
             measurements.scaleConnected
               ? measurements.scaleStable
                 ? 'Scale Locked'
                 : 'Stabilizing...'
               : measurements.weightLiters > 0
               ? 'Manual Entered'
-              : 'Scale Not Connected'
+              : 'Enter Quantity'
           }
           editable={isManualOverride || !measurements.scaleConnected}
           onChangeValue={handleWeightChange}
@@ -393,63 +391,56 @@ export const MeasurementPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Single-Line Compact Validation Status + SNF Formula Bar */}
-      <div
-        className={`px-3 py-1.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 ${
-          measurements.validationErrors.length === 0 && measurements.readingsValid
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-            : 'bg-amber-50/90 border-amber-200 text-amber-900'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {measurements.validationErrors.length === 0 && measurements.readingsValid ? (
-            <>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="font-semibold">Readings captured successfully</span>
-            </>
-          ) : (
-            <>
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="leading-snug">
-                <strong className="font-bold">Intake Validation Advisory:</strong>{' '}
-                {measurements.validationErrors.join(' • ')}
-              </span>
-            </>
-          )}
-        </div>
+      {(() => {
+        const readableErrors = measurements.validationErrors.filter(
+          (err) => !/not connected/i.test(err)
+        )
+        const hasEnteredReading =
+          measurements.weightLiters > 0 ||
+          measurements.fat > 0 ||
+          measurements.snf > 0 ||
+          (measurements.clrDensity !== null && measurements.clrDensity > 0)
+        const showConciseWarning = hasEnteredReading && !measurements.readingsValid && readableErrors.length > 0
+        const showOverrideInput =
+          (measurements.scaleConnected || measurements.analyzerConnected) &&
+          measurementProvenance.manualOverride
 
-        <div className="flex flex-wrap items-center gap-2 text-dfarm-text-secondary">
-          <span className="inline-flex items-center gap-1">
-            <Activity className="w-3 h-3 text-dfarm-orange shrink-0" />
-            <span className="font-bold text-dfarm-text">SNF Formula (v{snfFormula.versionNumber}):</span>
-            <span className="font-mono">
-              SNF = CLR/{snfFormula.clrDivisor} + {snfFormula.fatCoefficient}×FAT + {snfFormula.constantOffset}
-            </span>
-            {snfFormula.enableTempCorrection && (
-              <span className="text-indigo-700">
-                (Temp {snfFormula.referenceTempC}°C ± {snfFormula.tempCorrectionPerC}/°C)
-              </span>
-            )}
-          </span>
+        if (!showConciseWarning && !showOverrideInput) {
+          return null
+        }
 
-          {(measurements.scaleConnected || measurements.analyzerConnected) &&
-            measurementProvenance.manualOverride && (
-              <input
-                type="text"
-                value={measurementProvenance.overrideReason || ''}
-                onChange={(e) =>
-                  setMeasurementProvenance((prev) => ({
-                    ...prev,
-                    manualOverride: true,
-                    overrideReason: e.target.value,
-                  }))
-                }
-                placeholder="Reason for overriding live hardware reading..."
-                className="px-2 py-0.5 text-[11px] rounded-md border border-amber-300 bg-white w-full sm:w-56 focus:outline-none focus:border-dfarm-orange"
-              />
+        return (
+          <div className="space-y-2">
+            {showConciseWarning && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="font-medium leading-snug">{readableErrors[0]}</span>
+              </div>
             )}
-        </div>
-      </div>
+
+            {showOverrideInput && (
+              <div className="flex items-center justify-end">
+                <input
+                  type="text"
+                  value={measurementProvenance.overrideReason || ''}
+                  onChange={(e) =>
+                    setMeasurementProvenance((prev) => ({
+                      ...prev,
+                      manualOverride: true,
+                      overrideReason: e.target.value,
+                    }))
+                  }
+                  placeholder="Reason for overriding live reading..."
+                  className="px-3 py-1.5 text-xs rounded-xl border border-amber-300 bg-white w-full sm:w-72 focus:outline-none focus:border-dfarm-orange"
+                />
+              </div>
+            )}
+          </div>
+        )
+      })()}
     </ClayCard>
   )
 }

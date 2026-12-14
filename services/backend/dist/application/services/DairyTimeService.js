@@ -1,4 +1,4 @@
-import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone, formatDateTimeInTimeZone, resolveShiftInTimeZone, } from '@dfarm/shared-types';
+import { DEFAULT_DAIRY_TIMEZONE, DEFAULT_EVENING_SHIFT_END_HOUR, DEFAULT_EVENING_SHIFT_START_HOUR, DEFAULT_MORNING_SHIFT_END_HOUR, DEFAULT_MORNING_SHIFT_START_HOUR, formatDateInTimeZone, formatDateTimeInTimeZone, getShiftScheduleContext, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 /**
  * Computes UTC boundaries [startIso, endIso] covering the full 24h calendar
@@ -96,34 +96,64 @@ export async function resolveDairyTimezone(organizationId, centerId, fallbackTim
     }
     return DEFAULT_DAIRY_TIMEZONE;
 }
+function isMissingEveningColumnError(err) {
+    return (err?.code === '42703' ||
+        /column\s+"?evening_shift_(start|end)_hour"?\s+does not exist/i.test(String(err?.message || '')));
+}
+function mapShiftBoundaryRow(row) {
+    return {
+        morningStartHour: Number(row.morning_shift_start_hour ?? DEFAULT_MORNING_SHIFT_START_HOUR),
+        morningEndHour: Number(row.morning_shift_end_hour ?? DEFAULT_MORNING_SHIFT_END_HOUR),
+        eveningStartHour: Number(row.evening_shift_start_hour ?? DEFAULT_EVENING_SHIFT_START_HOUR),
+        eveningEndHour: Number(row.evening_shift_end_hour ?? DEFAULT_EVENING_SHIFT_END_HOUR),
+    };
+}
 export async function resolveDairyShiftBoundaries(organizationId, centerId) {
     const orgId = organizationId?.trim();
     if (orgId && !tenantDbManager.isPlatformFederationDairy(orgId)) {
         try {
             const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
             if (centerId) {
-                const centerMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
-           FROM dairy_measurement_configs
-           WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
-           ORDER BY version_number DESC
-           LIMIT 1;`, [orgId, centerId]);
+                let centerMc;
+                try {
+                    centerMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour, evening_shift_start_hour, evening_shift_end_hour
+             FROM dairy_measurement_configs
+             WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
+             ORDER BY version_number DESC
+             LIMIT 1;`, [orgId, centerId]);
+                }
+                catch (err) {
+                    if (!isMissingEveningColumnError(err))
+                        throw err;
+                    centerMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
+             FROM dairy_measurement_configs
+             WHERE organization_id = $1 AND center_id = $2 AND is_active = TRUE
+             ORDER BY version_number DESC
+             LIMIT 1;`, [orgId, centerId]);
+                }
                 if (centerMc.rows.length > 0 && centerMc.rows[0].morning_shift_start_hour != null) {
-                    return {
-                        morningStartHour: Number(centerMc.rows[0].morning_shift_start_hour),
-                        morningEndHour: Number(centerMc.rows[0].morning_shift_end_hour ?? 15),
-                    };
+                    return mapShiftBoundaryRow(centerMc.rows[0]);
                 }
             }
-            const orgMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
-         FROM dairy_measurement_configs
-         WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
-         ORDER BY version_number DESC
-         LIMIT 1;`, [orgId]);
+            let orgMc;
+            try {
+                orgMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour, evening_shift_start_hour, evening_shift_end_hour
+           FROM dairy_measurement_configs
+           WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
+           ORDER BY version_number DESC
+           LIMIT 1;`, [orgId]);
+            }
+            catch (err) {
+                if (!isMissingEveningColumnError(err))
+                    throw err;
+                orgMc = await tenantDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
+           FROM dairy_measurement_configs
+           WHERE organization_id = $1 AND center_id IS NULL AND is_active = TRUE
+           ORDER BY version_number DESC
+           LIMIT 1;`, [orgId]);
+            }
             if (orgMc.rows.length > 0 && orgMc.rows[0].morning_shift_start_hour != null) {
-                return {
-                    morningStartHour: Number(orgMc.rows[0].morning_shift_start_hour),
-                    morningEndHour: Number(orgMc.rows[0].morning_shift_end_hour ?? 15),
-                };
+                return mapShiftBoundaryRow(orgMc.rows[0]);
             }
         }
         catch {
@@ -131,35 +161,47 @@ export async function resolveDairyShiftBoundaries(organizationId, centerId) {
         }
         try {
             const controlDb = tenantDbManager.getControlPlaneDb();
-            const orgRes = await controlDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
-         FROM organizations WHERE id = $1 LIMIT 1;`, [orgId]);
+            let orgRes;
+            try {
+                orgRes = await controlDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour, evening_shift_start_hour, evening_shift_end_hour
+           FROM organizations WHERE id = $1 LIMIT 1;`, [orgId]);
+            }
+            catch (err) {
+                if (!isMissingEveningColumnError(err))
+                    throw err;
+                orgRes = await controlDb.query(`SELECT morning_shift_start_hour, morning_shift_end_hour
+           FROM organizations WHERE id = $1 LIMIT 1;`, [orgId]);
+            }
             if (orgRes.rows.length > 0 && orgRes.rows[0].morning_shift_start_hour != null) {
-                return {
-                    morningStartHour: Number(orgRes.rows[0].morning_shift_start_hour),
-                    morningEndHour: Number(orgRes.rows[0].morning_shift_end_hour ?? 15),
-                };
+                return mapShiftBoundaryRow(orgRes.rows[0]);
             }
         }
         catch {
             // Fall back to default boundaries
         }
     }
-    return { morningStartHour: 4, morningEndHour: 15 };
+    return {
+        morningStartHour: DEFAULT_MORNING_SHIFT_START_HOUR,
+        morningEndHour: DEFAULT_MORNING_SHIFT_END_HOUR,
+        eveningStartHour: DEFAULT_EVENING_SHIFT_START_HOUR,
+        eveningEndHour: DEFAULT_EVENING_SHIFT_END_HOUR,
+    };
 }
 export async function getAuthoritativeServerTimeContext(params) {
-    const now = new Date();
+    const now = params.now instanceof Date && !Number.isNaN(params.now.getTime()) ? params.now : new Date();
     const [timezone, shiftBounds] = await Promise.all([
         resolveDairyTimezone(params.organizationId, params.centerId, params.requestedTimezone),
         resolveDairyShiftBoundaries(params.organizationId, params.centerId),
     ]);
+    const schedule = getShiftScheduleContext(now, timezone, shiftBounds);
     return {
+        ...schedule,
         serverTime: now.toISOString(),
-        timezone,
-        businessDate: formatDateInTimeZone(now, timezone),
-        shift: resolveShiftInTimeZone(now, timezone, shiftBounds),
-        morningShiftStartHour: shiftBounds.morningStartHour,
-        morningShiftEndHour: shiftBounds.morningEndHour,
-        formattedTime12h: formatDateTimeInTimeZone(now, timezone),
+        morningShiftStartHour: schedule.morningStartHour,
+        morningShiftEndHour: schedule.morningEndHour,
+        eveningShiftStartHour: schedule.eveningStartHour,
+        eveningShiftEndHour: schedule.eveningEndHour,
+        formattedTime12h: formatDateTimeInTimeZone(now, schedule.timezone),
     };
 }
 //# sourceMappingURL=DairyTimeService.js.map

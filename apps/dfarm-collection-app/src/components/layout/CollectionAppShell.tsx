@@ -6,17 +6,17 @@ import { pwaService, type PwaUpdatePhase } from '@/services/pwa-service'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import type { CollectionWorkflowState } from '@/types'
 import { CollectionHeader } from './CollectionHeader'
-import { MachineHealthBar } from './MachineHealthBar'
 import { MobileBottomNav } from './MobileBottomNav'
 import { CustomerLookup } from '@/pages/customers/CustomerLookup'
 import { SessionManagement } from '@/pages/sessions/SessionManagement'
 import { DeviceDiagnostics } from '@/pages/devices/DeviceDiagnostics'
 import { OfflineQueueView } from '@/pages/sync/OfflineQueueView'
 import { SettingsView } from '@/pages/settings/SettingsView'
-import { X, Users, Clock, Cpu, RefreshCw, Settings } from 'lucide-react'
+import { CustomerLedgerFeedView } from '@/pages/ledger-feed/CustomerLedgerFeedView'
+import { X, Users, Clock, Cpu, RefreshCw, Settings, Wallet } from 'lucide-react'
 import { ClayButton } from '@/components/ui'
 
-export type KioskOverlayType = 'CUSTOMERS' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS' | null
+export type KioskOverlayType = 'CUSTOMERS' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS' | 'LEDGER_FEED' | null
 
 interface KioskOverlayContextType {
   activeOverlay: KioskOverlayType
@@ -40,7 +40,6 @@ export const CollectionAppShell: React.FC = () => {
   const [isUpdatePostponed, setIsUpdatePostponed] = useState(false)
   const [postponedReason, setPostponedReason] = useState<string | null>(null)
   const [updatePhase, setUpdatePhase] = useState<PwaUpdatePhase>('IDLE')
-  const [updateError, setUpdateError] = useState<string | null>(null)
   const [workflowState, setWorkflowState] = useState<CollectionWorkflowState>(() => collectionStateMachine.getState())
 
   useEffect(() => {
@@ -49,7 +48,6 @@ export const CollectionAppShell: React.FC = () => {
       setIsUpdatePostponed(info.isUpdatePostponed)
       setPostponedReason(info.postponedReason)
       setUpdatePhase(info.updatePhase)
-      setUpdateError(info.lastError)
     })
     const unsubState = collectionStateMachine.subscribe((nextState) => {
       setWorkflowState(nextState)
@@ -103,8 +101,8 @@ export const CollectionAppShell: React.FC = () => {
         }
       }
 
-      // Intercept F1-F6
-      if (['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].includes(e.key)) {
+      // Intercept F1-F7
+      if (['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7'].includes(e.key)) {
         e.preventDefault()
         switch (e.key) {
           case 'F1': {
@@ -127,6 +125,9 @@ export const CollectionAppShell: React.FC = () => {
             break
           case 'F6':
             setActiveOverlay((prev) => (prev === 'SETTINGS' ? null : 'SETTINGS'))
+            break
+          case 'F7':
+            setActiveOverlay((prev) => (prev === 'LEDGER_FEED' ? null : 'LEDGER_FEED'))
             break
         }
       }
@@ -161,16 +162,11 @@ export const CollectionAppShell: React.FC = () => {
         {(updatePhase === 'DOWNLOADING' ||
           updatePhase === 'WAITING_FOR_IDLE' ||
           updatePhase === 'APPLYING' ||
-          updatePhase === 'FAILED' ||
           (isUpdateAvailable && isUpdatePostponed)) && (
           <div
             role="status"
             aria-live="polite"
-            className={`${
-              updatePhase === 'FAILED'
-                ? 'bg-amber-50 text-amber-900 border-b border-amber-200'
-                : 'bg-dfarm-orange text-white shadow-sm'
-            } text-xs font-semibold px-4 py-1.5 flex items-center justify-between gap-2 z-30 shrink-0`}
+            className="bg-dfarm-orange text-white shadow-sm text-xs font-semibold px-4 py-1.5 flex items-center justify-between gap-2 z-30 shrink-0"
           >
             <div className="flex items-center space-x-2">
               <RefreshCw
@@ -183,32 +179,26 @@ export const CollectionAppShell: React.FC = () => {
                 {updatePhase === 'APPLYING' && 'Applying DFarm update safely...'}
                 {(updatePhase === 'WAITING_FOR_IDLE' || (isUpdateAvailable && isUpdatePostponed)) &&
                   updatePhase !== 'APPLYING' &&
-                  updatePhase !== 'FAILED' &&
                   `Update ready (${postponedReason || 'collection active'}) — will apply automatically once idle.`}
-                {updatePhase === 'FAILED' &&
-                  `Background update deferred (${updateError || 'network unavailable'}) — keeping current stable version.`}
               </span>
             </div>
             <span className="text-[10px] font-mono opacity-85 shrink-0 hidden sm:inline">
-              {updatePhase === 'FAILED' ? 'SAFE MODE' : 'AUTO UPDATE'}
+              AUTO UPDATE
             </span>
           </div>
         )}
 
-        {/* 2. Main Workstation Scrollable Container + Telemetry Strip */}
+        {/* 2. Main Workstation Scrollable Container */}
         <div className="flex-1 flex flex-col lg:overflow-hidden w-full">
-          <main className="flex-1 lg:overflow-y-auto bg-dfarm-cream px-2.5 py-2.5 sm:px-4 sm:py-3.5 lg:px-5 lg:py-3.5 w-full">
+          <main className="flex-1 lg:overflow-y-auto bg-dfarm-cream px-2.5 py-2.5 sm:px-4 sm:py-3.5 lg:px-5 lg:py-3.5 w-full pb-20 lg:pb-3.5">
             <Outlet />
           </main>
-
-          {/* 3. Live Hardware Telemetry Strip (compact horizontal strip on mobile above bottom nav; footer on desktop) */}
-          <MachineHealthBar />
         </div>
 
         {/* 4. Fixed Mobile Bottom Navigation (< lg only) */}
         <MobileBottomNav />
 
-        {/* 5. Non-Destructive Secondary Module Overlays (F2-F6) */}
+        {/* 5. Non-Destructive Secondary Module Overlays (F2-F7) */}
         {activeOverlay && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-[#211B18]/55 backdrop-blur-xs"
@@ -226,6 +216,7 @@ export const CollectionAppShell: React.FC = () => {
                   {activeOverlay === 'DEVICES' && <Cpu className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
                   {activeOverlay === 'SYNC' && <RefreshCw className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
                   {activeOverlay === 'SETTINGS' && <Settings className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
+                  {activeOverlay === 'LEDGER_FEED' && <Wallet className="w-5 h-5 sm:w-6 sm:h-6 text-dfarm-orange shrink-0" />}
                   <div className="min-w-0">
                     <h2 className="text-sm sm:text-lg font-bold text-dfarm-text truncate">
                       {activeOverlay === 'CUSTOMERS' && 'Customer Directory (F2)'}
@@ -233,13 +224,15 @@ export const CollectionAppShell: React.FC = () => {
                       {activeOverlay === 'DEVICES' && 'Hardware Telemetry & Diagnostics (F4)'}
                       {activeOverlay === 'SYNC' && 'Offline Queue & Batch Sync (F5)'}
                       {activeOverlay === 'SETTINGS' && 'Kiosk Terminal Settings (F6)'}
+                      {activeOverlay === 'LEDGER_FEED' && 'Customer Ledger & Feed (F7)'}
                     </h2>
                     <p className="text-[11px] sm:text-xs text-dfarm-text-muted truncate hidden sm:block">
                       {activeOverlay === 'CUSTOMERS' && 'Search and select patrons to load them directly into the collection counter.'}
-                      {activeOverlay === 'SESSIONS' && 'Manage shift sessions, monitor throughput, and reconcile intakes.'}
+                      {activeOverlay === 'SESSIONS' && 'Monitor scheduled shift sessions, totals, and historical summaries.'}
                       {activeOverlay === 'DEVICES' && 'Real-time port polling, camera configuration, and hardware reconnect.'}
                       {activeOverlay === 'SYNC' && 'Inspect pending offline intakes, trigger cloud sync, and resolve conflicts.'}
-                      {activeOverlay === 'SETTINGS' && 'Configure peripheral options, test voice announcer, and manage storage.'}
+                      {activeOverlay === 'SETTINGS' && 'Configure operational rules, test voice announcer, and manage storage.'}
+                      {activeOverlay === 'LEDGER_FEED' && 'Check farmer account balances and issue cattle feed.'}
                     </p>
                   </div>
                 </div>
@@ -276,6 +269,7 @@ export const CollectionAppShell: React.FC = () => {
                 {activeOverlay === 'DEVICES' && <DeviceDiagnostics />}
                 {activeOverlay === 'SYNC' && <OfflineQueueView />}
                 {activeOverlay === 'SETTINGS' && <SettingsView />}
+                {activeOverlay === 'LEDGER_FEED' && <CustomerLedgerFeedView />}
               </div>
             </div>
           </div>

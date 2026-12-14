@@ -121,7 +121,9 @@ export class VerifyAdminOtpUseCase {
     serverTime?: string;
     timezone?: string;
     businessDate?: string;
-    shift?: string;
+    shift?: string | null;
+    isCollectionOpen?: boolean;
+    nextWindowLabel?: string;
     amcEntitlement?: any;
     user: {
       id: string;
@@ -200,6 +202,8 @@ export class VerifyAdminOtpUseCase {
       timezone: timeCtx.timezone,
       businessDate: timeCtx.businessDate,
       shift: timeCtx.shift,
+      isCollectionOpen: timeCtx.isCollectionOpen,
+      nextWindowLabel: timeCtx.nextWindowLabel,
       amcEntitlement,
       user: {
         id: admin.id,

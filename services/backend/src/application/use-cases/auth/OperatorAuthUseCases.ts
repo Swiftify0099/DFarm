@@ -116,7 +116,9 @@ export class VerifyOperatorOtpUseCase {
     serverTime?: string;
     timezone?: string;
     businessDate?: string;
-    shift?: string;
+    shift?: string | null;
+    isCollectionOpen?: boolean;
+    nextWindowLabel?: string;
     amcEntitlement?: any;
     operator: {
       id: string;
@@ -493,6 +495,8 @@ export class VerifyOperatorOtpUseCase {
       timezone: timeCtx.timezone,
       businessDate: timeCtx.businessDate,
       shift: timeCtx.shift,
+      isCollectionOpen: timeCtx.isCollectionOpen,
+      nextWindowLabel: timeCtx.nextWindowLabel,
       amcEntitlement,
       operator: {
         id: row.id,

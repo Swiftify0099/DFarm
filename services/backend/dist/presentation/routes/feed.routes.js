@@ -172,18 +172,51 @@ router.post('/categories', authenticate, authorizePermission('feed:manage'), asy
     }
 });
 // 1. Get Feed Products Catalog with Genuine Stock from Inventory
+const DAIRY_WIDE_FEED_ROLES = new Set([
+    'SUPER_ADMIN',
+    'PLATFORM_OPERATOR',
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'ACCOUNTANT',
+    'INVENTORY_MANAGER',
+]);
+function isCenterRestrictedFeedCaller(user) {
+    if (!user?.centerId)
+        return false;
+    return !DAIRY_WIDE_FEED_ROLES.has(String(user.role || '').trim().toUpperCase());
+}
+function resolveScopedCenterFilter(req, res, requestedCenterId, errorLabel) {
+    const isRestricted = isCenterRestrictedFeedCaller(req.user);
+    if (isRestricted && req.user?.centerId) {
+        if (requestedCenterId && requestedCenterId !== req.user.centerId) {
+            res.status(403).json({
+                success: false,
+                code: 'CROSS_CENTER_ACCESS_DENIED',
+                error: errorLabel,
+            });
+            return { allowed: false };
+        }
+        return { allowed: true, centerId: req.user.centerId, isRestricted: true };
+    }
+    return { allowed: true, centerId: requestedCenterId, isRestricted: false };
+}
 router.get('/products', authenticate, authorizePermission('feed:read', 'feed:manage', 'feed:sell', 'feed:sale', 'feed:view_own'), async (req, res, next) => {
     try {
         const organizationId = resolveStrictFeedOrgId(req, res);
         if (!organizationId)
             return;
-        const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
+        const rawCenterId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
             ? req.query['centerId'].trim()
             : null;
-        if (centerId && !isValidUuid(centerId)) {
+        if (rawCenterId && !isValidUuid(rawCenterId)) {
             res.status(400).json({ success: false, error: 'Invalid centerId format.' });
             return;
         }
+        const centerScope = resolveScopedCenterFilter(req, res, rawCenterId, 'Cross-center feed product query blocked.');
+        if (!centerScope.allowed)
+            return;
+        const centerId = centerScope.centerId;
         const categoryId = typeof req.query['categoryId'] === 'string' && req.query['categoryId'].trim()
             ? req.query['categoryId'].trim()
             : null;
@@ -857,8 +890,27 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
             if (product.status !== 'ACTIVE') {
                 return { ok: false, errorStatus: 400, error: `Product '${product.name}' is inactive or discontinued.` };
             }
-            // 3. Resolve & validate Center inside dairy + lock inventory
-            let effectiveCenterId = (centerId || customer.primary_center_id || req.user?.centerId);
+            // 3. Resolve & validate Center inside dairy + enforce center-scoped operator restrictions + lock inventory
+            const isCenterRestrictedCaller = isCenterRestrictedFeedCaller(req.user);
+            if (isCenterRestrictedCaller && req.user?.centerId) {
+                if (centerId && centerId !== req.user.centerId) {
+                    return {
+                        ok: false,
+                        errorStatus: 403,
+                        error: 'Cross-center feed sale blocked: operator is restricted to assigned center.',
+                    };
+                }
+                if (customer.primary_center_id && customer.primary_center_id !== req.user.centerId) {
+                    return {
+                        ok: false,
+                        errorStatus: 403,
+                        error: 'Cross-center feed sale blocked: customer belongs to a different collection center.',
+                    };
+                }
+            }
+            let effectiveCenterId = (isCenterRestrictedCaller
+                ? req.user?.centerId
+                : centerId || customer.primary_center_id || req.user?.centerId);
             if (centerId) {
                 const centerCheck = await tx.query(`SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [centerId, organizationId]);
                 if (centerCheck.rows.length === 0) {
@@ -877,9 +929,9 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
          FROM center_product_inventory
          WHERE product_id = $1 AND center_id = $2 AND organization_id = $3
          FOR UPDATE;`, [productId, effectiveCenterId, organizationId]);
-            // If caller did not force a specific centerId and primary center has insufficient stock,
+            // If caller is dairy-wide (not center-restricted) and did not force a specific centerId,
             // check if another center in the SAME dairy organization holds sufficient stock.
-            if (!centerId && (invRes.rows.length === 0 || Number(invRes.rows[0].current_stock) < qty)) {
+            if (!centerId && !isCenterRestrictedCaller && (invRes.rows.length === 0 || Number(invRes.rows[0].current_stock) < qty)) {
                 const altInvRes = await tx.query(`SELECT id, center_id, current_stock
            FROM center_product_inventory
            WHERE product_id = $1 AND organization_id = $2 AND current_stock >= $3
@@ -1174,13 +1226,17 @@ router.get('/sales', authenticate, authorizePermission('feed:read', 'feed:manage
         const organizationId = resolveStrictFeedOrgId(req, res);
         if (!organizationId)
             return;
-        const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
+        const rawCenterId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
             ? req.query['centerId'].trim()
             : null;
-        if (centerId && !isValidUuid(centerId)) {
+        if (rawCenterId && !isValidUuid(rawCenterId)) {
             res.status(400).json({ success: false, error: 'Invalid centerId format.' });
             return;
         }
+        const centerScope = resolveScopedCenterFilter(req, res, rawCenterId, 'Cross-center feed sales query blocked.');
+        if (!centerScope.allowed)
+            return;
+        const centerId = centerScope.centerId;
         const categoryId = typeof req.query['categoryId'] === 'string' && req.query['categoryId'].trim()
             ? req.query['categoryId'].trim()
             : null;

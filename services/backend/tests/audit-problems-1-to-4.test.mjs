@@ -103,7 +103,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(missCellRes.isValid, false);
     assert.equal(missCellRes.errorCode, 'RATE_CELL_NOT_FOUND');
 
-    // 3. Midnight 00:15 in Asia/Kolkata (must handle hour 00 and configurable shift bounds)
+    // 3. Midnight 00:15 in Asia/Kolkata (closed outside Morning [05..14) / Evening [16..23)) + open window boundaries
     const utcForKolkataMidnight = new Date('2026-12-05T18:45:00.000Z'); // 00:15 IST on Dec 6
     assert.equal(sharedTypes.formatDateInTimeZone(utcForKolkataMidnight, 'Asia/Kolkata'), '2026-12-06');
     assert.equal(sharedTypes.getHourInTimeZone(utcForKolkataMidnight, 'Asia/Kolkata'), 0);
@@ -112,7 +112,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
         morningStartHour: 5,
         morningEndHour: 14,
       }),
-      'EVENING'
+      null
     );
     assert.equal(
       sharedTypes.resolveShiftInTimeZone(new Date('2026-12-06T00:15:00.000Z'), 'Asia/Kolkata', {
@@ -708,7 +708,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.ok(exportCsvRes.text.includes('Dairy Milk Sales Revenue'));
   });
 
-  it('P9: DB timezone overrides spoofed x-timezone header, and stale yesterday OPEN session is rejected', async () => {
+  it('P9: DB timezone overrides spoofed x-timezone header, and stale yesterday OPEN session auto-closes on rollover', async () => {
     // 1. Spoofed x-timezone header must NOT override organization Asia/Kolkata timezone
     const timeRes = await api
       .get(`/api/v1/auth/server-time?centerId=${tenant.centerAId}`)
@@ -717,7 +717,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(timeRes.status, 200);
     assert.equal(timeRes.body.timezone, 'Asia/Kolkata');
 
-    // 2. Seed an isolated yesterday-open session for stale protection test
+    // 2. Seed an isolated yesterday-open session and verify automatic closure + rollover
     const staleTenant = await seedIsolatedDairyTenant({ dairyName: 'Stale Clock Check Dairy' });
     const yesterday = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
     const staleSession = await seedKioskSession(staleTenant, {
@@ -729,24 +729,22 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     const activeRes = await api
       .get(`/api/v1/collections/sessions/active?centerId=${staleTenant.centerAId}`)
       .set('Authorization', `Bearer ${staleTenant.operatorToken}`);
-    assert.equal(activeRes.status, 409);
-    assert.equal(activeRes.body.error.code, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED');
+    assert.equal(activeRes.status, 200, JSON.stringify(activeRes.body));
+    assert.equal(activeRes.body.autoClosedSessionCode, staleSession.sessionCode);
 
-    const farmerStale = await seedApprovedFarmer(staleTenant, { milkCategory: 'COW' });
-    const collectStaleRes = await api
-      .post('/api/v1/collections/intake')
-      .set('Authorization', `Bearer ${staleTenant.operatorToken}`)
-      .send({
-        customerId: farmerStale.customerId,
-        sessionId: staleSession.sessionId,
-        milkCategory: 'COW',
-        weightLiters: 5,
-        fatPercentage: 4.0,
-        snfPercentage: 8.5,
-        deviceId: 'KIOSK-TEST-01',
-        idempotencyKey: `stale-coll-${Date.now()}`,
-      });
-    assert.equal(collectStaleRes.status, 409);
-    assert.equal(collectStaleRes.body.error.code, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED');
+    const staleRowRes = await staleTenant.tenantDb.query(
+      `SELECT status, closed_at FROM kiosk_shift_sessions WHERE id = $1 LIMIT 1;`,
+      [staleSession.sessionId]
+    );
+    assert.equal(staleRowRes.rows[0].status, 'CLOSED');
+    assert.ok(staleRowRes.rows[0].closed_at);
+
+    if (activeRes.body.isCollectionOpen) {
+      assert.ok(activeRes.body.data);
+      assert.equal(activeRes.body.data.status, 'OPEN');
+      assert.notEqual(activeRes.body.data.id, staleSession.sessionId);
+    } else {
+      assert.equal(activeRes.body.data, null);
+    }
   });
 });

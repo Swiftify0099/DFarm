@@ -130,6 +130,56 @@ function computePrecacheAssetHash(distDir: string, precacheAssets: string[]): st
   return hash.digest('hex').slice(0, 12)
 }
 
+function renderSwScript(
+  template: string,
+  meta: DfarmBuildMetadata,
+  precacheAssets: string[],
+  assetHash: string,
+  isDevServer: boolean
+): string {
+  const serializedAssets = JSON.stringify(precacheAssets)
+  let swContent = template
+    .replace('const DEV_SERVER_RUNTIME = false;', `const DEV_SERVER_RUNTIME = ${isDevServer ? 'true' : 'false'};`)
+    .replace("const BUILD_VERSION = '__DFARM_BUILD_VERSION__';", `const BUILD_VERSION = '${meta.buildVersion}';`)
+    .replace("const APP_VERSION = '__DFARM_APP_VERSION__';", `const APP_VERSION = '${meta.appVersion}';`)
+    .replace(
+      "const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';",
+      `const BUILD_TIMESTAMP = '${meta.buildTimestamp}';`
+    )
+    .replace("const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';", `const BUILD_GIT_SHA = '${meta.gitSha}';`)
+    .replace("const ASSET_HASH = '__DFARM_ASSET_HASH__';", `const ASSET_HASH = '${assetHash}';`)
+    .replace(
+      "const SCHEMA_VERSION = Number('__DFARM_SCHEMA_VERSION__') || 0;",
+      `const SCHEMA_VERSION = ${meta.indexedDbSchemaVersion};`
+    )
+    .replace("const INJECTED_ASSETS_RAW = '__DFARM_PRECACHE_ASSETS__';", `const INJECTED_ASSETS_RAW = ${serializedAssets};`)
+    .replace('const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;', `const INJECTED_ASSETS = ${serializedAssets};`)
+
+  const leftover = swContent.match(/__DFARM_[A-Z_]+__/g)
+  if (leftover && leftover.length > 0) {
+    throw new Error(`[dfarm-pwa-builder] Unreplaced SW template placeholders: ${leftover.join(', ')}`)
+  }
+  return swContent
+}
+
+function buildVersionManifestPayload(
+  meta: DfarmBuildMetadata,
+  precacheAssets: string[],
+  assetHash: string
+) {
+  return {
+    appVersion: meta.appVersion,
+    buildVersion: meta.buildVersion,
+    buildId: meta.buildVersion,
+    buildTimestamp: meta.buildTimestamp,
+    gitSha: meta.gitSha,
+    assetHash,
+    indexedDbSchemaVersion: meta.indexedDbSchemaVersion,
+    keystoreSchemaVersion: meta.keystoreSchemaVersion,
+    assets: precacheAssets,
+  }
+}
+
 function dfarmPwaPlugin(): Plugin {
   let isProductionBuild = false
 
@@ -137,6 +187,28 @@ function dfarmPwaPlugin(): Plugin {
     name: 'dfarm-pwa-builder',
     configResolved(config: ResolvedConfig) {
       isProductionBuild = config.command === 'build' && !process.env.VITEST
+    },
+    configureServer(server) {
+      const publicSw = path.resolve(__dirname, './public/sw.js')
+      server.middlewares.use((req, res, next) => {
+        const cleanPath = (req.url || '').split('?')[0]
+        if (cleanPath === '/sw.js' && fs.existsSync(publicSw)) {
+          const swTemplate = fs.readFileSync(publicSw, 'utf-8')
+          const rendered = renderSwScript(swTemplate, DFARM_BUILD_META, [], 'dev-local', true)
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+          res.setHeader('Service-Worker-Allowed', '/')
+          res.end(rendered)
+          return
+        }
+        if (cleanPath === '/version.json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+          res.end(JSON.stringify(buildVersionManifestPayload(DFARM_BUILD_META, [], 'dev-local'), null, 2))
+          return
+        }
+        next()
+      })
     },
     closeBundle() {
       // Never mutate dist/ during vitest or dev server runs
@@ -181,50 +253,20 @@ function dfarmPwaPlugin(): Plugin {
       // 2. Write static /version.json for no-store runtime version drift detection
       fs.writeFileSync(
         distVersionJson,
-        JSON.stringify(
-          {
-            appVersion: meta.appVersion,
-            buildVersion: meta.buildVersion,
-            buildId: meta.buildVersion,
-            buildTimestamp: meta.buildTimestamp,
-            gitSha: meta.gitSha,
-            assetHash,
-            indexedDbSchemaVersion: meta.indexedDbSchemaVersion,
-            keystoreSchemaVersion: meta.keystoreSchemaVersion,
-            assets: precacheAssets,
-          },
-          null,
-          2
-        ),
+        JSON.stringify(buildVersionManifestPayload(meta, precacheAssets, assetHash), null, 2),
         'utf-8'
       )
 
       // 3. Always build dist/sw.js from clean public/sw.js template
       const swTemplatePath = fs.existsSync(publicSw) ? publicSw : distSw
       if (fs.existsSync(swTemplatePath)) {
-        let swContent = fs.readFileSync(swTemplatePath, 'utf-8')
-        swContent = swContent
-          .replace("const BUILD_VERSION = '__DFARM_BUILD_VERSION__';", `const BUILD_VERSION = '${meta.buildVersion}';`)
-          .replace("const APP_VERSION = '__DFARM_APP_VERSION__';", `const APP_VERSION = '${meta.appVersion}';`)
-          .replace(
-            "const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';",
-            `const BUILD_TIMESTAMP = '${meta.buildTimestamp}';`
-          )
-          .replace("const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';", `const BUILD_GIT_SHA = '${meta.gitSha}';`)
-          .replace("const ASSET_HASH = '__DFARM_ASSET_HASH__';", `const ASSET_HASH = '${assetHash}';`)
-          .replace(
-            "const SCHEMA_VERSION = Number('__DFARM_SCHEMA_VERSION__') || 0;",
-            `const SCHEMA_VERSION = ${meta.indexedDbSchemaVersion};`
-          )
-          .replace(
-            'const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;',
-            `const INJECTED_ASSETS = ${JSON.stringify(precacheAssets)};`
-          )
-
-        const leftover = swContent.match(/__DFARM_[A-Z_]+__/g)
-        if (leftover && leftover.length > 0) {
-          throw new Error(`[dfarm-pwa-builder] Unreplaced SW template placeholders: ${leftover.join(', ')}`)
-        }
+        const swContent = renderSwScript(
+          fs.readFileSync(swTemplatePath, 'utf-8'),
+          meta,
+          precacheAssets,
+          assetHash,
+          false
+        )
         fs.writeFileSync(distSw, swContent, 'utf-8')
       }
     },

@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import type { HardwareDevice } from '@/types'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton, ClayBadge } from '@/components/ui'
+import { MachineHealthBar } from '@/components/layout/MachineHealthBar'
 import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
 import { CameraConfigModal } from './CameraConfigModal'
 import { ReconnectWizard } from './ReconnectWizard'
@@ -85,6 +86,9 @@ export const DeviceDiagnostics: React.FC = () => {
           <span>Poll All Peripherals</span>
         </ClayButton>
       </div>
+
+      {/* Live Telemetry Summary Strip */}
+      <MachineHealthBar embedded />
 
       {/* Hardware Devices Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

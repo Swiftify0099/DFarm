@@ -365,6 +365,8 @@ export class VerifyOperatorOtpUseCase {
             timezone: timeCtx.timezone,
             businessDate: timeCtx.businessDate,
             shift: timeCtx.shift,
+            isCollectionOpen: timeCtx.isCollectionOpen,
+            nextWindowLabel: timeCtx.nextWindowLabel,
             amcEntitlement,
             operator: {
                 id: row.id,

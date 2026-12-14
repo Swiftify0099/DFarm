@@ -1482,6 +1482,7 @@ export class TenantDatabaseManager {
             '058_dairy_measurement_and_shift_config.sql',
             '059_rates_collections_billing_payout_pnl.sql',
             '060_payment_bill_allocations_and_bank_export_statuses.sql',
+            '061_automatic_shift_windows.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

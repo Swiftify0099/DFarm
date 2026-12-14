@@ -426,6 +426,8 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS = {
         'customers:identify_manual',
         'biometrics:manage',
         'rfid:manage',
+        'ledger:read',
+        'feed:sale',
         'devices:read',
     ],
     ACCOUNTANT: [

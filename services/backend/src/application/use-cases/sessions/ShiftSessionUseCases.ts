@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { IShiftSessionRepository } from '../../ports/index.js';
 import { KioskShiftSession, ShiftType } from '../../../domain/entities/KioskShiftSession.js';
 import { DomainValidationError, SessionConflictError } from '../../../domain/errors/index.js';
-import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
+import {
+  AuthoritativeServerTimeContext,
+  getAuthoritativeServerTimeContext,
+} from '../../services/DairyTimeService.js';
 
 function assertRequiredContext(params: {
   organizationId?: string;
@@ -19,8 +22,196 @@ function assertRequiredContext(params: {
   };
 }
 
+export interface ReconciledShiftSessionResult {
+  session: KioskShiftSession | null;
+  schedule: AuthoritativeServerTimeContext;
+  autoClosedSession: KioskShiftSession | null;
+  autoOpenedNewSession: boolean;
+}
+
+async function allocateUniqueSessionCode(
+  sessionRepo: IShiftSessionRepository,
+  organizationId: string,
+  businessDate: string,
+  shift: ShiftType,
+  deviceId: string
+): Promise<string> {
+  const datePart = businessDate.replace(/-/g, '');
+  const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
+  let sessionCode = baseCode;
+  let counter = 2;
+  while (counter <= 99) {
+    const existingWithCode = await sessionRepo.findByCode(sessionCode, organizationId);
+    if (!existingWithCode) {
+      return sessionCode;
+    }
+    sessionCode = `${baseCode}-${String(counter).padStart(2, '0')}`;
+    counter++;
+  }
+  return `${baseCode}-${Date.now().toString().slice(-4)}`;
+}
+
+/**
+ * Automatically reconciles kiosk shift state against authoritative dairy schedule:
+ * - Closes any stale OPEN session (past business date, previous shift, or active window closed).
+ * - Never creates a session during closed periods or returns a CLOSED session as active.
+ * - Opens/returns the active OPEN session when inside a scheduled shift window, safely handling concurrency.
+ */
+export async function reconcileScheduledShiftSession(
+  sessionRepo: IShiftSessionRepository,
+  params: {
+    centerId: string;
+    organizationId: string;
+    operatorId: string;
+    operatorName: string;
+    deviceIdentifier?: string;
+    deviceName?: string;
+    timezone?: string;
+    now?: Date;
+    autoOpenIfWindowActive?: boolean;
+  }
+): Promise<ReconciledShiftSessionResult> {
+  const ctx = assertRequiredContext(params);
+  if (!ctx.centerId) {
+    throw new DomainValidationError('Collection center ID is required.', 'MISSING_CENTER_ID');
+  }
+  if (!ctx.operatorId) {
+    throw new DomainValidationError('Authenticated operator ID is required.', 'MISSING_OPERATOR_ID');
+  }
+
+  const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
+  const schedule = await getAuthoritativeServerTimeContext({
+    organizationId: ctx.organizationId,
+    centerId: ctx.centerId,
+    requestedTimezone: params.timezone,
+    now: params.now,
+  });
+
+  let autoClosedSession: KioskShiftSession | null = null;
+  const existing = await sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
+
+  if (existing && existing.isOpen) {
+    const matchesCurrentWindow =
+      schedule.isCollectionOpen &&
+      schedule.shift !== null &&
+      existing.businessDate === schedule.businessDate &&
+      existing.shift === schedule.shift;
+
+    if (matchesCurrentWindow) {
+      return {
+        session: existing,
+        schedule,
+        autoClosedSession: null,
+        autoOpenedNewSession: false,
+      };
+    }
+
+    // Stale open session (prior date, prior shift, or we entered a closed gap) -> auto-close atomically
+    existing.close(ctx.operatorId || existing.openingOperatorId, 'Auto Shift Scheduler');
+    await sessionRepo.save(existing);
+    autoClosedSession = existing;
+  }
+
+  // Outside active scheduled windows (12:00-15:59 or 23:00-04:59): do NOT create or fabricate an active session
+  if (!schedule.isCollectionOpen || !schedule.shift) {
+    return {
+      session: null,
+      schedule,
+      autoClosedSession,
+      autoOpenedNewSession: false,
+    };
+  }
+
+  if (params.autoOpenIfWindowActive === false) {
+    return {
+      session: null,
+      schedule,
+      autoClosedSession,
+      autoOpenedNewSession: false,
+    };
+  }
+
+  const targetShift: ShiftType = schedule.shift;
+  const openedAt = (params.now && !Number.isNaN(params.now.getTime()) ? params.now : new Date()).toISOString();
+  const sessionCode = await allocateUniqueSessionCode(
+    sessionRepo,
+    ctx.organizationId,
+    schedule.businessDate,
+    targetShift,
+    deviceId
+  );
+
+  const newSession = new KioskShiftSession({
+    id: crypto.randomUUID(),
+    sessionCode,
+    organizationId: ctx.organizationId,
+    centerId: ctx.centerId,
+    businessDate: schedule.businessDate,
+    shift: targetShift,
+    status: 'OPEN',
+    openedAt,
+    closedAt: null,
+    openingOperatorId: ctx.operatorId,
+    openingOperatorName: params.operatorName,
+    deviceIdentifier: deviceId,
+    deviceName: params.deviceName || 'Counter Kiosk',
+    totalLiters: 0.0,
+    cowLiters: 0.0,
+    buffaloLiters: 0.0,
+    transactionCount: 0,
+    totalAmount: 0.0,
+    averageFat: 0.0,
+    averageSnf: 0.0,
+    timezone: schedule.timezone,
+  });
+
+  try {
+    await sessionRepo.save(newSession);
+    return {
+      session: newSession,
+      schedule,
+      autoClosedSession,
+      autoOpenedNewSession: true,
+    };
+  } catch (err: any) {
+    if (err instanceof SessionConflictError) {
+      const concurrentWinner = await sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
+      if (
+        concurrentWinner &&
+        concurrentWinner.isOpen &&
+        concurrentWinner.businessDate === schedule.businessDate &&
+        concurrentWinner.shift === targetShift
+      ) {
+        return {
+          session: concurrentWinner,
+          schedule,
+          autoClosedSession,
+          autoOpenedNewSession: false,
+        };
+      }
+    }
+    throw err;
+  }
+}
+
 export class GetActiveShiftSessionUseCase {
   constructor(private readonly sessionRepo: IShiftSessionRepository) {}
+
+  public async resolveState(params: {
+    centerId: string;
+    organizationId: string;
+    operatorId: string;
+    operatorName: string;
+    deviceIdentifier?: string;
+    deviceName?: string;
+    timezone?: string;
+    now?: Date;
+  }): Promise<ReconciledShiftSessionResult> {
+    return reconcileScheduledShiftSession(this.sessionRepo, {
+      ...params,
+      autoOpenIfWindowActive: true,
+    });
+  }
 
   public async execute(params: {
     centerId: string;
@@ -30,94 +221,10 @@ export class GetActiveShiftSessionUseCase {
     deviceIdentifier?: string;
     deviceName?: string;
     timezone?: string;
-  }): Promise<KioskShiftSession> {
-    const ctx = assertRequiredContext(params);
-    if (!ctx.centerId) {
-      throw new DomainValidationError('Collection center ID is required.', 'MISSING_CENTER_ID');
-    }
-    if (!ctx.operatorId) {
-      throw new DomainValidationError('Authenticated operator ID is required.', 'MISSING_OPERATOR_ID');
-    }
-
-    const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
-    const timeCtx = await getAuthoritativeServerTimeContext({
-      organizationId: ctx.organizationId,
-      centerId: ctx.centerId,
-      requestedTimezone: params.timezone,
-    });
-    const tz = timeCtx.timezone;
-    const businessDate = timeCtx.businessDate;
-    const shift: ShiftType = timeCtx.shift;
-
-    const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
-    if (existing) {
-      if (
-        existing.businessDate < businessDate ||
-        (existing.businessDate === businessDate && existing.shift !== shift)
-      ) {
-        throw new SessionConflictError(
-          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before continuing on ${businessDate} ${shift}.`,
-          'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
-          {
-            staleSessionId: existing.id,
-            staleSessionCode: existing.sessionCode,
-            staleBusinessDate: existing.businessDate,
-            staleShift: existing.shift,
-            serverBusinessDate: businessDate,
-            serverShift: shift,
-          }
-        );
-      }
-      return existing;
-    }
-
-    const now = new Date();
-    const datePart = businessDate.replace(/-/g, '');
-    const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
-
-    // Check if session for today & shift already exists in database
-    const existingWithCode = await this.sessionRepo.findByCode(baseCode, ctx.organizationId);
-    if (existingWithCode) {
-      // If it exists in the database (even if CLOSED), return it so UI accurately displays session state
-      return existingWithCode;
-    }
-
-    const newSession = new KioskShiftSession({
-      id: crypto.randomUUID(),
-      sessionCode: baseCode,
-      organizationId: ctx.organizationId,
-      centerId: ctx.centerId,
-      businessDate,
-      shift,
-      status: 'OPEN',
-      openedAt: now.toISOString(),
-      closedAt: null,
-      openingOperatorId: ctx.operatorId,
-      openingOperatorName: params.operatorName,
-      deviceIdentifier: deviceId,
-      deviceName: params.deviceName || 'Counter Kiosk',
-      totalLiters: 0.0,
-      cowLiters: 0.0,
-      buffaloLiters: 0.0,
-      transactionCount: 0,
-      totalAmount: 0.0,
-      averageFat: 0.0,
-      averageSnf: 0.0,
-      timezone: tz,
-    });
-
-    try {
-      await this.sessionRepo.save(newSession);
-      return newSession;
-    } catch (err: any) {
-      if (err instanceof SessionConflictError) {
-        const concurrentWinner = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
-        if (concurrentWinner) {
-          return concurrentWinner;
-        }
-      }
-      throw err;
-    }
+    now?: Date;
+  }): Promise<KioskShiftSession | null> {
+    const result = await this.resolveState(params);
+    return result.session;
   }
 }
 
@@ -134,6 +241,7 @@ export class OpenShiftSessionUseCase {
     deviceIdentifier?: string;
     deviceName?: string;
     timezone?: string;
+    now?: Date;
   }): Promise<KioskShiftSession> {
     const ctx = assertRequiredContext(params);
     if (!ctx.centerId) {
@@ -143,89 +251,60 @@ export class OpenShiftSessionUseCase {
       throw new DomainValidationError('Authenticated operator ID is required.', 'MISSING_OPERATOR_ID');
     }
 
-    const deviceId = (params.deviceIdentifier || 'KIOSK_MAIN').trim();
-    const timeCtx = await getAuthoritativeServerTimeContext({
+    const schedule = await getAuthoritativeServerTimeContext({
       organizationId: ctx.organizationId,
       centerId: ctx.centerId,
       requestedTimezone: params.timezone,
-    });
-    const tz = timeCtx.timezone;
-    const shift: ShiftType = params.shift || timeCtx.shift;
-    const businessDate = params.businessDate || timeCtx.businessDate;
-
-    const existing = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
-    if (existing) {
-      if (existing.businessDate !== businessDate || existing.shift !== shift) {
-        throw new SessionConflictError(
-          `Previous open shift session ${existing.sessionCode} (${existing.businessDate} ${existing.shift}) must be closed before opening ${businessDate} ${shift}.`,
-          'STALE_OPEN_SESSION_CLOSURE_REQUIRED',
-          {
-            staleSessionId: existing.id,
-            staleSessionCode: existing.sessionCode,
-            staleBusinessDate: existing.businessDate,
-            staleShift: existing.shift,
-            requestedBusinessDate: businessDate,
-            requestedShift: shift,
-          }
-        );
-      }
-      return existing;
-    }
-
-    const now = new Date();
-    const datePart = businessDate.replace(/-/g, '');
-    const baseCode = `SH-${datePart}-${shift[0]}-${deviceId.substring(0, 4).toUpperCase()}`;
-
-    // Find a unique, unconflicted session code (e.g. baseCode or baseCode-02 if previous session was concluded)
-    let sessionCode = baseCode;
-    let existingWithCode = await this.sessionRepo.findByCode(sessionCode, ctx.organizationId);
-    let counter = 2;
-    while (existingWithCode) {
-      if (existingWithCode.isOpen && existingWithCode.centerId === ctx.centerId && existingWithCode.deviceIdentifier === deviceId) {
-        return existingWithCode;
-      }
-      sessionCode = `${baseCode}-${String(counter).padStart(2, '0')}`;
-      existingWithCode = await this.sessionRepo.findByCode(sessionCode, ctx.organizationId);
-      counter++;
-      if (counter > 99) break;
-    }
-
-    const newSession = new KioskShiftSession({
-      id: crypto.randomUUID(),
-      sessionCode,
-      organizationId: ctx.organizationId,
-      centerId: ctx.centerId,
-      businessDate,
-      shift,
-      status: 'OPEN',
-      openedAt: now.toISOString(),
-      closedAt: null,
-      openingOperatorId: ctx.operatorId,
-      openingOperatorName: params.operatorName,
-      deviceIdentifier: deviceId,
-      deviceName: params.deviceName || 'Counter Kiosk',
-      totalLiters: 0.0,
-      cowLiters: 0.0,
-      buffaloLiters: 0.0,
-      transactionCount: 0,
-      totalAmount: 0.0,
-      averageFat: 0.0,
-      averageSnf: 0.0,
-      timezone: tz,
+      now: params.now,
     });
 
-    try {
-      await this.sessionRepo.save(newSession);
-      return newSession;
-    } catch (err: any) {
-      if (err instanceof SessionConflictError) {
-        const concurrentWinner = await this.sessionRepo.findActiveSession(ctx.centerId, deviceId, ctx.organizationId);
-        if (concurrentWinner) {
-          return concurrentWinner;
+    if (!schedule.isCollectionOpen || !schedule.shift) {
+      throw new SessionConflictError(
+        `Milk collection is closed outside scheduled shift hours. ${schedule.nextWindowLabel}.`,
+        'SHIFT_CLOSED',
+        {
+          serverBusinessDate: schedule.businessDate,
+          nextShift: schedule.nextShift,
+          nextWindowLabel: schedule.nextWindowLabel,
+          nextWindowStartIso: schedule.nextWindowStartIso,
         }
-      }
-      throw err;
+      );
     }
+
+    const targetShift = schedule.shift;
+    const targetDate = schedule.businessDate;
+    if (
+      (params.shift && params.shift !== targetShift) ||
+      (params.businessDate && params.businessDate !== targetDate)
+    ) {
+      throw new SessionConflictError(
+        `Only the active scheduled shift (${targetDate} ${targetShift}) can be open right now.`,
+        'SHIFT_WINDOW_MISMATCH',
+        {
+          requestedBusinessDate: params.businessDate || targetDate,
+          requestedShift: params.shift || targetShift,
+          serverBusinessDate: targetDate,
+          serverShift: targetShift,
+        }
+      );
+    }
+
+    const resolved = await reconcileScheduledShiftSession(this.sessionRepo, {
+      ...params,
+      centerId: ctx.centerId,
+      organizationId: ctx.organizationId,
+      operatorId: ctx.operatorId,
+      autoOpenIfWindowActive: true,
+    });
+
+    if (!resolved.session) {
+      throw new SessionConflictError(
+        `Milk collection is closed outside scheduled shift hours. ${schedule.nextWindowLabel}.`,
+        'SHIFT_CLOSED',
+        { nextWindowLabel: schedule.nextWindowLabel, nextWindowStartIso: schedule.nextWindowStartIso }
+      );
+    }
+    return resolved.session;
   }
 }
 

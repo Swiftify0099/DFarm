@@ -23,7 +23,9 @@ export declare class VerifyOperatorOtpUseCase {
         serverTime?: string;
         timezone?: string;
         businessDate?: string;
-        shift?: string;
+        shift?: string | null;
+        isCollectionOpen?: boolean;
+        nextWindowLabel?: string;
         amcEntitlement?: any;
         operator: {
             id: string;

@@ -460,6 +460,8 @@ export const UNIFIED_ROLE_DEFAULT_PERMISSIONS: Record<string, readonly string[]>
     'customers:identify_manual',
     'biometrics:manage',
     'rfid:manage',
+    'ledger:read',
+    'feed:sale',
     'devices:read',
   ],
   ACCOUNTANT: [

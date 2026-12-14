@@ -24,6 +24,8 @@ import {
   DEFAULT_SNF_FORMULA_CONFIG,
   formatDateInTimeZone,
   normalizeRfidUid,
+  resolveShiftInTimeZone,
+  type ShiftScheduleBoundaries,
   type CustomerParticipationSummaryDTO,
 } from '@dfarm/shared-types'
 import type { EncryptedEmbeddingRecord } from './biometric-keystore'
@@ -866,6 +868,7 @@ export class LocalCollectionDB {
       isDairyWideAuthorized?: boolean
       timezone?: string
       currentDate?: string
+      shiftBounds?: ShiftScheduleBoundaries
     }
   ): Promise<ActiveCollectionSession | null> {
     if (!dairyId || !dairyId.trim()) {
@@ -944,6 +947,14 @@ export class LocalCollectionDB {
             if (sessionDate.trim() !== authoritativeToday.trim()) {
               console.warn(
                 `[getActiveSession] Rejecting stale cached session (${s.sessionCode}) from past business date: ${sessionDate} vs authoritative: ${authoritativeToday} (${targetTimezone})`
+              )
+              return false
+            }
+
+            const activeWindowShift = resolveShiftInTimeZone(new Date(), targetTimezone, options?.shiftBounds)
+            if (!activeWindowShift || s.shift !== activeWindowShift) {
+              console.warn(
+                `[getActiveSession] Rejecting cached session (${s.sessionCode} ${s.shift}) outside active window (${activeWindowShift || 'CLOSED'}) in ${targetTimezone}`
               )
               return false
             }

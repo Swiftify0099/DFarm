@@ -28,7 +28,9 @@ export declare class VerifyAdminOtpUseCase {
         serverTime?: string;
         timezone?: string;
         businessDate?: string;
-        shift?: string;
+        shift?: string | null;
+        isCollectionOpen?: boolean;
+        nextWindowLabel?: string;
         amcEntitlement?: any;
         user: {
             id: string;

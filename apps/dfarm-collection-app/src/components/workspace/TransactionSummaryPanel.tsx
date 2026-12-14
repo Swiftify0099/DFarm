@@ -10,11 +10,10 @@ import { pwaService } from '@/services/pwa-service'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import { storagePersistence } from '@/services/storage-persistence'
 import { roundHalfUp } from '@/utils/rounding'
-import { ClayCard, ClayBadge, ClayButton } from '@/components/ui'
-import { OpenSessionModal } from '@/pages/sessions/OpenSessionModal'
+import { ClayCard, ClayBadge } from '@/components/ui'
 import { MilkCategoryToggle } from './MilkCategoryToggle'
 import { SaveTransactionButton } from './SaveTransactionButton'
-import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, Play, BarChart3, XCircle } from 'lucide-react'
+import { Calculator, ArrowRight, Wallet, Check, AlertCircle, RefreshCw, BarChart3, Clock } from 'lucide-react'
 
 interface TransactionSummaryPanelProps {
   customer: CustomerIdentity | null
@@ -29,16 +28,10 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 }) => {
   const {
     activeSession,
-    staleOpenSession,
-    sessionError,
     measurements,
     measurementProvenance,
     updateMeasurements,
     isNetworkOnline,
-    refreshSession,
-    openSession,
-    closeSession,
-    reopenSession,
     refreshOfflineCount,
     resetIntakeCycle,
     printReceipt,
@@ -58,11 +51,6 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
 
   const { operator } = useAuth()
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [isOpeningSession, setIsOpeningSession] = useState(false)
-  const [isClosingStaleSession, setIsClosingStaleSession] = useState(false)
-  const [isOpenModalOpen, setIsOpenModalOpen] = useState(false)
-  const [sessionOpenError, setSessionOpenError] = useState<string | null>(null)
-  const [isReopening, setIsReopening] = useState(false)
   const [isRefreshingRates, setIsRefreshingRates] = useState(false)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [saleError, setSaleError] = useState<string | null>(null)
@@ -78,48 +66,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     }
   }, [])
 
-  const handleQuickOpenSession = async () => {
-    setIsOpeningSession(true)
-    setSessionOpenError(null)
-    try {
-      await openSession({
-        shift: serverTimeContext?.shift,
-        businessDate: serverTimeContext?.businessDate,
-      })
-      await refreshSession()
-    } catch (err: any) {
-      setSessionOpenError(err?.message || 'Failed to open shift session.')
-    } finally {
-      setIsOpeningSession(false)
-    }
-  }
-
-  const handleCloseStaleSession = async () => {
-    if (!staleOpenSession?.staleSessionCode) return
-    setIsClosingStaleSession(true)
-    setSessionOpenError(null)
-    try {
-      await closeSession(staleOpenSession.staleSessionCode)
-      await refreshSession()
-    } catch (err: any) {
-      setSessionOpenError(err?.message || `Failed to close session ${staleOpenSession.staleSessionCode}.`)
-    } finally {
-      setIsClosingStaleSession(false)
-    }
-  }
-
-  const handleReopen = async () => {
-    if (!activeSession?.sessionCode) return
-    setIsReopening(true)
-    try {
-      await reopenSession(activeSession.sessionCode)
-      await refreshSession()
-    } catch (err: any) {
-      alert(`Reopen failed: ${err.message}`)
-    } finally {
-      setIsReopening(false)
-    }
-  }
+  const isCollectionWindowOpen = serverTimeContext?.isCollectionOpen ?? Boolean(serverTimeContext?.shift)
+  const closedWindowNotice =
+    serverTimeContext?.nextWindowLabel ||
+    (serverTimeContext?.nextShift === 'EVENING'
+      ? 'Evening shift opens at 16:00'
+      : 'Morning shift opens at 05:00')
 
   const handleRefreshRates = async () => {
     setIsRefreshingRates(true)
@@ -212,12 +164,12 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   } else if (!isFinancialInputsFinite) {
     canSubmit = false
     lockReason = 'Measurement readings contain invalid non-finite values.'
-  } else if (!activeSession) {
+  } else if (!isCollectionWindowOpen) {
     canSubmit = false
-    lockReason = 'No active shift session. Open a shift session to record collections.'
-  } else if (activeSession.status === 'CLOSED') {
+    lockReason = `Collection closed outside scheduled hours. ${closedWindowNotice}.`
+  } else if (activeSession?.status === 'CLOSED') {
     canSubmit = false
-    lockReason = 'Current shift session is CLOSED. Reopen shift session first.'
+    lockReason = `Current shift session is closed. ${closedWindowNotice}.`
   } else if (isDairyDebitMode) {
     if (!activeSalesRate || !rateCalc.isValid) {
       canSubmit = false
@@ -279,6 +231,11 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       canSubmit = false
       lockReason = 'Storage quota critical (>85%). Connect to internet to sync and free disk space.'
     }
+  }
+
+  if (canSubmit && !activeSession) {
+    canSubmit = false
+    lockReason = null
   }
 
   const handleCategorySelect = (category: MilkCategory) => {
@@ -700,15 +657,17 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
           )}
 
           {!isDairyDebitMode && customer && (
-            <div className="p-2.5 rounded-xl bg-dfarm-surface-alt border border-dfarm-border flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2 text-dfarm-text-secondary font-medium">
+            <div className="p-3 rounded-xl bg-dfarm-surface-alt border border-dfarm-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-dfarm-text-secondary font-semibold">
                 <Wallet className="w-4 h-4 text-dfarm-orange shrink-0" />
-                <span>Patron Balance:</span>
+                <span>Balance After Save:</span>
               </div>
-              <div className="flex items-center gap-1.5 font-mono">
-                <span className="text-dfarm-text-muted">₹{Number(customer.balanceDue || 0).toFixed(2)}</span>
-                <ArrowRight className="w-3 h-3 text-dfarm-text-muted" />
-                <span className="font-bold text-emerald-700">
+              <div className="flex items-center gap-2 font-mono tabular-nums">
+                <span className="text-sm font-bold text-dfarm-text-secondary">
+                  ₹{Number(customer.balanceDue || 0).toFixed(2)}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-dfarm-text-muted" />
+                <span className="text-lg sm:text-xl font-black text-emerald-700">
                   ₹{(Number(customer.balanceDue || 0) + totalAmount).toFixed(2)}
                 </span>
               </div>
@@ -732,80 +691,15 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
           </div>
         )}
 
-        {!activeSession && (
-          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2.5 text-amber-900 text-xs">
-            <div className="flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">No Active Shift Session</p>
-                <p className="text-[11px] text-amber-800">
-                  Open a shift session ({serverTimeContext?.shift || 'MORNING'} • {serverTimeContext?.businessDate || 'Today'}) to record collections.
-                </p>
-                {(sessionOpenError || sessionError) && (
-                  <p className="text-[11px] text-rose-700 font-semibold mt-1">
-                    {sessionOpenError || sessionError}
-                  </p>
-                )}
-              </div>
+        {(!isCollectionWindowOpen || activeSession?.status === 'CLOSED') && (
+          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-2.5 text-amber-900 text-xs">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Collection Closed Outside Shift Hours</p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                {`${closedWindowNotice}. Morning: 05:00–12:00 • Evening: 16:00–23:00.`}
+              </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {staleOpenSession && (
-                <ClayButton
-                  type="button"
-                  variant="danger"
-                  size="sm"
-                  onClick={handleCloseStaleSession}
-                  disabled={isClosingStaleSession || isOpeningSession}
-                  leftIcon={<XCircle className="w-3.5 h-3.5" />}
-                  className="min-h-[40px] text-xs"
-                >
-                  {isClosingStaleSession
-                    ? 'Closing Previous Shift...'
-                    : `Close Previous Shift (${staleOpenSession.staleSessionCode})`}
-                </ClayButton>
-              )}
-              <ClayButton
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={handleQuickOpenSession}
-                disabled={isOpeningSession || isClosingStaleSession}
-                leftIcon={<Play className="w-3.5 h-3.5" />}
-                className="min-h-[40px] text-xs"
-              >
-                {isOpeningSession ? 'Opening Shift...' : 'Open Shift Session Now'}
-              </ClayButton>
-              <ClayButton
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setIsOpenModalOpen(true)}
-                disabled={isOpeningSession || isClosingStaleSession}
-                className="min-h-[40px] text-xs"
-              >
-                Choose Shift / Date
-              </ClayButton>
-            </div>
-          </div>
-        )}
-
-        {activeSession?.status === 'CLOSED' && (
-          <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-900 text-xs">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <div>
-                <p className="font-bold">Shift Session Concluded</p>
-                <p className="text-[11px] text-amber-700">Session &apos;{activeSession.sessionCode}&apos; is closed.</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleReopen}
-              disabled={isReopening}
-              className="min-h-[40px] px-3 py-1.5 bg-dfarm-orange text-white font-semibold rounded-lg text-xs hover:bg-dfarm-orange-hover transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
-            >
-              {isReopening ? 'Reopening...' : 'Reopen Shift'}
-            </button>
           </div>
         )}
 
@@ -820,15 +714,6 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
           />
         </div>
       </div>
-
-      <OpenSessionModal
-        isOpen={isOpenModalOpen}
-        onClose={() => setIsOpenModalOpen(false)}
-        onSessionOpened={() => {
-          setSessionOpenError(null)
-          refreshSession().catch(() => {})
-        }}
-      />
     </ClayCard>
   )
 }

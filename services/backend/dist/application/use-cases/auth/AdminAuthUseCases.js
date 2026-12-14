@@ -147,6 +147,8 @@ export class VerifyAdminOtpUseCase {
             timezone: timeCtx.timezone,
             businessDate: timeCtx.businessDate,
             shift: timeCtx.shift,
+            isCollectionOpen: timeCtx.isCollectionOpen,
+            nextWindowLabel: timeCtx.nextWindowLabel,
             amcEntitlement,
             user: {
                 id: admin.id,

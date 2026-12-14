@@ -235,7 +235,7 @@ export const RecentIntakeTable: React.FC<RecentIntakeTableProps> = ({ refreshTri
 
   const emptySubtext =
     activeTab === 'SHIFT' && !activeSession
-      ? 'Open a shift session to record current-shift intakes, or switch to General to view previous records.'
+      ? 'Shifts open and close automatically during scheduled hours (05:00–12:00 & 16:00–23:00). Switch to General to view previous records.'
       : 'Collections recorded on this terminal will appear here immediately.'
 
   return (

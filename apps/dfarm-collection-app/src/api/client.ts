@@ -5,14 +5,19 @@ import type {
   OperatorSession,
   ActiveCollectionSession,
   CustomerIdentity,
+  CustomerLedgerEntry,
+  CustomerLedgerSummary,
   CollectionTransaction,
   DairyDebitCardSession,
   DairyEntitlementStatusDTO,
   DairyMilkSaleDTO,
   DairySalesRateConfigDTO,
+  FeedProductOption,
+  FeedSaleReceipt,
   MeasurementProvenanceDTO,
   MilkCategory,
   ProvisionalCustomerLocalRecord,
+  ServerTimeContext,
   ShiftType,
   SnfFormulaConfigDTO,
   RateChartCacheItem,
@@ -24,6 +29,7 @@ import {
   calculateAuthoritativeMilkPrice,
   derivePricingAxesMode,
   formatDateInTimeZone,
+  getShiftScheduleContext,
   normalizeRfidUid,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
@@ -538,15 +544,7 @@ export const authApi = {
 }
 
 export const timeApi = {
-  getServerTime: async (organizationId?: string, centerId?: string): Promise<{
-    serverTime: string
-    timezone: string
-    businessDate: string
-    shift: ShiftType
-    morningShiftStartHour?: number
-    morningShiftEndHour?: number
-    formattedTime12h?: string
-  }> => {
+  getServerTime: async (organizationId?: string, centerId?: string): Promise<ServerTimeContext> => {
     const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
     const params = new URLSearchParams()
     if (organizationId || dairyId) params.set('organizationId', (organizationId || dairyId)!)
@@ -554,31 +552,54 @@ export const timeApi = {
     const qs = params.toString() ? `?${params.toString()}` : ''
     const res = await apiRequest<{
       success: boolean
-      data?: {
-        serverTime: string
-        timezone: string
-        businessDate: string
-        shift: ShiftType
-        morningShiftStartHour?: number
-        morningShiftEndHour?: number
-        formattedTime12h?: string
-      }
+      data?: Partial<ServerTimeContext>
       serverTime?: string
       timezone?: string
       businessDate?: string
-      shift?: ShiftType
+      shift?: ShiftType | null
+      isCollectionOpen?: boolean
       morningShiftStartHour?: number
       morningShiftEndHour?: number
+      eveningShiftStartHour?: number
+      eveningShiftEndHour?: number
+      nextShift?: ShiftType
+      nextShiftStartHour?: number
+      nextWindowLabel?: string
+      nextWindowStartIso?: string
       formattedTime12h?: string
     }>(`/auth/server-time${qs}`)
     const payload = res.data || res
+    const tz = payload.timezone || DEFAULT_DAIRY_TIMEZONE
+    const fallbackCtx = getShiftScheduleContext(
+      payload.serverTime || new Date(),
+      tz,
+      {
+        morningStartHour: payload.morningShiftStartHour,
+        morningEndHour: payload.morningShiftEndHour,
+        eveningStartHour: payload.eveningShiftStartHour,
+        eveningEndHour: payload.eveningShiftEndHour,
+      }
+    )
+    const resolvedShift =
+      payload.shift === 'MORNING' || payload.shift === 'EVENING'
+        ? payload.shift
+        : payload.shift === null
+        ? null
+        : fallbackCtx.shift
     return {
       serverTime: payload.serverTime || new Date().toISOString(),
-      timezone: payload.timezone || DEFAULT_DAIRY_TIMEZONE,
-      businessDate: payload.businessDate || formatDateInTimeZone(new Date(), payload.timezone || DEFAULT_DAIRY_TIMEZONE),
-      shift: (payload.shift as ShiftType) || 'MORNING',
-      morningShiftStartHour: payload.morningShiftStartHour,
-      morningShiftEndHour: payload.morningShiftEndHour,
+      timezone: tz,
+      businessDate: payload.businessDate || fallbackCtx.businessDate,
+      shift: resolvedShift,
+      isCollectionOpen: payload.isCollectionOpen ?? Boolean(resolvedShift),
+      morningShiftStartHour: payload.morningShiftStartHour ?? fallbackCtx.morningStartHour,
+      morningShiftEndHour: payload.morningShiftEndHour ?? fallbackCtx.morningEndHour,
+      eveningShiftStartHour: payload.eveningShiftStartHour ?? fallbackCtx.eveningStartHour,
+      eveningShiftEndHour: payload.eveningShiftEndHour ?? fallbackCtx.eveningEndHour,
+      nextShift: payload.nextShift || fallbackCtx.nextShift,
+      nextShiftStartHour: payload.nextShiftStartHour ?? fallbackCtx.nextShiftStartHour,
+      nextWindowLabel: payload.nextWindowLabel || fallbackCtx.nextWindowLabel,
+      nextWindowStartIso: payload.nextWindowStartIso || fallbackCtx.nextWindowStartIso,
       formattedTime12h: payload.formattedTime12h,
     }
   },
@@ -1021,7 +1042,45 @@ export const identityApi = {
 // ============================================================================
 // 4. Shift Collection Sessions API
 // ============================================================================
+let latestSessionScheduleMeta: ServerTimeContext | null = null
+
+function mapServerSessionRow(s: any, fallbackCenter?: string): ActiveCollectionSession {
+  return {
+    id: s.id,
+    sessionCode: s.sessionCode || s.session_code,
+    dairyId: s.organizationId || s.organization_id,
+    centerId: s.centerId || s.center_id || fallbackCenter || undefined,
+    date: s.businessDate || s.business_date,
+    businessDate: s.businessDate || s.business_date,
+    timezone: s.timezone || s.centerTimezone || undefined,
+    shift: (s.shift || 'MORNING') as ShiftType,
+    status: (s.status || 'OPEN') as 'OPEN' | 'CLOSED',
+    openedAt: s.openedAt || s.opened_at,
+    closedAt: s.closedAt || s.closed_at || undefined,
+    openingOperatorName: s.openingOperatorName || s.opening_operator_name || 'Operator',
+    closingOperatorName: s.closingOperatorName || s.closing_operator_name,
+    deviceId: s.deviceIdentifier || s.device_identifier || 'KIOSK_MAIN',
+    deviceName: s.deviceName || s.device_name || 'Counter Kiosk',
+    totals: {
+      totalLiters: Number(s.totalLiters ?? s.total_liters ?? 0),
+      cowLiters: Number(s.cowLiters ?? s.cow_liters ?? 0),
+      buffaloLiters: Number(s.buffaloLiters ?? s.buffalo_liters ?? 0),
+      transactionCount: Number(s.transactionCount ?? s.transaction_count ?? 0),
+      totalAmount: Number(s.totalAmount ?? s.total_amount ?? 0),
+      averageFat: Number(s.averageFat ?? s.average_fat ?? 0),
+      averageSnf: Number(s.averageSnf ?? s.average_snf ?? 0),
+    },
+  }
+}
+
 export const sessionsApi = {
+  getLatestScheduleMeta: (): ServerTimeContext | null => latestSessionScheduleMeta,
+
+  getAll: async (): Promise<ActiveCollectionSession[]> => {
+    const res = await apiRequest<{ success: boolean; data: any[] }>('/collections/sessions')
+    return Array.isArray(res.data) ? res.data.map((s) => mapServerSessionRow(s)) : []
+  },
+
   getActiveSession: async (deviceId?: string, centerId?: string): Promise<ActiveCollectionSession | null> => {
     // Throws on network/HTTP error so caller can distinguish network failure vs confirmed no-session
     const { centerId: storedCenterId, deviceId: storedDeviceId } = getStoredOperatorAuth()
@@ -1032,40 +1091,42 @@ export const sessionsApi = {
     let query = `deviceId=${encodeURIComponent(targetDevice)}`
     if (targetCenter) query += `&centerId=${encodeURIComponent(targetCenter)}`
 
-    const res = await apiRequest<{ success: boolean; data: any }>(
-      `/collections/sessions/active?${query}`
-    )
+    const res = await apiRequest<{
+      success: boolean
+      data: any
+      isCollectionOpen?: boolean
+      schedule?: Partial<ServerTimeContext>
+    }>(`/collections/sessions/active?${query}`)
+    if (res.schedule) {
+      const tz = res.schedule.timezone || DEFAULT_DAIRY_TIMEZONE
+      const resolvedShift =
+        res.schedule.shift === 'MORNING' || res.schedule.shift === 'EVENING'
+          ? res.schedule.shift
+          : res.schedule.shift === null
+          ? null
+          : null
+      latestSessionScheduleMeta = {
+        serverTime: res.schedule.serverTime || new Date().toISOString(),
+        timezone: tz,
+        businessDate: res.schedule.businessDate || formatDateInTimeZone(new Date(), tz),
+        shift: resolvedShift,
+        isCollectionOpen: res.schedule.isCollectionOpen ?? res.isCollectionOpen ?? Boolean(resolvedShift),
+        morningShiftStartHour: res.schedule.morningShiftStartHour,
+        morningShiftEndHour: res.schedule.morningShiftEndHour,
+        eveningShiftStartHour: res.schedule.eveningShiftStartHour,
+        eveningShiftEndHour: res.schedule.eveningShiftEndHour,
+        nextShift: res.schedule.nextShift,
+        nextShiftStartHour: res.schedule.nextShiftStartHour,
+        nextWindowLabel: res.schedule.nextWindowLabel,
+        nextWindowStartIso: res.schedule.nextWindowStartIso,
+      }
+    }
     const s = res.data
-    if (!s) return null
+    if (!s || s.status === 'CLOSED') return null
     if (s.offlineAuthorization?.token) {
       await localDB.saveSessionOfflineAuth(s.id, s.offlineAuthorization)
     }
-    return {
-      id: s.id,
-      sessionCode: s.sessionCode,
-      dairyId: s.organizationId,
-      centerId: s.centerId || targetCenter || undefined,
-      date: s.businessDate,
-      businessDate: s.businessDate,
-      timezone: s.timezone || s.centerTimezone || undefined,
-      shift: s.shift as ShiftType,
-      status: s.status as 'OPEN' | 'CLOSED',
-      openedAt: s.openedAt,
-      closedAt: s.closedAt,
-      openingOperatorName: s.openingOperatorName || 'Operator',
-      closingOperatorName: s.closingOperatorName,
-      deviceId: s.deviceIdentifier,
-      deviceName: s.deviceName || 'Counter Kiosk',
-      totals: {
-        totalLiters: Number(s.totalLiters || 0),
-        cowLiters: Number(s.cowLiters || 0),
-        buffaloLiters: Number(s.buffaloLiters || 0),
-        transactionCount: Number(s.transactionCount || 0),
-        totalAmount: Number(s.totalAmount || 0),
-        averageFat: Number(s.averageFat || 0),
-        averageSnf: Number(s.averageSnf || 0),
-      },
-    }
+    return mapServerSessionRow(s, targetCenter)
   },
 
   openSession: async (params: {
@@ -1082,32 +1143,7 @@ export const sessionsApi = {
     if (s.offlineAuthorization?.token) {
       await localDB.saveSessionOfflineAuth(s.id, s.offlineAuthorization)
     }
-    return {
-      id: s.id,
-      sessionCode: s.sessionCode,
-      dairyId: s.organizationId,
-      centerId: s.centerId || undefined,
-      date: s.businessDate,
-      businessDate: s.businessDate,
-      timezone: s.timezone || s.centerTimezone || undefined,
-      shift: s.shift as ShiftType,
-      status: s.status as 'OPEN' | 'CLOSED',
-      openedAt: s.openedAt,
-      closedAt: s.closedAt,
-      openingOperatorName: s.openingOperatorName || 'Operator',
-      closingOperatorName: s.closingOperatorName,
-      deviceId: s.deviceIdentifier,
-      deviceName: s.deviceName || 'Counter Kiosk',
-      totals: {
-        totalLiters: Number(s.totalLiters || 0),
-        cowLiters: Number(s.cowLiters || 0),
-        buffaloLiters: Number(s.buffaloLiters || 0),
-        transactionCount: Number(s.transactionCount || 0),
-        totalAmount: Number(s.totalAmount || 0),
-        averageFat: Number(s.averageFat || 0),
-        averageSnf: Number(s.averageSnf || 0),
-      },
-    }
+    return mapServerSessionRow(s)
   },
 
   closeSession: async (sessionCode: string): Promise<ActiveCollectionSession> => {
@@ -1115,32 +1151,7 @@ export const sessionsApi = {
       method: 'POST',
       body: JSON.stringify({ sessionCode }),
     })
-    const s = res.data
-    return {
-      id: s.id,
-      sessionCode: s.sessionCode,
-      dairyId: s.organizationId,
-      date: s.businessDate,
-      businessDate: s.businessDate,
-      timezone: s.timezone || s.centerTimezone || undefined,
-      shift: s.shift as ShiftType,
-      status: s.status as 'OPEN' | 'CLOSED',
-      openedAt: s.openedAt,
-      closedAt: s.closedAt,
-      openingOperatorName: s.openingOperatorName || 'Operator',
-      closingOperatorName: s.closingOperatorName,
-      deviceId: s.deviceIdentifier,
-      deviceName: s.deviceName || 'Counter Kiosk',
-      totals: {
-        totalLiters: Number(s.totalLiters || 0),
-        cowLiters: Number(s.cowLiters || 0),
-        buffaloLiters: Number(s.buffaloLiters || 0),
-        transactionCount: Number(s.transactionCount || 0),
-        totalAmount: Number(s.totalAmount || 0),
-        averageFat: Number(s.averageFat || 0),
-        averageSnf: Number(s.averageSnf || 0),
-      },
-    }
+    return mapServerSessionRow(res.data)
   },
 
   reopenSession: async (sessionCode: string): Promise<ActiveCollectionSession> => {
@@ -1152,32 +1163,7 @@ export const sessionsApi = {
     if (s.offlineAuthorization?.token) {
       await localDB.saveSessionOfflineAuth(s.id, s.offlineAuthorization)
     }
-    return {
-      id: s.id,
-      sessionCode: s.sessionCode,
-      dairyId: s.organizationId,
-      centerId: s.centerId || undefined,
-      date: s.businessDate,
-      businessDate: s.businessDate,
-      timezone: s.timezone || s.centerTimezone || undefined,
-      shift: s.shift as ShiftType,
-      status: s.status as 'OPEN' | 'CLOSED',
-      openedAt: s.openedAt,
-      closedAt: s.closedAt,
-      openingOperatorName: s.openingOperatorName || 'Operator',
-      closingOperatorName: s.closingOperatorName,
-      deviceId: s.deviceIdentifier,
-      deviceName: s.deviceName || 'Counter Kiosk',
-      totals: {
-        totalLiters: Number(s.totalLiters || 0),
-        cowLiters: Number(s.cowLiters || 0),
-        buffaloLiters: Number(s.buffaloLiters || 0),
-        transactionCount: Number(s.transactionCount || 0),
-        totalAmount: Number(s.totalAmount || 0),
-        averageFat: Number(s.averageFat || 0),
-        averageSnf: Number(s.averageSnf || 0),
-      },
-    }
+    return mapServerSessionRow(s)
   },
 }
 
@@ -1980,6 +1966,127 @@ export const collectionsApi = {
       }
       throw err
     }
+  },
+}
+
+export const measurementConfigApi = {
+  getDiagnostics: async (
+    dairyId?: string,
+    centerId?: string
+  ): Promise<{
+    activeConfig: DairyMeasurementConfigDTO
+    source?: string
+    diagnostics?: Record<string, any>
+  }> => {
+    const { dairyId: storedDairy, centerId: storedCenter } = getStoredOperatorAuth()
+    const targetDairy = dairyId || storedDairy
+    const cleanCenter =
+      centerId ||
+      (storedCenter && storedCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? storedCenter.trim() : undefined)
+    if (!targetDairy) {
+      return {
+        activeConfig: { ...DEFAULT_DAIRY_MEASUREMENT_CONFIG, organizationId: '' },
+        source: 'PLATFORM_DEFAULT',
+      }
+    }
+    const qs = cleanCenter ? `?centerId=${encodeURIComponent(cleanCenter)}` : ''
+    const res = await apiRequest<{
+      success: boolean
+      data: { activeConfig: DairyMeasurementConfigDTO; source?: string; diagnostics?: Record<string, any> }
+    }>(`/dairies/${encodeURIComponent(targetDairy)}/measurement-config${qs}`)
+    if (res.data?.activeConfig) {
+      const scopeSuffix = `${targetDairy.trim().toLowerCase()}_${(cleanCenter || 'org_wide').trim().toLowerCase()}`
+      await localDB.setMetadata(`measurement_config_${scopeSuffix}`, res.data.activeConfig).catch(() => {})
+      await localDB.setMetadata(`measurement_config_${targetDairy.trim().toLowerCase()}`, res.data.activeConfig).catch(() => {})
+    }
+    return res.data
+  },
+}
+
+export const ledgerApi = {
+  getCustomerSummary: async (customerId: string): Promise<CustomerLedgerSummary> => {
+    const res = await apiRequest<{ success: boolean; data: CustomerLedgerSummary }>(
+      `/ledger/accounts/${encodeURIComponent(customerId)}`
+    )
+    return res.data
+  },
+
+  getCustomerEntries: async (
+    customerId: string,
+    limit: number = 100,
+    offset: number = 0
+  ): Promise<CustomerLedgerEntry[]> => {
+    const params = new URLSearchParams({
+      customerId,
+      limit: String(limit),
+      offset: String(offset),
+    })
+    const res = await apiRequest<{ success: boolean; data: CustomerLedgerEntry[] }>(
+      `/ledger/entries?${params.toString()}`
+    )
+    return Array.isArray(res.data) ? res.data : []
+  },
+}
+
+export const feedApi = {
+  listProducts: async (centerId?: string, search?: string): Promise<FeedProductOption[]> => {
+    const { centerId: storedCenter } = getStoredOperatorAuth()
+    const effectiveCenter =
+      centerId ||
+      (storedCenter && storedCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? storedCenter.trim() : undefined)
+    const params = new URLSearchParams()
+    if (effectiveCenter) params.set('centerId', effectiveCenter)
+    if (search && search.trim()) params.set('search', search.trim())
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    const res = await apiRequest<{ success: boolean; data: FeedProductOption[] }>(`/feed/products${qs}`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  listSales: async (paramsInput?: { customerId?: string; centerId?: string; limit?: number }): Promise<any[]> => {
+    const { centerId: storedCenter } = getStoredOperatorAuth()
+    const effectiveCenter =
+      paramsInput?.centerId ||
+      (storedCenter && storedCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? storedCenter.trim() : undefined)
+    const params = new URLSearchParams()
+    if (paramsInput?.customerId) params.set('customerId', paramsInput.customerId)
+    if (effectiveCenter) params.set('centerId', effectiveCenter)
+    params.set('limit', String(paramsInput?.limit || 50))
+    const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/sales?${params.toString()}`)
+    return Array.isArray(res.data) ? res.data : []
+  },
+
+  recordSale: async (payload: {
+    customerId: string
+    productId: string
+    quantity: number
+    centerId?: string
+    paymentMode: 'LEDGER_DEBIT' | 'CASH' | 'ONLINE'
+    paymentReference?: string
+    notes?: string
+    idempotencyKey: string
+  }): Promise<FeedSaleReceipt> => {
+    const { dairyId, centerId: storedCenter } = getStoredOperatorAuth()
+    const effectiveCenter =
+      payload.centerId ||
+      (storedCenter && storedCenter.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? storedCenter.trim() : undefined)
+    const res = await apiRequest<{ success: boolean; data: FeedSaleReceipt }>('/feed/sales', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': payload.idempotencyKey,
+      },
+      body: JSON.stringify({
+        customerId: payload.customerId,
+        productId: payload.productId,
+        quantity: payload.quantity,
+        centerId: effectiveCenter,
+        organizationId: dairyId || undefined,
+        paymentMode: payload.paymentMode,
+        paymentReference: payload.paymentReference || undefined,
+        notes: payload.notes || undefined,
+        idempotencyKey: payload.idempotencyKey,
+      }),
+    })
+    return res.data
   },
 }
 

@@ -17,8 +17,10 @@ export const DEFAULT_DAIRY_MEASUREMENT_CONFIG = {
     degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
     degreeUnit: 'CLR',
     pricingAxesMode: 'FAT_SNF',
-    morningShiftStartHour: 4,
-    morningShiftEndHour: 15,
+    morningShiftStartHour: 5,
+    morningShiftEndHour: 12,
+    eveningShiftStartHour: 16,
+    eveningShiftEndHour: 23,
     fatMin: null,
     fatMax: null,
     snfMin: null,
@@ -74,6 +76,21 @@ export function validateMeasurementConfigDefinition(cfg) {
         }
         if (cfg.morningShiftStartHour === cfg.morningShiftEndHour) {
             errors.push('morningShiftStartHour and morningShiftEndHour cannot be equal.');
+        }
+    }
+    if (cfg.eveningShiftStartHour !== undefined && cfg.eveningShiftEndHour !== undefined) {
+        if (!Number.isInteger(cfg.eveningShiftStartHour) ||
+            cfg.eveningShiftStartHour < 0 ||
+            cfg.eveningShiftStartHour > 23) {
+            errors.push('eveningShiftStartHour must be an integer between 0 and 23.');
+        }
+        if (!Number.isInteger(cfg.eveningShiftEndHour) ||
+            cfg.eveningShiftEndHour < 1 ||
+            cfg.eveningShiftEndHour > 24) {
+            errors.push('eveningShiftEndHour must be an integer between 1 and 24.');
+        }
+        if (cfg.eveningShiftStartHour === cfg.eveningShiftEndHour) {
+            errors.push('eveningShiftStartHour and eveningShiftEndHour cannot be equal.');
         }
     }
     return errors;
