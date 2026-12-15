@@ -46,6 +46,15 @@ export default function StaffTabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="support"
+        options={{
+          title: 'Support Inbox',
+          tabBarIcon: ({ color }) => (
+            <NavProfileIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="security"
         options={{
           title: 'Security',

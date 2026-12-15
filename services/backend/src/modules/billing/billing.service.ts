@@ -635,7 +635,7 @@ export class BillingService {
              AND center_id = $2
              AND created_at::date >= $3::date
              AND created_at::date <= $4::date
-             AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT')
+             AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT')
              AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION';`,
           [cust.id, period.center_id, periodStartDate, periodEndDate]
         );
@@ -649,7 +649,7 @@ export class BillingService {
              AND center_id = $2
              AND created_at::date >= $3::date
              AND created_at::date <= $4::date
-             AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT')
+             AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT')
              AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION';`,
           [cust.id, period.center_id, periodStartDate, periodEndDate]
         );
@@ -882,7 +882,9 @@ export class BillingService {
         // Insert items for non-collection credit adjustments & customer incentives
         for (const ac of adjCreditsRes.rows) {
           const itemType =
-            ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT' ? 'INCENTIVE_CREDIT' : 'LEDGER_ADJUSTMENT';
+            ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT' || ac.transaction_type === 'ANNUAL_BONUS_CREDIT'
+              ? 'INCENTIVE_CREDIT'
+              : 'LEDGER_ADJUSTMENT';
           await client.query(
             `INSERT INTO monthly_bill_items (
                bill_id, item_type, reference_id, item_date, amount, direction, description
@@ -1658,7 +1660,7 @@ export class BillingService {
        FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
          AND created_at::date >= $3::date AND created_at::date <= $4::date
-         AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT')
+         AND transaction_type IN ('LEDGER_ADJUSTMENT_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT')
          AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
        ORDER BY created_at ASC;`,
       [customerId, period.center_id, periodStartDate, periodEndDate]
@@ -1668,7 +1670,7 @@ export class BillingService {
       const amtPaise = toPaise(ac.amount);
       otherCreditsPaise += amtPaise;
       const itemType =
-        ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT'
+        ac.transaction_type === 'CUSTOMER_INCENTIVE_CREDIT' || ac.transaction_type === 'ANNUAL_BONUS_CREDIT'
           ? BillItemType.INCENTIVE_CREDIT
           : BillItemType.LEDGER_ADJUSTMENT;
       items.push({
@@ -1691,7 +1693,7 @@ export class BillingService {
        FROM ledger_transactions
        WHERE customer_id = $1 AND center_id = $2
          AND created_at::date >= $3::date AND created_at::date <= $4::date
-         AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT')
+         AND transaction_type IN ('LEDGER_ADJUSTMENT_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT')
          AND COALESCE(reference_entity, '') <> 'MILK_COLLECTION'
        ORDER BY created_at ASC;`,
       [customerId, period.center_id, periodStartDate, periodEndDate]

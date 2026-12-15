@@ -329,6 +329,13 @@ export default function ProfileScreen() {
               style={styles.bioBtn}
             />
           </View>
+          <ClayButton
+            title="Open Full Help & Support Desk"
+            onPress={() => router.push('/(main)/support' as any)}
+            variant="secondary"
+            size="md"
+            style={{ marginTop: 8 }}
+          />
           {tickets.slice(0, 3).map((tkt) => (
             <Pressable
               key={tkt.id}

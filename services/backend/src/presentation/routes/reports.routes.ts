@@ -33,7 +33,15 @@ function escapeCsvCell(v: unknown): string {
 const router = Router();
 
 function resolveAuthorizedOrgId(req: Request, res: Response): string | undefined {
-  if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+  const actorRole = String(req.user?.role || '').trim().toUpperCase();
+  if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+    res.status(403).json({
+      success: false,
+      error: 'Platform roles cannot access dairy operational, ledger, or customer financial reports directly.',
+    });
+    return undefined;
+  }
+  if (actorRole === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
     res.status(403).json({ success: false, error: 'Dairy-wide operational reports are restricted to authorized staff.' });
     return undefined;
   }
@@ -42,13 +50,11 @@ function resolveAuthorizedOrgId(req: Request, res: Response): string | undefined
     (req.headers['x-dairy-id'] as string) ||
     (req.headers['x-organization-id'] as string) ||
     (req.query['organizationId'] as string);
-  if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+  if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
     res.status(403).json({ success: false, error: 'Cross-dairy reports query blocked.' });
     return undefined;
   }
-  const orgId = req.user?.role === 'SUPER_ADMIN'
-    ? (requestedOrgId || req.user?.organizationId)
-    : req.user?.organizationId;
+  const orgId = req.user?.organizationId;
   if (!orgId) {
     res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
     return undefined;
@@ -583,7 +589,7 @@ router.post('/operating-expenses', authenticate, authorizePermission('billing:ma
 });
 
 // 3c. Complete Dairy Profit & Loss Statement (With Explicit Completeness Flags & Zero Payout Double-Counting)
-router.get('/profit-loss', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+const profitLossHandler = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const organizationId = resolveAuthorizedOrgId(req, res);
     if (!organizationId) return;
@@ -609,7 +615,10 @@ router.get('/profit-loss', authenticate, authorizePermission('reports:dairy_read
   } catch (err) {
     next(err);
   }
-});
+};
+
+router.get('/profit-loss', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), profitLossHandler);
+router.get('/pnl', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), profitLossHandler);
 
 // 4. Bounded Data Export in CSV or JSON Format (With PII Masking & Zero Raw Biometrics)
 router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -833,17 +842,22 @@ router.get(
       const organizationId = resolveAuthorizedOrgId(req, res);
       if (!organizationId) return;
       const financialYear = req.query['financialYear'] as string | undefined;
-      const schemes = await annualBonusService.listSchemes(organizationId, financialYear);
-      const totalEstimated = round2(schemes.reduce((acc, s) => acc + s.totalEstimatedPayout, 0));
-      const totalPosted = round2(schemes.filter((s) => s.status === 'POSTED').reduce((acc, s) => acc + s.totalPostedAmount, 0));
+      const periodId = req.query['periodId'] as string | undefined;
+      const centerId = req.query['centerId'] as string | undefined;
+      const report = await annualBonusService.getBonusAnalyticsReport(organizationId, {
+        financialYear,
+        periodId,
+        centerId,
+      });
       const format = String(req.query['format'] || 'json').toLowerCase();
       if (format === 'csv') {
-        const header = 'SchemeCode,Name,FY,StartDate,EndDate,Model,Status,EligibleFarmers,EstimatedPayout,PostedAmount\n';
-        const rows = schemes.map((s) =>
+        const header = 'SchemeCode,Name,FY,PeriodType,StartDate,EndDate,Model,Status,EligibleFarmers,EstimatedPayout,PostedAmount,PostedCount,FailedCount\n';
+        const rows = report.schemes.map((s) =>
           [
             escapeCsvCell(s.schemeCode),
             escapeCsvCell(s.name),
             escapeCsvCell(s.financialYear),
+            escapeCsvCell(s.periodType),
             escapeCsvCell(s.startDate),
             escapeCsvCell(s.endDate),
             escapeCsvCell(s.calculationModel),
@@ -851,6 +865,8 @@ router.get(
             s.eligibleFarmersCount,
             s.totalEstimatedPayout.toFixed(2),
             s.totalPostedAmount.toFixed(2),
+            s.postedAllocationsCount,
+            s.failedAllocationsCount,
           ].join(',')
         ).join('\n');
         res.setHeader('Content-Type', 'text/csv');
@@ -860,10 +876,7 @@ router.get(
       }
       res.json({
         success: true,
-        data: {
-          summary: { schemeCount: schemes.length, totalEstimated, totalPosted },
-          schemes,
-        },
+        data: report,
       });
     } catch (err) {
       next(err);
@@ -1506,21 +1519,22 @@ async function buildDairyProfitLossReport(
   const bonusFilters: string[] = [];
   if (centerId) {
     bonusParams.push(centerId);
-    bonusFilters.push(`abs.center_id = $${bonusParams.length}`);
+    bonusFilters.push(`COALESCE(a.center_id, s.center_id) = $${bonusParams.length}`);
   }
   if (fromDate) {
     bonusParams.push(fromDate);
-    bonusFilters.push(`abs.posted_at::date >= $${bonusParams.length}::date`);
+    bonusFilters.push(`COALESCE(a.posted_at, s.posted_at)::date >= $${bonusParams.length}::date`);
   }
   if (toDate) {
     bonusParams.push(toDate);
-    bonusFilters.push(`abs.posted_at::date <= $${bonusParams.length}::date`);
+    bonusFilters.push(`COALESCE(a.posted_at, s.posted_at)::date <= $${bonusParams.length}::date`);
   }
   const bonusRes = await client.query(
-    `SELECT COUNT(*)::int AS scheme_count, COALESCE(SUM(abs.total_posted_amount), 0) AS total_bonus
-     FROM annual_bonus_schemes abs
-     WHERE abs.organization_id = $1
-       AND abs.status = 'POSTED'
+    `SELECT COUNT(DISTINCT s.id)::int AS scheme_count, COALESCE(SUM(a.final_bonus_amount), 0) AS total_bonus
+     FROM annual_bonus_allocations a
+     JOIN annual_bonus_schemes s ON s.id = a.scheme_id AND s.organization_id = a.organization_id
+     WHERE a.organization_id = $1
+       AND a.payout_status = 'POSTED'
        ${bonusFilters.length > 0 ? `AND ${bonusFilters.join(' AND ')}` : ''};`,
     bonusParams
   );
@@ -1658,6 +1672,7 @@ async function buildDairyProfitLossReport(
       feedCostBasisComplete: feedSummary.costBasisComplete,
       totalDirectCosts,
     },
+    bonusExpense,
     grossProfit,
     operatingExpenses: {
       totalOperatingExpenses,

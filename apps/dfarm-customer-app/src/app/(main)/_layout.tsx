@@ -91,6 +91,12 @@ export default function MainTabsLayout() {
           href: null,
         }}
       />
+      <Tabs.Screen
+        name="support"
+        options={{
+          href: null,
+        }}
+      />
     </Tabs>
   );
 }

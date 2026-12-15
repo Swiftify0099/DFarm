@@ -82,6 +82,12 @@ export default function StaffHomeScreen() {
             size="md"
             onPress={() => router.push('/(staff)/security' as any)}
           />
+          <ClayButton
+            title="Open Support Helpdesk Inbox"
+            variant="secondary"
+            size="md"
+            onPress={() => router.push('/(staff)/support' as any)}
+          />
         </ClayCard>
 
         <ClayCard variant="raised" style={styles.card}>

@@ -887,6 +887,85 @@ export const apiClient = {
   },
 
   // ============================================================================
+  // 9b. Platform Support Ticket Queue (Strictly Escalated Tickets Only)
+  // ============================================================================
+  async listEscalatedSupportTickets(params?: {
+    dairyId?: string
+    priority?: string
+    platformQueueStatus?: string
+  }) {
+    const q = new URLSearchParams()
+    if (params?.dairyId) q.set('dairyId', params.dairyId)
+    if (params?.priority && params.priority !== 'ALL') q.set('priority', params.priority)
+    if (params?.platformQueueStatus && params.platformQueueStatus !== 'ALL') {
+      q.set('platformQueueStatus', params.platformQueueStatus)
+    }
+    const qStr = q.toString() ? `?${q.toString()}` : ''
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets${qStr}`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch platform escalated support tickets'
+    )
+    return Array.isArray(body?.data) ? body.data : []
+  },
+
+  async getEscalatedSupportTicketDetail(organizationId: string, ticketId: string) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform support ticket detail'
+    )
+    return body.data
+  },
+
+  async replyEscalatedSupportTicket(
+    organizationId: string,
+    ticketId: string,
+    payload: { message: string; shareWithDairyOnly?: boolean; requestAdditionalInfo?: boolean }
+  ) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/reply`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to post platform support reply'
+    )
+    return body.data
+  },
+
+  async escalatePlatformTicketTeam(
+    organizationId: string,
+    ticketId: string,
+    payload: { platformTeam: 'L1_SUPPORT' | 'L2_HARDWARE' | 'L2_BILLING_SYNC' | 'L3_ENGINEERING'; reason: string }
+  ) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/escalate`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to escalate ticket to platform engineering team'
+    )
+    return body.data
+  },
+
+  async resolvePlatformSupportTicket(organizationId: string, ticketId: string, resolutionNote: string) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/resolve`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ resolutionNote }),
+      },
+      'Failed to resolve platform support ticket'
+    )
+    return body.data
+  },
+
+  // ============================================================================
   // 10. Platform Aggregate Reports
   // ============================================================================
   async generateReport(filter: ReportFilter, _actor: SuperAdminUser): Promise<PlatformReportResult> {

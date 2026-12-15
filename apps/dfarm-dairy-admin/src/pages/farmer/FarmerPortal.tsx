@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
@@ -15,13 +16,14 @@ import {
   ClayTable,
   Column,
 } from '@/components/ui'
-import { BookOpen, Droplet, FileText, Gift, HandCoins, PlusCircle, Printer } from 'lucide-react'
+import { BookOpen, Droplet, FileText, Gift, HandCoins, LifeBuoy, PlusCircle, Printer } from 'lucide-react'
 
 export type FarmerPortalSection = 'HOME' | 'COLLECTIONS' | 'LEDGER' | 'BILLS' | 'BONUS'
 
 export const FarmerPortal: React.FC<{ initialSection?: FarmerPortalSection }> = ({
   initialSection = 'HOME',
 }) => {
+  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { user } = useAuth()
   const { t } = useTranslation()
@@ -127,6 +129,9 @@ export const FarmerPortal: React.FC<{ initialSection?: FarmerPortalSection }> = 
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <ClayButton size="sm" variant="secondary" onClick={() => navigate('/support')} leftIcon={<LifeBuoy size={14} />}>
+            Help &amp; Support
+          </ClayButton>
           <ClayButton size="sm" variant="secondary" onClick={() => window.print()} leftIcon={<Printer size={14} />}>
             Print Passbook View
           </ClayButton>
@@ -249,18 +254,81 @@ export const FarmerPortal: React.FC<{ initialSection?: FarmerPortalSection }> = 
 
       {(section === 'HOME' || section === 'BONUS') && (
         <ClayCard className="p-4 space-y-3">
-          <h3 className="font-bold text-sm flex items-center gap-2"><Gift size={16} className="text-[#FF6A00]" /> Annual Bonus Statements</h3>
-          {bonusRows.length === 0 ? <p className="text-xs text-[#817A75]">No bonus schemes allocated to your account yet.</p> : (
-            <div className="space-y-2">
-              {bonusRows.map((b: any) => (
-                <div key={b.id} className="p-3 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5] flex justify-between items-center text-xs">
-                  <div>
-                    <span className="font-bold text-[#211B18]">{b.schemeName} ({b.financialYear})</span>
-                    <p className="text-[11px] text-[#817A75]">{Number(b.totalLiters).toFixed(1)} L • Avg Fat {b.avgFat ?? '—'}% • {b.calculationModel}</p>
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <h3 className="font-bold text-sm flex items-center gap-2">
+              <Gift size={16} className="text-[#FF6A00]" /> Annual Bonus Summary &amp; Statements
+            </h3>
+            <span className="text-xs font-bold text-emerald-700">
+              Total Earned: ₹
+              {bonusRows
+                .filter((b: any) => b.payoutStatus === 'POSTED' || b.payoutStatus === 'APPROVED')
+                .reduce((acc: number, b: any) => acc + Number(b.finalBonusAmount || 0), 0)
+                .toFixed(2)}
+            </span>
+          </div>
+          {bonusRows.length === 0 ? (
+            <p className="text-xs text-[#817A75]">No bonus schemes allocated to your account yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {bonusRows.map((b: any, idx: number) => (
+                <div
+                  key={b.id}
+                  className="p-3.5 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5] space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap justify-between items-start gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-[#211B18]">{b.schemeName}</span>
+                        <ClayBadge variant={idx === 0 ? 'cow' : 'neutral'}>{b.financialYear}</ClayBadge>
+                        <ClayBadge variant={b.payoutStatus === 'POSTED' ? 'approved' : b.payoutStatus === 'REVERSED' ? 'rejected' : 'warning'}>
+                          {b.payoutStatus}
+                        </ClayBadge>
+                      </div>
+                      <p className="text-[11px] text-[#817A75] mt-0.5">
+                        {b.schemeCode} • {b.startDate} to {b.endDate} • Model: {b.calculationModel}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <span className="font-black text-emerald-700 text-base">
+                        ₹{Number(b.finalBonusAmount || 0).toFixed(2)}
+                      </span>
+                      {b.ledgerTransactionId && (
+                        <p className="text-[10px] font-mono text-[#817A75]">
+                          Credit Ref: {String(b.ledgerTransactionId).slice(0, 12)}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className="font-black text-emerald-700 text-sm">₹{Number(b.finalBonusAmount).toFixed(2)}</span>
-                    <p className="text-[10px] font-bold text-[#817A75]">{b.payoutStatus}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white p-2.5 rounded-lg border border-[#F1E7E0]">
+                    <div>
+                      <span className="text-[#817A75]">Quantity &amp; Quality Basis:</span>
+                      <p className="font-semibold text-[#211B18]">
+                        {Number(b.totalLiters || 0).toFixed(2)} L (Cow {Number(b.cowLiters || 0).toFixed(1)}L / Buff{' '}
+                        {Number(b.buffaloLiters || 0).toFixed(1)}L) • {b.activeDays ?? 0} days • {b.qualityBasis || `FAT ${b.avgFat ?? '—'}% / SNF ${b.avgSnf ?? '—'}%`}
+                      </p>
+                    </div>
+                    <div>
+                      <span className="text-[#817A75]">Calculation Explanation:</span>
+                      <p className="font-medium text-[#211B18]">
+                        {b.explanationText || b.formulaSummary || 'Calculated on verified dairy milk receipts.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <ClayButton
+                      size="sm"
+                      variant="secondary"
+                      leftIcon={<Printer size={13} />}
+                      onClick={async () => {
+                        try {
+                          await api.bonus.downloadStatementPdf(b.id, b.schemeCode)
+                        } catch (err: any) {
+                          setNotice({ type: 'danger', message: err?.message || 'Unable to download bonus statement PDF.' })
+                        }
+                      }}
+                    >
+                      Download / Print PDF Statement
+                    </ClayButton>
                   </div>
                 </div>
               ))}

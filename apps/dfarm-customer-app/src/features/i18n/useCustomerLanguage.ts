@@ -49,6 +49,51 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'डेअरीने मंजूर केलेला व खात्यात जमा झालेला वार्षिक बोनस येथे दिसेल.',
     kn: 'ನಿಮ್ಮ ಡೈರಿಯಿಂದ ಅನುಮೋದಿಸಲಾದ ವಾರ್ಷಿಕ ಬೋನಸ್ ವಿವರಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.',
   },
+  bonusSummaryTitle: {
+    en: 'Annual Bonus Summary',
+    mr: 'वार्षिक बोनस सारांश',
+    kn: 'ವಾರ್ಷಿಕ ಬೋನಸ್ ಸಾರಾಂಶ',
+  },
+  currentCycleBonus: {
+    en: 'Latest Cycle Bonus',
+    mr: 'नवीनतम बोनस हंगाम',
+    kn: 'ಇತ್ತೀಚಿನ ಬೋನಸ್',
+  },
+  totalEarnedBonus: {
+    en: 'Total Approved / Credited',
+    mr: 'एकूण मंजूर / जमा बोनस',
+    kn: 'ಒಟ್ಟು ಅನುಮೋದಿತ / ಜಮಾ ಬೋನಸ್',
+  },
+  bonusHistoryHeading: {
+    en: 'Previous Period History',
+    mr: 'मागील हंगाम इतिहास',
+    kn: 'ಹಿಂದಿನ ಅವಧಿಯ ಇತಿಹಾಸ',
+  },
+  quantityQualityBasis: {
+    en: 'Quantity & Quality Basis',
+    mr: 'दूध प्रमाण व गुणवत्ता आधार',
+    kn: 'ಪ್ರಮಾಣ ಮತ್ತು ಗುಣಮಟ್ಟದ ಆಧಾರ',
+  },
+  calculationExplanation: {
+    en: 'Calculation Explanation',
+    mr: 'गणना स्पष्टीकरण',
+    kn: 'ಲೆಕ್ಕಾಚಾರದ ವಿವರಣೆ',
+  },
+  ledgerCreditRef: {
+    en: 'Posted Ledger Credit',
+    mr: 'खात्यात जमा संदर्भ',
+    kn: 'ಖಾತೆ ಜಮಾ ಉಲ್ಲೇಖ',
+  },
+  downloadBonusPdf: {
+    en: 'Download / Print Statement',
+    mr: 'बोनस पत्रक डाउनलोड / प्रिंट करा',
+    kn: 'ಬೋನಸ್ ಹೇಳಿಕೆ ಡೌನ್‌ಲೋಡ್ / ಪ್ರಿಂಟ್ ಮಾಡಿ',
+  },
+  bonusDetailTitle: {
+    en: 'Bonus Statement Details',
+    mr: 'बोनस विवरण तपशील',
+    kn: 'ಬೋನಸ್ ವಿವರಗಳು',
+  },
   profileTitle: {
     en: 'Account & Biometrics',
     mr: 'खाते व बायोमेट्रिक',

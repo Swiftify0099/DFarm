@@ -25,7 +25,10 @@ import {
 import { useLedger } from '../../features/ledger/useLedger';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
-import { customerOperationsService } from '../../services/operations.service';
+import {
+  customerOperationsService,
+  type FarmerBonusStatementItem,
+} from '../../services/operations.service';
 import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
 
 type KhataSectionTab = 'ENTRIES' | 'ADVANCES' | 'BONUS';
@@ -42,6 +45,9 @@ export default function LedgerScreen() {
   const [reqReason, setReqReason] = useState('');
   const [reqRecoveryType, setReqRecoveryType] = useState<'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS'>('MONTHLY_BILL_DEDUCTION');
   const [reqError, setReqError] = useState<string | null>(null);
+  const [selectedBonus, setSelectedBonus] = useState<FarmerBonusStatementItem | null>(null);
+  const [bonusActionStatus, setBonusActionStatus] = useState<string | null>(null);
+  const [bonusExportBusy, setBonusExportBusy] = useState(false);
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
 
   const advancesQuery = useQuery({
@@ -368,43 +374,214 @@ export default function LedgerScreen() {
                 tintColor={DFARM_COLORS.primaryOrange}
               />
             }
-            renderItem={({ item }) => (
-              <ClayCard variant="raised" style={styles.entryCard}>
-                <View style={styles.entryHeader}>
-                  <View style={styles.entryLeft}>
-                    <ClayBadge
-                      label={item.payoutStatus}
-                      variant={
-                        item.payoutStatus === 'POSTED'
-                          ? 'success'
-                          : item.payoutStatus === 'REVERSED'
-                          ? 'error'
-                          : 'orange'
-                      }
-                    />
-                    <Text style={styles.entryDesc}>
-                      {item.schemeName} ({item.financialYear})
+            ListHeaderComponent={
+              <ClayCard variant="raised" style={styles.bonusSummaryCard}>
+                <Text style={styles.summaryTitle}>{t('bonusSummaryTitle')}</Text>
+                <View style={styles.summaryBreakdown}>
+                  <View style={styles.breakdownItem}>
+                    <Text style={styles.breakdownLabel}>{t('currentCycleBonus')}</Text>
+                    <Text style={styles.creditValue}>
+                      ₹{Number(bonuses[0]?.finalBonusAmount || 0).toFixed(2)} ({bonuses[0]?.financialYear || '—'})
                     </Text>
                   </View>
-                  <View style={styles.entryAmountCol}>
-                    <Text style={[styles.entryAmount, styles.creditAmount]}>
-                      +₹{Number(item.finalBonusAmount || 0).toFixed(2)}
+                  <View style={styles.verticalDivider} />
+                  <View style={styles.breakdownItem}>
+                    <Text style={styles.breakdownLabel}>{t('totalEarnedBonus')}</Text>
+                    <Text style={styles.creditValue}>
+                      ₹
+                      {bonuses
+                        .filter((b) => b.payoutStatus === 'POSTED' || b.payoutStatus === 'APPROVED')
+                        .reduce((acc, b) => acc + Number(b.finalBonusAmount || 0), 0)
+                        .toFixed(2)}
                     </Text>
                   </View>
                 </View>
-                <View style={styles.entryFooter}>
-                  <Text style={styles.footerRef}>
-                    Milk: {Number(item.totalLiters || 0).toFixed(1)} L ({item.activeDays} days)
-                  </Text>
-                  <Text style={styles.runningBalance}>
-                    {item.ledgerTransactionId ? `Ref: ${item.ledgerTransactionId.slice(0, 8)}` : item.schemeCode}
-                  </Text>
-                </View>
+                {bonusActionStatus && <Text style={styles.bonusStatusMsg}>{bonusActionStatus}</Text>}
               </ClayCard>
+            }
+            renderItem={({ item, index }) => (
+              <View>
+                {index === 1 && (
+                  <Text style={styles.bonusSectionHeader}>{t('bonusHistoryHeading')}</Text>
+                )}
+                <ClayCard variant="raised" style={styles.entryCard}>
+                  <View style={styles.entryHeader}>
+                    <View style={styles.entryLeft}>
+                      <View style={styles.bonusBadgeRow}>
+                        <ClayBadge
+                          label={item.payoutStatus}
+                          variant={
+                            item.payoutStatus === 'POSTED'
+                              ? 'success'
+                              : item.payoutStatus === 'REVERSED'
+                              ? 'error'
+                              : 'orange'
+                          }
+                        />
+                        <ClayBadge label={item.financialYear} variant="neutral" />
+                      </View>
+                      <Text style={styles.entryDesc}>
+                        {item.schemeName} ({item.schemeCode})
+                      </Text>
+                      <Text style={styles.footerRef}>
+                        {item.startDate} → {item.endDate} • {item.calculationModel || 'BONUS'}
+                      </Text>
+                    </View>
+                    <View style={styles.entryAmountCol}>
+                      <Text
+                        style={[
+                          styles.entryAmount,
+                          item.payoutStatus === 'REVERSED' ? styles.debitAmount : styles.creditAmount,
+                        ]}
+                      >
+                        +₹{Number(item.finalBonusAmount || 0).toFixed(2)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.bonusBasisBox}>
+                    <Text style={styles.bonusBasisLabel}>{t('quantityQualityBasis')}</Text>
+                    <Text style={styles.bonusBasisValue}>
+                      {Number(item.totalLiters || 0).toFixed(2)} L (Cow {Number(item.cowLiters || 0).toFixed(1)}L / Buff{' '}
+                      {Number(item.buffaloLiters || 0).toFixed(1)}L) • {item.activeDays} days •{' '}
+                      {item.qualityBasis || `FAT ${item.avgFat ?? '—'}% / SNF ${item.avgSnf ?? '—'}%`}
+                    </Text>
+                    <Text style={[styles.bonusBasisLabel, { marginTop: 6 }]}>
+                      {t('calculationExplanation')}
+                    </Text>
+                    <Text style={styles.bonusBasisValue}>
+                      {item.explanationText || item.formulaSummary || 'Computed on verified dairy milk receipts.'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.entryFooter}>
+                    <Text style={styles.footerRef}>
+                      {item.ledgerTransactionId
+                        ? `${t('ledgerCreditRef')}: ${item.ledgerTransactionId.slice(0, 10)}`
+                        : item.payoutStatus}
+                    </Text>
+                    <View style={styles.bonusActionRow}>
+                      <ClayButton
+                        size="sm"
+                        variant="outline"
+                        title="Details"
+                        onPress={async () => {
+                          setSelectedBonus(item);
+                          try {
+                            const fresh = await customerOperationsService.getMyBonusDetail(item.id);
+                            if (fresh) setSelectedBonus(fresh);
+                          } catch {}
+                        }}
+                      />
+                      <ClayButton
+                        size="sm"
+                        title={t('downloadBonusPdf')}
+                        loading={bonusExportBusy}
+                        onPress={async () => {
+                          setBonusExportBusy(true);
+                          try {
+                            const res = await customerOperationsService.exportBonusStatementPdf({
+                              item,
+                              mode: 'download',
+                              dairyName: session?.dairyName ?? undefined,
+                              customerName: session?.fullName ?? undefined,
+                              farmerCode: session?.customerId ?? undefined,
+                            });
+                            setBonusActionStatus(res.message);
+                          } catch (err: any) {
+                            setBonusActionStatus(err?.message || 'Unable to export bonus statement PDF.');
+                          } finally {
+                            setBonusExportBusy(false);
+                          }
+                        }}
+                      />
+                    </View>
+                  </View>
+                </ClayCard>
+              </View>
             )}
           />
         )
       )}
+
+      <ClayModal
+        visible={Boolean(selectedBonus)}
+        onClose={() => setSelectedBonus(null)}
+        title={t('bonusDetailTitle')}
+        subtitle={selectedBonus ? `${selectedBonus.schemeName} (${selectedBonus.financialYear})` : ''}
+      >
+        {selectedBonus && (
+          <View style={{ gap: 10 }}>
+            <Text style={styles.bonusBasisLabel}>
+              {selectedBonus.startDate} to {selectedBonus.endDate} • {selectedBonus.calculationModel}
+            </Text>
+            <Text style={styles.bonusBasisValue}>
+              {selectedBonus.explanationText || selectedBonus.formulaSummary}
+            </Text>
+            <Text style={styles.bonusBasisLabel}>
+              Fixed ₹{Number(selectedBonus.fixedComponent || 0).toFixed(2)} • Volume ₹
+              {Number(selectedBonus.volumeComponent || 0).toFixed(2)} • Quality ₹
+              {Number(selectedBonus.qualityComponent || 0).toFixed(2)}
+              {Number(selectedBonus.percentageComponent || 0) > 0
+                ? ` • Value % ₹${Number(selectedBonus.percentageComponent || 0).toFixed(2)}`
+                : ''}
+              {Number(selectedBonus.adjustedAmount || 0) !== 0
+                ? ` • Manual Override ₹${Number(selectedBonus.adjustedAmount || 0).toFixed(2)}`
+                : ''}
+            </Text>
+            {selectedBonus.ledgerTransactionId && (
+              <Text style={styles.footerRef}>
+                {t('ledgerCreditRef')}: #{selectedBonus.ledgerTransactionId}
+              </Text>
+            )}
+            <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+              <ClayButton
+                title="Download PDF"
+                loading={bonusExportBusy}
+                onPress={async () => {
+                  setBonusExportBusy(true);
+                  try {
+                    const r = await customerOperationsService.exportBonusStatementPdf({
+                      item: selectedBonus,
+                      mode: 'download',
+                      dairyName: session?.dairyName ?? undefined,
+                      customerName: session?.fullName ?? undefined,
+                      farmerCode: session?.customerId ?? undefined,
+                    });
+                    setBonusActionStatus(r.message);
+                  } catch (err: any) {
+                    setBonusActionStatus(err?.message || 'PDF download failed.');
+                  } finally {
+                    setBonusExportBusy(false);
+                  }
+                }}
+              />
+              <ClayButton
+                variant="outline"
+                title="Print"
+                loading={bonusExportBusy}
+                onPress={async () => {
+                  setBonusExportBusy(true);
+                  try {
+                    const r = await customerOperationsService.exportBonusStatementPdf({
+                      item: selectedBonus,
+                      mode: 'print',
+                      dairyName: session?.dairyName ?? undefined,
+                      customerName: session?.fullName ?? undefined,
+                      farmerCode: session?.customerId ?? undefined,
+                    });
+                    setBonusActionStatus(r.message);
+                  } catch (err: any) {
+                    setBonusActionStatus(err?.message || 'Print preview failed.');
+                  } finally {
+                    setBonusExportBusy(false);
+                  }
+                }}
+              />
+            </View>
+          </View>
+        )}
+      </ClayModal>
 
       <ClayModal
         visible={advanceModalOpen}
@@ -633,5 +810,50 @@ const styles = StyleSheet.create({
     ...DFARM_TYPOGRAPHY.bodySm,
     color: '#D32F2F',
     fontWeight: '600',
+  },
+  bonusSummaryCard: {
+    padding: 16,
+    marginBottom: 8,
+  },
+  bonusStatusMsg: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: '#2E7D32',
+    fontWeight: '600',
+    marginTop: 8,
+  },
+  bonusSectionHeader: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
+    textTransform: 'uppercase',
+    marginVertical: 6,
+  },
+  bonusBadgeRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: 4,
+  },
+  bonusBasisBox: {
+    backgroundColor: '#FFF9F5',
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    borderRadius: DFARM_RADIUS.sm,
+    padding: 10,
+    marginBottom: 8,
+  },
+  bonusBasisLabel: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
+  },
+  bonusBasisValue: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.primaryText,
+    marginTop: 2,
+  },
+  bonusActionRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
   },
 });

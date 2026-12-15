@@ -225,12 +225,12 @@ export class SettlementCalculationService {
         SELECT 
           lt.customer_id,
           -- Verified milk collection credits
-          COALESCE(SUM(CASE WHEN lt.transaction_type IN ('MILK_COLLECTION_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS credit_milk_incentives,
+          COALESCE(SUM(CASE WHEN lt.transaction_type IN ('MILK_COLLECTION_CREDIT', 'CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS credit_milk_incentives,
           -- Deductions: Feed, Advances, Veterinary
           COALESCE(SUM(CASE WHEN lt.transaction_type IN ('FEED_PURCHASE_DEBIT', 'CUSTOMER_ADVANCE_DEBIT', 'ADVANCE_DEBIT', 'AUTHORIZED_DEDUCTION_DEBIT', 'DEDUCTION_DEBIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS debit_deductions,
           -- Adjustments
           COALESCE(SUM(CASE WHEN lt.transaction_type IN ('APPROVED_ADJUSTMENT_CREDIT', 'LEDGER_ADJUSTMENT_CREDIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS credit_adjustments,
-          COALESCE(SUM(CASE WHEN lt.transaction_type IN ('APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS debit_adjustments,
+          COALESCE(SUM(CASE WHEN lt.transaction_type IN ('APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS debit_adjustments,
           -- Already paid within this period
           COALESCE(SUM(CASE WHEN lt.transaction_type IN ('PAYMENT_PAYOUT_DEBIT', 'PAYOUT_SETTLEMENT_DEBIT') THEN lt.amount ELSE 0.00 END), 0.00)::numeric(12,2) AS already_paid_period,
           -- Compensating reversals

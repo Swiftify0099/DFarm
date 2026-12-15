@@ -2133,9 +2133,14 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any }>(`/reports/advances${q}`)
       return res.data
     },
-    getBonus: async (financialYear?: string) => {
-      const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
-      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/bonus${q}`)
+    getBonus: async (params?: string | { financialYear?: string; periodId?: string; centerId?: string }) => {
+      const filters = typeof params === 'string' ? { financialYear: params } : params
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.centerId) q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/bonus${qStr}`)
       return res.data
     },
     getMilkSales: async (params?: { fromDate?: string; toDate?: string }) => {
@@ -2612,29 +2617,118 @@ export const api = {
   },
 
   bonus: {
-    listMyStatements: async () => {
-      const res = await apiRequest<{ success: boolean; data: any[] }>('/bonus/my')
+    listMyStatements: async (customerId?: string) => {
+      const q = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/my${q}`)
       return Array.isArray(res.data) ? res.data : []
     },
-    listSchemes: async (financialYear?: string) => {
+    getMyStatementDetail: async (allocationId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/my/${encodeURIComponent(allocationId)}`)
+      return res.data
+    },
+    downloadStatementPdf: async (allocationId: string, schemeCode?: string) => {
+      await downloadAuthenticatedBlob(
+        `/bonus/my/${encodeURIComponent(allocationId)}/pdf`,
+        `DFarm-Bonus-Statement-${schemeCode || allocationId}.pdf`,
+        'download'
+      )
+    },
+    listPeriods: async (financialYear?: string) => {
       const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
-      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/schemes${q}`)
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/periods${q}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createPeriod: async (payload: {
+      periodCode?: string
+      name: string
+      periodType: 'ANNUAL' | 'HALF_YEARLY' | 'QUARTERLY' | 'CUSTOM'
+      financialYear: string
+      startDate: string
+      endDate: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/bonus/periods', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    closePeriod: async (periodId: string, closureNotes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/periods/${encodeURIComponent(periodId)}/close`,
+        { method: 'POST', body: JSON.stringify({ closureNotes: closureNotes || undefined }) }
+      )
+      return res.data
+    },
+    reopenPeriod: async (periodId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/periods/${encodeURIComponent(periodId)}/reopen`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    getSummary: async (filters?: { financialYear?: string; periodId?: string; centerId?: string }) => {
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.centerId) q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/reports/summary${qStr}`)
+      return res.data
+    },
+    listFailures: async (schemeId?: string) => {
+      const endpoint = schemeId
+        ? `/bonus/schemes/${encodeURIComponent(schemeId)}/failures`
+        : '/bonus/failures'
+      const res = await apiRequest<{ success: boolean; data: any[] }>(endpoint)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listSchemes: async (params?: string | { financialYear?: string; periodId?: string; status?: string; centerId?: string }) => {
+      const filters = typeof params === 'string' ? { financialYear: params } : params
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.status && filters.status !== 'ALL') q.set('status', filters.status)
+      if (filters?.centerId) q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/schemes${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
     createScheme: async (payload: {
+      periodId?: string | null
+      centerId?: string | null
       name: string
+      schemeType?: 'ANNUAL_BONUS' | 'INCENTIVE' | 'FESTIVAL_BONUS' | 'QUALITY_INCENTIVE'
+      periodType?: 'ANNUAL' | 'HALF_YEARLY' | 'QUARTERLY' | 'CUSTOM'
+      description?: string | null
       financialYear: string
       startDate: string
       endDate: string
       milkCategoryFilter: 'ALL' | 'COW' | 'BUFFALO'
       calculationModel: 'FIXED_AMOUNT' | 'PER_LITER' | 'QUALITY_BASED' | 'HYBRID'
-      fixedAmountPerFarmer: number
-      ratePerLiter: number
-      minAvgFat?: number
-      minAvgSnf?: number
-      qualityBonusPerLiter: number
-      minCollectionLiters: number
-      minActiveDays: number
+      ledgerTransactionType?: 'CUSTOMER_INCENTIVE_CREDIT' | 'ANNUAL_BONUS_CREDIT'
+      fixedAmountPerFarmer?: number
+      ratePerLiter?: number
+      minAvgFat?: number | null
+      minAvgSnf?: number | null
+      qualityBonusPerLiter?: number
+      bonusPercentage?: number
+      maxBonusPerFarmer?: number | null
+      minCollectionLiters?: number
+      minActiveDays?: number
+      minCollectionCount?: number
+      qualityGateMode?: 'COMPONENT_ONLY' | 'FULL_SCHEME_GATE'
+      missingMeasurementPolicy?: 'REJECT_IF_REQUIRED' | 'REQUIRE_ALL_MEASUREMENTS'
+      cowRatePerLiter?: number | null
+      buffaloRatePerLiter?: number | null
+      cowQualityBonusPerLiter?: number | null
+      buffaloQualityBonusPerLiter?: number | null
+      cowMinAvgFat?: number | null
+      buffaloMinAvgFat?: number | null
+      cowMinAvgSnf?: number | null
+      buffaloMinAvgSnf?: number | null
+      eligibilityRules?: any[]
+      autoCalculate?: boolean
+      idempotencyKey?: string
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/bonus/schemes', {
         method: 'POST',
@@ -2642,8 +2736,29 @@ export const api = {
       })
       return res.data
     },
+    updateScheme: async (schemeId: string, payload: Record<string, any>) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}`,
+        { method: 'PUT', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    createNewVersion: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/version`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
     getDetail: async (schemeId: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/schemes/${encodeURIComponent(schemeId)}`)
+      return res.data
+    },
+    calculate: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/calculate`,
+        { method: 'POST' }
+      )
       return res.data
     },
     recalculate: async (schemeId: string) => {
@@ -2653,31 +2768,64 @@ export const api = {
       )
       return res.data
     },
-    adjustAllocation: async (schemeId: string, allocationId: string, adjustedAmount: number, reason?: string) => {
+    verifyAllocationSnapshot: async (schemeId: string, allocationId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}/reproduce`
+      )
+      return res.data
+    },
+    adjustAllocation: async (schemeId: string, allocationId: string, adjustedAmount: number, reason: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}`,
         { method: 'PUT', body: JSON.stringify({ adjustedAmount, reason }) }
       )
       return res.data
     },
-    submit: async (schemeId: string) => {
+    submit: async (schemeId: string, reviewNotes?: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
-        `/bonus/schemes/${encodeURIComponent(schemeId)}/submit`,
-        { method: 'POST' }
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/review`,
+        { method: 'POST', body: JSON.stringify({ reviewNotes }) }
       )
       return res.data
     },
-    approve: async (schemeId: string) => {
+    review: async (schemeId: string, reviewNotes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/review`,
+        { method: 'POST', body: JSON.stringify({ reviewNotes }) }
+      )
+      return res.data
+    },
+    approve: async (
+      schemeId: string,
+      payload?: { approvalNotes?: string; makerCheckerOverrideReason?: string }
+    ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/approve`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify(payload || {}) }
       )
       return res.data
     },
-    post: async (schemeId: string) => {
+    reject: async (schemeId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/reject`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    cancel: async (schemeId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/cancel`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    post: async (
+      schemeId: string,
+      payload?: { idempotencyKey?: string; retryFailedOnly?: boolean }
+    ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/post`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify(payload || {}) }
       )
       return res.data
     },
@@ -2688,14 +2836,33 @@ export const api = {
       )
       return res.data
     },
+    reverseAllocation: async (schemeId: string, allocationId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}/reverse`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
   },
 
   support: {
-    listKb: async () => {
-      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/kb')
+    listKb: async (params?: { category?: string; search?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.category && params.category !== 'ALL') q.set('category', params.category)
+      if (params?.search) q.set('search', params.search)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/support/kb${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
-    createKb: async (payload: { category: string; title: string; titleMr?: string; body: string; bodyMr?: string }) => {
+    createKb: async (payload: {
+      category: string
+      subcategory?: string
+      title: string
+      titleMr?: string
+      body: string
+      bodyMr?: string
+      tags?: string[]
+    }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/support/kb', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -2711,6 +2878,9 @@ export const api = {
       firstResponseMinutes: number
       resolutionMinutes: number
       escalationMinutes: number
+      autoEscalateEnabled?: boolean
+      warningThresholdPercent?: number
+      pauseOnWaitingCustomer?: boolean
     }) => {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/support/sla', {
         method: 'PUT',
@@ -2718,21 +2888,55 @@ export const api = {
       })
       return res.data
     },
-    getAnalytics: async () => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/support/analytics')
+    evaluateSla: async () => {
+      const res = await apiRequest<{ success: boolean; data: { warningsRecorded: number; breachesRecorded: number } }>(
+        '/support/sla/evaluate',
+        { method: 'POST', body: JSON.stringify({}) }
+      )
       return res.data
     },
-    listTickets: async (params?: { status?: string; category?: string; priority?: string }) => {
+    getAnalytics: async (params?: { centerId?: string; fromDate?: string; toDate?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/support/reports/sla${qStr}`)
+      return res.data
+    },
+    listNotifications: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/notifications')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listTickets: async (params?: {
+      status?: string
+      category?: string
+      priority?: string
+      centerId?: string
+      assignedToMe?: boolean
+      unassigned?: boolean
+      escalated?: boolean
+      slaBreached?: boolean
+      search?: string
+    }) => {
       const q = new URLSearchParams()
       if (params?.status && params.status !== 'ALL') q.set('status', params.status)
       if (params?.category && params.category !== 'ALL') q.set('category', params.category)
       if (params?.priority && params.priority !== 'ALL') q.set('priority', params.priority)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.assignedToMe) q.set('assignedToMe', 'true')
+      if (params?.unassigned) q.set('unassigned', 'true')
+      if (params?.escalated) q.set('escalated', 'true')
+      if (params?.slaBreached) q.set('slaBreached', 'true')
+      if (params?.search) q.set('search', params.search)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: any[] }>(`/support/tickets${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
     createTicket: async (payload: {
+      centerId?: string
       category: string
+      subcategory?: string
       priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
       subject: string
       description: string
@@ -2745,14 +2949,20 @@ export const api = {
       return res.data
     },
     getTicketDetail: async (ticketId: string) => {
-      const res = await apiRequest<{ success: boolean; data: { ticket: any; comments: any[] } }>(
-        `/support/tickets/${encodeURIComponent(ticketId)}`
-      )
+      const res = await apiRequest<{
+        success: boolean
+        data: { ticket: any; comments: any[]; messages: any[]; attachments: any[]; history: any[] }
+      }>(`/support/tickets/${encodeURIComponent(ticketId)}`)
       return res.data
     },
     addComment: async (
       ticketId: string,
-      payload: { message: string; isInternalNote?: boolean; attachmentNames?: string[] }
+      payload: {
+        message: string
+        isInternalNote?: boolean
+        visibilityScope?: 'PUBLIC' | 'INTERNAL_DAIRY' | 'PLATFORM_SHARED'
+        attachmentNames?: string[]
+      }
     ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/support/tickets/${encodeURIComponent(ticketId)}/comments`,
@@ -2760,13 +2970,60 @@ export const api = {
       )
       return res.data
     },
+    uploadAttachment: async (
+      ticketId: string,
+      payload: {
+        commentId?: string
+        filename: string
+        mimeType: string
+        contentBase64: string
+        isInternalOnly?: boolean
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/attachments`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    downloadAttachment: async (ticketId: string, attachmentId: string, filename: string) => {
+      await downloadAuthenticatedBlob(
+        `/support/tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}/download`,
+        filename,
+        'download'
+      )
+    },
     updateWorkflow: async (
       ticketId: string,
-      payload: { status?: string; assignedToUserId?: string; assignedToName?: string; escalate?: boolean; escalationReason?: string }
+      payload: {
+        status?: string
+        priority?: string
+        assignedToUserId?: string | null
+        assignedToName?: string | null
+        escalate?: boolean
+        escalationTarget?: 'NONE' | 'INTERNAL' | 'PLATFORM'
+        escalationReason?: string
+        resolutionSummary?: string
+        reason?: string
+      }
     ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/support/tickets/${encodeURIComponent(ticketId)}`,
         { method: 'PATCH', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    reopenTicket: async (ticketId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/reopen`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    closeTicket: async (ticketId: string, reason?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/close`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
       )
       return res.data
     },

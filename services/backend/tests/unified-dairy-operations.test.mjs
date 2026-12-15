@@ -493,6 +493,8 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
       });
     assert.equal(revCreate.status, 201, JSON.stringify(revCreate.body));
     const revSchemeId = revCreate.body.data.scheme.id;
+    const revRev = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/review`).set('Authorization', `Bearer ${accountant.token}`);
+    assert.equal(revRev.status, 200, JSON.stringify(revRev.body));
     const revApp = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/approve`).set('Authorization', `Bearer ${tenant.adminToken}`);
     assert.equal(revApp.status, 200, JSON.stringify(revApp.body));
     const revPost = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/post`).set('Authorization', `Bearer ${accountant.token}`);

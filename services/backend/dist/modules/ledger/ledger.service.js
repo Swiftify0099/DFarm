@@ -104,13 +104,13 @@ export class LedgerService {
          COALESCE(SUM(CASE WHEN transaction_type = 'OPENING_BALANCE_CREDIT' THEN amount ELSE 0 END), 0.00) AS ob_credit,
          COALESCE(SUM(CASE WHEN transaction_type = 'OPENING_BALANCE_DEBIT' THEN amount ELSE 0 END), 0.00) AS ob_debit,
          COALESCE(SUM(CASE WHEN transaction_type = 'MILK_COLLECTION_CREDIT' THEN amount ELSE 0 END), 0.00) AS milk_credits,
-         COALESCE(SUM(CASE WHEN transaction_type IN ('CUSTOMER_INCENTIVE_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'LEDGER_ADJUSTMENT_CREDIT', 'ADVANCE_RECOVERY_CREDIT') THEN amount ELSE 0 END), 0.00) AS other_credits,
+         COALESCE(SUM(CASE WHEN transaction_type IN ('CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT', 'APPROVED_ADJUSTMENT_CREDIT', 'LEDGER_ADJUSTMENT_CREDIT', 'ADVANCE_RECOVERY_CREDIT') THEN amount ELSE 0 END), 0.00) AS other_credits,
          COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE 0 END), 0.00) AS total_credits,
          COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE 0 END), 0.00) AS total_debits,
          COALESCE(SUM(CASE WHEN transaction_type IN ('CUSTOMER_ADVANCE_DEBIT', 'ADVANCE_DEBIT') THEN amount ELSE 0 END), 0.00) AS advances,
          COALESCE(SUM(CASE WHEN transaction_type IN ('AUTHORIZED_DEDUCTION_DEBIT', 'DEDUCTION_DEBIT') THEN amount ELSE 0 END), 0.00) AS deductions,
          COALESCE(SUM(CASE WHEN transaction_type IN ('PAYOUT_SETTLEMENT_DEBIT', 'PAYMENT_PAYOUT_DEBIT') THEN amount ELSE 0 END), 0.00) AS settled_payouts,
-         COALESCE(SUM(CASE WHEN transaction_type IN ('FEED_PURCHASE_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT') THEN amount ELSE 0 END), 0.00) AS other_debits
+         COALESCE(SUM(CASE WHEN transaction_type IN ('FEED_PURCHASE_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT') THEN amount ELSE 0 END), 0.00) AS other_debits
        FROM ledger_transactions
        WHERE customer_id = $1;`, [customerId]);
         const agg = aggRes.rows[0];

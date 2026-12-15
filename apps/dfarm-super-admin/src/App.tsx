@@ -35,6 +35,9 @@ const AuditLogsPage = lazy(() =>
 const SupportAccessPage = lazy(() =>
   import('@/features/support/SupportAccessPage').then((m) => ({ default: m.SupportAccessPage }))
 )
+const PlatformSupportQueuePage = lazy(() =>
+  import('@/features/support/PlatformSupportQueuePage').then((m) => ({ default: m.PlatformSupportQueuePage }))
+)
 const ReportsPage = lazy(() =>
   import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage }))
 )
@@ -135,6 +138,7 @@ export const App: React.FC = () => {
                 <Route path="amc" element={<AmcManagementPage />} />
                 <Route path="monitoring" element={<MonitoringPage />} />
                 <Route path="alerts" element={<AlertsPage />} />
+                <Route path="support-queue" element={<PlatformSupportQueuePage />} />
                 <Route path="support-access" element={<SupportAccessPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="audit" element={<AuditLogsPage />} />

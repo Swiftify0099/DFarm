@@ -518,12 +518,55 @@ export var BonusCalculationModel;
 export var BonusSchemeStatus;
 (function (BonusSchemeStatus) {
     BonusSchemeStatus["DRAFT"] = "DRAFT";
+    BonusSchemeStatus["CALCULATED"] = "CALCULATED";
     BonusSchemeStatus["PENDING_APPROVAL"] = "PENDING_APPROVAL";
+    BonusSchemeStatus["REVIEWED"] = "REVIEWED";
     BonusSchemeStatus["APPROVED"] = "APPROVED";
     BonusSchemeStatus["POSTED"] = "POSTED";
+    BonusSchemeStatus["REJECTED"] = "REJECTED";
     BonusSchemeStatus["REVERSED"] = "REVERSED";
     BonusSchemeStatus["CANCELLED"] = "CANCELLED";
 })(BonusSchemeStatus || (BonusSchemeStatus = {}));
+export var BonusPeriodType;
+(function (BonusPeriodType) {
+    BonusPeriodType["ANNUAL"] = "ANNUAL";
+    BonusPeriodType["HALF_YEARLY"] = "HALF_YEARLY";
+    BonusPeriodType["QUARTERLY"] = "QUARTERLY";
+    BonusPeriodType["CUSTOM"] = "CUSTOM";
+})(BonusPeriodType || (BonusPeriodType = {}));
+export var BonusPeriodStatus;
+(function (BonusPeriodStatus) {
+    BonusPeriodStatus["OPEN"] = "OPEN";
+    BonusPeriodStatus["CLOSED"] = "CLOSED";
+})(BonusPeriodStatus || (BonusPeriodStatus = {}));
+export var BonusSchemeType;
+(function (BonusSchemeType) {
+    BonusSchemeType["ANNUAL_BONUS"] = "ANNUAL_BONUS";
+    BonusSchemeType["INCENTIVE"] = "INCENTIVE";
+    BonusSchemeType["FESTIVAL_BONUS"] = "FESTIVAL_BONUS";
+    BonusSchemeType["QUALITY_INCENTIVE"] = "QUALITY_INCENTIVE";
+})(BonusSchemeType || (BonusSchemeType = {}));
+export var BonusAllocationStatus;
+(function (BonusAllocationStatus) {
+    BonusAllocationStatus["PREVIEW"] = "PREVIEW";
+    BonusAllocationStatus["CALCULATED"] = "CALCULATED";
+    BonusAllocationStatus["REVIEWED"] = "REVIEWED";
+    BonusAllocationStatus["APPROVED"] = "APPROVED";
+    BonusAllocationStatus["POSTED"] = "POSTED";
+    BonusAllocationStatus["FAILED"] = "FAILED";
+    BonusAllocationStatus["REVERSED"] = "REVERSED";
+    BonusAllocationStatus["INELIGIBLE"] = "INELIGIBLE";
+})(BonusAllocationStatus || (BonusAllocationStatus = {}));
+export var BonusQualityGateMode;
+(function (BonusQualityGateMode) {
+    BonusQualityGateMode["COMPONENT_ONLY"] = "COMPONENT_ONLY";
+    BonusQualityGateMode["FULL_SCHEME_GATE"] = "FULL_SCHEME_GATE";
+})(BonusQualityGateMode || (BonusQualityGateMode = {}));
+export var BonusMissingMeasurementPolicy;
+(function (BonusMissingMeasurementPolicy) {
+    BonusMissingMeasurementPolicy["REJECT_IF_REQUIRED"] = "REJECT_IF_REQUIRED";
+    BonusMissingMeasurementPolicy["REQUIRE_ALL_MEASUREMENTS"] = "REQUIRE_ALL_MEASUREMENTS";
+})(BonusMissingMeasurementPolicy || (BonusMissingMeasurementPolicy = {}));
 export var SupportTicketCategory;
 (function (SupportTicketCategory) {
     SupportTicketCategory["COLLECTION_HARDWARE"] = "COLLECTION_HARDWARE";
@@ -532,6 +575,9 @@ export var SupportTicketCategory;
     SupportTicketCategory["FEED_INVENTORY"] = "FEED_INVENTORY";
     SupportTicketCategory["ACCOUNT_ACCESS"] = "ACCOUNT_ACCESS";
     SupportTicketCategory["SYNC_OFFLINE"] = "SYNC_OFFLINE";
+    SupportTicketCategory["QUALITY_TESTING"] = "QUALITY_TESTING";
+    SupportTicketCategory["BONUS_INCENTIVES"] = "BONUS_INCENTIVES";
+    SupportTicketCategory["MOBILE_APP"] = "MOBILE_APP";
     SupportTicketCategory["GENERAL"] = "GENERAL";
 })(SupportTicketCategory || (SupportTicketCategory = {}));
 export var SupportTicketPriority;
@@ -546,9 +592,11 @@ export var SupportTicketStatus;
     SupportTicketStatus["OPEN"] = "OPEN";
     SupportTicketStatus["ASSIGNED"] = "ASSIGNED";
     SupportTicketStatus["IN_PROGRESS"] = "IN_PROGRESS";
+    SupportTicketStatus["WAITING_FOR_CUSTOMER"] = "WAITING_FOR_CUSTOMER";
     SupportTicketStatus["AWAITING_CUSTOMER"] = "AWAITING_CUSTOMER";
     SupportTicketStatus["ESCALATED"] = "ESCALATED";
     SupportTicketStatus["RESOLVED"] = "RESOLVED";
+    SupportTicketStatus["REJECTED"] = "REJECTED";
     SupportTicketStatus["CLOSED"] = "CLOSED";
 })(SupportTicketStatus || (SupportTicketStatus = {}));
 //# sourceMappingURL=enums.js.map

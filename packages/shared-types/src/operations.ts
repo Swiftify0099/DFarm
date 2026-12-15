@@ -1,8 +1,14 @@
 import type {
   AdvanceRecoveryType,
   AdvanceStatus,
+  BonusAllocationStatus,
   BonusCalculationModel,
+  BonusMissingMeasurementPolicy,
+  BonusPeriodStatus,
+  BonusPeriodType,
+  BonusQualityGateMode,
   BonusSchemeStatus,
+  BonusSchemeType,
   BulkBuyerType,
   BulkDispatchStatus,
   MilkCategory,
@@ -329,36 +335,120 @@ export interface BulkMilkDispatchDTO {
   createdAt: string;
 }
 
+export interface AnnualBonusPeriodDTO {
+  id: string;
+  organizationId: string;
+  periodCode: string;
+  name: string;
+  periodType: BonusPeriodType;
+  financialYear: string;
+  startDate: string;
+  endDate: string;
+  status: BonusPeriodStatus;
+  createdBy: string;
+  closedBy?: string | null;
+  closedAt?: string | null;
+  closureNotes?: string | null;
+  reopenedBy?: string | null;
+  reopenedAt?: string | null;
+  reopenReason?: string | null;
+  schemeCount?: number;
+  postedExpense?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnnualBonusEligibilityRuleDTO {
+  id?: string;
+  centerId?: string | null;
+  centerName?: string | null;
+  milkCategory: 'ALL' | 'COW' | 'BUFFALO';
+  minCollectionLiters: number;
+  minActiveDays: number;
+  minCollectionCount: number;
+  minAvgFat?: number | null;
+  minAvgSnf?: number | null;
+  fixedAmount: number;
+  ratePerLiter: number;
+  qualityBonusPerLiter: number;
+  bonusPercentage: number;
+  isActive?: boolean;
+}
+
 export interface AnnualBonusSchemeDTO {
   id: string;
   organizationId: string;
+  periodId?: string | null;
+  periodName?: string | null;
+  periodStatus?: BonusPeriodStatus | null;
+  parentSchemeId?: string | null;
   centerId?: string | null;
   centerName?: string | null;
   schemeCode: string;
   name: string;
+  schemeType: BonusSchemeType;
+  periodType: BonusPeriodType;
+  description?: string | null;
   financialYear: string;
   startDate: string;
   endDate: string;
   milkCategoryFilter: 'ALL' | 'COW' | 'BUFFALO';
   calculationModel: BonusCalculationModel;
+  ledgerTransactionType: 'CUSTOMER_INCENTIVE_CREDIT' | 'ANNUAL_BONUS_CREDIT';
   fixedAmountPerFarmer: number;
   ratePerLiter: number;
   minAvgFat?: number | null;
   minAvgSnf?: number | null;
   qualityBonusPerLiter: number;
+  bonusPercentage: number;
+  maxBonusPerFarmer?: number | null;
   minCollectionLiters: number;
   minActiveDays: number;
+  minCollectionCount: number;
+  qualityGateMode: BonusQualityGateMode;
+  missingMeasurementPolicy: BonusMissingMeasurementPolicy;
+  roundingMode: string;
+  cowRatePerLiter?: number | null;
+  buffaloRatePerLiter?: number | null;
+  cowQualityBonusPerLiter?: number | null;
+  buffaloQualityBonusPerLiter?: number | null;
+  cowMinAvgFat?: number | null;
+  buffaloMinAvgFat?: number | null;
+  cowMinAvgSnf?: number | null;
+  buffaloMinAvgSnf?: number | null;
+  eligibilityRules?: AnnualBonusEligibilityRuleDTO[];
   version: number;
+  calculationRunNo: number;
+  lastCalculatedBy?: string | null;
+  lastCalculatedAt?: string | null;
   status: BonusSchemeStatus;
   eligibleFarmersCount: number;
+  ineligibleFarmersCount?: number;
+  postedAllocationsCount: number;
+  failedAllocationsCount: number;
   totalEstimatedPayout: number;
   totalPostedAmount: number;
+  totalReversedAmount?: number;
   createdBy: string;
   submittedBy?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  reviewNotes?: string | null;
   approvedBy?: string | null;
+  approvedAt?: string | null;
+  makerCheckerOverrideReason?: string | null;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  rejectionReason?: string | null;
+  cancelledBy?: string | null;
+  cancelledAt?: string | null;
+  cancellationReason?: string | null;
   postedBy?: string | null;
+  postedAt?: string | null;
   reversedBy?: string | null;
+  reversedAt?: string | null;
   reversalReason?: string | null;
+  snapshotLockedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -366,23 +456,160 @@ export interface AnnualBonusSchemeDTO {
 export interface AnnualBonusAllocationDTO {
   id: string;
   schemeId: string;
+  centerId?: string | null;
+  centerName?: string | null;
   customerId: string;
   farmerCode?: string | null;
   customerName?: string | null;
+  calculationRunNo: number;
   totalLiters: number;
+  cowLiters: number;
+  buffaloLiters: number;
   activeDays: number;
+  collectionCount: number;
+  eligibleMilkAmount: number;
   avgFat?: number | null;
   avgSnf?: number | null;
+  missingFatCount: number;
+  missingSnfCount: number;
+  invalidMeasurementCount: number;
+  missingMeasurementCount?: number;
+  qualityBasis?: string | null;
+  appliedRatePerLiter: number;
+  appliedPercentage: number;
+  appliedFixedAmount: number;
   fixedComponent: number;
   volumeComponent: number;
   qualityComponent: number;
+  percentageComponent: number;
   calculatedAmount: number;
   adjustedAmount: number;
   finalBonusAmount: number;
+  overrideReason?: string | null;
+  adjustedBy?: string | null;
+  adjustedAt?: string | null;
   isEligible: boolean;
   ineligibilityReason?: string | null;
   ledgerTransactionId?: string | null;
-  payoutStatus: 'PREVIEW' | 'APPROVED' | 'POSTED' | 'REVERSED';
+  ledgerTransactionType?: string | null;
+  reversalLedgerTransactionId?: string | null;
+  reversalReason?: string | null;
+  postedAt?: string | null;
+  reversedAt?: string | null;
+  postingAttempts: number;
+  postingErrorCode?: string | null;
+  postingErrorMessage?: string | null;
+  isSnapshotLocked: boolean;
+  calculatedAt?: string | null;
+  payoutStatus: BonusAllocationStatus | string;
+}
+
+export interface AnnualBonusSnapshotDTO {
+  id: string;
+  schemeId: string;
+  allocationId: string;
+  customerId: string;
+  calculationRunNo: number;
+  snapshotPhase: 'PREVIEW' | 'APPROVED_LOCKED';
+  schemeConfigSnapshot: Record<string, any>;
+  customerSnapshot: Record<string, any>;
+  collectionsSnapshot: Record<string, any>;
+  formulaBreakdown: Record<string, any>;
+  calculatedAmount: number;
+  isEligible: boolean;
+  exclusionReason?: string | null;
+  snapshotHash: string;
+  calculatedBy?: string | null;
+  createdAt: string;
+}
+
+export interface AnnualBonusApprovalRecordDTO {
+  id: string;
+  schemeId: string;
+  fromStatus?: string | null;
+  toStatus: string;
+  decision: string;
+  actorId: string;
+  actorName?: string | null;
+  actorRole?: string | null;
+  notes?: string | null;
+  overrideReason?: string | null;
+  metadataJson?: Record<string, any>;
+  createdAt: string;
+}
+
+export interface AnnualBonusPostingFailureDTO {
+  id: string;
+  schemeId: string;
+  allocationId: string;
+  customerId: string;
+  customerName?: string | null;
+  farmerCode?: string | null;
+  attemptNumber: number;
+  errorCode: string;
+  errorMessage: string;
+  idempotencyKey?: string | null;
+  actorId?: string | null;
+  resolvedAt?: string | null;
+  resolvedLedgerTransactionId?: string | null;
+  createdAt: string;
+}
+
+export interface FarmerBonusStatementDetailDTO extends AnnualBonusAllocationDTO {
+  schemeCode: string;
+  schemeName: string;
+  schemeType: BonusSchemeType;
+  periodType: BonusPeriodType;
+  financialYear: string;
+  startDate: string;
+  endDate: string;
+  calculationModel: BonusCalculationModel;
+  schemeStatus: BonusSchemeStatus;
+  explanationText: string;
+  formulaSummary: string;
+  snapshotHash?: string | null;
+  formulaBreakdown?: Record<string, any> | null;
+}
+
+export interface AnnualBonusReportSummaryDTO {
+  summary: {
+    schemeCount: number;
+    draftOrPreviewCount: number;
+    pendingApprovalCount: number;
+    approvedUnpostedCount: number;
+    postedSchemeCount: number;
+    reversedSchemeCount: number;
+    totalEstimated: number;
+    totalPosted: number;
+    totalReversed: number;
+    postingFailuresCount: number;
+    unresolvedFailuresCount: number;
+  };
+  byPeriod: Array<{
+    financialYear: string;
+    periodType: string;
+    startDate: string;
+    endDate: string;
+    schemeCount: number;
+    totalEstimated: number;
+    totalPosted: number;
+    totalReversed: number;
+  }>;
+  byCenter: Array<{
+    centerId: string | null;
+    centerName: string;
+    financialYear: string;
+    schemesCount: number;
+    eligibleAllocationsCount: number;
+    postedAllocationsCount: number;
+    failedAllocationsCount: number;
+    reversedAllocationsCount: number;
+    totalAllocatedAmount: number;
+    totalPostedAmount: number;
+    totalReversedAmount: number;
+  }>;
+  schemes: AnnualBonusSchemeDTO[];
+  postingFailures: AnnualBonusPostingFailureDTO[];
 }
 
 export interface SupportTicketDTO {
@@ -390,23 +617,51 @@ export interface SupportTicketDTO {
   ticketNumber: string;
   organizationId: string;
   centerId?: string | null;
+  centerName?: string | null;
   requesterUserId?: string | null;
   requesterCustomerId?: string | null;
   requesterActorType: 'STAFF' | 'FARMER';
+  requesterRoleSnapshot?: string;
   requesterName: string;
-  category: SupportTicketCategory;
-  priority: SupportTicketPriority;
-  status: SupportTicketStatus;
+  category: SupportTicketCategory | string;
+  subcategory?: string | null;
+  priority: SupportTicketPriority | string;
+  status: SupportTicketStatus | string;
   subject: string;
   description: string;
   attachmentNames: string[];
+  attachmentCount?: number;
   assignedToUserId?: string | null;
   assignedToName?: string | null;
+  assignedAt?: string | null;
   escalationLevel: number;
+  escalationTarget?: 'NONE' | 'INTERNAL' | 'PLATFORM' | string;
+  escalationReason?: string | null;
   escalatedAt?: string | null;
+  escalatedToPlatformAt?: string | null;
+  platformQueueStatus?: string | null;
+  platformTeam?: string | null;
+  platformAssignedName?: string | null;
+  platformResolvedAt?: string | null;
+  platformResolutionNote?: string | null;
+  resolutionSummary?: string | null;
+  resolvedByName?: string | null;
+  closureReason?: string | null;
+  rejectionReason?: string | null;
+  reopenCount?: number;
+  reopenedAt?: string | null;
+  reopenedByName?: string | null;
   slaResponseDueAt?: string | null;
   slaResolutionDueAt?: string | null;
+  slaEscalationDueAt?: string | null;
+  slaPausedAt?: string | null;
+  slaPausedReason?: string | null;
+  slaTotalPausedSeconds?: number;
+  slaResponseBreachedAt?: string | null;
+  slaResolutionBreachedAt?: string | null;
+  slaBreachedFlag?: boolean;
   firstRespondedAt?: string | null;
+  lastPublicReplyAt?: string | null;
   resolvedAt?: string | null;
   closedAt?: string | null;
   createdAt: string;
@@ -418,12 +673,136 @@ export interface SupportTicketCommentDTO {
   ticketId: string;
   authorUserId?: string | null;
   authorCustomerId?: string | null;
+  senderActorType?: 'FARMER' | 'DAIRY_STAFF' | 'PLATFORM_SUPPORT' | 'SYSTEM' | string;
+  senderName?: string;
   authorName: string;
   authorRole: string;
   message: string;
   isInternalNote: boolean;
+  visibilityScope?: 'PUBLIC' | 'INTERNAL_DAIRY' | 'PLATFORM_SHARED' | string;
+  requestInfoFlag?: boolean;
   attachmentNames: string[];
+  attachments?: SupportTicketAttachmentDTO[];
   createdAt: string;
+}
+
+export interface SupportTicketHistoryDTO {
+  id: string;
+  ticketId: string;
+  eventType: string;
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  fromPriority?: string | null;
+  toPriority?: string | null;
+  fromAssigneeId?: string | null;
+  fromAssigneeName?: string | null;
+  toAssigneeId?: string | null;
+  toAssigneeName?: string | null;
+  actorActorType: string;
+  actorName: string;
+  actorRole: string;
+  reason?: string | null;
+  metadataJson?: Record<string, any>;
+  createdAt: string;
+}
+
+export interface SupportTicketAttachmentDTO {
+  id: string;
+  ticketId: string;
+  commentId?: string | null;
+  originalFilename: string;
+  mimeType: string;
+  byteSize: number;
+  checksumSha256?: string;
+  uploaderActorType: string;
+  uploaderName: string;
+  uploaderRole: string;
+  validationState: 'PENDING' | 'VALIDATED' | 'QUARANTINED' | 'REJECTED' | string;
+  validationReason?: string | null;
+  isInternalOnly: boolean;
+  downloadUrl?: string;
+  signedUrl?: string | null;
+  createdAt: string;
+}
+
+export interface SupportSlaConfigDTO {
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  firstResponseMinutes: number;
+  resolutionMinutes: number;
+  escalationMinutes: number;
+  autoEscalateEnabled?: boolean;
+  warningThresholdPercent?: number;
+  pauseOnWaitingCustomer?: boolean;
+}
+
+export interface SupportSlaReportDTO {
+  totalTickets: number;
+  openCount: number;
+  inProgressCount: number;
+  waitingForCustomerCount: number;
+  escalatedCount: number;
+  platformEscalatedCount: number;
+  resolvedCount: number;
+  closedCount: number;
+  rejectedCount: number;
+  slaBreachedCount: number;
+  responseBreachedCount: number;
+  resolutionBreachedCount: number;
+  avgFirstResponseMinutes: number;
+  avgResolutionMinutes: number;
+  byPriority: Array<{ priority: string; count: number; breachedCount: number }>;
+  byCategory: Array<{ category: string; count: number }>;
+  byCenter: Array<{ centerId: string | null; centerName: string; count: number; breachedCount: number }>;
+  recentBreaches: Array<{
+    id: string;
+    ticketId: string;
+    ticketNumber: string;
+    breachType: string;
+    dueAt: string;
+    detectedAt: string;
+    elapsedActiveMinutes: number;
+  }>;
+}
+
+export interface SupportNotificationDTO {
+  id: string;
+  ticketId: string;
+  eventType: string;
+  title: string;
+  bodyPreview: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface PlatformSupportTicketDTO {
+  id: string;
+  ticketNumber: string;
+  organizationId: string;
+  dairyName: string;
+  dairyCode?: string | null;
+  category: string;
+  subcategory?: string | null;
+  priority: string;
+  status: string;
+  platformQueueStatus: string;
+  platformTeam?: string | null;
+  platformAssignedUserId?: string | null;
+  platformAssignedName?: string | null;
+  subject: string;
+  description: string;
+  requesterActorType: 'STAFF' | 'FARMER';
+  requesterRoleSnapshot?: string;
+  requesterLabel: string;
+  escalationLevel: number;
+  escalationReason?: string | null;
+  escalatedToPlatformAt?: string | null;
+  platformResolvedAt?: string | null;
+  platformResolutionNote?: string | null;
+  slaResponseDueAt?: string | null;
+  slaResolutionDueAt?: string | null;
+  slaBreachedFlag: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface HardwareCalibrationSeparationSpec {

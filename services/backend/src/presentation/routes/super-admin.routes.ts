@@ -9,7 +9,13 @@ import { sseTicketService } from '../../infrastructure/security/SseTicketService
 import { superAdminRealtimePublisher } from '../../infrastructure/realtime/SuperAdminRealtimePublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
 import { tenantDatabaseRoutes } from './tenant-database.routes.js';
-import { AmcPlanPolicySchema } from '@dfarm/shared-validation';
+import {
+  AmcPlanPolicySchema,
+  PlatformSupportEscalateSchema,
+  PlatformSupportReplySchema,
+  PlatformSupportResolveSchema,
+} from '@dfarm/shared-validation';
+import { supportHelpdeskService } from '../../application/services/SupportHelpdeskService.js';
 
 const router = Router();
 
@@ -985,5 +991,117 @@ router.get('/settings', async (_req: Request, res: Response, next: NextFunction)
 // 15. Tenant Database Management & Control Explorer
 // ============================================================================
 router.use('/tenants/:dairyId/database', tenantDatabaseRoutes);
+
+// ============================================================================
+// 16. Platform Support Queue (Escalated Helpdesk Tickets Only — Strictly
+//     Isolated from Diagnostic Sessions & Dairy Business / Financial Records)
+// ============================================================================
+router.get('/support-tickets', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await supportHelpdeskService.listPlatformEscalatedTickets({
+      dairyId: req.query['dairyId'] as string | undefined,
+      priority: req.query['priority'] as string | undefined,
+      platformQueueStatus: req.query['platformQueueStatus'] as string | undefined,
+    });
+    res.json({ success: true, count: data.length, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/support-tickets/:organizationId/:ticketId', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const organizationId = getParamId(req, 'organizationId');
+    const ticketId = getParamId(req, 'ticketId');
+    const detail = await supportHelpdeskService.getPlatformTicketDetail(organizationId, ticketId);
+    res.json({ success: true, data: detail });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/support-tickets/:organizationId/:ticketId/reply', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = PlatformSupportReplySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: parsed.error.issues.map((i) => `${i.path.map(String).join('.')}: ${i.message}`).join('; '),
+      });
+      return;
+    }
+    const organizationId = getParamId(req, 'organizationId');
+    const ticketId = getParamId(req, 'ticketId');
+    const reply = await supportHelpdeskService.replyFromPlatformSupport(
+      organizationId,
+      ticketId,
+      {
+        userId: req.user!.userId,
+        fullName: req.user?.fullName,
+        role: req.user?.role,
+      },
+      parsed.data
+    );
+    res.status(201).json({ success: true, data: reply });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/support-tickets/:organizationId/:ticketId/escalate', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = PlatformSupportEscalateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: parsed.error.issues.map((i) => `${i.path.map(String).join('.')}: ${i.message}`).join('; '),
+      });
+      return;
+    }
+    const organizationId = getParamId(req, 'organizationId');
+    const ticketId = getParamId(req, 'ticketId');
+    const detail = await supportHelpdeskService.escalatePlatformTeam(
+      organizationId,
+      ticketId,
+      {
+        userId: req.user!.userId,
+        fullName: req.user?.fullName,
+        role: req.user?.role,
+      },
+      parsed.data
+    );
+    res.json({ success: true, data: detail });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/support-tickets/:organizationId/:ticketId/resolve', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = PlatformSupportResolveSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: parsed.error.issues.map((i) => `${i.path.map(String).join('.')}: ${i.message}`).join('; '),
+      });
+      return;
+    }
+    const organizationId = getParamId(req, 'organizationId');
+    const ticketId = getParamId(req, 'ticketId');
+    const detail = await supportHelpdeskService.resolvePlatformTicket(
+      organizationId,
+      ticketId,
+      {
+        userId: req.user!.userId,
+        fullName: req.user?.fullName,
+        role: req.user?.role,
+      },
+      parsed.data.resolutionNote
+    );
+    res.json({ success: true, data: detail });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export const superAdminRoutes = router;

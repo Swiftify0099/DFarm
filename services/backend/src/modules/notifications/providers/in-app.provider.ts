@@ -77,6 +77,15 @@ export class InAppNotificationProvider implements NotificationProvider {
         return 'FEED_PURCHASE';
       case 'CUSTOMER_ADVANCE_RECORDED':
         return 'ADVANCE_APPROVED';
+      case 'SUPPORT_TICKET_CREATED':
+      case 'SUPPORT_TICKET_REPLY':
+      case 'SUPPORT_TICKET_ASSIGNED':
+      case 'SUPPORT_TICKET_ESCALATED':
+      case 'SUPPORT_TICKET_RESOLVED':
+      case 'SUPPORT_TICKET_REOPENED':
+      case 'SUPPORT_TICKET_CLOSED':
+      case 'SUPPORT_TICKET_SLA_BREACH':
+        return eventType;
       default:
         return 'GENERAL_ANNOUNCEMENT';
     }

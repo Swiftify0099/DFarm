@@ -143,6 +143,11 @@ export const ReportsHub: React.FC = () => {
     queryFn: () => api.reports.getDeviceHealth(),
     enabled: selectedReportId === '26',
   })
+  const { data: supportSlaReport } = useQuery({
+    queryKey: ['reportSupportSla', fromDate, toDate],
+    queryFn: () => api.support.getAnalytics({ fromDate, toDate }),
+    enabled: selectedReportId === '27',
+  })
 
   const recordExpenseMutation = useMutation({
     mutationFn: () =>
@@ -204,6 +209,7 @@ export const ReportsHub: React.FC = () => {
     { id: '24', name: '24. Farmer Outstanding & Advances Exposure', category: 'Finance' },
     { id: '25', name: '25. Staff Activity & Operator Collection Summary', category: 'Governance' },
     { id: '26', name: '26. Live Device Registry & Offline Sync Health', category: 'Hardware' },
+    { id: '27', name: '27. Dairy Helpdesk Service & SLA Performance', category: 'Support SLA' },
     { id: '1', name: '1. Daily Milk Collection Report', category: 'Milk Intake' },
     { id: '2', name: '2. Date Range Milk Collection Report', category: 'Milk Intake' },
     { id: '3', name: '3. Customer-Wise Collection Report', category: 'Milk Intake' },
@@ -764,27 +770,109 @@ export const ReportsHub: React.FC = () => {
       }
 
       case '21': {
+        const summary = bonusReport?.summary || {}
+        const byPeriod = bonusReport?.byPeriod || []
+        const byCenter = bonusReport?.byCenter || []
         const schemes = bonusReport?.schemes || []
+        const failures = bonusReport?.postingFailures || []
         return (
-          <div className="space-y-3 text-xs">
-            <div className="flex gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-              <span>Total Schemes: <strong>{bonusReport?.summary?.schemeCount ?? schemes.length}</strong></span>
-              <span>Total Posted Expense: <strong className="text-emerald-700">₹{Number(bonusReport?.summary?.totalPosted || 0).toFixed(2)}</strong></span>
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Total Schemes</span>
+                <p className="font-black text-base">{summary.schemeCount ?? schemes.length}</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Estimated Liability</span>
+                <p className="font-black text-base">₹{Number(summary.totalEstimated || 0).toFixed(2)}</p>
+              </div>
+              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
+                <span className="text-emerald-800">Posted Expense</span>
+                <p className="font-black text-base text-emerald-700">₹{Number(summary.totalPosted || 0).toFixed(2)}</p>
+              </div>
+              <div className="p-3 bg-red-50 rounded-xl border border-red-200">
+                <span className="text-red-800">Reversed Totals</span>
+                <p className="font-black text-base text-red-700">₹{Number(summary.totalReversed || 0).toFixed(2)}</p>
+              </div>
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
+                <span className="text-amber-800">Pending / Failures</span>
+                <p className="font-black text-base text-amber-800">
+                  {summary.pendingApprovalCount ?? 0} / {summary.unresolvedFailuresCount ?? 0}
+                </p>
+              </div>
             </div>
-            <ClayTable
-              columns={[
-                { key: 'schemeCode', header: 'Code' },
-                { key: 'name', header: 'Scheme Name' },
-                { key: 'financialYear', header: 'FY' },
-                { key: 'calculationModel', header: 'Model' },
-                { key: 'eligibleFarmersCount', header: 'Farmers', align: 'right' },
-                { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || r.totalEstimatedPayout || 0).toFixed(2)}` },
-                { key: 'status', header: 'Status' },
-              ]}
-              data={schemes}
-              keyExtractor={(r: any) => String(r.id || r.schemeCode)}
-              emptyMessage="No annual bonus schemes found."
-            />
+
+            {byPeriod.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-[#211B18]">Period-Wise Bonus Expense</h4>
+                <ClayTable
+                  columns={[
+                    { key: 'financialYear', header: 'FY' },
+                    { key: 'periodType', header: 'Type' },
+                    { key: 'window', header: 'Window', render: (r: any) => `${r.startDate} to ${r.endDate}` },
+                    { key: 'schemeCount', header: 'Schemes', align: 'right' },
+                    { key: 'totalEstimated', header: 'Estimated ₹', align: 'right', render: (r: any) => `₹${Number(r.totalEstimated || 0).toFixed(2)}` },
+                    { key: 'totalPosted', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPosted || 0).toFixed(2)}` },
+                    { key: 'totalReversed', header: 'Reversed ₹', align: 'right', render: (r: any) => `₹${Number(r.totalReversed || 0).toFixed(2)}` },
+                  ]}
+                  data={byPeriod}
+                  keyExtractor={(r: any) => `${r.financialYear}-${r.periodType}-${r.startDate}`}
+                />
+              </div>
+            )}
+
+            {byCenter.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-[#211B18]">Center-Wise Bonus Breakdown</h4>
+                <ClayTable
+                  columns={[
+                    { key: 'centerName', header: 'Center' },
+                    { key: 'financialYear', header: 'FY' },
+                    { key: 'eligibleAllocationsCount', header: 'Eligible', align: 'right' },
+                    { key: 'postedAllocationsCount', header: 'Posted', align: 'right' },
+                    { key: 'failedAllocationsCount', header: 'Failed', align: 'right' },
+                    { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || 0).toFixed(2)}` },
+                    { key: 'totalReversedAmount', header: 'Reversed ₹', align: 'right', render: (r: any) => `₹${Number(r.totalReversedAmount || 0).toFixed(2)}` },
+                  ]}
+                  data={byCenter}
+                  keyExtractor={(r: any) => `${r.centerId || 'ALL'}-${r.financialYear}`}
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <h4 className="font-bold text-[#211B18]">Scheme-Wise Allocations</h4>
+              <ClayTable
+                columns={[
+                  { key: 'schemeCode', header: 'Code' },
+                  { key: 'name', header: 'Scheme Name' },
+                  { key: 'financialYear', header: 'FY' },
+                  { key: 'calculationModel', header: 'Model' },
+                  { key: 'eligibleFarmersCount', header: 'Farmers', align: 'right' },
+                  { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || r.totalEstimatedPayout || 0).toFixed(2)}` },
+                  { key: 'status', header: 'Status' },
+                ]}
+                data={schemes}
+                keyExtractor={(r: any) => String(r.id || r.schemeCode)}
+                emptyMessage="No annual bonus schemes found."
+              />
+            </div>
+
+            {failures.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="font-bold text-red-700">Posting Failure Audit Log</h4>
+                <ClayTable
+                  columns={[
+                    { key: 'customerName', header: 'Farmer', render: (f: any) => `${f.customerName || ''} (${f.farmerCode || ''})` },
+                    { key: 'errorCode', header: 'Code' },
+                    { key: 'errorMessage', header: 'Message' },
+                    { key: 'resolvedAt', header: 'Resolved', render: (f: any) => (f.resolvedAt ? 'YES' : 'OPEN FAILURE') },
+                  ]}
+                  data={failures}
+                  keyExtractor={(f: any) => String(f.id)}
+                />
+              </div>
+            )}
           </div>
         )
       }
@@ -906,6 +994,53 @@ export const ReportsHub: React.FC = () => {
             keyExtractor={(r: any) => String(r.id || r.device_identifier)}
             emptyMessage="No registered devices."
           />
+        )
+      }
+
+      case '27': {
+        const s = supportSlaReport || {}
+        return (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Open / Active Tickets</span>
+                <p className="font-black text-base">{s.openCount ?? 0} (Waiting: {s.waitingForCustomerCount ?? 0})</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Resolved / Closed</span>
+                <p className="font-black text-base text-emerald-700">{s.resolvedCount ?? 0}</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">Avg Response / Resolution</span>
+                <p className="font-black text-base">{s.avgFirstResponseMinutes ?? 0}m / {s.avgResolutionMinutes ?? 0}m</p>
+              </div>
+              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
+                <span className="text-[#817A75]">SLA Breaches</span>
+                <p className="font-black text-base text-red-700">{s.slaBreachedCount ?? 0}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <ClayTable
+                columns={[
+                  { key: 'centerName', header: 'Collection Center' },
+                  { key: 'count', header: 'Tickets', align: 'right' },
+                  { key: 'breachedCount', header: 'Breached', align: 'right' },
+                ]}
+                data={s.byCenter || []}
+                keyExtractor={(r: any) => String(r.centerId || r.centerName)}
+                emptyMessage="No center ticket breakdown available."
+              />
+              <ClayTable
+                columns={[
+                  { key: 'category', header: 'Category' },
+                  { key: 'count', header: 'Volume', align: 'right' },
+                ]}
+                data={s.byCategory || []}
+                keyExtractor={(r: any) => String(r.category)}
+                emptyMessage="No category volume data available."
+              />
+            </div>
+          </div>
         )
       }
 

@@ -450,11 +450,48 @@ export declare enum BonusCalculationModel {
 }
 export declare enum BonusSchemeStatus {
     DRAFT = "DRAFT",
+    CALCULATED = "CALCULATED",
     PENDING_APPROVAL = "PENDING_APPROVAL",
+    REVIEWED = "REVIEWED",
     APPROVED = "APPROVED",
     POSTED = "POSTED",
+    REJECTED = "REJECTED",
     REVERSED = "REVERSED",
     CANCELLED = "CANCELLED"
+}
+export declare enum BonusPeriodType {
+    ANNUAL = "ANNUAL",
+    HALF_YEARLY = "HALF_YEARLY",
+    QUARTERLY = "QUARTERLY",
+    CUSTOM = "CUSTOM"
+}
+export declare enum BonusPeriodStatus {
+    OPEN = "OPEN",
+    CLOSED = "CLOSED"
+}
+export declare enum BonusSchemeType {
+    ANNUAL_BONUS = "ANNUAL_BONUS",
+    INCENTIVE = "INCENTIVE",
+    FESTIVAL_BONUS = "FESTIVAL_BONUS",
+    QUALITY_INCENTIVE = "QUALITY_INCENTIVE"
+}
+export declare enum BonusAllocationStatus {
+    PREVIEW = "PREVIEW",
+    CALCULATED = "CALCULATED",
+    REVIEWED = "REVIEWED",
+    APPROVED = "APPROVED",
+    POSTED = "POSTED",
+    FAILED = "FAILED",
+    REVERSED = "REVERSED",
+    INELIGIBLE = "INELIGIBLE"
+}
+export declare enum BonusQualityGateMode {
+    COMPONENT_ONLY = "COMPONENT_ONLY",
+    FULL_SCHEME_GATE = "FULL_SCHEME_GATE"
+}
+export declare enum BonusMissingMeasurementPolicy {
+    REJECT_IF_REQUIRED = "REJECT_IF_REQUIRED",
+    REQUIRE_ALL_MEASUREMENTS = "REQUIRE_ALL_MEASUREMENTS"
 }
 export declare enum SupportTicketCategory {
     COLLECTION_HARDWARE = "COLLECTION_HARDWARE",
@@ -463,6 +500,9 @@ export declare enum SupportTicketCategory {
     FEED_INVENTORY = "FEED_INVENTORY",
     ACCOUNT_ACCESS = "ACCOUNT_ACCESS",
     SYNC_OFFLINE = "SYNC_OFFLINE",
+    QUALITY_TESTING = "QUALITY_TESTING",
+    BONUS_INCENTIVES = "BONUS_INCENTIVES",
+    MOBILE_APP = "MOBILE_APP",
     GENERAL = "GENERAL"
 }
 export declare enum SupportTicketPriority {
@@ -475,9 +515,11 @@ export declare enum SupportTicketStatus {
     OPEN = "OPEN",
     ASSIGNED = "ASSIGNED",
     IN_PROGRESS = "IN_PROGRESS",
+    WAITING_FOR_CUSTOMER = "WAITING_FOR_CUSTOMER",
     AWAITING_CUSTOMER = "AWAITING_CUSTOMER",
     ESCALATED = "ESCALATED",
     RESOLVED = "RESOLVED",
+    REJECTED = "REJECTED",
     CLOSED = "CLOSED"
 }
 //# sourceMappingURL=enums.d.ts.map

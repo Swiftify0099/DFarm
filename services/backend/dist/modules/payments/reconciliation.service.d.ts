@@ -34,7 +34,7 @@ export declare class ReconciliationService {
     }>;
     resolveRecord(recordId: string, action: 'CONFIRMED_SETTLED' | 'FLAGGED_MISMATCH' | 'REJECTED_DUPLICATE' | 'MANUALLY_MATCHED' | 'DISMISSED', notes: string, auth: AuthContext, matchedPayoutId?: string | null, targetOrganizationId?: string | null): Promise<{
         recordId: string;
-        action: "CONFIRMED_SETTLED" | "FLAGGED_MISMATCH" | "REJECTED_DUPLICATE" | "MANUALLY_MATCHED" | "DISMISSED";
+        action: "REJECTED_DUPLICATE" | "CONFIRMED_SETTLED" | "FLAGGED_MISMATCH" | "MANUALLY_MATCHED" | "DISMISSED";
         notes: string;
         matchedPayoutId: any;
         resolvedBy: string;

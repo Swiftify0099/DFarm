@@ -384,6 +384,7 @@ export class PostgresDatabase {
       '014_feed_inventory_procurement_and_sales.sql',
       '020_automated_monthly_billing_and_settlements.sql',
       '021_customer_payouts_batches_and_reconciliation.sql',
+      '022_customer_notifications.sql',
       '027_kiosk_shift_sessions_and_sface128_seed.sql',
       '028_dairy_location_coordinates_and_address.sql',
       '029_dairy_admin_activation_tokens.sql',
@@ -419,6 +420,8 @@ export class PostgresDatabase {
       '067_advances_security_rpc_lockdown.sql',
       '068_retail_milk_sales_and_bulk_dispatch.sql',
       '069_unified_identity_and_personal_devices.sql',
+      '070_annual_bonus_and_incentives.sql',
+      '071_dairy_support_helpdesk.sql',
     ];
 
     const possibleDirs = [
@@ -449,6 +452,30 @@ export class PostgresDatabase {
           // pg-mem's query planner mistakenly picks partial unique indexes on `(person_id)` for queries
           // without `slot = 'PRIMARY'`, hiding SECONDARY rows; omit them in pg-mem while real PostgreSQL keeps 069 intact.
           clean = clean.replace(/CREATE\s+UNIQUE\s+INDEX[\s\S]*?;/gi, '');
+        }
+        if (file === '070_annual_bonus_and_incentives.sql') {
+          for (const ddl of [
+            'ALTER TABLE dairy_centers ADD CONSTRAINT uq_dairy_centers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE customers ADD CONSTRAINT uq_customers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE ledger_transactions ADD CONSTRAINT uq_ledger_transactions_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE annual_bonus_schemes ADD CONSTRAINT uq_bonus_schemes_org_id UNIQUE (organization_id, id);',
+          ]) {
+            try {
+              db.public.none(ddl);
+            } catch {}
+          }
+        }
+        if (file === '071_dairy_support_helpdesk.sql') {
+          for (const ddl of [
+            'ALTER TABLE dairy_centers ADD CONSTRAINT uq_dairy_centers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE customers ADD CONSTRAINT uq_customers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE dairy_support_tickets ADD CONSTRAINT uq_support_ticket_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE dairy_support_ticket_comments ADD CONSTRAINT uq_support_comment_org_id UNIQUE (organization_id, id);',
+          ]) {
+            try {
+              db.public.none(ddl);
+            } catch {}
+          }
         }
         clean = clean.replace(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION[\s\S]*?\$\$(?:[\s\S]*?LANGUAGE\s+[a-zA-Z0-9_]+)?\s*;/gi, '');
         clean = clean.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');
