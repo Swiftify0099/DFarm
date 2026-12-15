@@ -1,6 +1,7 @@
 import { DomainError, ForbiddenError } from '../../domain/errors/index.js';
 import { logger } from '../../shared/logger/index.js';
 import { tenantDbManager } from '../database/TenantDatabaseManager.js';
+import { ALLOWED_ADMIN_ROLES, resolveAuthoritativeRoleFromColumns, } from '../otp/DoveOtpService.js';
 /**
  * Shared authoritative identity and organization verification service.
  * Used by both `middleware/authenticate.ts` and `presentation/middleware/authenticate.ts`
@@ -35,9 +36,12 @@ export class AccountAuthorityService {
         if (userStatus !== 'ACTIVE') {
             throw new ForbiddenError(`Staff account status is ${staffRow.status || 'INACTIVE'}. Access denied.`, 'ACCOUNT_SUSPENDED');
         }
-        const resolvedRole = String(staffRow.user_role || staffRow.role || '').trim().toUpperCase();
+        const resolvedRole = resolveAuthoritativeRoleFromColumns(staffRow.user_role, staffRow.role);
         if (!resolvedRole) {
             throw new ForbiddenError('Staff account has no valid authoritative role.', 'ROLE_MISSING');
+        }
+        if (!ALLOWED_ADMIN_ROLES.has(resolvedRole) && resolvedRole !== 'BRANCH_MANAGER') {
+            throw new ForbiddenError(`Account role '${resolvedRole}' is not authorized for staff access.`, 'ROLE_UNAUTHORIZED');
         }
         const isPlatformStaff = resolvedRole === 'SUPER_ADMIN' || resolvedRole === 'PLATFORM_OPERATOR';
         const dbOrgId = staffRow.organization_id ? String(staffRow.organization_id) : undefined;

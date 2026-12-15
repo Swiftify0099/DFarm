@@ -391,6 +391,7 @@ export class PostgresDatabase {
             '063_retail_milk_sales_and_bulk_dispatch.sql',
             '064_annual_bonus_and_incentives.sql',
             '065_dairy_support_helpdesk_and_bill_reversals.sql',
+            '066_advances_sp_sync_and_bill_reversal_hardening.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

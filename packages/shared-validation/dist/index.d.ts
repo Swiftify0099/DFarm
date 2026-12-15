@@ -2862,6 +2862,7 @@ export declare const AdvanceRequestSchema: z.ZodObject<{
 export declare const AdvanceApproveSchema: z.ZodObject<{
     approvedAmount: z.ZodOptional<z.ZodNumber>;
     approvalNotes: z.ZodOptional<z.ZodString>;
+    makerCheckerOverrideReason: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     disburseImmediately: z.ZodDefault<z.ZodOptional<z.ZodBoolean>>;
     disbursementChannel: z.ZodDefault<z.ZodOptional<z.ZodEnum<["CASH", "BANK_TRANSFER", "UPI", "CHEQUE"]>>>;
     disbursementReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
@@ -2872,11 +2873,13 @@ export declare const AdvanceApproveSchema: z.ZodObject<{
     idempotencyKey?: string | undefined;
     approvedAmount?: number | undefined;
     approvalNotes?: string | undefined;
+    makerCheckerOverrideReason?: string | null | undefined;
     disbursementReference?: string | null | undefined;
 }, {
     idempotencyKey?: string | undefined;
     approvedAmount?: number | undefined;
     approvalNotes?: string | undefined;
+    makerCheckerOverrideReason?: string | null | undefined;
     disburseImmediately?: boolean | undefined;
     disbursementChannel?: "CASH" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | undefined;
     disbursementReference?: string | null | undefined;
@@ -2925,6 +2928,16 @@ export declare const AdvanceRecoverSchema: z.ZodObject<{
     referenceNumber?: string | null | undefined;
     recoveryMode?: "BILL_DEDUCTION" | "MANUAL_CASH" | "MANUAL_ONLINE" | "LEDGER_OFFSET" | undefined;
     referenceBillId?: string | null | undefined;
+}>;
+export declare const AdvanceRecoveryReverseSchema: z.ZodObject<{
+    reversalReason: z.ZodString;
+    idempotencyKey: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    reversalReason: string;
+    idempotencyKey?: string | undefined;
+}, {
+    reversalReason: string;
+    idempotencyKey?: string | undefined;
 }>;
 export declare const RetailMilkSaleCreateSchema: z.ZodObject<{
     idempotencyKey: z.ZodString;

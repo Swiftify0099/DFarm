@@ -19,9 +19,11 @@ export interface CustomerAdvanceDetailDTO {
     reason: string;
     status: AdvanceStatus;
     requestedBy?: string | null;
+    requestedCustomerId?: string | null;
     requestedAt?: string | null;
     approvedBy?: string | null;
     approvedAt?: string | null;
+    makerCheckerOverrideReason?: string | null;
     rejectedBy?: string | null;
     rejectedAt?: string | null;
     rejectionReason?: string | null;
@@ -29,9 +31,13 @@ export interface CustomerAdvanceDetailDTO {
     disbursedAt?: string | null;
     disbursementChannel?: string | null;
     disbursementReference?: string | null;
+    disbursementReceiptNumber?: string | null;
     ledgerTransactionId?: string | null;
     currentLedgerBalance?: number;
     idempotencyKey?: string | null;
+    writtenOffBy?: string | null;
+    writtenOffAt?: string | null;
+    writeOffReason?: string | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -49,6 +55,13 @@ export interface AdvanceRecoveryRecordDTO {
     recoveredBy?: string | null;
     recoveredAt: string;
     notes?: string | null;
+    status?: 'POSTED' | 'REVERSED';
+    reversedAt?: string | null;
+    reversedBy?: string | null;
+    reversalReason?: string | null;
+    reversalIdempotencyKey?: string | null;
+    reversalLedgerTransactionId?: string | null;
+    reversalCashLedgerEntryId?: string | null;
 }
 export interface RetailMilkSaleDTO {
     id: string;

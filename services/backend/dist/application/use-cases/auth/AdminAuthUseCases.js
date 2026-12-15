@@ -1,13 +1,12 @@
-import { DomainValidationError, UnauthorizedError } from '../../../domain/errors/index.js';
+import { DomainValidationError, ForbiddenError, UnauthorizedError } from '../../../domain/errors/index.js';
 import { PhoneNumber } from '../../../domain/value-objects/index.js';
-import { ALLOWED_ADMIN_ROLES, PLATFORM_ADMIN_ROLES } from '../../../infrastructure/otp/DoveOtpService.js';
+import { isRoleAllowedForAdminScope, PLATFORM_ADMIN_ROLES, resolveAuthoritativeRoleFromColumns, } from '../../../infrastructure/otp/DoveOtpService.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { logger } from '../../../shared/logger/index.js';
 import { permissionService } from '../../services/PermissionService.js';
 import { amcEntitlementService } from '../../services/AmcEntitlementService.js';
 import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
-import { normalizeRoleKey } from '@dfarm/shared-types';
-export async function resolveActiveAdminByPhone(e164Phone) {
+export async function resolveActiveAdminByPhone(e164Phone, authScope = 'ANY_ADMIN') {
     const clean10 = e164Phone.replace(/\D/g, '').slice(-10);
     if (clean10.length !== 10) {
         throw new UnauthorizedError('This mobile number is not authorized for Admin access.');
@@ -57,14 +56,19 @@ export async function resolveActiveAdminByPhone(e164Phone) {
     if (String(row.user_status || '').toUpperCase() !== 'ACTIVE') {
         throw new UnauthorizedError('Administrator account is suspended or inactive.');
     }
-    const roleCandidates = [row.secondary_role, row.base_role]
-        .filter((r) => typeof r === 'string' && r.trim().length > 0)
-        .map((r) => r.trim().toUpperCase());
-    const rawMatchedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
-    if (!rawMatchedRole) {
+    const resolvedRole = resolveAuthoritativeRoleFromColumns(row.secondary_role, row.base_role);
+    if (!resolvedRole) {
         throw new UnauthorizedError('This account is not authorized for Administrator access.');
     }
-    const resolvedRole = normalizeRoleKey(rawMatchedRole) || rawMatchedRole;
+    if (authScope === 'DAIRY_ADMIN' && PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+        throw new ForbiddenError('Super Admin and Platform Operator accounts are not authorized for Dairy Admin authentication. Use the dedicated Super Admin portal.', 'PORTAL_ROLE_FORBIDDEN');
+    }
+    if (authScope === 'PLATFORM_ADMIN' && !PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+        throw new ForbiddenError('Only Super Admin or Platform Operator accounts are authorized for Super Admin authentication.', 'PORTAL_ROLE_FORBIDDEN');
+    }
+    if (!isRoleAllowedForAdminScope(resolvedRole, authScope)) {
+        throw new UnauthorizedError('This account is not authorized for Administrator access.');
+    }
     const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(resolvedRole);
     if (!isPlatformStaff) {
         if (!row.organization_id || !row.org_name || !row.org_code) {
@@ -88,32 +92,36 @@ export async function resolveActiveAdminByPhone(e164Phone) {
 }
 export class RequestAdminOtpUseCase {
     otpService;
-    constructor(otpService) {
+    defaultAuthScope;
+    constructor(otpService, defaultAuthScope = 'ANY_ADMIN') {
         this.otpService = otpService;
+        this.defaultAuthScope = defaultAuthScope;
     }
-    async execute(rawPhone, ipAddress) {
+    async execute(rawPhone, ipAddress, authScope = this.defaultAuthScope) {
         const phone = new PhoneNumber(rawPhone);
-        await resolveActiveAdminByPhone(phone.e164);
-        return this.otpService.sendOtp(phone.e164, 'ADMIN_LOGIN', ipAddress);
+        await resolveActiveAdminByPhone(phone.e164, authScope);
+        return this.otpService.sendOtp(phone.e164, 'ADMIN_LOGIN', ipAddress, { authScope });
     }
 }
 export class VerifyAdminOtpUseCase {
     otpService;
     tokenService;
-    constructor(otpService, tokenService) {
+    defaultAuthScope;
+    constructor(otpService, tokenService, defaultAuthScope = 'ANY_ADMIN') {
         this.otpService = otpService;
         this.tokenService = tokenService;
+        this.defaultAuthScope = defaultAuthScope;
     }
-    async execute(rawPhone, otp) {
+    async execute(rawPhone, otp, authScope = this.defaultAuthScope) {
         const phone = new PhoneNumber(rawPhone);
         // Pre-verify active administrator record exists before validating OTP
-        await resolveActiveAdminByPhone(phone.e164);
+        await resolveActiveAdminByPhone(phone.e164, authScope);
         const isValid = await this.otpService.verifyOtp(phone.e164, otp, 'ADMIN_LOGIN');
         if (!isValid) {
             throw new DomainValidationError('Invalid or expired Admin OTP.');
         }
         // Re-verify persisted DB record atomically after OTP verification
-        const admin = await resolveActiveAdminByPhone(phone.e164);
+        const admin = await resolveActiveAdminByPhone(phone.e164, authScope);
         const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(admin.role);
         const dairyId = admin.organizationId || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : '');
         const dairyName = admin.orgName || (isPlatformStaff ? 'DFarm Platform Federation' : '');

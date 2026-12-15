@@ -4,12 +4,46 @@ import { GetCustomerBillsUseCase } from '../../application/use-cases/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
-import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
+import { getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
 const router = Router();
 const getBillsUseCase = new GetCustomerBillsUseCase();
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function resolveBillOrgId(req, res, options = {}) {
+    const actorRole = String(req.user?.role || '').trim().toUpperCase();
+    if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+        res.status(403).json({
+            success: false,
+            error: 'Platform roles cannot access dairy operational bills.',
+        });
+        return { resolved: false };
+    }
+    const explicitOrg = req.headers['x-dairy-tenant-id'] ||
+        req.headers['x-dairy-id'] ||
+        req.query['organizationId'] ||
+        (options.includeBody ? req.body?.organizationId : undefined);
+    if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId) {
+        res.status(403).json({ success: false, error: 'Cross-dairy bills access blocked.' });
+        return { resolved: false };
+    }
+    const organizationId = req.user?.organizationId;
+    if (organizationId && tenantDbManager.isPlatformFederationDairy(organizationId)) {
+        res.status(403).json({
+            success: false,
+            error: 'Operational bills are strictly isolated to individual dairy tenant databases.',
+        });
+        return { resolved: false };
+    }
+    if (options.requireOrg && !organizationId) {
+        res.status(400).json({
+            success: false,
+            error: 'Dairy organizationId context is required.',
+        });
+        return { resolved: false };
+    }
+    return { resolved: true, organizationId };
+}
 router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:read', 'billing:manage'), async (req, res, next) => {
     try {
         let customerId = req.query['customerId'];
@@ -23,21 +57,10 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
             }
             customerId = req.user.userId;
         }
-        const explicitOrg = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'] || req.query['organizationId'];
-        if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy bills access blocked.' });
+        const orgCheck = resolveBillOrgId(req, res);
+        if (!orgCheck.resolved)
             return;
-        }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (explicitOrg || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (organizationId && tenantDbManager.isPlatformFederationDairy(organizationId)) {
-            res.status(403).json({
-                success: false,
-                error: 'Operational bills are strictly isolated to individual dairy tenant databases.',
-            });
-            return;
-        }
+        const organizationId = orgCheck.organizationId;
         if (customerId) {
             const limit = req.query['limit'] ? Number(req.query['limit']) : 12;
             const data = await getBillsUseCase.execute(customerId, limit, organizationId);
@@ -159,18 +182,10 @@ router.get('/', authenticate, authorizePermission('bills:view_own', 'billing:rea
 router.get('/:billId', authenticate, authorizePermission('bills:view_own', 'billing:read', 'billing:manage'), async (req, res, next) => {
     try {
         const billId = req.params['billId'];
-        const explicitOrg = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'] || req.query['organizationId'];
-        if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy bills access blocked.' });
+        const orgCheck = resolveBillOrgId(req, res, { requireOrg: true });
+        if (!orgCheck.resolved || !orgCheck.organizationId)
             return;
-        }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (explicitOrg || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
-            res.status(403).json({ success: false, error: 'Operational bills require an isolated dairy tenant.' });
-            return;
-        }
+        const organizationId = orgCheck.organizationId;
         const client = await getStrictPaymentTenantDb(organizationId);
         const billRes = await client.query(`SELECT mb.*, bp.period_name, bp.start_date, bp.end_date, c.farmer_code, c.full_name
        FROM monthly_bills mb
@@ -244,18 +259,10 @@ router.get('/:billId', authenticate, authorizePermission('bills:view_own', 'bill
 router.get('/:billId/pdf', authenticate, authorizePermission('bills:view_own', 'billing:read', 'billing:manage'), async (req, res, next) => {
     try {
         const billId = req.params['billId'];
-        const explicitOrg = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'] || req.query['organizationId'];
-        if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy bill PDF access blocked.' });
+        const orgCheck = resolveBillOrgId(req, res, { requireOrg: true });
+        if (!orgCheck.resolved || !orgCheck.organizationId)
             return;
-        }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (explicitOrg || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
-            res.status(403).json({ success: false, error: 'Operational bill PDFs require an isolated dairy tenant.' });
-            return;
-        }
+        const organizationId = orgCheck.organizationId;
         const client = await getStrictPaymentTenantDb(organizationId);
         const billRes = await client.query(`SELECT mb.*, bp.period_name, bp.start_date, bp.end_date, bp.cycle_type,
               c.farmer_code, c.full_name, c.normalized_mobile_number AS phone_number,
@@ -345,18 +352,21 @@ router.post('/:billId/cancel', authenticate, authorizePermission('billing:manage
             res.status(400).json({ success: false, error: 'Cancellation reason (min 3 characters) is mandatory.' });
             return;
         }
-        const explicitOrg = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'] || req.body?.organizationId;
-        if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy bill cancellation blocked.' });
+        const orgCheck = resolveBillOrgId(req, res, { requireOrg: true, includeBody: true });
+        if (!orgCheck.resolved || !orgCheck.organizationId)
+            return;
+        const organizationId = orgCheck.organizationId;
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authenticated operator context required.' });
             return;
         }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (explicitOrg || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId || !req.user?.userId) {
-            res.status(400).json({ success: false, error: 'Dairy organization and operator context required.' });
-            return;
-        }
+        const cancelActor = {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        };
         const client = await getStrictPaymentTenantDb(organizationId);
         const outcome = await client.withTransaction(async (tx) => {
             const bRes = await tx.query(`SELECT * FROM monthly_bills WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [billId, organizationId]);
@@ -365,7 +375,8 @@ router.post('/:billId/cancel', authenticate, authorizePermission('billing:manage
             }
             const bill = bRes.rows[0];
             if (bill.bill_status === 'CANCELLED') {
-                return { ok: true, alreadyCancelled: true, bill };
+                const advanceReversal = await advanceService.reverseBillAdvanceRecoveriesInTransaction(tx, organizationId, billId, cancelActor, reason, typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined);
+                return { ok: true, alreadyCancelled: true, bill, advanceReversal };
             }
             if (Number(bill.amount_paid || 0) > 0) {
                 return {
@@ -383,6 +394,7 @@ router.post('/:billId/cancel', authenticate, authorizePermission('billing:manage
              updated_at = NOW()
          WHERE id = $3
          RETURNING *;`, [req.user.userId, reason, billId]);
+            const advanceReversal = await advanceService.reverseBillAdvanceRecoveriesInTransaction(tx, organizationId, billId, cancelActor, reason, typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined);
             await tx.query(`INSERT INTO audit_logs (
           organization_id, center_id, user_id, action, entity_type, entity_id, new_values
         ) VALUES ($1, $2, $3, 'MONTHLY_BILL_CANCELLED', 'MONTHLY_BILL', $4, $5::jsonb);`, [
@@ -390,15 +402,25 @@ router.post('/:billId/cancel', authenticate, authorizePermission('billing:manage
                 bill.center_id,
                 req.user.userId,
                 billId,
-                JSON.stringify({ billNumber: bill.bill_number, reason, previousNetPayable: Number(bill.net_payable_amount || 0) }),
+                JSON.stringify({
+                    billNumber: bill.bill_number,
+                    reason,
+                    previousNetPayable: Number(bill.net_payable_amount || 0),
+                    advanceReversal,
+                }),
             ]);
-            return { ok: true, alreadyCancelled: false, bill: upd.rows[0] };
+            return { ok: true, alreadyCancelled: false, bill: upd.rows[0], advanceReversal };
         });
         if (!outcome.ok) {
             res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
             return;
         }
-        res.json({ success: true, message: `Bill ${outcome.bill.bill_number} cancelled with audit entry.`, data: outcome.bill });
+        res.json({
+            success: true,
+            message: `Bill ${outcome.bill.bill_number} cancelled with audit entry.`,
+            data: outcome.bill,
+            advanceReversal: outcome.advanceReversal,
+        });
     }
     catch (err) {
         next(err);
@@ -407,23 +429,16 @@ router.post('/:billId/cancel', authenticate, authorizePermission('billing:manage
 router.post('/generate', authenticate, authorizePermission('billing:manage'), async (req, res, next) => {
     try {
         const { customerId, periodStart, periodEnd, cycleName: _cycleName, cycleType: _cycleType, applyAdvanceRecovery, advanceRecoveryAmount, } = req.body;
-        const explicitOrg = req.headers['x-dairy-tenant-id'] || req.headers['x-dairy-id'] || req.body.organizationId || req.query?.['organizationId'];
-        if (explicitOrg && req.user?.organizationId && explicitOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
-            res.status(403).json({ success: false, error: 'Cross-dairy bill generation blocked.' });
+        const orgCheck = resolveBillOrgId(req, res, { requireOrg: true, includeBody: true });
+        if (!orgCheck.resolved || !orgCheck.organizationId)
             return;
-        }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (explicitOrg || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!customerId || !organizationId) {
+        const organizationId = orgCheck.organizationId;
+        if (!customerId) {
             res.status(400).json({ success: false, error: 'customerId and organizationId are required' });
             return;
         }
-        if (tenantDbManager.isPlatformFederationDairy(organizationId)) {
-            res.status(403).json({
-                success: false,
-                error: 'Bill generation is strictly isolated to individual dairy tenant databases.',
-            });
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authenticated operator context required.' });
             return;
         }
         const effectiveStart = typeof periodStart === 'string' && periodStart.trim() ? periodStart.trim() : '2026-01-01';
@@ -438,7 +453,6 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
         const tenantDb = await getStrictPaymentTenantDb(organizationId);
         const billNumber = `BILL-${Date.now().toString().slice(-6)}`;
         const outcome = await tenantDb.withTransaction(async (tx) => {
-            await ensureAuthorizedSuperAdminInTenantDb(tx, organizationId, req.user);
             // Resolve and lock customer inside tenant DB
             const custRes = await tx.query(`SELECT id, organization_id, primary_center_id, farmer_code, full_name
          FROM customers
@@ -610,8 +624,11 @@ router.post('/generate', authenticate, authorizePermission('billing:manage'), as
                     const recoverAmt = Math.min(budget, Number(adv.outstanding_amount || 0));
                     if (recoverAmt > 0) {
                         await advanceService.recoverAdvanceInTransaction(tx, organizationId, adv.id, {
-                            userId: req.user?.userId || '00000000-0000-0000-0000-000000000011',
-                            role: req.user?.role || 'DAIRY_ADMIN',
+                            userId: req.user.userId,
+                            role: req.user.role,
+                            actorType: req.user.actorType,
+                            centerId: req.user.centerId,
+                            centerIds: req.user.centerIds,
                         }, {
                             amount: recoverAmt,
                             recoveryMode: 'BILL_DEDUCTION',

@@ -82,6 +82,7 @@ export const MIGRATION_MANIFEST: MigrationManifestEntry[] = [
   { version: '063', filename: '063_retail_milk_sales_and_bulk_dispatch.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Retail milk POS sales & returns, bulk plant/union dispatch & settlements, and dairy cash/bank book' },
   { version: '064', filename: '064_annual_bonus_and_incentives.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Annual bonus schemes, farmer allocation engine, maker-checker approval, and audit logs' },
   { version: '065', filename: '065_dairy_support_helpdesk_and_bill_reversals.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Tenant-scoped dairy support tickets, SLAs, FAQ/KB, and non-destructive monthly bill cancellation/reversal audit trail' },
+  { version: '066', filename: '066_advances_sp_sync_and_bill_reversal_hardening.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Customer advances schema/SP synchronization, Tier B numeric(12,2) ledger alignment, composite org FKs, RLS parity, and bill/manual recovery reversals' },
 ];
 
 export const MIGRATION_FILES: string[] = MIGRATION_MANIFEST

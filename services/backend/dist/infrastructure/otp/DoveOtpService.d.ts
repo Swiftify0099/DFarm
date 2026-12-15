@@ -1,7 +1,15 @@
 import { IOtpService } from '../../application/ports/index.js';
 import { DoveSmsService } from '../sms/DoveSmsService.js';
-export declare const ALLOWED_ADMIN_ROLES: Set<string>;
+export type AdminAuthScope = 'DAIRY_ADMIN' | 'PLATFORM_ADMIN' | 'ANY_ADMIN';
+export declare const DAIRY_ADMIN_STAFF_ROLES: Set<string>;
 export declare const PLATFORM_ADMIN_ROLES: Set<string>;
+export declare const ALLOWED_ADMIN_ROLES: Set<string>;
+/**
+ * Resolves the single authoritative role from (user_role, role) columns so a non-dairy
+ * or forbidden primary `user_role` cannot fall back to a stale `role` column.
+ */
+export declare function resolveAuthoritativeRoleFromColumns(secondaryRole?: unknown, baseRole?: unknown): string | null;
+export declare function isRoleAllowedForAdminScope(role: string | null | undefined, authScope?: AdminAuthScope): boolean;
 export interface OtpChallengeRecord {
     id: string;
     phone: string;
@@ -15,6 +23,7 @@ export interface OtpChallengeRecord {
 }
 export interface SendOtpOptions {
     verifiedInvitationId?: string;
+    authScope?: AdminAuthScope;
 }
 export declare class DoveOtpService implements IOtpService {
     private readonly smsService;
@@ -42,7 +51,7 @@ export declare class DoveOtpService implements IOtpService {
      * Authoritatively verifies if a phone belongs to an active administrator in the persisted database.
      * Fails closed with 503 on database outage and returns false for unauthorized/inactive accounts.
      */
-    ensureAdminWhitelisted(phone: string): Promise<boolean>;
+    ensureAdminWhitelisted(phone: string, authScope?: AdminAuthScope): Promise<boolean>;
     /**
      * Dispatches a real OTP via Dove SMS Gateway with cryptographic generation,
      * atomic durable PostgreSQL cooldown + challenge storage prior to dispatch,

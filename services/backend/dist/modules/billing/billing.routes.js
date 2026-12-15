@@ -4,6 +4,7 @@ import { BillingScheduler } from './billing.scheduler.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole, requireCustomerOwnership } from '../../middleware/authorize.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
+import { ForbiddenError } from '../../shared/errors/app-error.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { UserRole } from '@dfarm/shared-types';
 import { CreateBillingPeriodSchema, GenerateBillsSchema, AdjustBillSchema, SubmitReviewSchema, ApproveBillSchema, FinalizeBillSchema, ListBillingPeriodsQuerySchema, BillingSchedulerRunSchema, } from '@dfarm/shared-validation';
@@ -11,17 +12,23 @@ export const billingRouter = Router();
 billingRouter.use(authenticate);
 function resolveScopedAuth(req) {
     const auth = req.auth;
+    const explicitOrgRaw = req.headers['x-dairy-tenant-id'] ||
+        req.headers['x-dairy-id'] ||
+        req.headers['x-organization-id'] ||
+        req.query['organizationId'] ||
+        req.body?.organizationId;
+    const explicitOrg = typeof explicitOrgRaw === 'string' ? explicitOrgRaw.trim() : '';
     if (auth.role === UserRole.SUPER_ADMIN) {
-        const explicitOrg = req.headers['x-dairy-tenant-id'] ||
-            req.headers['x-dairy-id'] ||
-            req.query['organizationId'] ||
-            req.body?.organizationId;
-        if (explicitOrg && explicitOrg.trim()) {
-            return { ...auth, organizationId: explicitOrg.trim() };
+        if (explicitOrg) {
+            return { ...auth, organizationId: explicitOrg };
         }
         if (auth.organizationId && tenantDbManager.isPlatformFederationDairy(auth.organizationId)) {
             return { ...auth, organizationId: '' };
         }
+        return auth;
+    }
+    if (explicitOrg && explicitOrg.toLowerCase() !== String(auth.organizationId || '').trim().toLowerCase()) {
+        throw new ForbiddenError('Cross-tenant billing access is strictly prohibited', 'CROSS_TENANT_ACCESS_DENIED');
     }
     return auth;
 }

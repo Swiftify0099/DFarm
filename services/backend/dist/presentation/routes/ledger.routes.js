@@ -6,7 +6,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
-import { AdvanceApproveSchema, AdvanceDisburseSchema, AdvanceRecoverSchema, AdvanceRejectSchema, AdvanceRequestSchema, } from '@dfarm/shared-validation';
+import { AdvanceApproveSchema, AdvanceDisburseSchema, AdvanceRecoverSchema, AdvanceRecoveryReverseSchema, AdvanceRejectSchema, AdvanceRequestSchema, } from '@dfarm/shared-validation';
 const router = Router();
 const ledgerRepo = new PostgresLedgerRepository();
 const getKhataSummary = new GetCustomerKhataSummaryUseCase(ledgerRepo);
@@ -254,21 +254,24 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
     }
 });
 function resolveAdvanceOrgId(req, res) {
+    const actorRole = String(req.user?.role || '').trim().toUpperCase();
+    if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+        res.status(403).json({
+            success: false,
+            error: 'Platform roles cannot access dairy operational advance workflows.',
+        });
+        return undefined;
+    }
     const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
         req.headers['x-dairy-id'] ||
         req.headers['x-organization-id'] ||
         req.query['organizationId'] ||
         req.body?.organizationId;
-    if (requestedOrgId &&
-        req.user?.organizationId &&
-        requestedOrgId !== req.user.organizationId &&
-        req.user?.role !== 'SUPER_ADMIN') {
+    if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
         res.status(403).json({ success: false, error: 'Cross-dairy advance access blocked.' });
         return undefined;
     }
-    const orgId = req.user?.role === 'SUPER_ADMIN'
-        ? requestedOrgId || req.user?.organizationId
-        : req.user?.organizationId;
+    const orgId = req.user?.organizationId;
     if (!orgId) {
         res.status(400).json({ success: false, error: 'Dairy organizationId context is required.' });
         return undefined;
@@ -279,13 +282,24 @@ function resolveAdvanceOrgId(req, res) {
     }
     return orgId;
 }
+function resolveAdvanceCenterScope(req) {
+    const actorRole = String(req.user?.role || '').trim().toUpperCase();
+    if (['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT'].includes(actorRole)) {
+        return undefined;
+    }
+    const centers = new Set(req.user?.centerIds || []);
+    if (req.user?.centerId)
+        centers.add(req.user.centerId);
+    return centers.size > 0 ? Array.from(centers) : undefined;
+}
 router.get('/advances', authenticate, authorizePermission('advances:read', 'ledger:read', 'billing:read'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
             return;
+        const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
         let customerId = req.query['customerId'];
-        if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+        if (isFarmer) {
             const selfId = req.user.userId;
             if (customerId && customerId !== selfId && customerId !== req.user.globalCustomerId) {
                 res.status(403).json({ success: false, error: 'Farmers can only view their own advances.' });
@@ -296,6 +310,7 @@ router.get('/advances', authenticate, authorizePermission('advances:read', 'ledg
         const data = await advanceService.listAdvances(organizationId, {
             customerId,
             centerId: req.query['centerId'],
+            allowedCenterIds: isFarmer ? undefined : resolveAdvanceCenterScope(req),
             status: req.query['status'],
             search: req.query['search'],
             limit: req.query['limit'] ? Number(req.query['limit']) : 100,
@@ -315,7 +330,7 @@ router.get('/advances/report', authenticate, authorizePermission('advances:read'
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
             return;
-        const report = await advanceService.getOutstandingReport(organizationId, req.query['centerId'] || null);
+        const report = await advanceService.getOutstandingReport(organizationId, req.query['centerId'] || null, resolveAdvanceCenterScope(req));
         res.json({ success: true, data: report });
     }
     catch (err) {
@@ -328,17 +343,15 @@ router.get('/advances/:advanceId', authenticate, authorizePermission('advances:r
         if (!organizationId)
             return;
         const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
-        const restrictId = isFarmer
-            ? req.user?.userId
-            : undefined;
-        const detail = await advanceService.getAdvanceDetail(organizationId, String(req.params['advanceId']), restrictId);
+        const restrictId = isFarmer ? req.user?.userId : undefined;
+        const detail = await advanceService.getAdvanceDetail(organizationId, String(req.params['advanceId']), restrictId, isFarmer ? undefined : resolveAdvanceCenterScope(req));
         res.json({ success: true, data: detail });
     }
     catch (err) {
         next(err);
     }
 });
-router.post('/advances/request', authenticate, authorizePermission('advances:request', 'advances:disburse', 'billing:manage'), async (req, res, next) => {
+router.post('/advances/request', authenticate, authorizePermission('advances:request'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
@@ -365,6 +378,7 @@ router.post('/advances/request', authenticate, authorizePermission('advances:req
             actorType: req.user.actorType,
             fullName: req.user.fullName,
             centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
         }, parsed.data);
         res.status(201).json({ success: true, data: created });
     }
@@ -372,7 +386,7 @@ router.post('/advances/request', authenticate, authorizePermission('advances:req
         next(err);
     }
 });
-router.post('/advances/:advanceId/approve', authenticate, authorizePermission('advances:approve', 'billing:manage'), async (req, res, next) => {
+router.post('/advances/:advanceId/approve', authenticate, authorizePermission('advances:approve'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
@@ -391,6 +405,7 @@ router.post('/advances/:advanceId/approve', authenticate, authorizePermission('a
             actorType: req.user.actorType,
             fullName: req.user.fullName,
             centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
         }, parsed.data);
         res.json({ success: true, data: updated });
     }
@@ -398,7 +413,7 @@ router.post('/advances/:advanceId/approve', authenticate, authorizePermission('a
         next(err);
     }
 });
-router.post('/advances/:advanceId/reject', authenticate, authorizePermission('advances:approve', 'billing:manage'), async (req, res, next) => {
+router.post('/advances/:advanceId/reject', authenticate, authorizePermission('advances:approve'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
@@ -415,6 +430,8 @@ router.post('/advances/:advanceId/reject', authenticate, authorizePermission('ad
             userId: req.user.userId,
             role: req.user.role,
             actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
         }, parsed.data.rejectionReason);
         res.json({ success: true, data: updated });
     }
@@ -422,7 +439,7 @@ router.post('/advances/:advanceId/reject', authenticate, authorizePermission('ad
         next(err);
     }
 });
-router.post('/advances/:advanceId/disburse', authenticate, authorizePermission('advances:disburse', 'payouts:approve', 'billing:manage'), async (req, res, next) => {
+router.post('/advances/:advanceId/disburse', authenticate, authorizePermission('advances:disburse'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
@@ -440,6 +457,8 @@ router.post('/advances/:advanceId/disburse', authenticate, authorizePermission('
             role: req.user.role,
             actorType: req.user.actorType,
             fullName: req.user.fullName,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
         }, parsed.data);
         res.json({ success: true, data: updated });
     }
@@ -447,7 +466,7 @@ router.post('/advances/:advanceId/disburse', authenticate, authorizePermission('
         next(err);
     }
 });
-router.post('/advances/:advanceId/recover', authenticate, authorizePermission('advances:recover', 'advances:disburse', 'billing:manage'), async (req, res, next) => {
+router.post('/advances/:advanceId/recover', authenticate, authorizePermission('advances:recover', 'advances:disburse'), async (req, res, next) => {
     try {
         const organizationId = resolveAdvanceOrgId(req, res);
         if (!organizationId)
@@ -464,12 +483,47 @@ router.post('/advances/:advanceId/recover', authenticate, authorizePermission('a
             userId: req.user.userId,
             role: req.user.role,
             actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
         }, parsed.data);
         res.json({
             success: true,
             isIdempotentReplay: result.isReplay,
             data: result.advance,
             recovery: result.recovery,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/recoveries/:recoveryId/reverse', authenticate, authorizePermission('advances:recover', 'advances:disburse'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceRecoveryReverseSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const result = await advanceService.reverseManualAdvanceRecovery(organizationId, String(req.params['recoveryId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.json({
+            success: true,
+            isIdempotentReplay: result.isIdempotentReplay,
+            data: result.advance,
+            recovery: result.recovery,
+            reversalLedgerTransactionId: result.reversalLedgerTransactionId,
+            reversalCashLedgerEntryId: result.reversalCashLedgerEntryId,
         });
     }
     catch (err) {

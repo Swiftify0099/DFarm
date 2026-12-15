@@ -1188,6 +1188,13 @@ export const AdvanceRequestSchema = z.object({
 export const AdvanceApproveSchema = z.object({
   approvedAmount: z.number().positive().max(1000000).optional(),
   approvalNotes: z.string().trim().max(500).optional(),
+  makerCheckerOverrideReason: z
+    .string()
+    .trim()
+    .min(5, 'Maker-checker override reason must be at least 5 characters')
+    .max(500)
+    .optional()
+    .nullable(),
   disburseImmediately: z.boolean().optional().default(false),
   disbursementChannel: z.enum(['CASH', 'BANK_TRANSFER', 'UPI', 'CHEQUE']).optional().default('CASH'),
   disbursementReference: z.string().trim().max(120).optional().nullable(),
@@ -1212,6 +1219,11 @@ export const AdvanceRecoverSchema = z.object({
   referenceNumber: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   idempotencyKey: z.string().trim().min(4).max(128),
+});
+
+export const AdvanceRecoveryReverseSchema = z.object({
+  reversalReason: z.string().trim().min(3, 'Reversal reason must be at least 3 characters').max(500),
+  idempotencyKey: z.string().trim().min(4).max(128).optional(),
 });
 
 export const RetailMilkSaleCreateSchema = z.object({

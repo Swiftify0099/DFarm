@@ -5,14 +5,15 @@ import { config } from '../../config/env.js';
 import { logger } from '../../shared/logger/index.js';
 import { doveSmsService, DoveSmsService } from '../sms/DoveSmsService.js';
 import { generateCryptographicOtp, hashOtp, timingSafeOtpEqual } from '../../shared/utils/crypto.js';
+import { normalizeRoleKey } from '@dfarm/shared-types';
 import { db } from '../database/PostgresPool.js';
 
-export const ALLOWED_ADMIN_ROLES = new Set([
-  'SUPER_ADMIN',
-  'PLATFORM_OPERATOR',
+export type AdminAuthScope = 'DAIRY_ADMIN' | 'PLATFORM_ADMIN' | 'ANY_ADMIN';
+
+export const DAIRY_ADMIN_STAFF_ROLES = new Set([
   'PRIMARY_DAIRY_ADMIN',
-  'DAIRY_ADMIN',
   'DAIRY_OWNER',
+  'DAIRY_ADMIN',
   'CENTER_MANAGER',
   'SUPERVISOR',
   'SHIFT_SUPERVISOR',
@@ -23,6 +24,42 @@ export const ALLOWED_ADMIN_ROLES = new Set([
 ]);
 
 export const PLATFORM_ADMIN_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
+
+export const ALLOWED_ADMIN_ROLES = new Set([
+  ...DAIRY_ADMIN_STAFF_ROLES,
+  ...PLATFORM_ADMIN_ROLES,
+]);
+
+/**
+ * Resolves the single authoritative role from (user_role, role) columns so a non-dairy
+ * or forbidden primary `user_role` cannot fall back to a stale `role` column.
+ */
+export function resolveAuthoritativeRoleFromColumns(
+  secondaryRole?: unknown,
+  baseRole?: unknown
+): string | null {
+  const candidates = [secondaryRole, baseRole]
+    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    .map((r) => r.trim().toUpperCase());
+  if (candidates.length === 0) return null;
+  const primary = candidates[0]!;
+  return normalizeRoleKey(primary) || primary;
+}
+
+export function isRoleAllowedForAdminScope(
+  role: string | null | undefined,
+  authScope: AdminAuthScope = 'ANY_ADMIN'
+): boolean {
+  if (!role) return false;
+  const upper = role.trim().toUpperCase();
+  if (authScope === 'DAIRY_ADMIN') {
+    return DAIRY_ADMIN_STAFF_ROLES.has(upper) && !PLATFORM_ADMIN_ROLES.has(upper);
+  }
+  if (authScope === 'PLATFORM_ADMIN') {
+    return PLATFORM_ADMIN_ROLES.has(upper);
+  }
+  return ALLOWED_ADMIN_ROLES.has(upper);
+}
 
 export interface OtpChallengeRecord {
   id: string;
@@ -38,6 +75,7 @@ export interface OtpChallengeRecord {
 
 export interface SendOtpOptions {
   verifiedInvitationId?: string;
+  authScope?: AdminAuthScope;
 }
 
 export class DoveOtpService implements IOtpService {
@@ -134,7 +172,10 @@ export class DoveOtpService implements IOtpService {
    * Authoritatively verifies if a phone belongs to an active administrator in the persisted database.
    * Fails closed with 503 on database outage and returns false for unauthorized/inactive accounts.
    */
-  public async ensureAdminWhitelisted(phone: string): Promise<boolean> {
+  public async ensureAdminWhitelisted(
+    phone: string,
+    authScope: AdminAuthScope = 'ANY_ADMIN'
+  ): Promise<boolean> {
     const cleanDigits = (phone || '').replace(/\D/g, '').slice(-10);
     if (!cleanDigits || cleanDigits.length < 10) return false;
     const e164 = `+91${cleanDigits}`;
@@ -185,16 +226,12 @@ export class DoveOtpService implements IOtpService {
       return false;
     }
 
-    const candidates = [row.secondary_role, row.base_role]
-      .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-      .map((r) => r.trim().toUpperCase());
-
-    const resolvedRole = candidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
-    if (!resolvedRole) {
+    const resolvedRole = resolveAuthoritativeRoleFromColumns(row.secondary_role, row.base_role);
+    if (!isRoleAllowedForAdminScope(resolvedRole, authScope)) {
       return false;
     }
 
-    if (!PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+    if (!PLATFORM_ADMIN_ROLES.has(resolvedRole!)) {
       if (!row.organization_id || String(row.org_status || '').toUpperCase() !== 'ACTIVE') {
         return false;
       }
@@ -227,7 +264,10 @@ export class DoveOtpService implements IOtpService {
 
     // 1. Admin authorization check strictly against persisted records
     if (purpose === 'ADMIN_LOGIN' && !options?.verifiedInvitationId) {
-      const isAllowed = await this.ensureAdminWhitelisted(canonicalPhone);
+      const isAllowed = await this.ensureAdminWhitelisted(
+        canonicalPhone,
+        options?.authScope ?? 'ANY_ADMIN'
+      );
       if (!isAllowed) {
         logger.warn({ mobile: maskedPhone }, 'Unauthorized attempt to request Admin OTP');
         throw new UnauthorizedError('This mobile number is not authorized for Admin access.');

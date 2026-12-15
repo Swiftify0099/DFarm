@@ -3,6 +3,36 @@ import { roundHalfUp, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+const PLATFORM_PROHIBITED_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
+const ADVANCE_OWNER_ROLES = new Set(['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER']);
+const ADVANCE_APPROVE_ROLES = new Set([
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'DAIRY_ADMIN',
+    'CENTER_MANAGER',
+    'SUPERVISOR',
+]);
+const ADVANCE_DISBURSE_RECOVER_ROLES = new Set([
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'DAIRY_ADMIN',
+    'CENTER_MANAGER',
+    'ACCOUNTANT',
+]);
+const ADVANCE_STAFF_REQUEST_ROLES = new Set([
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'DAIRY_ADMIN',
+    'CENTER_MANAGER',
+    'SUPERVISOR',
+    'COLLECTION_OPERATOR',
+]);
+const DAIRY_WIDE_ROLES = new Set([
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'DAIRY_ADMIN',
+    'ACCOUNTANT',
+]);
 function toDateOnly(v) {
     if (!v)
         return new Date().toISOString().slice(0, 10);
@@ -19,6 +49,7 @@ function toIso(v) {
     return String(v);
 }
 function mapAdvanceRow(r) {
+    const status = (r.status || 'PENDING_APPROVAL');
     return {
         id: r.id,
         organizationId: r.organization_id,
@@ -30,18 +61,24 @@ function mapAdvanceRow(r) {
         advanceNumber: r.advance_number || `ADV-${String(r.id).slice(0, 8).toUpperCase()}`,
         advanceDate: toDateOnly(r.advance_date),
         requestedAmount: Number(r.requested_amount ?? r.principal_amount ?? 0),
-        approvedAmount: Number(r.approved_amount ?? r.principal_amount ?? 0),
+        approvedAmount: r.approved_amount != null
+            ? Number(r.approved_amount)
+            : status === 'PENDING_APPROVAL' || status === 'REJECTED'
+                ? 0
+                : Number(r.principal_amount ?? 0),
         principalAmount: Number(r.principal_amount ?? 0),
         totalRecoveredAmount: Number(r.total_recovered_amount ?? 0),
         outstandingAmount: Number(r.outstanding_amount ?? 0),
         recoveryType: (r.recovery_type || 'MONTHLY_BILL_DEDUCTION'),
         installmentCount: r.installment_count != null ? Number(r.installment_count) : null,
         reason: r.reason || '',
-        status: (r.status || 'PENDING_APPROVAL'),
+        status,
         requestedBy: r.requested_by ?? null,
+        requestedCustomerId: r.requested_customer_id ?? null,
         requestedAt: r.requested_at ? toIso(r.requested_at) : null,
         approvedBy: r.approved_by ?? null,
         approvedAt: r.approved_at ? toIso(r.approved_at) : null,
+        makerCheckerOverrideReason: r.maker_checker_override_reason ?? null,
         rejectedBy: r.rejected_by ?? null,
         rejectedAt: r.rejected_at ? toIso(r.rejected_at) : null,
         rejectionReason: r.rejection_reason ?? null,
@@ -49,9 +86,13 @@ function mapAdvanceRow(r) {
         disbursedAt: r.disbursed_at ? toIso(r.disbursed_at) : null,
         disbursementChannel: r.disbursement_channel ?? null,
         disbursementReference: r.disbursement_reference ?? null,
+        disbursementReceiptNumber: r.disbursement_receipt_number ?? null,
         ledgerTransactionId: r.ledger_transaction_id ?? null,
         currentLedgerBalance: r.current_balance != null ? Number(r.current_balance) : undefined,
         idempotencyKey: r.idempotency_key ?? null,
+        writtenOffBy: r.written_off_by ?? null,
+        writtenOffAt: r.written_off_at ? toIso(r.written_off_at) : null,
+        writeOffReason: r.write_off_reason ?? null,
         createdAt: toIso(r.created_at),
         updatedAt: toIso(r.updated_at),
     };
@@ -71,15 +112,82 @@ function mapRecoveryRow(r) {
         recoveredBy: r.recovered_by ?? null,
         recoveredAt: toIso(r.recovered_at),
         notes: r.notes ?? null,
+        status: (r.status || 'POSTED'),
+        reversedAt: r.reversed_at ? toIso(r.reversed_at) : null,
+        reversedBy: r.reversed_by ?? null,
+        reversalReason: r.reversal_reason ?? null,
+        reversalIdempotencyKey: r.reversal_idempotency_key ?? null,
+        reversalLedgerTransactionId: r.reversal_ledger_transaction_id ?? null,
+        reversalCashLedgerEntryId: r.reversal_cash_ledger_entry_id ?? null,
     };
 }
 export class AdvanceService {
+    normalizeRole(role) {
+        return String(role || '').trim().toUpperCase();
+    }
+    assertStaffActor(actor, allowedRoles, actionLabel, targetCenterId) {
+        if (!actor?.userId) {
+            throw new ForbiddenError(`Authenticated actor is required to ${actionLabel}.`);
+        }
+        const role = this.normalizeRole(actor.role);
+        if (PLATFORM_PROHIBITED_ROLES.has(role)) {
+            throw new ForbiddenError(`Platform role ${role} is strictly prohibited from dairy operational ${actionLabel}.`);
+        }
+        if (actor.actorType === 'CUSTOMER' || role === 'FARMER_CUSTOMER') {
+            throw new ForbiddenError(`Farmer accounts cannot execute staff ${actionLabel}.`);
+        }
+        if (!allowedRoles.has(role)) {
+            throw new ForbiddenError(`Role ${role} is not authorized to ${actionLabel}.`);
+        }
+        if (targetCenterId && !DAIRY_WIDE_ROLES.has(role)) {
+            const allowedCenters = new Set(actor.centerIds || []);
+            if (actor.centerId)
+                allowedCenters.add(actor.centerId);
+            if (allowedCenters.size > 0 && !allowedCenters.has(targetCenterId)) {
+                throw new ForbiddenError(`Cross-center advance operation blocked for center ${targetCenterId}.`);
+            }
+        }
+        return role;
+    }
+    async assertStaffActorInTx(tx, organizationId, actor, allowedRoles, actionLabel, targetCenterId) {
+        let effectiveRole = this.assertStaffActor(actor, allowedRoles, actionLabel, targetCenterId);
+        const userRes = await tx.query(`SELECT id, organization_id, role, user_role, status
+       FROM users
+       WHERE id = $1
+       LIMIT 1;`, [actor.userId]);
+        if (userRes.rows.length > 0) {
+            const u = userRes.rows[0];
+            if (u.organization_id !== organizationId) {
+                throw new ForbiddenError('Cross-dairy staff actor rejected.');
+            }
+            if (String(u.status || '').trim().toUpperCase() !== 'ACTIVE') {
+                throw new ForbiddenError(`Inactive or suspended user ${actor.userId} cannot ${actionLabel}.`);
+            }
+            const dbRole = String(u.user_role || '').trim().toUpperCase() ||
+                String(u.role || '').trim().toUpperCase();
+            if (PLATFORM_PROHIBITED_ROLES.has(dbRole)) {
+                throw new ForbiddenError(`Platform role ${dbRole} cannot ${actionLabel}.`);
+            }
+            if (!allowedRoles.has(dbRole)) {
+                throw new ForbiddenError(`Role ${dbRole} is not authorized to ${actionLabel}.`);
+            }
+            effectiveRole = dbRole;
+        }
+        if (targetCenterId && !DAIRY_WIDE_ROLES.has(effectiveRole)) {
+            const ucaRes = await tx.query(`SELECT center_id FROM user_center_assignments WHERE user_id = $1;`, [actor.userId]);
+            if (ucaRes.rows.length > 0 && !ucaRes.rows.some((r) => r.center_id === targetCenterId)) {
+                throw new ForbiddenError(`Cross-center advance ${actionLabel} blocked by center assignment.`);
+            }
+        }
+        return effectiveRole;
+    }
     async resolveCustomerInTenant(tx, organizationId, customerIdOrGlobal) {
-        const res = await tx.query(`SELECT id, organization_id, primary_center_id, full_name, farmer_code, status, is_deleted
+        const res = await tx.query(`SELECT id, organization_id, primary_center_id, global_customer_id, full_name, farmer_code, status, is_deleted
        FROM customers
        WHERE (id = $1 OR global_customer_id = $1)
          AND organization_id = $2
-       LIMIT 1;`, [customerIdOrGlobal, organizationId]);
+       LIMIT 1
+       FOR UPDATE;`, [customerIdOrGlobal, organizationId]);
         if (res.rows.length === 0) {
             throw new NotFoundError('Farmer customer not found in authorized dairy.', 'CUSTOMER_NOT_FOUND');
         }
@@ -104,6 +212,12 @@ export class AdvanceService {
         }
     }
     async listAdvances(organizationId, filters) {
+        if (filters.centerId &&
+            filters.allowedCenterIds &&
+            filters.allowedCenterIds.length > 0 &&
+            !filters.allowedCenterIds.includes(filters.centerId)) {
+            throw new ForbiddenError('Cross-center advance query blocked.');
+        }
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const params = [organizationId];
         const where = ['ca.organization_id = $1'];
@@ -114,6 +228,10 @@ export class AdvanceService {
         if (filters.centerId) {
             params.push(filters.centerId);
             where.push(`ca.center_id = $${params.length}`);
+        }
+        else if (filters.allowedCenterIds && filters.allowedCenterIds.length > 0) {
+            params.push(filters.allowedCenterIds);
+            where.push(`ca.center_id = ANY($${params.length}::uuid[])`);
         }
         if (filters.status) {
             params.push(filters.status.toUpperCase());
@@ -135,7 +253,7 @@ export class AdvanceService {
        LIMIT ${limit};`, params);
         return res.rows.map(mapAdvanceRow);
     }
-    async getAdvanceDetail(organizationId, advanceId, restrictToCustomerId) {
+    async getAdvanceDetail(organizationId, advanceId, restrictToCustomerId, allowedCenterIds) {
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const res = await db.query(`SELECT ca.*, c.full_name AS customer_name, c.farmer_code, c.global_customer_id, dc.name AS center_name,
               cla.current_balance
@@ -154,6 +272,12 @@ export class AdvanceService {
             row.global_customer_id !== restrictToCustomerId) {
             throw new ForbiddenError('Farmers can only inspect their own advance records.');
         }
+        if (allowedCenterIds &&
+            allowedCenterIds.length > 0 &&
+            row.center_id &&
+            !allowedCenterIds.includes(row.center_id)) {
+            throw new ForbiddenError('Cross-center advance detail access blocked.');
+        }
         const recRes = await db.query(`SELECT * FROM customer_advance_recoveries
        WHERE advance_id = $1 AND organization_id = $2
        ORDER BY recovered_at DESC;`, [advanceId, organizationId]);
@@ -162,10 +286,24 @@ export class AdvanceService {
             recoveries: recRes.rows.map(mapRecoveryRow),
         };
     }
-    async getOutstandingReport(organizationId, centerId) {
+    async getOutstandingReport(organizationId, centerId, allowedCenterIds) {
+        if (centerId &&
+            allowedCenterIds &&
+            allowedCenterIds.length > 0 &&
+            !allowedCenterIds.includes(centerId)) {
+            throw new ForbiddenError('Cross-center advance report access blocked.');
+        }
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const params = [organizationId];
-        const centerSql = centerId ? (params.push(centerId), `AND ca.center_id = $${params.length}`) : '';
+        let centerSql = '';
+        if (centerId) {
+            params.push(centerId);
+            centerSql = `AND ca.center_id = $${params.length}`;
+        }
+        else if (allowedCenterIds && allowedCenterIds.length > 0) {
+            params.push(allowedCenterIds);
+            centerSql = `AND ca.center_id = ANY($${params.length}::uuid[])`;
+        }
         const res = await db.query(`SELECT ca.status,
               COUNT(*)::int AS count,
               COALESCE(SUM(ca.principal_amount), 0) AS total_principal,
@@ -214,22 +352,40 @@ export class AdvanceService {
         };
     }
     async requestAdvance(organizationId, actor, input) {
+        const role = this.normalizeRole(actor.role);
+        if (PLATFORM_PROHIBITED_ROLES.has(role)) {
+            throw new ForbiddenError(`Platform role ${role} is prohibited from dairy advance requests.`);
+        }
+        const isCustomer = actor.actorType === 'CUSTOMER' || role === 'FARMER_CUSTOMER';
+        if (!isCustomer) {
+            this.assertStaffActor(actor, ADVANCE_STAFF_REQUEST_ROLES, 'request advance', input.centerId);
+        }
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const idempotencyKey = input.idempotencyKey?.trim() ||
             `ADV-REQ-${organizationId}-${input.customerId}-${crypto.randomUUID()}`;
         const advance = await db.withTransaction(async (tx) => {
-            const existing = await tx.query(`SELECT ca.*, c.full_name AS customer_name, c.farmer_code
+            const existing = await tx.query(`SELECT ca.*, c.full_name AS customer_name, c.farmer_code, c.global_customer_id
          FROM customer_advances ca
          JOIN customers c ON c.id = ca.customer_id
          WHERE ca.organization_id = $1 AND ca.idempotency_key = $2
          LIMIT 1;`, [organizationId, idempotencyKey]);
             if (existing.rows.length > 0) {
-                return mapAdvanceRow(existing.rows[0]);
+                const prev = existing.rows[0];
+                if (isCustomer && prev.customer_id !== actor.userId && prev.global_customer_id !== actor.userId) {
+                    throw new ForbiddenError('Farmers cannot replay another farmer advance idempotency key.');
+                }
+                return mapAdvanceRow(prev);
             }
             const customer = await this.resolveCustomerInTenant(tx, organizationId, input.customerId);
+            if (isCustomer && customer.id !== actor.userId && customer.global_customer_id !== actor.userId) {
+                throw new ForbiddenError('Farmers can only request advances for their own account.');
+            }
             const centerId = input.centerId || customer.primary_center_id || actor.centerId;
             if (!centerId) {
                 throw new BadRequestError('Center ID could not be resolved for advance request.');
+            }
+            if (!isCustomer) {
+                await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_STAFF_REQUEST_ROLES, 'request advance', centerId);
             }
             const centerCheck = await tx.query(`SELECT id, name FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [centerId, organizationId]);
             if (centerCheck.rows.length === 0) {
@@ -245,17 +401,18 @@ export class AdvanceService {
                 .toUpperCase()}`;
             const advanceDate = input.advanceDate || new Date().toISOString().slice(0, 10);
             // Note: Farmer tokens may only exist in global_customer_identities / customers, not tenant users.id FK
-            const requesterUserId = actor.actorType === 'CUSTOMER' ? null : actor.userId;
+            const requesterUserId = isCustomer ? null : actor.userId;
+            const requestedCustomerId = isCustomer ? customer.id : null;
             const ins = await tx.query(`INSERT INTO customer_advances (
           organization_id, customer_id, center_id, advance_number, advance_date,
           principal_amount, requested_amount, approved_amount, reason,
           recovery_type, installment_count, total_recovered_amount, outstanding_amount,
-          status, requested_by, requested_at, idempotency_key, created_at, updated_at
+          status, requested_by, requested_customer_id, requested_at, idempotency_key, created_at, updated_at
         ) VALUES (
           $1, $2, $3, $4, $5,
           $6, $6, NULL, $7,
-          $8, $9, 0.00, $6,
-          'PENDING_APPROVAL', $10, NOW(), $11, NOW(), NOW()
+          $8, $9, 0.00, 0.00,
+          'PENDING_APPROVAL', $10, $11, NOW(), $12, NOW(), NOW()
         ) RETURNING *;`, [
                 organizationId,
                 customer.id,
@@ -267,6 +424,7 @@ export class AdvanceService {
                 input.recoveryType || 'MONTHLY_BILL_DEDUCTION',
                 input.installmentCount ?? null,
                 requesterUserId,
+                requestedCustomerId,
                 idempotencyKey,
             ]);
             await tx.query(`INSERT INTO audit_logs (
@@ -280,7 +438,8 @@ export class AdvanceService {
                     advanceNumber,
                     requestedAmount,
                     reason: input.reason.trim(),
-                    actorType: actor.actorType || 'STAFF',
+                    actorType: isCustomer ? 'CUSTOMER' : 'STAFF',
+                    requestedCustomerId,
                 }),
             ]);
             const row = ins.rows[0];
@@ -292,9 +451,13 @@ export class AdvanceService {
         return advance;
     }
     async approveAdvance(organizationId, advanceId, actor, input) {
+        const actorRole = this.assertStaffActor(actor, ADVANCE_APPROVE_ROLES, 'approve advance');
+        if (input.disburseImmediately) {
+            this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'disburse advance immediately');
+        }
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const otherApprovers = await this.countOtherApprovers(organizationId, actor.userId);
-        const isOwner = ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'SUPER_ADMIN'].includes(String(actor.role || '').toUpperCase());
+        const overrideReason = input.makerCheckerOverrideReason?.trim() || null;
         await db.withTransaction(async (tx) => {
             const advRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [advanceId, organizationId]);
             if (advRes.rows.length === 0) {
@@ -304,22 +467,35 @@ export class AdvanceService {
             if (adv.status !== 'PENDING_APPROVAL') {
                 throw new BadRequestError(`Only PENDING_APPROVAL advances can be approved (current: ${adv.status}).`);
             }
-            if (adv.requested_by && adv.requested_by === actor.userId && !isOwner && otherApprovers > 0) {
-                throw new ForbiddenError('Maker-checker rule: requester cannot self-approve this advance when another approver exists.');
+            const effectiveRole = await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_APPROVE_ROLES, 'approve advance', adv.center_id);
+            if (input.disburseImmediately && !ADVANCE_DISBURSE_RECOVER_ROLES.has(effectiveRole)) {
+                throw new ForbiddenError(`Role ${effectiveRole} is not authorized to disburse advance immediately.`);
+            }
+            await this.resolveCustomerInTenant(tx, organizationId, adv.customer_id);
+            const isOwner = ADVANCE_OWNER_ROLES.has(effectiveRole || actorRole);
+            if (adv.requested_by && adv.requested_by === actor.userId) {
+                if (!isOwner && otherApprovers > 0) {
+                    throw new ForbiddenError('Maker-checker rule: requester cannot self-approve this advance when another approver exists.', 'MAKER_CHECKER_SELF_APPROVAL_PROHIBITED');
+                }
+                if (!overrideReason || overrideReason.length < 5) {
+                    throw new BadRequestError('Explicit makerCheckerOverrideReason (minimum 5 characters) is required for self-approval exception.', 'MAKER_CHECKER_OVERRIDE_REASON_REQUIRED');
+                }
             }
             const approvedAmount = roundHalfUp(Number(input.approvedAmount ?? adv.requested_amount ?? adv.principal_amount), 2);
-            if (approvedAmount <= 0 || approvedAmount > Number(adv.requested_amount ?? adv.principal_amount) * 1.05) {
+            const baseRequested = Number(adv.requested_amount ?? adv.principal_amount);
+            if (approvedAmount <= 0 || approvedAmount > baseRequested * 1.05) {
                 throw new BadRequestError('Approved amount must be positive and within requested bounds.');
             }
             await tx.query(`UPDATE customer_advances
          SET status = 'APPROVED',
              principal_amount = $1,
              approved_amount = $1,
-             outstanding_amount = $1,
+             outstanding_amount = 0.00,
              approved_by = $2,
              approved_at = NOW(),
+             maker_checker_override_reason = $3,
              updated_at = NOW()
-         WHERE id = $3;`, [approvedAmount, actor.userId, advanceId]);
+         WHERE id = $4;`, [approvedAmount, actor.userId, overrideReason, advanceId]);
             await tx.query(`INSERT INTO audit_logs (
           organization_id, center_id, user_id, action, entity_type, entity_id, new_values
         ) VALUES ($1, $2, $3, 'ADVANCE_APPROVED', 'CUSTOMER_ADVANCE', $4, $5::jsonb);`, [
@@ -327,7 +503,11 @@ export class AdvanceService {
                 adv.center_id,
                 actor.userId,
                 advanceId,
-                JSON.stringify({ approvedAmount }),
+                JSON.stringify({
+                    approvedAmount,
+                    approvalNotes: input.approvalNotes?.trim() || null,
+                    makerCheckerOverrideReason: overrideReason,
+                }),
             ]);
         });
         if (input.disburseImmediately) {
@@ -341,6 +521,11 @@ export class AdvanceService {
         return detail.advance;
     }
     async rejectAdvance(organizationId, advanceId, actor, rejectionReason) {
+        this.assertStaffActor(actor, ADVANCE_APPROVE_ROLES, 'reject advance');
+        const cleanReason = String(rejectionReason || '').trim();
+        if (cleanReason.length < 3) {
+            throw new BadRequestError('Rejection reason (minimum 3 characters) is required.');
+        }
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         await db.withTransaction(async (tx) => {
             const advRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [advanceId, organizationId]);
@@ -348,6 +533,7 @@ export class AdvanceService {
                 throw new NotFoundError('Advance request not found.', 'ADVANCE_NOT_FOUND');
             }
             const adv = advRes.rows[0];
+            await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_APPROVE_ROLES, 'reject advance', adv.center_id);
             if (!['PENDING_APPROVAL', 'APPROVED'].includes(adv.status)) {
                 throw new BadRequestError(`Cannot reject advance in status ${adv.status}.`);
             }
@@ -358,7 +544,7 @@ export class AdvanceService {
              rejection_reason = $2,
              outstanding_amount = 0.00,
              updated_at = NOW()
-         WHERE id = $3;`, [actor.userId, rejectionReason.trim(), advanceId]);
+         WHERE id = $3;`, [actor.userId, cleanReason, advanceId]);
             await tx.query(`INSERT INTO audit_logs (
           organization_id, center_id, user_id, action, entity_type, entity_id, new_values
         ) VALUES ($1, $2, $3, 'ADVANCE_REJECTED', 'CUSTOMER_ADVANCE', $4, $5::jsonb);`, [
@@ -366,13 +552,14 @@ export class AdvanceService {
                 adv.center_id,
                 actor.userId,
                 advanceId,
-                JSON.stringify({ rejectionReason: rejectionReason.trim() }),
+                JSON.stringify({ rejectionReason: cleanReason }),
             ]);
         });
         const detail = await this.getAdvanceDetail(organizationId, advanceId);
         return detail.advance;
     }
     async disburseAdvance(organizationId, advanceId, actor, input) {
+        this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'disburse advance');
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const idempotencyKey = input.idempotencyKey?.trim() || `ADV-DISB-${advanceId}`;
         const result = await db.withTransaction(async (tx) => {
@@ -381,17 +568,22 @@ export class AdvanceService {
                 throw new NotFoundError('Advance record not found.', 'ADVANCE_NOT_FOUND');
             }
             const adv = advRes.rows[0];
+            await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'disburse advance', adv.center_id);
             // Idempotent replay if already disbursed with same transaction
-            if (adv.status === 'ACTIVE' && adv.ledger_transaction_id) {
+            if ((adv.status === 'ACTIVE' || adv.status === 'FULLY_RECOVERED') && adv.ledger_transaction_id) {
                 return { replay: true };
             }
             if (adv.status !== 'APPROVED') {
                 throw new BadRequestError(`Only APPROVED advances can be disbursed (current: ${adv.status}).`);
             }
-            const existingTxn = await tx.query(`SELECT id FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2 LIMIT 1;`, [idempotencyKey, organizationId]);
+            const existingTxn = await tx.query(`SELECT id, reference_id FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2 LIMIT 1;`, [idempotencyKey, organizationId]);
             if (existingTxn.rows.length > 0) {
+                if (existingTxn.rows[0].reference_id !== advanceId) {
+                    throw new ConflictError('Idempotency key is already bound to a different advance.', 'IDEMPOTENCY_CONFLICT');
+                }
                 return { replay: true };
             }
+            await this.resolveCustomerInTenant(tx, organizationId, adv.customer_id);
             const amount = roundHalfUp(Number(adv.approved_amount ?? adv.principal_amount), 2);
             const channel = input.disbursementChannel || 'CASH';
             const advanceDate = input.advanceDate || toDateOnly(adv.advance_date);
@@ -461,6 +653,11 @@ export class AdvanceService {
                 `CASH-OUT-ADV-${idempotencyKey}`,
                 actor.userId,
             ]);
+            const receiptNumber = adv.disbursement_receipt_number ||
+                `ADV-RCPT-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${crypto
+                    .randomBytes(3)
+                    .toString('hex')
+                    .toUpperCase()}`;
             await tx.query(`UPDATE customer_advances
          SET status = 'ACTIVE',
              advance_date = $1,
@@ -470,14 +667,16 @@ export class AdvanceService {
              disbursed_at = NOW(),
              disbursement_channel = $4,
              disbursement_reference = $5,
-             ledger_transaction_id = $6,
+             disbursement_receipt_number = $6,
+             ledger_transaction_id = $7,
              updated_at = NOW()
-         WHERE id = $7;`, [
+         WHERE id = $8;`, [
                 advanceDate,
                 amount,
                 actor.userId,
                 channel,
                 input.disbursementReference || null,
+                receiptNumber,
                 txnId,
                 advanceId,
             ]);
@@ -488,7 +687,7 @@ export class AdvanceService {
                 adv.center_id,
                 actor.userId,
                 advanceId,
-                JSON.stringify({ amount, prevBalance, newBalance, channel, ledgerTransactionId: txnId }),
+                JSON.stringify({ amount, prevBalance, newBalance, channel, receiptNumber, ledgerTransactionId: txnId }),
             ]);
             return { replay: false, customerId: adv.customer_id, txnId, amount, newBalance };
         });
@@ -518,22 +717,38 @@ export class AdvanceService {
         return detail.advance;
     }
     async recoverAdvanceInTransaction(tx, organizationId, advanceId, actor, input) {
-        const existingRec = await tx.query(`SELECT * FROM customer_advance_recoveries WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [organizationId, input.idempotencyKey]);
-        if (existingRec.rows.length > 0) {
-            const advRow = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 LIMIT 1;`, [advanceId]);
-            return {
-                recovery: mapRecoveryRow(existingRec.rows[0]),
-                advance: mapAdvanceRow(advRow.rows[0]),
-                isReplay: true,
-            };
-        }
+        this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'recover advance');
         const advRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [advanceId, organizationId]);
         if (advRes.rows.length === 0) {
             throw new NotFoundError('Advance not found.', 'ADVANCE_NOT_FOUND');
         }
         const adv = advRes.rows[0];
+        await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'recover advance', adv.center_id);
+        const existingRec = await tx.query(`SELECT * FROM customer_advance_recoveries WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`, [organizationId, input.idempotencyKey]);
+        if (existingRec.rows.length > 0) {
+            if (existingRec.rows[0].advance_id !== advanceId) {
+                throw new ConflictError('Idempotency key is already bound to a recovery on another advance.', 'IDEMPOTENCY_CONFLICT');
+            }
+            return {
+                recovery: mapRecoveryRow(existingRec.rows[0]),
+                advance: mapAdvanceRow(adv),
+                isReplay: true,
+            };
+        }
         if (adv.status !== 'ACTIVE') {
             throw new BadRequestError(`Only ACTIVE advances can be recovered (current status: ${adv.status}).`);
+        }
+        if (input.recoveryMode === 'BILL_DEDUCTION') {
+            if (!input.referenceBillId) {
+                throw new BadRequestError('referenceBillId is required for BILL_DEDUCTION recovery.');
+            }
+            const billRes = await tx.query(`SELECT id, bill_status FROM monthly_bills WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [input.referenceBillId, organizationId]);
+            if (billRes.rows.length === 0) {
+                throw new NotFoundError('Referenced monthly bill not found in dairy organization.', 'BILL_NOT_FOUND');
+            }
+            if (billRes.rows[0].bill_status === 'CANCELLED') {
+                throw new BadRequestError('Cannot recover advance against a CANCELLED monthly bill.');
+            }
         }
         const outstanding = roundHalfUp(Number(adv.outstanding_amount || 0), 2);
         const recoverAmount = roundHalfUp(Number(input.amount), 2);
@@ -669,8 +884,292 @@ export class AdvanceService {
         };
     }
     async recoverAdvance(organizationId, advanceId, actor, input) {
+        this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'recover advance');
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         return db.withTransaction((tx) => this.recoverAdvanceInTransaction(tx, organizationId, advanceId, actor, input));
+    }
+    async reverseBillAdvanceRecoveriesInTransaction(tx, organizationId, billId, actor, reason, idempotencyKey) {
+        this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'reverse bill-linked advance recoveries');
+        const cleanReason = String(reason || '').trim();
+        if (cleanReason.length < 3) {
+            throw new BadRequestError('Reversal reason (minimum 3 characters) is mandatory.');
+        }
+        const billRes = await tx.query(`SELECT id, organization_id, center_id, bill_status FROM monthly_bills WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [billId, organizationId]);
+        if (billRes.rows.length === 0) {
+            throw new NotFoundError('Monthly bill not found in dairy organization.', 'BILL_NOT_FOUND');
+        }
+        const bill = billRes.rows[0];
+        await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'reverse bill-linked advance recoveries', bill.center_id);
+        if (bill.bill_status !== 'CANCELLED') {
+            throw new BadRequestError(`Bill ${billId} must have status CANCELLED before reversing bill deductions (current: ${bill.bill_status}).`);
+        }
+        const baseIdem = (idempotencyKey?.trim() || `BILL-CANCEL-REV-${billId}`).slice(0, 90);
+        const conflictRes = await tx.query(`SELECT id, reference_bill_id
+       FROM customer_advance_recoveries
+       WHERE organization_id = $1
+         AND (reversal_idempotency_key = $2 OR reversal_idempotency_key LIKE $3)
+         AND (reference_bill_id IS NULL OR reference_bill_id <> $4)
+       LIMIT 1;`, [organizationId, baseIdem, `${baseIdem}:%`, billId]);
+        if (conflictRes.rows.length > 0) {
+            throw new ConflictError('Reversal idempotency key is already bound to another bill.', 'IDEMPOTENCY_CONFLICT');
+        }
+        const recRes = await tx.query(`SELECT *
+       FROM customer_advance_recoveries
+       WHERE reference_bill_id = $1
+         AND organization_id = $2
+         AND recovery_mode = 'BILL_DEDUCTION'
+         AND status = 'POSTED'
+       ORDER BY id ASC
+       FOR UPDATE;`, [billId, organizationId]);
+        if (recRes.rows.length === 0) {
+            return {
+                billId,
+                reversedCount: 0,
+                restoredAmount: 0,
+                isIdempotentReplay: true,
+            };
+        }
+        const advanceIds = Array.from(new Set(recRes.rows.map((r) => String(r.advance_id)))).sort();
+        const advMap = new Map();
+        for (const aid of advanceIds) {
+            const aRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [aid, organizationId]);
+            if (aRes.rows.length > 0) {
+                advMap.set(aid, aRes.rows[0]);
+            }
+        }
+        let reversedCount = 0;
+        let restoredAmount = 0;
+        for (const rec of recRes.rows) {
+            const adv = advMap.get(String(rec.advance_id));
+            if (!adv) {
+                throw new NotFoundError(`Advance ${rec.advance_id} referenced by bill recovery not found.`, 'ADVANCE_NOT_FOUND');
+            }
+            const recAmount = roundHalfUp(Number(rec.amount || 0), 2);
+            const newRecovered = roundHalfUp(Number(adv.total_recovered_amount || 0) - recAmount, 2);
+            const newOutstanding = roundHalfUp(Number(adv.outstanding_amount || 0) + recAmount, 2);
+            if (newRecovered < 0 || newOutstanding > Number(adv.principal_amount || 0)) {
+                throw new BadRequestError(`Bill recovery reversal bounds error on advance ${adv.id}.`);
+            }
+            const newStatus = adv.status === 'FULLY_RECOVERED' && newOutstanding > 0 ? 'ACTIVE' : adv.status;
+            const rowIdem = `${baseIdem}:${rec.id}`.slice(0, 128);
+            await tx.query(`UPDATE customer_advance_recoveries
+         SET status = 'REVERSED',
+             reversed_at = NOW(),
+             reversed_by = $1,
+             reversal_reason = $2,
+             reversal_idempotency_key = $3
+         WHERE id = $4;`, [actor.userId, cleanReason, rowIdem, rec.id]);
+            const updAdvRes = await tx.query(`UPDATE customer_advances
+         SET total_recovered_amount = $1,
+             outstanding_amount = $2,
+             status = $3,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *;`, [newRecovered, newOutstanding, newStatus, adv.id]);
+            advMap.set(String(adv.id), updAdvRes.rows[0]);
+            await tx.query(`INSERT INTO audit_logs (
+          organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+        ) VALUES ($1, $2, $3, 'ADVANCE_BILL_RECOVERY_REVERSED', 'CUSTOMER_ADVANCE', $4, $5::jsonb);`, [
+                organizationId,
+                adv.center_id,
+                actor.userId,
+                adv.id,
+                JSON.stringify({
+                    recoveryId: rec.id,
+                    billId,
+                    restoredAmount: recAmount,
+                    newOutstanding,
+                    newStatus,
+                    reason: cleanReason,
+                }),
+            ]);
+            reversedCount += 1;
+            restoredAmount = roundHalfUp(restoredAmount + recAmount, 2);
+        }
+        return {
+            billId,
+            reversedCount,
+            restoredAmount,
+            isIdempotentReplay: false,
+        };
+    }
+    async reverseManualAdvanceRecovery(organizationId, recoveryId, actor, input) {
+        this.assertStaffActor(actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'reverse manual advance recovery');
+        const cleanReason = String(input.reversalReason || '').trim();
+        if (cleanReason.length < 3) {
+            throw new BadRequestError('Reversal reason (minimum 3 characters) is mandatory.');
+        }
+        const idem = input.idempotencyKey?.trim() || `ADV-REC-REV-${recoveryId}`;
+        const db = await tenantDbManager.getStrictTenantDb(organizationId);
+        const outcome = await db.withTransaction(async (tx) => {
+            const recRes = await tx.query(`SELECT * FROM customer_advance_recoveries WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [recoveryId, organizationId]);
+            if (recRes.rows.length === 0) {
+                throw new NotFoundError('Advance recovery record not found.', 'RECOVERY_NOT_FOUND');
+            }
+            const rec = recRes.rows[0];
+            await this.assertStaffActorInTx(tx, organizationId, actor, ADVANCE_DISBURSE_RECOVER_ROLES, 'reverse manual advance recovery', rec.center_id);
+            const existingIdem = await tx.query(`SELECT * FROM customer_advance_recoveries WHERE organization_id = $1 AND reversal_idempotency_key = $2 LIMIT 1;`, [organizationId, idem]);
+            if (existingIdem.rows.length > 0) {
+                if (existingIdem.rows[0].id !== recoveryId) {
+                    throw new ConflictError('Reversal idempotency key is already bound to another recovery record.', 'IDEMPOTENCY_CONFLICT');
+                }
+                const replayAdvRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [rec.advance_id, organizationId]);
+                return {
+                    recovery: mapRecoveryRow(rec),
+                    advance: mapAdvanceRow(replayAdvRes.rows[0]),
+                    reversalLedgerTransactionId: rec.reversal_ledger_transaction_id ?? null,
+                    reversalCashLedgerEntryId: rec.reversal_cash_ledger_entry_id ?? null,
+                    isIdempotentReplay: true,
+                };
+            }
+            if (!['MANUAL_CASH', 'MANUAL_ONLINE'].includes(rec.recovery_mode)) {
+                throw new BadRequestError(`Recovery mode ${rec.recovery_mode} cannot be reversed directly; cancel the linked bill to reverse BILL_DEDUCTION recoveries.`);
+            }
+            if (rec.status === 'REVERSED') {
+                throw new ConflictError('Recovery record has already been reversed.', 'ALREADY_REVERSED');
+            }
+            const advRes = await tx.query(`SELECT * FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [rec.advance_id, organizationId]);
+            if (advRes.rows.length === 0) {
+                throw new NotFoundError('Linked advance record not found.', 'ADVANCE_NOT_FOUND');
+            }
+            const adv = advRes.rows[0];
+            const recAmount = roundHalfUp(Number(rec.amount), 2);
+            const newRecovered = roundHalfUp(Number(adv.total_recovered_amount || 0) - recAmount, 2);
+            const newOutstanding = roundHalfUp(Number(adv.outstanding_amount || 0) + recAmount, 2);
+            if (newRecovered < 0 || newOutstanding > Number(adv.principal_amount || 0)) {
+                throw new BadRequestError(`Manual recovery reversal bounds error on advance ${adv.id}.`);
+            }
+            const newStatus = adv.status === 'FULLY_RECOVERED' && newOutstanding > 0 ? 'ACTIVE' : adv.status;
+            const acctRes = await tx.query(`SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 LIMIT 1 FOR UPDATE;`, [rec.customer_id, organizationId]);
+            let accountId;
+            let prevBal = 0;
+            let nextBal = roundHalfUp(0 - recAmount, 2);
+            if (acctRes.rows.length === 0) {
+                const insAcct = await tx.query(`INSERT INTO customer_ledger_accounts (
+            customer_id, organization_id, currency, current_balance, status, last_transaction_at, updated_at
+          ) VALUES ($1, $2, 'INR', $3, 'ACTIVE', NOW(), NOW()) RETURNING id;`, [rec.customer_id, organizationId, nextBal]);
+                accountId = insAcct.rows[0].id;
+            }
+            else {
+                accountId = acctRes.rows[0].id;
+                prevBal = Number(acctRes.rows[0].current_balance || 0);
+                nextBal = roundHalfUp(prevBal - recAmount, 2);
+                await tx.query(`UPDATE customer_ledger_accounts
+           SET current_balance = $1, last_transaction_at = NOW(), updated_at = NOW()
+           WHERE id = $2;`, [nextBal, accountId]);
+            }
+            const revLedgerTxnId = crypto.randomUUID();
+            await tx.query(`INSERT INTO ledger_transactions (
+          id, organization_id, center_id, customer_id, transaction_type,
+          direction, amount, balance_after, reference_entity, reference_id,
+          description, idempotency_key, created_by, created_at
+        ) VALUES (
+          $1, $2, $3, $4, 'ADVANCE_RECOVERY_REVERSAL_DEBIT',
+          'DEBIT', $5, $6, 'ADVANCE_RECOVERY', $7,
+          $8, $9, $10, NOW()
+        );`, [
+                revLedgerTxnId,
+                organizationId,
+                rec.center_id,
+                rec.customer_id,
+                recAmount,
+                nextBal,
+                rec.id,
+                `Advance Recovery Reversal (${rec.recovery_mode}): ${cleanReason}`,
+                `LEDGER-ADV-REV-${idem}`,
+                actor.userId,
+            ]);
+            await tx.query(`INSERT INTO ledger_entries (transaction_id, account_id, account_type, entry_type, amount)
+         VALUES ($1, $2, 'CUSTOMER_PAYABLE', 'DEBIT', $3),
+                ($1, $4, 'CASH_BANK', 'CREDIT', $3);`, [revLedgerTxnId, accountId, recAmount, rec.center_id]);
+            const channel = rec.recovery_mode === 'MANUAL_CASH' ? 'CASH' : 'ONLINE';
+            const revCashRes = await tx.query(`INSERT INTO dairy_cash_bank_entries (
+          organization_id, center_id, entry_date, entry_type, payment_channel, direction,
+          amount, reference_entity, reference_id, payment_reference,
+          description, idempotency_key, actor_id, occurred_at
+        ) VALUES (
+          $1, $2, CURRENT_DATE, 'ADVANCE_RECOVERY_REVERSAL', $3, 'OUTFLOW',
+          $4, 'ADVANCE_RECOVERY', $5, $6,
+          $7, $8, $9, NOW()
+        ) RETURNING id;`, [
+                organizationId,
+                rec.center_id,
+                channel,
+                recAmount,
+                rec.id,
+                rec.reference_number || null,
+                `Advance recovery reversal (${adv.advance_number || adv.id.slice(0, 8)}): ${cleanReason}`,
+                `CASH-OUT-ADV-REV-${idem}`,
+                actor.userId,
+            ]);
+            const revCashEntryId = revCashRes.rows[0].id;
+            const updRecRes = await tx.query(`UPDATE customer_advance_recoveries
+         SET status = 'REVERSED',
+             reversed_at = NOW(),
+             reversed_by = $1,
+             reversal_reason = $2,
+             reversal_idempotency_key = $3,
+             reversal_ledger_transaction_id = $4,
+             reversal_cash_ledger_entry_id = $5
+         WHERE id = $6
+         RETURNING *;`, [actor.userId, cleanReason, idem, revLedgerTxnId, revCashEntryId, rec.id]);
+            const updAdvRes = await tx.query(`UPDATE customer_advances
+         SET total_recovered_amount = $1,
+             outstanding_amount = $2,
+             status = $3,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *;`, [newRecovered, newOutstanding, newStatus, adv.id]);
+            await tx.query(`INSERT INTO audit_logs (
+          organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+        ) VALUES ($1, $2, $3, 'ADVANCE_MANUAL_RECOVERY_REVERSED', 'CUSTOMER_ADVANCE', $4, $5::jsonb);`, [
+                organizationId,
+                rec.center_id,
+                actor.userId,
+                adv.id,
+                JSON.stringify({
+                    recoveryId: rec.id,
+                    restoredAmount: recAmount,
+                    newOutstanding,
+                    newStatus,
+                    prevBalance: prevBal,
+                    balanceAfter: nextBal,
+                    reversalLedgerTransactionId: revLedgerTxnId,
+                    reversalCashLedgerEntryId: revCashEntryId,
+                    reason: cleanReason,
+                }),
+            ]);
+            return {
+                recovery: mapRecoveryRow(updRecRes.rows[0]),
+                advance: mapAdvanceRow(updAdvRes.rows[0]),
+                reversalLedgerTransactionId: revLedgerTxnId,
+                reversalCashLedgerEntryId: revCashEntryId,
+                isIdempotentReplay: false,
+            };
+        });
+        if (!outcome.isIdempotentReplay && outcome.reversalLedgerTransactionId) {
+            try {
+                realtimePublisher.broadcast({
+                    eventId: `EVT-ADV-REV-${outcome.recovery.id}`,
+                    eventType: 'LEDGER_UPDATED',
+                    schemaVersion: 1,
+                    organizationId,
+                    entityId: outcome.reversalLedgerTransactionId,
+                    aggregateVersion: 1,
+                    occurredAt: new Date().toISOString(),
+                    publishedAt: new Date().toISOString(),
+                    payload: {
+                        customerId: outcome.advance.customerId,
+                        advanceId: outcome.advance.id,
+                        recoveryId: outcome.recovery.id,
+                        transactionType: 'ADVANCE_RECOVERY_REVERSAL_DEBIT',
+                        amount: outcome.recovery.amount,
+                    },
+                });
+            }
+            catch { }
+        }
+        return outcome;
     }
 }
 export const advanceService = new AdvanceService();

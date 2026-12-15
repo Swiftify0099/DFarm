@@ -1,4 +1,5 @@
 import { IOtpService, ITokenService } from '../../ports/index.js';
+export declare const AUTHORIZED_OPERATOR_ROLES: Set<string>;
 export declare class RequestOperatorOtpUseCase {
     private readonly otpService;
     constructor(otpService: IOtpService);

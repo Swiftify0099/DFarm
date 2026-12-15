@@ -191,13 +191,17 @@ async function resolveAndValidateCenterScoping(req, res, tenantDb, organizationI
 dairyAdminRoutes.post('/events/ticket', authenticate, async (req, res) => {
     const allowedAdminRoles = [
         'PRIMARY_DAIRY_ADMIN',
-        'DAIRY_ADMIN',
-        'SUPER_ADMIN',
         'DAIRY_OWNER',
-        'BRANCH_MANAGER',
+        'DAIRY_ADMIN',
         'CENTER_MANAGER',
+        'SUPERVISOR',
+        'ACCOUNTANT',
+        'INVENTORY_MANAGER',
+        'COLLECTION_OPERATOR',
+        'REGISTRATION_OFFICER',
+        'BRANCH_MANAGER',
     ];
-    if (!req.user || !allowedAdminRoles.includes(req.user.role)) {
+    if (!req.user || req.user.actorType !== 'STAFF' || !allowedAdminRoles.includes(req.user.role)) {
         res.status(403).json({
             success: false,
             errorCode: 'ROLE_UNAUTHORIZED',
