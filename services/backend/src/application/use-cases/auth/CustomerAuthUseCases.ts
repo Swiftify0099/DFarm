@@ -8,6 +8,7 @@ import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { tokenRevocationService } from '../../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../../infrastructure/security/AccountAuthorityService.js';
+import { personalDeviceService } from '../../services/PersonalDeviceService.js';
 
 export class RequestCustomerOtpUseCase {
   constructor(private readonly otpService: IOtpService) {}
@@ -270,6 +271,20 @@ export class RefreshTokenUseCase {
       throw new UnauthorizedError('Unregistered guest tokens cannot be refreshed', 'INVALID_REFRESH_ACTOR');
     }
 
+    let activeMobileSlot = claims.mobileDeviceSlot;
+    let activeMobileSessionVersion = claims.mobileSessionVersion;
+    if (claims.mobileDeviceId) {
+      const verifiedDevice = await personalDeviceService.verifyActiveMobileDeviceSession({
+        mobileDeviceId: claims.mobileDeviceId,
+        personId: claims.personId,
+        mobileSessionVersion: claims.mobileSessionVersion,
+        jti: claims.jti,
+        tokenType: 'refresh',
+      });
+      activeMobileSlot = verifiedDevice.slot;
+      activeMobileSessionVersion = verifiedDevice.sessionVersion;
+    }
+
     let resolvedRole = claims.role;
     let resolvedOrgId = claims.organizationId;
     let resolvedCenterId = claims.centerId;
@@ -380,6 +395,21 @@ export class RefreshTokenUseCase {
       throw new UnauthorizedError('Refresh token has been revoked or already consumed', 'TOKEN_REVOKED');
     }
 
+    const personalDeviceClaims = claims.mobileDeviceId
+      ? {
+          personId: claims.personId,
+          phoneNumber: claims.phoneNumber,
+          fullName: claims.fullName,
+          mobileDeviceId: claims.mobileDeviceId,
+          mobileDeviceSlot: activeMobileSlot,
+          mobileSessionVersion: activeMobileSessionVersion,
+        }
+      : {
+          ...(claims.personId ? { personId: claims.personId } : {}),
+          ...(claims.phoneNumber ? { phoneNumber: claims.phoneNumber } : {}),
+          ...(claims.fullName ? { fullName: claims.fullName } : {}),
+        };
+
     const accessTtl = claims.actorType === 'STAFF' ? 24 * 3600 : 86400;
     const accessToken = this.tokenService.signToken({
       userId: claims.userId,
@@ -389,6 +419,7 @@ export class RefreshTokenUseCase {
       role: resolvedRole,
       actorType: claims.actorType,
       deviceId: claims.deviceId,
+      ...personalDeviceClaims,
       tokenType: 'access',
     }, accessTtl);
 
@@ -400,8 +431,26 @@ export class RefreshTokenUseCase {
       role: resolvedRole,
       actorType: claims.actorType,
       deviceId: claims.deviceId,
+      ...personalDeviceClaims,
       tokenType: 'refresh',
     }, 30 * 86400);
+
+    if (claims.personId && claims.mobileDeviceId) {
+      const accessClaims = this.tokenService.verifyToken(accessToken);
+      const refreshClaims = this.tokenService.verifyToken(nextRefreshToken);
+      await personalDeviceService.recordIssuedMobileSessionTokens({
+        personId: claims.personId,
+        mobileDeviceId: claims.mobileDeviceId,
+        actorType: claims.actorType,
+        organizationId: resolvedOrgId,
+        role: resolvedRole,
+        tokens: [
+          { jti: accessClaims.jti, tokenType: 'access', exp: accessClaims.exp },
+          { jti: refreshClaims.jti, tokenType: 'refresh', exp: refreshClaims.exp },
+        ],
+      });
+      await personalDeviceService.touchDeviceLastSeen(claims.mobileDeviceId);
+    }
 
     return {
       token: accessToken,

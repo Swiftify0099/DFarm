@@ -8,7 +8,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
   return {
     ...config,
-    name: 'DFarm Customer',
+    name: 'DDFarm',
     slug: config.slug || 'dfarm-customer-app',
     android: {
       ...config.android,

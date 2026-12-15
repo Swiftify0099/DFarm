@@ -33,7 +33,38 @@ export function useAuth() {
       const globalCustomerId = await secureStorage.getGlobalCustomerId();
       const dairyId = await secureStorage.getDairyId();
       const dairyName = await secureStorage.getDairyName();
-      return { token, status, customerId, globalCustomerId, dairyId, dairyName };
+      const dairyCode = await secureStorage.getDairyCode();
+      const actorType = await secureStorage.getActorType();
+      const role = await secureStorage.getUserRole();
+      const personId = await secureStorage.getPersonId();
+      const centerId = await secureStorage.getCenterId();
+      const centerName = await secureStorage.getCenterName();
+      const fullName = await secureStorage.getFullName();
+      const permissions = await secureStorage.getPermissions();
+      const centerIds = await secureStorage.getCenterIds();
+      const mobileDeviceId = await secureStorage.getMobileDeviceId();
+      const mobileDeviceSlot = await secureStorage.getMobileDeviceSlot();
+      const phoneNumber = await secureStorage.getPhoneNumber();
+      return {
+        token,
+        status,
+        customerId,
+        globalCustomerId,
+        dairyId,
+        dairyName,
+        dairyCode,
+        actorType: actorType || 'CUSTOMER',
+        role: role || 'FARMER_CUSTOMER',
+        personId,
+        centerId,
+        centerName,
+        fullName,
+        permissions,
+        centerIds,
+        mobileDeviceId,
+        mobileDeviceSlot,
+        phoneNumber,
+      };
     },
     staleTime: Infinity,
   });

@@ -10,6 +10,7 @@ import { sseTicketService } from '../../infrastructure/security/SseTicketService
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
 import { ProvisionalCustomerReconcileSchema } from '@dfarm/shared-validation';
+import { personalDeviceService } from '../../application/services/PersonalDeviceService.js';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import { CustomerNotFoundError } from '../../domain/errors/index.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
@@ -399,6 +400,10 @@ router.post('/switch-dairy', authenticate, async (req, res, next) => {
             dairyId,
             tenantCustomerId: isCustomer ? req.user?.userId : (req.user?.userId || req.body.tenantCustomerId),
             phone: isCustomer ? req.user?.phoneNumber : (req.user?.phoneNumber || req.body.phone),
+            personId: req.user?.personId,
+            mobileDeviceId: req.user?.mobileDeviceId,
+            mobileDeviceSlot: req.user?.mobileDeviceSlot,
+            mobileSessionVersion: req.user?.mobileSessionVersion,
         });
         res.json({
             success: true,
@@ -906,6 +911,16 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
             }
             let issuedTokens;
             if (req.user?.actorType !== 'STAFF' && data.id) {
+                const deviceClaims = req.user?.personId && req.user?.mobileDeviceId
+                    ? {
+                        personId: req.user.personId,
+                        phoneNumber: data.mobileNumber || req.user.phoneNumber,
+                        fullName: data.fullName,
+                        mobileDeviceId: req.user.mobileDeviceId,
+                        mobileDeviceSlot: req.user.mobileDeviceSlot,
+                        mobileSessionVersion: req.user.mobileSessionVersion,
+                    }
+                    : {};
                 const accessToken = tokenService.signToken({
                     userId: data.id,
                     organizationId: targetOrgId,
@@ -914,6 +929,7 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     role: 'FARMER_CUSTOMER',
                     actorType: 'CUSTOMER',
                     tokenType: 'access',
+                    ...deviceClaims,
                 });
                 const refreshToken = tokenService.signToken({
                     userId: data.id,
@@ -923,8 +939,24 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     role: 'FARMER_CUSTOMER',
                     actorType: 'CUSTOMER',
                     tokenType: 'refresh',
+                    ...deviceClaims,
                 }, 30 * 86400);
                 issuedTokens = { accessToken, refreshToken, expiresIn: 86400 };
+                if (req.user?.personId && req.user?.mobileDeviceId) {
+                    const accClaims = tokenService.verifyToken(accessToken);
+                    const refClaims = tokenService.verifyToken(refreshToken);
+                    await personalDeviceService.recordIssuedMobileSessionTokens({
+                        personId: req.user.personId,
+                        mobileDeviceId: req.user.mobileDeviceId,
+                        actorType: 'CUSTOMER',
+                        organizationId: targetOrgId,
+                        role: 'FARMER_CUSTOMER',
+                        tokens: [
+                            { jti: accClaims.jti, tokenType: 'access', exp: accClaims.exp },
+                            { jti: refClaims.jti, tokenType: 'refresh', exp: refClaims.exp },
+                        ],
+                    });
+                }
             }
             return {
                 status: 201,

@@ -4,8 +4,8 @@ export class MemoryOrDevOtpService {
     constructor() {
         this.delegate = doveOtpService;
     }
-    async sendOtp(mobileNumber, purpose = 'CUSTOMER_AUTH') {
-        return this.delegate.sendOtp(mobileNumber, purpose);
+    async sendOtp(mobileNumber, purpose = 'CUSTOMER_AUTH', ipAddress) {
+        return this.delegate.sendOtp(mobileNumber, purpose, ipAddress);
     }
     async verifyOtp(mobileNumber, otp, purpose = 'CUSTOMER_AUTH') {
         return this.delegate.verifyOtp(mobileNumber, otp, purpose);

@@ -12,6 +12,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { deviceChallengeService } from '../../infrastructure/security/DeviceChallengeService.js';
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
+import unifiedAuthRoutes from './unified-auth.routes.js';
 export function serializeOtpResponse(result) {
     const allowTestPreview = DoveOtpService.isStrictTestMode();
     const payload = {
@@ -269,6 +270,11 @@ router.post('/customer/select-dairy', authenticate, async (req, res, next) => {
             globalCustomerId: req.user?.globalCustomerId,
             dairyId,
             tenantCustomerId: req.user?.userId,
+            phone: req.user?.phoneNumber,
+            personId: req.user?.personId,
+            mobileDeviceId: req.user?.mobileDeviceId,
+            mobileDeviceSlot: req.user?.mobileDeviceSlot,
+            mobileSessionVersion: req.user?.mobileSessionVersion,
         });
         res.json({ success: true, ...result });
     }
@@ -276,6 +282,8 @@ router.post('/customer/select-dairy', authenticate, async (req, res, next) => {
         next(err);
     }
 });
+// Unified Identity & Personal Device Security Routes (DDFarm Phase 0A)
+router.use('/unified', unifiedAuthRoutes);
 // ============================================================================
 // 3. Admin OTP (Dairy Staff Portal & Platform Super Admin Portal Separation)
 // ============================================================================

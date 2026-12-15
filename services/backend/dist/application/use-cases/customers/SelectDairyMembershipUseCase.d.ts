@@ -1,9 +1,14 @@
 import { ICustomerMembershipRepository, ITokenService, ICustomerRepository } from '../../ports/index.js';
+import { type MobileDeviceSlot } from '../../services/PersonalDeviceService.js';
 export interface SelectDairyMembershipParams {
     globalCustomerId?: string;
     dairyId: string;
     phone?: string;
     tenantCustomerId?: string;
+    personId?: string;
+    mobileDeviceId?: string;
+    mobileDeviceSlot?: MobileDeviceSlot;
+    mobileSessionVersion?: number;
 }
 export declare class SelectDairyMembershipUseCase {
     private readonly membershipRepo;

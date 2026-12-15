@@ -1,4 +1,4 @@
-import { IOtpService } from '../../application/ports/index.js';
+import { IOtpService, type OtpPurpose } from '../../application/ports/index.js';
 import { doveOtpService, DoveOtpService } from './DoveOtpService.js';
 
 export class MemoryOrDevOtpService implements IOtpService {
@@ -10,15 +10,16 @@ export class MemoryOrDevOtpService implements IOtpService {
 
   public async sendOtp(
     mobileNumber: string,
-    purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN' = 'CUSTOMER_AUTH'
-  ): Promise<{ success: boolean; message: string; previewOtp?: string }> {
-    return this.delegate.sendOtp(mobileNumber, purpose);
+    purpose: OtpPurpose = 'CUSTOMER_AUTH',
+    ipAddress?: string
+  ): Promise<{ success: boolean; message: string; cooldownSeconds?: number; expiresAt?: string; previewOtp?: string }> {
+    return this.delegate.sendOtp(mobileNumber, purpose, ipAddress);
   }
 
   public async verifyOtp(
     mobileNumber: string,
     otp: string,
-    purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN' = 'CUSTOMER_AUTH'
+    purpose: OtpPurpose = 'CUSTOMER_AUTH'
   ): Promise<boolean> {
     return this.delegate.verifyOtp(mobileNumber, otp, purpose);
   }

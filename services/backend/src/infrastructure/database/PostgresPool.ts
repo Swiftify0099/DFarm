@@ -418,6 +418,7 @@ export class PostgresDatabase {
       '066_advances_sp_sync_and_bill_reversal_hardening.sql',
       '067_advances_security_rpc_lockdown.sql',
       '068_retail_milk_sales_and_bulk_dispatch.sql',
+      '069_unified_identity_and_personal_devices.sql',
     ];
 
     const possibleDirs = [
@@ -443,6 +444,11 @@ export class PostgresDatabase {
         let clean = raw.replace(/--.*$/gm, '');
         if (file === '004_customer_identity.sql') {
           clean = clean.replace(/bank_account_number\s+VARCHAR\s*\(\s*50\s*\)/gi, 'bank_account_number TEXT');
+        }
+        if (file === '069_unified_identity_and_personal_devices.sql') {
+          // pg-mem's query planner mistakenly picks partial unique indexes on `(person_id)` for queries
+          // without `slot = 'PRIMARY'`, hiding SECONDARY rows; omit them in pg-mem while real PostgreSQL keeps 069 intact.
+          clean = clean.replace(/CREATE\s+UNIQUE\s+INDEX[\s\S]*?;/gi, '');
         }
         clean = clean.replace(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION[\s\S]*?\$\$(?:[\s\S]*?LANGUAGE\s+[a-zA-Z0-9_]+)?\s*;/gi, '');
         clean = clean.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');

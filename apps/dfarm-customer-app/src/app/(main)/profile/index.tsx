@@ -29,13 +29,19 @@ import {
 } from '../../../services/operations.service';
 import { BiometricSuccessBadge } from '../../../assets/vectors/BiometricAssets';
 import { DairyCenterIcon } from '../../../assets/vectors/LocationAssets';
+import { useUnifiedAuth } from '../../../features/auth/unified/useUnifiedAuth';
+import { useMobileDevices } from '../../../features/devices/useMobileDevices';
+import { ContextSwitchModal } from '../../../components/ContextSwitchModal';
 
 export default function ProfileScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { profile } = useProfile();
   const { logout, session, memberships } = useAuth();
+  const { availableContexts } = useUnifiedAuth({ enableContextsQuery: Boolean(session?.token) });
+  const { activeDevices, unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const { locale, setLocale, t } = useCustomerTranslation();
+  const [contextModalOpen, setContextModalOpen] = useState(false);
 
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [faqModalOpen, setFaqModalOpen] = useState(false);
@@ -105,7 +111,7 @@ export default function ProfileScreen() {
 
   const handleLogout = async () => {
     await logout();
-    router.replace('/(auth)/login');
+    router.replace('/(auth)/unified-login' as any);
   };
 
   const initialLetter = profile?.fullName ? profile.fullName.trim().charAt(0).toUpperCase() : 'P';
@@ -343,6 +349,40 @@ export default function ProfileScreen() {
           ))}
         </ClayCard>
 
+        {/* Account & Personal Device Security Card */}
+        <ClayCard variant="raised" style={styles.settingsCard}>
+          <View style={styles.bioHeader}>
+            <Text style={styles.sectionTitle}>{t('accountSecurityTitle')}</Text>
+            <ClayBadge
+              label={
+                unreadAlertsCount > 0
+                  ? `${unreadAlertsCount} Alert`
+                  : `${activeDevices.length || 1}/2 Devices`
+              }
+              variant={unreadAlertsCount > 0 ? 'warning' : 'success'}
+            />
+          </View>
+          <Text style={styles.bioDescription}>{t('accountSecuritySubtitle')}</Text>
+          <View style={styles.bioActionRow}>
+            <ClayButton
+              title={t('accountSecurityTitle')}
+              onPress={() => router.push('/(main)/security/devices' as any)}
+              variant="outline"
+              size="md"
+              style={styles.bioBtn}
+            />
+            {(availableContexts?.selectableContexts?.length ?? 0) > 1 && (
+              <ClayButton
+                title={t('switchContextAction')}
+                onPress={() => setContextModalOpen(true)}
+                variant="secondary"
+                size="md"
+                style={styles.bioBtn}
+              />
+            )}
+          </View>
+        </ClayCard>
+
         {/* System Settings & Logout */}
         <ClayCard variant="raised" style={styles.settingsCard}>
           <Text style={styles.sectionTitle}>Application Settings</Text>
@@ -366,12 +406,20 @@ export default function ProfileScreen() {
                   मराठी
                 </Text>
               </Pressable>
+              <Pressable
+                onPress={() => setLocale('kn')}
+                style={[styles.langBtn, locale === 'kn' && styles.langBtnActive]}
+              >
+                <Text style={[styles.langBtnText, locale === 'kn' && styles.langBtnTextActive]}>
+                  ಕನ್ನಡ
+                </Text>
+              </Pressable>
             </View>
           </View>
 
           <View style={styles.settingItem}>
             <Text style={styles.settingLabel}>Platform Build</Text>
-            <Text style={styles.settingValue}>DFarm v1.0.0 (Expo SDK 58)</Text>
+            <Text style={styles.settingValue}>DDFarm v1.0.0</Text>
           </View>
 
           <View style={styles.settingItem}>
@@ -491,6 +539,11 @@ export default function ProfileScreen() {
           />
         </View>
       </ClayModal>
+
+      <ContextSwitchModal
+        visible={contextModalOpen}
+        onClose={() => setContextModalOpen(false)}
+      />
     </SafeAreaView>
   );
 }

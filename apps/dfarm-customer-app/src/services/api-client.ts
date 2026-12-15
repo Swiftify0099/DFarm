@@ -481,6 +481,13 @@ const PUBLIC_CUSTOMER_AUTH_ENDPOINTS = new Set([
   '/auth/logout',
   '/auth/otp/send',
   '/auth/otp/verify',
+  '/auth/unified/otp/request',
+  '/auth/unified/otp/verify',
+  '/auth/unified/devices/recovery/otp/request',
+  '/auth/unified/devices/recovery/complete',
+  '/staff/invitations/validate',
+  '/staff/invitations/otp/request',
+  '/staff/invitations/activate',
 ]);
 
 type AuthExpiredListener = () => void;
@@ -646,7 +653,11 @@ class ApiClientService {
         const requestUrl = String(originalRequest?.url || '').split('?')[0];
         const isPublicAuthRequest = PUBLIC_CUSTOMER_AUTH_ENDPOINTS.has(requestUrl);
 
-        if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isPublicAuthRequest) {
+        const errBackendCode = error.response?.data?.error?.code || error.response?.data?.code;
+        if (error.response?.status === 401 && errBackendCode === 'MOBILE_DEVICE_REVOKED') {
+          await secureStorage.clearSession();
+          notifyCustomerAuthExpired();
+        } else if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isPublicAuthRequest) {
           originalRequest._retry = true;
           const refreshResult = await this.refreshAccessTokenOnce();
 

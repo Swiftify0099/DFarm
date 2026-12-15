@@ -76,6 +76,7 @@ export const MIGRATION_MANIFEST = [
     { version: '066', filename: '066_advances_sp_sync_and_bill_reversal_hardening.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Customer advances schema/SP synchronization, Tier B numeric(12,2) ledger alignment, composite org FKs, RLS parity, and bill/manual recovery reversals' },
     { version: '067', filename: '067_advances_security_rpc_lockdown.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Revoke PUBLIC/anon/authenticated/service_role execute ACLs on advance/ledger RPCs, fail closed on PostgREST JWT or missing tenant context, enforce active center assignment, restrict direct-post, and harden idempotency conflict checks' },
     { version: '068', filename: '068_retail_milk_sales_and_bulk_dispatch.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Phase 2A retail milk sales line items/payments/returns, bulk buyer rate agreements, strict bulk dispatch state machine & quantity conservation, Tier C treasury widening, and tenant RLS/composite FK hardening' },
+    { version: '069', filename: '069_unified_identity_and_personal_devices.sql', target: MigrationTarget.CONTROL_PLANE, description: 'DDFarm Phase 0A unified OTP challenges, canonical mobile app person identity, max-2 personal mobile device registry, security alerts, session JTI tracking, and single-use staff invitations' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

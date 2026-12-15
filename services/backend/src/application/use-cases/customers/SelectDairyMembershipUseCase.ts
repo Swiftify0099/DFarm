@@ -1,11 +1,16 @@
 import { ICustomerMembershipRepository, ITokenService, ICustomerRepository } from '../../ports/index.js';
 import { DomainValidationError, CustomerNotFoundError } from '../../../domain/errors/index.js';
+import { personalDeviceService, type MobileDeviceSlot } from '../../services/PersonalDeviceService.js';
 
 export interface SelectDairyMembershipParams {
   globalCustomerId?: string;
   dairyId: string;
   phone?: string;
   tenantCustomerId?: string;
+  personId?: string;
+  mobileDeviceId?: string;
+  mobileDeviceSlot?: MobileDeviceSlot;
+  mobileSessionVersion?: number;
 }
 
 export class SelectDairyMembershipUseCase {
@@ -76,7 +81,18 @@ export class SelectDairyMembershipUseCase {
       );
     }
 
-    // Sign new tenant-scoped access token
+    // Sign new tenant-scoped access token (preserving personal mobile device binding if present)
+    const deviceClaims =
+      params.personId && params.mobileDeviceId
+        ? {
+            personId: params.personId,
+            phoneNumber: params.phone,
+            mobileDeviceId: params.mobileDeviceId,
+            mobileDeviceSlot: params.mobileDeviceSlot,
+            mobileSessionVersion: params.mobileSessionVersion,
+          }
+        : {};
+
     const accessToken = this.tokenService.signToken({
       userId: membership.tenantCustomerId,
       organizationId: membership.organizationId,
@@ -85,6 +101,7 @@ export class SelectDairyMembershipUseCase {
       role: 'FARMER_CUSTOMER',
       actorType: 'CUSTOMER',
       tokenType: 'access',
+      ...deviceClaims,
     }, 86400);
 
     const refreshToken = this.tokenService.signToken({
@@ -95,7 +112,24 @@ export class SelectDairyMembershipUseCase {
       role: 'FARMER_CUSTOMER',
       actorType: 'CUSTOMER',
       tokenType: 'refresh',
+      ...deviceClaims,
     }, 30 * 86400);
+
+    if (params.personId && params.mobileDeviceId) {
+      const accessClaims = this.tokenService.verifyToken(accessToken);
+      const refreshClaims = this.tokenService.verifyToken(refreshToken);
+      await personalDeviceService.recordIssuedMobileSessionTokens({
+        personId: params.personId,
+        mobileDeviceId: params.mobileDeviceId,
+        actorType: 'CUSTOMER',
+        organizationId: membership.organizationId,
+        role: 'FARMER_CUSTOMER',
+        tokens: [
+          { jti: accessClaims.jti, tokenType: 'access', exp: accessClaims.exp },
+          { jti: refreshClaims.jti, tokenType: 'refresh', exp: refreshClaims.exp },
+        ],
+      });
+    }
 
     let resolvedCustomerName = membership.customerName;
     if (!resolvedCustomerName && this.customerRepo) {

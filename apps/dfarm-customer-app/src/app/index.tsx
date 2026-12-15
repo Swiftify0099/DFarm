@@ -2,6 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../features/auth/useAuth';
 import { DFarmSplashScreen } from '../components/splash/DFarmSplashScreen';
+import { resolveInitialAuthDestination } from '../features/auth/unified/routeGuard';
+import { useCustomerLanguageStore } from '../features/i18n/useCustomerLanguage';
+import { secureStorage } from '../services/secure-storage';
 
 export default function Index() {
   const router = useRouter();
@@ -9,19 +12,17 @@ export default function Index() {
   const [animationFinished, setAnimationFinished] = useState(false);
   const [hasNavigated, setHasNavigated] = useState(false);
 
+  useEffect(() => {
+    secureStorage.getPreferredLocale().then((saved) => {
+      if (saved) useCustomerLanguageStore.getState().setLocale(saved);
+    }).catch(() => {});
+  }, []);
+
   const navigateToDestination = useCallback(() => {
     if (hasNavigated) return;
     setHasNavigated(true);
-
-    if (session?.token) {
-      if (session.status === 'PENDING_APPROVAL') {
-        router.replace('/(onboarding)/pending-approval');
-      } else {
-        router.replace('/(main)');
-      }
-    } else {
-      router.replace('/(auth)/login');
-    }
+    const dest = resolveInitialAuthDestination(session);
+    router.replace(dest as any);
   }, [hasNavigated, session, router]);
 
   const handleAnimationFinish = useCallback(() => {

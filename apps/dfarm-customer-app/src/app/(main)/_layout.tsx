@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tabs } from 'expo-router';
+import { Tabs, Redirect } from 'expo-router';
 import { View, StyleSheet, Platform } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from '../../design-system/theme';
 import {
@@ -10,9 +10,15 @@ import {
   NavProfileIcon,
 } from '../../assets/vectors/NavAssets';
 import { useCustomerRealtimeSync } from '../../features/realtime/useCustomerRealtimeSync';
+import { useAuth } from '../../features/auth/useAuth';
 
 export default function MainTabsLayout() {
+  const { session, isLoadingSession } = useAuth();
   useCustomerRealtimeSync();
+
+  if (!isLoadingSession && session?.token && session.actorType === 'STAFF') {
+    return <Redirect href={'/(staff)' as any} />;
+  }
 
   return (
     <Tabs
@@ -77,6 +83,12 @@ export default function MainTabsLayout() {
               <NavProfileIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
             </TabIconSlot>
           ),
+        }}
+      />
+      <Tabs.Screen
+        name="security/devices"
+        options={{
+          href: null,
         }}
       />
     </Tabs>

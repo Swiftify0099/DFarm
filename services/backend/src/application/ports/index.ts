@@ -124,40 +124,64 @@ export interface ILedgerRepository {
   listEntries(customerId: string, limit: number, offset: number, organizationId: string): Promise<LedgerEntry[]>;
 }
 
+export type OtpPurpose =
+  | 'OPERATOR_LOGIN'
+  | 'CUSTOMER_AUTH'
+  | 'ADMIN_LOGIN'
+  | 'UNIFIED_AUTH'
+  | 'DEVICE_RECOVERY'
+  | 'STAFF_INVITATION';
+
+export type JwtTokenType = 'access' | 'refresh' | 'unified_proof' | 'device_recovery';
+
+export interface TokenPayloadInput {
+  userId: string;
+  organizationId?: string;
+  centerId?: string;
+  globalCustomerId?: string;
+  personId?: string;
+  mobileDeviceId?: string;
+  mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
+  mobileSessionVersion?: number;
+  purpose?: string;
+  role: string;
+  actorType: 'STAFF' | 'CUSTOMER';
+  fullName?: string;
+  phoneNumber?: string;
+  deviceId?: string;
+  tokenType?: JwtTokenType;
+  jti?: string;
+}
+
+export interface VerifiedTokenClaims {
+  userId: string;
+  organizationId?: string;
+  centerId?: string;
+  globalCustomerId?: string;
+  personId?: string;
+  mobileDeviceId?: string;
+  mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
+  mobileSessionVersion?: number;
+  purpose?: string;
+  role: string;
+  actorType: 'STAFF' | 'CUSTOMER';
+  fullName?: string;
+  phoneNumber?: string;
+  deviceId?: string;
+  tokenType?: JwtTokenType;
+  jti?: string;
+  exp?: number;
+}
+
 export interface ITokenService {
-  signToken(payload: {
-    userId: string;
-    organizationId?: string;
-    centerId?: string;
-    globalCustomerId?: string;
-    role: string;
-    actorType: 'STAFF' | 'CUSTOMER';
-    fullName?: string;
-    phoneNumber?: string;
-    deviceId?: string;
-    tokenType?: 'access' | 'refresh';
-    jti?: string;
-  }, expiresInSeconds?: number): string;
-  verifyToken(token: string): {
-    userId: string;
-    organizationId?: string;
-    centerId?: string;
-    globalCustomerId?: string;
-    role: string;
-    actorType: 'STAFF' | 'CUSTOMER';
-    fullName?: string;
-    phoneNumber?: string;
-    deviceId?: string;
-    tokenType?: 'access' | 'refresh';
-    jti?: string;
-    exp?: number;
-  };
+  signToken(payload: TokenPayloadInput, expiresInSeconds?: number): string;
+  verifyToken(token: string): VerifiedTokenClaims;
 }
 
 export interface IOtpService {
   sendOtp(
     mobileNumber: string,
-    purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN',
+    purpose: OtpPurpose,
     ipAddress?: string
   ): Promise<{
     success: boolean;
@@ -166,7 +190,7 @@ export interface IOtpService {
     expiresAt?: string;
     previewOtp?: string;
   }>;
-  verifyOtp(mobileNumber: string, otp: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN'): Promise<boolean>;
+  verifyOtp(mobileNumber: string, otp: string, purpose: OtpPurpose): Promise<boolean>;
 }
 
 export interface IBiometricEncryptor {

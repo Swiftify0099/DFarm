@@ -34,6 +34,12 @@ export default function RootLayout() {
           }}
         >
           <Stack.Screen name="index" options={{ animation: 'fade' }} />
+          <Stack.Screen name="(auth)/unified-login" />
+          <Stack.Screen name="(auth)/unified-verify-otp" />
+          <Stack.Screen name="(auth)/account-context" />
+          <Stack.Screen name="(auth)/staff-dairy-select" />
+          <Stack.Screen name="(auth)/device-recovery" />
+          <Stack.Screen name="(auth)/staff-invite-activate" />
           <Stack.Screen name="(auth)/login" />
           <Stack.Screen name="(auth)/verify-otp" />
           <Stack.Screen name="(auth)/select-dairy" />
@@ -42,6 +48,7 @@ export default function RootLayout() {
           <Stack.Screen name="(onboarding)/face-enroll" />
           <Stack.Screen name="(onboarding)/pending-approval" />
           <Stack.Screen name="(main)" />
+          <Stack.Screen name="(staff)" />
         </Stack>
       </QueryClientProvider>
     </SafeAreaProvider>
