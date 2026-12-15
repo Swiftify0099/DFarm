@@ -136,6 +136,13 @@ export var LedgerTransactionType;
     LedgerTransactionType["CUSTOMER_RECEIPT_CREDIT"] = "CUSTOMER_RECEIPT_CREDIT";
     LedgerTransactionType["PAYOUT_REVERSAL_CREDIT"] = "PAYOUT_REVERSAL_CREDIT";
     LedgerTransactionType["RECEIPT_REVERSAL_DEBIT"] = "RECEIPT_REVERSAL_DEBIT";
+    LedgerTransactionType["ANNUAL_BONUS_CREDIT"] = "ANNUAL_BONUS_CREDIT";
+    LedgerTransactionType["ANNUAL_BONUS_REVERSAL_DEBIT"] = "ANNUAL_BONUS_REVERSAL_DEBIT";
+    LedgerTransactionType["ADVANCE_RECOVERY_REVERSAL_DEBIT"] = "ADVANCE_RECOVERY_REVERSAL_DEBIT";
+    LedgerTransactionType["RETAIL_MILK_SALE_DEBIT"] = "RETAIL_MILK_SALE_DEBIT";
+    LedgerTransactionType["RETAIL_MILK_RETURN_CREDIT"] = "RETAIL_MILK_RETURN_CREDIT";
+    LedgerTransactionType["BILL_REVERSAL_CREDIT"] = "BILL_REVERSAL_CREDIT";
+    LedgerTransactionType["BILL_REVERSAL_DEBIT"] = "BILL_REVERSAL_DEBIT";
 })(LedgerTransactionType || (LedgerTransactionType = {}));
 export var LedgerDirection;
 (function (LedgerDirection) {
@@ -460,4 +467,76 @@ export var CommunicationConsentType;
     CommunicationConsentType["COMMUNICATION_SMS"] = "COMMUNICATION_SMS";
     CommunicationConsentType["ALL_COMMUNICATIONS"] = "ALL_COMMUNICATIONS";
 })(CommunicationConsentType || (CommunicationConsentType = {}));
+export var AdvanceRecoveryType;
+(function (AdvanceRecoveryType) {
+    AdvanceRecoveryType["MONTHLY_BILL_DEDUCTION"] = "MONTHLY_BILL_DEDUCTION";
+    AdvanceRecoveryType["INSTALLMENTS"] = "INSTALLMENTS";
+    AdvanceRecoveryType["MANUAL"] = "MANUAL";
+})(AdvanceRecoveryType || (AdvanceRecoveryType = {}));
+export var RetailMilkPaymentMode;
+(function (RetailMilkPaymentMode) {
+    RetailMilkPaymentMode["CASH"] = "CASH";
+    RetailMilkPaymentMode["ONLINE"] = "ONLINE";
+    RetailMilkPaymentMode["BANK_TRANSFER"] = "BANK_TRANSFER";
+    RetailMilkPaymentMode["CREDIT_LEDGER"] = "CREDIT_LEDGER";
+})(RetailMilkPaymentMode || (RetailMilkPaymentMode = {}));
+export var BulkBuyerType;
+(function (BulkBuyerType) {
+    BulkBuyerType["MILK_PLANT"] = "MILK_PLANT";
+    BulkBuyerType["MILK_UNION"] = "MILK_UNION";
+    BulkBuyerType["BULK_BUYER"] = "BULK_BUYER";
+    BulkBuyerType["INSTITUTIONAL"] = "INSTITUTIONAL";
+})(BulkBuyerType || (BulkBuyerType = {}));
+export var BulkDispatchStatus;
+(function (BulkDispatchStatus) {
+    BulkDispatchStatus["DISPATCHED"] = "DISPATCHED";
+    BulkDispatchStatus["PARTIALLY_ACCEPTED"] = "PARTIALLY_ACCEPTED";
+    BulkDispatchStatus["ACCEPTED"] = "ACCEPTED";
+    BulkDispatchStatus["REJECTED"] = "REJECTED";
+    BulkDispatchStatus["SETTLED"] = "SETTLED";
+    BulkDispatchStatus["CANCELLED"] = "CANCELLED";
+})(BulkDispatchStatus || (BulkDispatchStatus = {}));
+export var BonusCalculationModel;
+(function (BonusCalculationModel) {
+    BonusCalculationModel["FIXED_AMOUNT"] = "FIXED_AMOUNT";
+    BonusCalculationModel["PER_LITER"] = "PER_LITER";
+    BonusCalculationModel["QUALITY_BASED"] = "QUALITY_BASED";
+    BonusCalculationModel["HYBRID"] = "HYBRID";
+})(BonusCalculationModel || (BonusCalculationModel = {}));
+export var BonusSchemeStatus;
+(function (BonusSchemeStatus) {
+    BonusSchemeStatus["DRAFT"] = "DRAFT";
+    BonusSchemeStatus["PENDING_APPROVAL"] = "PENDING_APPROVAL";
+    BonusSchemeStatus["APPROVED"] = "APPROVED";
+    BonusSchemeStatus["POSTED"] = "POSTED";
+    BonusSchemeStatus["REVERSED"] = "REVERSED";
+    BonusSchemeStatus["CANCELLED"] = "CANCELLED";
+})(BonusSchemeStatus || (BonusSchemeStatus = {}));
+export var SupportTicketCategory;
+(function (SupportTicketCategory) {
+    SupportTicketCategory["COLLECTION_HARDWARE"] = "COLLECTION_HARDWARE";
+    SupportTicketCategory["BILLING_PAYMENTS"] = "BILLING_PAYMENTS";
+    SupportTicketCategory["ADVANCES_LEDGER"] = "ADVANCES_LEDGER";
+    SupportTicketCategory["FEED_INVENTORY"] = "FEED_INVENTORY";
+    SupportTicketCategory["ACCOUNT_ACCESS"] = "ACCOUNT_ACCESS";
+    SupportTicketCategory["SYNC_OFFLINE"] = "SYNC_OFFLINE";
+    SupportTicketCategory["GENERAL"] = "GENERAL";
+})(SupportTicketCategory || (SupportTicketCategory = {}));
+export var SupportTicketPriority;
+(function (SupportTicketPriority) {
+    SupportTicketPriority["LOW"] = "LOW";
+    SupportTicketPriority["MEDIUM"] = "MEDIUM";
+    SupportTicketPriority["HIGH"] = "HIGH";
+    SupportTicketPriority["CRITICAL"] = "CRITICAL";
+})(SupportTicketPriority || (SupportTicketPriority = {}));
+export var SupportTicketStatus;
+(function (SupportTicketStatus) {
+    SupportTicketStatus["OPEN"] = "OPEN";
+    SupportTicketStatus["ASSIGNED"] = "ASSIGNED";
+    SupportTicketStatus["IN_PROGRESS"] = "IN_PROGRESS";
+    SupportTicketStatus["AWAITING_CUSTOMER"] = "AWAITING_CUSTOMER";
+    SupportTicketStatus["ESCALATED"] = "ESCALATED";
+    SupportTicketStatus["RESOLVED"] = "RESOLVED";
+    SupportTicketStatus["CLOSED"] = "CLOSED";
+})(SupportTicketStatus || (SupportTicketStatus = {}));
 //# sourceMappingURL=enums.js.map

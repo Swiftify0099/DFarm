@@ -3,7 +3,7 @@ import { useHardware } from '@/context/HardwareContext'
 import { useKioskOverlay } from './CollectionAppShell'
 import { Camera, Cpu, Radio, Activity, Scale, Cloud, AlertCircle, CheckCircle2 } from 'lucide-react'
 
-export const MachineHealthBar: React.FC = () => {
+export const MachineHealthBar: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { devices, measurements } = useHardware()
   const { openOverlay } = useKioskOverlay()
 
@@ -65,17 +65,25 @@ export const MachineHealthBar: React.FC = () => {
 
   return (
     <footer
-      onClick={() => openOverlay('DEVICES')}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
-          openOverlay('DEVICES')
-        }
-      }}
-      className="min-h-[42px] bg-dfarm-surface/90 border-t border-dfarm-border px-3 sm:px-4 lg:px-5 py-1.5 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-dfarm-peach/30 transition-colors shrink-0 mb-[calc(4.1rem+env(safe-area-inset-bottom))] lg:mb-0"
-      title="Click to view Hardware Telemetry & Diagnostics (F4)"
+      onClick={embedded ? undefined : () => openOverlay('DEVICES')}
+      role={embedded ? undefined : 'button'}
+      tabIndex={embedded ? undefined : 0}
+      onKeyDown={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                openOverlay('DEVICES')
+              }
+            }
+      }
+      className={
+        embedded
+          ? 'rounded-2xl bg-dfarm-surface/95 border border-dfarm-border px-4 py-2.5 flex items-center justify-between gap-2 text-xs shadow-sm'
+          : 'min-h-[42px] bg-dfarm-surface/90 border-t border-dfarm-border px-3 sm:px-4 lg:px-5 py-1.5 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-dfarm-peach/30 transition-colors shrink-0 mb-[calc(4.1rem+env(safe-area-inset-bottom))] lg:mb-0'
+      }
+      title={embedded ? 'Live Peripheral & Network Diagnostics' : 'Click to view Hardware Telemetry & Diagnostics (F4)'}
     >
       <div className="flex items-center gap-3 lg:gap-5 overflow-x-auto no-scrollbar py-0.5 min-w-0">
         <span className="text-[10px] font-bold text-dfarm-text-muted uppercase tracking-wider whitespace-nowrap hidden md:inline shrink-0">
@@ -100,11 +108,13 @@ export const MachineHealthBar: React.FC = () => {
         })}
       </div>
 
-      <div className="text-[11px] font-bold text-dfarm-orange flex items-center gap-1 shrink-0 whitespace-nowrap">
-        <span className="hidden sm:inline">F4 Diagnostics</span>
-        <span className="sm:hidden">F4</span>
-        <span>→</span>
-      </div>
+      {!embedded && (
+        <div className="text-[11px] font-bold text-dfarm-orange flex items-center gap-1 shrink-0 whitespace-nowrap">
+          <span className="hidden sm:inline">F4 Diagnostics</span>
+          <span className="sm:hidden">F4</span>
+          <span>→</span>
+        </div>
+      )}
     </footer>
   )
 }

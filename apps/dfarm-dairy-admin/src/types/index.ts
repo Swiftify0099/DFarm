@@ -39,6 +39,7 @@ export interface DairyProfile {
 // 2. Authentication & Admin Operator
 export type AdminStaffRole =
   | 'PRIMARY_DAIRY_ADMIN'
+  | 'DAIRY_OWNER'
   | 'DAIRY_ADMIN'
   | 'CENTER_MANAGER'
   | 'REGISTRATION_OFFICER'
@@ -47,6 +48,8 @@ export type AdminStaffRole =
   | 'COLLECTION_OPERATOR'
   | 'ACCOUNTANT'
   | 'INVENTORY_MANAGER'
+  | 'FARMER_CUSTOMER'
+  | 'GUEST_FARMER'
 
 export interface DairyAmcEntitlement {
   dairyId: string
@@ -85,6 +88,18 @@ export interface DairyAdminUser {
   dairyId: string
   dairyName: string
   dairyCode: string
+  centerId?: string | null
+  customerCode?: string | null
+  actorType?: 'STAFF' | 'CUSTOMER'
+  memberships?: Array<{
+    organizationId: string
+    dairyName: string
+    dairyCode?: string
+    tenantCustomerId: string
+    farmerCode?: string
+    centerId?: string
+    membershipStatus: string
+  }>
   isPrimaryAdmin: boolean
   role: AdminStaffRole
   permissions: Permission[]

@@ -45,10 +45,15 @@ export interface DairyMeasurementConfigDTO {
 
   /**
    * Configurable shift boundaries in dairy timezone (24h integer hour).
-   * Default: [4, 15) => Morning 04:00..14:59, Evening 15:00..03:59.
+   * Standard dairy schedule:
+   * - Morning: [5, 12) => 05:00..11:59:59 (closes at 12:00)
+   * - Evening: [16, 23) => 16:00..22:59:59 (closes at 23:00)
+   * Outside these windows (12:00..15:59 and 23:00..04:59) collection is closed.
    */
   morningShiftStartHour: number;
   morningShiftEndHour: number;
+  eveningShiftStartHour?: number;
+  eveningShiftEndHour?: number;
 
   fatMin?: number | null;
   fatMax?: number | null;
@@ -75,8 +80,10 @@ export const DEFAULT_DAIRY_MEASUREMENT_CONFIG: Omit<DairyMeasurementConfigDTO, '
   degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
   degreeUnit: 'CLR',
   pricingAxesMode: 'FAT_SNF',
-  morningShiftStartHour: 4,
-  morningShiftEndHour: 15,
+  morningShiftStartHour: 5,
+  morningShiftEndHour: 12,
+  eveningShiftStartHour: 16,
+  eveningShiftEndHour: 23,
   fatMin: null,
   fatMax: null,
   snfMin: null,
@@ -141,6 +148,25 @@ export function validateMeasurementConfigDefinition(cfg: Partial<DairyMeasuremen
     }
     if (cfg.morningShiftStartHour === cfg.morningShiftEndHour) {
       errors.push('morningShiftStartHour and morningShiftEndHour cannot be equal.');
+    }
+  }
+  if (cfg.eveningShiftStartHour !== undefined && cfg.eveningShiftEndHour !== undefined) {
+    if (
+      !Number.isInteger(cfg.eveningShiftStartHour) ||
+      cfg.eveningShiftStartHour < 0 ||
+      cfg.eveningShiftStartHour > 23
+    ) {
+      errors.push('eveningShiftStartHour must be an integer between 0 and 23.');
+    }
+    if (
+      !Number.isInteger(cfg.eveningShiftEndHour) ||
+      cfg.eveningShiftEndHour < 1 ||
+      cfg.eveningShiftEndHour > 24
+    ) {
+      errors.push('eveningShiftEndHour must be an integer between 1 and 24.');
+    }
+    if (cfg.eveningShiftStartHour === cfg.eveningShiftEndHour) {
+      errors.push('eveningShiftStartHour and eveningShiftEndHour cannot be equal.');
     }
   }
   return errors;

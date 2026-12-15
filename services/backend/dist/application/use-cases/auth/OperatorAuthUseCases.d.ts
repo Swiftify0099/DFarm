@@ -1,4 +1,5 @@
 import { IOtpService, ITokenService } from '../../ports/index.js';
+export declare const AUTHORIZED_OPERATOR_ROLES: Set<string>;
 export declare class RequestOperatorOtpUseCase {
     private readonly otpService;
     constructor(otpService: IOtpService);
@@ -23,7 +24,9 @@ export declare class VerifyOperatorOtpUseCase {
         serverTime?: string;
         timezone?: string;
         businessDate?: string;
-        shift?: string;
+        shift?: string | null;
+        isCollectionOpen?: boolean;
+        nextWindowLabel?: string;
         amcEntitlement?: any;
         operator: {
             id: string;

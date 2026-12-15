@@ -1,7 +1,12 @@
 import { IOtpService, ITokenService } from '../../ports/index.js';
-import { DomainValidationError, UnauthorizedError } from '../../../domain/errors/index.js';
+import { DomainValidationError, ForbiddenError, UnauthorizedError } from '../../../domain/errors/index.js';
 import { PhoneNumber } from '../../../domain/value-objects/index.js';
-import { ALLOWED_ADMIN_ROLES, PLATFORM_ADMIN_ROLES } from '../../../infrastructure/otp/DoveOtpService.js';
+import {
+  isRoleAllowedForAdminScope,
+  PLATFORM_ADMIN_ROLES,
+  resolveAuthoritativeRoleFromColumns,
+  type AdminAuthScope,
+} from '../../../infrastructure/otp/DoveOtpService.js';
 import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { logger } from '../../../shared/logger/index.js';
 import { permissionService } from '../../services/PermissionService.js';
@@ -12,12 +17,18 @@ export interface ResolvedAdminRecord {
   id: string;
   fullName: string;
   organizationId: string | null;
+  centerId: string | null;
+  centerName: string | null;
+  centerCode: string | null;
   role: string;
   orgName: string | null;
   orgCode: string | null;
 }
 
-export async function resolveActiveAdminByPhone(e164Phone: string): Promise<ResolvedAdminRecord> {
+export async function resolveActiveAdminByPhone(
+  e164Phone: string,
+  authScope: AdminAuthScope = 'ANY_ADMIN'
+): Promise<ResolvedAdminRecord> {
   const clean10 = e164Phone.replace(/\D/g, '').slice(-10);
   if (clean10.length !== 10) {
     throw new UnauthorizedError('This mobile number is not authorized for Admin access.');
@@ -35,9 +46,14 @@ export async function resolveActiveAdminByPhone(e164Phone: string): Promise<Reso
          u.status AS user_status,
          o.name AS org_name,
          o.code AS org_code,
-         o.status AS org_status
+         o.status AS org_status,
+         uca.center_id AS assigned_center_id,
+         dc.name AS center_name,
+         dc.code AS center_code
        FROM users u
        LEFT JOIN organizations o ON o.id = u.organization_id
+       LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+       LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
        WHERE (u.normalized_mobile_number = $1
            OR u.phone_number = $1
            OR u.mobile_number = $1
@@ -69,12 +85,26 @@ export async function resolveActiveAdminByPhone(e164Phone: string): Promise<Reso
     throw new UnauthorizedError('Administrator account is suspended or inactive.');
   }
 
-  const roleCandidates = [row.secondary_role, row.base_role]
-    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-    .map((r) => r.trim().toUpperCase());
-
-  const resolvedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
+  const resolvedRole = resolveAuthoritativeRoleFromColumns(row.secondary_role, row.base_role);
   if (!resolvedRole) {
+    throw new UnauthorizedError('This account is not authorized for Administrator access.');
+  }
+
+  if (authScope === 'DAIRY_ADMIN' && PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+    throw new ForbiddenError(
+      'Super Admin and Platform Operator accounts are not authorized for Dairy Admin authentication. Use the dedicated Super Admin portal.',
+      'PORTAL_ROLE_FORBIDDEN'
+    );
+  }
+
+  if (authScope === 'PLATFORM_ADMIN' && !PLATFORM_ADMIN_ROLES.has(resolvedRole)) {
+    throw new ForbiddenError(
+      'Only Super Admin or Platform Operator accounts are authorized for Super Admin authentication.',
+      'PORTAL_ROLE_FORBIDDEN'
+    );
+  }
+
+  if (!isRoleAllowedForAdminScope(resolvedRole, authScope)) {
     throw new UnauthorizedError('This account is not authorized for Administrator access.');
   }
 
@@ -90,8 +120,11 @@ export async function resolveActiveAdminByPhone(e164Phone: string): Promise<Reso
 
   return {
     id: row.id,
-    fullName: row.full_name || 'Administrator',
+    fullName: row.full_name || 'Staff Member',
     organizationId: row.organization_id || null,
+    centerId: row.assigned_center_id || null,
+    centerName: row.center_name || null,
+    centerCode: row.center_code || null,
     role: resolvedRole,
     orgName: row.org_name || null,
     orgCode: row.org_code || null,
@@ -99,29 +132,43 @@ export async function resolveActiveAdminByPhone(e164Phone: string): Promise<Reso
 }
 
 export class RequestAdminOtpUseCase {
-  constructor(private readonly otpService: IOtpService) {}
+  constructor(
+    private readonly otpService: IOtpService,
+    private readonly defaultAuthScope: AdminAuthScope = 'ANY_ADMIN'
+  ) {}
 
-  public async execute(rawPhone: string, ipAddress?: string): Promise<{ success: boolean; message: string; previewOtp?: string }> {
+  public async execute(
+    rawPhone: string,
+    ipAddress?: string,
+    authScope: AdminAuthScope = this.defaultAuthScope
+  ): Promise<{ success: boolean; message: string; previewOtp?: string }> {
     const phone = new PhoneNumber(rawPhone);
-    await resolveActiveAdminByPhone(phone.e164);
-    return (this.otpService as any).sendOtp(phone.e164, 'ADMIN_LOGIN', ipAddress);
+    await resolveActiveAdminByPhone(phone.e164, authScope);
+    return (this.otpService as any).sendOtp(phone.e164, 'ADMIN_LOGIN', ipAddress, { authScope });
   }
 }
 
 export class VerifyAdminOtpUseCase {
   constructor(
     private readonly otpService: IOtpService,
-    private readonly tokenService: ITokenService
+    private readonly tokenService: ITokenService,
+    private readonly defaultAuthScope: AdminAuthScope = 'ANY_ADMIN'
   ) {}
 
-  public async execute(rawPhone: string, otp: string): Promise<{
+  public async execute(
+    rawPhone: string,
+    otp: string,
+    authScope: AdminAuthScope = this.defaultAuthScope
+  ): Promise<{
     token: string;
     refreshToken: string;
     expiresIn: number;
     serverTime?: string;
     timezone?: string;
     businessDate?: string;
-    shift?: string;
+    shift?: string | null;
+    isCollectionOpen?: boolean;
+    nextWindowLabel?: string;
     amcEntitlement?: any;
     user: {
       id: string;
@@ -140,7 +187,7 @@ export class VerifyAdminOtpUseCase {
     const phone = new PhoneNumber(rawPhone);
 
     // Pre-verify active administrator record exists before validating OTP
-    await resolveActiveAdminByPhone(phone.e164);
+    await resolveActiveAdminByPhone(phone.e164, authScope);
 
     const isValid = await this.otpService.verifyOtp(phone.e164, otp, 'ADMIN_LOGIN');
     if (!isValid) {
@@ -148,7 +195,7 @@ export class VerifyAdminOtpUseCase {
     }
 
     // Re-verify persisted DB record atomically after OTP verification
-    const admin = await resolveActiveAdminByPhone(phone.e164);
+    const admin = await resolveActiveAdminByPhone(phone.e164, authScope);
     const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(admin.role);
 
     const dairyId = admin.organizationId || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : '');
@@ -162,6 +209,7 @@ export class VerifyAdminOtpUseCase {
     const token = this.tokenService.signToken({
       userId: admin.id,
       organizationId: dairyId,
+      ...(admin.centerId ? { centerId: admin.centerId } : {}),
       role: admin.role,
       actorType: 'STAFF',
       tokenType: 'access',
@@ -170,6 +218,7 @@ export class VerifyAdminOtpUseCase {
     const refreshToken = this.tokenService.signToken({
       userId: admin.id,
       organizationId: dairyId,
+      ...(admin.centerId ? { centerId: admin.centerId } : {}),
       role: admin.role,
       actorType: 'STAFF',
       tokenType: 'refresh',
@@ -190,6 +239,7 @@ export class VerifyAdminOtpUseCase {
     }
     const timeCtx = await getAuthoritativeServerTimeContext({
       organizationId: isPlatformStaff ? undefined : dairyId,
+      centerId: admin.centerId || undefined,
     });
 
     return {
@@ -200,6 +250,8 @@ export class VerifyAdminOtpUseCase {
       timezone: timeCtx.timezone,
       businessDate: timeCtx.businessDate,
       shift: timeCtx.shift,
+      isCollectionOpen: timeCtx.isCollectionOpen,
+      nextWindowLabel: timeCtx.nextWindowLabel,
       amcEntitlement,
       user: {
         id: admin.id,
@@ -213,6 +265,7 @@ export class VerifyAdminOtpUseCase {
         dairyId,
         dairyName,
         dairyCode,
+        ...(admin.centerId ? { centerId: admin.centerId, centerName: admin.centerName || undefined, centerCode: admin.centerCode || undefined } : {}),
       },
     };
   }

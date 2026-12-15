@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   Cpu,
   ListTodo,
+  Wallet,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 
@@ -56,13 +57,21 @@ export const CollectionHeader: React.FC = () => {
   )
 
   const navItems: Array<{
-    key: 'CUSTOMERS' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS'
+    key: 'CUSTOMERS' | 'LEDGER_FEED' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS'
     label: string
+    ariaLabel?: string
     shortcut: string
     icon: React.ElementType
     badgeCount?: number
   }> = [
     { key: 'CUSTOMERS', label: 'Directory', shortcut: 'F2', icon: LayoutGrid },
+    {
+      key: 'LEDGER_FEED',
+      label: 'Ledger & Feed',
+      ariaLabel: 'Customer Ledger & Feed',
+      shortcut: 'F7',
+      icon: Wallet,
+    },
     { key: 'SESSIONS', label: 'Shifts', shortcut: 'F3', icon: Clock },
     { key: 'DEVICES', label: 'Hardware', shortcut: 'F4', icon: Cpu },
     {
@@ -136,11 +145,11 @@ export const CollectionHeader: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openOverlay('SESSIONS')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold hover:bg-amber-200 transition-colors cursor-pointer"
-                title="Open Shift Session (F3)"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-900 border border-amber-200 text-xs font-bold hover:bg-amber-100 transition-colors cursor-pointer"
+                title={serverTimeContext?.nextWindowLabel || 'View Shift Sessions (F3)'}
               >
                 <Clock className="w-3.5 h-3.5 text-amber-700" />
-                <span>Open Shift (F3)</span>
+                <span>{serverTimeContext?.isCollectionOpen ? 'Shift Syncing' : 'Collection Closed'}</span>
               </button>
             )}
 
@@ -222,7 +231,8 @@ export const CollectionHeader: React.FC = () => {
                   key={item.key}
                   type="button"
                   onClick={() => openOverlay(item.key)}
-                  title={`${item.label} (${item.shortcut})`}
+                  title={`${item.ariaLabel || item.label} (${item.shortcut})`}
+                  aria-label={item.ariaLabel || item.label}
                   className={`relative px-2.5 py-1 rounded-xl flex flex-col items-center justify-center min-w-[54px] transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-dfarm-peach/80 text-dfarm-orange-hover'
@@ -294,10 +304,10 @@ export const CollectionHeader: React.FC = () => {
             <button
               type="button"
               onClick={() => openOverlay('SESSIONS')}
-              className="flex items-center gap-1 font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-1 rounded-lg shrink-0"
+              className="flex items-center gap-1 font-bold text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg shrink-0"
             >
               <Clock className="w-3 h-3 text-amber-700" />
-              <span>Open Shift</span>
+              <span>{serverTimeContext?.isCollectionOpen ? 'Shift Syncing' : 'Closed'}</span>
             </button>
           )}
 

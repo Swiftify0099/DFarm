@@ -296,3 +296,40 @@ export const apiRequest = async <T = any>(
   inFlightGetRequests.set(dedupeKey, pending)
   return pending
 }
+
+export async function downloadAuthenticatedBlob(
+  endpoint: string,
+  filename: string,
+  mode: 'open' | 'download' = 'open'
+): Promise<void> {
+  const res = await authorizedFetch(endpoint, { method: 'GET' })
+  if (!res.ok) {
+    let msg = `Download failed (HTTP ${res.status})`
+    try {
+      const data = await res.json()
+      msg = data?.error?.message || data?.error || data?.message || msg
+    } catch {}
+    throw new ApiError(msg, 'DOWNLOAD_ERROR', res.status)
+  }
+  const blob = await res.blob()
+  const blobUrl = URL.createObjectURL(blob)
+  if (mode === 'open') {
+    const win = window.open(blobUrl, '_blank', 'noopener')
+    if (!win) {
+      const a = document.createElement('a')
+      a.href = blobUrl
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+    }
+  } else {
+    const a = document.createElement('a')
+    a.href = blobUrl
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+  }
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000)
+}

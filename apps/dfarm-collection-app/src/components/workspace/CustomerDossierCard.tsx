@@ -3,7 +3,7 @@ import type { CustomerIdentity } from '@/types'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayBadge, ClayButton } from '@/components/ui'
 import { CowIntakeVisual, BuffaloIntakeVisual } from '@/assets/illustrations'
-import { User, MapPin, Phone, ShieldCheck, Calendar, CheckCircle2, CreditCard, X } from 'lucide-react'
+import { MapPin, Phone, ShieldCheck, Calendar, CheckCircle2, CreditCard, X } from 'lucide-react'
 
 interface CustomerDossierCardProps {
   customer: CustomerIdentity | null
@@ -83,17 +83,7 @@ export const CustomerDossierCard: React.FC<CustomerDossierCardProps> = ({
   }
 
   if (!customer) {
-    return (
-      <ClayCard className="p-4 flex flex-col justify-center items-center text-center h-full min-h-[148px] border-dashed border-dfarm-border bg-dfarm-surface/80">
-        <div className="w-10 h-10 rounded-full bg-dfarm-peach/70 flex items-center justify-center text-dfarm-orange mb-2">
-          <User className="w-5 h-5" />
-        </div>
-        <p className="text-sm font-bold text-dfarm-text">No Patron Identified</p>
-        <p className="text-xs text-dfarm-text-muted mt-1 max-w-[260px] leading-relaxed">
-          Search farmer code / mobile above, tap RFID card, or start camera identification.
-        </p>
-      </ClayCard>
-    )
+    return null
   }
 
   const formatMaskedMobile = (mobile: string) => {
@@ -132,7 +122,7 @@ export const CustomerDossierCard: React.FC<CustomerDossierCardProps> = ({
                 </span>
               )}
             </div>
-            <h3 className="text-base sm:text-[17px] font-extrabold text-dfarm-text leading-snug mt-1">
+            <h3 className="text-lg sm:text-xl font-black text-dfarm-text leading-snug mt-1">
               {customer.fullName}
             </h3>
           </div>
@@ -192,9 +182,9 @@ export const CustomerDossierCard: React.FC<CustomerDossierCardProps> = ({
 
       {/* Bottom Balance & Last Delivery */}
       <div className="mt-3 pt-2.5 border-t border-dfarm-border space-y-2">
-        <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-dfarm-peach/45 border border-dfarm-orange/15">
-          <span className="text-xs font-bold text-dfarm-text-secondary">Balance</span>
-          <span className="text-base sm:text-lg font-extrabold font-mono text-dfarm-orange-hover tabular-nums">
+        <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-dfarm-peach/55 border border-dfarm-orange/20">
+          <span className="text-xs font-bold text-dfarm-text">Current Balance</span>
+          <span className="text-xl sm:text-2xl font-black font-mono text-dfarm-orange-hover tabular-nums">
             ₹{Number(customer.balanceDue || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
           </span>
         </div>

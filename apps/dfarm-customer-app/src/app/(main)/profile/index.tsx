@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
+  Pressable,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
@@ -15,16 +17,91 @@ import {
   ClayBadge,
   ClayButton,
   ClayHeader,
+  ClayModal,
+  ClayInput,
 } from '../../../design-system';
 import { useProfile } from '../../../features/profile/useProfile';
 import { useAuth } from '../../../features/auth/useAuth';
+import { useCustomerTranslation } from '../../../features/i18n/useCustomerLanguage';
+import {
+  customerOperationsService,
+  type CustomerSupportTicket,
+} from '../../../services/operations.service';
 import { BiometricSuccessBadge } from '../../../assets/vectors/BiometricAssets';
 import { DairyCenterIcon } from '../../../assets/vectors/LocationAssets';
 
 export default function ProfileScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { profile } = useProfile();
   const { logout, session, memberships } = useAuth();
+  const { locale, setLocale, t } = useCustomerTranslation();
+
+  const [ticketModalOpen, setTicketModalOpen] = useState(false);
+  const [faqModalOpen, setFaqModalOpen] = useState(false);
+  const [selectedTicket, setSelectedTicket] = useState<CustomerSupportTicket | null>(null);
+  const [category, setCategory] = useState<'COLLECTION_HARDWARE' | 'BILLING_PAYMENTS' | 'ADVANCES_LEDGER' | 'ACCOUNT_ACCESS' | 'GENERAL'>('BILLING_PAYMENTS');
+  const [priority, setPriority] = useState<'LOW' | 'MEDIUM' | 'HIGH'>('MEDIUM');
+  const [subject, setSubject] = useState('');
+  const [description, setDescription] = useState('');
+  const [replyText, setReplyText] = useState('');
+  const [ticketError, setTicketError] = useState<string | null>(null);
+
+  const ticketsQuery = useQuery({
+    queryKey: ['customer-support-tickets', session?.dairyId],
+    queryFn: () => customerOperationsService.listSupportTickets(),
+    enabled: Boolean(session?.token),
+  });
+
+  const kbQuery = useQuery({
+    queryKey: ['customer-support-kb', session?.dairyId],
+    queryFn: () => customerOperationsService.listKbArticles(),
+    enabled: Boolean(session?.token) && faqModalOpen,
+  });
+
+  const ticketDetailQuery = useQuery({
+    queryKey: ['customer-support-ticket', selectedTicket?.id],
+    queryFn: () => customerOperationsService.getSupportTicketDetail(selectedTicket!.id),
+    enabled: Boolean(selectedTicket?.id),
+  });
+
+  const createTicketMutation = useMutation({
+    mutationFn: async () => {
+      if (!subject.trim() || subject.trim().length < 3) {
+        throw new Error('Please enter a subject (minimum 3 characters).');
+      }
+      if (!description.trim() || description.trim().length < 5) {
+        throw new Error('Please enter a detailed description (minimum 5 characters).');
+      }
+      return customerOperationsService.createSupportTicket({
+        category,
+        priority,
+        subject: subject.trim(),
+        description: description.trim(),
+      });
+    },
+    onSuccess: async () => {
+      setTicketModalOpen(false);
+      setSubject('');
+      setDescription('');
+      setTicketError(null);
+      await queryClient.invalidateQueries({ queryKey: ['customer-support-tickets'] });
+    },
+    onError: (err: any) => {
+      setTicketError(err?.message || 'Failed to submit support ticket.');
+    },
+  });
+
+  const replyMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedTicket || !replyText.trim()) return;
+      return customerOperationsService.replySupportTicket(selectedTicket.id, replyText.trim());
+    },
+    onSuccess: async () => {
+      setReplyText('');
+      await queryClient.invalidateQueries({ queryKey: ['customer-support-ticket', selectedTicket?.id] });
+    },
+  });
 
   const handleLogout = async () => {
     await logout();
@@ -32,12 +109,13 @@ export default function ProfileScreen() {
   };
 
   const initialLetter = profile?.fullName ? profile.fullName.trim().charAt(0).toUpperCase() : 'P';
+  const tickets = ticketsQuery.data || [];
 
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Account & Biometrics"
-        subtitle="शेतकरी प्रोफाइल व बायोमेट्रिक व्यवस्थापन"
+        title={t('profileTitle')}
+        subtitle={t('profileSubtitle')}
       />
 
       <ScrollView
@@ -218,13 +296,77 @@ export default function ProfileScreen() {
           </Text>
         </ClayCard>
 
+        {/* Dairy Helpdesk & Support */}
+        <ClayCard variant="raised" style={styles.settingsCard}>
+          <View style={styles.bioHeader}>
+            <Text style={styles.sectionTitle}>{t('supportHeading')}</Text>
+            <ClayBadge label={`${tickets.length} Tickets`} variant="orange" />
+          </View>
+          <Text style={styles.bioDescription}>
+            Raise billing, collection, advance, or KYC helpdesk tickets directly with your affiliated dairy office.
+          </Text>
+          <View style={styles.bioActionRow}>
+            <ClayButton
+              title={t('createTicket')}
+              onPress={() => {
+                setTicketError(null);
+                setTicketModalOpen(true);
+              }}
+              size="md"
+              style={styles.bioBtn}
+            />
+            <ClayButton
+              title={t('viewFaq')}
+              onPress={() => setFaqModalOpen(true)}
+              variant="outline"
+              size="md"
+              style={styles.bioBtn}
+            />
+          </View>
+          {tickets.slice(0, 3).map((tkt) => (
+            <Pressable
+              key={tkt.id}
+              onPress={() => setSelectedTicket(tkt)}
+              style={styles.ticketRow}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.ticketTitle} numberOfLines={1}>
+                  #{tkt.ticketNumber} · {tkt.subject}
+                </Text>
+                <Text style={styles.farmerPhone}>{tkt.category}</Text>
+              </View>
+              <ClayBadge
+                label={tkt.status}
+                variant={tkt.status === 'RESOLVED' || tkt.status === 'CLOSED' ? 'success' : 'pending'}
+              />
+            </Pressable>
+          ))}
+        </ClayCard>
+
         {/* System Settings & Logout */}
         <ClayCard variant="raised" style={styles.settingsCard}>
           <Text style={styles.sectionTitle}>Application Settings</Text>
 
           <View style={styles.settingItem}>
-            <Text style={styles.settingLabel}>Language / भाषा</Text>
-            <Text style={styles.settingValue}>English (मराठी)</Text>
+            <Text style={styles.settingLabel}>{t('languageLabel')}</Text>
+            <View style={styles.langToggleRow}>
+              <Pressable
+                onPress={() => setLocale('en')}
+                style={[styles.langBtn, locale === 'en' && styles.langBtnActive]}
+              >
+                <Text style={[styles.langBtnText, locale === 'en' && styles.langBtnTextActive]}>
+                  English
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setLocale('mr')}
+                style={[styles.langBtn, locale === 'mr' && styles.langBtnActive]}
+              >
+                <Text style={[styles.langBtnText, locale === 'mr' && styles.langBtnTextActive]}>
+                  मराठी
+                </Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.settingItem}>
@@ -245,6 +387,110 @@ export default function ProfileScreen() {
           />
         </ClayCard>
       </ScrollView>
+
+      {/* Create Support Ticket Modal */}
+      <ClayModal
+        visible={ticketModalOpen}
+        onClose={() => setTicketModalOpen(false)}
+        title={t('createTicket')}
+        subtitle="Routed directly to your affiliated dairy helpdesk queue"
+      >
+        <View style={{ gap: 12 }}>
+          <View style={styles.chipWrap}>
+            {(['BILLING_PAYMENTS', 'COLLECTION_HARDWARE', 'ADVANCES_LEDGER', 'ACCOUNT_ACCESS', 'GENERAL'] as const).map((c) => (
+              <Pressable
+                key={c}
+                onPress={() => setCategory(c)}
+                style={[styles.chipBtn, category === c && styles.chipBtnActive]}
+              >
+                <Text style={[styles.chipText, category === c && styles.chipTextActive]}>{c}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={styles.chipWrap}>
+            {(['LOW', 'MEDIUM', 'HIGH'] as const).map((p) => (
+              <Pressable
+                key={p}
+                onPress={() => setPriority(p)}
+                style={[styles.chipBtn, priority === p && styles.chipBtnActive]}
+              >
+                <Text style={[styles.chipText, priority === p && styles.chipTextActive]}>{p}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <ClayInput
+            label="Subject"
+            placeholder="Short issue summary"
+            value={subject}
+            onChangeText={setSubject}
+          />
+          <ClayInput
+            label="Description"
+            placeholder="Describe date, shift, or bill number"
+            value={description}
+            onChangeText={setDescription}
+            multiline
+          />
+          {ticketError && <Text style={styles.ticketError}>{ticketError}</Text>}
+          <ClayButton
+            title={createTicketMutation.isPending ? 'Submitting...' : 'Submit Ticket'}
+            loading={createTicketMutation.isPending}
+            onPress={() => createTicketMutation.mutate()}
+          />
+        </View>
+      </ClayModal>
+
+      {/* KB / FAQ Modal */}
+      <ClayModal
+        visible={faqModalOpen}
+        onClose={() => setFaqModalOpen(false)}
+        title={t('viewFaq')}
+        subtitle="Answers published by your dairy"
+      >
+        <View style={{ gap: 10 }}>
+          {(kbQuery.data || []).length === 0 ? (
+            <Text style={styles.bioDescription}>
+              No FAQ articles published yet. Please raise a support ticket if you need help.
+            </Text>
+          ) : (
+            (kbQuery.data || []).map((art) => (
+              <ClayCard key={art.id} variant="inset" style={{ padding: 12 }}>
+                <Text style={styles.ticketTitle}>{art.title}</Text>
+                <Text style={styles.bioDescription}>{art.content}</Text>
+              </ClayCard>
+            ))
+          )}
+        </View>
+      </ClayModal>
+
+      {/* Ticket Thread Modal */}
+      <ClayModal
+        visible={Boolean(selectedTicket)}
+        onClose={() => setSelectedTicket(null)}
+        title={selectedTicket ? `#${selectedTicket.ticketNumber}` : 'Ticket'}
+        subtitle={selectedTicket?.subject}
+      >
+        <View style={{ gap: 10 }}>
+          <Text style={styles.bioDescription}>{selectedTicket?.description}</Text>
+          {(ticketDetailQuery.data?.messages || []).map((m) => (
+            <ClayCard key={m.id} variant="inset" style={{ padding: 10 }}>
+              <Text style={styles.settingValue}>{m.senderName || 'Dairy Support'}</Text>
+              <Text style={styles.settingLabel}>{m.message}</Text>
+            </ClayCard>
+          ))}
+          <ClayInput
+            label="Reply"
+            placeholder="Add follow-up message..."
+            value={replyText}
+            onChangeText={setReplyText}
+          />
+          <ClayButton
+            title={replyMutation.isPending ? 'Sending...' : 'Send Reply'}
+            loading={replyMutation.isPending}
+            onPress={() => replyMutation.mutate()}
+          />
+        </View>
+      </ClayModal>
     </SafeAreaView>
   );
 }
@@ -398,5 +644,75 @@ const styles = StyleSheet.create({
   },
   logoutBtn: {
     marginTop: 20,
+  },
+  langToggleRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  langBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: DFARM_RADIUS.sm,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    backgroundColor: '#FFF9F5',
+  },
+  langBtnActive: {
+    backgroundColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.primaryOrange,
+  },
+  langBtnText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
+  },
+  langBtnTextActive: {
+    color: '#FFFFFF',
+  },
+  ticketRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 10,
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: DFARM_COLORS.border,
+    gap: 8,
+  },
+  ticketTitle: {
+    ...DFARM_TYPOGRAPHY.bodyMd,
+    fontWeight: '700',
+    color: DFARM_COLORS.primaryText,
+  },
+  chipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  chipBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: DFARM_RADIUS.sm,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.border,
+    backgroundColor: '#FFF9F5',
+  },
+  chipBtnActive: {
+    backgroundColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.primaryOrange,
+  },
+  chipText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11,
+    fontWeight: '700',
+    color: DFARM_COLORS.secondaryText,
+  },
+  chipTextActive: {
+    color: '#FFFFFF',
+  },
+  ticketError: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: '#D32F2F',
+    fontWeight: '600',
   },
 });

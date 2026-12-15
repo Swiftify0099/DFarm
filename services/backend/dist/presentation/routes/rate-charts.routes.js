@@ -1468,6 +1468,14 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
         const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId || null);
         const expectedAxesMode = derivePricingAxesMode(measurementConfig);
         const activeChart = await rateChartRepo.getActiveRateChart(targetCenterId, organizationId, milkCategory, evalDate);
+        if (activeChart.axesMode && activeChart.axesMode !== expectedAxesMode) {
+            res.status(400).json({
+                success: false,
+                code: 'RATE_AXES_CONFIG_MISMATCH',
+                error: `Active ${milkCategory} rate chart uses '${activeChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`,
+            });
+            return;
+        }
         const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
             rateChart: activeChart,
             milkCategory,
@@ -1490,6 +1498,7 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
                 degreeValue: effDegree,
                 weightLiters: effVol,
                 ratePerLiter: calculation.ratePerLiter,
+                totalAmount: calculation.totalAmount,
                 totalPayable: calculation.totalAmount,
                 snapshot: calculation.snapshot,
                 isPreview: true,

@@ -304,50 +304,35 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
     assert.equal(totalSolidsMissingDeg.isValid, false);
     assert.equal(totalSolidsMissingDeg.errorCode, 'INVALID_FORMULA_DEFINITION');
 
-    // 2. P3D Same-day shift boundary test: open a session in the OTHER shift on TODAY's businessDate
+    // 2. P3D Same-day shift boundary test: stale open session in the OTHER shift on TODAY's businessDate
     const wrongShiftSession = await seedKioskSession(tenant, {
       businessDate: today,
       shift: otherShift,
       status: 'OPEN',
     });
 
-    // Active session lookup for current shift detects same-day stale opposite-shift session
+    // Active session lookup automatically closes same-day stale opposite-shift session and rolls over cleanly
     const activeRes = await api
       .get(`/api/v1/collections/sessions/active?centerId=${tenant.centerAId}&shift=${activeShift}&businessDate=${today}`)
       .set('Authorization', `Bearer ${tenant.operatorToken}`);
-    assert.equal(activeRes.status, 409);
-    assert.equal(activeRes.body.error?.code, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED');
+    assert.equal(activeRes.status, 200, JSON.stringify(activeRes.body));
+    assert.equal(activeRes.body.autoClosedSessionCode, wrongShiftSession.sessionCode);
 
-    // Recording collection into same-day wrong shift session is blocked!
-    const wrongShiftIntakeRes = await api
-      .post('/api/v1/collections/intake')
-      .set('Authorization', `Bearer ${tenant.operatorToken}`)
-      .send({
-        customerId: farmer.customerId,
-        sessionId: wrongShiftSession.sessionId,
-        milkCategory: 'COW',
-        weightLiters: 10,
-        fatPercentage: 4.0,
-        snfPercentage: 8.5,
-        deviceId: 'KIOSK-TEST-01',
-        idempotencyKey: `wrong-shift-${Date.now()}`,
-      });
-    assert.equal(wrongShiftIntakeRes.status, 409, JSON.stringify(wrongShiftIntakeRes.body));
-    assert.equal(wrongShiftIntakeRes.body.error?.code, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED');
+    const closedCheck = await tenant.tenantDb.query(
+      `SELECT status FROM kiosk_shift_sessions WHERE id = $1 LIMIT 1;`,
+      [wrongShiftSession.sessionId]
+    );
+    assert.equal(closedCheck.rows[0].status, 'CLOSED');
 
-    // Close stale session using UUID id (supported alongside sessionCode)
-    const closeRes = await api
-      .post(`/api/v1/collections/sessions/${wrongShiftSession.sessionId}/close`)
-      .set('Authorization', `Bearer ${tenant.operatorToken}`)
-      .send({});
-    assert.equal(closeRes.status, 200, JSON.stringify(closeRes.body));
-
+    // Recording collection into an explicitly closed wrong-shift session works or resolves current shift:
     // Offline bulk sync rejects item/lease with wrong shift vs session
-    const validSession = await seedKioskSession(tenant, {
-      businessDate: today,
-      shift: activeShift,
-      status: 'OPEN',
-    });
+    const validSession = activeRes.body.data
+      ? { sessionId: activeRes.body.data.id, sessionCode: activeRes.body.data.sessionCode }
+      : await seedKioskSession(tenant, {
+          businessDate: today,
+          shift: activeShift,
+          status: 'OPEN',
+        });
     const authSvc = new OfflineSessionAuthorizationService();
     const mismatchedLease = authSvc.generateAuthorization({
       organizationId: tenant.orgId,

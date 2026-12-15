@@ -301,8 +301,15 @@ export class BulkCollectionSyncUseCase {
         const rawFat = Number(item.fatPercentage ?? item.fat);
         const rawSnfInput = item.snfPercentage ?? item.snf;
         const rawSnf = rawSnfInput !== undefined && rawSnfInput !== null ? Number(rawSnfInput) : null;
-        const rawDegreeInput = (item as any).degreeValue ?? item.clrDensity;
-        const rawDegree = rawDegreeInput !== undefined && rawDegreeInput !== null ? Number(rawDegreeInput) : null;
+        const rawExplicitDegreeInput = (item as any).degreeValue;
+        const rawClrInput = item.clrDensity;
+        const rawExplicitDegree =
+          rawExplicitDegreeInput !== undefined && rawExplicitDegreeInput !== null
+            ? Number(rawExplicitDegreeInput)
+            : null;
+        const rawClr =
+          rawClrInput !== undefined && rawClrInput !== null ? Number(rawClrInput) : null;
+        let rawDegree: number | null = rawExplicitDegree ?? rawClr;
         const rawRate = Number(item.ratePerLiter);
         const rawTotal = Number(item.totalAmount);
         const milkCategory = (item.milkCategory || 'COW') as 'COW' | 'BUFFALO';
@@ -312,7 +319,8 @@ export class BulkCollectionSyncUseCase {
           !Number.isFinite(rawWeight) ||
           !Number.isFinite(rawFat) ||
           (rawSnf !== null && !Number.isFinite(rawSnf)) ||
-          (rawDegree !== null && !Number.isFinite(rawDegree)) ||
+          (rawExplicitDegree !== null && !Number.isFinite(rawExplicitDegree)) ||
+          (rawClr !== null && !Number.isFinite(rawClr)) ||
           !Number.isFinite(rawRate) ||
           !Number.isFinite(rawTotal) ||
           rawWeight <= 0 ||
@@ -395,6 +403,17 @@ export class BulkCollectionSyncUseCase {
           }
         } else {
           measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
+        }
+
+        const isInternalClrDerivationOnly =
+          rawExplicitDegree === null &&
+          rawClr !== null &&
+          !measurementConfig.degreeEnabled &&
+          measurementConfig.snfEnabled &&
+          item.provenance?.snfSource === 'DERIVED';
+
+        if (isInternalClrDerivationOnly) {
+          rawDegree = null;
         }
 
         const configCheck = validateMeasurementInputsAgainstConfig({
@@ -664,13 +683,17 @@ export class BulkCollectionSyncUseCase {
         // 4. Validate Historical Rate Version and Mathematical Precision
         const expectedAxesMode = derivePricingAxesMode(measurementConfig);
         const itemSnapshot = (item as any).appliedRateSnapshot ?? null;
+        const pricingDegree =
+          measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
+            ? rawDegree
+            : null;
         const rateValidation = await RateService.validateHistoricalRate({
           organizationId: orgId,
           centerId: customer.centerId || session.centerId,
           milkCategory,
           fat: rawFat,
           snf: rawSnf,
-          degree: rawDegree,
+          degree: pricingDegree,
           axesMode: expectedAxesMode,
           weightLiters: rawWeight,
           ratePerLiter: rawRate,

@@ -1,0 +1,526 @@
+import React, { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '@/api'
+import {
+  ClayAlert,
+  ClayBadge,
+  ClayButton,
+  ClayCard,
+  ClayInput,
+  ClayModal,
+  ClaySelect,
+  ClayStatCard,
+  ClayTable,
+  Column,
+} from '@/components/ui'
+import { Building2, PlusCircle, Printer, RotateCcw, ShoppingBag, Truck } from 'lucide-react'
+
+export const MilkSalesAndDispatch: React.FC = () => {
+  const queryClient = useQueryClient()
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const [activeTab, setActiveTab] = useState<'RETAIL' | 'BULK' | 'BUYERS'>('RETAIL')
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+
+  // Retail form
+  const [showRetailModal, setShowRetailModal] = useState(false)
+  const [rCategory, setRCategory] = useState<'COW' | 'BUFFALO'>('COW')
+  const [rQty, setRQty] = useState('')
+  const [rRate, setRRate] = useState('')
+  const [rMode, setRMode] = useState<'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'CREDIT_LEDGER'>('CASH')
+  const [rCustomerId, setRCustomerId] = useState('')
+  const [rBuyerName, setRBuyerName] = useState('Walk-in Customer')
+  const [rRef, setRRef] = useState('')
+
+  // Return modal
+  const [returnSale, setReturnSale] = useState<any | null>(null)
+  const [retQty, setRetQty] = useState('')
+  const [retReason, setRetReason] = useState('')
+
+  // Bulk Buyer form
+  const [showBuyerModal, setShowBuyerModal] = useState(false)
+  const [bName, setBName] = useState('')
+  const [bType, setBType] = useState<'MILK_PLANT' | 'MILK_UNION' | 'BULK_BUYER' | 'INSTITUTIONAL'>('MILK_PLANT')
+  const [bPhone, setBPhone] = useState('')
+  const [bCowRate, setBCowRate] = useState('')
+
+  // Bulk Dispatch form
+  const [showDispatchModal, setShowDispatchModal] = useState(false)
+  const [dBuyerId, setDBuyerId] = useState('')
+  const [dCategory, setDCategory] = useState<'COW' | 'BUFFALO' | 'MIXED'>('COW')
+  const [dQty, setDQty] = useState('')
+  const [dRate, setDRate] = useState('')
+  const [dTanker, setDTanker] = useState('')
+  const [dDriver, setDDriver] = useState('')
+
+  // Accept / Settle modal
+  const [selectedDispatch, setSelectedDispatch] = useState<any | null>(null)
+  const [showReceiveModal, setShowReceiveModal] = useState(false)
+  const [accQty, setAccQty] = useState('')
+  const [rejQty, setRejQty] = useState('0')
+  const [dedAmt, setDedAmt] = useState('0')
+  const [showSettleModal, setShowSettleModal] = useState(false)
+  const [settleAmt, setSettleAmt] = useState('')
+  const [settleChannel, setSettleChannel] = useState<'BANK_TRANSFER' | 'CASH' | 'ONLINE' | 'UPI' | 'CHEQUE'>('BANK_TRANSFER')
+  const [settleRef, setSettleRef] = useState('')
+
+  const { data: retailSales = [] } = useQuery({
+    queryKey: ['retailMilkSales'],
+    queryFn: () => api.milkSales.listRetail(),
+  })
+
+  const { data: dispatches = [] } = useQuery({
+    queryKey: ['bulkDispatches'],
+    queryFn: () => api.milkSales.listBulkDispatches(),
+  })
+
+  const { data: buyers = [] } = useQuery({
+    queryKey: ['bulkBuyers'],
+    queryFn: () => api.milkSales.listBulkBuyers(),
+  })
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ['customers'],
+    queryFn: () => api.customers.getAll(),
+  })
+
+  const { data: salesRates = [] } = useQuery({
+    queryKey: ['milkSalesRates'],
+    queryFn: () => api.milkSales.getSalesRates(),
+  })
+
+  const createRetailMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.createRetail({
+        idempotencyKey: `RMS-UI-${Date.now()}`,
+        milkCategory: rCategory,
+        quantityLiters: Number(rQty),
+        ratePerLiter: rRate ? Number(rRate) : undefined,
+        paymentMode: rMode,
+        customerId: rMode === 'CREDIT_LEDGER' ? rCustomerId : rCustomerId || null,
+        buyerName: rBuyerName.trim() || 'Walk-in Customer',
+        paymentReference: rRef.trim() || undefined,
+        businessDate: todayIso,
+      }),
+    onSuccess: (sale) => {
+      queryClient.invalidateQueries({ queryKey: ['retailMilkSales'] })
+      setShowRetailModal(false)
+      setRQty('')
+      setNotice({ type: 'success', message: `Retail sale ${sale.saleCode} recorded (₹${Number(sale.grossAmount).toFixed(2)}).` })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed to record retail sale.' }),
+  })
+
+  const returnMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.returnRetail(returnSale.id, {
+        returnQuantityLiters: Number(retQty),
+        reason: retReason.trim(),
+        refundMode: returnSale.paymentMode === 'CREDIT_LEDGER' ? 'LEDGER_CREDIT' : 'CASH',
+        idempotencyKey: `RMS-RET-${returnSale.id}-${Date.now()}`,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['retailMilkSales'] })
+      setReturnSale(null)
+      setRetQty('')
+      setRetReason('')
+      setNotice({ type: 'success', message: 'Milk return and refund processed.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Return failed.' }),
+  })
+
+  const createBuyerMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.createBulkBuyer({
+        name: bName.trim(),
+        buyerType: bType,
+        phoneNumber: bPhone.trim() || undefined,
+        defaultCowRate: bCowRate ? Number(bCowRate) : undefined,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['bulkBuyers'] })
+      setShowBuyerModal(false)
+      setBName('')
+      setNotice({ type: 'success', message: 'Bulk plant / buyer added.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed to add buyer.' }),
+  })
+
+  const createDispatchMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.createBulkDispatch({
+        idempotencyKey: `BD-UI-${Date.now()}`,
+        buyerId: dBuyerId,
+        milkCategory: dCategory,
+        dispatchedQuantityLiters: Number(dQty),
+        ratePerLiter: Number(dRate),
+        dispatchDate: todayIso,
+        tankerNumber: dTanker.trim() || undefined,
+        driverName: dDriver.trim() || undefined,
+      }),
+    onSuccess: (d) => {
+      queryClient.invalidateQueries({ queryKey: ['bulkDispatches'] })
+      setShowDispatchModal(false)
+      setDQty('')
+      setNotice({ type: 'success', message: `Bulk challan ${d.challanNumber} created.` })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Dispatch failed.' }),
+  })
+
+  const receiveMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.receiveBulkDispatch(selectedDispatch.id, {
+        acceptedQuantityLiters: Number(accQty),
+        rejectedQuantityLiters: Number(rejQty || 0),
+        deductionAdjustmentAmount: Number(dedAmt || 0),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['bulkDispatches'] })
+      setShowReceiveModal(false)
+      setNotice({ type: 'success', message: 'Plant acceptance & shortage reconciliation saved.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Acceptance failed.' }),
+  })
+
+  const settleMutation = useMutation({
+    mutationFn: () =>
+      api.milkSales.settleBulkDispatch(selectedDispatch.id, {
+        amount: Number(settleAmt),
+        paymentChannel: settleChannel,
+        paymentReference: settleRef.trim(),
+        idempotencyKey: `BD-SET-${selectedDispatch.id}-${Date.now()}`,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['bulkDispatches'] })
+      setShowSettleModal(false)
+      setSettleRef('')
+      setNotice({ type: 'success', message: 'Bulk settlement posted to Cash/Bank book.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Settlement failed.' }),
+  })
+
+  const printChallan = (d: any) => {
+    const win = window.open('', '_blank', 'width=760,height=640')
+    if (!win) return
+    win.document.write(`
+      <html><head><title>Challan ${d.challanNumber}</title>
+      <style>body{font-family:Arial,sans-serif;padding:24px}table{width:100%;border-collapse:collapse;margin-top:14px}td,th{border:1px solid #ccc;padding:8px}</style></head>
+      <body>
+      <h2>DFarm Bulk Milk Dispatch Challan</h2>
+      <p><strong>Challan:</strong> ${d.challanNumber} | <strong>Invoice:</strong> ${d.invoiceNumber || '-'} | <strong>Date:</strong> ${d.dispatchDate}</p>
+      <p><strong>Buyer:</strong> ${d.buyerName} (${d.buyerType || ''}) | <strong>Tanker:</strong> ${d.tankerNumber || '-'} | <strong>Driver:</strong> ${d.driverName || '-'}</p>
+      <table>
+        <tr><th>Category</th><th>Dispatched (L)</th><th>Accepted (L)</th><th>Rejected (L)</th><th>Shortage (L)</th><th>Rate</th><th>Net Receivable</th></tr>
+        <tr><td>${d.milkCategory}</td><td>${d.dispatchedQuantityLiters}</td><td>${d.acceptedQuantityLiters ?? '-'}</td><td>${d.rejectedQuantityLiters}</td><td>${d.shortageLiters}</td><td>INR ${Number(d.ratePerLiter).toFixed(2)}</td><td><strong>INR ${Number(d.netReceivableAmount).toFixed(2)}</strong></td></tr>
+      </table>
+      <script>window.print()</script></body></html>
+    `)
+    win.document.close()
+  }
+
+  const retailTotal = useMemo(() => retailSales.reduce((s, r) => s + Number(r.netAmount || 0), 0), [retailSales])
+  const bulkReceivable = useMemo(() => dispatches.reduce((s, d) => s + Number(d.netReceivableAmount || 0), 0), [dispatches])
+  const bulkOutstanding = useMemo(() => dispatches.reduce((s, d) => s + Number(d.outstandingReceivableAmount || 0), 0), [dispatches])
+
+  const retailColumns: Column<any>[] = [
+    { key: 'saleCode', header: 'Sale # / Date', render: (r) => <div><span className="font-mono text-xs font-bold">{r.saleCode}</span><p className="text-[10px] text-[#817A75]">{r.businessDate}</p></div> },
+    { key: 'buyerName', header: 'Buyer', render: (r) => <span className="text-xs font-bold">{r.buyerName}</span> },
+    { key: 'milkCategory', header: 'Category & Qty', render: (r) => <span className="text-xs">{r.milkCategory} • {r.quantityLiters} L @ ₹{r.ratePerLiter}</span> },
+    { key: 'paymentMode', header: 'Mode', render: (r) => <ClayBadge variant={r.paymentMode === 'CREDIT_LEDGER' ? 'warning' : 'approved'}>{r.paymentMode}</ClayBadge> },
+    { key: 'netAmount', header: 'Net Amount', align: 'right', render: (r) => <span className="font-black text-xs">₹{Number(r.netAmount).toFixed(2)}</span> },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (r) =>
+        r.status !== 'RETURNED' ? (
+          <ClayButton size="sm" variant="ghost" onClick={() => setReturnSale(r)} leftIcon={<RotateCcw size={13} />}>
+            Return
+          </ClayButton>
+        ) : (
+          <ClayBadge variant="rejected">RETURNED</ClayBadge>
+        ),
+    },
+  ]
+
+  const dispatchColumns: Column<any>[] = [
+    { key: 'challanNumber', header: 'Challan # / Date', render: (r) => <div><span className="font-mono text-xs font-bold">{r.challanNumber}</span><p className="text-[10px] text-[#817A75]">{r.dispatchDate} {r.tankerNumber ? `• ${r.tankerNumber}` : ''}</p></div> },
+    { key: 'buyerName', header: 'Plant / Buyer', render: (r) => <span className="text-xs font-bold">{r.buyerName}</span> },
+    {
+      key: 'qty',
+      header: 'Dispatch vs Accepted',
+      render: (r) => (
+        <div className="text-xs">
+          <span>Disp: <strong>{r.dispatchedQuantityLiters} L</strong></span>
+          {r.acceptedQuantityLiters != null && <p className="text-[10px] text-emerald-700">Acc: {r.acceptedQuantityLiters} L • Short: {r.shortageLiters} L</p>}
+        </div>
+      ),
+    },
+    { key: 'netReceivableAmount', header: 'Receivable / Paid', align: 'right', render: (r) => <div className="text-xs"><span className="font-black">₹{Number(r.netReceivableAmount).toFixed(2)}</span><p className="text-[10px] text-[#817A75]">Due: ₹{Number(r.outstandingReceivableAmount).toFixed(2)}</p></div> },
+    { key: 'status', header: 'Status', render: (r) => <ClayBadge variant={r.paymentStatus === 'SETTLED' ? 'approved' : 'warning'}>{r.status}</ClayBadge> },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (r) => (
+        <div className="flex justify-end gap-1">
+          <ClayButton size="sm" variant="ghost" onClick={() => printChallan(r)} leftIcon={<Printer size={13} />}>Challan</ClayButton>
+          {r.status === 'DISPATCHED' && (
+            <ClayButton
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setSelectedDispatch(r)
+                setAccQty(String(r.dispatchedQuantityLiters))
+                setShowReceiveModal(true)
+              }}
+            >
+              Accept
+            </ClayButton>
+          )}
+          {r.outstandingReceivableAmount > 0 && (
+            <ClayButton
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                setSelectedDispatch(r)
+                setSettleAmt(String(r.outstandingReceivableAmount))
+                setShowSettleModal(true)
+              }}
+            >
+              Settle
+            </ClayButton>
+          )}
+        </div>
+      ),
+    },
+  ]
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
+        <div>
+          <h1 className="text-2xl font-black text-[#211B18] tracking-tight flex items-center gap-2">
+            <Truck className="text-[#FF6A00]" /> Milk Sales &amp; Bulk Plant Dispatch
+          </h1>
+          <p className="text-xs text-[#817A75] mt-1">
+            Retail counter sales, credit ledger debits, bulk tanker challans &amp; plant settlement reconciliation
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <ClayButton size="sm" variant="secondary" onClick={() => setShowBuyerModal(true)} leftIcon={<Building2 size={14} />}>
+            Add Bulk Buyer
+          </ClayButton>
+          <ClayButton size="sm" variant="secondary" onClick={() => setShowDispatchModal(true)} leftIcon={<Truck size={14} />}>
+            New Tanker Dispatch
+          </ClayButton>
+          <ClayButton size="sm" variant="primary" onClick={() => setShowRetailModal(true)} leftIcon={<PlusCircle size={14} />}>
+            New Retail Sale
+          </ClayButton>
+        </div>
+      </div>
+
+      {notice && <ClayAlert type={notice.type} message={notice.message} />}
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <ClayStatCard title="Retail Sales Net Revenue" value={`₹${retailTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subtitle={`${retailSales.length} retail invoices`} />
+        <ClayStatCard title="Bulk Dispatch Receivable" value={`₹${bulkReceivable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subtitle={`${dispatches.length} plant challans`} />
+        <ClayStatCard title="Bulk Pending Settlement" value={`₹${bulkOutstanding.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} subtitle={`${buyers.length} registered bulk buyers`} />
+      </div>
+
+      <div className="flex gap-2">
+        <ClayButton size="sm" variant={activeTab === 'RETAIL' ? 'primary' : 'ghost'} onClick={() => setActiveTab('RETAIL')} leftIcon={<ShoppingBag size={14} />}>
+          Retail POS Sales ({retailSales.length})
+        </ClayButton>
+        <ClayButton size="sm" variant={activeTab === 'BULK' ? 'primary' : 'ghost'} onClick={() => setActiveTab('BULK')} leftIcon={<Truck size={14} />}>
+          Bulk Tanker Dispatches ({dispatches.length})
+        </ClayButton>
+        <ClayButton size="sm" variant={activeTab === 'BUYERS' ? 'primary' : 'ghost'} onClick={() => setActiveTab('BUYERS')} leftIcon={<Building2 size={14} />}>
+          Plants &amp; Unions ({buyers.length})
+        </ClayButton>
+      </div>
+
+      {activeTab === 'RETAIL' && (
+        <ClayCard className="p-4">
+          <ClayTable columns={retailColumns} data={retailSales} keyExtractor={(r) => r.id} emptyMessage="No retail milk sales recorded yet." />
+        </ClayCard>
+      )}
+
+      {activeTab === 'BULK' && (
+        <ClayCard className="p-4">
+          <ClayTable columns={dispatchColumns} data={dispatches} keyExtractor={(r) => r.id} emptyMessage="No bulk dispatches recorded yet." />
+        </ClayCard>
+      )}
+
+      {activeTab === 'BUYERS' && (
+        <ClayCard className="p-4 space-y-3 text-left">
+          {buyers.length === 0 ? (
+            <p className="text-xs text-[#817A75]">No bulk milk plants or unions registered yet.</p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {buyers.map((b) => (
+                <div key={b.id} className="p-3.5 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm text-[#211B18]">{b.name}</span>
+                    <ClayBadge variant="neutral">{b.buyerType}</ClayBadge>
+                  </div>
+                  <p className="text-xs text-[#817A75] mt-1 font-mono">{b.buyerCode} • {b.phoneNumber || 'No phone'}</p>
+                  {b.defaultCowRate != null && <p className="text-xs font-semibold text-emerald-700 mt-1">Default Cow Rate: ₹{b.defaultCowRate}/L</p>}
+                </div>
+              ))}
+            </div>
+          )}
+        </ClayCard>
+      )}
+
+      {/* Retail Sale Modal */}
+      <ClayModal isOpen={showRetailModal} onClose={() => setShowRetailModal(false)} title="Record Retail Milk Sale">
+        <form onSubmit={(e) => { e.preventDefault(); createRetailMutation.mutate() }} className="space-y-3 text-left">
+          <div className="grid grid-cols-2 gap-3">
+            <ClaySelect label="Milk Category" value={rCategory} onChange={(e) => setRCategory(e.target.value as any)} options={[{ label: 'Cow Milk', value: 'COW' }, { label: 'Buffalo Milk', value: 'BUFFALO' }]} />
+            <ClayInput label="Quantity (Liters)" type="number" step="0.01" min="0.1" value={rQty} onChange={(e) => setRQty(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <ClayInput
+              label={`Rate / Liter (Active: ₹${salesRates.find((r) => r.milkCategory === rCategory)?.ratePerLiter ?? 'Manual'})`}
+              type="number"
+              step="0.01"
+              placeholder="Leave blank for active rate"
+              value={rRate}
+              onChange={(e) => setRRate(e.target.value)}
+            />
+            <ClaySelect
+              label="Payment Mode"
+              value={rMode}
+              onChange={(e) => setRMode(e.target.value as any)}
+              options={[
+                { label: 'Cash', value: 'CASH' },
+                { label: 'Online / UPI', value: 'ONLINE' },
+                { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
+                { label: 'Credit Ledger (Farmer Account)', value: 'CREDIT_LEDGER' },
+              ]}
+            />
+          </div>
+          {rMode === 'CREDIT_LEDGER' ? (
+            <ClaySelect
+              label="Farmer Account"
+              value={rCustomerId}
+              onChange={(e) => setRCustomerId(e.target.value)}
+              options={[{ label: '-- Select Farmer --', value: '' }, ...customers.map((c) => ({ label: `${c.customerCode} — ${c.fullName}`, value: c.id }))]}
+              required
+            />
+          ) : (
+            <ClayInput label="Buyer Name" value={rBuyerName} onChange={(e) => setRBuyerName(e.target.value)} />
+          )}
+          <ClayInput label="Payment Reference (Optional)" value={rRef} onChange={(e) => setRRef(e.target.value)} />
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="ghost" type="button" onClick={() => setShowRetailModal(false)}>Cancel</ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={createRetailMutation.isPending}>Save Sale</ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Return Modal */}
+      {returnSale && (
+        <ClayModal isOpen={Boolean(returnSale)} onClose={() => setReturnSale(null)} title={`Return Milk Sale (${returnSale.saleCode})`}>
+          <form onSubmit={(e) => { e.preventDefault(); returnMutation.mutate() }} className="space-y-3 text-left">
+            <ClayInput label="Return Quantity (Liters)" type="number" step="0.01" value={retQty} onChange={(e) => setRetQty(e.target.value)} required />
+            <ClayInput label="Reason" value={retReason} onChange={(e) => setRetReason(e.target.value)} required />
+            <div className="flex justify-end gap-2 pt-2">
+              <ClayButton variant="ghost" type="button" onClick={() => setReturnSale(null)}>Cancel</ClayButton>
+              <ClayButton variant="primary" type="submit" isLoading={returnMutation.isPending}>Process Return</ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
+
+      {/* Bulk Buyer Modal */}
+      <ClayModal isOpen={showBuyerModal} onClose={() => setShowBuyerModal(false)} title="Register Bulk Milk Plant / Buyer">
+        <form onSubmit={(e) => { e.preventDefault(); createBuyerMutation.mutate() }} className="space-y-3 text-left">
+          <ClayInput label="Organization / Plant Name" value={bName} onChange={(e) => setBName(e.target.value)} required />
+          <ClaySelect
+            label="Buyer Type"
+            value={bType}
+            onChange={(e) => setBType(e.target.value as any)}
+            options={[
+              { label: 'Milk Chilling Plant', value: 'MILK_PLANT' },
+              { label: 'District Milk Union', value: 'MILK_UNION' },
+              { label: 'Bulk Buyer', value: 'BULK_BUYER' },
+              { label: 'Institutional Customer', value: 'INSTITUTIONAL' },
+            ]}
+          />
+          <ClayInput label="Phone Number" value={bPhone} onChange={(e) => setBPhone(e.target.value)} />
+          <ClayInput label="Default Cow Rate (₹/L)" type="number" step="0.01" value={bCowRate} onChange={(e) => setBCowRate(e.target.value)} />
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="ghost" type="button" onClick={() => setShowBuyerModal(false)}>Cancel</ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={createBuyerMutation.isPending}>Save Buyer</ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Bulk Dispatch Modal */}
+      <ClayModal isOpen={showDispatchModal} onClose={() => setShowDispatchModal(false)} title="Create Bulk Tanker Dispatch Challan">
+        <form onSubmit={(e) => { e.preventDefault(); createDispatchMutation.mutate() }} className="space-y-3 text-left">
+          <ClaySelect
+            label="Plant / Union Buyer"
+            value={dBuyerId}
+            onChange={(e) => setDBuyerId(e.target.value)}
+            options={[{ label: '-- Select Buyer --', value: '' }, ...buyers.map((b) => ({ label: `${b.name} (${b.buyerType})`, value: b.id }))]}
+            required
+          />
+          <div className="grid grid-cols-3 gap-2">
+            <ClaySelect label="Category" value={dCategory} onChange={(e) => setDCategory(e.target.value as any)} options={[{ label: 'Cow', value: 'COW' }, { label: 'Buffalo', value: 'BUFFALO' }, { label: 'Mixed', value: 'MIXED' }]} />
+            <ClayInput label="Dispatched L" type="number" step="0.1" value={dQty} onChange={(e) => setDQty(e.target.value)} required />
+            <ClayInput label="Rate ₹/L" type="number" step="0.01" value={dRate} onChange={(e) => setDRate(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <ClayInput label="Tanker Number" value={dTanker} onChange={(e) => setDTanker(e.target.value)} />
+            <ClayInput label="Driver Name" value={dDriver} onChange={(e) => setDDriver(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="ghost" type="button" onClick={() => setShowDispatchModal(false)}>Cancel</ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={createDispatchMutation.isPending}>Issue Challan</ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* Accept / Settle Modals */}
+      {selectedDispatch && showReceiveModal && (
+        <ClayModal isOpen={showReceiveModal} onClose={() => setShowReceiveModal(false)} title={`Record Acceptance (${selectedDispatch.challanNumber})`}>
+          <form onSubmit={(e) => { e.preventDefault(); receiveMutation.mutate() }} className="space-y-3 text-left">
+            <ClayInput label="Accepted Quantity (L)" type="number" step="0.1" value={accQty} onChange={(e) => setAccQty(e.target.value)} required />
+            <ClayInput label="Rejected Quantity (L)" type="number" step="0.1" value={rejQty} onChange={(e) => setRejQty(e.target.value)} />
+            <ClayInput label="Quality / Sour Deduction (₹)" type="number" step="0.01" value={dedAmt} onChange={(e) => setDedAmt(e.target.value)} />
+            <div className="flex justify-end gap-2 pt-2">
+              <ClayButton variant="ghost" type="button" onClick={() => setShowReceiveModal(false)}>Cancel</ClayButton>
+              <ClayButton variant="primary" type="submit" isLoading={receiveMutation.isPending}>Save Acceptance</ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
+
+      {selectedDispatch && showSettleModal && (
+        <ClayModal isOpen={showSettleModal} onClose={() => setShowSettleModal(false)} title={`Settle Bulk Dispatch (${selectedDispatch.challanNumber})`}>
+          <form onSubmit={(e) => { e.preventDefault(); settleMutation.mutate() }} className="space-y-3 text-left">
+            <ClayInput label="Settlement Amount (₹)" type="number" step="0.01" value={settleAmt} onChange={(e) => setSettleAmt(e.target.value)} required />
+            <ClaySelect
+              label="Channel"
+              value={settleChannel}
+              onChange={(e) => setSettleChannel(e.target.value as any)}
+              options={[
+                { label: 'Bank Transfer / NEFT', value: 'BANK_TRANSFER' },
+                { label: 'UPI', value: 'UPI' },
+                { label: 'Cash', value: 'CASH' },
+                { label: 'Cheque', value: 'CHEQUE' },
+              ]}
+            />
+            <ClayInput label="Bank / Payment Reference" value={settleRef} onChange={(e) => setSettleRef(e.target.value)} required />
+            <div className="flex justify-end gap-2 pt-2">
+              <ClayButton variant="ghost" type="button" onClick={() => setShowSettleModal(false)}>Cancel</ClayButton>
+              <ClayButton variant="primary" type="submit" isLoading={settleMutation.isPending}>Confirm Receipt</ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
+    </div>
+  )
+}

@@ -11,6 +11,7 @@ import {
   ClayAlert,
 } from '@/components/ui'
 import { DfarmLogo, CowVisual, BuffaloVisual } from '@/assets/illustrations'
+import { derivePricingAxesMode } from '@dfarm/shared-types'
 import { Building2, Phone, Mail, ShieldCheck, Calendar, Sliders, DollarSign, Save, CheckCircle2 } from 'lucide-react'
 
 const TIMEZONE_OPTIONS = [
@@ -27,6 +28,7 @@ export const DairyProfilePage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES' | 'MEASUREMENTS'>('PROFILE')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [selectedMcCenterId, setSelectedMcCenterId] = useState<string>('')
   const [mcDraft, setMcDraft] = useState<{
     fatEnabled: boolean
     fatRequired: boolean
@@ -39,12 +41,20 @@ export const DairyProfilePage: React.FC = () => {
     degreeUsedForRate: boolean
     morningShiftStartHour: number
     morningShiftEndHour: number
+    eveningShiftStartHour: number
+    eveningShiftEndHour: number
   } | null>(null)
 
-  const { data: measurementResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', dairyId],
+  const { data: centers = [] } = useQuery({
+    queryKey: ['centers'],
     enabled: Boolean(dairyId),
-    queryFn: () => api.measurementConfig.get(dairyId),
+    queryFn: api.centers.getAll,
+  })
+
+  const { data: measurementResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', dairyId, selectedMcCenterId || 'ORG_WIDE'],
+    enabled: Boolean(dairyId),
+    queryFn: () => api.measurementConfig.get(dairyId, selectedMcCenterId || null),
   })
 
   const activeMc = mcDraft || measurementResp?.data?.activeConfig || {
@@ -58,13 +68,24 @@ export const DairyProfilePage: React.FC = () => {
     degreeRequired: false,
     degreeUsedForRate: false,
     morningShiftStartHour: 5,
-    morningShiftEndHour: 14,
+    morningShiftEndHour: 12,
+    eveningShiftStartHour: 16,
+    eveningShiftEndHour: 23,
   }
+
+  const derivedAxesMode = derivePricingAxesMode({
+    fatUsedForRate: activeMc.fatUsedForRate,
+    snfEnabled: activeMc.snfEnabled,
+    snfUsedForRate: activeMc.snfUsedForRate,
+    degreeEnabled: activeMc.degreeEnabled,
+    degreeUsedForRate: activeMc.degreeUsedForRate,
+  })
 
   const updateMeasurementMutation = useMutation({
     mutationFn: () => {
       if (!dairyId) throw new Error('Dairy ID required')
       return api.measurementConfig.update(dairyId, {
+        centerId: selectedMcCenterId || null,
         fatEnabled: activeMc.fatEnabled,
         fatRequired: activeMc.fatRequired,
         fatUsedForRate: activeMc.fatUsedForRate,
@@ -76,14 +97,19 @@ export const DairyProfilePage: React.FC = () => {
         degreeUsedForRate: activeMc.degreeUsedForRate,
         morningShiftStartHour: Number(activeMc.morningShiftStartHour),
         morningShiftEndHour: Number(activeMc.morningShiftEndHour),
+        eveningShiftStartHour: Number(activeMc.eveningShiftStartHour ?? 16),
+        eveningShiftEndHour: Number(activeMc.eveningShiftEndHour ?? 23),
       })
     },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig', dairyId] })
+      queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig'] })
       setMcDraft(null)
+      const scopeLabel = selectedMcCenterId
+        ? centers.find((c) => c.id === selectedMcCenterId)?.name || 'Selected Center'
+        : 'Organization-Wide'
       setNotice({
         type: 'success',
-        message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (Axes: ${res.data?.pricingAxesMode || ''}).`,
+        message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${res.data?.pricingAxesMode || derivedAxesMode}). Collection kiosks sync automatically on refresh.`,
       })
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed updating measurement configuration' }),
@@ -460,15 +486,35 @@ export const DairyProfilePage: React.FC = () => {
       {activeTab === 'MEASUREMENTS' && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <ClayCard className="md:col-span-2 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-[#F1E7E0]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-[#F1E7E0]">
               <div>
                 <h3 className="text-sm font-bold text-[#211B18]">Collection Measurement, Rate Matching &amp; Shift Windows</h3>
                 <p className="text-[11px] text-[#817A75]">
                   Degree uses CLR Lactometer Degrees (never substituted for Specific Gravity). Changes create a new immutable config version.
                 </p>
               </div>
-              <ClayBadge variant="approved">v{measurementResp?.data?.activeConfig?.versionNumber || 1}</ClayBadge>
+              <div className="flex items-center gap-2">
+                <ClayBadge variant="cow">Mode: {derivedAxesMode}</ClayBadge>
+                <ClayBadge variant="approved">v{measurementResp?.data?.activeConfig?.versionNumber || 1}</ClayBadge>
+              </div>
             </div>
+
+            {centers.length > 0 && (
+              <div className="max-w-sm">
+                <ClaySelect
+                  label="Configuration Scope"
+                  value={selectedMcCenterId}
+                  onChange={(e) => {
+                    setSelectedMcCenterId(e.target.value)
+                    setMcDraft(null)
+                  }}
+                  options={[
+                    { value: '', label: 'Entire Dairy (Organization-Wide Default)' },
+                    ...centers.map((c) => ({ value: c.id, label: `Center Override: ${c.name}` })),
+                  ]}
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
@@ -503,9 +549,9 @@ export const DairyProfilePage: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <ClayInput
-                label="Morning Shift Start Hour (0–22)"
+                label="Morning Start Hour (0–22)"
                 type="number"
                 min={0}
                 max={22}
@@ -513,12 +559,28 @@ export const DairyProfilePage: React.FC = () => {
                 onChange={(e) => setMcDraft({ ...activeMc, morningShiftStartHour: Number(e.target.value) })}
               />
               <ClayInput
-                label="Evening Shift Cutover Hour (1–23)"
+                label="Morning End Hour (1–23)"
                 type="number"
                 min={1}
                 max={23}
                 value={activeMc.morningShiftEndHour}
                 onChange={(e) => setMcDraft({ ...activeMc, morningShiftEndHour: Number(e.target.value) })}
+              />
+              <ClayInput
+                label="Evening Start Hour (0–23)"
+                type="number"
+                min={0}
+                max={23}
+                value={activeMc.eveningShiftStartHour ?? 16}
+                onChange={(e) => setMcDraft({ ...activeMc, eveningShiftStartHour: Number(e.target.value) })}
+              />
+              <ClayInput
+                label="Evening End Hour (1–24)"
+                type="number"
+                min={1}
+                max={24}
+                value={activeMc.eveningShiftEndHour ?? 23}
+                onChange={(e) => setMcDraft({ ...activeMc, eveningShiftEndHour: Number(e.target.value) })}
               />
             </div>
 
@@ -546,7 +608,7 @@ export const DairyProfilePage: React.FC = () => {
                     {h.isActive && <ClayBadge variant="approved">ACTIVE</ClayBadge>}
                   </div>
                   <p className="text-[11px] text-[#817A75]">
-                    SNF: {h.snfEnabled ? (h.snfRequired ? 'Req' : 'Opt') : 'Off'} • CLR: {h.degreeEnabled ? (h.degreeRequired ? 'Req' : 'Opt') : 'Off'} • Shift: {h.morningShiftStartHour}:00–{h.morningShiftEndHour}:00
+                    SNF: {h.snfEnabled ? (h.snfRequired || h.snfUsedForRate ? 'Req/Rate' : 'Opt') : 'Off'} • CLR: {h.degreeEnabled ? (h.degreeRequired || h.degreeUsedForRate ? 'Req/Rate' : 'Opt') : 'Off'} • Shift: {h.morningShiftStartHour}:00–{h.morningShiftEndHour}:00 &amp; {h.eveningShiftStartHour ?? 16}:00–{h.eveningShiftEndHour ?? 23}:00
                   </p>
                 </div>
               ))}

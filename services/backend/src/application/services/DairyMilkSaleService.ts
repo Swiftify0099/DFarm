@@ -259,9 +259,22 @@ export class DairyMilkSaleService {
     }
 
     const tz = await resolveDairyTimezone(orgId);
-    const serverClock = await getAuthoritativeServerTimeContext({ organizationId: orgId });
+    const serverClock = await getAuthoritativeServerTimeContext({ organizationId: orgId, centerId: params.centerId });
     const effectiveBusinessDate = params.businessDate || serverClock.businessDate;
     const effectiveShift = params.shift || serverClock.shift;
+    if (!effectiveShift) {
+      throw new DomainError(
+        `Dairy milk sales are closed outside scheduled shift hours. ${serverClock.nextWindowLabel}.`,
+        'SHIFT_CLOSED',
+        409,
+        {
+          serverBusinessDate: serverClock.businessDate,
+          nextShift: serverClock.nextShift,
+          nextWindowLabel: serverClock.nextWindowLabel,
+          nextWindowStartIso: serverClock.nextWindowStartIso,
+        }
+      );
+    }
     const effectiveCenterId = params.centerId || (await (async () => {
       const cr = await tenantDb.query(
         `SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`,

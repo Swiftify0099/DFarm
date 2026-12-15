@@ -1,3 +1,4 @@
+import { NormalizedShiftScheduleBoundaries, ShiftScheduleContext } from '@dfarm/shared-types';
 /**
  * Computes UTC boundaries [startIso, endIso] covering the full 24h calendar
  * businessDate (YYYY-MM-DD) inside a dairy IANA timezone (e.g. 'Asia/Kolkata').
@@ -13,21 +14,19 @@ export declare function getTimeZoneDayBounds(businessDate: string, timeZone?: st
  * Prevents clients from spoofing businessDate via arbitrary `x-timezone` headers when DB has an authoritative timezone.
  */
 export declare function resolveDairyTimezone(organizationId?: string | null, centerId?: string | null, fallbackTimezone?: string | null): Promise<string>;
-export declare function resolveDairyShiftBoundaries(organizationId?: string | null, centerId?: string | null): Promise<{
-    morningStartHour: number;
-    morningEndHour: number;
-}>;
+export interface AuthoritativeServerTimeContext extends ShiftScheduleContext {
+    serverTime: string;
+    morningShiftStartHour: number;
+    morningShiftEndHour: number;
+    eveningShiftStartHour: number;
+    eveningShiftEndHour: number;
+    formattedTime12h: string;
+}
+export declare function resolveDairyShiftBoundaries(organizationId?: string | null, centerId?: string | null): Promise<NormalizedShiftScheduleBoundaries>;
 export declare function getAuthoritativeServerTimeContext(params: {
     organizationId?: string | null;
     centerId?: string | null;
     requestedTimezone?: string | null;
-}): Promise<{
-    serverTime: string;
-    timezone: string;
-    businessDate: string;
-    shift: 'MORNING' | 'EVENING';
-    morningShiftStartHour: number;
-    morningShiftEndHour: number;
-    formattedTime12h: string;
-}>;
+    now?: Date;
+}): Promise<AuthoritativeServerTimeContext>;
 //# sourceMappingURL=DairyTimeService.d.ts.map

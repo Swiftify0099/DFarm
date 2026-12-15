@@ -18,7 +18,10 @@ const BUILD_TIMESTAMP = '__DFARM_BUILD_TIMESTAMP__';
 const BUILD_GIT_SHA = '__DFARM_GIT_SHA__';
 const ASSET_HASH = '__DFARM_ASSET_HASH__';
 const SCHEMA_VERSION = Number('__DFARM_SCHEMA_VERSION__') || 0;
-const INJECTED_ASSETS = __DFARM_PRECACHE_ASSETS__;
+const DEV_SERVER_RUNTIME = false;
+const INJECTED_ASSETS_RAW = '__DFARM_PRECACHE_ASSETS__';
+const INJECTED_ASSETS = Array.isArray(INJECTED_ASSETS_RAW) ? INJECTED_ASSETS_RAW : [];
+const IS_DEV_RUNTIME = DEV_SERVER_RUNTIME === true || BUILD_VERSION.startsWith('__DFARM');
 
 const CACHE_SHELL_PREFIX = 'dfarm-shell-';
 const CACHE_RUNTIME_PREFIX = 'dfarm-runtime-';
@@ -103,6 +106,18 @@ self.addEventListener('install', (event) => {
         caches.open(WASM_CACHE),
       ]);
 
+      if (IS_DEV_RUNTIME) {
+        for (const asset of CORE_HTML_AND_MANIFEST) {
+          try {
+            const response = await fetchAndVerifyAsset(asset);
+            await shellCache.put(asset, response);
+          } catch {
+            // Dev server transforms may differ before bundling; keep SW active smoothly
+          }
+        }
+        return;
+      }
+
       // Required core shell assets MUST all succeed so an incomplete update NEVER replaces a working app.
       for (const asset of CORE_REQUIRED_ASSETS) {
         const response = await fetchAndVerifyAsset(asset);
@@ -175,8 +190,15 @@ self.addEventListener('fetch', (event) => {
 
   if (!url.protocol.startsWith('http')) return;
 
-  // A. API, Version Metadata, Service Worker Script & Auth Requests: STRICT NETWORK-ONLY
+  // A. API, Version Metadata, Service Worker Script, Vite Dev HMR & Auth Requests: STRICT NETWORK-ONLY
   if (
+    IS_DEV_RUNTIME ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.searchParams.has('t') ||
+    url.searchParams.has('v') ||
+    url.searchParams.has('import') ||
     url.pathname.startsWith('/api/') ||
     url.pathname === '/api' ||
     url.pathname.startsWith('/api?') ||

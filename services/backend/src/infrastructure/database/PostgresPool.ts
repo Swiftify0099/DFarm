@@ -410,6 +410,12 @@ export class PostgresDatabase {
       '058_dairy_measurement_and_shift_config.sql',
       '059_rates_collections_billing_payout_pnl.sql',
       '060_payment_bill_allocations_and_bank_export_statuses.sql',
+      '061_automatic_shift_windows.sql',
+      '062_advances_lifecycle_and_tenant_hardening.sql',
+      '063_retail_milk_sales_and_bulk_dispatch.sql',
+      '064_annual_bonus_and_incentives.sql',
+      '065_dairy_support_helpdesk_and_bill_reversals.sql',
+      '066_advances_sp_sync_and_bill_reversal_hardening.sql',
     ];
 
     const possibleDirs = [

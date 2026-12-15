@@ -1,7 +1,7 @@
 // DFarm Dairy Admin Web — API Bridge
 // Provides typed asynchronous API services backed strictly by backend contracts.
 
-import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, authorizedFetch, getApiBaseUrl, ApiError } from './client'
+import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, authorizedFetch, getApiBaseUrl, ApiError, downloadAuthenticatedBlob } from './client'
 import { normalizeDairyBill } from '@/utils/billing'
 import { dairyIndexedDb } from '@/services/dairy-indexeddb'
 import type {
@@ -218,6 +218,9 @@ export const api = {
         throw new Error('This administrator account has no active authorized Dairy membership.')
       }
       const role = (data.user?.role as any) || 'COLLECTION_OPERATOR'
+      if (role === 'SUPER_ADMIN' || role === 'PLATFORM_OPERATOR') {
+        throw new Error('Super Admin and Platform Operator accounts must sign in using the dedicated DFarm Super Admin Portal.')
+      }
       const user: DairyAdminUser = {
         id: data.user.id || '',
         mobileNumber: mobile,
@@ -225,6 +228,8 @@ export const api = {
         dairyId: data.user.dairyId,
         dairyName: data.user.dairyName || 'Dairy Cooperative',
         dairyCode: data.user.dairyCode || 'DAIRY',
+        centerId: data.user.centerId || null,
+        actorType: 'STAFF',
         isPrimaryAdmin:
           typeof data.user?.isPrimaryAdmin === 'boolean'
             ? data.user.isPrimaryAdmin
@@ -239,11 +244,95 @@ export const api = {
       setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
       return user
     },
+    sendFarmerOtp: async (mobile: string) => {
+      const baseUrl = getApiBaseUrl()
+      const res = await fetch(`${baseUrl}/auth/customer/request-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: mobile }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Failed to dispatch Farmer OTP'
+        throw new Error(errorMsg)
+      }
+      return data
+    },
+    verifyFarmerOtp: async (mobile: string, otp: string): Promise<DairyAdminUser> => {
+      const baseUrl = getApiBaseUrl()
+      const res = await fetch(`${baseUrl}/auth/customer/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: mobile, otp }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Farmer verification failed'
+        throw new Error(errorMsg)
+      }
+      if (!data.isRegistered || !data.customer?.organizationId) {
+        throw new Error('No active registered Dairy membership was found for this mobile number.')
+      }
+      const memberships = Array.isArray(data.memberships) ? data.memberships : []
+      const activeMem = memberships.find((m: any) => m.organizationId === data.customer.organizationId) || memberships[0]
+      const user: DairyAdminUser = {
+        id: data.customer.id || data.user?.id || '',
+        mobileNumber: mobile,
+        fullName: data.customer.fullName || data.user?.customerProfile?.name || 'Farmer Member',
+        customerCode: data.customer.farmerCode || activeMem?.farmerCode || '',
+        dairyId: data.customer.organizationId,
+        dairyName: activeMem?.dairyName || data.user?.customerProfile?.dairyName || 'Dairy Cooperative',
+        dairyCode: activeMem?.dairyCode || 'DAIRY',
+        centerId: data.customer.centerId || activeMem?.centerId || null,
+        actorType: 'CUSTOMER',
+        memberships,
+        isPrimaryAdmin: false,
+        role: 'FARMER_CUSTOMER',
+        sessionToken: data.token || data.accessToken,
+        timezone: 'Asia/Kolkata',
+        lastLoginAt: new Date().toISOString(),
+        permissions: ['collections:read', 'ledger:read', 'billing:read', 'advances:read', 'advances:request', 'bonus:read', 'helpdesk:read', 'helpdesk:create'],
+      }
+      setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
+      return user
+    },
+    selectFarmerDairy: async (dairyId: string): Promise<DairyAdminUser> => {
+      const res = await apiRequest<any>('/auth/customer/select-dairy', {
+        method: 'POST',
+        body: JSON.stringify({ dairyId }),
+      })
+      const { user: prev } = getStoredAuth()
+      const memberships = Array.isArray(res?.memberships) ? res.memberships : (prev?.memberships || [])
+      const mem = memberships.find((m: any) => m.organizationId === dairyId)
+      const updated: DairyAdminUser = {
+        ...(prev || {}),
+        id: res?.customer?.id || mem?.tenantCustomerId || prev?.id || '',
+        fullName: res?.customer?.fullName || prev?.fullName || 'Farmer Member',
+        customerCode: res?.customer?.farmerCode || mem?.farmerCode || prev?.customerCode || '',
+        dairyId,
+        dairyName: mem?.dairyName || prev?.dairyName || 'Dairy Cooperative',
+        dairyCode: mem?.dairyCode || prev?.dairyCode || 'DAIRY',
+        centerId: res?.customer?.centerId || mem?.centerId || null,
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
+        memberships,
+        isPrimaryAdmin: false,
+        sessionToken: res?.token || res?.accessToken || prev?.sessionToken || '',
+        lastLoginAt: new Date().toISOString(),
+        permissions: prev?.permissions || ['collections:read', 'ledger:read', 'billing:read', 'advances:read', 'advances:request', 'bonus:read', 'helpdesk:read', 'helpdesk:create'],
+      }
+      setStoredAuth(updated.sessionToken, updated.dairyId, updated, res?.refreshToken || undefined)
+      return updated
+    },
     getCurrentUser: (): DairyAdminUser | null => {
       const { user } = getStoredAuth()
       return user
     },
     getMe: async (): Promise<(DairyAdminUser & { serverTime?: string; businessDate?: string; shift?: string }) | null> => {
+      const { user: storedUser } = getStoredAuth()
+      if (storedUser?.role === 'FARMER_CUSTOMER' || storedUser?.actorType === 'CUSTOMER') {
+        return storedUser
+      }
       try {
         const res = await apiRequest<{
           success: boolean
@@ -665,6 +754,29 @@ export const api = {
       })
       return { transactionId: txnId }
     },
+    recordIntake: async (payload: {
+      customerId: string
+      milkCategory: 'COW' | 'BUFFALO'
+      weightLiters: number
+      fatPercentage: number
+      snfPercentage?: number | null
+      clrDensity?: number | null
+      temperatureC?: number | null
+      identificationMethod?: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH'
+      deviceId?: string
+      idempotencyKey: string
+      provenance?: Record<string, unknown>
+    }) => {
+      const res = await apiRequest<any>('/collections/intake', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res
+    },
+    getFarmerHistory: async (limit = 50) => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/collections/transactions?limit=${limit}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
   },
 
   // Quality
@@ -911,6 +1023,10 @@ export const api = {
 
   // Ledger
   ledger: {
+    getCustomerSummary: async (customerId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/ledger/summary?customerId=${encodeURIComponent(customerId)}`)
+      return res.data
+    },
     getEntries: async (customerId?: string): Promise<CustomerLedgerEntry[]> => {
       const { dairyId } = getStoredAuth()
       const qStr = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
@@ -976,10 +1092,20 @@ export const api = {
       periodEnd: string,
       cycleName: string,
       operatorName: string,
+      options?: { cycleType?: string; applyAdvanceRecovery?: boolean; advanceRecoveryAmount?: number }
     ): Promise<DairyBill> => {
       const res = await apiRequest<{ success: boolean; data?: any }>('/bills/generate', {
         method: 'POST',
-        body: JSON.stringify({ customerId, periodStart, periodEnd, cycleName, operatorName }),
+        body: JSON.stringify({
+          customerId,
+          periodStart,
+          periodEnd,
+          cycleName,
+          operatorName,
+          cycleType: options?.cycleType,
+          applyAdvanceRecovery: options?.applyAdvanceRecovery ?? true,
+          advanceRecoveryAmount: options?.advanceRecoveryAmount,
+        }),
       })
       return normalizeDairyBill(res?.data ?? res, {
         customerId,
@@ -988,6 +1114,22 @@ export const api = {
         cycleName,
         generatedBy: operatorName,
       })
+    },
+    downloadPdf: async (billId: string, billNumber?: string) => {
+      await downloadAuthenticatedBlob(
+        `/bills/${encodeURIComponent(billId)}/pdf`,
+        `DFarm-Bill-${billNumber || billId}.pdf`,
+        'open'
+      )
+    },
+    cancelBill: async (billId: string, reason: string) => {
+      return apiRequest<{ success: boolean; message: string; data: any }>(
+        `/bills/${encodeURIComponent(billId)}/cancel`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason }),
+        }
+      )
     },
   },
 
@@ -1638,6 +1780,13 @@ export const api = {
       }
       return res.data
     },
+    downloadVoucherPdf: async (payoutId: string, receiptNumber?: string) => {
+      await downloadAuthenticatedBlob(
+        `/payments/payouts/${encodeURIComponent(payoutId)}/receipt?format=pdf`,
+        `Payment-Voucher-${receiptNumber || payoutId}.pdf`,
+        'open'
+      )
+    },
   },
 
   // Devices & Sync
@@ -1979,6 +2128,64 @@ export const api = {
       const baseUrl = getApiBaseUrl()
       return `${baseUrl}/reports/export?type=${encodeURIComponent(type)}&format=${encodeURIComponent(format)}`
     },
+    getAdvances: async (centerId?: string) => {
+      const q = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/advances${q}`)
+      return res.data
+    },
+    getBonus: async (financialYear?: string) => {
+      const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/bonus${q}`)
+      return res.data
+    },
+    getMilkSales: async (params?: { fromDate?: string; toDate?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/milk-sales${qStr}`)
+      return res.data
+    },
+    getCashBankBook: async (params?: { fromDate?: string; toDate?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/cash-bank-book${qStr}`)
+      return res.data
+    },
+    addCashBankEntry: async (payload: {
+      entryDate?: string
+      entryType: string
+      paymentChannel: 'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'
+      direction: 'INFLOW' | 'OUTFLOW'
+      amount: number
+      paymentReference?: string
+      counterpartyName?: string
+      description: string
+      idempotencyKey?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/reports/cash-bank-book', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getFarmerOutstanding: async () => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/reports/farmer-outstanding')
+      return res.data
+    },
+    getStaffActivity: async () => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/reports/staff-activity')
+      return res.data
+    },
+    getDeviceHealth: async () => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/reports/device-health')
+      return res.data
+    },
+    downloadReportFile: async (endpoint: string, filename: string) => {
+      await downloadAuthenticatedBlob(endpoint, filename, 'download')
+    },
   },
 
   // Primary Dairy Admin Activation
@@ -2156,6 +2363,410 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: { ticket: string; expiresInSeconds: number } }>(
         '/dairy-admin/events/ticket',
         { method: 'POST' }
+      )
+      return res.data
+    },
+  },
+
+  advances: {
+    list: async (params?: { customerId?: string; centerId?: string; status?: string; search?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.centerId) q.set('centerId', params.centerId)
+      if (params?.status && params.status !== 'ALL') q.set('status', params.status)
+      if (params?.search) q.set('search', params.search)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/ledger/advances${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getDetail: async (advanceId: string) => {
+      const res = await apiRequest<{ success: boolean; data: { advance: any; recoveries: any[] } }>(
+        `/ledger/advances/${encodeURIComponent(advanceId)}`
+      )
+      return res.data
+    },
+    getReport: async (centerId?: string) => {
+      const q = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/ledger/advances/report${q}`)
+      return res.data
+    },
+    request: async (payload: {
+      customerId: string
+      centerId?: string
+      requestedAmount: number
+      reason: string
+      recoveryType: 'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS' | 'MANUAL'
+      installmentCount?: number
+      advanceDate?: string
+      idempotencyKey?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/ledger/advances/request', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    approve: async (
+      advanceId: string,
+      payload: {
+        approvedAmount?: number
+        disburseImmediately?: boolean
+        disbursementChannel?: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'
+        disbursementReference?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/ledger/advances/${encodeURIComponent(advanceId)}/approve`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    reject: async (advanceId: string, rejectionReason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/ledger/advances/${encodeURIComponent(advanceId)}/reject`,
+        { method: 'POST', body: JSON.stringify({ rejectionReason }) }
+      )
+      return res.data
+    },
+    disburse: async (
+      advanceId: string,
+      payload: {
+        disbursementChannel?: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'
+        disbursementReference?: string
+        advanceDate?: string
+        idempotencyKey?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/ledger/advances/${encodeURIComponent(advanceId)}/disburse`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    recover: async (
+      advanceId: string,
+      payload: {
+        amount: number
+        recoveryMode: 'BILL_DEDUCTION' | 'MANUAL_CASH' | 'MANUAL_ONLINE' | 'LEDGER_OFFSET'
+        referenceNumber?: string
+        notes?: string
+        idempotencyKey: string
+      }
+    ) => {
+      return apiRequest<{ success: boolean; isIdempotentReplay?: boolean; data: any; recovery: any }>(
+        `/ledger/advances/${encodeURIComponent(advanceId)}/recover`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+    },
+  },
+
+  milkSales: {
+    getSalesRates: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/sales/rates')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    upsertSalesRate: async (payload: { milkCategory: 'COW' | 'BUFFALO'; ratePerLiter: number }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/sales/rates', {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, pricingMode: 'FLAT_PER_LITER' }),
+      })
+      return res.data
+    },
+    listRetail: async (params?: { date?: string; paymentMode?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.date) q.set('date', params.date)
+      if (params?.paymentMode && params.paymentMode !== 'ALL') q.set('paymentMode', params.paymentMode)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/sales/retail${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createRetail: async (payload: {
+      idempotencyKey: string
+      customerId?: string | null
+      buyerName?: string
+      buyerPhone?: string
+      milkCategory: 'COW' | 'BUFFALO'
+      quantityLiters: number
+      fatPercentage?: number
+      snfPercentage?: number
+      ratePerLiter?: number
+      paymentMode: 'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'CREDIT_LEDGER'
+      paymentReference?: string
+      businessDate?: string
+      shift?: 'MORNING' | 'EVENING'
+      notes?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/sales/retail', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    returnRetail: async (
+      saleId: string,
+      payload: {
+        returnQuantityLiters: number
+        reason: string
+        refundMode: 'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'LEDGER_CREDIT'
+        idempotencyKey: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/retail/${encodeURIComponent(saleId)}/return`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    listBulkBuyers: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/sales/bulk-buyers')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createBulkBuyer: async (payload: {
+      buyerCode?: string
+      name: string
+      buyerType: 'MILK_PLANT' | 'MILK_UNION' | 'BULK_BUYER' | 'INSTITUTIONAL'
+      contactPerson?: string
+      phoneNumber?: string
+      address?: string
+      gstNumber?: string
+      defaultCowRate?: number
+      defaultBuffaloRate?: number
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/sales/bulk-buyers', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    listBulkDispatches: async (params?: { status?: string; buyerId?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.status && params.status !== 'ALL') q.set('status', params.status)
+      if (params?.buyerId) q.set('buyerId', params.buyerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/sales/bulk-dispatch${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getBulkDispatchDetail: async (dispatchId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}`
+      )
+      return res.data
+    },
+    createBulkDispatch: async (payload: {
+      idempotencyKey: string
+      buyerId: string
+      dispatchDate?: string
+      dispatchTime?: string
+      shift?: 'MORNING' | 'EVENING'
+      milkCategory: 'COW' | 'BUFFALO' | 'MIXED'
+      dispatchedQuantityLiters: number
+      fatPercentage?: number
+      snfPercentage?: number
+      ratePerLiter: number
+      tankerNumber?: string
+      driverName?: string
+      driverPhone?: string
+      sealNumber?: string
+      notes?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/sales/bulk-dispatch', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    receiveBulkDispatch: async (
+      dispatchId: string,
+      payload: {
+        acceptedQuantityLiters: number
+        rejectedQuantityLiters: number
+        deductionAdjustmentAmount: number
+        acceptedFatPercentage?: number
+        acceptedSnfPercentage?: number
+        rejectionNotes?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}/receive`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    settleBulkDispatch: async (
+      dispatchId: string,
+      payload: {
+        amount: number
+        paymentChannel: 'CASH' | 'ONLINE' | 'BANK_TRANSFER' | 'CHEQUE' | 'UPI'
+        paymentReference: string
+        settlementDate?: string
+        notes?: string
+        idempotencyKey: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}/settle`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+  },
+
+  bonus: {
+    listMyStatements: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/bonus/my')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listSchemes: async (financialYear?: string) => {
+      const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/schemes${q}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createScheme: async (payload: {
+      name: string
+      financialYear: string
+      startDate: string
+      endDate: string
+      milkCategoryFilter: 'ALL' | 'COW' | 'BUFFALO'
+      calculationModel: 'FIXED_AMOUNT' | 'PER_LITER' | 'QUALITY_BASED' | 'HYBRID'
+      fixedAmountPerFarmer: number
+      ratePerLiter: number
+      minAvgFat?: number
+      minAvgSnf?: number
+      qualityBonusPerLiter: number
+      minCollectionLiters: number
+      minActiveDays: number
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/bonus/schemes', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getDetail: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/schemes/${encodeURIComponent(schemeId)}`)
+      return res.data
+    },
+    recalculate: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/recalculate`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
+    adjustAllocation: async (schemeId: string, allocationId: string, adjustedAmount: number, reason?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}`,
+        { method: 'PUT', body: JSON.stringify({ adjustedAmount, reason }) }
+      )
+      return res.data
+    },
+    submit: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/submit`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
+    approve: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/approve`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
+    post: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/post`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
+    reverse: async (schemeId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/reverse`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+  },
+
+  support: {
+    listKb: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/kb')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createKb: async (payload: { category: string; title: string; titleMr?: string; body: string; bodyMr?: string }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/support/kb', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getSla: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/sla')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    updateSla: async (payload: {
+      priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+      firstResponseMinutes: number
+      resolutionMinutes: number
+      escalationMinutes: number
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/sla', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getAnalytics: async () => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/support/analytics')
+      return res.data
+    },
+    listTickets: async (params?: { status?: string; category?: string; priority?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.status && params.status !== 'ALL') q.set('status', params.status)
+      if (params?.category && params.category !== 'ALL') q.set('category', params.category)
+      if (params?.priority && params.priority !== 'ALL') q.set('priority', params.priority)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/support/tickets${qStr}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createTicket: async (payload: {
+      category: string
+      priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
+      subject: string
+      description: string
+      attachmentNames?: string[]
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/support/tickets', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    getTicketDetail: async (ticketId: string) => {
+      const res = await apiRequest<{ success: boolean; data: { ticket: any; comments: any[] } }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}`
+      )
+      return res.data
+    },
+    addComment: async (
+      ticketId: string,
+      payload: { message: string; isInternalNote?: boolean; attachmentNames?: string[] }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/comments`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    updateWorkflow: async (
+      ticketId: string,
+      payload: { status?: string; assignedToUserId?: string; assignedToName?: string; escalate?: boolean; escalationReason?: string }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}`,
+        { method: 'PATCH', body: JSON.stringify(payload) }
       )
       return res.data
     },

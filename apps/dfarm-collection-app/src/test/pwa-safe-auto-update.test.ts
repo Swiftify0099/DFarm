@@ -499,4 +499,30 @@ describe('DFarm PWA Safe Auto-Update & Build Identity Suite', () => {
     expect(screen.getByText(/Automatic safe updates enabled/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Update App$/i })).toBeNull()
   })
+
+  it('evaluates public/sw.js cleanly in dev server scope without ReferenceError or script evaluation failure', () => {
+    const publicSwPath = path.resolve(__dirname, '../../public/sw.js')
+    const swSource = fs.readFileSync(publicSwPath, 'utf-8')
+    const events: string[] = []
+    const mockSelf: any = {
+      location: { origin: 'http://localhost:5175' },
+      addEventListener: vi.fn((type: string) => events.push(type)),
+      skipWaiting: vi.fn(),
+      clients: { claim: vi.fn(async () => {}) },
+    }
+    const evaluator = new Function(
+      'self',
+      'caches',
+      'fetch',
+      'Request',
+      'Response',
+      'URL',
+      'MessageChannel',
+      swSource
+    )
+    expect(() =>
+      evaluator(mockSelf, globalThis.caches, globalThis.fetch, globalThis.Request, globalThis.Response, URL, MessageChannel)
+    ).not.toThrow()
+    expect(events).toEqual(['install', 'activate', 'fetch', 'message'])
+  })
 })

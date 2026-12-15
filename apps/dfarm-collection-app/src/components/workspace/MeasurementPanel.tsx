@@ -1,21 +1,19 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useHardware } from '@/context/HardwareContext'
 import { ClayCard, ClayButton } from '@/components/ui'
 import { ReadingCard } from './ReadingCard'
 import {
-  Activity,
   Scale,
   Droplet,
   Sparkles,
   AlertCircle,
   RefreshCw,
   Calculator,
-  CheckCircle2,
   FlaskConical,
   ClipboardList,
   Edit3,
 } from 'lucide-react'
-import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat } from '@dfarm/shared-types'
+import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat, derivePricingAxesMode } from '@dfarm/shared-types'
 
 export const MeasurementPanel: React.FC = () => {
   const {
@@ -26,14 +24,59 @@ export const MeasurementPanel: React.FC = () => {
     tareScale,
     snfFormula,
     measurementConfig,
+    rateSyncStatus,
     collectionWorkflowState,
     activeAttempt,
   } = useHardware()
 
+  const axesMode = derivePricingAxesMode(measurementConfig)
+  const snfEnabled = Boolean(measurementConfig.snfEnabled)
+  const degreeEnabled = Boolean(measurementConfig.degreeEnabled)
+  const isSnfMandatory = Boolean(snfEnabled && (measurementConfig.snfRequired || measurementConfig.snfUsedForRate))
+  const isDegreeMandatory = Boolean(degreeEnabled && (measurementConfig.degreeRequired || measurementConfig.degreeUsedForRate))
+
+  const fatMinBound =
+    measurementConfig.fatMin ?? (measurements.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+  const fatMaxBound =
+    measurementConfig.fatMax ?? (measurements.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
+  const snfMinBound =
+    measurementConfig.snfMin ?? (measurements.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
+  const snfMaxBound =
+    measurementConfig.snfMax ?? (measurements.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
+  const degreeMinBound = measurementConfig.degreeMin ?? 15.0
+  const degreeMaxBound = measurementConfig.degreeMax ?? 45.0
+
   const [isManualOverride, setIsManualOverride] = useState(
     !measurements.scaleConnected && !measurements.analyzerConnected
   )
-  const [autoDeriveSnfFromClr, setAutoDeriveSnfFromClr] = useState(true)
+  const userToggledAutoDeriveRef = useRef(false)
+  const [autoDeriveSnfFromClr, setAutoDeriveSnfFromClr] = useState(() =>
+    Boolean(measurementConfig.snfEnabled && measurementConfig.degreeEnabled)
+  )
+
+  useEffect(() => {
+    if (!measurementConfig.snfEnabled) {
+      userToggledAutoDeriveRef.current = false
+      setAutoDeriveSnfFromClr(false)
+      return
+    }
+    if (!userToggledAutoDeriveRef.current) {
+      setAutoDeriveSnfFromClr(Boolean(measurementConfig.snfEnabled && measurementConfig.degreeEnabled))
+    }
+  }, [measurementConfig.versionNumber, measurementConfig.snfEnabled, measurementConfig.degreeEnabled])
+
+  const showDegreeCard = degreeEnabled || (snfEnabled && autoDeriveSnfFromClr)
+  const visibleCardCount =
+    1 +
+    (measurementConfig.fatEnabled !== false ? 1 : 0) +
+    (snfEnabled ? 1 : 0) +
+    (showDegreeCard ? 1 : 0)
+  const gridColsClass =
+    visibleCardCount <= 2
+      ? 'grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 items-stretch'
+      : visibleCardCount === 3
+      ? 'grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3.5 items-stretch'
+      : 'grid-cols-2 min-[1200px]:grid-cols-4 gap-2.5 sm:gap-3 items-stretch'
 
   const manualAllowed =
     isManualOverride || !measurements.scaleConnected || !measurements.analyzerConnected
@@ -55,6 +98,7 @@ export const MeasurementPanel: React.FC = () => {
   const handleFatChange = (val: number | null) => {
     const fatVal = val ?? 0
     if (
+      snfEnabled &&
       autoDeriveSnfFromClr &&
       measurements.clrDensity !== null &&
       measurements.clrDensity >= snfFormula.minValidClr &&
@@ -90,6 +134,7 @@ export const MeasurementPanel: React.FC = () => {
   }
 
   const handleSnfChange = (val: number | null) => {
+    if (!snfEnabled) return
     const snfVal = val ?? 0
     updateMeasurements(
       { snf: snfVal },
@@ -101,11 +146,13 @@ export const MeasurementPanel: React.FC = () => {
   }
 
   const handleClrChange = (val: number | null) => {
+    if (!showDegreeCard) return
     if (val === null) {
       updateMeasurements({ clrDensity: null }, { clrSource: 'MANUAL' })
       return
     }
     if (
+      snfEnabled &&
       autoDeriveSnfFromClr &&
       val >= snfFormula.minValidClr &&
       val <= snfFormula.maxValidClr &&
@@ -134,7 +181,7 @@ export const MeasurementPanel: React.FC = () => {
   }
 
   const handleDeriveSnfNow = () => {
-    if (measurements.clrDensity === null || measurements.fat <= 0) return
+    if (!snfEnabled || measurements.clrDensity === null || measurements.fat <= 0) return
     const derived = deriveSnfFromClrAndFat({
       clr: measurements.clrDensity,
       fat: measurements.fat,
@@ -154,7 +201,7 @@ export const MeasurementPanel: React.FC = () => {
   }
 
   const handleDeriveClrNow = () => {
-    if (measurements.snf <= 0 || measurements.fat <= 0) return
+    if (!snfEnabled || measurements.snf <= 0 || measurements.fat <= 0) return
     const derivedClr = deriveClrFromSnfAndFat({
       snf: measurements.snf,
       fat: measurements.fat,
@@ -183,6 +230,12 @@ export const MeasurementPanel: React.FC = () => {
             <h2 className="text-sm sm:text-[15px] font-bold text-dfarm-text tracking-tight">
               Milk Intake Reading
             </h2>
+            <span
+              title={`Config v${measurementConfig.versionNumber || 1} • Mode: ${axesMode} • Scope: ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}${rateSyncStatus?.lastSyncedAt ? ` • Synced: ${rateSyncStatus.lastSyncedAt}` : ''}`}
+              className="text-[10px] font-mono font-bold bg-dfarm-surface-alt text-dfarm-text-secondary px-2 py-0.5 rounded-full border border-dfarm-border"
+            >
+              {axesMode} • v{measurementConfig.versionNumber || 1} ({measurementConfig.centerId ? 'Center' : 'Org'})
+            </span>
             {activeAttempt && (
               <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
                 {collectionWorkflowState.replace(/_/g, ' ')}
@@ -192,15 +245,20 @@ export const MeasurementPanel: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-          <label className="min-h-[36px] flex items-center gap-1.5 text-[11px] sm:text-xs bg-dfarm-surface-alt px-2.5 py-1 rounded-xl border border-dfarm-border cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={autoDeriveSnfFromClr}
-              onChange={(e) => setAutoDeriveSnfFromClr(e.target.checked)}
-              className="rounded accent-[#FF6A00]"
-            />
-            <span className="font-semibold text-dfarm-text-secondary">Auto-Derive SNF from CLR</span>
-          </label>
+          {snfEnabled && (
+            <label className="min-h-[36px] flex items-center gap-1.5 text-[11px] sm:text-xs bg-dfarm-surface-alt px-2.5 py-1 rounded-xl border border-dfarm-border cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoDeriveSnfFromClr}
+                onChange={(e) => {
+                  userToggledAutoDeriveRef.current = true
+                  setAutoDeriveSnfFromClr(e.target.checked)
+                }}
+                className="rounded accent-[#FF6A00]"
+              />
+              <span className="font-semibold text-dfarm-text-secondary">Auto-Derive SNF from CLR</span>
+            </label>
+          )}
 
           <ClayButton
             variant="secondary"
@@ -228,8 +286,8 @@ export const MeasurementPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* 4-in-a-row Desktop (1200px+), 2-per-row Tablet & Mobile: 1. Net Volume / Weight, 2. FAT, 3. SNF, 4. CLR / Density */}
-      <div className="grid grid-cols-2 min-[1200px]:grid-cols-4 gap-2.5 sm:gap-3.5 items-stretch">
+      {/* Dynamic Responsive Grid: adapts cleanly for FAT_ONLY (2), FAT_SNF (3), or FAT_SNF_DEGREE (4) */}
+      <div className={`grid ${gridColsClass}`}>
         {/* 1. Net Volume / Weight */}
         <ReadingCard
           orderNumber={1}
@@ -247,14 +305,14 @@ export const MeasurementPanel: React.FC = () => {
               ? 'warning'
               : 'error'
           }
-          statusNote={
+            statusNote={
             measurements.scaleConnected
               ? measurements.scaleStable
                 ? 'Scale Locked'
                 : 'Stabilizing...'
               : measurements.weightLiters > 0
               ? 'Manual Entered'
-              : 'Scale Not Connected'
+              : 'Enter Quantity'
           }
           editable={isManualOverride || !measurements.scaleConnected}
           onChangeValue={handleWeightChange}
@@ -276,8 +334,8 @@ export const MeasurementPanel: React.FC = () => {
           status={
             measurements.fat === 0
               ? 'warning'
-              : measurements.fat >= (measurementConfig.fatMin ?? 2.0) &&
-                measurements.fat <= (measurementConfig.fatMax ?? 15.0)
+              : measurements.fat >= fatMinBound &&
+                measurements.fat <= fatMaxBound
               ? 'valid'
               : 'error'
           }
@@ -286,8 +344,8 @@ export const MeasurementPanel: React.FC = () => {
               ? measurements.analyzerConnected
                 ? 'Awaiting Analyzer'
                 : 'Enter Fat %'
-              : measurements.fat >= (measurementConfig.fatMin ?? 2.0) &&
-                measurements.fat <= (measurementConfig.fatMax ?? 15.0)
+              : measurements.fat >= fatMinBound &&
+                measurements.fat <= fatMaxBound
               ? 'Within Bounds'
               : 'Out of Bounds'
           }
@@ -299,7 +357,7 @@ export const MeasurementPanel: React.FC = () => {
         />
 
         {/* 3. SNF % (rendered only if enabled in Dairy Measurement Config) */}
-        {measurementConfig.snfEnabled && (
+        {snfEnabled && (
         <ReadingCard
           orderNumber={3}
           label="SNF"
@@ -311,9 +369,9 @@ export const MeasurementPanel: React.FC = () => {
           hardwareConnected={measurements.analyzerConnected}
           status={
             measurements.snf === 0
-              ? (measurementConfig.snfRequired ? 'warning' : 'valid')
-              : measurements.snf >= (measurementConfig.snfMin ?? 6.0) &&
-                measurements.snf <= (measurementConfig.snfMax ?? 12.0)
+              ? (isSnfMandatory ? 'warning' : 'valid')
+              : measurements.snf >= snfMinBound &&
+                measurements.snf <= snfMaxBound
               ? 'valid'
               : 'error'
           }
@@ -321,9 +379,13 @@ export const MeasurementPanel: React.FC = () => {
             measurementProvenance.snfSource === 'DERIVED'
               ? 'Derived from CLR'
               : measurements.snf === 0
-              ? (measurementConfig.snfRequired ? 'Enter or Derive' : 'Optional')
-              : measurements.snf >= (measurementConfig.snfMin ?? 6.0) &&
-                measurements.snf <= (measurementConfig.snfMax ?? 12.0)
+              ? measurementConfig.snfUsedForRate
+                ? (autoDeriveSnfFromClr ? 'Enter or Derive (Rate)' : 'Required for Rate')
+                : measurementConfig.snfRequired
+                ? 'Required SNF'
+                : 'Optional'
+              : measurements.snf >= snfMinBound &&
+                measurements.snf <= snfMaxBound
               ? 'Within Bounds'
               : 'Out of Bounds'
           }
@@ -333,7 +395,7 @@ export const MeasurementPanel: React.FC = () => {
           min={5.0}
           max={14.0}
           footerAction={
-            measurements.clrDensity !== null && measurements.fat > 0 ? (
+            autoDeriveSnfFromClr && measurements.clrDensity !== null && measurements.fat > 0 ? (
               <button
                 type="button"
                 onClick={handleDeriveSnfNow}
@@ -346,11 +408,11 @@ export const MeasurementPanel: React.FC = () => {
         />
         )}
 
-        {/* 4. CLR / Density (rendered only if enabled in Dairy Measurement Config or SNF derivation) */}
-        {(measurementConfig.degreeEnabled || (measurementConfig.snfEnabled && autoDeriveSnfFromClr)) && (
+        {/* 4. Degree (CLR) pricing axis OR internal CLR (SNF Helper) when Auto-Derive SNF is toggled ON */}
+        {showDegreeCard && (
         <ReadingCard
-          orderNumber={measurementConfig.snfEnabled ? 4 : 3}
-          label="Degree (CLR)"
+          orderNumber={snfEnabled ? 4 : 3}
+          label={degreeEnabled ? 'Degree (CLR)' : 'CLR (SNF Helper)'}
           value={measurements.clrDensity}
           unit="CLR"
           decimals={1}
@@ -359,15 +421,23 @@ export const MeasurementPanel: React.FC = () => {
           hardwareConnected={measurements.analyzerConnected}
           status={
             measurements.clrDensity === null
-              ? (measurementConfig.degreeEnabled && measurementConfig.degreeRequired ? 'warning' : 'valid')
-              : measurements.clrDensity >= (measurementConfig.degreeMin ?? 15.0) &&
-                measurements.clrDensity <= (measurementConfig.degreeMax ?? 45.0)
+              ? (isDegreeMandatory ? 'warning' : 'valid')
+              : measurements.clrDensity >= degreeMinBound &&
+                measurements.clrDensity <= degreeMaxBound
               ? 'valid'
               : 'error'
           }
           statusNote={
-            measurements.clrDensity === null
-              ? (measurementConfig.degreeEnabled && measurementConfig.degreeRequired ? 'Required CLR' : 'Optional / Derive')
+            !degreeEnabled
+              ? measurements.clrDensity === null
+                ? 'Enter CLR for SNF'
+                : 'For SNF Calc Only'
+              : measurements.clrDensity === null
+              ? measurementConfig.degreeUsedForRate
+                ? 'Required for Rate'
+                : measurementConfig.degreeRequired
+                ? 'Required CLR'
+                : 'Optional'
               : measurementProvenance.clrSource === 'DERIVED'
               ? 'Derived from SNF'
               : 'Lactometer'
@@ -379,7 +449,7 @@ export const MeasurementPanel: React.FC = () => {
           max={45}
           allowEmpty={true}
           footerAction={
-            measurementConfig.snfEnabled && measurements.snf > 0 && measurements.fat > 0 ? (
+            snfEnabled && autoDeriveSnfFromClr && measurements.snf > 0 && measurements.fat > 0 ? (
               <button
                 type="button"
                 onClick={handleDeriveClrNow}
@@ -393,63 +463,56 @@ export const MeasurementPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Single-Line Compact Validation Status + SNF Formula Bar */}
-      <div
-        className={`px-3 py-1.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 ${
-          measurements.validationErrors.length === 0 && measurements.readingsValid
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-            : 'bg-amber-50/90 border-amber-200 text-amber-900'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {measurements.validationErrors.length === 0 && measurements.readingsValid ? (
-            <>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="font-semibold">Readings captured successfully</span>
-            </>
-          ) : (
-            <>
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="leading-snug">
-                <strong className="font-bold">Intake Validation Advisory:</strong>{' '}
-                {measurements.validationErrors.join(' • ')}
-              </span>
-            </>
-          )}
-        </div>
+      {(() => {
+        const readableErrors = measurements.validationErrors.filter(
+          (err) => !/not connected/i.test(err)
+        )
+        const hasEnteredReading =
+          measurements.weightLiters > 0 ||
+          measurements.fat > 0 ||
+          measurements.snf > 0 ||
+          (measurements.clrDensity !== null && measurements.clrDensity > 0)
+        const showConciseWarning = hasEnteredReading && !measurements.readingsValid && readableErrors.length > 0
+        const showOverrideInput =
+          (measurements.scaleConnected || measurements.analyzerConnected) &&
+          measurementProvenance.manualOverride
 
-        <div className="flex flex-wrap items-center gap-2 text-dfarm-text-secondary">
-          <span className="inline-flex items-center gap-1">
-            <Activity className="w-3 h-3 text-dfarm-orange shrink-0" />
-            <span className="font-bold text-dfarm-text">SNF Formula (v{snfFormula.versionNumber}):</span>
-            <span className="font-mono">
-              SNF = CLR/{snfFormula.clrDivisor} + {snfFormula.fatCoefficient}×FAT + {snfFormula.constantOffset}
-            </span>
-            {snfFormula.enableTempCorrection && (
-              <span className="text-indigo-700">
-                (Temp {snfFormula.referenceTempC}°C ± {snfFormula.tempCorrectionPerC}/°C)
-              </span>
-            )}
-          </span>
+        if (!showConciseWarning && !showOverrideInput) {
+          return null
+        }
 
-          {(measurements.scaleConnected || measurements.analyzerConnected) &&
-            measurementProvenance.manualOverride && (
-              <input
-                type="text"
-                value={measurementProvenance.overrideReason || ''}
-                onChange={(e) =>
-                  setMeasurementProvenance((prev) => ({
-                    ...prev,
-                    manualOverride: true,
-                    overrideReason: e.target.value,
-                  }))
-                }
-                placeholder="Reason for overriding live hardware reading..."
-                className="px-2 py-0.5 text-[11px] rounded-md border border-amber-300 bg-white w-full sm:w-56 focus:outline-none focus:border-dfarm-orange"
-              />
+        return (
+          <div className="space-y-2">
+            {showConciseWarning && (
+              <div
+                role="alert"
+                className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span className="font-medium leading-snug">{readableErrors[0]}</span>
+              </div>
             )}
-        </div>
-      </div>
+
+            {showOverrideInput && (
+              <div className="flex items-center justify-end">
+                <input
+                  type="text"
+                  value={measurementProvenance.overrideReason || ''}
+                  onChange={(e) =>
+                    setMeasurementProvenance((prev) => ({
+                      ...prev,
+                      manualOverride: true,
+                      overrideReason: e.target.value,
+                    }))
+                  }
+                  placeholder="Reason for overriding live reading..."
+                  className="px-3 py-1.5 text-xs rounded-xl border border-amber-300 bg-white w-full sm:w-72 focus:outline-none focus:border-dfarm-orange"
+                />
+              </div>
+            )}
+          </div>
+        )
+      })()}
     </ClayCard>
   )
 }

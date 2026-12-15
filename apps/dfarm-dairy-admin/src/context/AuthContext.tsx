@@ -13,9 +13,11 @@ interface AuthContextType {
   timezone: string
   serverBusinessDate: string | null
   isAuthenticated: boolean
+  isFarmer: boolean
   isLoading: boolean
-  sendOtp: (mobile: string) => Promise<{ success: boolean; message: string; previewOtp?: string }>
-  loginWithOtp: (mobile: string, otp: string) => Promise<DairyAdminUser>
+  sendOtp: (mobile: string, accountType?: 'STAFF' | 'FARMER') => Promise<{ success: boolean; message: string; previewOtp?: string }>
+  loginWithOtp: (mobile: string, otp: string, accountType?: 'STAFF' | 'FARMER') => Promise<DairyAdminUser>
+  selectFarmerDairy: (dairyId: string) => Promise<DairyAdminUser>
   logout: () => Promise<void>
   hasPermission: (permission: Permission) => boolean
   refreshSession: () => Promise<void>
@@ -122,12 +124,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [queryClient])
 
-  const sendOtp = useCallback(async (mobile: string) => {
+  const sendOtp = useCallback(async (mobile: string, accountType: 'STAFF' | 'FARMER' = 'STAFF') => {
+    if (accountType === 'FARMER') {
+      return api.auth.sendFarmerOtp(mobile)
+    }
     return api.auth.sendOtp(mobile)
   }, [])
 
-  const loginWithOtp = useCallback(async (mobile: string, otp: string) => {
-    const authenticatedUser = await api.auth.verifyOtp(mobile, otp)
+  const loginWithOtp = useCallback(async (mobile: string, otp: string, accountType: 'STAFF' | 'FARMER' = 'STAFF') => {
+    const authenticatedUser =
+      accountType === 'FARMER'
+        ? await api.auth.verifyFarmerOtp(mobile, otp)
+        : await api.auth.verifyOtp(mobile, otp)
     queryClient.clear()
     setUser(authenticatedUser)
     if (authenticatedUser.amcEntitlement) {
@@ -135,6 +143,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return authenticatedUser
   }, [queryClient])
+
+  const selectFarmerDairy = useCallback(async (dairyId: string) => {
+    const updatedUser = await api.auth.selectFarmerDairy(dairyId)
+    queryClient.clear()
+    setUser(updatedUser)
+    return updatedUser
+  }, [queryClient])
+
+  const isFarmer = user?.role === 'FARMER_CUSTOMER' || user?.actorType === 'CUSTOMER'
 
   const logout = useCallback(async () => {
     await api.auth.logout()
@@ -165,9 +182,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       timezone: user?.timezone || 'Asia/Kolkata',
       serverBusinessDate,
       isAuthenticated: !!user,
+      isFarmer,
       isLoading,
       sendOtp,
       loginWithOtp,
+      selectFarmerDairy,
       logout,
       hasPermission,
       refreshSession,
@@ -177,9 +196,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       user,
       amcEntitlement,
       serverBusinessDate,
+      isFarmer,
       isLoading,
       sendOtp,
       loginWithOtp,
+      selectFarmerDairy,
       logout,
       hasPermission,
       refreshSession,

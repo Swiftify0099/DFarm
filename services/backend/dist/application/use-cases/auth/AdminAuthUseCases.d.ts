@@ -1,17 +1,22 @@
 import { IOtpService, ITokenService } from '../../ports/index.js';
+import { type AdminAuthScope } from '../../../infrastructure/otp/DoveOtpService.js';
 export interface ResolvedAdminRecord {
     id: string;
     fullName: string;
     organizationId: string | null;
+    centerId: string | null;
+    centerName: string | null;
+    centerCode: string | null;
     role: string;
     orgName: string | null;
     orgCode: string | null;
 }
-export declare function resolveActiveAdminByPhone(e164Phone: string): Promise<ResolvedAdminRecord>;
+export declare function resolveActiveAdminByPhone(e164Phone: string, authScope?: AdminAuthScope): Promise<ResolvedAdminRecord>;
 export declare class RequestAdminOtpUseCase {
     private readonly otpService;
-    constructor(otpService: IOtpService);
-    execute(rawPhone: string, ipAddress?: string): Promise<{
+    private readonly defaultAuthScope;
+    constructor(otpService: IOtpService, defaultAuthScope?: AdminAuthScope);
+    execute(rawPhone: string, ipAddress?: string, authScope?: AdminAuthScope): Promise<{
         success: boolean;
         message: string;
         previewOtp?: string;
@@ -20,15 +25,18 @@ export declare class RequestAdminOtpUseCase {
 export declare class VerifyAdminOtpUseCase {
     private readonly otpService;
     private readonly tokenService;
-    constructor(otpService: IOtpService, tokenService: ITokenService);
-    execute(rawPhone: string, otp: string): Promise<{
+    private readonly defaultAuthScope;
+    constructor(otpService: IOtpService, tokenService: ITokenService, defaultAuthScope?: AdminAuthScope);
+    execute(rawPhone: string, otp: string, authScope?: AdminAuthScope): Promise<{
         token: string;
         refreshToken: string;
         expiresIn: number;
         serverTime?: string;
         timezone?: string;
         businessDate?: string;
-        shift?: string;
+        shift?: string | null;
+        isCollectionOpen?: boolean;
+        nextWindowLabel?: string;
         amcEntitlement?: any;
         user: {
             id: string;

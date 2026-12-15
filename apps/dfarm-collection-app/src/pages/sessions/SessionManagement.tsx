@@ -1,95 +1,139 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useHardware } from '@/context/HardwareContext'
+import { sessionsApi } from '@/api/client'
+import type { ActiveCollectionSession } from '@/types'
 import { ClayCard, ClayButton, ClayBadge } from '@/components/ui'
-import { CloseSessionModal } from './CloseSessionModal'
-import { OpenSessionModal } from './OpenSessionModal'
+import { RecentIntakeTable } from '@/components/workspace/RecentIntakeTable'
 import { SessionSummaryModal } from './SessionSummaryModal'
-import { Clock, Milk, Wallet, Activity, Users, Printer, XCircle, PlusCircle, CheckCircle } from 'lucide-react'
+import { Clock, Milk, Wallet, Activity, Users, Printer, RefreshCw, Calendar } from 'lucide-react'
+
+function formatHour(hour?: number): string {
+  const h = Number(hour ?? 0)
+  return `${String(((h % 24) + 24) % 24).padStart(2, '0')}:00`
+}
 
 export const SessionManagement: React.FC = () => {
-  const { activeSession, staleOpenSession, sessionError, refreshSession, closeSession, reopenSession } = useHardware()
-  const [isCloseModalOpen, setIsCloseModalOpen] = useState(false)
-  const [isOpenModalOpen, setIsOpenModalOpen] = useState(false)
+  const { activeSession, serverTimeContext, refreshSession } = useHardware()
   const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false)
-  const [isReopening, setIsReopening] = useState(false)
-  const [isClosingStale, setIsClosingStale] = useState(false)
+  const [sessionHistory, setSessionHistory] = useState<ActiveCollectionSession[]>([])
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false)
 
-  const handleCloseStale = async () => {
-    if (!staleOpenSession?.staleSessionCode) return
-    setIsClosingStale(true)
-    try {
-      await closeSession(staleOpenSession.staleSessionCode)
-      await refreshSession()
-    } catch (err: any) {
-      alert(`Close previous shift failed: ${err.message}`)
-    } finally {
-      setIsClosingStale(false)
+  useEffect(() => {
+    void refreshSession().catch(() => {})
+    let cancelled = false
+    setIsLoadingHistory(true)
+    sessionsApi
+      .getAll()
+      .then((list) => {
+        if (!cancelled) setSessionHistory(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsLoadingHistory(false)
+      })
+    return () => {
+      cancelled = true
     }
-  }
+  }, [refreshSession])
 
-  const handleReopen = async () => {
-    if (!activeSession?.sessionCode) return
-    setIsReopening(true)
+  const morningStart = serverTimeContext?.morningShiftStartHour ?? 5
+  const morningEnd = serverTimeContext?.morningShiftEndHour ?? 12
+  const eveningStart = serverTimeContext?.eveningShiftStartHour ?? 16
+  const eveningEnd = serverTimeContext?.eveningShiftEndHour ?? 23
+  const nextWindowNotice =
+    serverTimeContext?.nextWindowLabel ||
+    (serverTimeContext?.nextShift === 'EVENING'
+      ? `Evening shift opens at ${formatHour(eveningStart)}`
+      : `Morning shift opens at ${formatHour(morningStart)}`)
+
+  const handleRefresh = async () => {
+    setIsLoadingHistory(true)
     try {
-      await reopenSession(activeSession.sessionCode)
       await refreshSession()
-    } catch (err: any) {
-      alert(`Reopen failed: ${err.message}`)
+      const list = await sessionsApi.getAll()
+      setSessionHistory(Array.isArray(list) ? list : [])
     } finally {
-      setIsReopening(false)
+      setIsLoadingHistory(false)
     }
   }
 
   if (!activeSession) {
     return (
-      <div className="max-w-7xl mx-auto py-12 px-4 space-y-6">
-        <ClayCard className="p-8 text-center space-y-4 max-w-lg mx-auto bg-cream">
-          <div className="w-16 h-16 rounded-full bg-peach flex items-center justify-center text-primary-orange mx-auto">
-            <Clock className="w-8 h-8" />
+      <div className="max-w-7xl mx-auto py-4 space-y-6">
+        <ClayCard className="p-6 sm:p-8 text-center space-y-4 max-w-xl mx-auto bg-cream">
+          <div className="w-14 h-14 rounded-full bg-peach flex items-center justify-center text-primary-orange mx-auto">
+            <Clock className="w-7 h-7" />
           </div>
           <div>
             <h3 className="text-lg font-bold text-text-primary">
-              {staleOpenSession ? 'Previous Shift Must Be Closed' : 'No Active Collection Session'}
+              {serverTimeContext?.isCollectionOpen
+                ? 'Waiting for Active Shift Session'
+                : 'Collection Closed Outside Shift Hours'}
             </h3>
-            <p className="text-xs text-text-secondary mt-1">
-              {staleOpenSession
-                ? sessionError || `Previous open shift session ${staleOpenSession.staleSessionCode} (${staleOpenSession.staleBusinessDate || ''} ${staleOpenSession.staleShift || ''}) must be closed before continuing.`
-                : 'Start a new morning or evening shift session to begin recording milk intakes.'}
+            <p className="text-xs sm:text-sm text-text-secondary mt-1.5">
+              {serverTimeContext?.isCollectionOpen
+                ? `Active ${serverTimeContext.shift} shift (${serverTimeContext.businessDate}) opens automatically when connected.`
+                : `${nextWindowNotice}.`}
+            </p>
+            <p className="text-[11px] font-mono text-text-muted mt-2">
+              Schedule ({serverTimeContext?.timezone || 'Asia/Kolkata'}): Morning {formatHour(morningStart)}–
+              {formatHour(morningEnd)} • Evening {formatHour(eveningStart)}–{formatHour(eveningEnd)}
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            {staleOpenSession && (
-              <ClayButton
-                variant="danger"
-                onClick={handleCloseStale}
-                disabled={isClosingStale}
-                className="flex items-center space-x-2"
-              >
-                <XCircle className="w-4 h-4" />
-                <span>
-                  {isClosingStale
-                    ? 'Closing Previous Shift...'
-                    : `Close Previous Shift (${staleOpenSession.staleSessionCode})`}
-                </span>
-              </ClayButton>
-            )}
+          <div className="flex items-center justify-center">
             <ClayButton
-              variant="primary"
-              onClick={() => setIsOpenModalOpen(true)}
-              disabled={isClosingStale}
-              className="flex items-center space-x-2"
+              variant="secondary"
+              size="sm"
+              onClick={handleRefresh}
+              disabled={isLoadingHistory}
+              className="flex items-center gap-1.5 text-xs"
             >
-              <PlusCircle className="w-4 h-4" />
-              <span>Open Shift Session</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingHistory ? 'animate-spin' : ''}`} />
+              <span>Refresh Shift Status</span>
             </ClayButton>
           </div>
         </ClayCard>
 
-        <OpenSessionModal
-          isOpen={isOpenModalOpen}
-          onClose={() => setIsOpenModalOpen(false)}
-          onSessionOpened={() => refreshSession()}
-        />
+        {sessionHistory.length > 0 && (
+          <ClayCard className="p-5 bg-cream space-y-3">
+            <div className="flex items-center justify-between border-b border-border-subtle pb-2.5">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-primary-orange" />
+                <h4 className="text-sm font-bold text-text-primary uppercase tracking-wide">
+                  Recent Shift History
+                </h4>
+              </div>
+              <span className="text-xs text-text-muted">{sessionHistory.length} records</span>
+            </div>
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {sessionHistory.slice(0, 15).map((s) => (
+                <div
+                  key={s.id}
+                  className="p-3 rounded-xl bg-white border border-border-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-text-primary">{s.sessionCode}</span>
+                    <ClayBadge variant={s.status === 'OPEN' ? 'success' : 'secondary'} size="sm">
+                      {s.status}
+                    </ClayBadge>
+                    <ClayBadge variant={s.shift === 'MORNING' ? 'warning' : 'primary'} size="sm">
+                      {s.shift}
+                    </ClayBadge>
+                  </div>
+                  <div className="font-mono text-text-secondary flex items-center gap-3">
+                    <span>{s.businessDate || s.date}</span>
+                    <span>{Number(s.totals?.totalLiters || 0).toFixed(2)} L</span>
+                    <span className="font-bold text-text-primary">
+                      ₹{Number(s.totals?.totalAmount || 0).toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </ClayCard>
+        )}
+
+        <RecentIntakeTable />
       </div>
     )
   }
@@ -98,43 +142,30 @@ export const SessionManagement: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* Session Title & Actions Bar */}
+      {/* Session Title & Monitoring Bar (Automatic Shift Schedule) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center space-x-2">
             <Clock className="w-5 h-5 text-primary-orange" />
-            <h2 className="text-xl font-bold text-text-primary">Shift Session Management (F3)</h2>
+            <h2 className="text-xl font-bold text-text-primary">Shift Sessions (F3)</h2>
           </div>
           <p className="text-xs text-text-muted mt-1">
-            Reconcile active intake session, monitor live throughput, and manage collection shifts.
+            Automatic shift schedule: Morning {formatHour(morningStart)}–{formatHour(morningEnd)} • Evening{' '}
+            {formatHour(eveningStart)}–{formatHour(eveningEnd)} ({serverTimeContext?.timezone || 'Asia/Kolkata'}).
           </p>
         </div>
 
         <div className="flex items-center space-x-2">
-          {!isOpen && (
-            <>
-              <ClayButton
-                variant="primary"
-                size="sm"
-                onClick={handleReopen}
-                disabled={isReopening}
-                className="flex items-center space-x-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-              >
-                <CheckCircle className="w-4 h-4" />
-                <span>{isReopening ? 'Reopening...' : 'Reopen Shift'}</span>
-              </ClayButton>
-
-              <ClayButton
-                variant="outline"
-                size="sm"
-                onClick={() => setIsOpenModalOpen(true)}
-                className="flex items-center space-x-1.5 text-xs"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>Open New Shift</span>
-              </ClayButton>
-            </>
-          )}
+          <ClayButton
+            variant="secondary"
+            size="sm"
+            onClick={handleRefresh}
+            disabled={isLoadingHistory}
+            className="flex items-center space-x-1.5 text-xs"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingHistory ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </ClayButton>
 
           <ClayButton
             variant="outline"
@@ -145,18 +176,6 @@ export const SessionManagement: React.FC = () => {
             <Printer className="w-4 h-4" />
             <span>Shift Summary</span>
           </ClayButton>
-
-          {isOpen && (
-            <ClayButton
-              variant="danger"
-              size="sm"
-              onClick={() => setIsCloseModalOpen(true)}
-              className="flex items-center space-x-1.5 text-xs"
-            >
-              <XCircle className="w-4 h-4" />
-              <span>Conclude Shift</span>
-            </ClayButton>
-          )}
         </div>
       </div>
 
@@ -287,19 +306,47 @@ export const SessionManagement: React.FC = () => {
         </ClayCard>
       </div>
 
-      {/* Modals */}
-      <OpenSessionModal
-        isOpen={isOpenModalOpen}
-        onClose={() => setIsOpenModalOpen(false)}
-        onSessionOpened={() => refreshSession()}
-      />
+      {/* Shift History Table (Read-Only Monitoring) */}
+      {sessionHistory.length > 0 && (
+        <ClayCard className="p-5 bg-cream space-y-3">
+          <div className="flex items-center justify-between border-b border-border-subtle pb-2.5">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-primary-orange" />
+              <h4 className="text-sm font-bold text-text-primary uppercase tracking-wide">
+                Recent Shift History
+              </h4>
+            </div>
+            <span className="text-xs text-text-muted">{sessionHistory.length} records</span>
+          </div>
+          <div className="space-y-2 max-h-60 overflow-y-auto">
+            {sessionHistory.slice(0, 15).map((s) => (
+              <div
+                key={s.id}
+                className="p-3 rounded-xl bg-white border border-border-subtle flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-text-primary">{s.sessionCode}</span>
+                  <ClayBadge variant={s.status === 'OPEN' ? 'success' : 'secondary'} size="sm">
+                    {s.status}
+                  </ClayBadge>
+                  <ClayBadge variant={s.shift === 'MORNING' ? 'warning' : 'primary'} size="sm">
+                    {s.shift}
+                  </ClayBadge>
+                </div>
+                <div className="font-mono text-text-secondary flex items-center gap-3">
+                  <span>{s.businessDate || s.date}</span>
+                  <span>{Number(s.totals?.totalLiters || 0).toFixed(2)} L</span>
+                  <span className="font-bold text-text-primary">
+                    ₹{Number(s.totals?.totalAmount || 0).toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </ClayCard>
+      )}
 
-      <CloseSessionModal
-        session={activeSession}
-        isOpen={isCloseModalOpen}
-        onClose={() => setIsCloseModalOpen(false)}
-        onSessionClosed={() => refreshSession()}
-      />
+      <RecentIntakeTable />
 
       <SessionSummaryModal
         session={activeSession}

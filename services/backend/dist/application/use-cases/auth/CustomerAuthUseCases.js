@@ -201,10 +201,21 @@ export class RefreshTokenUseCase {
             const staff = await accountAuthorityService.verifyStaff({
                 userId: claims.userId,
                 claimedOrganizationId: claims.organizationId,
-                loadCenterAssignments: false,
+                loadCenterAssignments: true,
             });
             if (!staff) {
                 throw new UnauthorizedError('Staff account no longer exists', 'USER_NOT_FOUND');
+            }
+            const isDairyWideRole = staff.role === 'SUPER_ADMIN' ||
+                staff.role === 'PLATFORM_OPERATOR' ||
+                staff.role === 'PRIMARY_DAIRY_ADMIN' ||
+                staff.role === 'DAIRY_OWNER' ||
+                staff.role === 'DAIRY_ADMIN';
+            if (!isDairyWideRole &&
+                claims.centerId &&
+                staff.centerIds.length > 0 &&
+                !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId.toLowerCase())) {
+                throw new ForbiddenError('Staff collection-center assignment is no longer valid. Please sign in again.', 'CENTER_ACCESS_REVOKED');
             }
             resolvedRole = staff.role;
             resolvedOrgId = staff.organizationId || resolvedOrgId;

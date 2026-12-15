@@ -14,6 +14,7 @@ import {
   LogOut,
   X,
   User,
+  Wallet,
 } from 'lucide-react'
 
 export const MobileBottomNav: React.FC = () => {
@@ -40,8 +41,10 @@ export const MobileBottomNav: React.FC = () => {
   const isMoreActive =
     moreOpen ||
     activeOverlay === 'CUSTOMERS' ||
+    activeOverlay === 'LEDGER_FEED' ||
     activeOverlay === 'SESSIONS' ||
-    activeOverlay === 'DEVICES'
+    activeOverlay === 'DEVICES' ||
+    location.pathname === '/ledger-feed'
 
   const handleHome = () => {
     setMoreOpen(false)
@@ -49,7 +52,7 @@ export const MobileBottomNav: React.FC = () => {
     navigate('/collection')
   }
 
-  const handleOpenModule = (overlay: 'CUSTOMERS' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS') => {
+  const handleOpenModule = (overlay: 'CUSTOMERS' | 'LEDGER_FEED' | 'SESSIONS' | 'DEVICES' | 'SYNC' | 'SETTINGS') => {
     setMoreOpen(false)
     openOverlay(overlay)
   }
@@ -111,6 +114,20 @@ export const MobileBottomNav: React.FC = () => {
                 </span>
                 <span className="text-[11px] font-mono font-bold text-dfarm-orange bg-dfarm-peach/70 px-1.5 py-0.5 rounded">
                   F2
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleOpenModule('LEDGER_FEED')}
+                className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl bg-dfarm-surface-alt hover:bg-dfarm-peach/50 border border-dfarm-border flex items-center justify-between text-left transition-colors"
+              >
+                <span className="flex items-center gap-3">
+                  <Wallet className="w-4 h-4 text-dfarm-orange" />
+                  <span className="text-sm font-semibold text-dfarm-text">Customer Ledger & Feed</span>
+                </span>
+                <span className="text-[11px] font-mono font-bold text-dfarm-orange bg-dfarm-peach/70 px-1.5 py-0.5 rounded">
+                  F7
                 </span>
               </button>
 

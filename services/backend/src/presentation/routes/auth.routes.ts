@@ -10,7 +10,15 @@ import {
   RefreshTokenUseCase,
   SelectDairyMembershipUseCase,
 } from '../../application/use-cases/index.js';
-import { DoveOtpService, doveOtpService, ALLOWED_ADMIN_ROLES, PLATFORM_ADMIN_ROLES } from '../../infrastructure/otp/DoveOtpService.js';
+import {
+  DoveOtpService,
+  doveOtpService,
+  PLATFORM_ADMIN_ROLES,
+  isRoleAllowedForAdminScope,
+  resolveAuthoritativeRoleFromColumns,
+  type AdminAuthScope,
+} from '../../infrastructure/otp/DoveOtpService.js';
+import { DomainValidationError } from '../../domain/errors/index.js';
 import { HmacJwtTokenService } from '../../infrastructure/security/HmacJwtTokenService.js';
 import { PostgresCustomerRepository } from '../../infrastructure/repositories/PostgresCustomerRepository.js';
 import { PostgresCustomerMembershipRepository } from '../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
@@ -335,161 +343,248 @@ router.post('/customer/select-dairy', authenticate, async (req: Request, res: Re
 });
 
 // ============================================================================
-// 3. Admin OTP (Hardened Dairy & Super Admin Portal)
+// 3. Admin OTP (Dairy Staff Portal & Platform Super Admin Portal Separation)
 // ============================================================================
-router.post('/admin/otp/request', otpRequestLimiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { mobileNumber, phone, mobile } = req.body;
-    const rawPhone = mobileNumber || phone || mobile;
-    if (!rawPhone) {
-      res.status(400).json({ success: false, error: 'Mobile number is required' });
-      return;
-    }
-    const ip = req.ip || req.socket.remoteAddress;
-    const result = await requestAdminOtp.execute(rawPhone, ip);
-    res.json(serializeOtpResponse(result));
-  } catch (err) {
-    next(err);
+function resolveAdminAuthScope(req: Request, explicitScope?: AdminAuthScope): AdminAuthScope {
+  if (explicitScope) {
+    return explicitScope;
   }
-});
 
-router.post('/admin/otp/verify', otpVerifyLimiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { mobileNumber, phone, mobile, otp, code } = req.body;
-    const rawPhone = mobileNumber || phone || mobile;
-    const rawOtp = otp || code;
+  const rawPortal =
+    (typeof req.body?.portal === 'string' && req.body.portal) ||
+    (typeof req.body?.authScope === 'string' && req.body.authScope) ||
+    (typeof req.query?.['portal'] === 'string' && req.query['portal']) ||
+    '';
 
-    if (!rawPhone) {
-      res.status(400).json({ success: false, error: 'Phone / mobile number is required' });
-      return;
+  const cleanPortal = rawPortal.trim().toUpperCase();
+  if (cleanPortal) {
+    if (cleanPortal === 'DAIRY_ADMIN' || cleanPortal === 'DAIRY_STAFF') {
+      return 'DAIRY_ADMIN';
     }
-    if (!rawOtp) {
-      res.status(400).json({ success: false, error: 'Verification OTP code is required' });
-      return;
+    if (cleanPortal === 'SUPER_ADMIN' || cleanPortal === 'PLATFORM_ADMIN') {
+      return 'PLATFORM_ADMIN';
     }
-
-    const result = await verifyAdminOtp.execute(rawPhone, rawOtp);
-    res.json({ success: true, ...result });
-  } catch (err) {
-    next(err);
+    throw new DomainValidationError(`Unsupported authentication portal scope '${rawPortal}'.`);
   }
-});
 
-router.get('/admin/me', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    const userId = req.user?.userId;
-    if (!userId || req.user?.actorType !== 'STAFF') {
-      res.status(401).json({ success: false, error: 'Unauthorized: missing staff authentication context' });
-      return;
-    }
+  const clientApp = String(req.headers['x-client-app'] || '').trim().toLowerCase();
+  if (clientApp === 'dfarm-dairy-admin' || clientApp === 'dfarm-collection-app') {
+    return 'DAIRY_ADMIN';
+  }
+  if (clientApp === 'dfarm-super-admin') {
+    return 'PLATFORM_ADMIN';
+  }
 
-    let row: any = null;
+  return 'ANY_ADMIN';
+}
+
+function createAdminOtpRequestHandler(explicitScope?: AdminAuthScope) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const queryRes = await db.query(
-        `SELECT 
-           u.id, 
-           u.full_name, 
-           COALESCE(u.phone_number, u.mobile_number) AS mobile_number,
-           u.organization_id, 
-           u.role AS base_role,
-           u.user_role AS secondary_role,
-           u.status AS user_status, 
-           o.name AS org_name, 
-           o.code AS org_code, 
-           o.status AS org_status
-         FROM users u
-         LEFT JOIN organizations o ON o.id = u.organization_id
-         WHERE u.id = $1
-         LIMIT 1;`,
-        [userId]
-      );
-      if (queryRes.rows.length > 0) {
-        row = queryRes.rows[0];
+      const { mobileNumber, phone, mobile } = req.body || {};
+      const rawPhone = mobileNumber || phone || mobile;
+      if (!rawPhone) {
+        res.status(400).json({ success: false, error: 'Mobile number is required' });
+        return;
       }
-    } catch {
-      res.status(503).json({ success: false, error: 'Unable to verify administrator session' });
-      return;
+      const authScope = resolveAdminAuthScope(req, explicitScope);
+      const ip = req.ip || req.socket.remoteAddress;
+      const result = await requestAdminOtp.execute(rawPhone, ip, authScope);
+      res.json(serializeOtpResponse(result));
+    } catch (err) {
+      next(err);
     }
+  };
+}
 
-    if (!row) {
-      res.status(401).json({ success: false, error: 'Administrator user record not found' });
-      return;
-    }
+function createAdminOtpVerifyHandler(explicitScope?: AdminAuthScope) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { mobileNumber, phone, mobile, otp, code } = req.body || {};
+      const rawPhone = mobileNumber || phone || mobile;
+      const rawOtp = otp || code;
 
-    if (String(row.user_status || '').toUpperCase() !== 'ACTIVE') {
-      res.status(403).json({ success: false, error: 'Administrator account is suspended or inactive' });
-      return;
-    }
-
-    const roleCandidates = [row.secondary_role, row.base_role]
-      .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-      .map((r) => r.trim().toUpperCase());
-
-    const resolvedRole = roleCandidates.find((r) => ALLOWED_ADMIN_ROLES.has(r));
-    if (!resolvedRole) {
-      res.status(403).json({ success: false, error: 'Account role is not authorized for administrator access' });
-      return;
-    }
-
-    const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(resolvedRole);
-    const resolvedDairyId = row.organization_id || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : undefined);
-
-    if (!isPlatformStaff) {
-      if (!row.organization_id || !row.org_name || !row.org_code) {
-        res.status(403).json({ success: false, error: 'No active dairy cooperative assigned to administrator account' });
+      if (!rawPhone) {
+        res.status(400).json({ success: false, error: 'Phone / mobile number is required' });
+        return;
+      }
+      if (!rawOtp) {
+        res.status(400).json({ success: false, error: 'Verification OTP code is required' });
         return;
       }
 
-      if (req.user?.organizationId && row.organization_id !== req.user.organizationId) {
-        res.status(403).json({ success: false, error: 'Organization mismatch for administrator session' });
-        return;
-      }
-
-      if (String(row.org_status || '').toUpperCase() !== 'ACTIVE') {
-        res.status(403).json({ success: false, error: 'Assigned dairy cooperative is currently inactive or suspended' });
-        return;
-      }
+      const authScope = resolveAdminAuthScope(req, explicitScope);
+      const result = await verifyAdminOtp.execute(rawPhone, rawOtp, authScope);
+      res.json({ success: true, ...result });
+    } catch (err) {
+      next(err);
     }
+  };
+}
 
-    const { permissionService } = await import('../../application/services/PermissionService.js');
-    const { amcEntitlementService } = await import('../../application/services/AmcEntitlementService.js');
-    const { getAuthoritativeServerTimeContext } = await import('../../application/services/DairyTimeService.js');
+function createAdminMeHandler(explicitScope?: AdminAuthScope) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const authScope = resolveAdminAuthScope(req, explicitScope);
+      const userId = req.user?.userId;
+      if (!userId || req.user?.actorType !== 'STAFF') {
+        res.status(401).json({ success: false, error: 'Unauthorized: missing staff authentication context' });
+        return;
+      }
 
-    const permSummary = await permissionService.getUserEffectivePermissions({
-      userId: row.id,
-      organizationId: resolvedDairyId,
-      role: resolvedRole,
-    });
-    const amcEntitlement = !isPlatformStaff && resolvedDairyId
-      ? await amcEntitlementService.getDairyEntitlement(resolvedDairyId)
-      : undefined;
-    const timeCtx = await getAuthoritativeServerTimeContext({
-      organizationId: !isPlatformStaff ? resolvedDairyId : undefined,
-    });
+      let row: any = null;
+      try {
+        const queryRes = await db.query(
+          `SELECT 
+             u.id, 
+             u.full_name, 
+             COALESCE(u.phone_number, u.mobile_number) AS mobile_number,
+             u.organization_id, 
+             u.role AS base_role,
+             u.user_role AS secondary_role,
+             u.status AS user_status, 
+             o.name AS org_name, 
+             o.code AS org_code, 
+             o.status AS org_status,
+             uca.center_id AS assigned_center_id,
+             dc.name AS center_name,
+             dc.code AS center_code
+           FROM users u
+           LEFT JOIN organizations o ON o.id = u.organization_id
+           LEFT JOIN user_center_assignments uca ON uca.user_id = u.id AND uca.is_primary = TRUE
+           LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+           WHERE u.id = $1
+           LIMIT 1;`,
+          [userId]
+        );
+        if (queryRes.rows.length > 0) {
+          row = queryRes.rows[0];
+        }
+      } catch {
+        res.status(503).json({ success: false, error: 'Unable to verify administrator session' });
+        return;
+      }
 
-    res.json({
-      success: true,
-      serverTime: timeCtx.serverTime,
-      timezone: timeCtx.timezone,
-      businessDate: timeCtx.businessDate,
-      shift: timeCtx.shift,
-      amcEntitlement,
-      user: {
-        id: row.id,
-        fullName: row.full_name,
-        mobileNumber: row.mobile_number,
+      if (!row) {
+        res.status(401).json({ success: false, error: 'Administrator user record not found' });
+        return;
+      }
+
+      if (String(row.user_status || '').toUpperCase() !== 'ACTIVE') {
+        res.status(403).json({ success: false, error: 'Administrator account is suspended or inactive' });
+        return;
+      }
+
+      const resolvedRole = resolveAuthoritativeRoleFromColumns(row.secondary_role, row.base_role);
+      if (!resolvedRole) {
+        res.status(403).json({ success: false, error: 'Account role is not authorized for administrator access' });
+        return;
+      }
+
+      const isPlatformStaff = PLATFORM_ADMIN_ROLES.has(resolvedRole);
+      if (authScope === 'DAIRY_ADMIN' && isPlatformStaff) {
+        res.status(403).json({
+          success: false,
+          code: 'PORTAL_ROLE_FORBIDDEN',
+          error: 'Super Admin and Platform Operator accounts are not authorized for Dairy Admin access',
+        });
+        return;
+      }
+      if (authScope === 'PLATFORM_ADMIN' && !isPlatformStaff) {
+        res.status(403).json({
+          success: false,
+          code: 'PORTAL_ROLE_FORBIDDEN',
+          error: 'Only Super Admin or Platform Operator accounts are authorized for Super Admin access',
+        });
+        return;
+      }
+      if (!isRoleAllowedForAdminScope(resolvedRole, authScope)) {
+        res.status(403).json({ success: false, error: 'Account role is not authorized for administrator access' });
+        return;
+      }
+
+      const resolvedDairyId = row.organization_id || (isPlatformStaff ? '00000000-0000-0000-0000-000000000001' : undefined);
+
+      if (!isPlatformStaff) {
+        if (!row.organization_id || !row.org_name || !row.org_code) {
+          res.status(403).json({ success: false, error: 'No active dairy cooperative assigned to administrator account' });
+          return;
+        }
+
+        if (req.user?.organizationId && row.organization_id !== req.user.organizationId) {
+          res.status(403).json({ success: false, error: 'Organization mismatch for administrator session' });
+          return;
+        }
+
+        if (String(row.org_status || '').toUpperCase() !== 'ACTIVE') {
+          res.status(403).json({ success: false, error: 'Assigned dairy cooperative is currently inactive or suspended' });
+          return;
+        }
+      }
+
+      const { permissionService } = await import('../../application/services/PermissionService.js');
+      const { amcEntitlementService } = await import('../../application/services/AmcEntitlementService.js');
+      const { getAuthoritativeServerTimeContext } = await import('../../application/services/DairyTimeService.js');
+
+      const permSummary = await permissionService.getUserEffectivePermissions({
+        userId: row.id,
+        organizationId: resolvedDairyId,
         role: resolvedRole,
-        isPrimaryAdmin: resolvedRole === 'PRIMARY_DAIRY_ADMIN' || resolvedRole === 'DAIRY_OWNER',
-        permissions: permSummary.effectivePermissions,
-        dairyId: resolvedDairyId,
-        dairyName: row.org_name || (isPlatformStaff ? 'DFarm Platform Federation' : undefined),
-        dairyCode: row.org_code || (isPlatformStaff ? 'DF-PLATFORM' : undefined),
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
+      });
+      const amcEntitlement = !isPlatformStaff && resolvedDairyId
+        ? await amcEntitlementService.getDairyEntitlement(resolvedDairyId)
+        : undefined;
+      const timeCtx = await getAuthoritativeServerTimeContext({
+        organizationId: !isPlatformStaff ? resolvedDairyId : undefined,
+        centerId: row.assigned_center_id || undefined,
+      });
+
+      res.json({
+        success: true,
+        serverTime: timeCtx.serverTime,
+        timezone: timeCtx.timezone,
+        businessDate: timeCtx.businessDate,
+        shift: timeCtx.shift,
+        amcEntitlement,
+        user: {
+          id: row.id,
+          fullName: row.full_name,
+          mobileNumber: row.mobile_number,
+          role: resolvedRole,
+          isPrimaryAdmin: resolvedRole === 'PRIMARY_DAIRY_ADMIN' || resolvedRole === 'DAIRY_OWNER',
+          permissions: permSummary.effectivePermissions,
+          dairyId: resolvedDairyId,
+          dairyName: row.org_name || (isPlatformStaff ? 'DFarm Platform Federation' : undefined),
+          dairyCode: row.org_code || (isPlatformStaff ? 'DF-PLATFORM' : undefined),
+          ...(row.assigned_center_id
+            ? {
+                centerId: row.assigned_center_id,
+                centerName: row.center_name || undefined,
+                centerCode: row.center_code || undefined,
+              }
+            : {}),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+// Dedicated Dairy Admin / Dairy Staff endpoints (strictly blocks SUPER_ADMIN & PLATFORM_OPERATOR)
+router.post('/dairy-admin/otp/request', otpRequestLimiter, createAdminOtpRequestHandler('DAIRY_ADMIN'));
+router.post('/dairy-admin/otp/verify', otpVerifyLimiter, createAdminOtpVerifyHandler('DAIRY_ADMIN'));
+router.get('/dairy-admin/me', authenticate, createAdminMeHandler('DAIRY_ADMIN'));
+
+// Dedicated Platform Super Admin endpoints (strictly blocks Dairy Staff & Customers)
+router.post('/super-admin/otp/request', otpRequestLimiter, createAdminOtpRequestHandler('PLATFORM_ADMIN'));
+router.post('/super-admin/otp/verify', otpVerifyLimiter, createAdminOtpVerifyHandler('PLATFORM_ADMIN'));
+router.get('/super-admin/me', authenticate, createAdminMeHandler('PLATFORM_ADMIN'));
+
+// Shared portal-aware Admin endpoints (enforces portal scope when X-Client-App or portal is supplied)
+router.post('/admin/otp/request', otpRequestLimiter, createAdminOtpRequestHandler());
+router.post('/admin/otp/verify', otpVerifyLimiter, createAdminOtpVerifyHandler());
+router.get('/admin/me', authenticate, createAdminMeHandler());
 
 // Authoritative server clock, shift, and AMC entitlement check for kiosks & admins
 router.get('/server-time', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {

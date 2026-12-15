@@ -16,7 +16,7 @@ import {
   ClayTable,
   Column,
 } from '@/components/ui'
-import { FileText, PlusCircle, CheckCircle2, Download, Printer, Shield, Calendar, DollarSign } from 'lucide-react'
+import { FileText, PlusCircle, CheckCircle2, Download, Printer, Shield, Calendar, DollarSign, Ban } from 'lucide-react'
 
 export const BillingManagement: React.FC = () => {
   const queryClient = useQueryClient()
@@ -36,8 +36,12 @@ export const BillingManagement: React.FC = () => {
   const [targetCustomerId, setTargetCustomerId] = useState('')
   const [periodStart, setPeriodStart] = useState('2026-11-01')
   const [periodEnd, setPeriodEnd] = useState('2026-11-15')
+  const [cycleType, setCycleType] = useState<'DAILY' | 'TEN_DAY' | 'FIFTEEN_DAY' | 'CALENDAR_MONTH' | 'CUSTOM_PERIOD'>('FIFTEEN_DAY')
+  const [applyAdvanceRecovery, setApplyAdvanceRecovery] = useState(true)
   const [cycleName, setCycleName] = useState('Early November 2026 (Fortnightly)')
   const [genError, setGenError] = useState('')
+  const [cancelReason, setCancelReason] = useState('')
+  const [showCancelModal, setShowCancelModal] = useState(false)
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
 
   const { data: bills = [], isLoading } = useQuery({
@@ -59,10 +63,15 @@ export const BillingManagement: React.FC = () => {
         params.periodEnd,
         params.cycleName,
         user?.fullName || 'Dairy Admin',
+        {
+          cycleType: params.cycleType,
+          applyAdvanceRecovery: params.applyAdvanceRecovery,
+        }
       ),
     onSuccess: (newBill) => {
       queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
       queryClient.invalidateQueries({ queryKey: ['dashboardSummary'] })
+      queryClient.invalidateQueries({ queryKey: ['advances'] })
       setShowGenerateModal(false)
       const netPayable = toFiniteNumber(newBill?.netPayableAmount, 0).toLocaleString('en-IN')
       setNotice({
@@ -72,6 +81,21 @@ export const BillingManagement: React.FC = () => {
     },
     onError: (err: any) => {
       setGenError(err.message || 'Failed to generate bill')
+    },
+  })
+
+  const cancelBillMutation = useMutation({
+    mutationFn: (params: { billId: string; reason: string }) =>
+      api.billing.cancelBill(params.billId, params.reason),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['dairyBills'] })
+      setShowCancelModal(false)
+      setShowStatementModal(false)
+      setCancelReason('')
+      setNotice({ type: 'success', message: res?.message || 'Bill cancelled cleanly with audit trail.' })
+    },
+    onError: (err: any) => {
+      setNotice({ type: 'danger', message: err.message || 'Failed to cancel bill.' })
     },
   })
 
@@ -365,13 +389,29 @@ export const BillingManagement: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
+                {selectedBill.billStatus !== 'CANCELLED' && Number(selectedBill.amountPaid || 0) <= 0 && (
+                  <ClayButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowCancelModal(true)}
+                    leftIcon={<Ban size={14} className="text-red-600" />}
+                  >
+                    <span className="text-red-600">Cancel Bill</span>
+                  </ClayButton>
+                )}
                 <ClayButton
                   variant="secondary"
                   size="sm"
-                  onClick={() => alert('Printing thermal voucher receipt...')}
+                  onClick={async () => {
+                    try {
+                      await api.billing.downloadPdf(selectedBill.id, selectedBill.billNumber)
+                    } catch (err: any) {
+                      setNotice({ type: 'danger', message: err?.message || 'Unable to generate bill PDF.' })
+                    }
+                  }}
                   leftIcon={<Printer size={14} />}
                 >
-                  Print
+                  Print / PDF
                 </ClayButton>
                 <ClayButton variant="ghost" size="sm" onClick={() => setShowStatementModal(false)}>
                   Close
@@ -397,6 +437,8 @@ export const BillingManagement: React.FC = () => {
               customerId: targetCustomerId,
               periodStart,
               periodEnd,
+              cycleType,
+              applyAdvanceRecovery,
               cycleName,
             })
           }}
@@ -410,6 +452,19 @@ export const BillingManagement: React.FC = () => {
             value={targetCustomerId}
             onChange={(e) => setTargetCustomerId(e.target.value as string)}
             required
+          />
+
+          <ClaySelect
+            label="Billing Cycle Type"
+            options={[
+              { label: 'Daily Settlement (1-Day)', value: 'DAILY' },
+              { label: '10-Day Cycle', value: 'TEN_DAY' },
+              { label: '15-Day Fortnightly Cycle', value: 'FIFTEEN_DAY' },
+              { label: 'Calendar Month Cycle', value: 'CALENDAR_MONTH' },
+              { label: 'Custom Date Range', value: 'CUSTOM_PERIOD' },
+            ]}
+            value={cycleType}
+            onChange={(e) => setCycleType(e.target.value as any)}
           />
 
           <div className="grid grid-cols-2 gap-3">
@@ -437,6 +492,16 @@ export const BillingManagement: React.FC = () => {
             required
           />
 
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#211B18] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={applyAdvanceRecovery}
+              onChange={(e) => setApplyAdvanceRecovery(e.target.checked)}
+              className="rounded border-[#F1E7E0] text-[#FF6A00]"
+            />
+            <span>Automatically recover active Monthly-Deduction Advances for this farmer</span>
+          </label>
+
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
             <ClayButton variant="ghost" size="md" type="button" onClick={() => setShowGenerateModal(false)}>
               Cancel
@@ -447,6 +512,40 @@ export const BillingManagement: React.FC = () => {
           </div>
         </form>
       </ClayModal>
+
+      {/* Non-destructive Bill Cancellation Modal */}
+      {selectedBill && (
+        <ClayModal
+          isOpen={showCancelModal}
+          onClose={() => setShowCancelModal(false)}
+          title={`Cancel Bill ${selectedBill.billNumber}`}
+          subtitle="Non-destructive cancellation preserves audit trail and unlocks period regeneration"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              cancelBillMutation.mutate({ billId: selectedBill.id, reason: cancelReason })
+            }}
+            className="space-y-4 text-left"
+          >
+            <ClayInput
+              label="Mandatory Audit Reason"
+              placeholder="e.g. Quality rate correction approved for shift period"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              required
+            />
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
+              <ClayButton variant="ghost" type="button" onClick={() => setShowCancelModal(false)}>
+                Keep Bill
+              </ClayButton>
+              <ClayButton variant="primary" type="submit" isLoading={cancelBillMutation.isPending}>
+                Confirm Cancellation
+              </ClayButton>
+            </div>
+          </form>
+        </ClayModal>
+      )}
     </div>
   )
 }

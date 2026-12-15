@@ -900,7 +900,7 @@ export class CollectionSyncEngine {
         snfPercentage: t.snfPercentage,
         snf: t.snfPercentage,
         clrDensity: t.clrDensity ?? undefined,
-        degreeValue: t.clrDensity ?? undefined,
+        degreeValue: (t as any).degreeValue ?? undefined,
         temperatureC: t.temperatureC ?? undefined,
         collectionTimestamp: t.deviceCapturedAt || t.timestamp,
         deviceCapturedAt: t.deviceCapturedAt || t.timestamp,

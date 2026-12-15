@@ -36,6 +36,8 @@ export declare class DairyMeasurementConfigService {
         degreeUsedForRate?: boolean;
         morningShiftStartHour?: number;
         morningShiftEndHour?: number;
+        eveningShiftStartHour?: number;
+        eveningShiftEndHour?: number;
         fatMin?: number | null;
         fatMax?: number | null;
         snfMin?: number | null;
@@ -62,6 +64,8 @@ export declare class DairyMeasurementConfigService {
         degreeUsedForRate?: boolean;
         morningShiftStartHour?: number;
         morningShiftEndHour?: number;
+        eveningShiftStartHour?: number;
+        eveningShiftEndHour?: number;
         fatMin?: number | null;
         fatMax?: number | null;
         snfMin?: number | null;

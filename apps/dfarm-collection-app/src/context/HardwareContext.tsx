@@ -18,6 +18,7 @@ import type {
   CollectionAttemptSession,
   MilkCategory,
   RateChartCacheItem,
+  ServerTimeContext,
   StorageQuotaStatus,
   SyncEngineStatus,
   NetworkStatus,
@@ -26,9 +27,9 @@ import type {
 import {
   DEFAULT_DAIRY_TIMEZONE,
   DEFAULT_SNF_FORMULA_CONFIG,
-  formatDateInTimeZone,
+  derivePricingAxesMode,
+  getShiftScheduleContext,
   normalizeRfidUid,
-  resolveShiftInTimeZone,
   type RfidLookupReason,
   type RfidScanLookupOutcome,
 } from '@dfarm/shared-types'
@@ -43,6 +44,7 @@ import {
   rfidApi,
   salesApi,
   snfFormulaApi,
+  measurementConfigApi,
   amcApi,
   timeApi,
   getStoredOperatorAuth,
@@ -68,9 +70,9 @@ interface StaleOpenSessionInfo {
   staleSessionId?: string
   staleSessionCode: string
   staleBusinessDate?: string
-  staleShift?: ShiftType
+  staleShift?: ShiftType | null
   serverBusinessDate?: string
-  serverShift?: ShiftType
+  serverShift?: ShiftType | null
 }
 
 interface HardwareContextType {
@@ -141,17 +143,10 @@ interface HardwareContextType {
   rateSyncStatus: { synced: boolean; lastSyncedAt: string | null; lastError: string | null }
   dairyRateChartsStatus: any[]
   rateGovernanceMeta: { canSelfApprove: boolean; otherCheckersCount: number } | null
-  serverTimeContext: {
-    serverTime: string
-    timezone: string
-    businessDate: string
-    shift: ShiftType
-    morningShiftStartHour?: number
-    morningShiftEndHour?: number
-    formattedTime12h?: string
-  }
+  serverTimeContext: ServerTimeContext
   storageQuota: StorageQuotaStatus | null
   refreshRateCharts: (dairyIdOverride?: string, centerIdOverride?: string) => Promise<void>
+  syncCustomerBalanceLocal: (customerId: string, newBalance: number) => void
   checkStorageQuota: () => Promise<StorageQuotaStatus>
   printReceipt: (txn: CollectionTransaction, options?: any) => Promise<boolean>
   registerProvisionalCustomerOffline: (input: {
@@ -188,7 +183,7 @@ const defaultMeasurements: MilkMeasurements = {
   scaleStable: false,
   opticalLactometerOk: false,
   readingsValid: false,
-  validationErrors: ['Scale not connected', 'Milk analyzer not connected'],
+  validationErrors: [],
 }
 
 const defaultProvenance: MeasurementProvenanceDTO = {
@@ -230,20 +225,20 @@ function validateMeasurementFields(
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = []
   const fatEnabled = mc ? mc.fatEnabled : true
-  const fatReq = mc ? mc.fatRequired : true
+  const fatReq = mc ? Boolean(mc.fatRequired || mc.fatUsedForRate) : true
   const snfEnabled = mc ? mc.snfEnabled : true
-  const snfReq = mc ? mc.snfRequired : true
+  const snfReq = mc ? Boolean(mc.snfRequired || mc.snfUsedForRate) : true
   const degreeEnabled = mc ? mc.degreeEnabled : false
-  const degreeReq = mc ? mc.degreeRequired : false
+  const degreeReq = mc ? Boolean(mc.degreeRequired || mc.degreeUsedForRate) : false
 
   if (fatEnabled && (fatReq || merged.fat > 0)) {
-    const fMin = mc?.fatMin ?? 2.0
-    const fMax = mc?.fatMax ?? 15.0
+    const fMin = mc?.fatMin ?? (merged.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+    const fMax = mc?.fatMax ?? (merged.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
     if (merged.fat < fMin || merged.fat > fMax) errors.push(`Fat out of bounds (${fMin}% - ${fMax}%)`)
   }
   if (snfEnabled && (snfReq || merged.snf > 0)) {
-    const sMin = mc?.snfMin ?? 6.0
-    const sMax = mc?.snfMax ?? 12.0
+    const sMin = mc?.snfMin ?? (merged.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
+    const sMax = mc?.snfMax ?? (merged.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
     if (merged.snf < sMin || merged.snf > sMax) errors.push(`SNF out of bounds (${sMin}% - ${sMax}%)`)
   }
   if (degreeEnabled) {
@@ -309,7 +304,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     degreeRequired: false,
     degreeUsedForRate: false,
     morningShiftStartHour: 5,
-    morningShiftEndHour: 14,
+    morningShiftEndHour: 12,
+    eveningShiftStartHour: 16,
+    eveningShiftEndHour: 23,
     degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
     degreeUnit: 'CLR',
     degreeMin: 15,
@@ -323,6 +320,20 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const measurementConfigRef = useRef(measurementConfig)
   useEffect(() => {
     measurementConfigRef.current = measurementConfig
+    setMeasurements((prev) => {
+      const { valid, errors } = validateMeasurementFields(prev, measurementConfig)
+      if (
+        prev.readingsValid === valid &&
+        prev.validationErrors.join('|') === errors.join('|')
+      ) {
+        return prev
+      }
+      return {
+        ...prev,
+        readingsValid: valid,
+        validationErrors: errors,
+      }
+    })
   }, [measurementConfig])
   const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
     COW: null,
@@ -347,21 +358,23 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     canSelfApprove: boolean
     otherCheckersCount: number
   } | null>(null)
-  const [serverTimeContext, setServerTimeContext] = useState<{
-    serverTime: string
-    timezone: string
-    businessDate: string
-    shift: ShiftType
-  }>(() => {
+  const [serverTimeContext, setServerTimeContext] = useState<ServerTimeContext>(() => {
     const tz = getStoredOperatorAuth().operator?.timezone || DEFAULT_DAIRY_TIMEZONE
     const now = new Date()
+    const sched = getShiftScheduleContext(now, tz)
     return {
+      ...sched,
       serverTime: now.toISOString(),
-      timezone: tz,
-      businessDate: formatDateInTimeZone(now, tz),
-      shift: resolveShiftInTimeZone(now, tz),
+      morningShiftStartHour: sched.morningStartHour,
+      morningShiftEndHour: sched.morningEndHour,
+      eveningShiftStartHour: sched.eveningStartHour,
+      eveningShiftEndHour: sched.eveningEndHour,
     }
   })
+  const serverTimeContextRef = useRef(serverTimeContext)
+  useEffect(() => {
+    serverTimeContextRef.current = serverTimeContext
+  }, [serverTimeContext])
   const [storageQuota, setStorageQuota] = useState<StorageQuotaStatus | null>(null)
 
   const auth = useOptionalAuth()
@@ -375,6 +388,29 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const bootstrappedScopeRef = useRef<string | null>(null)
   const currentScopeKeyRef = useRef<string | null>(null)
   const pendingAuthResumeRef = useRef<boolean>(false)
+  const serverClockOffsetMsRef = useRef<number>(0)
+  const lastObservedScheduleWindowRef = useRef<string | null>(null)
+  const lastSessionRefreshAtRef = useRef<number>(0)
+  const networkWasOnlineRef = useRef<boolean>(false)
+  const sawDropAfterOnlineRef = useRef<boolean>(false)
+
+  const applyServerTimeSnapshot = useCallback((nextCtx: ServerTimeContext) => {
+    const parsedSrvMs = nextCtx.serverTime ? Date.parse(nextCtx.serverTime) : NaN
+    if (Number.isFinite(parsedSrvMs)) {
+      serverClockOffsetMsRef.current = parsedSrvMs - Date.now()
+    }
+    const tz = nextCtx.timezone || DEFAULT_DAIRY_TIMEZONE
+    const schedNow = new Date(Date.now() + serverClockOffsetMsRef.current)
+    const mc = measurementConfigRef.current
+    const snap = getShiftScheduleContext(schedNow, tz, {
+      morningStartHour: nextCtx.morningShiftStartHour ?? mc.morningShiftStartHour,
+      morningEndHour: nextCtx.morningShiftEndHour ?? mc.morningShiftEndHour,
+      eveningStartHour: nextCtx.eveningShiftStartHour ?? mc.eveningShiftStartHour,
+      eveningEndHour: nextCtx.eveningShiftEndHour ?? mc.eveningShiftEndHour,
+    })
+    lastObservedScheduleWindowRef.current = `${snap.businessDate}|${snap.shift ?? 'CLOSED'}`
+    setServerTimeContext(nextCtx)
+  }, [])
 
   const [collectionWorkflowState, setCollectionWorkflowState] =
     useState<CollectionWorkflowState>(collectionStateMachine.getState())
@@ -631,14 +667,23 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
 
         try {
-          const [chartsListRes, salesRatesRes, snfCfgRes, entitlementRes, srvTimeRes] = await Promise.allSettled([
+          const [chartsListRes, salesRatesRes, snfCfgRes, entitlementRes, srvTimeRes, mcDiagRes] = await Promise.allSettled([
             ratesApi.listDairyCharts(),
             salesApi.getActiveRates(activeDairyId, activeCenterId),
             snfFormulaApi.getActiveFormula(activeDairyId, activeCenterId),
             amcApi.getEntitlement(activeDairyId),
             timeApi.getServerTime(activeDairyId, activeCenterId),
+            measurementConfigApi.getDiagnostics(activeDairyId, activeCenterId),
           ])
 
+          if (mcDiagRes.status === 'fulfilled' && mcDiagRes.value?.activeConfig) {
+            const diagMc = {
+              ...mcDiagRes.value.activeConfig,
+              pricingAxesMode: derivePricingAxesMode(mcDiagRes.value.activeConfig),
+              source: (mcDiagRes.value.source as any) || mcDiagRes.value.activeConfig.source,
+            }
+            setMeasurementConfig(diagMc)
+          }
           if (chartsListRes.status === 'fulfilled' && chartsListRes.value) {
             setDairyRateChartsStatus(chartsListRes.value.charts)
             setRateGovernanceMeta(chartsListRes.value.meta)
@@ -659,7 +704,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             await localDB.setMetadata(`amc_entitlement_${activeDairyId}`, entitlementRes.value)
           }
           if (srvTimeRes.status === 'fulfilled' && srvTimeRes.value) {
-            setServerTimeContext(srvTimeRes.value)
+            applyServerTimeSnapshot(srvTimeRes.value)
           }
         } catch {}
       }
@@ -690,13 +735,72 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     const run = (async () => {
+      lastSessionRefreshAtRef.current = Date.now()
       try {
         const session = await fetchAuthorizedActiveSession(resolvedDeviceId, cleanCenterId)
-        if (session) {
-          setActiveSession(session)
+        const scheduleMeta =
+          typeof (sessionsApi as any).getLatestScheduleMeta === 'function'
+            ? ((sessionsApi as any).getLatestScheduleMeta() as ServerTimeContext | null)
+            : null
+        if (scheduleMeta) {
+          applyServerTimeSnapshot(scheduleMeta)
+        } else {
+          const mc = measurementConfigRef.current
+          const tz =
+            getStoredOperatorAuth().operator?.timezone ||
+            serverTimeContextRef.current.timezone ||
+            DEFAULT_DAIRY_TIMEZONE
+          const authoritativeNow = new Date(Date.now() + serverClockOffsetMsRef.current)
+          const sched = getShiftScheduleContext(authoritativeNow, tz, {
+            morningStartHour: mc.morningShiftStartHour,
+            morningEndHour: mc.morningShiftEndHour,
+            eveningStartHour: mc.eveningShiftStartHour,
+            eveningEndHour: mc.eveningShiftEndHour,
+          })
+          lastObservedScheduleWindowRef.current = `${sched.businessDate}|${sched.shift ?? 'CLOSED'}`
+          setServerTimeContext({
+            ...sched,
+            serverTime: authoritativeNow.toISOString(),
+            morningShiftStartHour: sched.morningStartHour,
+            morningShiftEndHour: sched.morningEndHour,
+            eveningShiftStartHour: sched.eveningStartHour,
+            eveningShiftEndHour: sched.eveningEndHour,
+          })
+        }
+
+        const activeSchedSnapshot = scheduleMeta ?? serverTimeContextRef.current
+        const targetBusinessDate = activeSchedSnapshot?.businessDate
+        const targetShift = activeSchedSnapshot?.shift ?? null
+        const targetOpen = activeSchedSnapshot?.isCollectionOpen ?? Boolean(targetShift)
+
+        let resolvedSession = session
+        const resolvedSessionDate = resolvedSession?.businessDate || resolvedSession?.date
+        if (
+          resolvedSession &&
+          resolvedSession.status === 'OPEN' &&
+          targetBusinessDate &&
+          resolvedSessionDate &&
+          resolvedSessionDate < targetBusinessDate &&
+          resolvedSession.sessionCode
+        ) {
+          await sessionsApi.closeSession(resolvedSession.sessionCode).catch(() => {})
+          resolvedSession =
+            targetOpen && targetShift
+              ? await sessionsApi
+                  .openSession({
+                    shift: targetShift,
+                    businessDate: targetBusinessDate,
+                    deviceId: resolvedDeviceId,
+                  })
+                  .catch(() => null)
+              : null
+        }
+
+        if (resolvedSession) {
+          setActiveSession(resolvedSession)
           setStaleOpenSession(null)
           setSessionError(null)
-          await localDB.saveActiveSession(session)
+          await localDB.saveActiveSession(resolvedSession)
         } else {
           setActiveSession(null)
           setStaleOpenSession(null)
@@ -708,23 +812,73 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         }
       } catch (networkErr: any) {
+        const mc = measurementConfigRef.current
+        const tz =
+          getStoredOperatorAuth().operator?.timezone ||
+          serverTimeContextRef.current.timezone ||
+          DEFAULT_DAIRY_TIMEZONE
+        const authoritativeNow = new Date(Date.now() + serverClockOffsetMsRef.current)
+        const sched = getShiftScheduleContext(authoritativeNow, tz, {
+          morningStartHour: mc.morningShiftStartHour,
+          morningEndHour: mc.morningShiftEndHour,
+          eveningStartHour: mc.eveningShiftStartHour,
+          eveningEndHour: mc.eveningShiftEndHour,
+        })
+        lastObservedScheduleWindowRef.current = `${sched.businessDate}|${sched.shift ?? 'CLOSED'}`
+        setServerTimeContext({
+          ...sched,
+          serverTime: authoritativeNow.toISOString(),
+          morningShiftStartHour: sched.morningStartHour,
+          morningShiftEndHour: sched.morningEndHour,
+          eveningShiftStartHour: sched.eveningStartHour,
+          eveningShiftEndHour: sched.eveningEndHour,
+        })
+
         const errCode = networkErr?.code || networkErr?.errorCode
-        const details = networkErr?.details
-        if (errCode === 'STALE_OPEN_SESSION_CLOSURE_REQUIRED' && details?.staleSessionCode) {
+        const errMsg = String(networkErr?.message || '')
+        if (errCode === 'SHIFT_CLOSED') {
           setActiveSession(null)
-          setStaleOpenSession({
-            staleSessionId: details.staleSessionId,
-            staleSessionCode: String(details.staleSessionCode),
-            staleBusinessDate: details.staleBusinessDate,
-            staleShift: details.staleShift,
-            serverBusinessDate: details.serverBusinessDate,
-            serverShift: details.serverShift,
-          })
-          setSessionError(networkErr?.message || 'Previous open shift session must be closed before continuing.')
+          setStaleOpenSession(null)
+          setSessionError(null)
           return
         }
+
+        if (errCode === 'STALE_OPEN_SESSION_CLOSURE_REQUIRED' || /must be closed before continuing/i.test(errMsg)) {
+          const staleCode =
+            networkErr?.details?.staleSession?.sessionCode ||
+            errMsg.match(/\bSH-[A-Z0-9-]+\b/i)?.[0]
+          if (staleCode) {
+            await sessionsApi.closeSession(staleCode).catch(() => {})
+          }
+          let recoveredSession = await fetchAuthorizedActiveSession(resolvedDeviceId, cleanCenterId).catch(() => null)
+          if (!recoveredSession && sched.isCollectionOpen && sched.shift) {
+            recoveredSession = await sessionsApi
+              .openSession({
+                shift: sched.shift,
+                businessDate: sched.businessDate,
+                deviceId: resolvedDeviceId,
+              })
+              .catch(() => null)
+          }
+          if (recoveredSession) {
+            setActiveSession(recoveredSession)
+            setStaleOpenSession(null)
+            setSessionError(null)
+            await localDB.saveActiveSession(recoveredSession)
+            return
+          }
+        }
+
         console.warn('[HardwareContext] Network error fetching active session, hydrating from IndexedDB:', networkErr)
-        const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, resolvedDeviceId)
+        const cached = await localDB.getActiveSession(dairyId || undefined, cleanCenterId, resolvedDeviceId, {
+          timezone: tz,
+          shiftBounds: {
+            morningStartHour: mc.morningShiftStartHour,
+            morningEndHour: mc.morningShiftEndHour,
+            eveningStartHour: mc.eveningShiftStartHour,
+            eveningEndHour: mc.eveningShiftEndHour,
+          },
+        })
         if (cached && cached.status === 'OPEN') {
           setActiveSession(cached)
           setStaleOpenSession(null)
@@ -732,7 +886,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } else {
           setActiveSession(null)
           setStaleOpenSession(null)
-          setSessionError(networkErr?.message || 'Unable to verify or auto-open shift session on server.')
+          setSessionError(null)
         }
       }
     })().finally(() => {
@@ -1155,6 +1309,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setRfidState(defaultRfidState)
     setRfidErrorReason(null)
     setRfidErrorMessage(null)
+    serverClockOffsetMsRef.current = 0
+    lastObservedScheduleWindowRef.current = null
+    lastSessionRefreshAtRef.current = 0
+    networkWasOnlineRef.current = false
+    sawDropAfterOnlineRef.current = false
   }, [])
 
   // 1. Long-lived Infrastructure Lifecycle Effect (network, sync engine, hardware drivers, cross-service subscriptions)
@@ -1189,6 +1348,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })
 
     const unsubNetwork = networkManager.subscribeStatus((newNetStatus) => {
+      if (newNetStatus === 'ONLINE') {
+        networkWasOnlineRef.current = true
+      } else if (networkWasOnlineRef.current) {
+        sawDropAfterOnlineRef.current = true
+      }
       setNetworkStatus(newNetStatus)
       setIsNetworkOnline(newNetStatus === 'ONLINE')
       refreshDevices()
@@ -1196,7 +1360,56 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const unsubNetRestoredPwa = networkManager.subscribeRestored(() => {
       void pwaService.checkForUpdates(false)
+      if (sawDropAfterOnlineRef.current && bootstrappedScopeRef.current) {
+        sawDropAfterOnlineRef.current = false
+        void refreshSessionRef.current().catch(() => {})
+      }
     })
+
+    // Automatic shift boundary transition watcher (evaluates authoritative server-offset dairy schedule with zero idle polling)
+    const evaluateShiftBoundary = () => {
+      if (!getStoredOperatorAuth().token || !bootstrappedScopeRef.current) return
+      if (lastObservedScheduleWindowRef.current === null || lastSessionRefreshAtRef.current === 0) return
+      const mc = measurementConfigRef.current
+      const tz =
+        getStoredOperatorAuth().operator?.timezone ||
+        serverTimeContextRef.current.timezone ||
+        DEFAULT_DAIRY_TIMEZONE
+      const authoritativeNow = new Date(Date.now() + serverClockOffsetMsRef.current)
+      const nextSched = getShiftScheduleContext(authoritativeNow, tz, {
+        morningStartHour: mc.morningShiftStartHour,
+        morningEndHour: mc.morningShiftEndHour,
+        eveningStartHour: mc.eveningShiftStartHour,
+        eveningEndHour: mc.eveningShiftEndHour,
+      })
+      const nextWindowKey = `${nextSched.businessDate}|${nextSched.shift ?? 'CLOSED'}`
+
+      if (nextWindowKey !== lastObservedScheduleWindowRef.current) {
+        lastObservedScheduleWindowRef.current = nextWindowKey
+        setServerTimeContext({
+          ...nextSched,
+          serverTime: authoritativeNow.toISOString(),
+          morningShiftStartHour: nextSched.morningStartHour,
+          morningShiftEndHour: nextSched.morningEndHour,
+          eveningShiftStartHour: nextSched.eveningStartHour,
+          eveningShiftEndHour: nextSched.eveningEndHour,
+        })
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          void refreshSessionRef.current().catch(() => {})
+        } else if (!nextSched.isCollectionOpen) {
+          setActiveSession(null)
+        }
+      }
+    }
+    const shiftTimer = setInterval(evaluateShiftBoundary, 30000)
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        evaluateShiftBoundary()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
 
     const handleAuthChanged = () => {
       const { token, dairyId, deviceId } = getStoredOperatorAuth()
@@ -1279,6 +1492,10 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       unsubSyncCompleted()
       unsubNetwork()
       unsubNetRestoredPwa()
+      clearInterval(shiftTimer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
       window.removeEventListener('dfarm:operator-auth-changed', handleAuthChanged)
       syncEngine.destroy()
       networkManager.destroy()
@@ -1399,11 +1616,25 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     ;(async () => {
       try {
+        const mc = measurementConfigRef.current
+        const tz =
+          getStoredOperatorAuth().operator?.timezone ||
+          serverTimeContextRef.current.timezone ||
+          DEFAULT_DAIRY_TIMEZONE
         const cachedSession = await localDB.getActiveSession(
           dairyId,
           centerId || undefined,
           deviceId,
-          { isDairyWideAuthorized: false }
+          {
+            isDairyWideAuthorized: false,
+            timezone: tz,
+            shiftBounds: {
+              morningStartHour: mc.morningShiftStartHour,
+              morningEndHour: mc.morningShiftEndHour,
+              eveningStartHour: mc.eveningShiftStartHour,
+              eveningEndHour: mc.eveningShiftEndHour,
+            },
+          }
         )
         if (currentScopeKeyRef.current !== scopeKey) return
         if (cachedSession && cachedSession.status === 'OPEN') {
@@ -1827,6 +2058,15 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return thermalPrinterDriver.printToSerial(txn, mergedOpts)
   }
 
+  const syncCustomerBalanceLocal = useCallback((customerId: string, newBalance: number) => {
+    setCustomersList((prev) =>
+      prev.map((c) => (c.id === customerId ? { ...c, balanceDue: newBalance } : c))
+    )
+    setManualCustomer((prev) =>
+      prev && prev.id === customerId ? { ...prev, balanceDue: newBalance } : prev
+    )
+  }, [])
+
   return (
     <HardwareContext.Provider
       value={{
@@ -1896,6 +2136,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         serverTimeContext,
         storageQuota,
         refreshRateCharts,
+        syncCustomerBalanceLocal,
         checkStorageQuota,
         printReceipt,
         registerProvisionalCustomerOffline,

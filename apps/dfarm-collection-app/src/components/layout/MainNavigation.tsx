@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
-import { Milk, Users, Clock, Cpu, RefreshCw, Settings } from 'lucide-react'
+import { Milk, Users, Clock, Cpu, RefreshCw, Settings, Wallet } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 
 interface NavItem {
@@ -14,6 +14,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: 'collection', label: 'Milk Collection', shortcut: 'F1', path: '/collection', icon: Milk },
   { key: 'customers', label: 'Customer Directory', shortcut: 'F2', path: '/customers', icon: Users },
+  { key: 'ledger-feed', label: 'Customer Ledger & Feed', shortcut: 'F7', path: '/ledger-feed', icon: Wallet },
   { key: 'sessions', label: 'Shift Sessions', shortcut: 'F3', path: '/sessions', icon: Clock },
   { key: 'devices', label: 'Hardware Telemetry', shortcut: 'F4', path: '/devices', icon: Cpu },
   { key: 'sync', label: 'Offline Queue', shortcut: 'F5', path: '/sync', icon: RefreshCw },
@@ -26,8 +27,8 @@ export const MainNavigation: React.FC = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Prevent browser default help actions on F1-F6
-      if (['F1', 'F2', 'F3', 'F4', 'F5', 'F6'].includes(e.key)) {
+      // Prevent browser default help actions on F1-F7
+      if (['F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7'].includes(e.key)) {
         e.preventDefault()
         const target = NAV_ITEMS.find((item) => item.shortcut === e.key)
         if (target) {

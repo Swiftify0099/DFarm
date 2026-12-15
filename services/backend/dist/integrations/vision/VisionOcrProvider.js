@@ -400,6 +400,180 @@ export function validateVisionOcrConfig(config) {
         throw new AppError(`Invalid VISION_OCR_MODEL_ID '${config.modelId}' for OpenRouter. OpenRouter requires a provider-qualified vision model ID supporting structured outputs (e.g. openai/gpt-4.1-mini).`, 503, 'VISION_OCR_PROVIDER_MISMATCH');
     }
 }
+export function parseVisionOcrJsonContent(rawContent, meta) {
+    const safeModelId = sanitizeSafeDiagnosticField(meta.modelId, 120);
+    const contentLength = typeof rawContent === 'string' ? rawContent.length : 0;
+    const finishReason = meta.finishReason ? sanitizeSafeDiagnosticField(meta.finishReason, 40) : null;
+    const baseDiag = (extra = {}) => ({
+        provider: meta.provider,
+        ...(safeModelId ? { modelId: safeModelId } : {}),
+        finishReason,
+        contentLength,
+        retryUsed: Boolean(meta.retryUsed),
+        ...(meta.streamed !== undefined ? { streamed: meta.streamed } : {}),
+        ...(meta.responseFormatUsed ? { responseFormatUsed: meta.responseFormatUsed } : {}),
+        ...extra,
+    });
+    if (typeof rawContent !== 'string') {
+        throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', baseDiag({ parseStage: 'precheck', truncated: false }));
+    }
+    // Strip UTF-8 BOM and surrounding whitespace cleanly
+    const hadLeadingBom = /^\uFEFF/.test(rawContent);
+    let normalized = rawContent.replace(/^\uFEFF/, '').trim();
+    if (!normalized) {
+        throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', baseDiag({ parseStage: 'precheck', truncated: false }));
+    }
+    // Strip closed leading reasoning blocks (e.g. <think>...</think>) before JSON without altering JSON body
+    const beforeThinkStrip = normalized;
+    normalized = normalized
+        .replace(/^(?:<(?:think|reasoning|analysis)>[\s\S]*?<\/(?:think|reasoning|analysis)>\s*)+/i, '')
+        .trim();
+    if (!normalized) {
+        throw new AppError('Vision OCR response contained only reasoning tokens without structured JSON output (likely truncated before completion).', 502, 'VISION_OCR_TRUNCATED_RESPONSE', baseDiag({ parseStage: 'reasoning_strip', truncated: true }));
+    }
+    let parseStage = normalized !== beforeThinkStrip ? 'stripped_reasoning' : hadLeadingBom ? 'bom_stripped_json' : 'direct_json';
+    let normalizationUsed = hadLeadingBom || normalized !== rawContent.trim();
+    // Check if entire string is wrapped in Markdown code fences, or contains closed Markdown fence(s)
+    const fullFenceMatch = normalized.match(/^```(?:json|JSON)?\s*([\s\S]*?)\s*```$/);
+    if (fullFenceMatch && typeof fullFenceMatch[1] === 'string') {
+        normalized = fullFenceMatch[1].replace(/^\uFEFF/, '').trim();
+        parseStage = 'fenced_json';
+        normalizationUsed = true;
+    }
+    else if (/^```(?:json|JSON)?\s*/i.test(normalized) && !normalized.endsWith('```')) {
+        // Open fence without closing backticks is a strong truncation signal when JSON fails to parse
+        normalized = normalized.replace(/^```(?:json|JSON)?\s*/i, '').trim();
+        parseStage = 'open_fenced_json';
+        normalizationUsed = true;
+    }
+    const extractJsonErrorPosition = (err) => {
+        const msg = String(err?.message || '');
+        const match = msg.match(/\bposition\s+(\d+)\b/i);
+        if (match && typeof match[1] === 'string') {
+            const n = Number.parseInt(match[1], 10);
+            return Number.isFinite(n) ? n : null;
+        }
+        return null;
+    };
+    // Stage 1: Direct JSON.parse on normalized payload
+    try {
+        const parsedRaw = JSON.parse(normalized);
+        return { parsedRaw, parseStage, normalizationUsed, contentLength };
+    }
+    catch (directErr) {
+        // Check Markdown code fences embedded inside surrounding explanatory prose (require exactly 1 closed fence)
+        const closedFences = [...rawContent.replace(/^\uFEFF/, '').matchAll(/```(?:json|JSON)?\s*([\s\S]*?)\s*```/g)];
+        const singleClosedFence = closedFences[0];
+        if (closedFences.length === 1 && singleClosedFence && typeof singleClosedFence[1] === 'string') {
+            const fencedBody = singleClosedFence[1].replace(/^\uFEFF/, '').trim();
+            try {
+                const parsedRaw = JSON.parse(fencedBody);
+                return { parsedRaw, parseStage: 'fenced_json_extracted', normalizationUsed: true, contentLength };
+            }
+            catch {
+                // Fall through to balanced scan / truncation classification
+            }
+        }
+        else if (closedFences.length > 1) {
+            throw new AppError('Vision OCR response contained multiple code-fenced JSON blocks and cannot be interpreted unambiguously.', 502, 'VISION_OCR_INVALID_JSON', baseDiag({
+                parseStage: 'fenced_scan',
+                normalizationUsed: true,
+                truncated: false,
+                ambiguityReason: 'MULTIPLE_FENCED_JSON_BLOCKS',
+            }));
+        }
+        // Stage 2: Scan for complete balanced top-level JSON objects/arrays in surrounding prose
+        const topLevelSpans = [];
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        let currentStart = -1;
+        for (let i = 0; i < normalized.length; i++) {
+            const ch = normalized.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                }
+                else if (ch === '\\') {
+                    escaped = true;
+                }
+                else if (ch === '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch === '"') {
+                if (depth > 0) {
+                    inString = true;
+                }
+                continue;
+            }
+            if (depth === 0) {
+                if (ch === '{' || ch === '[') {
+                    currentStart = i;
+                    depth = 1;
+                }
+            }
+            else {
+                if (ch === '{' || ch === '[') {
+                    depth += 1;
+                }
+                else if (ch === '}' || ch === ']') {
+                    depth -= 1;
+                    if (depth === 0 && currentStart !== -1) {
+                        topLevelSpans.push({ start: currentStart, end: i + 1 });
+                        currentStart = -1;
+                    }
+                }
+            }
+        }
+        // Unclosed root brace/bracket or finishReason === 'length' indicates truncated output
+        const hasUnclosedRoot = depth > 0 || inString;
+        if (finishReason === 'length' || (topLevelSpans.length === 0 && hasUnclosedRoot)) {
+            throw new AppError(`Vision OCR response appears truncated before completing valid JSON (finish_reason=${finishReason || 'incomplete'}). Reduce page density, retry, or enter rows manually.`, 502, 'VISION_OCR_TRUNCATED_RESPONSE', baseDiag({
+                parseStage,
+                normalizationUsed,
+                truncated: true,
+                jsonErrorPosition: extractJsonErrorPosition(directErr),
+            }));
+        }
+        if (topLevelSpans.length > 1) {
+            throw new AppError('Vision OCR response contained multiple top-level JSON payloads and could not be matched safely.', 502, 'VISION_OCR_INVALID_JSON', baseDiag({
+                parseStage: 'balanced_scan',
+                normalizationUsed,
+                truncated: false,
+                ambiguityReason: 'MULTIPLE_TOP_LEVEL_JSON_PAYLOADS',
+            }));
+        }
+        const singleSpan = topLevelSpans[0];
+        if (topLevelSpans.length === 1 && singleSpan && !hasUnclosedRoot) {
+            const slice = normalized.slice(singleSpan.start, singleSpan.end);
+            try {
+                const parsedRaw = JSON.parse(slice);
+                return {
+                    parsedRaw,
+                    parseStage: 'extracted_single_object',
+                    normalizationUsed: true,
+                    contentLength,
+                };
+            }
+            catch (sliceErr) {
+                throw new AppError('Vision OCR response was not valid JSON conforming to the structured extraction schema.', 502, 'VISION_OCR_INVALID_JSON', baseDiag({
+                    parseStage: 'extracted_single_object',
+                    normalizationUsed: true,
+                    truncated: false,
+                    jsonErrorPosition: extractJsonErrorPosition(sliceErr),
+                }));
+            }
+        }
+        throw new AppError('Vision OCR response was not valid JSON conforming to the structured extraction schema.', 502, 'VISION_OCR_INVALID_JSON', baseDiag({
+            parseStage,
+            normalizationUsed,
+            truncated: false,
+            jsonErrorPosition: extractJsonErrorPosition(directErr),
+        }));
+    }
+}
 export class OpenAICompatibleVisionClient {
     name;
     fetchImpl;
@@ -408,7 +582,7 @@ export class OpenAICompatibleVisionClient {
         this.fetchImpl = fetchImpl;
     }
     async extractStructuredTable(params) {
-        const { documentDataUrl, imageDataUrls, isPdf, fileName, prompt, config } = params;
+        const { documentDataUrl, imageDataUrls, isPdf, fileName, prompt, config, responseFormatMode = 'json_schema', streamMode = true, } = params;
         validateVisionOcrConfig(config);
         const useBazaarLink = isBazaarLinkBaseUrl(config.apiBaseUrl);
         const useOpenRouterOptions = isOpenRouterBaseUrl(config.apiBaseUrl);
@@ -458,12 +632,9 @@ export class OpenAICompatibleVisionClient {
         if (useOpenRouterOptions) {
             headers['X-Title'] = 'DFarm Smart Dairy';
         }
-        const requestBody = {
-            model: config.modelId,
-            stream: true,
-            temperature: 0,
-            max_tokens: 8192,
-            response_format: {
+        const responseFormatPayload = responseFormatMode === 'json_object'
+            ? { type: 'json_object' }
+            : {
                 type: 'json_schema',
                 json_schema: {
                     name: 'dfarm_rate_chart_matrix',
@@ -498,7 +669,13 @@ export class OpenAICompatibleVisionClient {
                         required: ['milkCategory', 'axesMode', 'warnings', 'rows'],
                     },
                 },
-            },
+            };
+        const requestBody = {
+            model: config.modelId,
+            stream: streamMode,
+            temperature: 0,
+            max_tokens: 8192,
+            response_format: responseFormatPayload,
             messages: [
                 {
                     role: 'system',
@@ -533,7 +710,11 @@ export class OpenAICompatibleVisionClient {
                     throw buildUpstream429QuotaExceededError(rawErrBody, retryAfterHeader);
                 }
                 const mappedStatus = resp.status === 401 || resp.status === 403 || resp.status >= 500 ? 502 : 400;
-                throw new AppError(buildSafeUpstreamHttpErrorMessage(resp.status), mappedStatus, 'VISION_OCR_PROVIDER_ERROR');
+                throw new AppError(buildSafeUpstreamHttpErrorMessage(resp.status), mappedStatus, 'VISION_OCR_PROVIDER_ERROR', {
+                    provider: config.provider,
+                    modelId: sanitizeSafeDiagnosticField(config.modelId, 120),
+                    upstreamStatus: resp.status,
+                });
             }
             if (useBazaarLink) {
                 const degradedFallback = resp.headers?.get?.('x-bl-free-fallback');
@@ -543,16 +724,42 @@ export class OpenAICompatibleVisionClient {
             }
             const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
             if (contentType.includes('text/event-stream') && resp.body) {
-                return await this.readSseCompletionStream(resp.body, config.modelId, controller.signal);
+                const sseRes = await this.readSseCompletionStream(resp.body, config.modelId, controller.signal);
+                return {
+                    ...sseRes,
+                    provider: config.provider,
+                    streamed: true,
+                    responseFormatUsed: responseFormatMode,
+                };
             }
             const json = await resp.json();
-            const rawContent = json?.choices?.[0]?.message?.content;
-            if (typeof rawContent !== 'string' || !rawContent.trim()) {
-                throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE');
+            const firstChoice = json?.choices?.[0];
+            const rawChoiceContent = firstChoice?.message?.content;
+            const finishReason = typeof firstChoice?.finish_reason === 'string' && firstChoice.finish_reason.trim()
+                ? firstChoice.finish_reason.trim()
+                : null;
+            const extractedText = Array.isArray(rawChoiceContent)
+                ? rawChoiceContent
+                    .map((part) => typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '')
+                    .join('')
+                : rawChoiceContent;
+            if (typeof extractedText !== 'string' || !extractedText.trim()) {
+                throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', {
+                    provider: config.provider,
+                    modelId: sanitizeSafeDiagnosticField(json?.model || config.modelId, 120),
+                    finishReason,
+                    contentLength: 0,
+                    streamed: false,
+                    responseFormatUsed: responseFormatMode,
+                });
             }
             return {
-                rawContent,
+                rawContent: extractedText,
                 modelId: json?.model || config.modelId,
+                finishReason,
+                provider: config.provider,
+                streamed: false,
+                responseFormatUsed: responseFormatMode,
             };
         }
         catch (err) {
@@ -574,6 +781,7 @@ export class OpenAICompatibleVisionClient {
         let buffer = '';
         const contentChunks = [];
         let resolvedModelId = fallbackModelId;
+        let resolvedFinishReason = null;
         const onAbort = () => {
             void reader.cancel().catch(() => { });
         };
@@ -624,9 +832,21 @@ export class OpenAICompatibleVisionClient {
             if (typeof parsed?.model === 'string' && parsed.model.trim()) {
                 resolvedModelId = parsed.model.trim();
             }
+            const chunkFinishReason = parsed?.choices?.[0]?.finish_reason;
+            if (typeof chunkFinishReason === 'string' && chunkFinishReason.trim()) {
+                resolvedFinishReason = chunkFinishReason.trim();
+            }
             const deltaContent = parsed?.choices?.[0]?.delta?.content ?? parsed?.choices?.[0]?.message?.content;
             if (typeof deltaContent === 'string' && deltaContent.length > 0) {
                 contentChunks.push(deltaContent);
+            }
+            else if (Array.isArray(deltaContent)) {
+                const joined = deltaContent
+                    .map((part) => typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : '')
+                    .join('');
+                if (joined.length > 0) {
+                    contentChunks.push(joined);
+                }
             }
         };
         try {
@@ -659,11 +879,18 @@ export class OpenAICompatibleVisionClient {
         }
         const rawContent = contentChunks.join('');
         if (!rawContent.trim()) {
-            throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE');
+            throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', {
+                modelId: sanitizeSafeDiagnosticField(resolvedModelId, 120),
+                finishReason: resolvedFinishReason,
+                contentLength: 0,
+                streamed: true,
+            });
         }
         return {
             rawContent,
             modelId: resolvedModelId,
+            finishReason: resolvedFinishReason,
+            streamed: true,
         };
     }
 }
@@ -767,6 +994,11 @@ export class VisionOcrService {
                 : axesMode === 'FAT_SNF_DEGREE'
                     ? 'Map each cell to (fat, snf, degree, ratePerLiter) where degree is CLR lactometer degree.'
                     : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.',
+            'Table axis orientation rules (CRITICAL — DO NOT TRANSPOSE):',
+            '- Inspect printed row labels and column headers literally (including English and regional headers such as "FAT"/"फॅट" vs "SNF"/"एस.एन.एफ." vs "CLR"/"Degree").',
+            '- When vertical row headers contain FAT values (for example 6.0 to 10.0) and horizontal column headers across the top contain SNF values (for example 8.5 to 9.5), map EVERY intersection as fat=rowHeader and snf=columnHeader. Never transpose FAT and SNF.',
+            '- If printed headers instead place FAT along columns and SNF along rows, follow the printed axis headers literally so each row gets the printed FAT coordinate in fat and the printed SNF coordinate in snf.',
+            '- Never swap or guess unclear headers; if axis orientation is unlabeled or ambiguous, add "AXIS_ORIENTATION_AMBIGUOUS" to warnings and lower cell confidence (< 0.7).',
             'Output format rules:',
             '- Return exactly one JSON object.',
             '- Never return a top-level JSON array.',
@@ -780,28 +1012,78 @@ export class VisionOcrService {
             .filter(Boolean)
             .join('\n');
         const client = this.customClient || new OpenAICompatibleVisionClient(config.provider, this.customFetch || fetch);
-        const providerResp = await client.extractStructuredTable({
-            documentDataUrl,
-            imageDataUrls,
-            isPdf,
-            fileName: safeFileName,
-            prompt,
-            config,
-        });
-        const resolvedModelId = providerResp.modelId || config.modelId;
-        const cleanedJsonText = providerResp.rawContent
-            .trim()
-            .replace(/^```(?:json)?\s*/i, '')
-            .replace(/\s*```$/i, '')
-            .trim();
-        let parsedRaw;
+        const isRecoverableJsonRetryError = (err) => err instanceof AppError &&
+            (err.code === 'VISION_OCR_INVALID_JSON' ||
+                err.code === 'VISION_OCR_TRUNCATED_RESPONSE' ||
+                err.code === 'VISION_OCR_EMPTY_RESPONSE');
+        const runAttempt = async (options) => {
+            const providerResp = await client.extractStructuredTable({
+                documentDataUrl,
+                imageDataUrls,
+                isPdf,
+                fileName: safeFileName,
+                prompt: options.promptText,
+                config,
+                responseFormatMode: options.responseFormatMode,
+                streamMode: options.streamMode,
+            });
+            const resolvedModel = providerResp.modelId || config.modelId;
+            const parsedResult = parseVisionOcrJsonContent(providerResp.rawContent, {
+                provider: providerResp.provider || config.provider,
+                modelId: resolvedModel,
+                finishReason: providerResp.finishReason ?? null,
+                retryUsed: options.attemptNumber > 1,
+                streamed: providerResp.streamed,
+                responseFormatUsed: providerResp.responseFormatUsed,
+            });
+            return {
+                resolvedModelId: resolvedModel,
+                providerResp,
+                parsedResult,
+            };
+        };
+        let attemptOutcome;
+        let retryUsed = false;
+        let recoveredFromCode = null;
         try {
-            parsedRaw = JSON.parse(cleanedJsonText);
+            attemptOutcome = await runAttempt({
+                attemptNumber: 1,
+                promptText: prompt,
+                responseFormatMode: 'json_schema',
+                streamMode: true,
+            });
         }
-        catch {
-            throw new AppError('Vision OCR response was not valid JSON conforming to the structured extraction schema.', 502, 'VISION_OCR_INVALID_JSON');
+        catch (firstErr) {
+            if (!isRecoverableJsonRetryError(firstErr)) {
+                throw firstErr;
+            }
+            retryUsed = true;
+            recoveredFromCode = firstErr instanceof AppError ? firstErr.code : 'VISION_OCR_INVALID_JSON';
+            const retryPrompt = [
+                prompt,
+                `RECOVERY NOTICE: Previous attempt returned ${recoveredFromCode}. Output strictly ONE complete, valid minified JSON object matching the schema with NO Markdown fences, NO commentary, and rawText=null for legible cells.`,
+            ].join('\n');
+            try {
+                attemptOutcome = await runAttempt({
+                    attemptNumber: 2,
+                    promptText: retryPrompt,
+                    responseFormatMode: 'json_object',
+                    streamMode: false,
+                });
+            }
+            catch (retryErr) {
+                if (retryErr instanceof AppError) {
+                    throw new AppError(retryErr.message, retryErr.statusCode, retryErr.code, {
+                        ...(retryErr.details || {}),
+                        retryUsed: true,
+                        firstAttemptErrorCode: recoveredFromCode,
+                    });
+                }
+                throw retryErr;
+            }
         }
-        const { candidate, diagnostics } = normalizeVisionOcrPayload(parsedRaw, resolvedModelId);
+        const { resolvedModelId, providerResp, parsedResult } = attemptOutcome;
+        const { candidate, diagnostics } = normalizeVisionOcrPayload(parsedResult.parsedRaw, resolvedModelId);
         const validated = RawOcrPayloadSchema.safeParse(candidate);
         if (!validated.success) {
             const safeIssues = validated.error.issues.map((i) => ({
@@ -814,17 +1096,53 @@ export class VisionOcrService {
                 .join('; ');
             throw new AppError(`Vision OCR payload violated structured schema: ${issueSummary}`, 502, 'VISION_OCR_SCHEMA_MISMATCH', {
                 ...diagnostics,
+                provider: providerResp.provider || config.provider,
+                finishReason: providerResp.finishReason ?? null,
+                contentLength: parsedResult.contentLength,
+                parseStage: 'zod_schema_validation',
+                normalizationUsed: parsedResult.normalizationUsed,
+                retryUsed,
                 issues: safeIssues,
             });
         }
         const payload = validated.data;
         const warnings = [...(payload.warnings || [])];
+        if (retryUsed && recoveredFromCode) {
+            warnings.push(`OCR output recovered via automatic retry after ${recoveredFromCode}; verify extracted rows carefully before saving Draft.`);
+        }
+        const modelFlaggedAmbiguousAxis = warnings.some((w) => /AXIS_ORIENTATION_AMBIGUOUS|transpos|ambiguous\s+ax/i.test(w));
         if (input.milkCategoryHint && payload.milkCategory && payload.milkCategory !== input.milkCategoryHint) {
             warnings.push(`Model reported milkCategory=${payload.milkCategory}; preserved requested milkCategory=${input.milkCategoryHint}.`);
         }
         if (input.targetAxesMode && payload.axesMode && payload.axesMode !== input.targetAxesMode) {
             warnings.push(`Model reported axesMode=${payload.axesMode}; preserved requested axesMode=${input.targetAxesMode}.`);
         }
+        // Heuristic non-mutating check for transposed FAT/SNF columns/rows (never swap silently)
+        let heuristicAxisSuspect = false;
+        if (axesMode !== 'FAT_ONLY') {
+            const pairedRows = payload.rows.filter((r) => typeof r.fat === 'number' &&
+                Number.isFinite(r.fat) &&
+                typeof r.snf === 'number' &&
+                Number.isFinite(r.snf));
+            if (pairedRows.length >= 3) {
+                if (milkCategory === 'COW') {
+                    const allSwappedCow = pairedRows.every((r) => r.fat >= 7.0 && r.snf <= 6.5);
+                    if (allSwappedCow) {
+                        heuristicAxisSuspect = true;
+                        warnings.push('AXIS_ORIENTATION_SUSPECT: Extracted COW cells show higher values in FAT (>=7.0) than SNF (<=6.5), suggesting rows and columns may have been transposed. Verify printed table headings manually.');
+                    }
+                }
+                else {
+                    const mostSnfTooLowForBuffalo = pairedRows.filter((r) => r.snf < 7.5 && r.fat >= 8.0 && r.fat <= 10.5)
+                        .length >= Math.ceil(pairedRows.length * 0.7);
+                    if (mostSnfTooLowForBuffalo) {
+                        heuristicAxisSuspect = true;
+                        warnings.push('AXIS_ORIENTATION_SUSPECT: Extracted BUFFALO SNF values (<7.5%) look lower than BUFFALO FAT column ranges (8.0-10.5), suggesting possible row/column transposition. Verify printed table headings manually.');
+                    }
+                }
+            }
+        }
+        const axisOrientationUncertain = modelFlaggedAmbiguousAxis || heuristicAxisSuspect;
         const seenKeys = new Map();
         const cells = [];
         const cfg = input.measurementConfig;
@@ -854,6 +1172,13 @@ export class VisionOcrService {
             const conf = row.confidence !== undefined && row.confidence !== null && Number.isFinite(row.confidence)
                 ? Number(row.confidence)
                 : null;
+            const isPlausibleTransposedAxisRow = axisOrientationUncertain &&
+                axesMode !== 'FAT_ONLY' &&
+                fat !== null &&
+                snf !== null &&
+                (milkCategory === 'COW'
+                    ? snf >= 1.0 && snf <= 6.5 && fat >= 7.0 && fat <= snfMaxBound
+                    : snf >= 4.0 && snf < 7.5 && fat >= 7.5 && fat <= snfMaxBound);
             if (fat === null) {
                 status = 'INVALID';
                 reasons.push('Missing Fat axis value');
@@ -868,8 +1193,15 @@ export class VisionOcrService {
                     reasons.push('Missing SNF axis value');
                 }
                 else if (snf < snfMinBound || snf > snfMaxBound) {
-                    status = 'INVALID';
-                    reasons.push(`SNF ${snf}% outside allowed range [${snfMinBound}..${snfMaxBound}]`);
+                    if (isPlausibleTransposedAxisRow) {
+                        if (status === 'VALID')
+                            status = 'UNCERTAIN';
+                        reasons.push(`SNF ${snf}% looks like transposed FAT column value — verify FAT vs SNF orientation manually`);
+                    }
+                    else {
+                        status = 'INVALID';
+                        reasons.push(`SNF ${snf}% outside allowed range [${snfMinBound}..${snfMaxBound}]`);
+                    }
                 }
             }
             if (axesMode === 'FAT_SNF_DEGREE') {
@@ -901,8 +1233,12 @@ export class VisionOcrService {
                     seenKeys.set(key, index);
                 }
             }
-            // Never trust high confidence alone, but ALWAYS flag low confidence for manual verification
-            if (status === 'VALID' && conf !== null && conf < 0.85) {
+            // Never trust high confidence alone, ALWAYS flag low confidence or ambiguous axis orientation for manual verification
+            if (status === 'VALID' && axisOrientationUncertain) {
+                status = 'UNCERTAIN';
+                reasons.push('Axis orientation flagged ambiguous/suspect — verify FAT vs SNF orientation manually');
+            }
+            else if (status === 'VALID' && conf !== null && conf < 0.85) {
                 status = 'UNCERTAIN';
                 reasons.push(`Low OCR confidence (${Math.round(conf * 100)}%) — verify against source chart`);
             }

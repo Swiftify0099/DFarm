@@ -179,7 +179,7 @@ body {
 
 /* Responsive Measurement Card Typography (explicit cascade to avoid arbitrary utility ordering) */
 .reading-value-size {
-  font-size: 36px;
+  font-size: 38px;
   font-weight: 900;
   line-height: 1;
   letter-spacing: -0.03em;
@@ -201,15 +201,36 @@ body {
   line-height: 1.3;
 }
 
+.summary-metric-value {
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+.summary-total-value {
+  font-size: 28px;
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (min-width: 390px) {
   .reading-value-size {
-    font-size: 40px;
+    font-size: 42px;
   }
   .reading-unit-size {
     font-size: 17px;
   }
   .reading-label-size {
     font-size: 13px;
+  }
+  .summary-metric-value {
+    font-size: 26px;
+  }
+  .summary-total-value {
+    font-size: 30px;
   }
 }
 
@@ -226,11 +247,29 @@ body {
   .reading-note-size {
     font-size: 13px;
   }
+  .summary-metric-value {
+    font-size: 28px;
+  }
+  .summary-total-value {
+    font-size: 34px;
+  }
+}
+
+@media (min-width: 768px) {
+  .reading-value-size {
+    font-size: 56px;
+  }
+  .summary-metric-value {
+    font-size: 30px;
+  }
+  .summary-total-value {
+    font-size: 36px;
+  }
 }
 
 @media (min-width: 1200px) {
   .reading-value-size {
-    font-size: 48px;
+    font-size: 56px;
   }
   .reading-unit-size {
     font-size: 19px;
@@ -241,11 +280,17 @@ body {
   .reading-note-size {
     font-size: 13px;
   }
+  .summary-metric-value {
+    font-size: 30px;
+  }
+  .summary-total-value {
+    font-size: 38px;
+  }
 }
 
 @media (min-width: 1360px) {
   .reading-value-size {
-    font-size: 54px;
+    font-size: 60px;
   }
   .reading-unit-size {
     font-size: 20px;
@@ -256,14 +301,20 @@ body {
   .reading-note-size {
     font-size: 13px;
   }
+  .summary-metric-value {
+    font-size: 32px;
+  }
+  .summary-total-value {
+    font-size: 42px;
+  }
 }
 
 @media (min-width: 1440px) {
   .reading-value-size {
-    font-size: 58px;
+    font-size: 64px;
   }
   .reading-unit-size {
-    font-size: 20px;
+    font-size: 21px;
   }
   .reading-label-size {
     font-size: 14px;
@@ -271,11 +322,26 @@ body {
   .reading-note-size {
     font-size: 13.5px;
   }
+  .summary-metric-value {
+    font-size: 36px;
+  }
+  .summary-total-value {
+    font-size: 44px;
+  }
 }
 
 @media (min-width: 1680px) {
   .reading-value-size {
-    font-size: 64px;
+    font-size: 72px;
+  }
+  .reading-unit-size {
+    font-size: 22px;
+  }
+  .summary-metric-value {
+    font-size: 40px;
+  }
+  .summary-total-value {
+    font-size: 50px;
   }
 }
 

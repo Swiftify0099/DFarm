@@ -85,6 +85,7 @@ const LEGACY_ROLE_COMPAT_TOKENS: Record<string, readonly string[]> = {
     'policies:fat_snf_read',
   ],
   ACCOUNTANT: ['feed:read', 'feed:sell'],
+  INVENTORY_MANAGER: ['feed:read', 'feed:sell'],
   REGISTRATION_OFFICER: ['customers:reject'],
   COLLECTION_OPERATOR: [
     'sessions:open',
@@ -92,6 +93,8 @@ const LEGACY_ROLE_COMPAT_TOKENS: Record<string, readonly string[]> = {
     'sessions:active',
     'collections:view_session',
     'hardware:kiosk_read',
+    'feed:read',
+    'feed:sell',
   ],
   SUPERVISOR: [
     'sessions:active',

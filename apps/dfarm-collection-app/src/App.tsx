@@ -11,6 +11,7 @@ import { SessionManagement } from '@/pages/sessions/SessionManagement'
 import { DeviceDiagnostics } from '@/pages/devices/DeviceDiagnostics'
 import { OfflineQueueView } from '@/pages/sync/OfflineQueueView'
 import { SettingsView } from '@/pages/settings/SettingsView'
+import { CustomerLedgerFeedView } from '@/pages/ledger-feed/CustomerLedgerFeedView'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -38,6 +39,7 @@ export function App() {
                 <Route path="/sessions" element={<SessionManagement />} />
                 <Route path="/devices" element={<DeviceDiagnostics />} />
                 <Route path="/sync" element={<OfflineQueueView />} />
+                <Route path="/ledger-feed" element={<CustomerLedgerFeedView />} />
                 <Route path="/settings" element={<SettingsView />} />
                 <Route path="/" element={<Navigate to="/collection" replace />} />
                 <Route path="*" element={<Navigate to="/collection" replace />} />

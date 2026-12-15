@@ -55,6 +55,22 @@ async function resolveVerifiedPresentationUser(
       throw new UnauthorizedError('Staff account no longer exists', 'USER_NOT_FOUND');
     }
     const isPlatformStaff = staff.role === 'SUPER_ADMIN' || staff.role === 'PLATFORM_OPERATOR';
+    const isDairyWideRole =
+      isPlatformStaff ||
+      staff.role === 'PRIMARY_DAIRY_ADMIN' ||
+      staff.role === 'DAIRY_OWNER' ||
+      staff.role === 'DAIRY_ADMIN';
+    if (
+      !isDairyWideRole &&
+      claims.centerId &&
+      staff.centerIds.length > 0 &&
+      !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId!.toLowerCase())
+    ) {
+      throw new ForbiddenError(
+        'Staff collection-center assignment is no longer valid for this session.',
+        'CENTER_ACCESS_REVOKED'
+      );
+    }
     const resolvedOrgId = isPlatformStaff ? claims.organizationId : (staff.organizationId || claims.organizationId);
     const permSummary = await permissionService.getUserEffectivePermissions({
       userId: staff.userId,
@@ -141,11 +157,15 @@ export async function optionalAuthenticate(req: Request, _res: Response, next: N
 
 const DAIRY_ADMIN_SSE_ROLES = [
   'PRIMARY_DAIRY_ADMIN',
-  'DAIRY_ADMIN',
-  'SUPER_ADMIN',
   'DAIRY_OWNER',
-  'BRANCH_MANAGER',
+  'DAIRY_ADMIN',
   'CENTER_MANAGER',
+  'SUPERVISOR',
+  'ACCOUNTANT',
+  'INVENTORY_MANAGER',
+  'COLLECTION_OPERATOR',
+  'REGISTRATION_OFFICER',
+  'BRANCH_MANAGER',
 ] as const;
 
 const SUPER_ADMIN_SSE_ROLES = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'] as const;

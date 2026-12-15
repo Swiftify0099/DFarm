@@ -5,10 +5,37 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { advanceService } from '../../application/services/AdvanceService.js';
+import { AdvanceApproveSchema, AdvanceDisburseSchema, AdvanceRecoverSchema, AdvanceRecoveryReverseSchema, AdvanceRejectSchema, AdvanceRequestSchema, } from '@dfarm/shared-validation';
 const router = Router();
 const ledgerRepo = new PostgresLedgerRepository();
 const getKhataSummary = new GetCustomerKhataSummaryUseCase(ledgerRepo);
 const getLedgerEntries = new GetCustomerLedgerEntriesUseCase(ledgerRepo);
+const DAIRY_WIDE_LEDGER_ROLES = new Set([
+    'SUPER_ADMIN',
+    'PLATFORM_OPERATOR',
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_ADMIN',
+    'DAIRY_OWNER',
+    'ACCOUNTANT',
+]);
+async function assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId) {
+    const callerRole = String(req.user?.role || '').trim().toUpperCase();
+    if (!req.user?.centerId || DAIRY_WIDE_LEDGER_ROLES.has(callerRole) || callerRole === 'FARMER_CUSTOMER') {
+        return true;
+    }
+    const client = await tenantDbManager.getStrictTenantDb(organizationId);
+    const custRes = await client.query(`SELECT primary_center_id FROM customers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [customerId, organizationId]);
+    if (custRes.rows.length > 0 && custRes.rows[0].primary_center_id && custRes.rows[0].primary_center_id !== req.user.centerId) {
+        res.status(403).json({
+            success: false,
+            code: 'CROSS_CENTER_ACCESS_DENIED',
+            error: 'Cross-center customer ledger access blocked.',
+        });
+        return false;
+    }
+    return true;
+}
 const handleGetBalanceSummary = async (req, res, next) => {
     try {
         let customerId = req.params['customerId'] || req.user?.userId;
@@ -44,6 +71,9 @@ const handleGetBalanceSummary = async (req, res, next) => {
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
+        const allowedCenter = await assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId);
+        if (!allowedCenter)
+            return;
         const data = await getKhataSummary.execute(customerId, organizationId);
         res.json({ success: true, data, balance: data.currentBalance, currentBalance: data.currentBalance });
     }
@@ -51,10 +81,10 @@ const handleGetBalanceSummary = async (req, res, next) => {
         next(err);
     }
 };
-router.get('/accounts/:customerId', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
-router.get('/summary', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
-router.get('/balance', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
-router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'billing:read', 'billing:manage', 'collections:view_all'), async (req, res, next) => {
+router.get('/accounts/:customerId', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/summary', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/balance', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), handleGetBalanceSummary);
+router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'ledger:read', 'billing:read', 'billing:manage', 'collections:view_all'), async (req, res, next) => {
     try {
         let customerId = req.user?.userId;
         if (req.user?.role === 'FARMER_CUSTOMER') {
@@ -86,6 +116,9 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
             return;
         }
         if (customerId) {
+            const allowedCenter = await assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId);
+            if (!allowedCenter)
+                return;
             const limit = req.query['limit'] ? Number(req.query['limit']) : 50;
             const offset = req.query['offset'] ? Number(req.query['offset']) : 0;
             const data = await getLedgerEntries.execute(customerId, limit, offset, organizationId);
@@ -93,6 +126,15 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
             return;
         }
         const parsedLimit = Math.min(200, Math.max(1, Number(req.query['limit'] || 100)));
+        const callerRole = String(req.user?.role || '').trim().toUpperCase();
+        const restrictCenter = req.user?.centerId && !DAIRY_WIDE_LEDGER_ROLES.has(callerRole) ? req.user.centerId : null;
+        const queryParams = [organizationId];
+        let centerClause = '';
+        if (restrictCenter) {
+            queryParams.push(restrictCenter);
+            centerClause = `AND (c.primary_center_id = $${queryParams.length} OR c.primary_center_id IS NULL)`;
+        }
+        queryParams.push(parsedLimit);
         const query = `
       SELECT 
         lt.id,
@@ -110,11 +152,12 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'b
       JOIN customers c ON c.id = lt.customer_id
       WHERE lt.organization_id = $1
         AND c.organization_id = $1
+        ${centerClause}
       ORDER BY lt.created_at DESC
-      LIMIT $2;
+      LIMIT $${queryParams.length};
     `;
         const client = await tenantDbManager.getStrictTenantDb(organizationId);
-        const result = await client.query(query, [organizationId, parsedLimit]);
+        const result = await client.query(query, queryParams);
         const entries = result.rows.map((r) => ({
             id: r.id,
             customerId: r.customer_id,
@@ -204,6 +247,283 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
                 ledgerTransactionId: ledgerOutcome.ledgerTransactionId,
                 balanceAfter: ledgerOutcome.balanceAfter,
             },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+function resolveAdvanceOrgId(req, res) {
+    const actorRole = String(req.user?.role || '').trim().toUpperCase();
+    if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+        res.status(403).json({
+            success: false,
+            error: 'Platform roles cannot access dairy operational advance workflows.',
+        });
+        return undefined;
+    }
+    const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
+        req.headers['x-dairy-id'] ||
+        req.headers['x-organization-id'] ||
+        req.query['organizationId'] ||
+        req.body?.organizationId;
+    if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
+        res.status(403).json({ success: false, error: 'Cross-dairy advance access blocked.' });
+        return undefined;
+    }
+    const orgId = req.user?.organizationId;
+    if (!orgId) {
+        res.status(400).json({ success: false, error: 'Dairy organizationId context is required.' });
+        return undefined;
+    }
+    if (tenantDbManager.isPlatformFederationDairy(orgId)) {
+        res.status(403).json({ success: false, error: 'Advances require an isolated dairy tenant database.' });
+        return undefined;
+    }
+    return orgId;
+}
+function resolveAdvanceCenterScope(req) {
+    const actorRole = String(req.user?.role || '').trim().toUpperCase();
+    if (['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT'].includes(actorRole)) {
+        return undefined;
+    }
+    const centers = new Set(req.user?.centerIds || []);
+    if (req.user?.centerId)
+        centers.add(req.user.centerId);
+    return centers.size > 0 ? Array.from(centers) : undefined;
+}
+router.get('/advances', authenticate, authorizePermission('advances:read', 'ledger:read', 'billing:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+        let customerId = req.query['customerId'];
+        if (isFarmer) {
+            const selfId = req.user.userId;
+            if (customerId && customerId !== selfId && customerId !== req.user.globalCustomerId) {
+                res.status(403).json({ success: false, error: 'Farmers can only view their own advances.' });
+                return;
+            }
+            customerId = selfId;
+        }
+        const data = await advanceService.listAdvances(organizationId, {
+            customerId,
+            centerId: req.query['centerId'],
+            allowedCenterIds: isFarmer ? undefined : resolveAdvanceCenterScope(req),
+            status: req.query['status'],
+            search: req.query['search'],
+            limit: req.query['limit'] ? Number(req.query['limit']) : 100,
+        });
+        res.json({ success: true, count: data.length, data });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/advances/report', authenticate, authorizePermission('advances:read', 'reports:dairy_read', 'billing:read'), async (req, res, next) => {
+    try {
+        if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
+            res.status(403).json({ success: false, error: 'Dairy advance reports are restricted to staff.' });
+            return;
+        }
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const report = await advanceService.getOutstandingReport(organizationId, req.query['centerId'] || null, resolveAdvanceCenterScope(req));
+        res.json({ success: true, data: report });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/advances/:advanceId', authenticate, authorizePermission('advances:read', 'ledger:read', 'billing:read'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+        const restrictId = isFarmer ? req.user?.userId : undefined;
+        const detail = await advanceService.getAdvanceDetail(organizationId, String(req.params['advanceId']), restrictId, isFarmer ? undefined : resolveAdvanceCenterScope(req));
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/request', authenticate, authorizePermission('advances:request'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceRequestSchema.safeParse(req.body);
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const isFarmer = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+        if (isFarmer) {
+            const selfId = req.user?.userId;
+            if (parsed.data.customerId !== selfId && parsed.data.customerId !== req.user?.globalCustomerId) {
+                res.status(403).json({ success: false, error: 'Farmers can only request advances for themselves.' });
+                return;
+            }
+        }
+        const created = await advanceService.requestAdvance(organizationId, {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            fullName: req.user.fullName,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.status(201).json({ success: true, data: created });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/:advanceId/approve', authenticate, authorizePermission('advances:approve'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceApproveSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const updated = await advanceService.approveAdvance(organizationId, String(req.params['advanceId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            fullName: req.user.fullName,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/:advanceId/reject', authenticate, authorizePermission('advances:approve'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceRejectSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const updated = await advanceService.rejectAdvance(organizationId, String(req.params['advanceId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data.rejectionReason);
+        res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/:advanceId/disburse', authenticate, authorizePermission('advances:disburse'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceDisburseSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const updated = await advanceService.disburseAdvance(organizationId, String(req.params['advanceId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            fullName: req.user.fullName,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.json({ success: true, data: updated });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/:advanceId/recover', authenticate, authorizePermission('advances:recover', 'advances:disburse'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceRecoverSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const result = await advanceService.recoverAdvance(organizationId, String(req.params['advanceId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.json({
+            success: true,
+            isIdempotentReplay: result.isReplay,
+            data: result.advance,
+            recovery: result.recovery,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/advances/recoveries/:recoveryId/reverse', authenticate, authorizePermission('advances:recover', 'advances:disburse'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAdvanceOrgId(req, res);
+        if (!organizationId)
+            return;
+        const parsed = AdvanceRecoveryReverseSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+            res.status(400).json({
+                success: false,
+                error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            });
+            return;
+        }
+        const result = await advanceService.reverseManualAdvanceRecovery(organizationId, String(req.params['recoveryId']), {
+            userId: req.user.userId,
+            role: req.user.role,
+            actorType: req.user.actorType,
+            centerId: req.user.centerId,
+            centerIds: req.user.centerIds,
+        }, parsed.data);
+        res.json({
+            success: true,
+            isIdempotentReplay: result.isIdempotentReplay,
+            data: result.advance,
+            recovery: result.recovery,
+            reversalLedgerTransactionId: result.reversalLedgerTransactionId,
+            reversalCashLedgerEntryId: result.reversalCashLedgerEntryId,
         });
     }
     catch (err) {

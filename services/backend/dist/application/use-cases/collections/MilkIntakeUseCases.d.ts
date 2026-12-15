@@ -21,6 +21,7 @@ export interface ProcessMilkIntakeDTO {
     idempotencyKey?: string;
     deviceCapturedAt?: string;
     provenance?: MeasurementProvenanceDTO;
+    now?: Date;
 }
 export declare class ProcessMilkIntakeUseCase {
     private readonly customerRepo;

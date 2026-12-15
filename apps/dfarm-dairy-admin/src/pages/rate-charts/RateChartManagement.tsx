@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import type { MilkRateChart, RateAxesMode } from '@/types'
+import { derivePricingAxesMode } from '@dfarm/shared-types'
 import {
   ClayCard,
   ClayButton,
@@ -30,6 +31,7 @@ import {
   Calculator,
   AlertTriangle,
   Sparkles,
+  RefreshCw,
 } from 'lucide-react'
 
 type ManagementMode = 'EXISTING' | 'MANUAL_MATRIX' | 'VISION_OCR' | 'AUTO_BUILDER'
@@ -224,6 +226,16 @@ export const RateChartManagement: React.FC = () => {
   const [ocrEffectiveDate, setOcrEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [ocrFileName, setOcrFileName] = useState<string>('')
   const [ocrLoading, setOcrLoading] = useState(false)
+  const [lastOcrPayload, setLastOcrPayload] = useState<{
+    fileBase64: string
+    mimeType: string
+    fileName: string
+  } | null>(null)
+  const [ocrError, setOcrError] = useState<{
+    code?: string
+    message: string
+    details?: Record<string, any>
+  } | null>(null)
   const [ocrMeta, setOcrMeta] = useState<{
     provider: string
     modelId: string
@@ -275,20 +287,63 @@ export const RateChartManagement: React.FC = () => {
     queryFn: api.centers.getAll,
   })
   const { data: mcResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', user?.dairyId],
+    queryKey: ['dairyMeasurementConfig', user?.dairyId, 'ORG_WIDE'],
     enabled: Boolean(user?.dairyId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId)
       return res.data?.activeConfig || null
     },
   })
+  const { data: manualCenterMcResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', user?.dairyId, targetCenterId],
+    enabled: Boolean(user?.dairyId && targetCenterId),
+    queryFn: async () => {
+      const res = await api.measurementConfig.get(user!.dairyId, targetCenterId)
+      return res.data?.activeConfig || null
+    },
+  })
+  const { data: ocrCenterMcResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', user?.dairyId, ocrTargetCenterId],
+    enabled: Boolean(user?.dairyId && ocrTargetCenterId),
+    queryFn: async () => {
+      const res = await api.measurementConfig.get(user!.dairyId, ocrTargetCenterId)
+      return res.data?.activeConfig || null
+    },
+  })
+  const { data: autoCenterMcResp } = useQuery({
+    queryKey: ['dairyMeasurementConfig', user?.dairyId, autoTargetCenterId],
+    enabled: Boolean(user?.dairyId && autoTargetCenterId),
+    queryFn: async () => {
+      const res = await api.measurementConfig.get(user!.dairyId, autoTargetCenterId)
+      return res.data?.activeConfig || null
+    },
+  })
+
+  const effectiveManualMc = manualCenterMcResp || mcResp
+  const effectiveOcrMc = ocrCenterMcResp || mcResp
+  const effectiveAutoMc = autoCenterMcResp || mcResp
+
+  const effectiveManualAxesMode: RateAxesMode = effectiveManualMc
+    ? ((effectiveManualMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveManualMc))
+    : axesMode
+  const effectiveOcrAxesMode: RateAxesMode = effectiveOcrMc
+    ? ((effectiveOcrMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveOcrMc))
+    : axesMode
+  const effectiveAutoAxesMode: RateAxesMode = effectiveAutoMc
+    ? ((effectiveAutoMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveAutoMc))
+    : autoAxesMode
 
   React.useEffect(() => {
-    if (!editingDraftId && mcResp?.pricingAxesMode) {
-      setAxesMode(mcResp.pricingAxesMode as RateAxesMode)
-      setAutoAxesMode(mcResp.pricingAxesMode as RateAxesMode)
+    if (!editingDraftId && effectiveManualMc) {
+      setAxesMode(effectiveManualAxesMode)
     }
-  }, [mcResp?.pricingAxesMode, editingDraftId])
+  }, [effectiveManualMc, effectiveManualAxesMode, editingDraftId])
+
+  React.useEffect(() => {
+    if (!editingDraftId && effectiveAutoMc) {
+      setAutoAxesMode(effectiveAutoAxesMode)
+    }
+  }, [effectiveAutoMc, effectiveAutoAxesMode, editingDraftId])
 
   const charts = rateResponse?.charts || []
   const checkerMeta = rateResponse?.meta || { canSelfApprove: false, otherCheckersCount: 1 }
@@ -715,7 +770,7 @@ export const RateChartManagement: React.FC = () => {
         degreePercentage?: number | null
         ratePerUnit: number
       }> = []
-      const targetMode = ocrMeta?.axesMode || axesMode
+      const targetMode = ocrMeta?.axesMode || effectiveOcrAxesMode
       const validatedRows = revalidateOcrRows(ocrCells, ocrMilkCategory, targetMode)
       const blockingRow = validatedRows.find((r) => r.status === 'INVALID' || r.status === 'MISSING' || r.reasons.some((msg) => msg.includes('Duplicate')))
       if (blockingRow) {
@@ -1018,25 +1073,38 @@ export const RateChartManagement: React.FC = () => {
     setMatrixInputs(next)
   }
 
-  const handleOcrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+  const executeOcrExtraction = async (payload: {
+    fileBase64: string
+    mimeType: string
+    fileName: string
+  }) => {
     setNotice(null)
-    setOcrFileName(file.name)
+    setOcrError(null)
+    setOcrFileName(payload.fileName)
+    setLastOcrPayload(payload)
     setOcrLoading(true)
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result || ''))
-        reader.onerror = () => reject(new Error('Failed reading selected file'))
-        reader.readAsDataURL(file)
-      })
+      let resolvedTargetAxesMode: RateAxesMode = effectiveOcrAxesMode
+      if (user?.dairyId && ocrTargetCenterId) {
+        const latestCenterMc = await queryClient.fetchQuery({
+          queryKey: ['dairyMeasurementConfig', user.dairyId, ocrTargetCenterId],
+          queryFn: async () => {
+            const res = await api.measurementConfig.get(user.dairyId, ocrTargetCenterId)
+            return res.data?.activeConfig || null
+          },
+          staleTime: 0,
+        })
+        if (latestCenterMc) {
+          resolvedTargetAxesMode =
+            (latestCenterMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(latestCenterMc)
+        }
+      }
       const resp = await api.rateCharts.extractOcr({
-        fileBase64: dataUrl,
-        mimeType: file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
-        fileName: file.name,
+        fileBase64: payload.fileBase64,
+        mimeType: payload.mimeType,
+        fileName: payload.fileName,
         milkCategory: ocrMilkCategory,
-        targetAxesMode: (mcResp?.pricingAxesMode as RateAxesMode) || axesMode,
+        targetAxesMode: resolvedTargetAxesMode,
         centerId: ocrTargetCenterId || undefined,
       })
       const d = resp.data
@@ -1075,14 +1143,69 @@ export const RateChartManagement: React.FC = () => {
       const retryAfterHint = retryAfterTrimmed
         ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
         : ''
+      const formattedMessage = `${err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.'}${remedyHint}${retryAfterHint}`
+      setOcrError({
+        code: err?.code,
+        message: formattedMessage,
+        details: err?.details,
+      })
       setNotice({
         type: 'danger',
-        message: `${err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.'}${remedyHint}${retryAfterHint}`,
+        message: formattedMessage,
       })
     } finally {
       setOcrLoading(false)
+    }
+  }
+
+  const handleOcrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setOcrFileName(file.name)
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(new Error('Failed reading selected file'))
+        reader.readAsDataURL(file)
+      })
+      const mimeType =
+        file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png')
+      await executeOcrExtraction({
+        fileBase64: dataUrl,
+        mimeType,
+        fileName: file.name,
+      })
+    } catch (err: any) {
+      setOcrError({
+        code: 'FILE_READ_FAILED',
+        message: err?.message || 'Failed reading selected file',
+      })
+      setNotice({
+        type: 'danger',
+        message: err?.message || 'Failed reading selected file',
+      })
+    } finally {
       e.target.value = ''
     }
+  }
+
+  const handleSwitchOcrToManual = () => {
+    setTitle(ocrTitle.trim() || `${ocrMilkCategory} Manual Chart (${ocrFileName || 'Entry'})`)
+    setMilkCategory(ocrMilkCategory)
+    setTargetCenterId(ocrTargetCenterId)
+    setEffectiveDate(ocrEffectiveDate)
+    setAxesMode(effectiveOcrAxesMode)
+    setManualCreationType('MATRIX')
+    if (ocrMilkCategory === 'BUFFALO') {
+      setMinFat('6.0')
+      setMaxFat('10.0')
+      setFatStep('0.5')
+      setMinSnf('8.5')
+      setMaxSnf('9.5')
+      setSnfStep('0.5')
+    }
+    setMode('MANUAL_MATRIX')
   }
 
   const handleLivePreviewCalc = async () => {
@@ -1732,6 +1855,21 @@ export const RateChartManagement: React.FC = () => {
               <ClayInput label="Effective Date" type="date" value={ocrEffectiveDate} onChange={(e) => setOcrEffectiveDate(e.target.value)} />
             </div>
 
+            <div className="flex flex-wrap items-center gap-2 text-xs bg-[#FFF5EE] border border-[#FFE9DC] px-3 py-2 rounded-xl">
+              <span className="font-semibold text-[#211B18]">
+                Active Measurement Config for Target Scope:
+              </span>
+              <ClayBadge variant="cow">{effectiveOcrAxesMode}</ClayBadge>
+              <span className="text-[#817A75]">
+                v{effectiveOcrMc?.versionNumber || 1} ({ocrTargetCenterId ? 'Center Resolved' : 'Organization-Wide'})
+              </span>
+              {ocrFileName && (
+                <span className="ml-auto font-mono text-[11px] text-[#211B18]">
+                  File: <strong>{ocrFileName}</strong>
+                </span>
+              )}
+            </div>
+
             <div className="p-6 border-2 border-dashed border-[#E6DDD6] rounded-2xl bg-[#FCF8F5] text-center space-y-2">
               <UploadCloud className="w-8 h-8 text-[#FF6A00] mx-auto" />
               <p className="text-sm font-bold text-[#211B18]">Select Rate Chart Image or PDF for Server-Side Vision OCR Extraction</p>
@@ -1747,6 +1885,55 @@ export const RateChartManagement: React.FC = () => {
               </div>
               {ocrLoading && <p className="text-xs font-bold text-[#FF6A00]">Extracting table structure via configured Vision API...</p>}
             </div>
+
+            {ocrError && (
+              <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 space-y-3">
+                <div className="flex items-start gap-2.5 text-rose-900">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs min-w-0">
+                    <div className="font-bold flex flex-wrap items-center gap-2">
+                      <span>Vision OCR Recovery &amp; Fallback Options</span>
+                      {ocrError.code && (
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-rose-100 border border-rose-300">
+                          {ocrError.code}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-rose-700">
+                      Context preserved: <strong>{ocrMilkCategory} Milk</strong> •{' '}
+                      {ocrTargetCenterId
+                        ? `Center: ${centers.find((c) => c.id === ocrTargetCenterId)?.name || ocrTargetCenterId}`
+                        : 'Organization-Wide'}
+                      {ocrFileName ? ` • File: ${ocrFileName}` : ''}
+                      {ocrError.details?.finishReason ? ` • finish_reason=${ocrError.details.finishReason}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {lastOcrPayload && (
+                    <ClayButton
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={ocrLoading}
+                      onClick={() => executeOcrExtraction(lastOcrPayload)}
+                      leftIcon={<RefreshCw size={14} />}
+                    >
+                      Retry OCR Extraction
+                    </ClayButton>
+                  )}
+                  <ClayButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleSwitchOcrToManual}
+                    leftIcon={<Grid size={14} />}
+                  >
+                    Enter Matrix Manually Instead
+                  </ClayButton>
+                </div>
+              </div>
+            )}
 
             {ocrMeta && (
               <div className="space-y-3">

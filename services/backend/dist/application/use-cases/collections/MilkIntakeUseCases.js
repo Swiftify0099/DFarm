@@ -6,6 +6,7 @@ import { derivePricingAxesMode, validateMeasurementInputsAgainstConfig, } from '
 import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
 import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
+import { reconcileScheduledShiftSession } from '../sessions/ShiftSessionUseCases.js';
 import { FatPercentage, SnfPercentage, MilkWeight } from '../../../domain/value-objects/index.js';
 import { financialPolicyResolutionService } from '../../../domain/services/FinancialPolicyResolutionService.js';
 export class ProcessMilkIntakeUseCase {
@@ -50,7 +51,19 @@ export class ProcessMilkIntakeUseCase {
         customer.validateCanDeliver(dto.milkCategory);
         // 3. Validate Dairy Measurement Configuration & Domain Value Objects
         const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
-        const effectiveDegree = dto.degreeValue ?? dto.clrDensity ?? null;
+        const hasExplicitDegree = dto.degreeValue !== undefined && dto.degreeValue !== null;
+        const hasClrDensity = dto.clrDensity !== undefined && dto.clrDensity !== null;
+        const isInternalClrDerivationOnly = !hasExplicitDegree &&
+            hasClrDensity &&
+            !measurementConfig.degreeEnabled &&
+            measurementConfig.snfEnabled &&
+            dto.provenance?.snfSource === 'DERIVED';
+        if (isInternalClrDerivationOnly && !Number.isFinite(Number(dto.clrDensity))) {
+            throw new DomainValidationError('CLR density used for SNF derivation must be a finite number.', 'INVALID_MEASUREMENT_VALUE');
+        }
+        const effectiveDegree = isInternalClrDerivationOnly
+            ? null
+            : (dto.degreeValue ?? dto.clrDensity ?? null);
         const effectiveSnf = dto.snfPercentage !== undefined ? dto.snfPercentage : null;
         const configValidation = validateMeasurementInputsAgainstConfig({
             config: measurementConfig,
@@ -68,49 +81,80 @@ export class ProcessMilkIntakeUseCase {
         if (effectiveSnf !== null) {
             new SnfPercentage(effectiveSnf, dto.milkCategory);
         }
-        // 4. Verify Active Session
+        // 4. Automatic Shift Resolution & Lazy Reconciliation
         const resolvedOrgId = orgId;
+        const effectiveDeviceId = (dto.deviceId || 'KIOSK_MAIN').trim();
+        const serverClock = await getAuthoritativeServerTimeContext({
+            organizationId: resolvedOrgId,
+            centerId: customer.centerId || undefined,
+            now: dto.now,
+        });
+        if (!serverClock.isCollectionOpen || !serverClock.shift) {
+            if (customer.centerId) {
+                await reconcileScheduledShiftSession(this.sessionRepo, {
+                    centerId: customer.centerId,
+                    organizationId: resolvedOrgId,
+                    operatorId: dto.operatorId,
+                    operatorName: dto.operatorName,
+                    deviceIdentifier: effectiveDeviceId,
+                    now: dto.now,
+                    autoOpenIfWindowActive: false,
+                });
+            }
+            throw new SessionConflictError(`Milk collection is closed outside scheduled shift hours. ${serverClock.nextWindowLabel}.`, 'SHIFT_CLOSED', {
+                serverBusinessDate: serverClock.businessDate,
+                nextShift: serverClock.nextShift,
+                nextWindowLabel: serverClock.nextWindowLabel,
+                nextWindowStartIso: serverClock.nextWindowStartIso,
+            });
+        }
         let session = dto.sessionId
             ? await this.sessionRepo.findById(dto.sessionId, resolvedOrgId)
             : null;
         if (!session && dto.sessionCode) {
             session = await this.sessionRepo.findByCode(dto.sessionCode, resolvedOrgId);
         }
-        // If no explicit session ID or code was provided, check if an active OPEN session exists for this center/device
-        if (!session && !dto.sessionId && !dto.sessionCode && customer.centerId) {
-            const activeOpen = await this.sessionRepo.findActiveSession(customer.centerId, dto.deviceId || 'KIOSK_MAIN', resolvedOrgId);
-            if (activeOpen && activeOpen.isOpen) {
-                session = activeOpen;
+        if (session) {
+            if (session.organizationId.toLowerCase() !== resolvedOrgId.toLowerCase()) {
+                throw new ForbiddenTenantError('Cross-dairy collection blocked: session belongs to a different organization.');
             }
+            if (session.centerId && customer.centerId && session.centerId !== customer.centerId) {
+                throw new DomainValidationError(`Session '${session.sessionCode}' belongs to a different collection center than customer ${customer.farmerCode}.`, 'SESSION_CENTER_MISMATCH');
+            }
+            const matchesActiveWindow = session.businessDate === serverClock.businessDate &&
+                session.shift === serverClock.shift;
+            if (!session.isOpen) {
+                if (matchesActiveWindow) {
+                    throw new SessionClosedError(session.sessionCode);
+                }
+                // Client held a previously auto-closed past shift session reference across rollover -> resolve current active session
+                session = null;
+            }
+            else if (!matchesActiveWindow) {
+                // Stale OPEN session from previous shift/date: lazily auto-close it before opening current scheduled shift
+                session.close(dto.operatorId || session.openingOperatorId, 'Auto Shift Scheduler');
+                await this.sessionRepo.save(session);
+                session = null;
+            }
+        }
+        if (!session) {
+            const targetCenterId = customer.centerId;
+            if (!targetCenterId) {
+                throw new DomainValidationError('Valid collection center is required for shift session resolution.', 'MISSING_CENTER_ID');
+            }
+            const reconciled = await reconcileScheduledShiftSession(this.sessionRepo, {
+                centerId: targetCenterId,
+                organizationId: resolvedOrgId,
+                operatorId: dto.operatorId,
+                operatorName: dto.operatorName,
+                deviceIdentifier: effectiveDeviceId,
+                now: dto.now,
+                autoOpenIfWindowActive: true,
+            });
+            session = reconciled.session;
         }
         if (!session || !session.isOpen) {
             throw new SessionClosedError(dto.sessionCode || dto.sessionId || 'Unknown');
-        }
-        if (session.organizationId.toLowerCase() !== resolvedOrgId.toLowerCase()) {
-            throw new ForbiddenTenantError('Cross-dairy collection blocked: session belongs to a different organization.');
-        }
-        const serverClock = await getAuthoritativeServerTimeContext({
-            organizationId: resolvedOrgId,
-            centerId: session.centerId || customer.centerId,
-        });
-        if (session.businessDate < serverClock.businessDate ||
-            (session.businessDate === serverClock.businessDate && session.shift !== serverClock.shift)) {
-            throw new SessionConflictError(`Stale open shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) must be closed before recording collections for ${serverClock.businessDate} ${serverClock.shift}.`, 'STALE_OPEN_SESSION_CLOSURE_REQUIRED', {
-                staleSessionId: session.id,
-                staleSessionCode: session.sessionCode,
-                staleBusinessDate: session.businessDate,
-                staleShift: session.shift,
-                serverBusinessDate: serverClock.businessDate,
-                serverShift: serverClock.shift,
-            });
-        }
-        if (session.businessDate > serverClock.businessDate) {
-            throw new SessionConflictError(`Shift session '${session.sessionCode}' (${session.businessDate} ${session.shift}) cannot accept collections before its business date (${serverClock.businessDate}).`, 'FUTURE_SESSION_NOT_ACTIVE', {
-                sessionId: session.id,
-                sessionCode: session.sessionCode,
-                sessionBusinessDate: session.businessDate,
-                serverBusinessDate: serverClock.businessDate,
-            });
         }
         // 5. Authoritative Rate & Amount Calculation
         const rateChart = await this.rateChartRepo.getActiveRateChart(customer.centerId, customer.organizationId, dto.milkCategory, session.businessDate);
@@ -118,13 +162,16 @@ export class ProcessMilkIntakeUseCase {
         if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
             throw new DomainValidationError(`Active ${dto.milkCategory} rate chart uses '${rateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`, 'RATE_AXES_CONFIG_MISMATCH');
         }
+        const pricingDegreeValue = measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
+            ? effectiveDegree
+            : null;
         const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
             rateChart,
             milkCategory: dto.milkCategory,
             weightLiters: dto.weightLiters,
             fatPercentage: dto.fatPercentage,
             snfPercentage: effectiveSnf,
-            degreeValue: effectiveDegree,
+            degreeValue: pricingDegreeValue,
             axesModeOverride: expectedAxesMode,
             businessDate: session.businessDate,
         });

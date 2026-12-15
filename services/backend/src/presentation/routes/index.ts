@@ -28,6 +28,8 @@ import { attendanceRouter } from '../../modules/employees/attendance.routes.js';
 import { payrollRouter } from '../../modules/employees/payroll.routes.js';
 import { dairyAdminRoutes } from './dairy-admin.routes.js';
 import { dairySalesRoutes, snfFormulaRoutes } from './dairy-sales.routes.js';
+import { bonusRoutes } from './bonus.routes.js';
+import { supportRoutes } from './support.routes.js';
 import { whatsappWebhookRouter } from '../../modules/notifications/routes/whatsapp-webhook.routes.js';
 import {
   customerBiometricRouter,
@@ -70,6 +72,8 @@ cleanApiRouter.use('/audit', auditRoutes);
 cleanApiRouter.use('/notifications', notificationsRoutes);
 cleanApiRouter.use('/super-admin', superAdminRoutes);
 cleanApiRouter.use('/reports', reportsRoutes);
+cleanApiRouter.use('/bonus', bonusRoutes);
+cleanApiRouter.use('/support', supportRoutes);
 cleanApiRouter.use('/webhooks/whatsapp', whatsappWebhookRouter);
 
 export * from './auth.routes.js';
@@ -92,3 +96,5 @@ export * from './notifications.routes.js';
 export * from './super-admin.routes.js';
 export * from './reports.routes.js';
 export * from './dairy-admin.routes.js';
+export * from './bonus.routes.js';
+export * from './support.routes.js';

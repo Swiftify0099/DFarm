@@ -79,8 +79,10 @@ function mapRowToConfig(row, organizationId) {
                 degreeEnabled,
                 degreeUsedForRate,
             }),
-        morningShiftStartHour: Number(row.morning_shift_start_hour ?? 4),
-        morningShiftEndHour: Number(row.morning_shift_end_hour ?? 15),
+        morningShiftStartHour: Number(row.morning_shift_start_hour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour),
+        morningShiftEndHour: Number(row.morning_shift_end_hour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour),
+        eveningShiftStartHour: Number(row.evening_shift_start_hour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ?? 16),
+        eveningShiftEndHour: Number(row.evening_shift_end_hour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ?? 23),
         fatMin: row.fat_min !== null && row.fat_min !== undefined ? Number(row.fat_min) : null,
         fatMax: row.fat_max !== null && row.fat_max !== undefined ? Number(row.fat_max) : null,
         snfMin: row.snf_min !== null && row.snf_min !== undefined ? Number(row.snf_min) : null,
@@ -363,8 +365,10 @@ export class DairyMeasurementConfigService {
             degreeEnabled: params.degreeEnabled ?? false,
             degreeRequired: params.degreeRequired ?? false,
             degreeUsedForRate: params.degreeUsedForRate ?? false,
-            morningShiftStartHour: params.morningShiftStartHour ?? 4,
-            morningShiftEndHour: params.morningShiftEndHour ?? 15,
+            morningShiftStartHour: params.morningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
+            morningShiftEndHour: params.morningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
+            eveningShiftStartHour: params.eveningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ?? 16,
+            eveningShiftEndHour: params.eveningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ?? 23,
             fatMin: params.fatMin ?? null,
             fatMax: params.fatMax ?? null,
             snfMin: params.snfMin ?? null,
@@ -406,55 +410,130 @@ export class DairyMeasurementConfigService {
         await tx.query(`UPDATE dairy_measurement_configs
        SET is_active = FALSE, updated_at = NOW()
        WHERE organization_id = $1 AND ${centerFilter} AND is_active = TRUE;`, scopeParams);
-        const ins = await tx.query(`INSERT INTO dairy_measurement_configs (
-         organization_id, center_id, version_number, is_active,
-         fat_enabled, fat_required, fat_used_for_rate,
-         snf_enabled, snf_required, snf_used_for_rate,
-         degree_enabled, degree_required, degree_used_for_rate,
-         degree_field_meaning, degree_unit, pricing_axes_mode,
-         morning_shift_start_hour, morning_shift_end_hour,
-         fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, updated_by
-       ) VALUES (
-         $1, $2, $3, TRUE,
-         $4, $5, $6,
-         $7, $8, $9,
-         $10, $11, $12,
-         $13, $14, $15,
-         $16, $17,
-         $18, $19, $20, $21, $22, $23, $24
-       )
-       RETURNING *;`, [
-            candidate.organizationId,
-            candidate.centerId || null,
-            nextVersion,
-            candidate.fatEnabled,
-            candidate.fatRequired,
-            candidate.fatUsedForRate,
-            candidate.snfEnabled,
-            candidate.snfRequired,
-            candidate.snfUsedForRate,
-            candidate.degreeEnabled,
-            candidate.degreeRequired,
-            candidate.degreeUsedForRate,
-            candidate.degreeFieldMeaning,
-            candidate.degreeUnit,
-            candidate.pricingAxesMode,
-            candidate.morningShiftStartHour,
-            candidate.morningShiftEndHour,
-            candidate.fatMin,
-            candidate.fatMax,
-            candidate.snfMin,
-            candidate.snfMax,
-            candidate.degreeMin,
-            candidate.degreeMax,
-            validUpdatedBy,
-        ]);
+        let ins;
+        try {
+            ins = await tx.query(`INSERT INTO dairy_measurement_configs (
+           organization_id, center_id, version_number, is_active,
+           fat_enabled, fat_required, fat_used_for_rate,
+           snf_enabled, snf_required, snf_used_for_rate,
+           degree_enabled, degree_required, degree_used_for_rate,
+           degree_field_meaning, degree_unit, pricing_axes_mode,
+           morning_shift_start_hour, morning_shift_end_hour,
+           evening_shift_start_hour, evening_shift_end_hour,
+           fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, updated_by
+         ) VALUES (
+           $1, $2, $3, TRUE,
+           $4, $5, $6,
+           $7, $8, $9,
+           $10, $11, $12,
+           $13, $14, $15,
+           $16, $17,
+           $18, $19,
+           $20, $21, $22, $23, $24, $25, $26
+         )
+         RETURNING *;`, [
+                candidate.organizationId,
+                candidate.centerId || null,
+                nextVersion,
+                candidate.fatEnabled,
+                candidate.fatRequired,
+                candidate.fatUsedForRate,
+                candidate.snfEnabled,
+                candidate.snfRequired,
+                candidate.snfUsedForRate,
+                candidate.degreeEnabled,
+                candidate.degreeRequired,
+                candidate.degreeUsedForRate,
+                candidate.degreeFieldMeaning,
+                candidate.degreeUnit,
+                candidate.pricingAxesMode,
+                candidate.morningShiftStartHour,
+                candidate.morningShiftEndHour,
+                candidate.eveningShiftStartHour ?? 16,
+                candidate.eveningShiftEndHour ?? 23,
+                candidate.fatMin,
+                candidate.fatMax,
+                candidate.snfMin,
+                candidate.snfMax,
+                candidate.degreeMin,
+                candidate.degreeMax,
+                validUpdatedBy,
+            ]);
+        }
+        catch (insertErr) {
+            if (insertErr?.code !== '42703') {
+                throw insertErr;
+            }
+            ins = await tx.query(`INSERT INTO dairy_measurement_configs (
+           organization_id, center_id, version_number, is_active,
+           fat_enabled, fat_required, fat_used_for_rate,
+           snf_enabled, snf_required, snf_used_for_rate,
+           degree_enabled, degree_required, degree_used_for_rate,
+           degree_field_meaning, degree_unit, pricing_axes_mode,
+           morning_shift_start_hour, morning_shift_end_hour,
+           fat_min, fat_max, snf_min, snf_max, degree_min, degree_max, updated_by
+         ) VALUES (
+           $1, $2, $3, TRUE,
+           $4, $5, $6,
+           $7, $8, $9,
+           $10, $11, $12,
+           $13, $14, $15,
+           $16, $17,
+           $18, $19, $20, $21, $22, $23, $24
+         )
+         RETURNING *;`, [
+                candidate.organizationId,
+                candidate.centerId || null,
+                nextVersion,
+                candidate.fatEnabled,
+                candidate.fatRequired,
+                candidate.fatUsedForRate,
+                candidate.snfEnabled,
+                candidate.snfRequired,
+                candidate.snfUsedForRate,
+                candidate.degreeEnabled,
+                candidate.degreeRequired,
+                candidate.degreeUsedForRate,
+                candidate.degreeFieldMeaning,
+                candidate.degreeUnit,
+                candidate.pricingAxesMode,
+                candidate.morningShiftStartHour,
+                candidate.morningShiftEndHour,
+                candidate.fatMin,
+                candidate.fatMax,
+                candidate.snfMin,
+                candidate.snfMax,
+                candidate.degreeMin,
+                candidate.degreeMax,
+                validUpdatedBy,
+            ]);
+        }
         if (options.isControlPlane && !candidate.centerId && !options.skipOrganizationUpdate) {
-            await tx.query(`UPDATE organizations
-         SET morning_shift_start_hour = $2,
-             morning_shift_end_hour = $3,
-             updated_at = NOW()
-         WHERE id = $1;`, [candidate.organizationId, candidate.morningShiftStartHour, candidate.morningShiftEndHour]);
+            try {
+                await tx.query(`UPDATE organizations
+           SET morning_shift_start_hour = $2,
+               morning_shift_end_hour = $3,
+               evening_shift_start_hour = $4,
+               evening_shift_end_hour = $5,
+               updated_at = NOW()
+           WHERE id = $1;`, [
+                    candidate.organizationId,
+                    candidate.morningShiftStartHour,
+                    candidate.morningShiftEndHour,
+                    candidate.eveningShiftStartHour ?? 16,
+                    candidate.eveningShiftEndHour ?? 23,
+                ]);
+            }
+            catch (orgUpdErr) {
+                if (orgUpdErr?.code !== '42703') {
+                    throw orgUpdErr;
+                }
+                await tx.query(`UPDATE organizations
+           SET morning_shift_start_hour = $2,
+               morning_shift_end_hour = $3,
+               updated_at = NOW()
+           WHERE id = $1;`, [candidate.organizationId, candidate.morningShiftStartHour, candidate.morningShiftEndHour]);
+            }
         }
         return mapRowToConfig(ins.rows[0], candidate.organizationId);
     }

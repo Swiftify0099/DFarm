@@ -28,10 +28,15 @@ export interface DairyMeasurementConfigDTO {
     pricingAxesMode: PricingAxesMode;
     /**
      * Configurable shift boundaries in dairy timezone (24h integer hour).
-     * Default: [4, 15) => Morning 04:00..14:59, Evening 15:00..03:59.
+     * Standard dairy schedule:
+     * - Morning: [5, 12) => 05:00..11:59:59 (closes at 12:00)
+     * - Evening: [16, 23) => 16:00..22:59:59 (closes at 23:00)
+     * Outside these windows (12:00..15:59 and 23:00..04:59) collection is closed.
      */
     morningShiftStartHour: number;
     morningShiftEndHour: number;
+    eveningShiftStartHour?: number;
+    eveningShiftEndHour?: number;
     fatMin?: number | null;
     fatMax?: number | null;
     snfMin?: number | null;
