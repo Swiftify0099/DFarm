@@ -148,6 +148,20 @@ CREATE TRIGGER trg_enforce_max_two_active_mobile_devices
 BEFORE INSERT OR UPDATE ON global_mobile_app_devices
 FOR EACH ROW EXECUTE FUNCTION enforce_max_two_active_mobile_devices();
 
+REVOKE ALL ON FUNCTION enforce_max_two_active_mobile_devices() FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON FUNCTION enforce_max_two_active_mobile_devices() FROM anon;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        REVOKE ALL ON FUNCTION enforce_max_two_active_mobile_devices() FROM authenticated;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        GRANT EXECUTE ON FUNCTION enforce_max_two_active_mobile_devices() TO service_role;
+    END IF;
+END $$;
+
 -- 4. Mobile Device Token Session Registry (Enables instant JTI revocation on device removal)
 CREATE TABLE IF NOT EXISTS global_mobile_app_sessions (
     jti UUID PRIMARY KEY,
@@ -272,7 +286,9 @@ BEGIN
     END IF;
 END $$;
 
--- Row-Level Security: Deny direct anon/authenticated PostgREST access (backend service role only)
+-- Row-Level Security & Least-Privilege Grants:
+-- Revoke all direct PUBLIC/anon/authenticated privileges (including TRUNCATE/REFERENCES/TRIGGER)
+-- and deny non-service RLS access (backend service_role CRUD only).
 ALTER TABLE unified_otp_challenges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE global_mobile_app_identities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE global_mobile_app_devices ENABLE ROW LEVEL SECURITY;
@@ -284,6 +300,9 @@ ALTER TABLE staff_invitations ENABLE ROW LEVEL SECURITY;
 DO $$
 DECLARE
     v_tbl TEXT;
+    v_has_anon BOOLEAN := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon');
+    v_has_auth BOOLEAN := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated');
+    v_has_service BOOLEAN := EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role');
 BEGIN
     FOREACH v_tbl IN ARRAY ARRAY[
         'unified_otp_challenges',
@@ -295,12 +314,38 @@ BEGIN
         'staff_invitations'
     ]
     LOOP
+        EXECUTE format('REVOKE ALL ON TABLE %I FROM PUBLIC;', v_tbl);
+        IF v_has_anon THEN
+            EXECUTE format('REVOKE ALL ON TABLE %I FROM anon;', v_tbl);
+        END IF;
+        IF v_has_auth THEN
+            EXECUTE format('REVOKE ALL ON TABLE %I FROM authenticated;', v_tbl);
+        END IF;
+        IF v_has_service THEN
+            EXECUTE format('REVOKE ALL ON TABLE %I FROM service_role;', v_tbl);
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I TO service_role;', v_tbl);
+        END IF;
+
         IF NOT EXISTS (
             SELECT 1 FROM pg_policies
-            WHERE tablename = v_tbl AND policyname = 'deny_all_non_service'
+            WHERE schemaname = current_schema()
+              AND tablename = v_tbl
+              AND policyname = 'deny_all_non_service'
         ) THEN
             EXECUTE format(
-                'CREATE POLICY deny_all_non_service ON %I FOR ALL TO PUBLIC USING (false);',
+                'CREATE POLICY deny_all_non_service ON %I FOR ALL TO PUBLIC USING (false) WITH CHECK (false);',
+                v_tbl
+            );
+        END IF;
+
+        IF v_has_service AND NOT EXISTS (
+            SELECT 1 FROM pg_policies
+            WHERE schemaname = current_schema()
+              AND tablename = v_tbl
+              AND policyname = 'service_role_full_access'
+        ) THEN
+            EXECUTE format(
+                'CREATE POLICY service_role_full_access ON %I FOR ALL TO service_role USING (true) WITH CHECK (true);',
                 v_tbl
             );
         END IF;

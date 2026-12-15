@@ -46,16 +46,15 @@ async function seedPendingOrBlockedFarmer(tenant, { phone, membershipStatus, cus
 
   await tenant.controlDb.query(
     `INSERT INTO customer_dairy_memberships (
-       id, global_customer_id, organization_id, tenant_customer_id, farmer_code, customer_name,
+       id, global_customer_id, organization_id, tenant_customer_id, farmer_code,
        membership_status, dairy_name, dairy_code, center_id, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW());`,
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW());`,
     [
       crypto.randomUUID(),
       resolvedGlobalId,
       tenant.orgId,
       customerId,
       `F-${Math.floor(1000 + Math.random() * 8999)}`,
-      fullName,
       membershipStatus,
       tenant.dairyName,
       tenant.dairyCode,
@@ -91,16 +90,15 @@ async function seedMembershipForExistingGlobalFarmer(tenant, globalId, phone, { 
 
   await tenant.controlDb.query(
     `INSERT INTO customer_dairy_memberships (
-       id, global_customer_id, organization_id, tenant_customer_id, farmer_code, customer_name,
+       id, global_customer_id, organization_id, tenant_customer_id, farmer_code,
        membership_status, dairy_name, dairy_code, center_id, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW());`,
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW(), NOW());`,
     [
       crypto.randomUUID(),
       globalId,
       tenant.orgId,
       customerId,
       farmerCode,
-      fullName,
       status,
       tenant.dairyName,
       tenant.dairyCode,

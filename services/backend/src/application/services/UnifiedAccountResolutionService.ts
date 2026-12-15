@@ -236,7 +236,7 @@ export class UnifiedAccountResolutionService {
     const membershipRowsRes = await db.query(
       `SELECT
          m.id, m.global_customer_id, m.organization_id, m.tenant_customer_id,
-         m.farmer_code, m.customer_name, m.membership_status,
+         m.farmer_code, m.membership_status,
          m.dairy_name, m.dairy_code, m.dairy_address, m.center_id, m.center_name,
          o.name AS org_name, o.code AS org_code, o.status AS org_status, o.address_line1 AS org_address,
          dc.code AS resolved_center_code, dc.name AS resolved_center_name
@@ -289,17 +289,16 @@ export class UnifiedAccountResolutionService {
         await db.query(
           `INSERT INTO customer_dairy_memberships (
              id, global_customer_id, organization_id, tenant_customer_id,
-             farmer_code, customer_name, membership_status,
+             farmer_code, membership_status,
              dairy_name, dairy_code, dairy_address, center_id, center_name
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-           ON CONFLICT (global_customer_id, organization_id) DO NOTHING;`,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (organization_id, global_customer_id) DO NOTHING;`,
           [
             memId,
             globalCustomerId,
             legacyCustomer.organizationId,
             legacyCustomer.id,
             legacyCustomer.farmerCode || null,
-            legacyCustomer.fullName,
             memStatus,
             orgRow?.name || null,
             orgRow?.code || null,
@@ -332,6 +331,45 @@ export class UnifiedAccountResolutionService {
       }
     }
 
+    // Resolve authoritative customer full_name from active mapped tenant DBs (migration 037 stores PII in tenant DB)
+    const tenantCustomerNameMap = new Map<string, string>();
+    const byOrgCustomerIds = new Map<string, string[]>();
+    for (const m of membershipRows) {
+      if (m.customer_name) {
+        tenantCustomerNameMap.set(`${m.organization_id}:${m.tenant_customer_id}`, String(m.customer_name));
+        continue;
+      }
+      if (!m.organization_id || !m.tenant_customer_id) continue;
+      const orgIdKey = String(m.organization_id);
+      const list = byOrgCustomerIds.get(orgIdKey) || [];
+      list.push(String(m.tenant_customer_id));
+      byOrgCustomerIds.set(orgIdKey, list);
+    }
+    for (const [orgIdKey, custIds] of byOrgCustomerIds.entries()) {
+      const mapping = tenantDbManager.getTenantMapping(orgIdKey);
+      if (!mapping || mapping.provisioningStatus !== 'ACTIVE') continue;
+      try {
+        const tenantDb = await tenantDbManager.getStrictTenantDb(orgIdKey);
+        const uniqueIds = [...new Set(custIds)];
+        const placeholders = uniqueIds.map((_, idx) => `$${idx + 2}`).join(', ');
+        const custRes = await tenantDb.query<{ id: string; full_name: string | null }>(
+          `SELECT id, full_name
+           FROM customers
+           WHERE organization_id = $1
+             AND id IN (${placeholders})
+             AND is_deleted = FALSE;`,
+          [orgIdKey, ...uniqueIds]
+        );
+        for (const cRow of custRes.rows) {
+          if (cRow.full_name) {
+            tenantCustomerNameMap.set(`${orgIdKey}:${cRow.id}`, cRow.full_name);
+          }
+        }
+      } catch {
+        // Leave customerName null if tenant DB is currently unmapped/unavailable
+      }
+    }
+
     const approvedFarmerContexts: UnifiedAccountContextDTO[] = [];
     const pendingFarmerContexts: UnifiedAccountContextDTO[] = [];
     const blockedFarmerContexts: UnifiedAccountContextDTO[] = [];
@@ -350,6 +388,8 @@ export class UnifiedAccountResolutionService {
       const dairyCode = m.org_code || m.dairy_code || null;
       const dairyAddress = m.org_address || m.dairy_address || null;
       const centerName = m.resolved_center_name || m.center_name || null;
+      const resolvedCustomerName =
+        tenantCustomerNameMap.get(`${m.organization_id}:${m.tenant_customer_id}`) ?? null;
 
       serializedMemberships.push({
         id: String(m.id),
@@ -358,7 +398,7 @@ export class UnifiedAccountResolutionService {
         dairyId: String(m.organization_id),
         tenantCustomerId: String(m.tenant_customer_id),
         farmerCode: m.farmer_code || null,
-        customerName: m.customer_name || null,
+        customerName: resolvedCustomerName,
         membershipStatus: memStatus,
         dairyName,
         dairyCode,
@@ -376,7 +416,7 @@ export class UnifiedAccountResolutionService {
         contextType: 'FARMER',
         actorType: 'CUSTOMER',
         role: 'FARMER_CUSTOMER',
-        displayName: String(m.customer_name || m.farmer_code || 'Farmer'),
+        displayName: String(resolvedCustomerName || m.farmer_code || 'Farmer'),
         organizationId: String(m.organization_id),
         dairyName,
         dairyCode: dairyCode ? String(dairyCode) : null,
