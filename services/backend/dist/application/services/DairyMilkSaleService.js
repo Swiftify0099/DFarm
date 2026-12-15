@@ -59,7 +59,7 @@ function mapDairySaleRow(row, orgId) {
 export class DairyMilkSaleService {
     async getActiveSalesRates(organizationId, centerId) {
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-        const categories = ['COW', 'BUFFALO'];
+        const categories = ['COW', 'BUFFALO', 'MIXED'];
         const resolved = [];
         for (const cat of categories) {
             if (centerId) {
@@ -322,8 +322,8 @@ export class DairyMilkSaleService {
             // Balanced DEBIT + CREDIT lines in dairy_sales_ledger_entries
             const debitAccountType = card.linked_customer_id ? 'CUSTOMER_PAYABLE' : 'DAIRY_DEBIT_RECEIVABLE';
             const debitAccountId = card.linked_customer_id || card.id;
-            await tx.query(`INSERT INTO dairy_sales_ledger_entries (journal_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, $3, 'DEBIT', $4), ($1, $5, 'MILK_SALES_REVENUE', 'CREDIT', $4);`, [journalId, debitAccountId, debitAccountType, totalAmount, effectiveCenterId]);
+            await tx.query(`INSERT INTO dairy_sales_ledger_entries (organization_id, journal_id, account_id, account_type, entry_type, amount)
+         VALUES ($1, $2, $3, $4, 'DEBIT', $5), ($1, $2, $6, 'MILK_SALES_REVENUE', 'CREDIT', $5);`, [orgId, journalId, debitAccountId, debitAccountType, totalAmount, effectiveCenterId]);
             // If card is explicitly linked to a registered customer account, post DEBIT entry on their customer ledger
             if (card.linked_customer_id) {
                 let ledgerActorId = validOpId;

@@ -3,7 +3,7 @@
   "name": "dfarm-dairy-admin",
   "compatibility_date": "2024-11-01",
   "build": {
-    "command": "npm run build"
+    "command": "node -e \"const fs=require('fs'),cp=require('child_process');const cwd=fs.existsSync('apps/dfarm-dairy-admin/package.json')?'.':'../..';cp.execSync('node scripts/build-dairy-admin.mjs',{cwd,stdio:'inherit'})\""
   },
   "assets": {
     "directory": "./dist",

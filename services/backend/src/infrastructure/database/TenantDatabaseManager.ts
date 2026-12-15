@@ -1868,6 +1868,8 @@ export class TenantDatabaseManager {
       '064_annual_bonus_and_incentives.sql',
       '065_dairy_support_helpdesk_and_bill_reversals.sql',
       '066_advances_sp_sync_and_bill_reversal_hardening.sql',
+      '067_advances_security_rpc_lockdown.sql',
+      '068_retail_milk_sales_and_bulk_dispatch.sql',
     ];
 
     const possibleDirs = [

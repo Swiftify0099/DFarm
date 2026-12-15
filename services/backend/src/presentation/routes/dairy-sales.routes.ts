@@ -5,19 +5,28 @@ import {
   BulkBuyerType,
 } from '@dfarm/shared-types';
 import {
+  BulkBuyerDeactivateSchema,
+  BulkBuyerRateAgreementSchema,
+  BulkDispatchCancelSchema,
   BulkDispatchCreateSchema,
   BulkDispatchReceiveSchema,
+  BulkDispatchSettlementReverseSchema,
   BulkDispatchSettlementSchema,
   BulkMilkBuyerSchema,
+  BulkMilkBuyerUpdateSchema,
   DairyMilkSaleCreateSchema,
   DairySalesRateConfigSchema,
+  RetailMilkSaleCancelSchema,
+  RetailMilkSaleCorrectSchema,
   RetailMilkSaleCreateSchema,
+  RetailMilkSalePaymentSchema,
   RetailMilkSaleReturnSchema,
   SnfFormulaConfigSchema,
 } from '@dfarm/shared-validation';
 import { dairyMilkSaleService } from '../../application/services/DairyMilkSaleService.js';
 import { snfFormulaService } from '../../application/services/SnfFormulaService.js';
-import { retailAndBulkMilkSalesService } from '../../application/services/RetailAndBulkMilkSalesService.js';
+import { retailAndBulkMilkSalesService, SalesActorContext } from '../../application/services/RetailAndBulkMilkSalesService.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 
 export const dairySalesRoutes = Router();
 
@@ -343,31 +352,95 @@ dairySalesRoutes.get(
 );
 
 function resolveSalesOrgId(req: Request, res: Response): string | undefined {
+  const actorRole = String(req.user?.role || '').trim().toUpperCase();
+  const actorUserRole = String((req.user as any)?.userRole || '').trim().toUpperCase();
+  const actorType = String((req.user as any)?.actorType || '').trim().toUpperCase();
+  if (
+    actorRole === 'SUPER_ADMIN' ||
+    actorRole === 'PLATFORM_OPERATOR' ||
+    actorUserRole === 'SUPER_ADMIN' ||
+    actorUserRole === 'PLATFORM_OPERATOR' ||
+    actorRole === 'FARMER_CUSTOMER' ||
+    actorUserRole === 'FARMER_CUSTOMER' ||
+    actorType === 'CUSTOMER'
+  ) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'CROSS_TENANT_ACCESS_DENIED',
+        message: 'Platform or customer roles cannot access dairy operational sales.',
+      },
+    });
+    return undefined;
+  }
+
   const requestedOrg =
     (req.headers['x-dairy-tenant-id'] as string) ||
     (req.headers['x-dairy-id'] as string) ||
     (req.query['organizationId'] as string) ||
     (req.body?.organizationId as string);
-  if (
-    requestedOrg &&
-    req.user?.organizationId &&
-    requestedOrg !== req.user.organizationId &&
-    req.user?.role !== 'SUPER_ADMIN'
-  ) {
-    res.status(403).json({ success: false, error: 'Cross-dairy sales access blocked.' });
+  if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'CROSS_TENANT_ACCESS_DENIED',
+        message: 'Cross-dairy sales access blocked.',
+      },
+    });
     return undefined;
   }
-  const orgId =
-    req.user?.role === 'SUPER_ADMIN'
-      ? requestedOrg || req.user?.organizationId
-      : req.user?.organizationId;
+  const orgId = req.user?.organizationId;
   if (!orgId) {
-    res.status(400).json({ success: false, error: 'organizationId is required.' });
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_SALE',
+        message: 'organizationId is required.',
+      },
+    });
+    return undefined;
+  }
+  if (tenantDbManager.isPlatformFederationDairy(orgId)) {
+    res.status(403).json({
+      success: false,
+      error: {
+        code: 'CROSS_TENANT_ACCESS_DENIED',
+        message: 'Operational sales are isolated to tenant dairy databases.',
+      },
+    });
     return undefined;
   }
   return orgId;
 }
 
+function buildSalesActor(req: Request): SalesActorContext {
+  return {
+    userId: String(req.user?.userId || ''),
+    role: req.user?.role ?? null,
+    userRole: (req.user as any)?.userRole ?? null,
+    actorType: (req.user as any)?.actorType ?? null,
+    centerId: req.user?.centerId ?? null,
+    centerIds: (req.user as any)?.centerIds ?? undefined,
+  };
+}
+
+function sendValidationError(
+  res: Response,
+  code: 'INVALID_SALE' | 'INVALID_DISPATCH',
+  issues: Array<{ path: (string | number)[]; message: string }>
+) {
+  res.status(400).json({
+    success: false,
+    error: {
+      code,
+      message: issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; '),
+    },
+  });
+}
+
+// ==============================================================================
+// 4. Retail Milk Sales Routes (/api/v1/sales/retail*)
+// ==============================================================================
 dairySalesRoutes.get(
   '/retail',
   authenticate,
@@ -379,11 +452,75 @@ dairySalesRoutes.get(
       const sales = await retailAndBulkMilkSalesService.listRetailSales(organizationId, {
         centerId: req.query['centerId'] as string | undefined,
         businessDate: req.query['date'] as string | undefined,
+        fromDate: req.query['fromDate'] as string | undefined,
+        toDate: req.query['toDate'] as string | undefined,
         paymentMode: req.query['paymentMode'] as string | undefined,
+        paymentStatus: req.query['paymentStatus'] as string | undefined,
+        status: req.query['status'] as string | undefined,
         customerId: req.query['customerId'] as string | undefined,
+        walkInOnly: req.query['walkInOnly'] === 'true',
         limit: req.query['limit'] ? Number(req.query['limit']) : 100,
       });
       res.json({ success: true, count: sales.length, data: sales });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/retail/summary',
+  authenticate,
+  requirePermission('sales:retail', 'sales:read', 'reports:dairy_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const summary = await retailAndBulkMilkSalesService.getRetailDailySummary(organizationId, {
+        centerId: req.query['centerId'] as string | undefined,
+        businessDate: req.query['date'] as string | undefined,
+        fromDate: req.query['fromDate'] as string | undefined,
+        toDate: req.query['toDate'] as string | undefined,
+      });
+      res.json({ success: true, data: summary });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/retail/outstanding/:customerId',
+  authenticate,
+  requirePermission('sales:retail', 'sales:read', 'billing:read', 'reports:dairy_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const data = await retailAndBulkMilkSalesService.getCustomerRetailOutstanding(
+        organizationId,
+        String(req.params['customerId'])
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/retail/:saleId',
+  authenticate,
+  requirePermission('sales:retail', 'sales:read', 'reports:dairy_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const detail = await retailAndBulkMilkSalesService.getRetailSaleDetail(
+        organizationId,
+        String(req.params['saleId'])
+      );
+      res.json({ success: true, data: detail });
     } catch (err) {
       next(err);
     }
@@ -400,15 +537,12 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = RetailMilkSaleCreateSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_SALE', parsed.error.issues);
         return;
       }
       const outcome = await retailAndBulkMilkSalesService.createRetailSale(
         organizationId,
-        { userId: req.user.userId, centerId: req.user.centerId },
+        buildSalesActor(req),
         parsed.data
       );
       res.status(outcome.isReplay ? 200 : 201).json({
@@ -422,6 +556,46 @@ dairySalesRoutes.post(
   }
 );
 
+const handleRetailPayment = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const organizationId = resolveSalesOrgId(req, res);
+    if (!organizationId || !req.user?.userId) return;
+    const parsed = RetailMilkSalePaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, 'INVALID_SALE', parsed.error.issues);
+      return;
+    }
+    const outcome = await retailAndBulkMilkSalesService.recordRetailSalePayment(
+      organizationId,
+      String(req.params['saleId']),
+      buildSalesActor(req),
+      parsed.data
+    );
+    res.status(outcome.isReplay ? 200 : 201).json({
+      success: true,
+      isIdempotentReplay: outcome.isReplay,
+      data: outcome.sale,
+      payment: outcome.payment,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+dairySalesRoutes.post(
+  '/retail/:saleId/payments',
+  authenticate,
+  requirePermission('sales:retail', 'billing:manage', 'accounts:cashbook_manage'),
+  handleRetailPayment
+);
+
+dairySalesRoutes.post(
+  '/retail/:saleId/pay',
+  authenticate,
+  requirePermission('sales:retail', 'billing:manage', 'accounts:cashbook_manage'),
+  handleRetailPayment
+);
+
 dairySalesRoutes.post(
   '/retail/:saleId/return',
   authenticate,
@@ -432,16 +606,13 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = RetailMilkSaleReturnSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_SALE', parsed.error.issues);
         return;
       }
       const outcome = await retailAndBulkMilkSalesService.returnRetailSale(
         organizationId,
         String(req.params['saleId']),
-        { userId: req.user.userId },
+        buildSalesActor(req),
         parsed.data
       );
       res.json({
@@ -456,6 +627,70 @@ dairySalesRoutes.post(
   }
 );
 
+dairySalesRoutes.post(
+  '/retail/:saleId/cancel',
+  authenticate,
+  requirePermission('sales:return', 'sales:retail', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = RetailMilkSaleCancelSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_SALE', parsed.error.issues);
+        return;
+      }
+      const outcome = await retailAndBulkMilkSalesService.cancelRetailSale(
+        organizationId,
+        String(req.params['saleId']),
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.json({
+        success: true,
+        isIdempotentReplay: outcome.isReplay,
+        data: outcome.sale,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/retail/:saleId/correct',
+  authenticate,
+  requirePermission('sales:return', 'sales:retail', 'billing:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = RetailMilkSaleCorrectSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_SALE', parsed.error.issues);
+        return;
+      }
+      const outcome = await retailAndBulkMilkSalesService.correctRetailSale(
+        organizationId,
+        String(req.params['saleId']),
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.json({
+        success: true,
+        isIdempotentReplay: outcome.isReplay,
+        cancelledSale: outcome.cancelledSale,
+        replacementSale: outcome.replacementSale,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==============================================================================
+// 5. Bulk Buyers Routes (/api/v1/sales/bulk-buyers*)
+// ==============================================================================
 dairySalesRoutes.get(
   '/bulk-buyers',
   authenticate,
@@ -464,8 +699,92 @@ dairySalesRoutes.get(
     try {
       const organizationId = resolveSalesOrgId(req, res);
       if (!organizationId) return;
-      const buyers = await retailAndBulkMilkSalesService.listBulkBuyers(organizationId);
+      const includeInactive = req.query['includeInactive'] !== 'false';
+      const buyers = await retailAndBulkMilkSalesService.listBulkBuyers(organizationId, { includeInactive });
       res.json({ success: true, count: buyers.length, data: buyers });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/bulk-buyers/:buyerId',
+  authenticate,
+  requirePermission('dispatch:read', 'dispatch:manage', 'sales:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const buyer = await retailAndBulkMilkSalesService.getBulkBuyerDetail(
+        organizationId,
+        String(req.params['buyerId'])
+      );
+      res.json({ success: true, data: buyer });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/bulk-buyers/:buyerId/ledger',
+  authenticate,
+  requirePermission('dispatch:read', 'dispatch:manage', 'sales:read', 'reports:dairy_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const ledger = await retailAndBulkMilkSalesService.getBulkBuyerLedger(
+        organizationId,
+        String(req.params['buyerId'])
+      );
+      res.json({ success: true, data: ledger });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/bulk-buyers/:buyerId/rates',
+  authenticate,
+  requirePermission('dispatch:read', 'dispatch:manage', 'sales:read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const rates = await retailAndBulkMilkSalesService.listBulkBuyerRateAgreements(
+        organizationId,
+        String(req.params['buyerId'])
+      );
+      res.json({ success: true, count: rates.length, data: rates });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/bulk-buyers/:buyerId/rates',
+  authenticate,
+  requirePermission('dispatch:manage', 'settings:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = BulkBuyerRateAgreementSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
+        return;
+      }
+      const created = await retailAndBulkMilkSalesService.addBulkBuyerRateAgreement(
+        organizationId,
+        String(req.params['buyerId']),
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.status(201).json({ success: true, data: created });
     } catch (err) {
       next(err);
     }
@@ -482,15 +801,12 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = BulkMilkBuyerSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
         return;
       }
       const created = await retailAndBulkMilkSalesService.createBulkBuyer(
         organizationId,
-        req.user.userId,
+        buildSalesActor(req),
         {
           ...parsed.data,
           buyerType: parsed.data.buyerType as BulkBuyerType,
@@ -503,6 +819,64 @@ dairySalesRoutes.post(
   }
 );
 
+dairySalesRoutes.patch(
+  '/bulk-buyers/:buyerId',
+  authenticate,
+  requirePermission('dispatch:manage', 'settings:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = BulkMilkBuyerUpdateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
+        return;
+      }
+      const updated = await retailAndBulkMilkSalesService.updateBulkBuyer(
+        organizationId,
+        String(req.params['buyerId']),
+        buildSalesActor(req),
+        {
+          ...parsed.data,
+          buyerType: parsed.data.buyerType as BulkBuyerType | undefined,
+        }
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/bulk-buyers/:buyerId/deactivate',
+  authenticate,
+  requirePermission('dispatch:manage', 'settings:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = BulkBuyerDeactivateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
+        return;
+      }
+      const updated = await retailAndBulkMilkSalesService.deactivateBulkBuyer(
+        organizationId,
+        String(req.params['buyerId']),
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ==============================================================================
+// 6. Bulk Milk Dispatch & Settlement Routes (/api/v1/sales/bulk-dispatch*)
+// ==============================================================================
 dairySalesRoutes.get(
   '/bulk-dispatch',
   authenticate,
@@ -513,12 +887,34 @@ dairySalesRoutes.get(
       if (!organizationId) return;
       const list = await retailAndBulkMilkSalesService.listBulkDispatches(organizationId, {
         buyerId: req.query['buyerId'] as string | undefined,
+        centerId: req.query['centerId'] as string | undefined,
         status: req.query['status'] as string | undefined,
         fromDate: req.query['fromDate'] as string | undefined,
         toDate: req.query['toDate'] as string | undefined,
         limit: req.query['limit'] ? Number(req.query['limit']) : 100,
       });
       res.json({ success: true, count: list.length, data: list });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.get(
+  '/bulk-dispatch/summary',
+  authenticate,
+  requirePermission('dispatch:read', 'dispatch:manage', 'sales:read', 'reports:dairy_read'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId) return;
+      const summary = await retailAndBulkMilkSalesService.getBulkDispatchSummary(organizationId, {
+        buyerId: req.query['buyerId'] as string | undefined,
+        centerId: req.query['centerId'] as string | undefined,
+        fromDate: req.query['fromDate'] as string | undefined,
+        toDate: req.query['toDate'] as string | undefined,
+      });
+      res.json({ success: true, data: summary });
     } catch (err) {
       next(err);
     }
@@ -554,15 +950,12 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = BulkDispatchCreateSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
         return;
       }
       const outcome = await retailAndBulkMilkSalesService.createBulkDispatch(
         organizationId,
-        { userId: req.user.userId, centerId: req.user.centerId },
+        buildSalesActor(req),
         parsed.data
       );
       res.status(outcome.isReplay ? 200 : 201).json({
@@ -570,6 +963,26 @@ dairySalesRoutes.post(
         isIdempotentReplay: outcome.isReplay,
         data: outcome.dispatch,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/bulk-dispatch/:dispatchId/dispatch',
+  authenticate,
+  requirePermission('dispatch:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const updated = await retailAndBulkMilkSalesService.issueBulkDispatch(
+        organizationId,
+        String(req.params['dispatchId']),
+        buildSalesActor(req)
+      );
+      res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
     }
@@ -586,16 +999,13 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = BulkDispatchReceiveSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
         return;
       }
       const updated = await retailAndBulkMilkSalesService.recordBulkDispatchAcceptance(
         organizationId,
         String(req.params['dispatchId']),
-        req.user.userId,
+        buildSalesActor(req),
         parsed.data
       );
       res.json({ success: true, data: updated });
@@ -615,16 +1025,75 @@ dairySalesRoutes.post(
       if (!organizationId || !req.user?.userId) return;
       const parsed = BulkDispatchSettlementSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({
-          success: false,
-          error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
-        });
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
         return;
       }
       const outcome = await retailAndBulkMilkSalesService.settleBulkDispatch(
         organizationId,
         String(req.params['dispatchId']),
-        req.user.userId,
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.json({
+        success: true,
+        isIdempotentReplay: outcome.isReplay,
+        data: outcome.dispatch,
+        settlement: outcome.settlement,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/bulk-dispatch/:dispatchId/cancel',
+  authenticate,
+  requirePermission('dispatch:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = BulkDispatchCancelSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
+        return;
+      }
+      const outcome = await retailAndBulkMilkSalesService.cancelBulkDispatch(
+        organizationId,
+        String(req.params['dispatchId']),
+        buildSalesActor(req),
+        parsed.data
+      );
+      res.json({
+        success: true,
+        isIdempotentReplay: outcome.isReplay,
+        data: outcome.dispatch,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dairySalesRoutes.post(
+  '/bulk-dispatch/:dispatchId/settlements/:settlementId/reverse',
+  authenticate,
+  requirePermission('dispatch:settle', 'dispatch:manage', 'accounts:cashbook_manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const organizationId = resolveSalesOrgId(req, res);
+      if (!organizationId || !req.user?.userId) return;
+      const parsed = BulkDispatchSettlementReverseSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, 'INVALID_DISPATCH', parsed.error.issues);
+        return;
+      }
+      const outcome = await retailAndBulkMilkSalesService.reverseBulkDispatchSettlement(
+        organizationId,
+        String(req.params['dispatchId']),
+        String(req.params['settlementId']),
+        buildSalesActor(req),
         parsed.data
       );
       res.json({

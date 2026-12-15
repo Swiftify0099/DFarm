@@ -63,9 +63,72 @@ export interface AdvanceRecoveryRecordDTO {
     reversalLedgerTransactionId?: string | null;
     reversalCashLedgerEntryId?: string | null;
 }
+export interface RetailMilkSaleItemDTO {
+    id: string;
+    saleId: string;
+    lineNumber: number;
+    milkCategory: MilkCategory | 'MIXED';
+    quantityLiters: number;
+    returnedQuantityLiters: number;
+    ratePerLiter: number;
+    lineGrossAmount: number;
+    lineDiscountAmount: number;
+    lineNetAmount: number;
+    fatPercentage?: number | null;
+    snfPercentage?: number | null;
+    clrDensity?: number | null;
+    notes?: string | null;
+    createdAt: string;
+}
+export interface RetailMilkSalePaymentDTO {
+    id: string;
+    saleId: string;
+    receiptNumber?: string | null;
+    paymentMode: Exclude<RetailMilkPaymentMode, RetailMilkPaymentMode.CREDIT_LEDGER | RetailMilkPaymentMode.MIXED>;
+    amount: number;
+    paymentReference?: string | null;
+    paymentDate: string;
+    status: 'POSTED' | 'REVERSED';
+    reversedPaymentId?: string | null;
+    cashLedgerEntryId?: string | null;
+    ledgerTransactionId?: string | null;
+    reversalReason?: string | null;
+    idempotencyKey?: string | null;
+    createdBy?: string | null;
+    createdAt: string;
+}
+export interface RetailMilkSaleReturnDTO {
+    id: string;
+    saleId: string;
+    returnNumber?: string | null;
+    returnedQuantityLiters: number;
+    refundAmount: number;
+    refundMode: 'CASH' | 'ONLINE' | 'UPI' | 'BANK_TRANSFER' | 'CHEQUE' | 'LEDGER_CREDIT';
+    reason: string;
+    status: 'POSTED' | 'REVERSED';
+    cashLedgerEntryId?: string | null;
+    ledgerTransactionId?: string | null;
+    idempotencyKey?: string | null;
+    createdBy?: string | null;
+    createdAt: string;
+}
+export interface RetailCustomerOutstandingDTO {
+    customerId: string;
+    customerName: string;
+    farmerCode?: string | null;
+    phoneNumber?: string | null;
+    totalCreditSalesAmount: number;
+    totalPaidAmount: number;
+    totalReturnedCreditAmount: number;
+    totalCancelledAmount: number;
+    outstandingReceivableAmount: number;
+    openCreditSalesCount: number;
+}
 export interface RetailMilkSaleDTO {
     id: string;
     saleCode: string;
+    invoiceNumber?: string | null;
+    receiptNumber?: string | null;
     organizationId: string;
     centerId: string;
     centerName?: string | null;
@@ -73,7 +136,7 @@ export interface RetailMilkSaleDTO {
     customerId?: string | null;
     buyerName: string;
     buyerPhone?: string | null;
-    milkCategory: MilkCategory;
+    milkCategory: MilkCategory | 'MIXED';
     quantityLiters: number;
     returnedQuantityLiters: number;
     fatPercentage?: number | null;
@@ -81,8 +144,11 @@ export interface RetailMilkSaleDTO {
     clrDensity?: number | null;
     ratePerLiter: number;
     grossAmount: number;
+    discountAmount?: number;
     returnedAmount: number;
     netAmount: number;
+    paidAmount?: number;
+    outstandingAmount?: number;
     paymentMode: RetailMilkPaymentMode;
     paymentStatus: 'PAID' | 'CREDIT_DUE' | 'PARTIALLY_PAID' | 'RETURNED' | 'VOIDED';
     paymentReference?: string | null;
@@ -91,7 +157,27 @@ export interface RetailMilkSaleDTO {
     ledgerTransactionId?: string | null;
     cashLedgerEntryId?: string | null;
     status: 'COMPLETED' | 'PARTIALLY_RETURNED' | 'RETURNED' | 'CANCELLED';
+    cancelledAt?: string | null;
+    cancellationReason?: string | null;
+    correctedFromSaleId?: string | null;
     notes?: string | null;
+    items?: RetailMilkSaleItemDTO[];
+    payments?: RetailMilkSalePaymentDTO[];
+    returns?: RetailMilkSaleReturnDTO[];
+    createdBy?: string | null;
+    createdAt: string;
+}
+export interface BulkMilkBuyerRateAgreementDTO {
+    id: string;
+    organizationId: string;
+    buyerId: string;
+    milkCategory: MilkCategory | 'MIXED';
+    agreedRatePerLiter: number;
+    effectiveFrom: string;
+    effectiveTo?: string | null;
+    agreementReference?: string | null;
+    notes?: string | null;
+    isActive: boolean;
     createdBy?: string | null;
     createdAt: string;
 }
@@ -108,8 +194,64 @@ export interface BulkMilkBuyerDTO {
     gstNumber?: string | null;
     defaultCowRate?: number | null;
     defaultBuffaloRate?: number | null;
+    defaultMixedRate?: number | null;
+    creditLimitAmount?: number | null;
+    paymentTermsDays?: number | null;
     isActive: boolean;
+    deactivatedAt?: string | null;
+    deactivationReason?: string | null;
+    outstandingReceivableAmount?: number;
+    totalDispatchesCount?: number;
+    totalDispatchedLiters?: number;
+    totalAcceptedLiters?: number;
+    totalNetReceivableAmount?: number;
+    totalSettledAmount?: number;
+    rateAgreements?: BulkMilkBuyerRateAgreementDTO[];
     createdAt: string;
+    updatedAt?: string;
+}
+export interface BulkDispatchSettlementDTO {
+    id: string;
+    dispatchId: string;
+    receiptNumber?: string | null;
+    paymentDate: string;
+    amount: number;
+    paymentMode: Exclude<RetailMilkPaymentMode, RetailMilkPaymentMode.CREDIT_LEDGER | RetailMilkPaymentMode.MIXED>;
+    paymentReference?: string | null;
+    notes?: string | null;
+    status: 'POSTED' | 'REVERSED';
+    reversedSettlementId?: string | null;
+    reversalReason?: string | null;
+    reversedAt?: string | null;
+    reversedBy?: string | null;
+    cashLedgerEntryId?: string | null;
+    idempotencyKey?: string | null;
+    createdBy?: string | null;
+    createdAt: string;
+}
+export interface BulkDispatchStatusHistoryDTO {
+    id: string;
+    dispatchId: string;
+    fromStatus?: BulkDispatchStatus | null;
+    toStatus: BulkDispatchStatus;
+    reason?: string | null;
+    changedBy?: string | null;
+    createdAt: string;
+}
+export interface BulkBuyerLedgerDTO {
+    buyer: BulkMilkBuyerDTO;
+    summary: {
+        totalDispatches: number;
+        totalDispatchedLiters: number;
+        totalAcceptedLiters: number;
+        totalRejectedLiters: number;
+        totalShortageLiters: number;
+        totalNetReceivableAmount: number;
+        totalSettledAmount: number;
+        outstandingReceivableAmount: number;
+    };
+    dispatches: BulkMilkDispatchDTO[];
+    settlements: BulkDispatchSettlementDTO[];
 }
 export interface BulkMilkDispatchDTO {
     id: string;
@@ -131,7 +273,12 @@ export interface BulkMilkDispatchDTO {
     fatPercentage?: number | null;
     snfPercentage?: number | null;
     clrDensity?: number | null;
+    acceptedFatPercentage?: number | null;
+    acceptedSnfPercentage?: number | null;
+    acceptedClrDensity?: number | null;
     ratePerLiter: number;
+    dispatchRateMode?: 'BUYER_AGREEMENT' | 'BUYER_DEFAULT' | 'MANUAL';
+    agreementId?: string | null;
     grossDispatchValue: number;
     acceptedValue: number;
     deductionAdjustmentAmount: number;
@@ -146,7 +293,13 @@ export interface BulkMilkDispatchDTO {
     status: BulkDispatchStatus;
     paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'SETTLED';
     invoiceNumber?: string | null;
+    dispatchedAt?: string | null;
+    acceptedAt?: string | null;
+    rejectedAt?: string | null;
+    cancelledAt?: string | null;
+    cancellationReason?: string | null;
     notes?: string | null;
+    settlements?: BulkDispatchSettlementDTO[];
     createdAt: string;
 }
 export interface AnnualBonusSchemeDTO {

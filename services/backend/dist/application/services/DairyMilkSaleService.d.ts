@@ -5,7 +5,7 @@ export declare class DairyMilkSaleService {
     upsertSalesRate(params: {
         organizationId: string;
         centerId?: string | null;
-        milkCategory: 'COW' | 'BUFFALO';
+        milkCategory: 'COW' | 'BUFFALO' | 'MIXED';
         ratePerLiter: number;
         pricingMode: 'FLAT_PER_LITER' | 'QUALITY_FORMULA';
         fatFactor?: number;

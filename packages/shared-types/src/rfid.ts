@@ -159,7 +159,7 @@ export interface DairySalesRateConfigDTO {
   id: string;
   organizationId: string;
   centerId?: string | null;
-  milkCategory: MilkCategory | 'COW' | 'BUFFALO';
+  milkCategory: MilkCategory | 'COW' | 'BUFFALO' | 'MIXED';
   ratePerLiter: number;
   pricingMode: 'FLAT_PER_LITER' | 'QUALITY_FORMULA';
   fatFactor?: number;

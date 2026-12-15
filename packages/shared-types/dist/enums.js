@@ -140,7 +140,9 @@ export var LedgerTransactionType;
     LedgerTransactionType["ANNUAL_BONUS_REVERSAL_DEBIT"] = "ANNUAL_BONUS_REVERSAL_DEBIT";
     LedgerTransactionType["ADVANCE_RECOVERY_REVERSAL_DEBIT"] = "ADVANCE_RECOVERY_REVERSAL_DEBIT";
     LedgerTransactionType["RETAIL_MILK_SALE_DEBIT"] = "RETAIL_MILK_SALE_DEBIT";
+    LedgerTransactionType["RETAIL_MILK_PAYMENT_CREDIT"] = "RETAIL_MILK_PAYMENT_CREDIT";
     LedgerTransactionType["RETAIL_MILK_RETURN_CREDIT"] = "RETAIL_MILK_RETURN_CREDIT";
+    LedgerTransactionType["RETAIL_MILK_SALE_REVERSAL_CREDIT"] = "RETAIL_MILK_SALE_REVERSAL_CREDIT";
     LedgerTransactionType["BILL_REVERSAL_CREDIT"] = "BILL_REVERSAL_CREDIT";
     LedgerTransactionType["BILL_REVERSAL_DEBIT"] = "BILL_REVERSAL_DEBIT";
 })(LedgerTransactionType || (LedgerTransactionType = {}));
@@ -477,9 +479,18 @@ export var RetailMilkPaymentMode;
 (function (RetailMilkPaymentMode) {
     RetailMilkPaymentMode["CASH"] = "CASH";
     RetailMilkPaymentMode["ONLINE"] = "ONLINE";
+    RetailMilkPaymentMode["UPI"] = "UPI";
     RetailMilkPaymentMode["BANK_TRANSFER"] = "BANK_TRANSFER";
+    RetailMilkPaymentMode["CHEQUE"] = "CHEQUE";
     RetailMilkPaymentMode["CREDIT_LEDGER"] = "CREDIT_LEDGER";
+    RetailMilkPaymentMode["MIXED"] = "MIXED";
 })(RetailMilkPaymentMode || (RetailMilkPaymentMode = {}));
+export var RetailMilkCategory;
+(function (RetailMilkCategory) {
+    RetailMilkCategory["COW"] = "COW";
+    RetailMilkCategory["BUFFALO"] = "BUFFALO";
+    RetailMilkCategory["MIXED"] = "MIXED";
+})(RetailMilkCategory || (RetailMilkCategory = {}));
 export var BulkBuyerType;
 (function (BulkBuyerType) {
     BulkBuyerType["MILK_PLANT"] = "MILK_PLANT";
@@ -489,6 +500,7 @@ export var BulkBuyerType;
 })(BulkBuyerType || (BulkBuyerType = {}));
 export var BulkDispatchStatus;
 (function (BulkDispatchStatus) {
+    BulkDispatchStatus["DRAFT"] = "DRAFT";
     BulkDispatchStatus["DISPATCHED"] = "DISPATCHED";
     BulkDispatchStatus["PARTIALLY_ACCEPTED"] = "PARTIALLY_ACCEPTED";
     BulkDispatchStatus["ACCEPTED"] = "ACCEPTED";

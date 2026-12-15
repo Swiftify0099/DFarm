@@ -14,7 +14,7 @@ function mapSalesRateRow(row: any, orgId: string): DairySalesRateConfigDTO {
     id: row.id,
     organizationId: row.organization_id || orgId,
     centerId: row.center_id || null,
-    milkCategory: row.milk_category as 'COW' | 'BUFFALO',
+    milkCategory: row.milk_category as 'COW' | 'BUFFALO' | 'MIXED',
     ratePerLiter: Number(row.rate_per_liter),
     pricingMode: row.pricing_mode || 'FLAT_PER_LITER',
     fatFactor: Number(row.fat_factor || 0),
@@ -69,7 +69,7 @@ export class DairyMilkSaleService {
     centerId?: string | null
   ): Promise<DairySalesRateConfigDTO[]> {
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-    const categories: ('COW' | 'BUFFALO')[] = ['COW', 'BUFFALO'];
+    const categories: ('COW' | 'BUFFALO' | 'MIXED')[] = ['COW', 'BUFFALO', 'MIXED'];
     const resolved: DairySalesRateConfigDTO[] = [];
 
     for (const cat of categories) {
@@ -119,7 +119,7 @@ export class DairyMilkSaleService {
   public async upsertSalesRate(params: {
     organizationId: string;
     centerId?: string | null;
-    milkCategory: 'COW' | 'BUFFALO';
+    milkCategory: 'COW' | 'BUFFALO' | 'MIXED';
     ratePerLiter: number;
     pricingMode: 'FLAT_PER_LITER' | 'QUALITY_FORMULA';
     fatFactor?: number;
@@ -467,9 +467,9 @@ export class DairyMilkSaleService {
       const debitAccountType = card.linked_customer_id ? 'CUSTOMER_PAYABLE' : 'DAIRY_DEBIT_RECEIVABLE';
       const debitAccountId = card.linked_customer_id || card.id;
       await tx.query(
-        `INSERT INTO dairy_sales_ledger_entries (journal_id, account_id, account_type, entry_type, amount)
-         VALUES ($1, $2, $3, 'DEBIT', $4), ($1, $5, 'MILK_SALES_REVENUE', 'CREDIT', $4);`,
-        [journalId, debitAccountId, debitAccountType, totalAmount, effectiveCenterId]
+        `INSERT INTO dairy_sales_ledger_entries (organization_id, journal_id, account_id, account_type, entry_type, amount)
+         VALUES ($1, $2, $3, $4, 'DEBIT', $5), ($1, $2, $6, 'MILK_SALES_REVENUE', 'CREDIT', $5);`,
+        [orgId, journalId, debitAccountId, debitAccountType, totalAmount, effectiveCenterId]
       );
 
       // If card is explicitly linked to a registered customer account, post DEBIT entry on their customer ledger
