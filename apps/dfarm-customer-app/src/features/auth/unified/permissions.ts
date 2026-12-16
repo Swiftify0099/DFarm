@@ -787,6 +787,163 @@ export function getVisibleStaffTabs(
   return STAFF_BOTTOM_TABS.filter((tab) => canAccessStaffTab(effectivePermissions, tab.id));
 }
 
+/**
+ * Exact backend authorization requirement for `GET /api/v1/dashboard/metrics`
+ * (`services/backend/src/presentation/routes/dashboard.routes.ts` line 274).
+ */
+export const DASHBOARD_METRICS_PERMISSIONS: readonly string[] = [
+  'reports:dairy_read',
+  'dairy:read_staff',
+  'collections:view_all',
+  'billing:read',
+];
+
+/**
+ * Exact backend authorization requirement for `GET /api/v1/collections/sessions`
+ * (`services/backend/src/presentation/routes/collections.routes.ts` line 69).
+ */
+export const SHIFT_SESSIONS_READ_PERMISSIONS: readonly string[] = [
+  'collections:view_all',
+  'collections:view_session',
+  'sessions:active',
+  'sessions:read',
+  'sessions:manage',
+];
+
+export function canAccessDashboardMetrics(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, DASHBOARD_METRICS_PERMISSIONS);
+}
+
+export function canReadShiftSessions(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, SHIFT_SESSIONS_READ_PERMISSIONS);
+}
+
+export type OwnerCommandTileKey =
+  | 'milk-collection'
+  | 'billing-payments'
+  | 'reports'
+  | 'farmers'
+  | 'advances'
+  | 'stock-inventory'
+  | 'bonus-incentives'
+  | 'support'
+  | 'retail-dispatch'
+  | 'settings'
+  | 'ledger'
+  | 'help-center';
+
+export interface OwnerCommandTileSpec {
+  key: OwnerCommandTileKey;
+  permissionModuleId: StaffModuleId;
+  titleKey: TranslationKey;
+  route: string;
+  tone: StaffTone;
+}
+
+/**
+ * Twelve Owner Command Center modules in exact Phase 3 prototype composition order.
+ * Every tile enforces server-issued permissions against its underlying module spec
+ * and routes strictly through guarded Gate 4.2 destinations.
+ */
+export const OWNER_COMMAND_TILES: readonly OwnerCommandTileSpec[] = [
+  {
+    key: 'milk-collection',
+    permissionModuleId: 'milk-collection',
+    titleKey: 'modMilkCollectionTitle',
+    route: '/(staff)/module/milk-collection',
+    tone: 'blue',
+  },
+  {
+    key: 'billing-payments',
+    permissionModuleId: 'billing-payments',
+    titleKey: 'modBillingTitle',
+    route: '/(staff)/module/billing-payments',
+    tone: 'green',
+  },
+  {
+    key: 'reports',
+    permissionModuleId: 'reports',
+    titleKey: 'modReportsTitle',
+    route: '/(staff)/analytics',
+    tone: 'violet',
+  },
+  {
+    key: 'farmers',
+    permissionModuleId: 'farmers',
+    titleKey: 'modFarmersTitle',
+    route: '/(staff)/module/farmers',
+    tone: 'orange',
+  },
+  {
+    key: 'advances',
+    permissionModuleId: 'advances',
+    titleKey: 'modAdvancesTitle',
+    route: '/(staff)/module/advances',
+    tone: 'green',
+  },
+  {
+    key: 'stock-inventory',
+    permissionModuleId: 'stock-inventory',
+    titleKey: 'modStockTitle',
+    route: '/(staff)/module/stock-inventory',
+    tone: 'teal',
+  },
+  {
+    key: 'bonus-incentives',
+    permissionModuleId: 'bonus-incentives',
+    titleKey: 'modBonusTitle',
+    route: '/(staff)/module/bonus-incentives',
+    tone: 'rose',
+  },
+  {
+    key: 'support',
+    permissionModuleId: 'support',
+    titleKey: 'modSupportTitle',
+    route: '/(staff)/support',
+    tone: 'violet',
+  },
+  {
+    key: 'retail-dispatch',
+    permissionModuleId: 'retail-dispatch',
+    titleKey: 'cmdTileDispatchTitle',
+    route: '/(staff)/module/retail-dispatch',
+    tone: 'amber',
+  },
+  {
+    key: 'settings',
+    permissionModuleId: 'settings',
+    titleKey: 'modSettingsTitle',
+    route: '/(staff)/module/settings',
+    tone: 'forest',
+  },
+  {
+    key: 'ledger',
+    permissionModuleId: 'ledger',
+    titleKey: 'cmdTileLedgerTitle',
+    route: '/(staff)/module/ledger',
+    tone: 'blue',
+  },
+  {
+    key: 'help-center',
+    permissionModuleId: 'support',
+    titleKey: 'cmdTileHelpCenterTitle',
+    route: '/(staff)/support',
+    tone: 'teal',
+  },
+];
+
+export function getVisibleOwnerCommandTiles(
+  effectivePermissions: readonly string[] | undefined | null
+): OwnerCommandTileSpec[] {
+  return OWNER_COMMAND_TILES.filter((tile) =>
+    canAccessStaffModule(effectivePermissions, tile.permissionModuleId)
+  );
+}
+
 export function getRoleDisplayTranslationKey(role?: string | null): TranslationKey {
   switch (normalizeRoleKey(role)) {
     case 'PRIMARY_DAIRY_ADMIN':

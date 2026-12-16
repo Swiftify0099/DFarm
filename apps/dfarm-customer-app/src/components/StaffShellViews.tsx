@@ -14,6 +14,7 @@ import {
   BillingPaymentsTileIcon,
   BonusIncentivesTileIcon,
   FarmersTileIcon,
+  HelpCenterTileIcon,
   LedgerTileIcon,
   MilkCollectionTileIcon,
   ReportsTileIcon,
@@ -23,7 +24,7 @@ import {
   StockInventoryTileIcon,
   SupportTileIcon,
 } from '../assets/vectors/DashboardIcons';
-import type { StaffModuleId } from '../features/auth/unified/permissions';
+import type { OwnerCommandTileKey, StaffModuleId } from '../features/auth/unified/permissions';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 
 export function renderStaffModuleIcon(moduleId: StaffModuleId, size = 26): React.ReactNode {
@@ -56,6 +57,13 @@ export function renderStaffModuleIcon(moduleId: StaffModuleId, size = 26): React
     default:
       return <SettingsTileIcon size={size} />;
   }
+}
+
+export function renderOwnerCommandTileIcon(tileKey: OwnerCommandTileKey, size = 28): React.ReactNode {
+  if (tileKey === 'help-center') {
+    return <HelpCenterTileIcon size={size} />;
+  }
+  return renderStaffModuleIcon(tileKey, size);
 }
 
 export interface StaffAccessDeniedViewProps {

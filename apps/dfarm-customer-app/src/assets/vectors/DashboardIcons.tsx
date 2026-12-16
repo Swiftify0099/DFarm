@@ -455,7 +455,7 @@ export const HeroPastureIllustration: React.FC<{ width?: number; height?: number
   width = 160,
   height = 148,
 }) => (
-  <Svg width={width} height={height} viewBox="0 0 180 156" fill="none">
+  <Svg width={width} height={height} viewBox="0 0 180 156" preserveAspectRatio="xMaxYMid slice" fill="none">
     <Defs>
       <LinearGradient id="heroSky" x1="0" y1="0" x2="0" y2="1">
         <Stop offset="0%" stopColor="#A6DC86" />
@@ -475,15 +475,15 @@ export const HeroPastureIllustration: React.FC<{ width?: number; height?: number
 
     {/* Curved organic pasture backdrop */}
     <Path
-      d="M42 0 H180 V156 H24 C2 112, 8 44, 42 0 Z"
+      d="M44 -14 H188 V170 H26 C0 114, 6 42, 44 -14 Z"
       fill="url(#heroSky)"
     />
     {/* Crisp bright sage/lime separator rim */}
     <Path
-      d="M42 0 C8 44, 2 112, 24 156"
+      d="M44 -14 C6 42, 0 114, 26 170"
       stroke="#BEE56A"
       strokeWidth="6"
-      strokeLinecap="round"
+      strokeLinecap="butt"
     />
 
     {/* Distant foliage silhouette */}

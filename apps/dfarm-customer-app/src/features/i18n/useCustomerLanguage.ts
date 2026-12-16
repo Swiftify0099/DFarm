@@ -574,6 +574,188 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'कर्मचारी अधिकार, SNF सूत्रे व डेअरी सेटिंग्ज',
     kn: 'ಸಿಬ್ಬಂದಿ ಅನುಮತಿಗಳು ಮತ್ತು ಡೈರಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
   },
+
+  // Gate 4.3 Owner Command Center Dashboard
+  dashboardWelcomeBack: {
+    en: 'Welcome Back!',
+    mr: 'पुन्हा स्वागत आहे!',
+    kn: 'ಮತ್ತೆ ಸ್ವಾಗತ!',
+  },
+  dashboardKpiMilkLabel: {
+    en: "Today's Milk",
+    mr: 'आजचे दूध',
+    kn: 'ಇಂದಿನ ಹಾಲು',
+  },
+  dashboardKpiValueLabel: {
+    en: "Today's Collection",
+    mr: 'आजचे संकलन',
+    kn: 'ಇಂದಿನ ಸಂಗ್ರಹ',
+  },
+  dashboardKpiFarmersLabel: {
+    en: 'Active Farmers',
+    mr: 'सक्रिय शेतकरी',
+    kn: 'ಸಕ್ರಿಯ ರೈತರು',
+  },
+  dashboardKpiEntriesSuffix: {
+    en: 'entries',
+    mr: 'नोंदी',
+    kn: 'ದಾಖಲೆಗಳು',
+  },
+  dashboardKpiDeliveredLabel: {
+    en: 'delivered',
+    mr: 'संकलन पूर्ण',
+    kn: 'ನೀಡಿದ್ದಾರೆ',
+  },
+  dashboardKpiCowShort: {
+    en: 'Cow',
+    mr: 'गाय',
+    kn: 'ಹಸು',
+  },
+  dashboardKpiBuffaloShort: {
+    en: 'Buf',
+    mr: 'म्हैस',
+    kn: 'ಎಮ್ಮೆ',
+  },
+  dashboardKpiRestricted: {
+    en: 'Restricted',
+    mr: 'मर्यादित',
+    kn: 'ನಿರ್ಬಂಧಿತ',
+  },
+  dashboardKpiRestrictedHint: {
+    en: 'By role grants',
+    mr: 'अधिकारांनुसार',
+    kn: 'ಅನುಮತಿ ಆಧಾರಿತ',
+  },
+  dashboardKpiUnavailable: {
+    en: 'Unavailable',
+    mr: 'अनुपलब्ध',
+    kn: 'ಲಭ್ಯವಿಲ್ಲ',
+  },
+  dashboardKpiRetryHint: {
+    en: 'Tap Sync Now',
+    mr: 'सिंक टॅप करा',
+    kn: 'ಸಿಂಕ್ ಟ್ಯಾಪ್ ಮಾಡಿ',
+  },
+  dashboardModulesTitle: {
+    en: 'Dairy Modules',
+    mr: 'डेअरी कामकाज विभाग',
+    kn: 'ಡೈರಿ ವಿಭಾಗಗಳು',
+  },
+  cmdTileDispatchTitle: {
+    en: 'Retail & Bulk Dispatch',
+    mr: 'किरकोळ व घाऊक पाठवणी',
+    kn: 'ಚಿಲ್ಲರೆ ಮತ್ತು ಬೃಹತ್ ರವಾನೆ',
+  },
+  cmdTileLedgerTitle: {
+    en: 'Ledger',
+    mr: 'खातेवही',
+    kn: 'ಲೆಡ್ಜರ್',
+  },
+  cmdTileHelpCenterTitle: {
+    en: 'Help Center',
+    mr: 'मदत केंद्र',
+    kn: 'ಸಹಾಯ ಕೇಂದ್ರ',
+  },
+  dashboardSafeSecureTitle: {
+    en: 'Your Data is Safe & Secure',
+    mr: 'तुमचा डेटा पूर्णपणे सुरक्षित आहे',
+    kn: 'ನಿಮ್ಮ ಡೇಟಾ ಸುರಕ್ಷಿತವಾಗಿದೆ',
+  },
+  dashboardSafeSecureSubtitlePrefix: {
+    en: 'Protected dairy records',
+    mr: 'सुरक्षित डेअरी नोंदी',
+    kn: 'ಸುರಕ್ಷಿತ ಡೈರಿ ದಾಖಲೆಗಳು',
+  },
+  dashboardSyncNowBtn: {
+    en: 'Sync Now',
+    mr: 'सिंक करा',
+    kn: 'ಸಿಂಕ್ ಮಾಡಿ',
+  },
+  dashboardSyncingBtn: {
+    en: 'Syncing…',
+    mr: 'सिंक होत आहे…',
+    kn: 'ಸಿಂಕ್ ಆಗುತ್ತಿದೆ…',
+  },
+  dashboardUpcomingTitle: {
+    en: 'Upcoming Activities',
+    mr: 'पुढील कामकाज व उपक्रम',
+    kn: 'ಮುಂಬರುವ ಚಟುವಟಿಕೆಗಳು',
+  },
+  dashboardViewAllLink: {
+    en: 'View All',
+    mr: 'सर्व पहा',
+    kn: 'ಎಲ್ಲಾ ನೋಡಿ',
+  },
+  dashboardActivityOpenShift: {
+    en: 'Open Shift',
+    mr: 'सुरू संकलन सत्र',
+    kn: 'ತೆರೆದ ಪಾಳಿ',
+  },
+  dashboardActivityLatestShift: {
+    en: 'Collection Shift',
+    mr: 'संकलन सत्र',
+    kn: 'ಸಂಗ್ರಹ ಪಾಳಿ',
+  },
+  dashboardActivityPendingFarmers: {
+    en: 'Pending Farmer Approvals',
+    mr: 'प्रलंबित शेतकरी मंजुरी',
+    kn: 'ಬಾಕಿ ರೈತ ಅನುಮೋದನೆಗಳು',
+  },
+  dashboardActivityPayables: {
+    en: 'Farmer Settlement Payable',
+    mr: 'शेतकरी देयक शिल्लक',
+    kn: 'ರೈತರಿಗೆ ಪಾವತಿ ಬಾಕಿ',
+  },
+  dashboardActivityLowStock: {
+    en: 'Low Feed Stock Alerts',
+    mr: 'कमी पशुखाद्य साठा सूचना',
+    kn: 'ಕಡಿಮೆ ಮೇವು ದಾಸ್ತಾನು ಎಚ್ಚರಿಕೆ',
+  },
+  dashboardActivityOfflineStations: {
+    en: 'Offline Kiosk Stations',
+    mr: 'ऑफलाइन किऑस्क केंद्रे',
+    kn: 'ಆಫ್‌ಲೈನ್ ಕಿಯೋಸ್ಕ್ ಕೇಂದ್ರಗಳು',
+  },
+  dashboardActivityEmptyTitle: {
+    en: 'No open shifts or pending operational tasks right now',
+    mr: 'सध्या कोणतेही खुले सत्र किंवा प्रलंबित काम नाही',
+    kn: 'ಪ್ರಸ್ತುತ ಯಾವುದೇ ತೆರೆದ ಪಾಳಿ ಅಥವಾ ಬಾಕಿ ಕಾರ್ಯಗಳಿಲ್ಲ',
+  },
+  dashboardActivityRestrictedDesc: {
+    en: 'Live metrics & schedules require reports or session permissions',
+    mr: 'थेट आकडेवारी व सत्रांसाठी अहवाल किंवा सत्र अधिकार आवश्यक आहेत',
+    kn: 'ನೇರ ಅಂಕಿಅಂಶಗಳಿಗೆ ವರದಿ ಅಥವಾ ಪಾಳಿ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ',
+  },
+  dashboardActivityErrorDesc: {
+    en: 'Unable to load live activity summary right now',
+    mr: 'सध्या थेट कामकाज माहिती लोड होऊ शकली नाही',
+    kn: 'ಪ್ರಸ್ತುತ ಚಟುವಟಿಕೆ ಮಾಹಿತಿ ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ',
+  },
+  dashboardRetryBtn: {
+    en: 'Retry',
+    mr: 'पुन्हा प्रयत्न',
+    kn: 'ಮರುಪ್ರಯತ್ನಿಸಿ',
+  },
+  dashboardMetricsErrorBanner: {
+    en: 'Live dairy metrics could not be loaded. Tap Sync Now or Retry to refresh.',
+    mr: 'थेट डेअरी आकडेवारी लोड होऊ शकली नाही. ताजेतवाने करण्यासाठी सिंक करा.',
+    kn: 'ನೇರ ಡೈರಿ ಅಂಕಿಅಂಶಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮರುಪ್ರಯತ್ನಿಸಿ.',
+  },
+  dashboardTodayTag: {
+    en: 'Today',
+    mr: 'आज',
+    kn: 'ಇಂದು',
+  },
+  dashboardActionTag: {
+    en: 'Review',
+    mr: 'तपासा',
+    kn: 'ಪರಿಶೀಲಿಸಿ',
+  },
+  dashboardActiveTag: {
+    en: 'Open',
+    mr: 'सुरू',
+    kn: 'ತೆರೆದಿದೆ',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

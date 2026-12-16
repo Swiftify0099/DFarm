@@ -88,6 +88,7 @@ export interface RegistrationResponse {
   accessToken?: string;
   refreshToken?: string;
   expiresIn?: number;
+  globalCustomerId?: string;
   partialSuccess?: boolean;
   customerCreated?: boolean;
   biometricEnrolled?: boolean;
@@ -96,6 +97,15 @@ export interface RegistrationResponse {
   biometricError?: {
     code?: string;
     message?: string;
+  };
+  data?: {
+    id?: string;
+    globalCustomerId?: string;
+    organizationId?: string;
+    centerId?: string;
+    fullName?: string;
+    registrationStatus?: string;
+    [key: string]: unknown;
   };
   idempotentReplay?: boolean;
 }

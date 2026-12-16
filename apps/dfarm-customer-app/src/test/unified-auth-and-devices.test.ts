@@ -142,10 +142,26 @@ describe('DDFarm Expo App — Unified Auth, Trilingual EN/MR/KN & Personal Devic
 
   it('enforces strict Farmer vs Staff route-group isolation and blocks Super Admin roles', () => {
     expect(resolveInitialAuthDestination(null)).toBe('/(auth)/unified-login');
-    expect(resolveInitialAuthDestination({ token: 't', actorType: 'CUSTOMER', status: 'APPROVED' })).toBe('/(main)');
     expect(
-      resolveInitialAuthDestination({ token: 't', actorType: 'CUSTOMER', status: 'PENDING_APPROVAL' })
+      resolveInitialAuthDestination({
+        token: 't',
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
+        status: 'APPROVED',
+      })
+    ).toBe('/(main)');
+    expect(
+      resolveInitialAuthDestination({
+        token: 't',
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
+        status: 'PENDING_APPROVAL',
+      })
     ).toBe('/(onboarding)/pending-approval');
+    // Missing role on CUSTOMER must fail-closed to unified login rather than failing open to /(main)
+    expect(resolveInitialAuthDestination({ token: 't', actorType: 'CUSTOMER', status: 'APPROVED' })).toBe(
+      '/(auth)/unified-login'
+    );
     expect(
       resolveInitialAuthDestination({ token: 't', actorType: 'STAFF', role: 'CENTER_MANAGER' })
     ).toBe('/(staff)');

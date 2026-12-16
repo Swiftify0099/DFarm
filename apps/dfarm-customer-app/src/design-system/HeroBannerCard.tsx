@@ -109,7 +109,7 @@ export const HeroBannerCard: React.FC<HeroBannerCardProps> = ({
       {/* Right Pasture Artwork */}
       {showPastureArtwork && (
         <View pointerEvents="none" style={styles.artworkSlot}>
-          {rightArtwork ?? <HeroPastureIllustration width={166} height={156} />}
+          {rightArtwork ?? <HeroPastureIllustration width={174} height={184} />}
         </View>
       )}
 
@@ -161,10 +161,10 @@ const styles = StyleSheet.create({
   },
   artworkSlot: {
     position: 'absolute',
-    right: 0,
-    top: 0,
-    bottom: 0,
-    justifyContent: 'flex-end',
+    right: -2,
+    top: -6,
+    bottom: -6,
+    justifyContent: 'center',
     alignItems: 'flex-end',
     zIndex: 1,
   },

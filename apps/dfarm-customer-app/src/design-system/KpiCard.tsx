@@ -167,6 +167,8 @@ const styles = StyleSheet.create({
     ...DFARM_SHADOWS.subtleTile,
   },
   cardRow: {
+    flex: 1,
+    minWidth: 0,
     paddingHorizontal: 14,
     paddingVertical: 12,
     minHeight: 74,
@@ -174,9 +176,10 @@ const styles = StyleSheet.create({
   },
   cardCompact: {
     flex: 1,
-    paddingHorizontal: 10,
+    minWidth: 0,
+    paddingHorizontal: 9,
     paddingVertical: 10,
-    minHeight: 92,
+    minHeight: 96,
   },
   topSpecular: {
     position: 'absolute',

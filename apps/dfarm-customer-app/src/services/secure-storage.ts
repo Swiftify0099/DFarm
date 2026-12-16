@@ -212,6 +212,10 @@ export class SecureStorageService {
     return null;
   }
 
+  async getRawActorType(): Promise<string | null> {
+    return await safeGetItem(KEYS.ACTOR_TYPE);
+  }
+
   async getUserRole(): Promise<string | null> {
     return await safeGetItem(KEYS.USER_ROLE);
   }

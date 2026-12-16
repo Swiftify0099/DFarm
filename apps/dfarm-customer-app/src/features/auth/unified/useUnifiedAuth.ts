@@ -3,6 +3,11 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tansta
 import { apiClient } from '../../../services/api-client';
 import { secureStorage } from '../../../services/secure-storage';
 import { buildDeviceInstallationPayload } from '../../devices/deviceIdentity';
+import {
+  hasConsistentActorAndRole,
+  normalizeActorType,
+} from './routeGuard';
+import { normalizeRoleKey } from './permissions';
 import type {
   MaskedMobileDevice,
   StaffInvitationDetails,
@@ -56,7 +61,24 @@ export async function persistUnifiedSession(
     return;
   }
 
-  const actorType = session.actorType === 'STAFF' ? 'STAFF' : 'CUSTOMER';
+  const rawActor =
+    session.actorType ?? session.user.actorType ?? session.selectedContext?.actorType;
+  const actorType = normalizeActorType(rawActor);
+  const rawRole =
+    session.role || session.user.role || session.selectedContext?.role || '';
+  const resolvedRole = normalizeRoleKey(rawRole);
+
+  if (
+    !actorType ||
+    actorType === 'INVALID' ||
+    !resolvedRole ||
+    !hasConsistentActorAndRole(actorType, resolvedRole)
+  ) {
+    await secureStorage.clearSession();
+    queryClient.setQueryData(['auth', 'session'], null);
+    throw new Error('Rejected unified session with missing, unknown, or inconsistent actor/role.');
+  }
+
   const dairyId = session.selectedContext?.organizationId || session.user.selectedDairyId || session.user.dairyId || null;
   const dairyName =
     session.selectedContext?.dairyName ||
@@ -88,7 +110,7 @@ export async function persistUnifiedSession(
     dairyCode,
     status: authStatus,
     actorType,
-    role: session.role || session.user.role || (actorType === 'STAFF' ? 'COLLECTION_OPERATOR' : 'FARMER_CUSTOMER'),
+    role: resolvedRole,
     personId: session.personId,
     centerId,
     centerName,
@@ -112,7 +134,8 @@ export async function persistUnifiedSession(
     dairyName,
     dairyCode,
     actorType,
-    role: session.role || session.user.role,
+    role: resolvedRole,
+    identityEstablished: true,
     personId: session.personId,
     centerId,
     centerName,

@@ -4,6 +4,7 @@ import {
   canAccessStaffTab,
   isFarmerRole,
   isForbiddenMobileRole,
+  normalizeRoleKey,
   ANALYTICS_TAB_PERMISSIONS,
   SCAN_ACTION_TAB_PERMISSIONS,
   getStaffModuleSpec,
@@ -15,6 +16,177 @@ export interface SessionRoutingSnapshot {
   actorType?: 'CUSTOMER' | 'STAFF' | string | null;
   role?: string | null;
   permissions?: readonly string[] | null;
+}
+
+export type CanonicalActorType = 'CUSTOMER' | 'STAFF';
+
+const CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN = /^[A-Z][A-Z0-9_]{1,48}$/;
+
+export function normalizeActorType(
+  actorType?: string | null
+): CanonicalActorType | 'INVALID' | null {
+  if (actorType === undefined || actorType === null) return null;
+  const upper = String(actorType).trim().toUpperCase();
+  if (!upper) return null;
+  if (upper === 'CUSTOMER' || upper === 'STAFF') return upper;
+  return 'INVALID';
+}
+
+export function isApprovedFarmerIdentity(
+  session: SessionRoutingSnapshot | null | undefined
+): boolean {
+  if (!session?.token) return false;
+  const actor = normalizeActorType(session.actorType);
+  const role = normalizeRoleKey(session.role);
+  return actor === 'CUSTOMER' && role === 'FARMER_CUSTOMER';
+}
+
+export function isGuestFarmerIdentity(
+  session: SessionRoutingSnapshot | null | undefined
+): boolean {
+  if (!session?.token) return false;
+  const actor = normalizeActorType(session.actorType);
+  const role = normalizeRoleKey(session.role);
+  return actor === 'CUSTOMER' && role === 'GUEST_FARMER';
+}
+
+export function isValidStaffIdentity(
+  session: SessionRoutingSnapshot | null | undefined
+): boolean {
+  if (!session?.token) return false;
+  const actor = normalizeActorType(session.actorType);
+  if (actor !== 'STAFF') return false;
+  const role = normalizeRoleKey(session.role);
+  if (!role) return false;
+  if (isForbiddenMobileRole(role) || isFarmerRole(role)) return false;
+  return CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN.test(role);
+}
+
+export function hasConsistentActorAndRole(
+  actorType?: string | null,
+  role?: string | null
+): boolean {
+  const actor = normalizeActorType(actorType);
+  const normRole = normalizeRoleKey(role);
+  if (!actor || actor === 'INVALID' || !normRole) return false;
+  if (isForbiddenMobileRole(normRole)) return false;
+
+  if (actor === 'CUSTOMER') {
+    return normRole === 'FARMER_CUSTOMER' || normRole === 'GUEST_FARMER';
+  }
+  // STAFF cannot carry farmer roles and must have a well-formed staff role key
+  return !isFarmerRole(normRole) && CUSTOM_OR_KNOWN_STAFF_ROLE_PATTERN.test(normRole);
+}
+
+/**
+ * Safely decodes base64url JWT claims without trusting signature or coercing invalid tokens.
+ */
+export function decodeJwtIdentityClaimsUnsafe(
+  token: string | null | undefined
+): { actorType: CanonicalActorType | 'INVALID' | null; role: string | null } | null {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.trim().split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    let jsonStr = '';
+    if (typeof atob === 'function') {
+      jsonStr = atob(padded);
+    } else if (typeof Buffer !== 'undefined') {
+      jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+    } else {
+      return null;
+    }
+    const payload = JSON.parse(jsonStr);
+    if (!payload || typeof payload !== 'object') return null;
+    return {
+      actorType: normalizeActorType(payload.actorType),
+      role: normalizeRoleKey(payload.role) || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves stored session identity during hydration without ever coercing missing/unknown actor types
+ * to CUSTOMER. Legacy Farmer tokens (without stored `actorType`/`role` keys) are preserved ONLY when
+ * both fields are absent in storage AND the persisted backend JWT explicitly verifies `CUSTOMER` + Farmer role.
+ */
+export function resolveHydratedSessionIdentity(params: {
+  token: string | null | undefined;
+  storedActorType?: string | null;
+  storedRole?: string | null;
+}): {
+  actorType: CanonicalActorType | 'INVALID' | null;
+  role: string | null;
+  identityEstablished: boolean;
+} {
+  if (!params.token) {
+    return { actorType: null, role: null, identityEstablished: false };
+  }
+
+  const storedActor = normalizeActorType(params.storedActorType);
+  const storedRole = normalizeRoleKey(params.storedRole) || null;
+  const jwtClaims = decodeJwtIdentityClaimsUnsafe(params.token);
+
+  // Explicit unknown/corrupted actorType must NEVER be coerced to CUSTOMER
+  if (storedActor === 'INVALID') {
+    return { actorType: 'INVALID', role: storedRole, identityEstablished: false };
+  }
+
+  // Explicit stored actorType ('CUSTOMER' | 'STAFF')
+  if (storedActor === 'CUSTOMER' || storedActor === 'STAFF') {
+    // Reject if token carries a conflicting explicit actorType
+    if (jwtClaims?.actorType && jwtClaims.actorType !== storedActor) {
+      return { actorType: null, role: null, identityEstablished: false };
+    }
+    const resolvedRole =
+      storedRole ||
+      (jwtClaims?.actorType === storedActor ? jwtClaims.role : null);
+    if (
+      storedRole &&
+      jwtClaims?.role &&
+      storedRole !== jwtClaims.role
+    ) {
+      return { actorType: null, role: null, identityEstablished: false };
+    }
+    return {
+      actorType: storedActor,
+      role: resolvedRole,
+      identityEstablished: hasConsistentActorAndRole(storedActor, resolvedRole),
+    };
+  }
+
+  // Missing storedActorType: if any explicit storedRole is present (e.g. missing actorType + ACCOUNTANT),
+  // NEVER infer an actorType — preserve null actorType so guards deny safely.
+  if (storedRole) {
+    // Only recover exact legacy customer session if signed JWT explicitly asserts CUSTOMER + matching Farmer role
+    if (
+      isFarmerRole(storedRole) &&
+      jwtClaims?.actorType === 'CUSTOMER' &&
+      jwtClaims.role === storedRole
+    ) {
+      return {
+        actorType: 'CUSTOMER',
+        role: storedRole,
+        identityEstablished: true,
+      };
+    }
+    return { actorType: null, role: storedRole, identityEstablished: false };
+  }
+
+  // Both storedActorType & storedRole missing: recover legitimate legacy Farmer session ONLY if JWT explicitly proves CUSTOMER + Farmer role
+  if (jwtClaims?.actorType === 'CUSTOMER' && isFarmerRole(jwtClaims.role)) {
+    return {
+      actorType: 'CUSTOMER',
+      role: jwtClaims.role,
+      identityEstablished: true,
+    };
+  }
+
+  return { actorType: null, role: null, identityEstablished: false };
 }
 
 export type RouteGroupKind = '(auth)' | '(main)' | '(staff)' | '(onboarding)' | 'root' | 'unknown';
@@ -88,20 +260,44 @@ export function resolveInitialAuthDestination(
   if (!session?.token) {
     return '/(auth)/unified-login';
   }
-  if (isForbiddenMobileRole(session.role)) {
+  const actor = normalizeActorType(session.actorType);
+  const role = normalizeRoleKey(session.role);
+  if (!actor || actor === 'INVALID' || !role) {
     return '/(auth)/unified-login';
   }
-  if (session.actorType === 'STAFF') {
-    if (isFarmerRole(session.role)) {
+  if (isForbiddenMobileRole(role) || !hasConsistentActorAndRole(actor, role)) {
+    return '/(auth)/unified-login';
+  }
+
+  const upperStatus = String(session.status || '').trim().toUpperCase();
+
+  if (actor === 'STAFF') {
+    if (upperStatus === 'REJECTED' || upperStatus === 'SUSPENDED' || upperStatus === 'INACTIVE') {
       return '/(auth)/unified-login';
     }
     return '/(staff)';
   }
-  if (session.status === 'PENDING_APPROVAL') {
+
+  // CUSTOMER role routing
+  if (role === 'GUEST_FARMER') {
+    if (upperStatus === 'PENDING_APPROVAL') {
+      return '/(onboarding)/pending-approval';
+    }
+    if (!upperStatus || upperStatus === 'UNREGISTERED') {
+      return '/(onboarding)/dairy-discovery';
+    }
+    return '/(auth)/unified-login';
+  }
+
+  // role === 'FARMER_CUSTOMER'
+  if (upperStatus === 'PENDING_APPROVAL') {
     return '/(onboarding)/pending-approval';
   }
-  if (session.status === 'UNREGISTERED') {
+  if (upperStatus === 'UNREGISTERED') {
     return '/(onboarding)/dairy-discovery';
+  }
+  if (upperStatus === 'REJECTED' || upperStatus === 'SUSPENDED' || upperStatus === 'INACTIVE') {
+    return '/(auth)/unified-login';
   }
   return '/(main)';
 }
@@ -132,22 +328,31 @@ export function canAccessRouteGroup(
   group: '(main)' | '(staff)'
 ): boolean {
   if (!session?.token) return false;
-  if (isForbiddenMobileRole(session.role)) return false;
+  const actor = normalizeActorType(session.actorType);
+  const role = normalizeRoleKey(session.role);
+  if (!actor || actor === 'INVALID' || !role) return false;
+  if (isForbiddenMobileRole(role) || !hasConsistentActorAndRole(actor, role)) return false;
+
+  const upperStatus = String(session.status || '').trim().toUpperCase();
 
   if (group === '(staff)') {
-    return session.actorType === 'STAFF' && !isFarmerRole(session.role);
+    if (upperStatus === 'REJECTED' || upperStatus === 'SUSPENDED' || upperStatus === 'INACTIVE') {
+      return false;
+    }
+    return isValidStaffIdentity(session);
   }
 
-  if (session.actorType === 'STAFF') {
+  // `(main)` Farmer Portal strictly requires authenticated CUSTOMER + approved FARMER_CUSTOMER role
+  if (!isApprovedFarmerIdentity(session)) {
     return false;
   }
 
-  const upperStatus = String(session.status || '').trim().toUpperCase();
   if (
     upperStatus === 'PENDING_APPROVAL' ||
     upperStatus === 'UNREGISTERED' ||
     upperStatus === 'REJECTED' ||
-    upperStatus === 'SUSPENDED'
+    upperStatus === 'SUSPENDED' ||
+    upperStatus === 'INACTIVE'
   ) {
     return false;
   }
@@ -362,7 +567,7 @@ export function evaluateRouteAccess(
     };
   }
 
-  // Onboarding flows: preserved for guests/farmers, denied to authenticated staff & forbidden roles
+  // Onboarding flows: preserved for unauthenticated guests and valid CUSTOMER actors; denied to STAFF & invalid/inconsistent sessions
   if (target.group === '(onboarding)') {
     if (options?.isLoadingSession) {
       return {
@@ -373,14 +578,37 @@ export function evaluateRouteAccess(
         target,
       };
     }
-    if (session?.token && session.actorType === 'STAFF') {
-      return {
-        allowed: false,
-        status: 'WRONG_ACTOR_GROUP',
-        redirectTo: '/(staff)',
-        reason: 'Staff accounts cannot enter customer onboarding routes.',
-        target,
-      };
+    if (session?.token) {
+      const actor = normalizeActorType(session.actorType);
+      const role = normalizeRoleKey(session.role);
+      if (actor === 'STAFF' && isValidStaffIdentity(session)) {
+        return {
+          allowed: false,
+          status: 'WRONG_ACTOR_GROUP',
+          redirectTo: '/(staff)',
+          reason: 'Staff accounts cannot enter customer onboarding routes.',
+          target,
+        };
+      }
+      if (!hasConsistentActorAndRole(actor, role) || actor !== 'CUSTOMER') {
+        return {
+          allowed: false,
+          status: 'WRONG_ACTOR_GROUP',
+          redirectTo: '/(auth)/unified-login',
+          reason: 'Missing, unknown, or inconsistent actor/role combination denied on onboarding route.',
+          target,
+        };
+      }
+      const upperStatus = String(session.status || '').trim().toUpperCase();
+      if (role === 'GUEST_FARMER' && upperStatus && upperStatus !== 'UNREGISTERED' && upperStatus !== 'PENDING_APPROVAL') {
+        return {
+          allowed: false,
+          status: 'WRONG_ACTOR_GROUP',
+          redirectTo: '/(auth)/unified-login',
+          reason: 'Guest farmer account status does not authorize onboarding access.',
+          target,
+        };
+      }
     }
     return {
       allowed: true,
@@ -423,21 +651,13 @@ export function evaluateRouteAccess(
   }
 
   if (target.group === '(main)') {
-    if (session.actorType === 'STAFF') {
-      return {
-        allowed: false,
-        status: 'WRONG_ACTOR_GROUP',
-        redirectTo: '/(staff)',
-        reason: 'Staff session cannot enter the Farmer Portal route group.',
-        target,
-      };
-    }
     if (!canAccessRouteGroup(session, '(main)')) {
+      const dest = resolveInitialAuthDestination(session);
       return {
         allowed: false,
         status: 'WRONG_ACTOR_GROUP',
-        redirectTo: resolveInitialAuthDestination(session),
-        reason: 'Farmer account status is not yet approved for Farmer Portal routes.',
+        redirectTo: dest === '/(main)' ? '/(auth)/unified-login' : dest,
+        reason: 'Farmer Portal requires a valid CUSTOMER actor and approved FARMER_CUSTOMER role.',
         target,
       };
     }
@@ -452,11 +672,12 @@ export function evaluateRouteAccess(
 
   // `(staff)` group and permission-gated destinations
   if (!canAccessRouteGroup(session, '(staff)')) {
+    const dest = resolveInitialAuthDestination(session);
     return {
       allowed: false,
       status: 'WRONG_ACTOR_GROUP',
-      redirectTo: resolveInitialAuthDestination(session),
-      reason: 'Farmer or non-staff accounts cannot enter Staff routes.',
+      redirectTo: dest === '/(staff)' ? '/(auth)/unified-login' : dest,
+      reason: 'Valid STAFF actor context and authorized staff role required for Staff routes.',
       target,
     };
   }
