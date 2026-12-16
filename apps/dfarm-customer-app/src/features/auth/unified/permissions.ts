@@ -1154,6 +1154,183 @@ export function canReadCustomerDirectory(
   return hasEffectivePermission(effectivePermissions, CUSTOMERS_DIRECTORY_READ_PERMISSIONS);
 }
 
+/**
+ * Exact backend authorization for `GET /api/v1/collections/transactions`
+ * (`services/backend/src/presentation/routes/collections.routes.ts` line 1029).
+ */
+export const COLLECTION_TRANSACTIONS_READ_PERMISSIONS: readonly string[] = [
+  'collections:view_all',
+  'collections:view_session',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/bills` (staff organization billing read)
+ * (`services/backend/src/presentation/routes/bills.routes.ts` line 60).
+ */
+export const STAFF_BILLS_READ_PERMISSIONS: readonly string[] = [
+  'billing:read',
+  'billing:manage',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/bonus/periods` & `/summary`
+ * (`services/backend/src/presentation/routes/bonus.routes.ts` lines 148-266).
+ */
+export const BONUS_SUMMARY_READ_PERMISSIONS: readonly string[] = [
+  'bonus:read',
+  'bonus:manage',
+  'reports:dairy_read',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/sales/retail/summary`
+ * (`services/backend/src/presentation/routes/dairy-sales.routes.ts` line 471).
+ */
+export const RETAIL_SALES_SUMMARY_READ_PERMISSIONS: readonly string[] = [
+  'sales:retail',
+  'sales:read',
+  'reports:dairy_read',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/sales/bulk-dispatch/summary`
+ * (`services/backend/src/presentation/routes/dairy-sales.routes.ts` line 903).
+ */
+export const BULK_DISPATCH_SUMMARY_READ_PERMISSIONS: readonly string[] = [
+  'dispatch:read',
+  'dispatch:manage',
+  'sales:read',
+  'reports:dairy_read',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/rate-charts`
+ * (`services/backend/src/presentation/routes/rate-charts.routes.ts` line 225).
+ */
+export const RATE_CHARTS_READ_PERMISSIONS: readonly string[] = [
+  'VIEW_RATE_CHARTS',
+  'rate_charts:read',
+  'policies:rate_read',
+  'collections:view_all',
+  'collections:intake',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/reports/collections`
+ * (`services/backend/src/presentation/routes/reports.routes.ts` line 74).
+ */
+export const COLLECTIONS_REPORT_READ_PERMISSIONS: readonly string[] = [
+  'reports:dairy_read',
+  'reports:read',
+  'billing:read',
+  'collections:view_all',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/reports/profit-loss`
+ * (`services/backend/src/presentation/routes/reports.routes.ts` line 621).
+ */
+export const PROFIT_LOSS_REPORT_READ_PERMISSIONS: readonly string[] = [
+  'reports:dairy_read',
+  'reports:read',
+  'billing:read',
+  'billing:manage',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/support/analytics`
+ * (`services/backend/src/presentation/routes/support.routes.ts` line 199).
+ */
+export const SUPPORT_ANALYTICS_READ_PERMISSIONS: readonly string[] = [
+  'helpdesk:manage',
+  'reports:dairy_read',
+];
+
+/**
+ * Documented Gate 4.5 organization-wide restricted report endpoints lacking server-side
+ * center filtering (`/reports/milk-sales`, `/farmer-outstanding`, `/staff-activity`, `/device-health`).
+ */
+export const ORG_WIDE_RESTRICTED_REPORTS: readonly {
+  id: 'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health';
+  endpoint: string;
+  requiredPermissions: readonly string[];
+}[] = [
+  {
+    id: 'milk-sales',
+    endpoint: '/api/v1/reports/milk-sales',
+    requiredPermissions: ['reports:dairy_read', 'sales:read', 'dispatch:read'],
+  },
+  {
+    id: 'farmer-outstanding',
+    endpoint: '/api/v1/reports/farmer-outstanding',
+    requiredPermissions: ['reports:dairy_read', 'billing:read', 'ledger:read'],
+  },
+  {
+    id: 'staff-activity',
+    endpoint: '/api/v1/reports/staff-activity',
+    requiredPermissions: ['reports:dairy_read', 'audit:read', 'dairy:read_staff'],
+  },
+  {
+    id: 'device-health',
+    endpoint: '/api/v1/reports/device-health',
+    requiredPermissions: ['reports:dairy_read', 'devices:read'],
+  },
+];
+
+export function canReadCollectionTransactions(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, COLLECTION_TRANSACTIONS_READ_PERMISSIONS);
+}
+
+export function canReadStaffBills(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, STAFF_BILLS_READ_PERMISSIONS);
+}
+
+export function canReadBonusSummary(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, BONUS_SUMMARY_READ_PERMISSIONS);
+}
+
+export function canReadRetailSalesSummary(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, RETAIL_SALES_SUMMARY_READ_PERMISSIONS);
+}
+
+export function canReadBulkDispatchSummary(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, BULK_DISPATCH_SUMMARY_READ_PERMISSIONS);
+}
+
+export function canReadRateCharts(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, RATE_CHARTS_READ_PERMISSIONS);
+}
+
+export function canReadCollectionsReport(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, COLLECTIONS_REPORT_READ_PERMISSIONS);
+}
+
+export function canReadProfitLossReport(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, PROFIT_LOSS_REPORT_READ_PERMISSIONS);
+}
+
+export function canReadSupportAnalytics(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, SUPPORT_ANALYTICS_READ_PERMISSIONS);
+}
+
 export interface StaffQuickTileDescriptor {
   key: OwnerCommandTileKey | 'biometrics-rfid';
   permissionModuleId: StaffModuleId;

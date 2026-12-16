@@ -112,23 +112,26 @@ export default function StaffTabsLayout() {
         }}
       />
 
-      {/* Stackable guarded destinations inside (staff), excluded from bottom tab strip */}
+      {/* Stackable guarded destinations inside (staff), excluded from bottom tab strip without hidden:true redirect */}
       <Tabs.Screen
         name="security"
         options={{
-          href: null,
+          tabBarItemStyle: { display: 'none' },
+          tabBarButton: () => null,
         }}
       />
       <Tabs.Screen
         name="support"
         options={{
-          href: null,
+          tabBarItemStyle: { display: 'none' },
+          tabBarButton: () => null,
         }}
       />
       <Tabs.Screen
         name="module/[moduleId]"
         options={{
-          href: null,
+          tabBarItemStyle: { display: 'none' },
+          tabBarButton: () => null,
         }}
       />
     </Tabs>

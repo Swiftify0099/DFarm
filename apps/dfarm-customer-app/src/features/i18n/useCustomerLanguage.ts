@@ -1081,6 +1081,447 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'केंद्र-मर्यादित कर्मचाऱ्यांसाठी सर्व डेअरी प्रलंबित मंजुरी यादी प्रतिबंधित आहे.',
     kn: 'ಕೇಂದ್ರ-ಸೀಮಿತ ಸಿಬ್ಬಂದಿಗೆ ಸಂಪೂರ್ಣ ಡೈರಿ ಬಾಕಿ ಅನುಮೋದನೆ ಪಟ್ಟಿ ನಿರ್ಬಂಧಿತವಾಗಿದೆ.',
   },
+  // Phase 4.5 Staff Module Shells (EN / MR / KN)
+  modShellReadOnlyBadge: {
+    en: 'Read-Only Shell',
+    mr: 'फक्त पाहण्यासाठी',
+    kn: 'ಓದಲು-ಮಾತ್ರ',
+  },
+  modShellReadOnlyNote: {
+    en: 'Phase 4.5 workspace preview. Operational writes, offline sync & hardware integration unlock in Phases 5–6.',
+    mr: 'टप्पा ४.५ कार्यक्षेत्र पूर्वावलोकन. थेट नोंदी, ऑफलाइन सिंक व हार्डवेअर जोडणी टप्पा ५–६ मध्ये उपलब्ध होईल.',
+    kn: 'ಹಂತ 4.5 ಕಾರ್ಯಕ್ಷೇತ್ರ ಪೂರ್ವವೀಕ್ಷಣೆ. ನೇರ ನಮೂದುಗಳು, ಆಫ್‌ಲೈನ್ ಸಿಂಕ್ ಮತ್ತು ಹಾರ್ಡ್‌ವೇರ್ ಜೋಡಣೆ ಹಂತ 5–6 ರಲ್ಲಿ ಬರಲಿವೆ.',
+  },
+  modShellScopeOrgWide: {
+    en: 'Organization-Wide View',
+    mr: 'संपूर्ण डेअरी स्तर',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ಮಟ್ಟ',
+  },
+  modShellScopeCenterBound: {
+    en: 'Center-Scoped View',
+    mr: 'केंद्र-मर्यादित स्तर',
+    kn: 'ಕೇಂದ್ರ-ಸೀಮಿತ ನೋಟ',
+  },
+  modShellScopeRestrictedTitle: {
+    en: 'Organization-Wide Access Required',
+    mr: 'संपूर्ण डेअरी अधिकार आवश्यक',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ',
+  },
+  modShellScopeRestrictedDesc: {
+    en: 'This dataset aggregates across centers and remains restricted for center-scoped staff to enforce cross-center isolation.',
+    mr: 'ही माहिती सर्व केंद्रांची एकत्रित आहे; केंद्र-मर्यादित कर्मचाऱ्यांसाठी सुरक्षिततेमुळे ती प्रतिबंधित ठेवली आहे.',
+    kn: 'ಈ ಮಾಹಿತಿ ಎಲ್ಲಾ ಕೇಂದ್ರಗಳ ಒಟ್ಟು ಡೇಟಾವಾಗಿದೆ; ಅಂತರ-ಕೇಂದ್ರ ಸುರಕ್ಷತೆಗಾಗಿ ಕೇಂದ್ರ-ಸೀಮಿತ ಸಿಬ್ಬಂದಿಗೆ ಇದನ್ನು ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ.',
+  },
+  modShellPermissionRestrictedDesc: {
+    en: 'Your active server-issued permissions do not grant read access to this summary.',
+    mr: 'तुमच्या सध्याच्या सर्व्हर अधिकारांमध्ये हा सारांश पाहण्याचा अधिकार नाही.',
+    kn: 'ನಿಮ್ಮ ಸಕ್ರಿಯ ಸರ್ವರ್ ಅನುಮತಿಗಳಲ್ಲಿ ಈ ಸಾರಾಂಶವನ್ನು ನೋಡುವ ಅನುಮತಿ ಇಲ್ಲ.',
+  },
+  modShellLoadingData: {
+    en: 'Loading authorized records...',
+    mr: 'अधिकृत नोंदी लोड होत आहेत...',
+    kn: 'ಅಧಿಕೃತ ದಾಖಲೆಗಳು ಲೋಡ್ ಆಗುತ್ತಿವೆ...',
+  },
+  modShellRetryBtn: {
+    en: 'Refresh View',
+    mr: 'पुन्हा तपासा',
+    kn: 'ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ',
+  },
+  modShellErrorTitle: {
+    en: 'Could not load module summary',
+    mr: 'विभाग सारांश लोड होऊ शकला नाही',
+    kn: 'ವಿಭಾಗದ ಸಾರಾಂಶ ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ',
+  },
+  modMilkWorkspaceTitle: {
+    en: 'Collection Workspace',
+    mr: 'संकलन कार्यक्षेत्र',
+    kn: 'ಸಂಗ್ರಹ ಕಾರ್ಯಕ್ಷೇತ್ರ',
+  },
+  modMilkActiveShiftHeading: {
+    en: 'Active Shift Status',
+    mr: 'सक्रिय पाळी स्थिती',
+    kn: 'ಸಕ್ರಿಯ ಪಾಳಿ ಸ್ಥಿತಿ',
+  },
+  modMilkOpenScanWorkspace: {
+    en: 'Open Center Scan / Intake Entry',
+    mr: 'स्कॅन / संकलन उघडा',
+    kn: 'ಸ್ಕ್ಯಾನ್ / ಸಂಗ್ರಹ ತೆರೆಯಿರಿ',
+  },
+  modMilkHardwareStatusTitle: {
+    en: 'Analyzer, Scale & Printer',
+    mr: 'विश्लेषक, काटा व प्रिंटर',
+    kn: 'ವಿಶ್ಲೇಷಕ, ತೂಕದ ಯಂತ್ರ ಮತ್ತು ಪ್ರಿಂಟರ್',
+  },
+  modMilkHardwareUnavailable: {
+    en: 'Bluetooth milk analyzer, digital weighing scale & thermal printer pairing remain disabled until Phase 6.',
+    mr: 'ब्लूटूथ दूध विश्लेषक, डिजिटल वजन काटा व प्रिंटर जोडणी टप्पा ६ मध्ये उपलब्ध होईल.',
+    kn: 'ಬ್ಲೂಟೂತ್ ಹಾಲು ವಿಶ್ಲೇಷಕ, ತೂಕದ ಯಂತ್ರ ಮತ್ತು ಪ್ರಿಂಟರ್ ಜೋಡಣೆ ಹಂತ 6 ರಲ್ಲಿ ಲಭ್ಯವಾಗಲಿದೆ.',
+  },
+  modMilkRecentEntriesTitle: {
+    en: 'Recent Shift Entries',
+    mr: 'अलीकडील पाळी नोंदी',
+    kn: 'ಇತ್ತೀಚಿನ ಪಾಳಿ ನಮೂದುಗಳು',
+  },
+  modMilkNoRecentEntries: {
+    en: 'No collection entries returned in your current view.',
+    mr: 'सध्याच्या दृश्यात कोणत्याही संकलन नोंदी उपलब्ध नाहीत.',
+    kn: 'ಪ್ರಸ್ತುತ ನೋಟದಲ್ಲಿ ಯಾವುದೇ ಸಂಗ್ರಹ ನಮೂದುಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  modMilkUnitGuardNote: {
+    en: 'Per-entry units are displayed individually; mixed kg and liter rows are never combined.',
+    mr: 'प्रत्येक नोंदीचे एकक स्वतंत्र दर्शवले जाते; किलो व लिटरची एकत्र बेरीज केली जात नाही.',
+    kn: 'ಪ್ರತಿ ನಮೂದಿನ ಘಟಕವನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ತೋರಿಸಲಾಗುತ್ತದೆ; ಕೆಜಿ ಮತ್ತು ಲೀಟರ್ ಮೊತ್ತವನ್ನು ಸೇರಿಸಲಾಗುವುದಿಲ್ಲ.',
+  },
+  modFarmersSearchPlaceholder: {
+    en: 'Search farmer name or code...',
+    mr: 'शेतकरी नाव किंवा कोड शोधा...',
+    kn: 'ರೈತರ ಹೆಸರು ಅಥವಾ ಕೋಡ್ ಹುಡುಕಿ...',
+  },
+  modFarmersDirectoryTitle: {
+    en: 'Registered Farmer Directory',
+    mr: 'नोंदणीकृत शेतकरी यादी',
+    kn: 'ನೋಂದಾಯಿತ ರೈತರ ಪಟ್ಟಿ',
+  },
+  modFarmersEmptyDirectory: {
+    en: 'No farmers matched your current directory search.',
+    mr: 'सध्याच्या शोधामध्ये कोणताही शेतकरी आढळला नाही.',
+    kn: 'ಪ್ರಸ್ತುತ ಹುಡುಕಾಟದಲ್ಲಿ ಯಾವುದೇ ರೈತರು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  modFarmersMaskedPhoneLabel: {
+    en: 'Phone (Masked)',
+    mr: 'मोबाईल (सुरक्षित)',
+    kn: 'ಫೋನ್ (ಮರೆಮಾಡಿದ)',
+  },
+  modFarmersPendingSectionTitle: {
+    en: 'Pending Approvals Queue',
+    mr: 'प्रलंबित मंजुरी रांग',
+    kn: 'ಬಾಕಿ ಅನುಮೋದನೆ ಸರದಿ',
+  },
+  modFarmersOpenBiometrics: {
+    en: 'Face & RFID Identity Desk',
+    mr: 'चेहरा व RFID ओळख कक्ष',
+    kn: 'ಮುಖ ಮತ್ತು RFID ಗುರುತಿನ ಕೇಂದ್ರ',
+  },
+  modBillingCyclesTitle: {
+    en: 'Billing & Settlement Overview',
+    mr: 'बिल व देयक आढावा',
+    kn: 'ಬಿಲ್ಲಿಂಗ್ ಮತ್ತು ಪಾವತಿ ಸಾರಾಂಶ',
+  },
+  modBillingBillsGenerated: {
+    en: 'Generated Farmer Bills',
+    mr: 'तयार झालेली शेतकरी बिले',
+    kn: 'ರಚಿಸಿದ ರೈತ ಬಿಲ್‌ಗಳು',
+  },
+  modBillingEmptyBills: {
+    en: 'No generated bills found in this dairy view.',
+    mr: 'या डेअरी दृश्यात तयार केलेली बिले आढळली नाहीत.',
+    kn: 'ಈ ಡೈರಿ ನೋಟದಲ್ಲಿ ಯಾವುದೇ ರಚಿಸಿದ ಬಿಲ್‌ಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  modBillingBatchesTitle: {
+    en: 'Payout Batch Pipeline',
+    mr: 'देयक गट स्थिती',
+    kn: 'ಪಾವತಿ ಬ್ಯಾಚ್ ಸ್ಥಿತಿ',
+  },
+  modBillingPendingApprovalLabel: {
+    en: 'Pending Approval',
+    mr: 'मंजुरी प्रलंबित',
+    kn: 'ಅನುಮೋದನೆ ಬಾಕಿ',
+  },
+  modBillingSettledSubmittedLabel: {
+    en: 'Submitted / Settled',
+    mr: 'सादर / पूर्ण',
+    kn: 'ಸಲ್ಲಿಸಿದ / ಪೂರ್ಣಗೊಂಡ',
+  },
+  modBillingReadOnlyWriteNotice: {
+    en: 'Bill generation, payout approval and bank settlement writes unlock in Phase 6.',
+    mr: 'बिल निर्मिती, देयक मंजुरी व बँक निपटारा टप्पा ६ मध्ये उपलब्ध होईल.',
+    kn: 'ಬಿಲ್ ರಚನೆ, ಪಾವತಿ ಅನುಮೋದನೆ ಮತ್ತು ಬ್ಯಾಂಕ್ ಪಾವತಿ ಹಂತ 6 ರಲ್ಲಿ ಲಭ್ಯವಿರುತ್ತದೆ.',
+  },
+  modAdvancesSummaryTitle: {
+    en: 'Advances Summary',
+    mr: 'उचल सारांश',
+    kn: 'ಮುಂಗಡಗಳ ಸಾರಾಂಶ',
+  },
+  modAdvancesDisbursedLabel: {
+    en: 'Total Disbursed',
+    mr: 'एकूण वितरित',
+    kn: 'ಒಟ್ಟು ವಿತರಿಸಿದ',
+  },
+  modAdvancesRecoveredLabel: {
+    en: 'Recovered',
+    mr: 'वसूल रक्कम',
+    kn: 'ವಸೂಲಾದ ಮೊತ್ತ',
+  },
+  modAdvancesActiveLoansTitle: {
+    en: 'Recent Advance Records',
+    mr: 'अलीकडील उचल नोंदी',
+    kn: 'ಇತ್ತೀಚಿನ ಮುಂಗಡ ನಮೂದುಗಳು',
+  },
+  modAdvancesEmptyList: {
+    en: 'No advance records found.',
+    mr: 'कोणतीही उचल नोंद आढळली नाही.',
+    kn: 'ಯಾವುದೇ ಮುಂಗಡ ದಾಖಲೆಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  modLedgerCashBookTitle: {
+    en: 'Cash & Bank Book Overview',
+    mr: 'रोख व बँक खाते आढावा',
+    kn: 'ನಗದು ಮತ್ತು ಬ್ಯಾಂಕ್ ಖಾತೆ ಸಾರಾಂಶ',
+  },
+  modLedgerCashBalanceLabel: {
+    en: 'Net Cash Position',
+    mr: 'निव्वळ रोख शिल्लक',
+    kn: 'ನಿವ್ವಳ ನಗದು ಬಾಕಿ',
+  },
+  modLedgerBankBalanceLabel: {
+    en: 'Net Bank Position',
+    mr: 'निव्वळ बँक शिल्लक',
+    kn: 'ನಿವ್ವಳ ಬ್ಯಾಂಕ್ ಬಾಕಿ',
+  },
+  modLedgerCreditDebitNote: {
+    en: 'Credit and debit books are read-only here. Manual journal vouchers unlock in Phase 6.',
+    mr: 'जमा व नावे नोंदी येथे फक्त पाहण्यासाठी आहेत. नवीन खतावणी नोंदी टप्पा ६ मध्ये.',
+    kn: 'ಜಮಾ ಮತ್ತು ಖರ್ಚು ಖಾತೆಗಳು ಇಲ್ಲಿ ಓದಲು ಮಾತ್ರ. ಹೊಸ ನಮೂದುಗಳು ಹಂತ 6 ರಲ್ಲಿ.',
+  },
+  modBonusOverviewTitle: {
+    en: 'Annual Bonus & Incentives',
+    mr: 'वार्षिक बोनस व प्रोत्साहन',
+    kn: 'ವಾರ್ಷಿಕ ಬೋನಸ್ ಮತ್ತು ಪ್ರೋತ್ಸಾಹಧನ',
+  },
+  modBonusPeriodsCountLabel: {
+    en: 'Bonus Periods',
+    mr: 'बोनस हंगाम',
+    kn: 'ಬೋನಸ್ ಅವಧಿಗಳು',
+  },
+  modBonusTotalAllocatedLabel: {
+    en: 'Total Allocated',
+    mr: 'एकूण तरतूद',
+    kn: 'ಒಟ್ಟು ಹಂಚಿಕೆ',
+  },
+  modBonusCreditedLabel: {
+    en: 'Posted to Ledger',
+    mr: 'खात्यात जमा',
+    kn: 'ಖಾತೆಗೆ ಜಮಾ',
+  },
+  modBonusPeriodsListTitle: {
+    en: 'Configured Bonus Cycles',
+    mr: 'निश्चित बोनस हंगाम',
+    kn: 'ನಿಗದಿತ ಬೋನಸ್ ಅವಧಿಗಳು',
+  },
+  modBonusEmptyPeriods: {
+    en: 'No bonus cycles configured yet.',
+    mr: 'अद्याप कोणताही बोनस हंगाम निश्चित नाही.',
+    kn: 'ಇನ್ನೂ ಯಾವುದೇ ಬೋನಸ್ ಅವಧಿ ನಿಗದಿಯಾಗಿಲ್ಲ.',
+  },
+  modStockOverviewTitle: {
+    en: 'Feed & Store Inventory SKUs',
+    mr: 'पशुखाद्य व साठा यादी',
+    kn: 'ಮೇವು ಮತ್ತು ದಾಸ್ತಾನು ಪಟ್ಟಿ',
+  },
+  modStockTotalSkusLabel: {
+    en: 'Active SKUs',
+    mr: 'सक्रिय उत्पादने',
+    kn: 'ಸಕ್ರಿಯ ಉತ್ಪನ್ನಗಳು',
+  },
+  modStockUnitGuardNote: {
+    en: 'Each SKU retains its native base unit (kg, bag, L, pcs). Incompatible units are never combined.',
+    mr: 'प्रत्येक उत्पादनाचे मूळ एकक (किलो, पोते, लिटर, नग) स्वतंत्र दाखवले जाते; वेगळी एकके एकत्र मोजली जात नाहीत.',
+    kn: 'ಪ್ರತಿ ಉತ್ಪನ್ನವು ತನ್ನದೇ ಆದ ಮೂಲ ಘಟಕವನ್ನು (ಕೆಜಿ, ಚೀಲ, ಲೀ, ನಂ) ತೋರಿಸುತ್ತದೆ; ವಿಭಿನ್ನ ಘಟಕಗಳನ್ನು ಒಟ್ಟುಗೂಡಿಸಲಾಗಿಲ್ಲ.',
+  },
+  modStockEmptySkus: {
+    en: 'No feed or store products found for this center.',
+    mr: 'या केंद्रासाठी कोणतीही साठा उत्पादने आढळली नाहीत.',
+    kn: 'ಈ ಕೇಂದ್ರಕ್ಕೆ ಯಾವುದೇ ದಾಸ್ತಾನು ಉತ್ಪನ್ನಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  modStockCurrentQtyLabel: {
+    en: 'In Stock',
+    mr: 'उपलब्ध साठा',
+    kn: 'ಲಭ್ಯವಿರುವ ದಾಸ್ತಾನು',
+  },
+  modDispatchRetailTitle: {
+    en: 'Retail Milk Sales',
+    mr: 'किरकोळ दूध विक्री',
+    kn: 'ಚಿಲ್ಲರೆ ಹಾಲು ಮಾರಾಟ',
+  },
+  modDispatchBulkTitle: {
+    en: 'Bulk Tanker Dispatch',
+    mr: 'मोठी वाहतूक व प्रेषण',
+    kn: 'ಬಲ್ಕ್ ಟ್ಯಾಂಕರ್ ರವಾನೆ',
+  },
+  modDispatchOrdersCountLabel: {
+    en: 'Entries',
+    mr: 'नोंदी',
+    kn: 'ನಮೂದುಗಳು',
+  },
+  modDispatchSettledLabel: {
+    en: 'Settled Value',
+    mr: 'मिळालेली रक्कम',
+    kn: 'ಪಾವತಿಸಿದ ಮೊತ್ತ',
+  },
+  modReportsHubSubtitle: {
+    en: 'Read-only reports & scope-enforced analytics',
+    mr: 'मर्यादा-नियंत्रित अहवाल व विश्लेषण',
+    kn: 'ವ್ಯಾಪ್ತಿ-ನಿರ್ಬಂಧಿತ ವರದಿಗಳು ಮತ್ತು ವಿಶ್ಲೇಷಣೆ',
+  },
+  modReportsCollectionSummary: {
+    en: 'Collections Summary',
+    mr: 'संकलन अहवाल',
+    kn: 'ಸಂಗ್ರಹ ವರದಿ',
+  },
+  modReportsPnlSummary: {
+    en: 'Profit & Loss Snapshot',
+    mr: 'नफा-तोटा आढावा',
+    kn: 'ಲಾಭ ಮತ್ತು ನಷ್ಟ ಸಾರಾಂಶ',
+  },
+  modReportsIncomeLabel: {
+    en: 'Income',
+    mr: 'उत्पन्न',
+    kn: 'ಆದಾಯ',
+  },
+  modReportsExpenseLabel: {
+    en: 'Expenses',
+    mr: 'खर्च',
+    kn: 'ವೆಚ್ಚ',
+  },
+  modReportsSurplusLabel: {
+    en: 'Net Surplus',
+    mr: 'निव्वळ शिल्लक',
+    kn: 'ನಿವ್ವಳ ಉಳಿತಾಯ',
+  },
+  modReportsRestrictedSectionTitle: {
+    en: 'Organization-Wide Restricted Reports',
+    mr: 'संपूर्ण डेअरी प्रतिबंधित अहवाल',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ನಿರ್ಬಂಧಿತ ವರದಿಗಳು',
+  },
+  modReportsRestrictedSectionNote: {
+    en: 'Server-side center filtering is not yet available on these 4 report endpoints. Center-scoped staff never query them.',
+    mr: 'या ४ अहवालांसाठी केंद्र-निहाय सर्व्हर मर्यादा अद्याप उपलब्ध नाही. केंद्र-मर्यादित कर्मचारी यांना विनंती करत नाहीत.',
+    kn: 'ಈ 4 ವರದಿಗಳಿಗೆ ಕೇಂದ್ರ-ವಾರು ಸರ್ವರ್ ಫಿಲ್ಟರ್ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ. ಕೇಂದ್ರ-ಸೀಮಿತ ಸಿಬ್ಬಂದಿ ಇವುಗಳನ್ನು ಪ್ರಶ್ನಿಸುವುದಿಲ್ಲ.',
+  },
+  modReportsMilkSalesTitle: {
+    en: 'Milk Sales Report',
+    mr: 'दूध विक्री अहवाल',
+    kn: 'ಹಾಲು ಮಾರಾಟ ವರದಿ',
+  },
+  modReportsFarmerOutstandingTitle: {
+    en: 'Farmer Outstanding',
+    mr: 'शेतकरी बाकी रक्कम',
+    kn: 'ರೈತರ ಬಾಕಿ ವರದಿ',
+  },
+  modReportsStaffActivityTitle: {
+    en: 'Staff Activity Audit',
+    mr: 'कर्मचारी कामकाज नोंद',
+    kn: 'ಸಿಬ್ಬಂದಿ ಚಟುವಟಿಕೆ ವರದಿ',
+  },
+  modReportsDeviceHealthTitle: {
+    en: 'Device Health Report',
+    mr: 'उपकरण स्थिती अहवाल',
+    kn: 'ಸಾಧನ ಆರೋಗ್ಯ ವರದಿ',
+  },
+  modReportsStatusRestrictedCenter: {
+    en: 'Restricted · Center Scope',
+    mr: 'प्रतिबंधित · केंद्र स्तर',
+    kn: 'ನಿರ್ಬಂಧಿತ · ಕೇಂದ್ರ ವ್ಯಾಪ್ತಿ',
+  },
+  modReportsStatusOrgAvailable: {
+    en: 'Org-Wide Report Guarded',
+    mr: 'संपूर्ण डेअरी अहवाल संरक्षित',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ವರದಿ ಸುರಕ್ಷಿತ',
+  },
+  modRatesOverviewTitle: {
+    en: 'Active Rate Charts',
+    mr: 'लागू दरपत्रके',
+    kn: 'ಸಕ್ರಿಯ ದರ ಪಟ್ಟಿಗಳು',
+  },
+  modRatesEmptyCharts: {
+    en: 'No rate charts available in your authorized scope.',
+    mr: 'तुमच्या कार्यक्षेत्रात कोणतेही दरपत्रक उपलब्ध नाही.',
+    kn: 'ನಿಮ್ಮ ಅಧಿಕೃತ ವ್ಯಾಪ್ತಿಯಲ್ಲಿ ಯಾವುದೇ ದರ ಪಟ್ಟಿ ಲಭ್ಯವಿಲ್ಲ.',
+  },
+  modRatesBaseRateLabel: {
+    en: 'Base Rate',
+    mr: 'मूळ दर',
+    kn: 'ಮೂಲ ದರ',
+  },
+  modRatesReadOnlyNotice: {
+    en: 'Draft creation, approval & publishing of rate charts require Phase 6 workflows.',
+    mr: 'नवीन दरपत्रक निर्मिती, मंजुरी व प्रकाशन टप्पा ६ मध्ये उपलब्ध होईल.',
+    kn: 'ಹೊಸ ದರ ಪಟ್ಟಿ ರಚನೆ, ಅನುಮೋದನೆ ಮತ್ತು ಪ್ರಕಟಣೆ ಹಂತ 6 ರಲ್ಲಿ ಲಭ್ಯವಿರುತ್ತದೆ.',
+  },
+  modIdentityReadinessTitle: {
+    en: 'Biometric & RFID Readiness',
+    mr: 'बायोमेट्रिक व RFID सज्जता',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಮತ್ತು RFID ಸಿದ್ಧತೆ',
+  },
+  modIdentityReadyBadge: {
+    en: 'READY',
+    mr: 'तयार',
+    kn: 'ಸಿದ್ಧ',
+  },
+  modIdentityPendingBadge: {
+    en: 'STANDBY',
+    mr: 'प्रतीक्षेत',
+    kn: 'ಕಾಯುತ್ತಿದೆ',
+  },
+  modIdentityEnrollmentEntryTitle: {
+    en: 'Identity Entry Points',
+    mr: 'ओळख कार्यपद्धती मार्ग',
+    kn: 'ಗುರುತಿನ ವಿಭಾಗದ ಮಾರ್ಗಗಳು',
+  },
+  modIdentityOpenFarmersDir: {
+    en: 'Open Farmer Directory',
+    mr: 'शेतकरी यादी उघडा',
+    kn: 'ರೈತರ ಪಟ್ಟಿ ತೆರೆಯಿರಿ',
+  },
+  modIdentityNoWritesNotice: {
+    en: 'Biometric face capture & RFID card issuance remain read-only here until Phase 6.',
+    mr: 'चेहरा नोंदणी व RFID कार्ड देणे टप्पा ६ पर्यंत फक्त पाहण्यासाठी आहे.',
+    kn: 'ಮುಖ ನೋಂದಣಿ ಮತ್ತು RFID ಕಾರ್ಡ್ ಹಂಚಿಕೆ ಹಂತ 6 ರವರೆಗೆ ಓದಲು ಮಾತ್ರ.',
+  },
+  modSettingsWorkspaceTitle: {
+    en: 'Dairy & Center Context',
+    mr: 'डेअरी व केंद्र माहिती',
+    kn: 'ಡೈರಿ ಮತ್ತು ಕೇಂದ್ರದ ಮಾಹಿತಿ',
+  },
+  modSettingsLanguageTitle: {
+    en: 'App Language',
+    mr: 'अ‍ॅप भाषा',
+    kn: 'ಆ್ಯಪ್ ಭಾಷೆ',
+  },
+  modSettingsPermissionsTitle: {
+    en: 'Server-Issued Permissions',
+    mr: 'सर्व्हर-मंजूर अधिकार',
+    kn: 'ಸರ್ವರ್-ನೀಡಿದ ಅನುಮತಿಗಳು',
+  },
+  modSettingsSecurityEntry: {
+    en: 'Personal Device Security',
+    mr: 'वैयक्तिक उपकरण सुरक्षा',
+    kn: 'ವೈಯಕ್ತಿಕ ಸಾಧನ ಭದ್ರತೆ',
+  },
+  modSettingsHardwarePreview: {
+    en: 'Printer & Analyzer Config Preview',
+    mr: 'प्रिंटर व विश्लेषक जोडणी आढावा',
+    kn: 'ಪ್ರಿಂಟರ್ ಮತ್ತು ವಿಶ್ಲೇಷಕ ಸೆಟ್ಟಿಂಗ್ಸ್ ಪೂರ್ವವೀಕ್ಷಣೆ',
+  },
+  staffSupportTitle: {
+    en: 'Support Helpdesk',
+    mr: 'मदत व तक्रार कक्ष',
+    kn: 'ಸಹಾಯ ಮತ್ತು ದೂರು ಕೇಂದ್ರ',
+  },
+  staffSupportSlaTitle: {
+    en: 'Service & SLA Snapshot',
+    mr: 'सेवा व वेळेचा आढावा',
+    kn: 'ಸೇವೆ ಮತ್ತು SLA ಸಾರಾಂಶ',
+  },
+  staffSupportEmptyQueue: {
+    en: 'No tickets in your authorized queue.',
+    mr: 'तुमच्या विभागामध्ये कोणतीही तक्रार नाही.',
+    kn: 'ನಿಮ್ಮ ಅಧಿಕೃತ ಸರದಿಯಲ್ಲಿ ಯಾವುದೇ ಟಿಕೆಟ್‌ಗಳಿಲ್ಲ.',
+  },
+  staffSupportNoAnalyticsPerm: {
+    en: 'SLA summary metrics require helpdesk management permission.',
+    mr: 'SLA सारांशासाठी मदत कक्ष व्यवस्थापन अधिकार आवश्यक आहे.',
+    kn: 'SLA ಸಾರಾಂಶಕ್ಕಾಗಿ ಸಹಾಯ ಕೇಂದ್ರ ನಿರ್ವಹಣಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ.',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

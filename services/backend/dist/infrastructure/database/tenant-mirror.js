@@ -25,8 +25,9 @@ export async function ensureOrganizationInTenantDb(tenantDb, organizationId) {
  * Resolves an authoritative active centerId in the tenant database, ignoring stale/synthetic IDs
  * and mirroring an existing control-plane center into the tenant DB when missing.
  */
-export async function resolveAuthoritativeTenantCenterId(tenantDb, organizationId, preferredCenterId) {
+export async function resolveAuthoritativeTenantCenterId(tenantDb, organizationId, preferredCenterId, options = {}) {
     const candidate = preferredCenterId?.trim() || '';
+    const allowOrgFirstFallback = options.allowOrgFirstFallback ?? true;
     if (candidate && UUID_REGEX.test(candidate) && candidate !== SYNTHETIC_FALLBACK_CENTER_ID) {
         const directRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 AND status = 'ACTIVE' LIMIT 1;`, [candidate, organizationId]);
         if (directRes.rows[0]?.id) {
@@ -61,40 +62,42 @@ export async function resolveAuthoritativeTenantCenterId(tenantDb, organizationI
             return c.id;
         }
     }
-    // Fallback to first real ACTIVE center already in tenant DB
-    const tenantCenterRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [organizationId]);
-    if (tenantCenterRes.rows[0]?.id) {
-        return tenantCenterRes.rows[0].id;
-    }
-    // Fallback to control-plane center if tenant DB was not yet mirrored
-    const controlDb = tenantDbManager.getControlPlaneDb();
-    const cpCenterRes = await controlDb.query(`SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-     FROM dairy_centers
-     WHERE organization_id = $1 AND status = 'ACTIVE'
-     ORDER BY created_at ASC
-     LIMIT 1;`, [organizationId]).catch(() => ({ rows: [] }));
-    if (cpCenterRes.rows[0]) {
-        const c = cpCenterRes.rows[0];
-        await ensureOrganizationInTenantDb(tenantDb, organizationId);
-        await tenantDb.query(`INSERT INTO dairy_centers (
-         id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-       ON CONFLICT (id) DO NOTHING;`, [
-            c.id,
-            c.organization_id,
-            c.code || 'C-01',
-            c.name || 'Main Collection Center',
-            c.address_line1 || 'Main Road',
-            c.village_town || 'Center',
-            c.district || 'District',
-            c.state || 'Maharashtra',
-            c.postal_code || '400001',
-            c.contact_phone || '+910000000000',
-            c.status || 'ACTIVE',
-        ]).catch((err) => {
-            logger.warn({ organizationId, centerId: c.id, error: err?.message }, 'Failed mirroring fallback center to tenant DB');
-        });
-        return c.id;
+    if (allowOrgFirstFallback) {
+        // Fallback to first real ACTIVE center already in tenant DB
+        const tenantCenterRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1;`, [organizationId]);
+        if (tenantCenterRes.rows[0]?.id) {
+            return tenantCenterRes.rows[0].id;
+        }
+        // Fallback to control-plane center if tenant DB was not yet mirrored
+        const controlDb = tenantDbManager.getControlPlaneDb();
+        const cpCenterRes = await controlDb.query(`SELECT id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
+       FROM dairy_centers
+       WHERE organization_id = $1 AND status = 'ACTIVE'
+       ORDER BY created_at ASC
+       LIMIT 1;`, [organizationId]).catch(() => ({ rows: [] }));
+        if (cpCenterRes.rows[0]) {
+            const c = cpCenterRes.rows[0];
+            await ensureOrganizationInTenantDb(tenantDb, organizationId);
+            await tenantDb.query(`INSERT INTO dairy_centers (
+           id, organization_id, code, name, address_line1, village_town, district, state, postal_code, contact_phone, status
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (id) DO NOTHING;`, [
+                c.id,
+                c.organization_id,
+                c.code || 'C-01',
+                c.name || 'Main Collection Center',
+                c.address_line1 || 'Main Road',
+                c.village_town || 'Center',
+                c.district || 'District',
+                c.state || 'Maharashtra',
+                c.postal_code || '400001',
+                c.contact_phone || '+910000000000',
+                c.status || 'ACTIVE',
+            ]).catch((err) => {
+                logger.warn({ organizationId, centerId: c.id, error: err?.message }, 'Failed mirroring fallback center to tenant DB');
+            });
+            return c.id;
+        }
     }
     // Only accept the synthetic fallback center if it genuinely exists inside tenant DB (e.g. pg-mem test fixtures)
     if (candidate === SYNTHETIC_FALLBACK_CENTER_ID) {

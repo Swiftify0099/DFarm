@@ -5,6 +5,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 import { computeFeedFinancialSummary, round2 } from '../../application/services/FeedAccountingService.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
@@ -994,6 +995,16 @@ router.get(
     try {
       const organizationId = resolveAuthorizedOrgId(req, res);
       if (!organizationId) return;
+      await resolveStaffCenterScope(req, {
+        organizationId,
+        requestedCenterId: req.query['centerId'],
+        requestedAll:
+          String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+          String(req.query['scope'] || '').toUpperCase() === 'ALL',
+        requireOrganizationWide: true,
+        allowSuperAdmin: false,
+        requiredOrgPermissions: ['reports:dairy_read', 'accounts:cashbook_read', 'billing:read'],
+      });
       const client = await getStrictPaymentTenantDb(organizationId);
       const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate']) ? req.query['fromDate'] : null;
       const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate']) ? req.query['toDate'] : null;

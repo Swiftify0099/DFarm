@@ -25,11 +25,23 @@ async function createStaffUser(tenant, { role = 'DAIRY_ADMIN', fullName = 'Secon
      VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'ACTIVE', NOW(), NOW());`,
     [userId, tenant.orgId, username, fullName, email, phone, role]
   );
+  await tenant.controlDb.query(
+    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (user_id, center_id) DO NOTHING;`,
+    [crypto.randomUUID(), userId, tenant.centerAId]
+  );
   await tenant.tenantDb.query(
     `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, role, status, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE', NOW(), NOW())
      ON CONFLICT (id) DO NOTHING;`,
     [userId, tenant.orgId, username, fullName, email, phone, role]
+  );
+  await tenant.tenantDb.query(
+    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (user_id, center_id) DO NOTHING;`,
+    [crypto.randomUUID(), userId, tenant.centerAId]
   );
 
   const token = tokenService.signToken({

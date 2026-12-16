@@ -68,7 +68,10 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
   let closedEveningLease;
 
   before(async () => {
-    tenant = await seedIsolatedDairyTenant({ dairyName: 'Sahyadri Cooperative Union' });
+    tenant = await seedIsolatedDairyTenant({
+      dairyName: 'Sahyadri Cooperative Union',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
     authService = new OfflineSessionAuthorizationService();
 
     farmerA = await seedApprovedFarmer(tenant, { fullName: 'Anil Farmer', farmerCode: 'F-1001', milkCategory: 'COW' });

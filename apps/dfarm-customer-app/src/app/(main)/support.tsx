@@ -194,7 +194,7 @@ export default function FarmerSupportScreen() {
         title={t('supportHeading')}
         subtitle={session?.dairyName || 'Farmer Help & Support'}
         onBack={() => router.back()}
-        rightElement={<ClayBadge label={`${openCount} Active`} variant="orange" />}
+        rightElement={<ClayBadge label={`${openCount} Active`} variant="brass" />}
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -487,28 +487,30 @@ export default function FarmerSupportScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.primaryCream },
+  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
   content: { padding: 16, gap: 12, paddingBottom: 32 },
   heroCard: { padding: 16, gap: 10 },
-  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.primaryText },
-  metaText: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.secondaryText, lineHeight: 19 },
-  metaSmall: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.secondaryText, marginTop: 2 },
+  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
+  metaText: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.muted, lineHeight: 19 },
+  metaSmall: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted, marginTop: 2 },
   btnRow: { flexDirection: 'row', gap: 10 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: DFARM_RADIUS.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    minHeight: 34,
+    borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
-    backgroundColor: '#FFFFFF',
+    borderColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.paper,
+    justifyContent: 'center',
   },
-  chipActive: { backgroundColor: DFARM_COLORS.primaryOrange, borderColor: DFARM_COLORS.primaryOrange },
-  chipText: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, fontWeight: '700', color: DFARM_COLORS.secondaryText },
+  chipActive: { backgroundColor: DFARM_COLORS.forest, borderColor: DFARM_COLORS.forest },
+  chipText: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, fontWeight: '700', color: DFARM_COLORS.muted },
   chipTextActive: { color: '#FFFFFF' },
   ticketCard: { padding: 14, gap: 4 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  ticketCode: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.primaryOrange },
-  ticketSubject: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.primaryText },
-  errorText: { ...DFARM_TYPOGRAPHY.bodySm, color: '#D32F2F', fontWeight: '700' },
+  ticketCode: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.forest },
+  ticketSubject: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
+  errorText: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.error, fontWeight: '700' },
 });

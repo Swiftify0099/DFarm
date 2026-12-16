@@ -398,7 +398,8 @@ export function parseDdfarmRouteTarget(
       const rest = cleanSegs.slice(1);
       const joined = rest.join('/');
       if (first === '(staff)' && rest[0] === 'module') {
-        const modId = paramModule || rest[1] || '';
+        const segmentMod = rest[1] && rest[1] !== '[moduleId]' ? rest[1] : '';
+        const modId = paramModule || segmentMod || '';
         return {
           raw: `/${cleanSegs.join('/')}`,
           group: '(staff)',

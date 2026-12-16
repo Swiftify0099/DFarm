@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import {
   ensureAuthorizedSuperAdminInTenantDb,
   getStrictPaymentTenantDb,
@@ -209,73 +210,38 @@ router.post('/categories', authenticate, authorizePermission('feed:manage'), asy
 });
 
 // 1. Get Feed Products Catalog with Genuine Stock from Inventory
-const DAIRY_WIDE_FEED_ROLES = new Set([
-  'SUPER_ADMIN',
-  'PLATFORM_OPERATOR',
-  'PRIMARY_DAIRY_ADMIN',
-  'DAIRY_ADMIN',
-  'DAIRY_OWNER',
-  'ACCOUNTANT',
-  'INVENTORY_MANAGER',
-]);
-
-function isCenterRestrictedFeedCaller(user?: { role?: string; centerId?: string | null }): boolean {
-  if (!user?.centerId) return false;
-  return !DAIRY_WIDE_FEED_ROLES.has(String(user.role || '').trim().toUpperCase());
-}
-
-function resolveScopedCenterFilter(
-  req: Request,
-  res: Response,
-  requestedCenterId: string | null,
-  errorLabel: string
-): { allowed: true; centerId: string | null; isRestricted: boolean } | { allowed: false } {
-  const isRestricted = isCenterRestrictedFeedCaller(req.user);
-  if (isRestricted && req.user?.centerId) {
-    if (requestedCenterId && requestedCenterId !== req.user.centerId) {
-      res.status(403).json({
-        success: false,
-        code: 'CROSS_CENTER_ACCESS_DENIED',
-        error: errorLabel,
-      });
-      return { allowed: false };
-    }
-    return { allowed: true, centerId: req.user.centerId, isRestricted: true };
-  }
-  return { allowed: true, centerId: requestedCenterId, isRestricted: false };
-}
-
 router.get('/products', authenticate, authorizePermission('feed:read', 'feed:manage', 'feed:sell', 'feed:sale', 'feed:view_own'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const rawCenterId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
-      ? req.query['centerId'].trim()
-      : null;
-    if (rawCenterId && !isValidUuid(rawCenterId)) {
-      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
-      return;
-    }
-    const centerScope = resolveScopedCenterFilter(req, res, rawCenterId, 'Cross-center feed product query blocked.');
-    if (!centerScope.allowed) return;
-    const centerId = centerScope.centerId;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const centerScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll,
+      allowSuperAdmin: true,
+      allowCustomerSelfCenter: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage', 'feed:sell', 'feed:sale'],
+      requiredCenterPermissions: ['feed:read', 'feed:manage', 'feed:sell', 'feed:sale'],
+    });
     const categoryId = typeof req.query['categoryId'] === 'string' && req.query['categoryId'].trim()
       ? req.query['categoryId'].trim()
       : null;
     const search = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
     const lowStockOnly = req.query['lowStockOnly'] === 'true';
 
-    const client = await getStrictPaymentTenantDb(organizationId);
-    if (centerId) {
-      const centerCheck = await client.query(
-        `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-        [centerId, organizationId]
-      );
-      if (centerCheck.rows.length === 0) {
-        res.status(403).json({ success: false, error: 'Center does not belong to this dairy organization.' });
-        return;
-      }
+    const queryParams: any[] = [organizationId];
+    let invCenterJoinClause = '';
+    if (!centerScope.isOrganizationWide) {
+      invCenterJoinClause = `AND ${buildSqlInClause('cpi.center_id', centerScope.allowedCenterIds, queryParams)}`;
+    } else if (centerScope.effectiveCenterId) {
+      queryParams.push(centerScope.effectiveCenterId);
+      invCenterJoinClause = `AND cpi.center_id = $${queryParams.length}`;
     }
 
     const result = await client.query(
@@ -306,14 +272,14 @@ router.get('/products', authenticate, authorizePermission('feed:read', 'feed:man
        LEFT JOIN center_product_inventory cpi
          ON cpi.product_id = fp.id
         AND cpi.organization_id = $1
-        AND ($2::uuid IS NULL OR cpi.center_id = $2)
+        ${invCenterJoinClause}
        WHERE fp.organization_id = $1
        GROUP BY fp.id, fp.organization_id, fp.category_id, fc.code, fc.name, fp.code, fp.name, fp.description,
                 fp.base_unit, fp.pack_size, fp.pack_unit, fp.default_purchase_price, fp.weighted_avg_cost,
                 fp.cost_basis_known, fp.tax_rate_percent, fp.hsn_code, fp.selling_price,
                 fp.status, fp.minimum_stock_level, fp.updated_at
        ORDER BY fp.name ASC;`,
-      [organizationId, centerId]
+      queryParams
     );
 
     let products = result.rows.map((p: any) => mapProductRow(p, organizationId));
@@ -826,21 +792,40 @@ router.post('/stock', authenticate, authorizePermission('feed:manage'), async (r
         }
       }
 
-      let effectiveCenterId = centerId as string | undefined;
-      if (effectiveCenterId) {
-        const centerCheck = await tx.query(
-          `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-          [effectiveCenterId, organizationId]
-        );
-        if (centerCheck.rows.length === 0) {
-          return { ok: false, errorStatus: 403, error: 'Center does not belong to this dairy organization.' } as const;
+      let effectiveCenterId: string | undefined;
+      try {
+        const stockScope = await resolveStaffCenterScope(req, {
+          organizationId,
+          db: tx,
+          requestedCenterId: centerId,
+          allowSuperAdmin: true,
+          requiredOrgPermissions: ['feed:manage'],
+          requiredCenterPermissions: ['feed:manage'],
+        });
+        if (!stockScope.isOrganizationWide) {
+          if (!stockScope.effectiveCenterId) {
+            return {
+              ok: false,
+              errorStatus: 403,
+              error: 'Explicit authorized centerId is required for multi-center stock receipt.',
+            } as const;
+          }
+          effectiveCenterId = stockScope.effectiveCenterId;
+        } else if (stockScope.effectiveCenterId) {
+          effectiveCenterId = stockScope.effectiveCenterId;
+        } else {
+          const centerRes = await tx.query(
+            `SELECT id FROM dairy_centers WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1;`,
+            [organizationId]
+          );
+          effectiveCenterId = centerRes.rows[0]?.id;
         }
-      } else {
-        const centerRes = await tx.query(
-          `SELECT id FROM dairy_centers WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1;`,
-          [organizationId]
-        );
-        effectiveCenterId = centerRes.rows[0]?.id;
+      } catch (scopeErr: any) {
+        return {
+          ok: false,
+          errorStatus: typeof scopeErr?.statusCode === 'number' ? scopeErr.statusCode : 403,
+          error: scopeErr?.message || 'Unauthorized collection center for stock receipt.',
+        } as const;
       }
       if (!effectiveCenterId) {
         return { ok: false, errorStatus: 400, error: 'A valid dairy centerId is required for stock receipt.' } as const;
@@ -1129,43 +1114,62 @@ router.post('/sales', authenticate, authorizePermission('feed:sell', 'feed:sale'
       }
 
       // 3. Resolve & validate Center inside dairy + enforce center-scoped operator restrictions + lock inventory
-      const isCenterRestrictedCaller = isCenterRestrictedFeedCaller(req.user);
-      if (isCenterRestrictedCaller && req.user?.centerId) {
-        if (centerId && centerId !== req.user.centerId) {
-          return {
-            ok: false,
-            errorStatus: 403,
-            error: 'Cross-center feed sale blocked: operator is restricted to assigned center.',
-          } as const;
+      let isCenterRestrictedCaller = false;
+      let effectiveCenterId: string | undefined;
+      try {
+        const saleScope = await resolveStaffCenterScope(req, {
+          organizationId,
+          db: tx,
+          requestedCenterId: centerId,
+          allowSuperAdmin: true,
+        });
+        isCenterRestrictedCaller = !saleScope.isOrganizationWide;
+        if (!saleScope.isOrganizationWide) {
+          if (
+            customer.primary_center_id &&
+            !saleScope.allowedCenterIds.some(
+              (id) => id.toLowerCase() === String(customer.primary_center_id).toLowerCase()
+            )
+          ) {
+            return {
+              ok: false,
+              errorStatus: 403,
+              error: 'Cross-center feed sale blocked: customer belongs to a different collection center.',
+            } as const;
+          }
+          effectiveCenterId =
+            saleScope.effectiveCenterId ||
+            (customer.primary_center_id &&
+            saleScope.allowedCenterIds.some(
+              (id) => id.toLowerCase() === String(customer.primary_center_id).toLowerCase()
+            )
+              ? customer.primary_center_id
+              : undefined);
+          if (!effectiveCenterId) {
+            return {
+              ok: false,
+              errorStatus: 403,
+              error: 'Explicit authorized centerId is required for multi-center feed sale.',
+            } as const;
+          }
+        } else {
+          effectiveCenterId = (saleScope.effectiveCenterId || customer.primary_center_id || req.user?.centerId) as
+            | string
+            | undefined;
+          if (!effectiveCenterId) {
+            const centerRes = await tx.query(
+              `SELECT id FROM dairy_centers WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1;`,
+              [organizationId]
+            );
+            effectiveCenterId = centerRes.rows[0]?.id;
+          }
         }
-        if (customer.primary_center_id && customer.primary_center_id !== req.user.centerId) {
-          return {
-            ok: false,
-            errorStatus: 403,
-            error: 'Cross-center feed sale blocked: customer belongs to a different collection center.',
-          } as const;
-        }
-      }
-
-      let effectiveCenterId = (
-        isCenterRestrictedCaller
-          ? req.user?.centerId
-          : centerId || customer.primary_center_id || req.user?.centerId
-      ) as string | undefined;
-      if (centerId) {
-        const centerCheck = await tx.query(
-          `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-          [centerId, organizationId]
-        );
-        if (centerCheck.rows.length === 0) {
-          return { ok: false, errorStatus: 403, error: 'Center does not belong to this dairy organization.' } as const;
-        }
-      } else if (!effectiveCenterId) {
-        const centerRes = await tx.query(
-          `SELECT id FROM dairy_centers WHERE organization_id = $1 ORDER BY created_at ASC LIMIT 1;`,
-          [organizationId]
-        );
-        effectiveCenterId = centerRes.rows[0]?.id;
+      } catch (scopeErr: any) {
+        return {
+          ok: false,
+          errorStatus: typeof scopeErr?.statusCode === 'number' ? scopeErr.statusCode : 403,
+          error: scopeErr?.message || 'Cross-center feed sale blocked: unauthorized center.',
+        } as const;
       }
 
       if (!effectiveCenterId) {
@@ -1515,30 +1519,55 @@ router.get('/sales', authenticate, authorizePermission('feed:read', 'feed:manage
       return;
     }
 
-    if (req.user?.role === 'FARMER_CUSTOMER') {
-      if (customerId && customerId !== req.user.userId) {
+    const isCustomerCaller =
+      req.user?.actorType === 'CUSTOMER' ||
+      req.user?.role === 'FARMER_CUSTOMER' ||
+      req.user?.role === 'GUEST_FARMER';
+    if (isCustomerCaller) {
+      if (customerId && customerId !== req.user?.userId) {
         res.status(403).json({
           success: false,
           error: 'Cross-customer query blocked: customer can only view their own feed purchases.',
         });
         return;
       }
-      customerId = req.user.userId;
+      customerId = req.user?.userId;
     }
 
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const rawCenterId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
-      ? req.query['centerId'].trim()
-      : null;
-    if (rawCenterId && !isValidUuid(rawCenterId)) {
-      res.status(400).json({ success: false, error: 'Invalid centerId format.' });
-      return;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const rawCenterQuery = typeof req.query['centerId'] === 'string' ? req.query['centerId'].trim() : '';
+
+    let centerScope: { isOrganizationWide: boolean; effectiveCenterId: string | null; allowedCenterIds: string[] } | null = null;
+    if (isCustomerCaller) {
+      if (
+        rawCenterQuery &&
+        req.user?.centerId &&
+        rawCenterQuery.toLowerCase() !== req.user.centerId.toLowerCase()
+      ) {
+        res.status(403).json({
+          success: false,
+          error: 'Cross-center feed sales query blocked for farmer account.',
+        });
+        return;
+      }
+    } else {
+      centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: client,
+        requestedCenterId: req.query['centerId'],
+        requestedAll,
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['feed:read', 'feed:manage', 'feed:sell', 'feed:sale'],
+        requiredCenterPermissions: ['feed:read', 'feed:manage', 'feed:sell', 'feed:sale'],
+      });
     }
-    const centerScope = resolveScopedCenterFilter(req, res, rawCenterId, 'Cross-center feed sales query blocked.');
-    if (!centerScope.allowed) return;
-    const centerId = centerScope.centerId;
+
     const categoryId = typeof req.query['categoryId'] === 'string' && req.query['categoryId'].trim()
       ? req.query['categoryId'].trim()
       : null;
@@ -1554,7 +1583,6 @@ router.get('/sales', authenticate, authorizePermission('feed:read', 'feed:manage
     const search = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
     const limit = Math.min(500, Math.max(1, Number(req.query['limit'] || 200)));
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId];
     const clauses: string[] = [];
 
@@ -1562,8 +1590,10 @@ router.get('/sales', authenticate, authorizePermission('feed:read', 'feed:manage
       params.push(customerId);
       clauses.push(`fs.customer_id = $${params.length}`);
     }
-    if (centerId) {
-      params.push(centerId);
+    if (centerScope && !centerScope.isOrganizationWide) {
+      clauses.push(buildSqlInClause('fs.center_id', centerScope.allowedCenterIds, params));
+    } else if (centerScope?.effectiveCenterId) {
+      params.push(centerScope.effectiveCenterId);
       clauses.push(`fs.center_id = $${params.length}`);
     }
     if (categoryId) {
@@ -1720,9 +1750,19 @@ router.get('/movements', authenticate, authorizePermission('feed:read', 'feed:ma
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
-      ? req.query['centerId'].trim()
-      : null;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const movScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage', 'feed:sale', 'feed:sell'],
+      requiredCenterPermissions: ['feed:read', 'feed:manage', 'feed:sale', 'feed:sell'],
+    });
     const productId = typeof req.query['productId'] === 'string' && req.query['productId'].trim()
       ? req.query['productId'].trim()
       : null;
@@ -1738,11 +1778,12 @@ router.get('/movements', authenticate, authorizePermission('feed:read', 'feed:ma
     const search = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
     const limit = Math.min(500, Math.max(1, Number(req.query['limit'] || 200)));
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId];
     const clauses: string[] = [];
-    if (centerId) {
-      params.push(centerId);
+    if (!movScope.isOrganizationWide) {
+      clauses.push(buildSqlInClause('sm.center_id', movScope.allowedCenterIds, params));
+    } else if (movScope.effectiveCenterId) {
+      params.push(movScope.effectiveCenterId);
       clauses.push(`sm.center_id = $${params.length}`);
     }
     if (productId) {
@@ -1993,9 +2034,19 @@ router.get('/purchases', authenticate, authorizePermission('feed:read', 'feed:ma
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
-      ? req.query['centerId'].trim()
-      : null;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const purScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage'],
+      requiredCenterPermissions: ['feed:read', 'feed:manage'],
+    });
     const supplierId = typeof req.query['supplierId'] === 'string' && req.query['supplierId'].trim() && req.query['supplierId'] !== 'ALL'
       ? req.query['supplierId'].trim()
       : null;
@@ -2013,11 +2064,12 @@ router.get('/purchases', authenticate, authorizePermission('feed:read', 'feed:ma
       : null;
     const search = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId];
     const clauses: string[] = [];
-    if (centerId) {
-      params.push(centerId);
+    if (!purScope.isOrganizationWide) {
+      clauses.push(buildSqlInClause('fp.center_id', purScope.allowedCenterIds, params));
+    } else if (purScope.effectiveCenterId) {
+      params.push(purScope.effectiveCenterId);
       clauses.push(`fp.center_id = $${params.length}`);
     }
     if (supplierId) {
@@ -3362,9 +3414,19 @@ router.get('/cash-ledger', authenticate, authorizePermission('feed:read', 'feed:
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
-      ? req.query['centerId'].trim()
-      : null;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const cashScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage'],
+      requiredCenterPermissions: ['feed:read', 'feed:manage'],
+    });
     const channel = typeof req.query['paymentChannel'] === 'string' && req.query['paymentChannel'].trim() && req.query['paymentChannel'] !== 'ALL'
       ? req.query['paymentChannel'].trim().toUpperCase()
       : null;
@@ -3375,11 +3437,12 @@ router.get('/cash-ledger', authenticate, authorizePermission('feed:read', 'feed:
       ? req.query['toDate'].trim().slice(0, 10)
       : null;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId];
     const clauses: string[] = [];
-    if (centerId) {
-      params.push(centerId);
+    if (!cashScope.isOrganizationWide) {
+      clauses.push(buildSqlInClause('fcl.center_id', cashScope.allowedCenterIds, params));
+    } else if (cashScope.effectiveCenterId) {
+      params.push(cashScope.effectiveCenterId);
       clauses.push(`fcl.center_id = $${params.length}`);
     }
     if (channel) {
@@ -3410,7 +3473,7 @@ router.get('/cash-ledger', authenticate, authorizePermission('feed:read', 'feed:
 
     const summary = await computeFeedFinancialSummary(client, {
       organizationId,
-      centerId,
+      centerId: cashScope.effectiveCenterId,
       fromDate,
       toDate,
     });
@@ -3512,15 +3575,43 @@ router.get('/customer-outstanding', authenticate, authorizePermission('feed:read
     if (!organizationId) return;
 
     const client = await getStrictPaymentTenantDb(organizationId);
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const outScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage'],
+      requiredCenterPermissions: ['feed:read', 'feed:manage'],
+    });
+    const custParams: any[] = [organizationId];
+    let custCenterClause = '';
+    if (!outScope.isOrganizationWide) {
+      custCenterClause = ` AND ${buildSqlInClause('c.primary_center_id', outScope.allowedCenterIds, custParams)}`;
+    } else if (outScope.effectiveCenterId) {
+      custParams.push(outScope.effectiveCenterId);
+      custCenterClause = ` AND c.primary_center_id = $${custParams.length}`;
+    }
     const custRes = await client.query(
       `SELECT c.id, c.farmer_code, c.full_name, COALESCE(ca.village, '') AS village, COALESCE(cla.current_balance, 0) AS khata_balance
        FROM customers c
        LEFT JOIN customer_addresses ca ON ca.customer_id = c.id
        LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id AND cla.organization_id = c.organization_id
-       WHERE c.organization_id = $1 AND c.is_deleted = FALSE
+       WHERE c.organization_id = $1 AND c.is_deleted = FALSE${custCenterClause}
        ORDER BY c.farmer_code ASC;`,
-      [organizationId]
+      custParams
     );
+    const ltParams: any[] = [organizationId];
+    let ltCenterClause = '';
+    if (!outScope.isOrganizationWide) {
+      ltCenterClause = ` AND ${buildSqlInClause('lt.center_id', outScope.allowedCenterIds, ltParams)}`;
+    } else if (outScope.effectiveCenterId) {
+      ltParams.push(outScope.effectiveCenterId);
+      ltCenterClause = ` AND lt.center_id = $${ltParams.length}`;
+    }
     const ltRes = await client.query(
       `SELECT
          lt.customer_id,
@@ -3528,9 +3619,9 @@ router.get('/customer-outstanding', authenticate, authorizePermission('feed:read
          COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type = 'FEED_REPAYMENT_CREDIT' THEN lt.amount ELSE 0 END), 0) AS feed_repayments,
          COALESCE(SUM(CASE WHEN lt.direction = 'CREDIT' AND lt.transaction_type = 'FEED_RETURN_CREDIT' THEN lt.amount ELSE 0 END), 0) AS feed_returns
        FROM ledger_transactions lt
-       WHERE lt.organization_id = $1
+       WHERE lt.organization_id = $1${ltCenterClause}
        GROUP BY lt.customer_id;`,
-      [organizationId]
+      ltParams
     );
 
     const byCust = new Map<string, any>();
@@ -3570,9 +3661,19 @@ router.get('/financial-summary', authenticate, authorizePermission('feed:read', 
     const organizationId = resolveStrictFeedOrgId(req, res);
     if (!organizationId) return;
 
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() && req.query['centerId'] !== 'ALL'
-      ? req.query['centerId'].trim()
-      : null;
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const summaryScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: client,
+      requestedCenterId: req.query['centerId'],
+      requestedAll:
+        String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').toUpperCase() === 'ALL',
+      requireOrganizationWide: true,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['feed:read', 'feed:manage'],
+    });
+    const centerId = summaryScope.effectiveCenterId;
     const fromDate = typeof req.query['fromDate'] === 'string' && req.query['fromDate'].trim()
       ? req.query['fromDate'].trim().slice(0, 10)
       : null;
@@ -3580,7 +3681,6 @@ router.get('/financial-summary', authenticate, authorizePermission('feed:read', 
       ? req.query['toDate'].trim().slice(0, 10)
       : null;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const summary = await computeFeedFinancialSummary(client, {
       organizationId,
       centerId,

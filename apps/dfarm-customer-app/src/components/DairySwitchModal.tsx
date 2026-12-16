@@ -125,48 +125,52 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
           )}
 
           <ScrollView style={styles.listScroll} showsVerticalScrollIndicator={false}>
-            {isLoadingMemberships && memberships.length === 0 ? (
-              <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
-                <Text style={[styles.itemAddress, { marginTop: 8 }]}>
-                  Loading connected dairies...
-                </Text>
-              </View>
-            ) : isMembershipsError && memberships.length === 0 ? (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorText}>
-                  Unable to load connected dairies right now. Please retry before registering a new dairy.
-                </Text>
-                <ClayButton
-                  title="Retry / पुन्हा प्रयत्न करा"
-                  variant="secondary"
-                  onPress={() => {
-                    refetchMemberships();
-                  }}
-                />
-              </View>
-            ) : null}
-            {memberships.map((m) => {
-              const isCurrent = session?.dairyId === m.organizationId;
-              const isApproved = m.membershipStatus === 'APPROVED';
-              const isPending = m.membershipStatus === 'PENDING_APPROVAL';
-
-              const badgeVariant = isApproved
-                ? ('success' as const)
-                : isPending
-                ? ('orange' as const)
-                : ('neutral' as const);
-
+            {(() => {
+              const safeMemberships = Array.isArray(memberships) ? memberships : [];
               return (
-                <Pressable
-                  key={m.id}
-                  onPress={() => handleSelect(m)}
-                  style={({ pressed }) => [
-                    styles.itemCard,
-                    isCurrent && styles.activeItemCard,
-                    pressed && styles.pressed,
-                  ]}
-                >
+                <>
+                  {isLoadingMemberships && safeMemberships.length === 0 ? (
+                    <View style={{ paddingVertical: 20, alignItems: 'center' }}>
+                      <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
+                      <Text style={[styles.itemAddress, { marginTop: 8 }]}>
+                        Loading connected dairies...
+                      </Text>
+                    </View>
+                  ) : isMembershipsError && safeMemberships.length === 0 ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>
+                        Unable to load connected dairies right now. Please retry before registering a new dairy.
+                      </Text>
+                      <ClayButton
+                        title="Retry / पुन्हा प्रयत्न करा"
+                        variant="secondary"
+                        onPress={() => {
+                          refetchMemberships();
+                        }}
+                      />
+                    </View>
+                  ) : null}
+                  {safeMemberships.map((m) => {
+                    const isCurrent = session?.dairyId === m.organizationId;
+                    const isApproved = m.membershipStatus === 'APPROVED';
+                    const isPending = m.membershipStatus === 'PENDING_APPROVAL';
+
+                    const badgeVariant = isApproved
+                      ? ('success' as const)
+                      : isPending
+                      ? ('brass' as const)
+                      : ('neutral' as const);
+
+                    return (
+                      <Pressable
+                        key={m.id || m.organizationId}
+                        onPress={() => handleSelect(m)}
+                        style={({ pressed }) => [
+                          styles.itemCard,
+                          isCurrent && styles.activeItemCard,
+                          pressed && styles.pressed,
+                        ]}
+                      >
                   <View style={styles.itemIcon}>
                     <DairyCenterIcon size={20} />
                   </View>
@@ -203,7 +207,7 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
                     {switchingId === m.organizationId && (
                       <ActivityIndicator
                         size="small"
-                        color={DFARM_COLORS.primaryOrange}
+                        color={DFARM_COLORS.forest}
                         style={{ marginTop: 4 }}
                       />
                     )}
@@ -211,6 +215,9 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
                 </Pressable>
               );
             })}
+                </>
+              );
+            })()}
 
             <View style={styles.divider} />
 
@@ -240,7 +247,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   sheetContainer: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderTopLeftRadius: DFARM_RADIUS.lg,
     borderTopRightRadius: DFARM_RADIUS.lg,
     paddingHorizontal: 20,
@@ -253,7 +260,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#E0E0E0',
+    backgroundColor: DFARM_COLORS.line,
     alignSelf: 'center',
     marginBottom: 12,
   },
@@ -265,28 +272,32 @@ const styles = StyleSheet.create({
   },
   sheetTitle: {
     ...DFARM_TYPOGRAPHY.h3,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   sheetSubtitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginTop: 2,
   },
   closeBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#F5F5F5',
+    backgroundColor: DFARM_COLORS.ivory,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
   closeBtnText: {
     fontSize: 16,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     fontWeight: '700',
   },
   errorBox: {
-    backgroundColor: '#FFEBEE',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.errorBorder,
     padding: 10,
     borderRadius: 8,
     marginBottom: 12,
@@ -302,16 +313,16 @@ const styles = StyleSheet.create({
   itemCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FAFAF7',
+    backgroundColor: DFARM_COLORS.ivory,
     borderRadius: DFARM_RADIUS.md,
     padding: 12,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#EFEFEF',
+    borderColor: DFARM_COLORS.line,
   },
   activeItemCard: {
-    borderColor: DFARM_COLORS.primaryOrange,
-    backgroundColor: '#FFF9F4',
+    borderColor: DFARM_COLORS.forest,
+    backgroundColor: DFARM_COLORS.sageSoft,
     borderWidth: 1.5,
   },
   pressed: {
@@ -321,7 +332,7 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#FFF0E3',
+    backgroundColor: DFARM_COLORS.sageSoft,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
@@ -336,12 +347,12 @@ const styles = StyleSheet.create({
   },
   itemName: {
     ...DFARM_TYPOGRAPHY.bodyMd,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     fontWeight: '700',
     flex: 1,
   },
   activePill: {
-    backgroundColor: '#E8F5E9',
+    backgroundColor: DFARM_COLORS.successBg,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
@@ -350,7 +361,7 @@ const styles = StyleSheet.create({
   activePillText: {
     fontSize: 9,
     fontWeight: '800',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   itemSubRow: {
     flexDirection: 'row',
@@ -360,19 +371,19 @@ const styles = StyleSheet.create({
   itemAddress: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 11,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginLeft: 3,
     maxWidth: 130,
   },
   dotSeparator: {
     marginHorizontal: 4,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     fontSize: 10,
   },
   itemCode: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 11,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     fontWeight: '600',
   },
   itemBadgeCol: {
@@ -380,7 +391,7 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
-    backgroundColor: '#EEEEEE',
+    backgroundColor: DFARM_COLORS.rowDivider,
     marginVertical: 14,
   },
   viewAllBtn: {
@@ -390,7 +401,7 @@ const styles = StyleSheet.create({
   },
   viewAllText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     fontWeight: '700',
   },
 });

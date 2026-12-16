@@ -38,9 +38,18 @@ function RouteAuthGate({ children }: { children: React.ReactNode }) {
   const { session, isLoadingSession } = useAuth();
 
   const target = segments && segments.length > 0 ? segments : pathname;
+  const resolvedParams: Record<string, string | string[] | undefined> = {
+    ...((params || {}) as Record<string, string | string[] | undefined>),
+  };
+  if (!resolvedParams.moduleId && typeof pathname === 'string') {
+    const modMatch = pathname.match(/\/module\/([^/?#]+)/);
+    if (modMatch?.[1] && modMatch[1] !== '[moduleId]') {
+      resolvedParams.moduleId = modMatch[1];
+    }
+  }
   const decision = evaluateRouteAccess(session, target, {
     isLoadingSession,
-    params: params as Record<string, string | string[] | undefined>,
+    params: resolvedParams,
   });
 
   useEffect(() => {

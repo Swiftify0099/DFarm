@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { authenticatedTelemetryRateLimiter } from '../../middleware/rate-limit.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
@@ -138,42 +139,32 @@ async function resolveStrictTenantContext(req, res) {
  * Returns the effective centerId (string or null), or false if rejected.
  */
 async function resolveAndValidateCenterScoping(req, res, tenantDb, organizationId, requestedCenterId) {
-    const userCenterId = req.user?.centerId;
-    // Case 1: Centre-restricted user (any user with an assigned centerId who is not a top-level org/super admin)
-    if (userCenterId && req.user?.role !== 'SUPER_ADMIN' && req.user?.role !== 'PRIMARY_DAIRY_ADMIN') {
-        if (requestedCenterId && requestedCenterId !== 'ALL' && requestedCenterId !== userCenterId) {
-            res.status(403).json({
-                success: false,
-                errorCode: 'CROSS_CENTER_ACCESS_DENIED',
-                error: `Forbidden: You are not authorized to access center '${requestedCenterId}'.`,
-            });
-            return false;
-        }
-        // Centre-restricted users are strictly bounded to their assigned center
-        return userCenterId;
-    }
-    // Case 2: Org-wide administrator
-    if (!requestedCenterId || requestedCenterId === 'ALL') {
-        return null; // All centers
-    }
-    // Validate that requested centerId belongs to the organization in the database
     try {
-        const centerRes = await tenantDb.query(`SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [requestedCenterId, organizationId]);
-        if (centerRes.rows.length === 0) {
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const scope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: tenantDb,
+            requestedCenterId,
+            requestedAll,
+            allowSuperAdmin: true,
+        });
+        if (!scope.isOrganizationWide && !scope.effectiveCenterId) {
             res.status(403).json({
                 success: false,
-                errorCode: 'UNAUTHORIZED_CENTER_ACCESS',
-                error: `Center '${requestedCenterId}' is not authorized for your organization.`,
+                errorCode: 'CENTER_SCOPE_REQUIRED',
+                error: 'Explicit authorized centerId is required for multi-center staff queries.',
             });
             return false;
         }
-        return requestedCenterId;
+        return scope.effectiveCenterId;
     }
-    catch {
-        res.status(403).json({
+    catch (err) {
+        const status = typeof err?.statusCode === 'number' ? err.statusCode : 403;
+        res.status(status).json({
             success: false,
-            errorCode: 'UNAUTHORIZED_CENTER_ACCESS',
-            error: `Center '${requestedCenterId}' could not be verified.`,
+            errorCode: err?.code || 'UNAUTHORIZED_CENTER_ACCESS',
+            error: err?.message || 'Unauthorized collection center access.',
         });
         return false;
     }

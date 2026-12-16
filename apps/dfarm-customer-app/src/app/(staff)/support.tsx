@@ -15,8 +15,15 @@ import {
   ClayInput,
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
-import { canAccessStaffModule } from '../../features/auth/unified/permissions';
+import {
+  canAccessStaffModule,
+  canReadSupportAnalytics,
+} from '../../features/auth/unified/permissions';
+import { resolveStaffDataScope } from '../../features/auth/unified/dataScope';
+import { canAccessRouteGroup } from '../../features/auth/unified/routeGuard';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
+import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import {
   customerOperationsService,
   type CustomerSupportTicket,
@@ -26,7 +33,16 @@ export default function StaffSupportInboxScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { session } = useAuth();
-  const hasSupportPermission = canAccessStaffModule(session?.permissions, 'support');
+  const { t } = useCustomerTranslation();
+  const dataScope = resolveStaffDataScope(session);
+  const hasSupportPermission =
+    canAccessRouteGroup(session, '(staff)') &&
+    dataScope.isValid &&
+    canAccessStaffModule(session?.permissions, 'support');
+  const canQuerySupportAnalytics =
+    hasSupportPermission &&
+    dataScope.isOrganizationWide &&
+    canReadSupportAnalytics(session?.permissions);
   const [quickFilter, setQuickFilter] = useState<'ALL' | 'MINE' | 'UNASSIGNED' | 'ESCALATED'>('ALL');
   const [selected, setSelected] = useState<CustomerSupportTicket | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -48,7 +64,7 @@ export default function StaffSupportInboxScreen() {
   const analyticsQuery = useQuery({
     queryKey: ['staff-support-analytics', session?.dairyId],
     queryFn: () => customerOperationsService.getSupportAnalytics(),
-    enabled: Boolean(session?.token) && hasSupportPermission,
+    enabled: Boolean(session?.token) && canQuerySupportAnalytics,
   });
 
   const detailQuery = useQuery({
@@ -106,21 +122,30 @@ export default function StaffSupportInboxScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ClayHeader
-        title="Staff Support Inbox"
-        subtitle={session?.centerName || session?.dairyName || 'Center Support Queue'}
-        surface="paper"
-        onBack={() => router.replace('/(staff)' as any)}
-        rightElement={<ClayBadge label={`${analytics.openCount ?? tickets.length} Open`} variant="forest" />}
+      <ConnectedStaffShellHeader
+        title={t('staffSupportTitle')}
+        subtitle={session?.centerName || session?.dairyName || 'Support'}
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <ClayHeader
+          title={t('staffSupportTitle')}
+          subtitle={session?.centerName || session?.dairyName || 'Center Support Queue'}
+          surface="paper"
+          onBack={() => router.replace('/(staff)' as any)}
+          rightElement={<ClayBadge label={`${analytics.openCount ?? tickets.length} Open`} variant="forest" />}
+        />
+
         <ClayCard variant="raised" style={styles.card}>
-          <Text style={styles.sectionTitle}>Service &amp; SLA Snapshot</Text>
-          <Text style={styles.metaText}>
-            Open: {analytics.openCount ?? 0} • Waiting Customer: {analytics.waitingForCustomerCount ?? 0} • Escalated:{' '}
-            {analytics.escalatedCount ?? 0} • SLA Breached: {analytics.slaBreachedCount ?? 0}
-          </Text>
+          <Text style={styles.sectionTitle}>{t('staffSupportSlaTitle')}</Text>
+          {canQuerySupportAnalytics ? (
+            <Text style={styles.metaText}>
+              Open: {analytics.openCount ?? 0} • Waiting Customer: {analytics.waitingForCustomerCount ?? 0} • Escalated:{' '}
+              {analytics.escalatedCount ?? 0} • SLA Breached: {analytics.slaBreachedCount ?? 0}
+            </Text>
+          ) : (
+            <Text style={styles.metaText}>{t('staffSupportNoAnalyticsPerm')}</Text>
+          )}
         </ClayCard>
 
         <View style={styles.chipRow}>
@@ -128,6 +153,8 @@ export default function StaffSupportInboxScreen() {
             <Pressable
               key={tab}
               onPress={() => setQuickFilter(tab)}
+              accessibilityRole="button"
+              accessibilityLabel={`Filter ${tab}`}
               style={[styles.chip, quickFilter === tab && styles.chipActive]}
             >
               <Text style={[styles.chipText, quickFilter === tab && styles.chipTextActive]}>{tab}</Text>
@@ -137,7 +164,7 @@ export default function StaffSupportInboxScreen() {
 
         {tickets.length === 0 ? (
           <ClayCard variant="inset" style={{ padding: 16 }}>
-            <Text style={styles.metaText}>No tickets in your authorized queue.</Text>
+            <Text style={styles.metaText}>{t('staffSupportEmptyQueue')}</Text>
           </ClayCard>
         ) : (
           tickets.map((tkt) => (
@@ -262,26 +289,28 @@ export default function StaffSupportInboxScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.primaryCream },
+  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
   content: { padding: 16, gap: 12, paddingBottom: 32 },
-  card: { padding: 14, gap: 6 },
-  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.primaryText },
-  metaText: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.secondaryText, lineHeight: 19 },
-  metaSmall: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.secondaryText },
+  card: { padding: 14, gap: 6, backgroundColor: DFARM_COLORS.paper },
+  sectionTitle: { ...DFARM_TYPOGRAPHY.h3, color: DFARM_COLORS.ink },
+  metaText: { ...DFARM_TYPOGRAPHY.bodyMd, color: DFARM_COLORS.muted, lineHeight: 19 },
+  metaSmall: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.muted },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: DFARM_RADIUS.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    minHeight: 34,
+    borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     backgroundColor: DFARM_COLORS.paper,
+    justifyContent: 'center',
   },
-  chipActive: { backgroundColor: DFARM_COLORS.primaryOrange, borderColor: DFARM_COLORS.primaryOrange },
-  chipText: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, fontWeight: '700', color: DFARM_COLORS.secondaryText },
+  chipActive: { backgroundColor: DFARM_COLORS.forest, borderColor: DFARM_COLORS.forest },
+  chipText: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, fontWeight: '700', color: DFARM_COLORS.muted },
   chipTextActive: { color: '#FFFFFF' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
-  ticketCode: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.primaryOrange },
-  ticketSubject: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.primaryText },
+  ticketCode: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.forest },
+  ticketSubject: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.ink },
   errorText: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.error, fontWeight: '700' },
 });

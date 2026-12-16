@@ -34,7 +34,7 @@ export default function MainTabsLayout() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: styles.tabBar,
-        tabBarActiveTintColor: DFARM_COLORS.primaryOrange,
+        tabBarActiveTintColor: DFARM_COLORS.forest,
         tabBarInactiveTintColor: DFARM_COLORS.secondaryText,
         tabBarLabelStyle: styles.tabLabel,
       }}
@@ -97,13 +97,15 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="security/devices"
         options={{
-          href: null,
+          tabBarItemStyle: { display: 'none' },
+          tabBarButton: () => null,
         }}
       />
       <Tabs.Screen
         name="support"
         options={{
-          href: null,
+          tabBarItemStyle: { display: 'none' },
+          tabBarButton: () => null,
         }}
       />
     </Tabs>
@@ -132,11 +134,11 @@ const styles = StyleSheet.create({
     backgroundColor: DFARM_COLORS.ivory,
   },
   tabBar: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderTopWidth: 1.5,
-    borderTopColor: DFARM_COLORS.border,
-    height: Platform.OS === 'ios' ? 84 : 68,
-    paddingTop: 8,
+    borderTopColor: DFARM_COLORS.line,
+    height: Platform.OS === 'ios' ? 88 : 74,
+    paddingTop: 6,
     paddingBottom: Platform.OS === 'ios' ? 24 : 10,
     ...DFARM_SHADOWS.clayTabBar,
   },
@@ -154,6 +156,6 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.pill,
   },
   iconWrapperFocused: {
-    backgroundColor: DFARM_COLORS.peach,
+    backgroundColor: DFARM_COLORS.sageSoft,
   },
 });

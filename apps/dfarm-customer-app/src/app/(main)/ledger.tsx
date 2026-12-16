@@ -227,8 +227,8 @@ export default function LedgerScreen() {
               <RefreshControl
                 refreshing={refreshing}
                 onRefresh={handleRefresh}
-                tintColor={DFARM_COLORS.primaryOrange}
-                colors={[DFARM_COLORS.primaryOrange]}
+                tintColor={DFARM_COLORS.forest}
+                colors={[DFARM_COLORS.forest]}
               />
             }
             renderItem={({ item }) => {
@@ -317,7 +317,7 @@ export default function LedgerScreen() {
                 <RefreshControl
                   refreshing={refreshing}
                   onRefresh={handleRefresh}
-                  tintColor={DFARM_COLORS.primaryOrange}
+                  tintColor={DFARM_COLORS.forest}
                 />
               }
               renderItem={({ item }) => (
@@ -371,7 +371,7 @@ export default function LedgerScreen() {
               <RefreshControl
                 refreshing={refreshing}
                 onRefresh={handleRefresh}
-                tintColor={DFARM_COLORS.primaryOrange}
+                tintColor={DFARM_COLORS.forest}
               />
             }
             ListHeaderComponent={
@@ -632,7 +632,7 @@ export default function LedgerScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   summarySection: {
     paddingHorizontal: 16,
@@ -649,12 +649,12 @@ const styles = StyleSheet.create({
   },
   summaryTitle: {
     ...DFARM_TYPOGRAPHY.bodyMd,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   balanceBig: {
     ...DFARM_TYPOGRAPHY.numberDisplay,
     fontSize: 32,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     marginVertical: 6,
   },
   summaryBreakdown: {
@@ -663,39 +663,39 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: '#F7D6C1',
+    borderTopColor: DFARM_COLORS.rowDivider,
   },
   breakdownItem: {
     flex: 1,
   },
   breakdownLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   creditValue: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     marginTop: 2,
   },
   debitValue: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
     marginTop: 2,
   },
   verticalDivider: {
     width: 1.5,
     height: 32,
-    backgroundColor: '#F7D6C1',
+    backgroundColor: DFARM_COLORS.line,
     marginHorizontal: 14,
   },
   auditNotice: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF9F5',
+    backgroundColor: DFARM_COLORS.sageSoft,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     borderRadius: DFARM_RADIUS.sm,
     paddingVertical: 8,
     paddingHorizontal: 12,
@@ -707,7 +707,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#2E7D32',
+    backgroundColor: DFARM_COLORS.success,
   },
   auditNoticeText: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -748,10 +748,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   creditAmount: {
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   debitAmount: {
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   entryFooter: {
     flexDirection: 'row',
@@ -782,18 +782,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
-    backgroundColor: '#FFF9F5',
+    borderColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.paper,
     alignItems: 'center',
   },
   segmentPillActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
+    borderColor: DFARM_COLORS.forest,
   },
   segmentText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     textAlign: 'center',
   },
   segmentTextActive: {
@@ -808,7 +808,7 @@ const styles = StyleSheet.create({
   },
   errorText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
     fontWeight: '600',
   },
   bonusSummaryCard: {
@@ -817,14 +817,14 @@ const styles = StyleSheet.create({
   },
   bonusStatusMsg: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     fontWeight: '600',
     marginTop: 8,
   },
   bonusSectionHeader: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     textTransform: 'uppercase',
     marginVertical: 6,
   },
@@ -834,9 +834,9 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   bonusBasisBox: {
-    backgroundColor: '#FFF9F5',
+    backgroundColor: DFARM_COLORS.sageSoft,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     borderRadius: DFARM_RADIUS.sm,
     padding: 10,
     marginBottom: 8,

@@ -185,7 +185,7 @@ export default function ProfileScreen() {
             </View>
             <ClayBadge
               label={`${memberships?.length || 1} Registered`}
-              variant="orange"
+              variant="forest"
             />
           </View>
           <Text style={styles.bioDescription}>
@@ -218,7 +218,7 @@ export default function ProfileScreen() {
             </View>
             <ClayBadge
               label={profile?.biometricStatus?.version || 'YuNet + SFace INT8'}
-              variant="orange"
+              variant="sage"
             />
           </View>
 
@@ -259,7 +259,7 @@ export default function ProfileScreen() {
               variant={
                 profile?.bankDetails?.accountNumber || profile?.bankDetails?.accountNumberMask
                   ? 'success'
-                  : 'orange'
+                  : 'brass'
               }
             />
           </View>
@@ -306,7 +306,7 @@ export default function ProfileScreen() {
         <ClayCard variant="raised" style={styles.settingsCard}>
           <View style={styles.bioHeader}>
             <Text style={styles.sectionTitle}>{t('supportHeading')}</Text>
-            <ClayBadge label={`${tickets.length} Tickets`} variant="orange" />
+            <ClayBadge label={`${tickets.length} Tickets`} variant="brass" />
           </View>
           <Text style={styles.bioDescription}>
             Raise billing, collection, advance, or KYC helpdesk tickets directly with your affiliated dairy office.
@@ -558,7 +558,7 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -579,7 +579,7 @@ const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -636,7 +636,7 @@ const styles = StyleSheet.create({
   metaValueMono: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     maxWidth: '60%',
   },
   bioCard: {
@@ -646,16 +646,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 10,
   },
   bioTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
+    minWidth: 0,
+    flexShrink: 1,
   },
   sectionTitle: {
     ...DFARM_TYPOGRAPHY.h3,
     color: DFARM_COLORS.primaryText,
+    flexShrink: 1,
   },
   bioDescription: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -693,7 +698,7 @@ const styles = StyleSheet.create({
   settingValueMono: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   bankNote: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -711,15 +716,15 @@ const styles = StyleSheet.create({
   },
   langBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: DFARM_RADIUS.sm,
+    paddingVertical: 6,
+    borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
-    backgroundColor: '#FFF9F5',
+    borderColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.paper,
   },
   langBtnActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
+    borderColor: DFARM_COLORS.forest,
   },
   langBtnText: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -750,29 +755,29 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   chipBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: DFARM_RADIUS.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
-    backgroundColor: '#FFF9F5',
+    borderColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.paper,
   },
   chipBtnActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
+    borderColor: DFARM_COLORS.forest,
   },
   chipText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 11,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   chipTextActive: {
     color: '#FFFFFF',
   },
   ticketError: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
     fontWeight: '600',
   },
 });

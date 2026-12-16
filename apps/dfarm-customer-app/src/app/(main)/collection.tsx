@@ -280,7 +280,7 @@ export default function CollectionHistoryScreen() {
                     )
                   }
                 />
-                <View>
+                <View style={{ flex: 1, minWidth: 0 }}>
                   <Text style={styles.pourQtyText}>
                     {Number(rec.quantityLiters ?? 0).toFixed(1)} L
                   </Text>
@@ -340,7 +340,7 @@ export default function CollectionHistoryScreen() {
             style={({ pressed }) => [styles.printBtn, pressed && styles.pressed]}
           >
             {exportingMode === 'print' ? (
-              <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
+              <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
             ) : (
               <Text style={styles.printBtnText}>Print</Text>
             )}
@@ -529,8 +529,8 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
           renderItem={({ item }) => (
@@ -573,8 +573,8 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
           renderItem={({ item }) => (
@@ -760,7 +760,7 @@ export default function CollectionHistoryScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   listContent: {
     paddingHorizontal: 16,
@@ -780,10 +780,10 @@ const styles = StyleSheet.create({
   },
   viewModeSwitch: {
     flexDirection: 'row',
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     padding: 3,
   },
   viewModeBtn: {
@@ -792,12 +792,12 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.pill,
   },
   viewModeBtnActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
   },
   viewModeBtnText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   viewModeBtnTextActive: {
     color: '#FFFFFF',
@@ -811,9 +811,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.forest,
     minWidth: 64,
     alignItems: 'center',
     justifyContent: 'center',
@@ -821,13 +821,13 @@ const styles = StyleSheet.create({
   printBtnText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   exportPdfBtn: {
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     minWidth: 96,
     alignItems: 'center',
     justifyContent: 'center',
@@ -838,8 +838,8 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   statusBanner: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
     borderWidth: 1,
     borderRadius: DFARM_RADIUS.sm,
     paddingVertical: 8,
@@ -847,7 +847,7 @@ const styles = StyleSheet.create({
   },
   statusBannerText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#065F46',
+    color: DFARM_COLORS.success,
     fontWeight: '600',
   },
   filterScrollRow: {
@@ -860,18 +860,18 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 14,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   filterPillActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
+    borderColor: DFARM_COLORS.forest,
   },
   filterPillText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   filterPillTextActive: {
     color: '#FFFFFF',
@@ -882,13 +882,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   filterPillSubActive: {
-    backgroundColor: '#1E293B',
-    borderColor: '#1E293B',
+    backgroundColor: DFARM_COLORS.evergreen,
+    borderColor: DFARM_COLORS.evergreen,
   },
   filterPillSubText: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -927,10 +927,10 @@ const styles = StyleSheet.create({
   summaryStripGrid: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.ivory,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: '#F7D6C1',
+    borderColor: DFARM_COLORS.line,
     padding: 10,
   },
   summaryStripCell: {
@@ -941,18 +941,18 @@ const styles = StyleSheet.create({
   },
   summaryStripLabel: {
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   summaryStripVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   summaryStripAmount: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   dayCard: {
     padding: 14,
@@ -977,9 +977,9 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   dayTotalBadge: {
-    backgroundColor: '#FFF7ED',
+    backgroundColor: DFARM_COLORS.brassPale,
     borderWidth: 1,
-    borderColor: '#FED7AA',
+    borderColor: DFARM_COLORS.brassBorder,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: DFARM_RADIUS.sm,
@@ -987,7 +987,7 @@ const styles = StyleSheet.create({
   dayTotalAmount: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   shiftBlock: {
     borderRadius: DFARM_RADIUS.sm,
@@ -996,12 +996,12 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   morningBlock: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A',
+    backgroundColor: DFARM_COLORS.warningBg,
+    borderColor: DFARM_COLORS.warningBorder,
   },
   eveningBlock: {
-    backgroundColor: '#EEF2FF',
-    borderColor: '#C7D2FE',
+    backgroundColor: DFARM_COLORS.infoBg,
+    borderColor: DFARM_COLORS.infoBorder,
   },
   shiftBlockHeader: {
     flexDirection: 'row',
@@ -1016,52 +1016,54 @@ const styles = StyleSheet.create({
   shiftBlockTitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   shiftEntryCount: {
     fontSize: 11,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   noShiftText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     paddingLeft: 4,
   },
   shiftPourRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     padding: 8,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   shiftPourLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flex: 1,
+    minWidth: 0,
   },
   pourQtyText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   pourQualityText: {
     fontSize: 11,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginTop: 1,
   },
   shiftPourRight: {
     alignItems: 'flex-end',
     marginLeft: 8,
+    flexShrink: 0,
   },
   pourAmountText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   pourReceiptText: {
     fontSize: 10,
@@ -1126,7 +1128,7 @@ const styles = StyleSheet.create({
   amountBold: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   cardFooter: {
     flexDirection: 'row',
@@ -1208,14 +1210,14 @@ const styles = StyleSheet.create({
   totalVal: {
     ...DFARM_TYPOGRAPHY.h3,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   operatorSignatureBox: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     padding: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   opLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,

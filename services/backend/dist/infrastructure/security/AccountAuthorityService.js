@@ -66,11 +66,16 @@ export class AccountAuthorityService {
            FROM user_center_assignments uca
            JOIN dairy_centers dc ON dc.id = uca.center_id
            WHERE uca.user_id::text = $1
+             AND UPPER(COALESCE(dc.status, 'ACTIVE')) = 'ACTIVE'
              AND ($2::text = '' OR dc.organization_id::text = $2);`, [staffRow.id, dbOrgId || '']);
                 const rows = assignRes.rows;
                 centerIds = rows.map((r) => String(r.center_id));
                 const primaryRow = rows.find((r) => r.is_primary);
-                primaryCenterId = primaryRow ? String(primaryRow.center_id) : centerIds[0];
+                primaryCenterId = primaryRow
+                    ? String(primaryRow.center_id)
+                    : centerIds.length === 1
+                        ? centerIds[0]
+                        : undefined;
             }
             catch (err) {
                 this.throwUnavailable('verifyStaff.centerAssignments', err);

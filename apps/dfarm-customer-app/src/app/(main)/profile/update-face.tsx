@@ -160,7 +160,7 @@ export default function UpdateFaceScreen() {
             <Text style={styles.versionTitle}>Active Biometric Profile</Text>
             <ClayBadge
               label={profile?.biometricStatus?.version || 'v1.0 (YuNet + SFace INT8)'}
-              variant="orange"
+              variant="sage"
             />
           </View>
           <Text style={styles.versionDesc}>
@@ -240,7 +240,7 @@ export default function UpdateFaceScreen() {
                     <View style={[styles.progressBarFill, { width: `${progress}%` }]} />
                   </View>
                   <View style={styles.loadingRow}>
-                    <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
+                    <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
                     <Text style={styles.loadingText}>
                       {statusMessage} ({progress}%)
                     </Text>
@@ -275,7 +275,7 @@ export default function UpdateFaceScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -304,9 +304,9 @@ const styles = StyleSheet.create({
   cameraFrameBezel: {
     borderRadius: DFARM_RADIUS.xl,
     padding: 6,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 2,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.clayCard,
   },
   cameraBox: {
@@ -314,7 +314,7 @@ const styles = StyleSheet.create({
     height: 300,
     borderRadius: DFARM_RADIUS.lg,
     overflow: 'hidden',
-    backgroundColor: '#1E1A17',
+    backgroundColor: DFARM_COLORS.ink,
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
@@ -344,7 +344,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.evergreenBright,
   },
   instruction: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -373,8 +373,8 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   errorBox: {
-    backgroundColor: '#FFF8F8',
-    borderColor: '#FFCDD2',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderColor: DFARM_COLORS.errorBorder,
     borderWidth: 1,
     borderRadius: DFARM_RADIUS.sm,
     padding: 12,
@@ -400,7 +400,7 @@ const styles = StyleSheet.create({
   },
   progressBarFill: {
     height: '100%',
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     borderRadius: 4,
   },
   loadingRow: {

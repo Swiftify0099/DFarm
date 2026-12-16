@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { paymentRouter } from '../../modules/payments/payment.routes.js';
 import { payoutService } from '../../modules/payments/payout.service.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
@@ -260,6 +261,26 @@ router.get('/payable-customers', authenticate, authorizePermission('billing:read
         if (!organizationId)
             return;
         const client = await getStrictPaymentTenantDb(organizationId);
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const payableScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: client,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: false,
+            requiredOrgPermissions: ['billing:read', 'billing:manage'],
+            requiredCenterPermissions: ['billing:read', 'billing:manage'],
+        });
+        const payableParams = [organizationId];
+        let centerFilterClause = '';
+        if (!payableScope.isOrganizationWide) {
+            centerFilterClause = ` AND ${buildSqlInClause('c.primary_center_id', payableScope.allowedCenterIds, payableParams)}`;
+        }
+        else if (payableScope.effectiveCenterId) {
+            payableParams.push(payableScope.effectiveCenterId);
+            centerFilterClause = ` AND c.primary_center_id = $${payableParams.length}`;
+        }
         const resCust = await client.query(`SELECT
          c.id AS customer_id,
          c.farmer_code,
@@ -274,7 +295,8 @@ router.get('/payable-customers', authenticate, authorizePermission('billing:read
        WHERE cla.organization_id = $1
          AND cla.current_balance > 0.005
          AND COALESCE(c.is_deleted, FALSE) = FALSE
-       ORDER BY cla.current_balance DESC, c.farmer_code ASC;`, [organizationId]);
+         ${centerFilterClause}
+       ORDER BY cla.current_balance DESC, c.farmer_code ASC;`, payableParams);
         const openBillsMap = new Map();
         try {
             const billsRes = await client.query(`SELECT mb.id, mb.customer_id, bp.start_date AS billing_period_start, bp.end_date AS billing_period_end,
@@ -333,6 +355,16 @@ router.get('/batches', authenticate, authorizePermission('billing:read', 'billin
         if (!organizationId)
             return;
         const client = await getStrictPaymentTenantDb(organizationId);
+        await resolveStaffCenterScope(req, {
+            organizationId,
+            db: client,
+            requestedCenterId: req.query['centerId'],
+            requestedAll: String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+                String(req.query['scope'] || '').toUpperCase() === 'ALL',
+            requireOrganizationWide: true,
+            allowSuperAdmin: false,
+            requiredOrgPermissions: ['billing:read', 'billing:manage'],
+        });
         const resBatches = await client.query(`SELECT
          pb.id,
          pb.batch_number,

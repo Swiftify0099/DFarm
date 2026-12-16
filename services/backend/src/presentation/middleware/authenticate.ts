@@ -77,16 +77,22 @@ export async function resolveVerifiedPresentationUser(
       throw new UnauthorizedError('Staff account no longer exists', 'USER_NOT_FOUND');
     }
     const isPlatformStaff = staff.role === 'SUPER_ADMIN' || staff.role === 'PLATFORM_OPERATOR';
-    const isDairyWideRole =
+    const isOwnerOrgWideRole =
       isPlatformStaff ||
       staff.role === 'PRIMARY_DAIRY_ADMIN' ||
-      staff.role === 'DAIRY_OWNER' ||
-      staff.role === 'DAIRY_ADMIN';
+      staff.role === 'DAIRY_OWNER';
+    const isConditionalOrgRole =
+      staff.role === 'DAIRY_ADMIN' ||
+      staff.role === 'ACCOUNTANT' ||
+      staff.role === 'INVENTORY_MANAGER';
+    // Reject immediately if a center-bound session claims a centerId whose DB assignment was
+    // revoked or deleted, OR if any non-owner staff claims a centerId not in active assignments.
     if (
-      !isDairyWideRole &&
+      !isOwnerOrgWideRole &&
       claims.centerId &&
-      staff.centerIds.length > 0 &&
-      !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId!.toLowerCase())
+      ((staff.centerIds.length > 0 &&
+        !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId!.toLowerCase())) ||
+        (staff.centerIds.length === 0 && (isConditionalOrgRole || !isPlatformStaff)))
     ) {
       throw new ForbiddenError(
         'Staff collection-center assignment is no longer valid for this session.',

@@ -25,6 +25,7 @@ import {
 } from '../../infrastructure/database/tenant-mirror.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { offlineSessionAuthService } from '../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { CustomerCollectionHistoryFilters } from '../../application/ports/index.js';
@@ -87,11 +88,42 @@ router.get(
         return;
       }
 
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const requestedCenterId = (req.query['centerId'] as string | undefined)?.trim();
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+    const centerScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: tenantDb,
+      requestedCenterId,
+      requestedAll,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['collections:view_all'],
+      requiredCenterPermissions: [
+        'collections:view_all',
+        'collections:view_session',
+        'sessions:active',
+        'sessions:read',
+        'sessions:manage',
+      ],
+    });
+
+    const queryParams: any[] = [organizationId];
+    let centerFilterClause = '';
+    if (!centerScope.isOrganizationWide) {
+      centerFilterClause = ` AND ${buildSqlInClause('s.center_id', centerScope.allowedCenterIds, queryParams)}`;
+    } else if (centerScope.effectiveCenterId) {
+      queryParams.push(centerScope.effectiveCenterId);
+      centerFilterClause = ` AND s.center_id = $${queryParams.length}`;
+    }
+
     const query = `
       SELECT 
         s.id,
         s.session_code,
         s.organization_id,
+        s.center_id,
         s.business_date,
         s.shift,
         s.status,
@@ -110,16 +142,17 @@ router.get(
         s.average_snf
       FROM kiosk_shift_sessions s
       WHERE s.organization_id = $1
+        ${centerFilterClause}
       ORDER BY s.opened_at DESC;
     `;
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-    const result = await tenantDb.query(query, [organizationId]);
+    const result = await tenantDb.query(query, queryParams);
 
     const sessions = result.rows.map((s: any) => ({
       id: s.id,
       sessionId: s.session_code,
       dairyId: s.organization_id,
+      centerId: s.center_id,
       date: s.business_date instanceof Date ? s.business_date.toISOString().split('T')[0] : String(s.business_date),
       shift: s.shift,
       status: s.status,
@@ -175,17 +208,49 @@ router.get(
         return;
       }
       const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-      const preferredCenterId =
-        (req.query['centerId'] as string) ||
-        (req.headers['x-center-id'] as string) ||
-        req.user?.centerId;
+      const requestedCenterId =
+        (req.query['centerId'] as string | undefined) ||
+        (req.headers['x-center-id'] as string | undefined);
+      const requestedAll =
+        String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').toUpperCase() === 'ALL';
+      const centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: tenantDb,
+        requestedCenterId,
+        requestedAll,
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['sessions:active', 'sessions:open', 'collections:view_session', 'collections:view_all'],
+        requiredCenterPermissions: ['sessions:active', 'sessions:open', 'collections:view_session', 'collections:view_all'],
+      });
+      if (!centerScope.isOrganizationWide && !centerScope.effectiveCenterId) {
+        res.status(403).json({
+          success: false,
+          errorCode: 'CENTER_SCOPE_REQUIRED',
+          error: 'Explicit authorized collection centerId is required for multi-center staff active session lookup.',
+        });
+        return;
+      }
+      const preferredCenterId = centerScope.isOrganizationWide
+        ? centerScope.effectiveCenterId || req.user?.centerId
+        : centerScope.effectiveCenterId;
       const centerId = await resolveAuthoritativeTenantCenterId(
         tenantDb,
         organizationId,
-        preferredCenterId
+        preferredCenterId,
+        { allowOrgFirstFallback: centerScope.isOrganizationWide }
       );
-      if (!centerId) {
-        res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
+      if (
+        !centerId ||
+        (!centerScope.isOrganizationWide &&
+          !centerScope.allowedCenterIds.some((id) => id.toLowerCase() === centerId.toLowerCase()))
+      ) {
+        res.status(centerScope.isOrganizationWide ? 400 : 403).json({
+          success: false,
+          error: centerScope.isOrganizationWide
+            ? 'Collection center ID (centerId) is required.'
+            : 'Assigned collection center could not be verified.',
+        });
         return;
       }
       await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
@@ -327,17 +392,43 @@ const handleOpenSession = async (req: Request, res: Response, next: NextFunction
       return;
     }
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
-    const preferredCenterId =
-      (req.body?.centerId as string) ||
-      (req.headers['x-center-id'] as string) ||
-      req.user?.centerId;
+    const requestedCenterId =
+      (req.body?.centerId as string | undefined) ||
+      (req.headers['x-center-id'] as string | undefined);
+    const centerScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: tenantDb,
+      requestedCenterId,
+      allowSuperAdmin: true,
+    });
+    if (!centerScope.isOrganizationWide && !centerScope.effectiveCenterId) {
+      res.status(403).json({
+        success: false,
+        errorCode: 'CENTER_SCOPE_REQUIRED',
+        error: 'Explicit authorized collection centerId is required for multi-center shift session open.',
+      });
+      return;
+    }
+    const preferredCenterId = centerScope.isOrganizationWide
+      ? centerScope.effectiveCenterId || req.user?.centerId
+      : centerScope.effectiveCenterId;
     const centerId = await resolveAuthoritativeTenantCenterId(
       tenantDb,
       organizationId,
-      preferredCenterId
+      preferredCenterId,
+      { allowOrgFirstFallback: centerScope.isOrganizationWide }
     );
-    if (!centerId) {
-      res.status(400).json({ success: false, error: 'Collection center ID (centerId) is required.' });
+    if (
+      !centerId ||
+      (!centerScope.isOrganizationWide &&
+        !centerScope.allowedCenterIds.some((id) => id.toLowerCase() === centerId.toLowerCase()))
+    ) {
+      res.status(centerScope.isOrganizationWide ? 400 : 403).json({
+        success: false,
+        error: centerScope.isOrganizationWide
+          ? 'Collection center ID (centerId) is required.'
+          : 'Assigned collection center could not be verified.',
+      });
       return;
     }
     await ensureStaffActorInTenantDb(tenantDb, organizationId, operatorId);
@@ -752,17 +843,34 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
 
     const { date, sessionId } = req.query;
     let effectiveCustomerId = req.query['customerId'] as string | undefined;
+    const isCustomerCaller =
+      req.user?.actorType === 'CUSTOMER' ||
+      req.user?.role === 'FARMER_CUSTOMER' ||
+      req.user?.role === 'GUEST_FARMER';
 
-    if (req.user?.role === 'FARMER_CUSTOMER') {
-      if (effectiveCustomerId && effectiveCustomerId !== req.user.userId) {
+    if (isCustomerCaller) {
+      if (effectiveCustomerId && effectiveCustomerId !== req.user?.userId) {
         res.status(403).json({
           success: false,
           error: 'Cross-customer query blocked: customer can only view their own transactions.',
         });
         return;
       }
-      effectiveCustomerId = req.user.userId;
+      effectiveCustomerId = req.user?.userId;
     }
+
+    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+    const txnCenterScope = isCustomerCaller
+      ? null
+      : await resolveStaffCenterScope(req, {
+          organizationId,
+          db: tenantDb,
+          requestedCenterId: req.query['centerId'],
+          requestedAll:
+            String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL',
+          allowSuperAdmin: true,
+        });
 
     let query = `
       SELECT 
@@ -812,6 +920,13 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
     `;
     const params: any[] = [organizationId];
 
+    if (txnCenterScope && !txnCenterScope.isOrganizationWide) {
+      query += ` AND ${buildSqlInClause('mc.center_id', txnCenterScope.allowedCenterIds, params)}`;
+    } else if (txnCenterScope?.effectiveCenterId) {
+      params.push(txnCenterScope.effectiveCenterId);
+      query += ` AND mc.center_id = $${params.length}`;
+    }
+
     if (effectiveCustomerId) {
       params.push(effectiveCustomerId);
       query += ` AND (mc.customer_id = $${params.length} OR c.global_customer_id = $${params.length})`;
@@ -844,7 +959,6 @@ const handleGetTransactions = async (req: Request, res: Response, next: NextFunc
 
     query += ` ORDER BY COALESCE(mc.device_captured_at, mc.created_at) DESC LIMIT 200;`;
 
-    const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const result = await tenantDb.query(query, params);
 
     const txns = result.rows.map((t: any) => {
@@ -960,34 +1074,27 @@ router.get(
 
       const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
       const requestedCenter = (req.query['centerId'] as string | undefined)?.trim();
-      let effectiveCenterId: string | null = requestedCenter && requestedCenter !== 'ALL' ? requestedCenter : null;
-
-      if (
-        req.user?.centerId &&
-        req.user?.role !== 'SUPER_ADMIN' &&
-        req.user?.role !== 'PRIMARY_DAIRY_ADMIN'
-      ) {
-        if (effectiveCenterId && effectiveCenterId !== req.user.centerId) {
-          res.status(403).json({
-            success: false,
-            error: 'Forbidden: Cross-center participation access denied.',
-          });
-          return;
-        }
-        effectiveCenterId = req.user.centerId;
-      } else if (effectiveCenterId) {
-        const cRes = await tenantDb.query(
-          `SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
-          [effectiveCenterId, organizationId]
-        );
-        if (cRes.rows.length === 0) {
-          res.status(403).json({
-            success: false,
-            error: `Center '${effectiveCenterId}' does not belong to authorized dairy.`,
-          });
-          return;
-        }
+      const requestedAll =
+        String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').toUpperCase() === 'ALL';
+      const centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: tenantDb,
+        requestedCenterId: requestedCenter,
+        requestedAll,
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['collections:view_all', 'reports:dairy_read', 'reports:read'],
+        requiredCenterPermissions: ['collections:view_all', 'collections:view_session', 'reports:dairy_read', 'reports:read'],
+      });
+      if (!centerScope.isOrganizationWide && !centerScope.effectiveCenterId) {
+        res.status(403).json({
+          success: false,
+          errorCode: 'CENTER_SCOPE_REQUIRED',
+          error: 'Explicit authorized centerId is required for multi-center participation lookup.',
+        });
+        return;
       }
+      const effectiveCenterId: string | null = centerScope.effectiveCenterId;
 
       const businessDate = (req.query['businessDate'] as string) || (req.query['date'] as string) || undefined;
       const fromDate = (req.query['fromDate'] as string) || undefined;

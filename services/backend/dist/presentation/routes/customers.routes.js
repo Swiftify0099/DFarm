@@ -6,6 +6,7 @@ import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastru
 import { repairTenantCentersForRegistration, syncTenantFoundationData, TenantFoundationSyncError, } from '../../application/services/TenantFoundationSyncService.js';
 import { authenticate, authenticateCustomerSseStream, optionalAuthenticate } from '../middleware/authenticate.js';
 import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, hasEffectiveStaffPermission, resolveStaffCenterScope, } from '../middleware/centerScope.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
@@ -128,7 +129,27 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
             });
             return;
         }
-        const centerId = req.query['centerId'] || req.user?.centerId;
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const centerScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+            requiredOrgPermissions: [
+                'customers:read',
+                'customers:identify_face',
+                'customers:identify_rfid',
+                'customers:identify_manual',
+            ],
+            requiredCenterPermissions: [
+                'customers:read',
+                'customers:identify_face',
+                'customers:identify_rfid',
+                'customers:identify_manual',
+            ],
+        });
+        const centerId = centerScope.effectiveCenterId || undefined;
         const search = req.query['search'];
         const category = req.query['category'];
         const limit = req.query['limit'] ? Number(req.query['limit']) : 100;
@@ -137,6 +158,7 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
         const paged = await customerRepo.listPaginatedCustomers({
             organizationId,
             centerId,
+            centerIds: centerScope.isOrganizationWide ? undefined : centerScope.allowedCenterIds,
             search,
             category,
             limit,
@@ -1028,7 +1050,21 @@ router.get('/pending', authenticate, authorizePermission('customers:read', 'cust
         else {
             orgId = queryOrgId || headerOrgId || orgId;
         }
-        const data = await getPendingRegistrationsUseCase.execute(orgId);
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const centerScope = await resolveStaffCenterScope(req, {
+            organizationId: orgId,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+            requiredOrgPermissions: ['customers:read', 'customers:approve'],
+            requiredCenterPermissions: ['customers:read', 'customers:approve'],
+        });
+        const data = await getPendingRegistrationsUseCase.execute(orgId, centerScope.isOrganizationWide
+            ? centerScope.effectiveCenterId
+                ? { centerId: centerScope.effectiveCenterId }
+                : undefined
+            : { centerIds: centerScope.allowedCenterIds });
         res.json({ success: true, count: data.length, data });
     }
     catch (err) {
@@ -1052,10 +1088,12 @@ router.get('/:id/status', authenticate, async (req, res, next) => {
             return;
         }
         if (req.user?.actorType === 'STAFF' &&
-            !hasPermission(req.user.role, 'customers:read') &&
-            !hasPermission(req.user.role, 'customers:identify_manual') &&
-            !hasPermission(req.user.role, 'customers:identify_face') &&
-            !hasPermission(req.user.role, 'customers:identify_rfid')) {
+            !hasEffectiveStaffPermission(req.user, [
+                'customers:read',
+                'customers:identify_manual',
+                'customers:identify_face',
+                'customers:identify_rfid',
+            ])) {
             res.status(403).json({ success: false, error: 'Forbidden: Missing customer read permission.' });
             return;
         }
@@ -1099,6 +1137,26 @@ const handleApprove = async (req, res, next) => {
         const operatorName = req.body?.operatorName || req.user?.fullName || 'Dairy Administrator';
         const customCode = req.body?.customerCode || req.body?.farmerCode;
         const organizationId = req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'];
+        if (req.user?.actorType === 'STAFF' && organizationId) {
+            const approveScope = await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+                requiredOrgPermissions: ['customers:approve'],
+                requiredCenterPermissions: ['customers:approve'],
+            });
+            if (!approveScope.isOrganizationWide) {
+                const target = await customerRepo.findById(customerId, organizationId);
+                if (target &&
+                    (!target.centerId ||
+                        !approveScope.allowedCenterIds.some((id) => id.toLowerCase() === target.centerId.toLowerCase()))) {
+                    res.status(403).json({
+                        success: false,
+                        error: 'Cross-center approval blocked: Customer does not belong to your assigned center.',
+                    });
+                    return;
+                }
+            }
+        }
         const data = await approveRegistrationUseCase.execute(customerId, operatorName, customCode, organizationId, req.user?.userId);
         if (organizationId) {
             try {
@@ -1150,6 +1208,26 @@ const handleReject = async (req, res, next) => {
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'])
             : req.user?.organizationId;
+        if (req.user?.actorType === 'STAFF' && organizationId) {
+            const rejectScope = await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+                requiredOrgPermissions: ['customers:approve', 'customers:reject'],
+                requiredCenterPermissions: ['customers:approve', 'customers:reject'],
+            });
+            if (!rejectScope.isOrganizationWide) {
+                const target = await customerRepo.findById(customerId, organizationId);
+                if (target &&
+                    (!target.centerId ||
+                        !rejectScope.allowedCenterIds.some((id) => id.toLowerCase() === target.centerId.toLowerCase()))) {
+                    res.status(403).json({
+                        success: false,
+                        error: 'Cross-center rejection blocked: Customer does not belong to your assigned center.',
+                    });
+                    return;
+                }
+            }
+        }
         const data = await rejectRegistrationUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
         if (organizationId) {
             try {
@@ -1624,31 +1702,29 @@ router.get('/directory-sync', authenticate, authorizePermission('customers:read'
             res.status(400).json({ success: false, error: 'organizationId is required.' });
             return;
         }
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const requestedCenterId = req.query['centerId'];
-        if (req.user?.centerId &&
-            requestedCenterId &&
-            requestedCenterId !== req.user.centerId &&
-            req.user.role !== 'SUPER_ADMIN' &&
-            req.user.role !== 'PRIMARY_DAIRY_ADMIN' &&
-            req.user.role !== 'DAIRY_ADMIN') {
-            res.status(403).json({
-                success: false,
-                error: 'Cross-center customer directory sync blocked for center-scoped user.',
-            });
-            return;
-        }
-        const effectiveCenterId = requestedCenterId || req.user?.centerId || undefined;
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const syncScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: tenantDb,
+            requestedCenterId,
+            requestedAll,
+            allowSuperAdmin: true,
+        });
+        const effectiveCenterId = syncScope.effectiveCenterId || undefined;
         const limit = Math.min(500, Math.max(1, Number(req.query['limit'] || 250)));
         const offset = Math.max(0, Number(req.query['offset'] || 0));
         const sinceRaw = typeof req.query['since'] === 'string' ? req.query['since'].trim() : '';
         const paged = await customerRepo.listPaginatedCustomers({
             organizationId,
             centerId: effectiveCenterId,
+            centerIds: syncScope.isOrganizationWide ? undefined : syncScope.allowedCenterIds,
             limit,
             offset,
             includeSoftDeleted: false,
         });
-        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const tombstoneParams = [organizationId];
         let tombstoneWhere = `
         organization_id = $1
@@ -1656,12 +1732,15 @@ router.get('/directory-sync', authenticate, authorizePermission('customers:read'
           is_deleted = TRUE
           OR status IN ('SUSPENDED', 'SOFT_DELETED', 'INACTIVE')
           OR registration_status IN ('REJECTED')
+        )
       `;
-        if (effectiveCenterId) {
-            tombstoneWhere += ` OR primary_center_id <> $${tombstoneParams.length + 1}`;
-            tombstoneParams.push(effectiveCenterId);
+        if (!syncScope.isOrganizationWide) {
+            tombstoneWhere += ` AND ${buildSqlInClause('primary_center_id', syncScope.allowedCenterIds, tombstoneParams)}`;
         }
-        tombstoneWhere += `)`;
+        else if (effectiveCenterId) {
+            tombstoneParams.push(effectiveCenterId);
+            tombstoneWhere += ` AND primary_center_id = $${tombstoneParams.length}`;
+        }
         if (sinceRaw && !Number.isNaN(Date.parse(sinceRaw))) {
             tombstoneWhere += ` AND updated_at >= $${tombstoneParams.length + 1}::timestamptz`;
             tombstoneParams.push(sinceRaw);
@@ -1770,9 +1849,17 @@ router.get('/reconciliations/conflicts', authenticate, requirePermission('custom
             res.status(400).json({ success: false, error: 'organizationId is required.' });
             return;
         }
-        const centerId = req.query['centerId'] || req.user?.centerId;
-        const statusFilter = req.query['status'] || 'CONFLICT_REVIEW_REQUIRED';
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const conflictScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: tenantDb,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+        });
+        const statusFilter = req.query['status'] || 'CONFLICT_REVIEW_REQUIRED';
         const params = [organizationId, statusFilter];
         let sql = `
         SELECT id, center_id, provisional_client_uuid, resolved_customer_id, reconciliation_status,
@@ -1781,9 +1868,12 @@ router.get('/reconciliations/conflicts', authenticate, requirePermission('custom
         FROM customer_offline_reconciliations
         WHERE organization_id = $1 AND reconciliation_status = $2
       `;
-        if (centerId) {
-            sql += ` AND center_id = $3`;
-            params.push(centerId);
+        if (!conflictScope.isOrganizationWide) {
+            sql += ` AND ${buildSqlInClause('center_id', conflictScope.allowedCenterIds, params)}`;
+        }
+        else if (conflictScope.effectiveCenterId) {
+            sql += ` AND center_id = $${params.length + 1}`;
+            params.push(conflictScope.effectiveCenterId);
         }
         sql += ` ORDER BY created_at DESC LIMIT 200;`;
         const result = await tenantDb.query(sql, params);
@@ -1865,10 +1955,12 @@ router.get('/:id', authenticate, async (req, res, next) => {
             return;
         }
         if (req.user?.actorType === 'STAFF' &&
-            !hasPermission(req.user.role, 'customers:read') &&
-            !hasPermission(req.user.role, 'customers:identify_manual') &&
-            !hasPermission(req.user.role, 'customers:identify_face') &&
-            !hasPermission(req.user.role, 'customers:identify_rfid')) {
+            !hasEffectiveStaffPermission(req.user, [
+                'customers:read',
+                'customers:identify_manual',
+                'customers:identify_face',
+                'customers:identify_rfid',
+            ])) {
             res.status(403).json({ success: false, error: 'Forbidden: Role lacks customer read permission.' });
             return;
         }
@@ -1880,6 +1972,22 @@ router.get('/:id', authenticate, async (req, res, next) => {
                 error: 'Cross-dairy access blocked: Customer does not belong to authorized dairy.',
             });
             return;
+        }
+        // Center-level isolation check for staff callers
+        if (req.user?.actorType === 'STAFF') {
+            const detailScope = await resolveStaffCenterScope(req, {
+                organizationId: req.user.organizationId || data.organizationId,
+                allowSuperAdmin: true,
+            });
+            if (!detailScope.isOrganizationWide &&
+                (!data.centerId ||
+                    !detailScope.allowedCenterIds.some((id) => id.toLowerCase() === String(data.centerId).toLowerCase()))) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Cross-center access blocked: Customer does not belong to your assigned center.',
+                });
+                return;
+            }
         }
         // Safely mask bank account number in general response without slicing encrypted ciphertext
         const maskedData = { ...data };

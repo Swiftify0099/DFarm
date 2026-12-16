@@ -23,5 +23,5 @@ export default function CustomerDeviceSecurityScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: DFARM_COLORS.primaryCream },
+  container: { flex: 1, backgroundColor: DFARM_COLORS.ivory },
 });

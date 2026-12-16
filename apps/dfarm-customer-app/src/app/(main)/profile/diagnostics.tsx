@@ -290,7 +290,7 @@ export default function FaceDiagnosticsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -314,9 +314,9 @@ const styles = StyleSheet.create({
   cameraFrameBezel: {
     borderRadius: DFARM_RADIUS.xl,
     padding: 6,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 2,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.clayCard,
   },
   cameraViewport: {
@@ -324,7 +324,7 @@ const styles = StyleSheet.create({
     height: 300,
     borderRadius: DFARM_RADIUS.lg,
     overflow: 'hidden',
-    backgroundColor: '#1E1A17',
+    backgroundColor: DFARM_COLORS.ink,
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
@@ -399,11 +399,11 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.sm,
     backgroundColor: DFARM_COLORS.surfaceInset,
     borderLeftWidth: 4,
-    borderLeftColor: DFARM_COLORS.primaryOrange,
+    borderLeftColor: DFARM_COLORS.forest,
   },
   statusMessageText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     fontWeight: '500',
   },
   statusHeroBanner: {
@@ -413,27 +413,27 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   statusHeroSuccess: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#10B981',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
   },
   statusHeroWarning: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#F59E0B',
+    backgroundColor: DFARM_COLORS.warningBg,
+    borderColor: DFARM_COLORS.warningBorder,
   },
   statusHeroError: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#EF4444',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderColor: DFARM_COLORS.errorBorder,
   },
   statusHeroTitle: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     marginBottom: 4,
   },
   statusHeroFarmer: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '600',
-    color: '#065F46',
+    color: DFARM_COLORS.success,
     marginBottom: 2,
   },
   statusHeroScore: {

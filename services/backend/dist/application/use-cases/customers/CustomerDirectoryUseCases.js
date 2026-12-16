@@ -7,6 +7,7 @@ import { db } from '../../../infrastructure/database/PostgresPool.js';
 import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { PostgresCustomerMembershipRepository } from '../../../infrastructure/repositories/PostgresCustomerMembershipRepository.js';
 import { resolveBeneficiaryBankMask } from '../../../modules/payments/beneficiary-bank-account.js';
+import { maskPhoneNumber } from '../../../shared/utils/phone.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAFF_ROLES = new Set([
     'SUPER_ADMIN',
@@ -377,8 +378,8 @@ export class GetPendingCustomerRegistrationsUseCase {
     constructor(customerRepo) {
         this.customerRepo = customerRepo;
     }
-    async execute(organizationId) {
-        const list = await this.customerRepo.listPendingRegistrations(organizationId);
+    async execute(organizationId, scopeOptions) {
+        const list = await this.customerRepo.listPendingRegistrations(organizationId, scopeOptions);
         const faceMap = new Map();
         if (organizationId && list.length > 0) {
             const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
@@ -439,9 +440,11 @@ export class GetPendingCustomerRegistrationsUseCase {
                 id: c.id,
                 dairyId: c.organizationId,
                 organizationId: c.organizationId,
+                centerId: c.centerId,
                 candidateName: c.fullName,
                 fullName: c.fullName,
                 mobileNumber: c.mobileNumber.replace(/\D/g, '').slice(-10),
+                maskedMobile: maskPhoneNumber(c.mobileNumber),
                 submittedAt: createdAt,
                 createdAt,
                 address: json.address || c.village || null,

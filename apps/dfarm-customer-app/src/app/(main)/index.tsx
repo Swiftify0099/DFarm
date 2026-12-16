@@ -96,7 +96,7 @@ export default function DashboardScreen() {
             onPress={() => router.push('/(main)/profile/diagnostics')}
             style={({ pressed }) => [styles.diagBadgeBtn, pressed && styles.pressed]}
           >
-            <ClayBadge label="Test Face" variant="orange" />
+            <ClayBadge label="Test Face" variant="brass" />
           </Pressable>
         </View>
       </View>
@@ -108,8 +108,8 @@ export default function DashboardScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={handleRefresh}
-            tintColor={DFARM_COLORS.primaryOrange}
-            colors={[DFARM_COLORS.primaryOrange]}
+            tintColor={DFARM_COLORS.forest}
+            colors={[DFARM_COLORS.forest]}
           />
         }
       >
@@ -331,7 +331,7 @@ export default function DashboardScreen() {
             style={({ pressed }) => [styles.quickActionBox, pressed && styles.pressed]}
           >
             <ClayCard variant="raised" style={styles.quickActionInner}>
-              <NavMilkIcon size={26} color={DFARM_COLORS.primaryOrange} />
+              <NavMilkIcon size={26} color={DFARM_COLORS.forest} />
               <Text style={styles.quickActionTitle}>Shift History</Text>
             </ClayCard>
           </Pressable>
@@ -341,7 +341,7 @@ export default function DashboardScreen() {
             style={({ pressed }) => [styles.quickActionBox, pressed && styles.pressed]}
           >
             <ClayCard variant="raised" style={styles.quickActionInner}>
-              <NavBillsIcon size={26} color={DFARM_COLORS.primaryOrange} />
+              <NavBillsIcon size={26} color={DFARM_COLORS.forest} />
               <Text style={styles.quickActionTitle}>Statements</Text>
             </ClayCard>
           </Pressable>
@@ -369,7 +369,7 @@ export default function DashboardScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   topBar: {
     flexDirection: 'row',
@@ -378,8 +378,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.border,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    borderBottomColor: DFARM_COLORS.line,
+    backgroundColor: DFARM_COLORS.paper,
   },
   userColumn: {
     flex: 1,
@@ -387,11 +387,11 @@ const styles = StyleSheet.create({
   },
   greetingText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   userName: {
     ...DFARM_TYPOGRAPHY.h2,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   dairyTagRow: {
     flexDirection: 'row',
@@ -401,12 +401,12 @@ const styles = StyleSheet.create({
   },
   dairyTag: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     fontWeight: '600',
     flex: 1,
   },
   switchPill: {
-    backgroundColor: '#FFE9D6',
+    backgroundColor: DFARM_COLORS.sageSoft,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 10,
@@ -415,7 +415,7 @@ const styles = StyleSheet.create({
   switchPillText: {
     fontSize: 11,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   diagBadgeBtn: {
     alignSelf: 'center',
@@ -428,9 +428,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: DFARM_RADIUS.pill,
@@ -441,15 +441,15 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   liveSyncDotOn: {
-    backgroundColor: '#16A34A',
+    backgroundColor: DFARM_COLORS.success,
   },
   liveSyncDotPoll: {
-    backgroundColor: '#F59E0B',
+    backgroundColor: DFARM_COLORS.brass,
   },
   liveSyncText: {
     fontSize: 10,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -459,9 +459,9 @@ const styles = StyleSheet.create({
   enrollmentBanner: {
     marginBottom: 16,
     padding: 16,
-    backgroundColor: '#FFF7ED',
+    backgroundColor: DFARM_COLORS.brassPale,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.brass,
   },
   enrollmentBannerHeader: {
     flexDirection: 'row',
@@ -473,7 +473,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: DFARM_RADIUS.md,
-    backgroundColor: '#FFEDD5',
+    backgroundColor: DFARM_COLORS.sageSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -486,16 +486,16 @@ const styles = StyleSheet.create({
   enrollmentBannerTitle: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     marginBottom: 4,
   },
   enrollmentBannerSubtitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     lineHeight: 16,
   },
   enrollmentActionBtn: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     paddingVertical: 10,
     paddingHorizontal: 16,
     borderRadius: DFARM_RADIUS.pill,
@@ -520,17 +520,17 @@ const styles = StyleSheet.create({
   shiftPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.sageSoft,
     paddingVertical: 5,
     paddingHorizontal: 10,
     borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    borderColor: '#F7D6C1',
+    borderColor: DFARM_COLORS.line,
     gap: 6,
   },
   shiftPillText: {
     ...DFARM_TYPOGRAPHY.badge,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     fontWeight: '700',
   },
   metricRow: {
@@ -544,21 +544,21 @@ const styles = StyleSheet.create({
   },
   metricLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   metricValueLarge: {
     ...DFARM_TYPOGRAPHY.numberDisplay,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   unitText: {
     ...DFARM_TYPOGRAPHY.h3,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   metricDivider: {
     width: 1.5,
     height: 38,
-    backgroundColor: DFARM_COLORS.border,
+    backgroundColor: DFARM_COLORS.line,
     marginHorizontal: 14,
   },
   qualityContainer: {
@@ -567,28 +567,28 @@ const styles = StyleSheet.create({
     marginTop: 14,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: '#F7D6C1',
+    borderTopColor: DFARM_COLORS.rowDivider,
   },
   qualityPill: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.ivory,
     paddingVertical: 8,
     paddingHorizontal: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: '#F7D6C1',
+    borderColor: DFARM_COLORS.line,
     alignItems: 'center',
   },
   qualityLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   qualityValue: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   emptyToday: {
     paddingVertical: 14,
@@ -597,12 +597,12 @@ const styles = StyleSheet.create({
   emptyTodayTitle: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     marginBottom: 4,
   },
   emptyTodayText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     textAlign: 'center',
     lineHeight: 18,
   },
@@ -618,11 +618,11 @@ const styles = StyleSheet.create({
   },
   cardSectionTitle: {
     ...DFARM_TYPOGRAPHY.h3,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   balanceAmount: {
     ...DFARM_TYPOGRAPHY.numberDisplay,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     marginVertical: 4,
   },
   khataStatsRow: {
@@ -631,25 +631,25 @@ const styles = StyleSheet.create({
     marginTop: 10,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: DFARM_COLORS.rowDivider,
   },
   khataStatCol: {
     flex: 1,
   },
   khataSubLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   khataSubValueCredit: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     marginTop: 2,
   },
   khataSubValueDebit: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
     marginTop: 2,
   },
   monthlyCard: {

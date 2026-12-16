@@ -1,32 +1,77 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  ClayBadge,
+  ClayCard,
   DFARM_COLORS,
   DFARM_RADIUS,
   DFARM_TYPOGRAPHY,
-  ClayBadge,
-  ClayCard,
+  KpiCard,
 } from '../../design-system';
-import { AnalyticsBarIcon, ReportsTileIcon } from '../../assets/vectors/DashboardIcons';
+import {
+  AnalyticsBarIcon,
+  MilkCanKpiIcon,
+  ReportsTileIcon,
+  RupeeKpiIcon,
+  SecurityShieldSolidIcon,
+} from '../../assets/vectors/DashboardIcons';
 import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
+import {
+  ModuleErrorCard,
+  ModuleLoadingCard,
+  ModuleReadOnlyFooter,
+  ModuleScopeRestrictedCard,
+} from '../../components/StaffModuleShells';
 import { useAuth } from '../../features/auth/useAuth';
 import {
   ANALYTICS_TAB_PERMISSIONS,
   canAccessStaffTab,
-  hasEffectivePermission,
 } from '../../features/auth/unified/permissions';
-import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { canAccessRouteGroup, evaluateRouteAccess } from '../../features/auth/unified/routeGuard';
+import { useStaffModuleData } from '../../features/dashboard/useStaffModuleData';
+import {
+  formatIndianInteger,
+  formatInrCurrency,
+  formatMilkQuantity,
+} from '../../features/dashboard/useStaffDashboard';
+import { useCustomerTranslation, type TranslationKey } from '../../features/i18n/useCustomerLanguage';
+
+const RESTRICTED_REPORT_TITLE_KEY: Record<
+  'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health',
+  TranslationKey
+> = {
+  'milk-sales': 'modReportsMilkSalesTitle',
+  'farmer-outstanding': 'modReportsFarmerOutstandingTitle',
+  'staff-activity': 'modReportsStaffActivityTitle',
+  'device-health': 'modReportsDeviceHealthTitle',
+};
 
 export default function StaffAnalyticsScreen() {
   const router = useRouter();
+  const { width } = useWindowDimensions();
   const { session } = useAuth();
   const { t } = useCustomerTranslation();
+  const {
+    gates,
+    collectionsReportQuery,
+    profitLossQuery,
+  } = useStaffModuleData('reports');
 
   const permissions = session?.permissions;
-  const isAuthorized = canAccessStaffTab(permissions, 'analytics');
+  const isAuthorized =
+    canAccessRouteGroup(session, '(staff)') &&
+    canAccessStaffTab(permissions, 'analytics') &&
+    gates.dataScope.isValid;
 
   if (!isAuthorized) {
     return (
@@ -39,46 +84,213 @@ export default function StaffAnalyticsScreen() {
     );
   }
 
-  const canAudit = hasEffectivePermission(permissions, 'audit:read');
-  const canDairyReports = hasEffectivePermission(permissions, ['reports:dairy_read', 'reports:read']);
+  const isWide = width >= 620;
+  const maxContainerWidth = 960;
+  const dairyTitle = session?.dairyName || 'DFarm Cooperative';
+  const scopeSubtitle = session?.centerName
+    ? `${dairyTitle} · ${session.centerName}`
+    : dairyTitle;
+
+  const navigateGuarded = (route: string) => {
+    const decision = evaluateRouteAccess(session, route);
+    if (decision.allowed) {
+      router.push(route as any);
+    }
+  };
+
+  const pnl = profitLossQuery.data;
+  const collReport = collectionsReportQuery.data;
+
+  const collQtyLabel = !collReport
+    ? '—'
+    : !collReport.isQuantityAggregateSafe || collReport.totalQuantity === null
+    ? t('dashboardKpiMixedUnitsValue')
+    : `${formatMilkQuantity(collReport.totalQuantity)} ${
+        collReport.quantityUnitSuffix || ''
+      }`.trim();
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ConnectedStaffShellHeader />
+      <ConnectedStaffShellHeader title={t('analyticsTitle')} subtitle={scopeSubtitle} />
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <ClayCard variant="sage" decorativeCorner style={styles.bannerCard}>
-          <View style={styles.rowBetween}>
-            <ClayBadge label={t('shellUpcomingGateBadge')} variant="forest" />
-            <ReportsTileIcon size={28} />
+      <ScrollView
+        contentContainerStyle={[styles.content, isWide && styles.contentWide]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={[styles.containerInner, { maxWidth: maxContainerWidth }]}>
+          <View style={styles.breadcrumbBar}>
+            <Pressable
+              onPress={() => navigateGuarded('/(staff)')}
+              accessibilityRole="button"
+              accessibilityLabel={t('shellBackHomeBtn')}
+              style={styles.backPill}
+            >
+              <Text style={styles.backPillText}>← {t('shellBackHomeBtn')}</Text>
+            </Pressable>
+            <ClayBadge
+              label={
+                gates.dataScope.isOrganizationWide
+                  ? t('modShellScopeOrgWide')
+                  : t('modShellScopeCenterBound')
+              }
+              variant={gates.dataScope.isOrganizationWide ? 'forest' : 'sage'}
+            />
           </View>
-          <Text style={styles.title}>{t('analyticsTitle')}</Text>
-          <Text style={styles.subtitle}>{t('analyticsSubtitle')}</Text>
-          <Text style={styles.notice}>{t('shellTemporaryNotice')}</Text>
-        </ClayCard>
 
-        <ClayCard variant="raised" style={styles.card}>
-          <View style={styles.sectionHeader}>
-            <AnalyticsBarIcon size={18} color={DFARM_COLORS.forest} />
-            <Text style={styles.sectionTitle}>{t('staffPermissionsHeading')}</Text>
-          </View>
-          <View style={styles.grantList}>
-            <View style={styles.grantRow}>
-              <Text style={styles.grantLabel}>reports:dairy_read / reports:read</Text>
+          <ClayCard variant="raised" decorativeCorner style={styles.bannerCard}>
+            <View style={styles.rowBetween}>
+              <View style={styles.bannerTitleRow}>
+                <View style={styles.iconBox}>
+                  <ReportsTileIcon size={28} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.title}>{t('analyticsTitle')}</Text>
+                  <Text style={styles.subtitle}>{t('modReportsHubSubtitle')}</Text>
+                </View>
+              </View>
+              <ClayBadge label={t('modShellReadOnlyBadge')} variant="brass" />
+            </View>
+          </ClayCard>
+
+          {!gates.dataScope.isOrganizationWide ? (
+            <ModuleScopeRestrictedCard
+              title={t('modShellScopeRestrictedTitle')}
+              description={t('modShellScopeRestrictedDesc')}
+              badgeText={t('roleHomeCenterScopeRestricted')}
+            />
+          ) : (
+            <>
+              <ClayCard variant="raised" style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={styles.sectionHeader}>
+                    <AnalyticsBarIcon size={18} color={DFARM_COLORS.forest} />
+                    <Text style={styles.sectionTitle}>{t('modReportsCollectionSummary')}</Text>
+                  </View>
+                  <ClayBadge label={t('modShellScopeOrgWide')} variant="forest" />
+                </View>
+                {!gates.canQueryCollectionsReport ? (
+                  <Text style={styles.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
+                ) : collectionsReportQuery.isLoading ? (
+                  <ModuleLoadingCard label={t('modShellLoadingData')} />
+                ) : collectionsReportQuery.isError ? (
+                  <ModuleErrorCard
+                    title={t('modShellErrorTitle')}
+                    retryLabel={t('modShellRetryBtn')}
+                    onRetry={() => collectionsReportQuery.refetch()}
+                  />
+                ) : (
+                  <View style={[styles.kpiRow, isWide && styles.kpiRowWide]}>
+                    <View style={styles.kpiFlex}>
+                      <KpiCard
+                        label={t('dashboardKpiMilkLabel')}
+                        value={collQtyLabel}
+                        subtitle={`${formatIndianInteger(collReport?.entryCount ?? 0)} ${t(
+                          'dashboardKpiEntriesSuffix'
+                        )}`}
+                        tone="blue"
+                        layout={isWide ? 'row' : 'compact'}
+                        icon={<MilkCanKpiIcon size={22} />}
+                      />
+                    </View>
+                    <View style={styles.kpiFlex}>
+                      <KpiCard
+                        label={t('dashboardKpiValueLabel')}
+                        value={formatInrCurrency(collReport?.totalAmount ?? 0)}
+                        tone="green"
+                        layout={isWide ? 'row' : 'compact'}
+                        icon={<RupeeKpiIcon size={22} />}
+                      />
+                    </View>
+                  </View>
+                )}
+              </ClayCard>
+
+              <ClayCard variant="raised" style={styles.card}>
+                <Text style={styles.sectionTitle}>{t('modReportsPnlSummary')}</Text>
+                {!gates.canQueryProfitLossReport ? (
+                  <Text style={styles.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
+                ) : profitLossQuery.isLoading ? (
+                  <ModuleLoadingCard label={t('modShellLoadingData')} />
+                ) : profitLossQuery.isError ? (
+                  <ModuleErrorCard
+                    title={t('modShellErrorTitle')}
+                    retryLabel={t('modShellRetryBtn')}
+                    onRetry={() => profitLossQuery.refetch()}
+                  />
+                ) : (
+                  <View style={[styles.kpiRow, isWide && styles.kpiRowWide]}>
+                    <View style={styles.kpiFlex}>
+                      <KpiCard
+                        label={t('modReportsIncomeLabel')}
+                        value={formatInrCurrency(pnl?.totalIncome ?? 0)}
+                        subtitle={`${t('modReportsExpenseLabel')}: ${formatInrCurrency(
+                          pnl?.totalExpenses ?? 0
+                        )}`}
+                        tone="forest"
+                        layout={isWide ? 'row' : 'compact'}
+                        icon={<RupeeKpiIcon size={22} />}
+                      />
+                    </View>
+                    <View style={styles.kpiFlex}>
+                      <KpiCard
+                        label={t('modReportsSurplusLabel')}
+                        value={formatInrCurrency(pnl?.netSurplus ?? 0)}
+                        tone="brass"
+                        layout={isWide ? 'row' : 'compact'}
+                        icon={<RupeeKpiIcon size={22} />}
+                      />
+                    </View>
+                  </View>
+                )}
+              </ClayCard>
+            </>
+          )}
+
+          <ClayCard variant="inset" style={styles.card}>
+            <View style={styles.rowBetween}>
+              <View style={styles.sectionHeader}>
+                <SecurityShieldSolidIcon size={18} color={DFARM_COLORS.brassInk} />
+                <Text style={styles.sectionTitle}>{t('modReportsRestrictedSectionTitle')}</Text>
+              </View>
               <ClayBadge
-                label={canDairyReports ? 'GRANTED' : 'DENIED'}
-                variant={canDairyReports ? 'success' : 'neutral'}
+                label={
+                  gates.dataScope.isOrganizationWide
+                    ? t('modShellScopeOrgWide')
+                    : t('roleHomeCenterScopeRestricted')
+                }
+                variant={gates.dataScope.isOrganizationWide ? 'forest' : 'brass'}
               />
             </View>
-            <View style={styles.grantRow}>
-              <Text style={styles.grantLabel}>audit:read</Text>
-              <ClayBadge
-                label={canAudit ? 'GRANTED' : 'DENIED'}
-                variant={canAudit ? 'success' : 'neutral'}
-              />
+            <Text style={styles.mutedBody}>{t('modReportsRestrictedSectionNote')}</Text>
+
+            <View style={styles.grantList}>
+              {gates.restrictedReports.map((item) => {
+                const labelKey = RESTRICTED_REPORT_TITLE_KEY[item.id];
+                const isCenterBlocked = item.blockedByCenterScope;
+                return (
+                  <View key={item.id} style={styles.grantRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.grantLabel}>{t(labelKey)}</Text>
+                      <Text style={styles.endpointMeta}>{item.endpoint}</Text>
+                    </View>
+                    <ClayBadge
+                      label={
+                        isCenterBlocked || !item.permitted
+                          ? t('modReportsStatusRestrictedCenter')
+                          : t('modReportsStatusOrgAvailable')
+                      }
+                      variant={
+                        isCenterBlocked || !item.permitted ? 'warning' : 'forest'
+                      }
+                    />
+                  </View>
+                );
+              })}
             </View>
-          </View>
-        </ClayCard>
+          </ClayCard>
+
+          <ModuleReadOnlyFooter note={t('modShellReadOnlyNote')} />
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -90,65 +302,127 @@ const styles = StyleSheet.create({
     backgroundColor: DFARM_COLORS.ivory,
   },
   content: {
-    padding: 16,
-    gap: 14,
+    paddingHorizontal: 14,
+    paddingTop: 10,
     paddingBottom: 32,
   },
-  bannerCard: {
+  contentWide: {
+    paddingHorizontal: 24,
+  },
+  containerInner: {
+    width: '100%',
+    alignSelf: 'center',
+    gap: 12,
+  },
+  breadcrumbBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 8,
   },
+  backPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    minHeight: 36,
+    borderRadius: DFARM_RADIUS.pill,
+    backgroundColor: DFARM_COLORS.paper,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
+    justifyContent: 'center',
+  },
+  backPillText: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    fontWeight: '700',
+    color: DFARM_COLORS.forest,
+  },
+  bannerCard: {
+    padding: 14,
+    gap: 8,
+    backgroundColor: DFARM_COLORS.paper,
+  },
+  bannerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+    paddingRight: 8,
+  },
+  iconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: DFARM_RADIUS.md,
+    backgroundColor: DFARM_COLORS.sageSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   card: {
+    padding: 14,
     gap: 10,
+    backgroundColor: DFARM_COLORS.paper,
   },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
   },
   title: {
-    ...DFARM_TYPOGRAPHY.h2,
+    ...DFARM_TYPOGRAPHY.h3,
+    fontWeight: '800',
     color: DFARM_COLORS.ink,
-    marginTop: 4,
   },
   subtitle: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    color: DFARM_COLORS.muted,
-    lineHeight: 19,
-  },
-  notice: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.forest,
-    backgroundColor: DFARM_COLORS.paper,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    borderRadius: DFARM_RADIUS.sm,
-    padding: 10,
+    color: DFARM_COLORS.muted,
     lineHeight: 17,
-    marginTop: 4,
   },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flex: 1,
   },
   sectionTitle: {
     ...DFARM_TYPOGRAPHY.h3,
+    fontSize: 15,
+    fontWeight: '800',
     color: DFARM_COLORS.ink,
+  },
+  mutedBody: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.muted,
+    lineHeight: 18,
+  },
+  kpiRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  kpiRowWide: {
+    gap: 12,
+  },
+  kpiFlex: {
+    flex: 1,
   },
   grantList: {
     gap: 8,
+    marginTop: 2,
   },
   grantRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.rowDivider,
+    gap: 8,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    borderTopColor: DFARM_COLORS.rowDivider,
   },
   grantLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     color: DFARM_COLORS.ink,
-    fontWeight: '600',
+    fontWeight: '700',
+  },
+  endpointMeta: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.muted,
   },
 });

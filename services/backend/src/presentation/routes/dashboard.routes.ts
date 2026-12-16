@@ -3,6 +3,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { amcEntitlementService } from '../../application/services/AmcEntitlementService.js';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import {
@@ -63,9 +64,22 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
     const subscriptionStatus: string = entitlement.amcStatus;
     const subscriptionExpiryDate: string | null = entitlement.expiryDate || null;
     const serverTimeCtx = await getAuthoritativeServerTimeContext({ organizationId });
-    const requestedCenterId = (req.query['centerId'] as string | undefined)?.trim();
-    const effectiveCenterId =
-      requestedCenterId && requestedCenterId !== 'ALL' ? requestedCenterId : null;
+    const rawCenterId = (req.query['centerId'] as string | undefined)?.trim();
+    const requestedAll =
+      String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').toUpperCase() === 'ALL';
+
+    const centerScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      db: tenantDb,
+      requestedCenterId: rawCenterId,
+      requestedAll,
+      requireExplicitCenterForCenterScoped: true,
+      allowSuperAdmin: true,
+      requiredOrgPermissions: ['reports:dairy_read', 'dairy:read_staff', 'collections:view_all', 'billing:read'],
+      requiredCenterPermissions: ['reports:dairy_read', 'dairy:read_staff', 'collections:view_all', 'collections:view_session', 'billing:read'],
+    });
+    const effectiveCenterId = centerScope.effectiveCenterId;
     const businessDate = ((req.query['businessDate'] as string) || '').trim().slice(0, 10) || serverTimeCtx.businessDate;
     const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
     const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
@@ -75,8 +89,14 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
 
     // 1. Customer metrics from tenant DB (strictly excluding soft-deleted customers)
     const custParams: any[] = [organizationId];
-    const custCenterClause = effectiveCenterId ? `AND primary_center_id = $2` : '';
-    if (effectiveCenterId) custParams.push(effectiveCenterId);
+    const custCenterClause = !centerScope.isOrganizationWide
+      ? `AND ${buildSqlInClause('primary_center_id', centerScope.allowedCenterIds, custParams)}`
+      : effectiveCenterId
+        ? (() => {
+            custParams.push(effectiveCenterId);
+            return `AND primary_center_id = $${custParams.length}`;
+          })()
+        : '';
 
     const custRes = await tenantDb.query(
       `SELECT 
@@ -103,7 +123,9 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
       collParams.push(businessDate);
       collClauses.push(`mc.business_date = $${collParams.length}::date`);
     }
-    if (effectiveCenterId) {
+    if (!centerScope.isOrganizationWide) {
+      collClauses.push(buildSqlInClause('mc.center_id', centerScope.allowedCenterIds, collParams));
+    } else if (effectiveCenterId) {
       collParams.push(effectiveCenterId);
       collClauses.push(`mc.center_id = $${collParams.length}`);
     }
@@ -151,25 +173,57 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
       includeCustomers: false,
     });
 
-    // 3. Feed stock & low-stock alerts from tenant DB
-    const feedRes = await tenantDb.query(
-      `SELECT
-         COUNT(DISTINCT fp.id) AS count,
-         COUNT(DISTINCT CASE WHEN COALESCE(inv.total_stock, 0) <= fp.minimum_stock_level AND fp.status = 'ACTIVE' THEN fp.id END) AS low_stock_count
-       FROM feed_products fp
-       LEFT JOIN (
-         SELECT product_id, SUM(current_stock) AS total_stock
-         FROM center_product_inventory
-         WHERE organization_id = $1
-         GROUP BY product_id
-       ) inv ON inv.product_id = fp.id
-       WHERE fp.organization_id = $1;`,
-      [organizationId]
-    );
+    // 3. Feed stock & low-stock alerts from tenant DB (strictly center-filtered when scoped)
+    const feedParams: any[] = [organizationId];
+    const feedRes = !centerScope.isOrganizationWide || effectiveCenterId
+      ? await (async () => {
+          const centerFilterIds = !centerScope.isOrganizationWide
+            ? centerScope.allowedCenterIds
+            : [effectiveCenterId!];
+          const invCenterClause = buildSqlInClause('cpi.center_id', centerFilterIds, feedParams);
+          return tenantDb.query(
+            `SELECT
+               COUNT(DISTINCT fp.id) AS count,
+               COUNT(DISTINCT CASE WHEN COALESCE(inv.total_stock, 0) <= fp.minimum_stock_level AND fp.status = 'ACTIVE' THEN fp.id END) AS low_stock_count
+             FROM feed_products fp
+             INNER JOIN (
+               SELECT cpi.product_id, SUM(cpi.current_stock) AS total_stock
+               FROM center_product_inventory cpi
+               WHERE cpi.organization_id = $1
+                 AND ${invCenterClause}
+               GROUP BY cpi.product_id
+             ) inv ON inv.product_id = fp.id
+             WHERE fp.organization_id = $1;`,
+            feedParams
+          );
+        })()
+      : await tenantDb.query(
+          `SELECT
+             COUNT(DISTINCT fp.id) AS count,
+             COUNT(DISTINCT CASE WHEN COALESCE(inv.total_stock, 0) <= fp.minimum_stock_level AND fp.status = 'ACTIVE' THEN fp.id END) AS low_stock_count
+           FROM feed_products fp
+           LEFT JOIN (
+             SELECT product_id, SUM(current_stock) AS total_stock
+             FROM center_product_inventory
+             WHERE organization_id = $1
+             GROUP BY product_id
+           ) inv ON inv.product_id = fp.id
+           WHERE fp.organization_id = $1;`,
+          feedParams
+        );
     const feedProductCount = Number(feedRes.rows[0]?.count || 0);
     const feedAlertCount = Number(feedRes.rows[0]?.low_stock_count || 0);
 
-    // 4. Genuine device status counts from tenant DB
+    // 4. Genuine device status counts from tenant DB (strictly center-filtered when scoped)
+    const devParams: any[] = [organizationId];
+    const devCenterClause = !centerScope.isOrganizationWide
+      ? `AND ${buildSqlInClause('center_id', centerScope.allowedCenterIds, devParams)}`
+      : effectiveCenterId
+        ? (() => {
+            devParams.push(effectiveCenterId);
+            return `AND center_id = $${devParams.length}`;
+          })()
+        : '';
     const devRes = await tenantDb.query(
       `SELECT
          COUNT(CASE WHEN status = 'ACTIVE' AND last_seen_at IS NOT NULL AND last_seen_at >= NOW() - INTERVAL '15 minutes' THEN 1 END) AS online_count,
@@ -177,8 +231,9 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
          COUNT(CASE WHEN status = 'INACTIVE' OR (status = 'ACTIVE' AND (last_seen_at IS NULL OR last_seen_at < NOW() - INTERVAL '15 minutes')) THEN 1 END) AS inactive_count,
          COUNT(CASE WHEN status IN ('BLOCKED', 'REVOKED') THEN 1 END) AS blocked_count
        FROM devices
-       WHERE organization_id = $1;`,
-      [organizationId]
+       WHERE organization_id = $1
+         ${devCenterClause};`,
+      devParams
     );
     const devStats: any = devRes.rows[0] || {};
     const connectedDevicesCount = Number(devStats.online_count || 0);
@@ -186,13 +241,31 @@ const getDashboardData = async (req: Request, res: Response, next: NextFunction)
     const inactiveDevicesCount = Number(devStats.inactive_count || 0);
     const blockedDevicesCount = Number(devStats.blocked_count || 0);
 
-    // 5. Genuine total customer payable balance from tenant ledger accounts
-    const payableRes = await tenantDb.query(
-      `SELECT COALESCE(SUM(GREATEST(current_balance, 0)), 0) AS total_payables
-       FROM customer_ledger_accounts
-       WHERE organization_id = $1;`,
-      [organizationId]
-    );
+    // 5. Genuine total customer payable balance from tenant ledger accounts (strictly center-filtered via customer primary_center_id when scoped)
+    const payableParams: any[] = [organizationId];
+    const payableRes = !centerScope.isOrganizationWide || effectiveCenterId
+      ? await (async () => {
+          const centerFilterIds = !centerScope.isOrganizationWide
+            ? centerScope.allowedCenterIds
+            : [effectiveCenterId!];
+          const custCenterClause2 = buildSqlInClause('c.primary_center_id', centerFilterIds, payableParams);
+          return tenantDb.query(
+            `SELECT COALESCE(SUM(GREATEST(cla.current_balance, 0)), 0) AS total_payables
+             FROM customer_ledger_accounts cla
+             JOIN customers c ON c.id = cla.customer_id
+             WHERE cla.organization_id = $1
+               AND c.organization_id = $1
+               AND c.is_deleted = FALSE
+               AND ${custCenterClause2};`,
+            payableParams
+          );
+        })()
+      : await tenantDb.query(
+          `SELECT COALESCE(SUM(GREATEST(current_balance, 0)), 0) AS total_payables
+           FROM customer_ledger_accounts
+           WHERE organization_id = $1;`,
+          payableParams
+        );
     const totalPayables = Number(payableRes.rows[0]?.total_payables || 0);
 
     const totalLiters = Number(mStats.total_liters) || 0;

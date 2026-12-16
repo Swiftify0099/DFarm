@@ -14,6 +14,7 @@ export interface ICustomerRepository {
   listCustomers(params: {
     organizationId: string;
     centerId?: string;
+    centerIds?: string[];
     search?: string;
     category?: MilkCategory;
     limit?: number;
@@ -21,7 +22,10 @@ export interface ICustomerRepository {
     includeSoftDeleted?: boolean;
   }): Promise<Customer[]>;
   save(customer: Customer, options?: { authorizedBy?: string }): Promise<void>;
-  listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
+  listPendingRegistrations(
+    organizationId?: string,
+    options?: { centerId?: string; centerIds?: string[] }
+  ): Promise<Customer[]>;
   updateFaceEnrollment(
     customerId: string,
     modelVersion: string,

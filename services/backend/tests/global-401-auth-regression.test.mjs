@@ -11,8 +11,16 @@ function getPhoneDigits10(phone) {
 }
 
 test('DFarm Global 401 Auth & Token Lifecycle Regression Suite', async (t) => {
-  const tenantA = await seedIsolatedDairyTenant({ dairyCode: 'DFAUTH1', dairyName: 'Auth Dairy A' });
-  const tenantB = await seedIsolatedDairyTenant({ dairyCode: 'DFAUTH2', dairyName: 'Auth Dairy B' });
+  const tenantA = await seedIsolatedDairyTenant({
+    dairyCode: 'DFAUTH1',
+    dairyName: 'Auth Dairy A',
+    adminRole: 'PRIMARY_DAIRY_ADMIN',
+  });
+  const tenantB = await seedIsolatedDairyTenant({
+    dairyCode: 'DFAUTH2',
+    dairyName: 'Auth Dairy B',
+    adminRole: 'PRIMARY_DAIRY_ADMIN',
+  });
   const farmerA = await seedApprovedFarmer(tenantA);
 
   const superAdminToken = tokenService.signToken({

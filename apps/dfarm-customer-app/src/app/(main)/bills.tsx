@@ -67,8 +67,8 @@ export default function BillsScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={handleRefresh}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
           renderItem={({ item }) => (
@@ -79,7 +79,7 @@ export default function BillsScreen() {
               <ClayCard variant="raised" style={styles.billCard}>
                 <View style={styles.billHeader}>
                   <View style={styles.billHeaderLeft}>
-                    <NavBillsIcon size={20} color={DFARM_COLORS.primaryOrange} />
+                    <NavBillsIcon size={20} color={DFARM_COLORS.forest} />
                     <View>
                       <Text style={styles.cycleLabel}>{item.cycleLabel}</Text>
                       <Text style={styles.billNo}>Bill #{item.billNumber}</Text>
@@ -266,7 +266,7 @@ export default function BillsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   listContent: {
     padding: 16,
@@ -290,11 +290,11 @@ const styles = StyleSheet.create({
   cycleLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   billNo: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   billGrid: {
     flexDirection: 'row',
@@ -302,7 +302,7 @@ const styles = StyleSheet.create({
     padding: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     marginBottom: 12,
   },
   gridItem: {
@@ -311,40 +311,40 @@ const styles = StyleSheet.create({
   gridLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   gridVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   gridValDeduct: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   billFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
     borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: DFARM_COLORS.rowDivider,
     paddingTop: 8,
   },
   netLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   netAmount: {
     ...DFARM_TYPOGRAPHY.h2,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     marginTop: 2,
   },
   disbursedText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     fontWeight: '700',
   },
   modalScroll: {
@@ -365,13 +365,13 @@ const styles = StyleSheet.create({
   paidVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   itemsSection: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderRadius: DFARM_RADIUS.md,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     padding: 12,
     gap: 8,
   },
@@ -405,12 +405,12 @@ const styles = StyleSheet.create({
   lineAmtCredit: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   lineAmtDebit: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   modalStatusRow: {
     flexDirection: 'row',
@@ -453,27 +453,27 @@ const styles = StyleSheet.create({
   deductVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   netRow: {
     borderTopWidth: 1.5,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: DFARM_COLORS.line,
     paddingTop: 10,
     marginTop: 4,
   },
   netRowLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   netRowVal: {
     ...DFARM_TYPOGRAPHY.h2,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   disbursalBox: {
-    backgroundColor: '#E8F5E9',
-    borderColor: '#C8E6C9',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
     borderWidth: 1,
     padding: 12,
     borderRadius: DFARM_RADIUS.sm,
@@ -481,12 +481,12 @@ const styles = StyleSheet.create({
   disbursalTitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     marginBottom: 2,
   },
   disbursalDate: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   closeBtn: {
     marginTop: 6,

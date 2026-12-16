@@ -208,13 +208,18 @@ export declare class GetCustomerStatusUseCase {
 export declare class GetPendingCustomerRegistrationsUseCase {
     private readonly customerRepo;
     constructor(customerRepo: ICustomerRepository);
-    execute(organizationId?: string): Promise<{
+    execute(organizationId?: string, scopeOptions?: {
+        centerId?: string;
+        centerIds?: string[];
+    }): Promise<{
         id: string;
         dairyId: string;
         organizationId: string;
+        centerId: string;
         candidateName: string;
         fullName: string;
         mobileNumber: string;
+        maskedMobile: string;
         submittedAt: any;
         createdAt: any;
         address: any;
