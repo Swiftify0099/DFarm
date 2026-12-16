@@ -969,3 +969,210 @@ export function getRoleDisplayTranslationKey(role?: string | null): TranslationK
       return 'roleCustomStaffLabel';
   }
 }
+
+export type StaffHomeVariant =
+  | 'OWNER'
+  | 'MANAGER'
+  | 'SUPERVISOR'
+  | 'ACCOUNTANT'
+  | 'OPERATOR'
+  | 'INVENTORY'
+  | 'REGISTRATION'
+  | 'CUSTOM';
+
+/**
+ * Resolves only the visual presentation preset for `(staff)/index`.
+ * Never grants or implies any backend API or module permissions.
+ */
+export function resolveStaffHomeVariant(role?: string | null): StaffHomeVariant {
+  switch (normalizeRoleKey(role)) {
+    case 'PRIMARY_DAIRY_ADMIN':
+    case 'DAIRY_OWNER':
+      return 'OWNER';
+    case 'DAIRY_ADMIN':
+    case 'CENTER_MANAGER':
+      return 'MANAGER';
+    case 'SUPERVISOR':
+      return 'SUPERVISOR';
+    case 'ACCOUNTANT':
+      return 'ACCOUNTANT';
+    case 'COLLECTION_OPERATOR':
+      return 'OPERATOR';
+    case 'INVENTORY_MANAGER':
+      return 'INVENTORY';
+    case 'REGISTRATION_OFFICER':
+      return 'REGISTRATION';
+    default:
+      return 'CUSTOM';
+  }
+}
+
+/**
+ * Exact backend authorization for `GET /api/v1/collections/sessions/active`
+ * (`services/backend/src/presentation/routes/collections.routes.ts` line 154).
+ */
+export const ACTIVE_SESSION_READ_PERMISSIONS: readonly string[] = [
+  'sessions:active',
+  'sessions:open',
+  'collections:view_session',
+  'collections:view_all',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/reports/cash-bank-book`
+ * (`services/backend/src/presentation/routes/reports.routes.ts` line 988).
+ */
+export const CASH_BANK_BOOK_READ_PERMISSIONS: readonly string[] = [
+  'reports:dairy_read',
+  'accounts:cashbook_read',
+  'billing:read',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/payments/batches`
+ * (`services/backend/src/presentation/routes/payments.routes.ts` line 383).
+ */
+export const PAYMENT_BATCHES_READ_PERMISSIONS: readonly string[] = [
+  'billing:read',
+  'billing:manage',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/ledger/advances/report`
+ * (`services/backend/src/presentation/routes/ledger.routes.ts` line 371).
+ */
+export const ADVANCES_REPORT_READ_PERMISSIONS: readonly string[] = [
+  'advances:read',
+  'reports:dairy_read',
+  'billing:read',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/feed/products`
+ * (`services/backend/src/presentation/routes/feed.routes.ts` line 247).
+ */
+export const FEED_PRODUCTS_READ_PERMISSIONS: readonly string[] = [
+  'feed:read',
+  'feed:manage',
+  'feed:sell',
+  'feed:sale',
+  'feed:view_own',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/feed/financial-summary`
+ * (`services/backend/src/presentation/routes/feed.routes.ts` line 3573).
+ */
+export const FEED_FINANCIAL_SUMMARY_READ_PERMISSIONS: readonly string[] = [
+  'feed:read',
+  'feed:manage',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/customers/pending`
+ * (`services/backend/src/presentation/routes/customers.routes.ts` line 1152).
+ */
+export const CUSTOMERS_PENDING_READ_PERMISSIONS: readonly string[] = [
+  'customers:read',
+  'customers:approve',
+];
+
+/**
+ * Exact backend authorization for `GET /api/v1/customers`
+ * (`services/backend/src/presentation/routes/customers.routes.ts` line 150).
+ */
+export const CUSTOMERS_DIRECTORY_READ_PERMISSIONS: readonly string[] = [
+  'customers:read',
+  'customers:identify_face',
+  'customers:identify_rfid',
+  'customers:identify_manual',
+];
+
+export function canReadActiveSession(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, ACTIVE_SESSION_READ_PERMISSIONS);
+}
+
+export function canReadCashBankBook(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, CASH_BANK_BOOK_READ_PERMISSIONS);
+}
+
+export function canReadPaymentBatches(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, PAYMENT_BATCHES_READ_PERMISSIONS);
+}
+
+export function canReadAdvancesReport(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, ADVANCES_REPORT_READ_PERMISSIONS);
+}
+
+export function canReadFeedProducts(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, FEED_PRODUCTS_READ_PERMISSIONS);
+}
+
+export function canReadFeedFinancialSummary(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, FEED_FINANCIAL_SUMMARY_READ_PERMISSIONS);
+}
+
+export function canReadPendingCustomers(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, CUSTOMERS_PENDING_READ_PERMISSIONS);
+}
+
+export function canReadCustomerDirectory(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, CUSTOMERS_DIRECTORY_READ_PERMISSIONS);
+}
+
+export interface StaffQuickTileDescriptor {
+  key: OwnerCommandTileKey | 'biometrics-rfid';
+  permissionModuleId: StaffModuleId;
+  titleKey: TranslationKey;
+  route: string;
+  tone: StaffTone;
+}
+
+const BIOMETRICS_TILE_DESCRIPTOR: StaffQuickTileDescriptor = {
+  key: 'biometrics-rfid',
+  permissionModuleId: 'biometrics-rfid',
+  titleKey: 'modBiometricsRfidTitle',
+  route: '/(staff)/module/biometrics-rfid',
+  tone: 'forest',
+};
+
+const QUICK_TILE_MAP = new Map<StaffQuickTileDescriptor['key'], StaffQuickTileDescriptor>([
+  ...OWNER_COMMAND_TILES.map((t): [StaffQuickTileDescriptor['key'], StaffQuickTileDescriptor] => [
+    t.key,
+    t,
+  ]),
+  ['biometrics-rfid', BIOMETRICS_TILE_DESCRIPTOR],
+]);
+
+/**
+ * Returns permission-verified quick tiles matching an ordered role preference list.
+ */
+export function getVisibleRoleQuickTiles(
+  effectivePermissions: readonly string[] | undefined | null,
+  preferredOrder: readonly StaffQuickTileDescriptor['key'][]
+): StaffQuickTileDescriptor[] {
+  const result: StaffQuickTileDescriptor[] = [];
+  for (const key of preferredOrder) {
+    const spec = QUICK_TILE_MAP.get(key);
+    if (spec && canAccessStaffModule(effectivePermissions, spec.permissionModuleId)) {
+      result.push(spec);
+    }
+  }
+  return result;
+}

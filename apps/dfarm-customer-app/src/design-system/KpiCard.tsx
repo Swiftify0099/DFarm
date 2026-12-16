@@ -25,6 +25,7 @@ export interface KpiCardProps {
   tone?: DDFarmAccentTone;
   layout?: 'row' | 'compact';
   loading?: boolean;
+  subtitleNumberOfLines?: number;
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -40,6 +41,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   tone = 'forest',
   layout = 'row',
   loading = false,
+  subtitleNumberOfLines = 1,
   onPress,
   style,
   testID,
@@ -81,7 +83,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
           {displayValue}
         </Text>
         {subtitle ? (
-          <Text style={styles.subtitleText} numberOfLines={1}>
+          <Text style={styles.subtitleText} numberOfLines={subtitleNumberOfLines}>
             {subtitle}
           </Text>
         ) : null}
@@ -113,7 +115,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
             ) : null}
           </View>
           {subtitle ? (
-            <Text style={styles.subtitleText} numberOfLines={1}>
+            <Text style={styles.subtitleText} numberOfLines={subtitleNumberOfLines}>
               {subtitle}
             </Text>
           ) : null}

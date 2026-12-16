@@ -582,9 +582,9 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     kn: 'ಮತ್ತೆ ಸ್ವಾಗತ!',
   },
   dashboardKpiMilkLabel: {
-    en: "Today's Milk",
-    mr: 'आजचे दूध',
-    kn: 'ಇಂದಿನ ಹಾಲು',
+    en: "Today's Milk Qty",
+    mr: 'आजचे दूध प्रमाण',
+    kn: 'ಇಂದಿನ ಹಾಲಿನ ಪ್ರಮಾಣ',
   },
   dashboardKpiValueLabel: {
     en: "Today's Collection",
@@ -631,10 +631,25 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'अनुपलब्ध',
     kn: 'ಲಭ್ಯವಿಲ್ಲ',
   },
+  dashboardKpiMixedUnitsValue: {
+    en: 'Mixed units',
+    mr: 'मिश्र एकके',
+    kn: 'ಮಿಶ್ರ ಘಟಕಗಳು',
+  },
+  dashboardKpiMixedUnitsSub: {
+    en: 'Total unavailable',
+    mr: 'एकूण उपलब्ध नाही',
+    kn: 'ಒಟ್ಟು ಲಭ್ಯವಿಲ್ಲ',
+  },
+  dashboardMixedUnitsNotice: {
+    en: 'Mixed units — total unavailable. Showing verified entry count and collection value.',
+    mr: 'मिश्र एकके — एकूण प्रमाण उपलब्ध नाही. अचूक नोंदी व संकलन रक्कम दर्शवली आहे.',
+    kn: 'ಮಿಶ್ರ ಘಟಕಗಳು — ಒಟ್ಟು ಪ್ರಮಾಣ ಲಭ್ಯವಿಲ್ಲ. ಪರಿಶೀಲಿಸಿದ ದಾಖಲೆಗಳು ಮತ್ತು ಸಂಗ್ರಹ ಮೊತ್ತ ತೋರಿಸಲಾಗಿದೆ.',
+  },
   dashboardKpiRetryHint: {
-    en: 'Tap Sync Now',
-    mr: 'सिंक टॅप करा',
-    kn: 'ಸಿಂಕ್ ಟ್ಯಾಪ್ ಮಾಡಿ',
+    en: 'Tap Refresh Status',
+    mr: 'स्थिती रिफ्रेश टॅप करा',
+    kn: 'ಸ್ಥಿತಿ ರಿಫ್ರೆಶ್ ಟ್ಯಾಪ್ ಮಾಡಿ',
   },
   dashboardModulesTitle: {
     en: 'Dairy Modules',
@@ -666,15 +681,15 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'सुरक्षित डेअरी नोंदी',
     kn: 'ಸುರಕ್ಷಿತ ಡೈರಿ ದಾಖಲೆಗಳು',
   },
-  dashboardSyncNowBtn: {
-    en: 'Sync Now',
-    mr: 'सिंक करा',
-    kn: 'ಸಿಂಕ್ ಮಾಡಿ',
+  dashboardRefreshStatusBtn: {
+    en: 'Refresh Status',
+    mr: 'स्थिती रिफ्रेश करा',
+    kn: 'ಸ್ಥಿತಿ ರಿಫ್ರೆಶ್ ಮಾಡಿ',
   },
-  dashboardSyncingBtn: {
-    en: 'Syncing…',
-    mr: 'सिंक होत आहे…',
-    kn: 'ಸಿಂಕ್ ಆಗುತ್ತಿದೆ…',
+  dashboardCheckingStatusBtn: {
+    en: 'Checking…',
+    mr: 'तपासत आहे…',
+    kn: 'ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
   },
   dashboardUpcomingTitle: {
     en: 'Upcoming Activities',
@@ -711,10 +726,10 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'कमी पशुखाद्य साठा सूचना',
     kn: 'ಕಡಿಮೆ ಮೇವು ದಾಸ್ತಾನು ಎಚ್ಚರಿಕೆ',
   },
-  dashboardActivityOfflineStations: {
-    en: 'Offline Kiosk Stations',
-    mr: 'ऑफलाइन किऑस्क केंद्रे',
-    kn: 'ಆಫ್‌ಲೈನ್ ಕಿಯೋಸ್ಕ್ ಕೇಂದ್ರಗಳು',
+  dashboardActivityDevicesNotOnline: {
+    en: 'Devices Not Online',
+    mr: 'ऑनलाइन नसलेली उपकरणे',
+    kn: 'ಆನ್‌ಲೈನ್ ಇಲ್ಲದ ಸಾಧನಗಳು',
   },
   dashboardActivityEmptyTitle: {
     en: 'No open shifts or pending operational tasks right now',
@@ -737,9 +752,9 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     kn: 'ಮರುಪ್ರಯತ್ನಿಸಿ',
   },
   dashboardMetricsErrorBanner: {
-    en: 'Live dairy metrics could not be loaded. Tap Sync Now or Retry to refresh.',
-    mr: 'थेट डेअरी आकडेवारी लोड होऊ शकली नाही. ताजेतवाने करण्यासाठी सिंक करा.',
-    kn: 'ನೇರ ಡೈರಿ ಅಂಕಿಅಂಶಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮರುಪ್ರಯತ್ನಿಸಿ.',
+    en: 'Live dairy metrics could not be loaded. Tap Refresh Status or Retry.',
+    mr: 'थेट डेअरी आकडेवारी लोड होऊ शकली नाही. स्थिती रिफ्रेश करा किंवा पुन्हा प्रयत्न करा.',
+    kn: 'ನೇರ ಡೈರಿ ಅಂಕಿಅಂಶಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ. ಸ್ಥಿತಿ ರಿಫ್ರೆಶ್ ಮಾಡಿ ಅಥವಾ ಮರುಪ್ರಯತ್ನಿಸಿ.',
   },
   dashboardTodayTag: {
     en: 'Today',
@@ -755,6 +770,286 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     en: 'Open',
     mr: 'सुरू',
     kn: 'ತೆರೆದಿದೆ',
+  },
+  roleHomeManagerGreeting: {
+    en: 'Center Operations',
+    mr: 'केंद्र कामकाज',
+    kn: 'ಕೇಂದ್ರ ಕಾರ್ಯಾಚರಣೆ',
+  },
+  roleHomeManagerKpiApprovals: {
+    en: 'Pending Approvals',
+    mr: 'प्रलंबित मंजुरी',
+    kn: 'ಬಾಕಿ ಅನುಮೋದನೆ',
+  },
+  roleHomeManagerKpiOpenShifts: {
+    en: 'Open Shifts',
+    mr: 'सुरू पाळ्या',
+    kn: 'ತೆರೆದ ಪಾಳಿಗಳು',
+  },
+  roleHomeManagerNoPending: {
+    en: 'None pending',
+    mr: 'कोणतेही प्रलंबित नाही',
+    kn: 'ಬಾಕಿ ಇಲ್ಲ',
+  },
+  roleHomeManagerCenterSummaryTitle: {
+    en: 'Center Operations Summary',
+    mr: 'केंद्र कामकाज सारांश',
+    kn: 'ಕೇಂದ್ರ ಕಾರ್ಯಾಚರಣೆ ಸಾರಾಂಶ',
+  },
+  roleHomeManagerPriorityModules: {
+    en: 'Center Priority Operations',
+    mr: 'केंद्र प्राधान्य कामे',
+    kn: 'ಕೇಂದ್ರ ಆದ್ಯತಾ ಕಾರ್ಯಗಳು',
+  },
+  roleHomeSupervisorGreeting: {
+    en: 'Shift Supervision',
+    mr: 'पाळी देखरेख',
+    kn: 'ಪಾಳಿ ಮೇಲ್ವಿಚಾರಣೆ',
+  },
+  roleHomeSupervisorKpiShiftStatus: {
+    en: 'Shift Status',
+    mr: 'पाळी स्थिती',
+    kn: 'ಪಾಳಿ ಸ್ಥಿತಿ',
+  },
+  roleHomeSupervisorKpiEntries: {
+    en: 'Shift Entries',
+    mr: 'पाळी नोंदी',
+    kn: 'ಪಾಳಿ ದಾಖಲೆಗಳು',
+  },
+  roleHomeSupervisorStatusOpen: {
+    en: 'Open',
+    mr: 'सुरू आहे',
+    kn: 'ತೆರೆದಿದೆ',
+  },
+  roleHomeSupervisorStatusClosed: {
+    en: 'Closed',
+    mr: 'बंद आहे',
+    kn: 'ಮುಚ್ಚಿದೆ',
+  },
+  roleHomeSupervisorPanelTitle: {
+    en: 'Shift Collection Supervision',
+    mr: 'पाळी संकलन देखरेख',
+    kn: 'ಪಾಳಿ ಸಂಗ್ರಹ ಮೇಲ್ವಿಚಾರಣೆ',
+  },
+  roleHomeSupervisorGapNote: {
+    en: 'Detailed quality & manual-review queues open inside Milk Collection & Farmers when permitted.',
+    mr: 'तपशीलवार गुणवत्ता व तपासणी नोंदी अधिकारानुसार दूध संकलन व शेतकरी विभागात उपलब्ध आहेत.',
+    kn: 'ವಿವರವಾದ ಗುಣಮಟ್ಟ ಮತ್ತು ತಪಾಸಣೆ ವಿವರಗಳು ಅನುಮತಿಯ ಪ್ರಕಾರ ಹಾಲು ಸಂಗ್ರಹ ಮತ್ತು ರೈತ ವಿಭಾಗದಲ್ಲಿ ಲಭ್ಯವಿವೆ.',
+  },
+  roleHomeSupervisorQuickOps: {
+    en: 'Shift Quick Operations',
+    mr: 'पाळी त्वरित कामे',
+    kn: 'ಪಾಳಿ ತ್ವರಿತ ಕಾರ್ಯಗಳು',
+  },
+  roleHomeAccountantGreeting: {
+    en: 'Finance & Billing Desk',
+    mr: 'वित्त व देयक कक्ष',
+    kn: 'ಹಣಕಾಸು ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ವಿಭಾಗ',
+  },
+  roleHomeAccountantKpiCashBank: {
+    en: 'Cash & Bank Net',
+    mr: 'रोख व बँक शिल्लक',
+    kn: 'ನಗದು ಮತ್ತು ಬ್ಯಾಂಕ್ ಬಾಕಿ',
+  },
+  roleHomeAccountantKpiPayables: {
+    en: 'Farmer Payables',
+    mr: 'शेतकरी देयके',
+    kn: 'ರೈತ ಪಾವತಿ ಬಾಕಿ',
+  },
+  roleHomeAccountantKpiBatches: {
+    en: 'Pending Batches',
+    mr: 'प्रलंबित देयक गट',
+    kn: 'ಬಾಕಿ ಪಾವತಿ ಬ್ಯಾಚ್',
+  },
+  roleHomeAccountantCashLabel: {
+    en: 'Cash',
+    mr: 'रोख',
+    kn: 'ನಗದು',
+  },
+  roleHomeAccountantBankLabel: {
+    en: 'Bank',
+    mr: 'बँक',
+    kn: 'ಬ್ಯಾಂಕ್',
+  },
+  roleHomeAccountantAdvancesLabel: {
+    en: 'Active Farmer Advances',
+    mr: 'सक्रिय शेतकरी आगाऊ रक्कम',
+    kn: 'ಸಕ್ರಿಯ ರೈತ ಮುಂಗಡ',
+  },
+  roleHomeAccountantBatchesSub: {
+    en: 'Total batches',
+    mr: 'एकूण देयक गट',
+    kn: 'ಒಟ್ಟು ಬ್ಯಾಚ್‌ಗಳು',
+  },
+  roleHomeAccountantPanelTitle: {
+    en: 'Authorized Ledger Position',
+    mr: 'अधिकृत खातेवही स्थिती',
+    kn: 'ಅಧಿಕೃತ ಲೆಡ್ಜರ್ ಸ್ಥಿತಿ',
+  },
+  roleHomeAccountantSettlementNote: {
+    en: 'Payout release and ledger edits execute inside Billing & Ledger modules.',
+    mr: 'प्रत्यक्ष देयक वाटप व नोंदी देयक आणि खातेवही विभागात पूर्ण होतात.',
+    kn: 'ಪಾವತಿ ಬಿಡುಗಡೆ ಮತ್ತು ಲೆಡ್ಜರ್ ಬದಲಾವಣೆಗಳು ಬಿಲ್ಲಿಂಗ್ ಮತ್ತು ಲೆಡ್ಜರ್ ವಿಭಾಗದಲ್ಲಿ ನಡೆಯುತ್ತವೆ.',
+  },
+  roleHomeAccountantQuickModules: {
+    en: 'Finance & Billing Tools',
+    mr: 'वित्त व देयक साधने',
+    kn: 'ಹಣಕಾಸು ಮತ್ತು ಬಿಲ್ಲಿಂಗ್ ಸಾಧನಗಳು',
+  },
+  roleHomeOperatorGreeting: {
+    en: 'Collection Desk',
+    mr: 'संकलन कक्ष',
+    kn: 'ಸಂಗ್ರಹ ಕೇಂದ್ರ',
+  },
+  roleHomeOperatorStartBtn: {
+    en: 'Start Milk Collection',
+    mr: 'दूध संकलन सुरू करा',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹ ಪ್ರಾರಂಭಿಸಿ',
+  },
+  roleHomeOperatorScanBtn: {
+    en: 'Open Center Scan',
+    mr: 'केंद्र स्कॅन उघडा',
+    kn: 'ಕೇಂದ್ರ ಸ್ಕ್ಯಾನ್ ತೆರೆಯಿರಿ',
+  },
+  roleHomeOperatorNextWindow: {
+    en: 'Next shift window',
+    mr: 'पुढील संकलन वेळ',
+    kn: 'ಮುಂದಿನ ಪಾಳಿ ಸಮಯ',
+  },
+  roleHomeOperatorNoShift: {
+    en: 'No open collection shift right now',
+    mr: 'सध्या कोणतीही खुली संकलन पाळी नाही',
+    kn: 'ಪ್ರಸ್ತುತ ತೆರೆದ ಸಂಗ್ರಹ ಪಾಳಿ ಇಲ್ಲ',
+  },
+  roleHomeOperatorRestrictedNote: {
+    en: 'Dairy-wide totals and finance metrics stay restricted to authorized billing or admin roles.',
+    mr: 'संपूर्ण डेअरी व आर्थिक आकडेवारी केवळ अधिकृत देयक किंवा प्रशासन भूमिकांपुरती मर्यादित आहे.',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ಮತ್ತು ಹಣಕಾಸು ಅಂಕಿಅಂಶಗಳು ಅಧಿಕೃತ ಬಿಲ್ಲಿಂಗ್ ಅಥವಾ ಆಡಳಿತ ಪಾತ್ರಗಳಿಗೆ ಸೀಮಿತವಾಗಿವೆ.',
+  },
+  roleHomeOperatorQuickActions: {
+    en: 'Collection Desk Shortcuts',
+    mr: 'संकलन जलद पर्याय',
+    kn: 'ಸಂಗ್ರಹ ತ್ವರಿತ ಕಾರ್ಯಗಳು',
+  },
+  roleHomeInventoryGreeting: {
+    en: 'Feed & Stock Room',
+    mr: 'पशुखाद्य व साठा कक्ष',
+    kn: 'ಮೇವು ಮತ್ತು ದಾಸ್ತಾನು ವಿಭಾಗ',
+  },
+  roleHomeInventoryKpiProducts: {
+    en: 'Total Products',
+    mr: 'एकूण उत्पादने',
+    kn: 'ಒಟ್ಟು ಉತ್ಪನ್ನಗಳು',
+  },
+  roleHomeInventoryKpiLowStock: {
+    en: 'Low Stock Alerts',
+    mr: 'कमी साठा सूचना',
+    kn: 'ಕಡಿಮೆ ದಾಸ್ತಾನು ಎಚ್ಚರಿಕೆ',
+  },
+  roleHomeInventoryKpiValue: {
+    en: 'Stock Value',
+    mr: 'साठा मूल्य',
+    kn: 'ದಾಸ್ತಾನು ಮೌಲ್ಯ',
+  },
+  roleHomeInventoryWatchlistTitle: {
+    en: 'Low Stock Watchlist',
+    mr: 'कमी साठा यादी',
+    kn: 'ಕಡಿಮೆ ದಾಸ್ತಾನು ಪಟ್ಟಿ',
+  },
+  roleHomeInventoryWatchlistEmpty: {
+    en: 'All feed products are above minimum stock levels',
+    mr: 'सर्व पशुखाद्य उत्पादने किमान साठा पातळीपेक्षा वर आहेत',
+    kn: 'ಎಲ್ಲಾ ಮೇವು ಉತ್ಪನ್ನಗಳು ಕನಿಷ್ಠ ದಾಸ್ತಾನು ಮಟ್ಟಕ್ಕಿಂತ ಹೆಚ್ಚಿವೆ',
+  },
+  roleHomeInventorySupplierPayable: {
+    en: 'Supplier Payables',
+    mr: 'पुरवठादार देयके',
+    kn: 'ಪೂರೈಕೆದಾರರ ಬಾಕಿ',
+  },
+  roleHomeInventoryCustomerDue: {
+    en: 'Farmer Feed Due',
+    mr: 'शेतकरी खाद्य उधारी',
+    kn: 'ರೈತ ಮೇವು ಬಾಕಿ',
+  },
+  roleHomeInventoryMinLabel: {
+    en: 'Min',
+    mr: 'किमान',
+    kn: 'ಕನಿಷ್ಠ',
+  },
+  roleHomeInventoryQuickActions: {
+    en: 'Inventory & Store Actions',
+    mr: 'साठा व विक्री कामे',
+    kn: 'ದಾಸ್ತಾನು ಮತ್ತು ಮಾರಾಟ ಕಾರ್ಯಗಳು',
+  },
+  roleHomeRegGreeting: {
+    en: 'Farmer Registration Desk',
+    mr: 'शेतकरी नोंदणी कक्ष',
+    kn: 'ರೈತ ನೋಂದಣಿ ಕೇಂದ್ರ',
+  },
+  roleHomeRegKpiPending: {
+    en: 'Pending Approvals',
+    mr: 'प्रलंबित मंजुरी',
+    kn: 'ಬಾಕಿ ಅನುಮೋದನೆ',
+  },
+  roleHomeRegKpiDirectory: {
+    en: 'Registered Farmers',
+    mr: 'नोंदणीकृत शेतकरी',
+    kn: 'ನೋಂದಾಯಿತ ರೈತರು',
+  },
+  roleHomeRegKpiIdentity: {
+    en: 'Identity Tools',
+    mr: 'ओळख साधने',
+    kn: 'ಗುರುತಿನ ಸಾಧನಗಳು',
+  },
+  roleHomeRegFaceRfidReady: {
+    en: 'Face & RFID',
+    mr: 'चेहरा व RFID',
+    kn: 'ಮುಖ ಮತ್ತು RFID',
+  },
+  roleHomeRegLookupOnly: {
+    en: 'Lookup Only',
+    mr: 'फक्त शोध',
+    kn: 'ಹುಡುಕಾಟ ಮಾತ್ರ',
+  },
+  roleHomeRegQueueTitle: {
+    en: 'Pending Registration Queue',
+    mr: 'प्रलंबित नोंदणी यादी',
+    kn: 'ಬಾಕಿ ನೋಂದಣಿ ಪಟ್ಟಿ',
+  },
+  roleHomeRegQueueEmpty: {
+    en: 'No pending farmer registrations right now',
+    mr: 'सध्या कोणतीही प्रलंबित शेतकरी नोंदणी नाही',
+    kn: 'ಪ್ರಸ್ತುತ ಬಾಕಿ ರೈತ ನೋಂದಣಿಗಳಿಲ್ಲ',
+  },
+  roleHomeRegQuickActions: {
+    en: 'Registration & Identity Tools',
+    mr: 'नोंदणी व ओळख साधने',
+    kn: 'ನೋಂದಣಿ ಮತ್ತು ಗುರುತಿನ ಸಾಧನಗಳು',
+  },
+  roleHomeCustomGreeting: {
+    en: 'Permission-Driven Workspace',
+    mr: 'अधिकार-आधारित कार्यक्षेत्र',
+    kn: 'ಅನುಮತಿ-ಆಧಾರಿತ ಕಾರ್ಯಕ್ಷೇತ್ರ',
+  },
+  roleHomeCustomPermDesc: {
+    en: 'Only modules and summaries granted by your active server permissions appear below.',
+    mr: 'खाली फक्त तुमच्या सक्रिय सर्व्हर अधिकारांनुसार मंजूर विभाग व माहिती दर्शवली जाते.',
+    kn: 'ಕೆಳಗೆ ನಿಮ್ಮ ಸಕ್ರಿಯ ಸರ್ವರ್ ಅನುಮತಿಗಳಿಗೆ ತಕ್ಕ ವಿಭಾಗಗಳು ಮತ್ತು ಮಾಹಿತಿ ಮಾತ್ರ ತೋರಿಸಲಾಗುತ್ತದೆ.',
+  },
+  roleHomeOnlineCheckNote: {
+    en: 'Live check only · Offline queue in Phase 5',
+    mr: 'फक्त थेट तपासणी · ऑफलाइन रांग टप्पा ५ मध्ये',
+    kn: 'ನೇರ ಪರಿಶೀಲನೆ ಮಾತ್ರ · ಆಫ್‌ಲೈನ್ ಸರದಿ ಹಂತ 5 ರಲ್ಲಿ',
+  },
+  roleHomeActiveCountLabel: {
+    en: 'Active',
+    mr: 'सक्रिय',
+    kn: 'ಸಕ್ರಿಯ',
+  },
+  roleHomeTotalCountLabel: {
+    en: 'Total',
+    mr: 'एकूण',
+    kn: 'ಒಟ್ಟು',
   },
 };
 

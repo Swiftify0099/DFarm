@@ -138,7 +138,8 @@ jest.mock('../features/devices/useMobileDevices', () => ({
 import { apiClient } from '../services/api-client';
 import * as AuthHookModule from '../features/auth/useAuth';
 import * as UnifiedAuthHookModule from '../features/auth/unified/useUnifiedAuth';
-import { useCustomerLanguageStore } from '../features/i18n/useCustomerLanguage';
+import * as LanguageModule from '../features/i18n/useCustomerLanguage';
+const { getTranslationDictionaries, useCustomerLanguageStore } = LanguageModule;
 import {
   BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE,
   DASHBOARD_METRICS_PERMISSIONS,
@@ -149,8 +150,10 @@ import {
 } from '../features/auth/unified/permissions';
 import {
   buildUpcomingActivities,
+  formatMilkQuantity,
   parseDashboardMetricsPayload,
   parseShiftSessionsPayload,
+  resolveQuantityUnitConsistency,
   useStaffDashboard,
 } from '../features/dashboard/useStaffDashboard';
 import StaffHomeScreen from '../app/(staff)/index';
@@ -259,7 +262,7 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
         },
         finance: { pendingCustomerBalances: 18450 },
         inventory: { totalProducts: 8, lowStockItemCount: 1 },
-        systemStatus: { connectedDevicesCount: 2, offlineDevicesCount: 0 },
+        systemStatus: { connectedDevicesCount: 2, offlineDevicesCount: 2 },
       },
     };
     const sessionsPayload = {
@@ -321,10 +324,19 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
     expect(secIdx).toBeGreaterThan(gridIdx);
     expect(actIdx).toBeGreaterThan(secIdx);
 
-    // Verify genuine loaded KPI values (NO hardcoded sample percentages)
+    // Verify mixed/unknown aggregate quantities are hidden while independent valid metrics stay visible
     expect(html).toContain('Welcome Back!');
     expect(html).toContain('Ramesh Patil');
-    expect(html).toContain('1,248 L');
+    expect(html).toContain('Today&#x27;s Milk Qty');
+    expect(html).toContain('Mixed units');
+    expect(html).toContain('Total unavailable');
+    expect(html).toContain('data-testid="mixed-units-notice-banner"');
+    expect(html).toContain('Mixed units — total unavailable.');
+    expect(html).not.toContain('>1,248<');
+    expect(html).not.toContain('1,248 L');
+    expect(html).not.toContain('1,248 kg');
+    expect(html).not.toContain('740');
+    expect(html).not.toContain('508');
     expect(html).toContain('₹ 1,24,850');
     expect(html).toContain('86');
     expect(html).toContain('94 entries');
@@ -341,16 +353,20 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
     expect(html).toContain('Ledger');
     expect(html).toContain('Help Center');
 
-    // Verify Security & Connectivity strip reflects truthful online state + Sync Now
+    // Verify Security & Connectivity strip reflects truthful online state + Refresh Status (never claims offline sync)
     expect(html).toContain('Your Data is Safe &amp; Secure');
     expect(html).toContain('Server Online · 28ms');
-    expect(html).toContain('Sync Now');
+    expect(html).toContain('Refresh Status');
+    expect(html).not.toContain('Sync Now');
+    expect(html).not.toContain('Offline Kiosk Stations');
 
-    // Verify genuine Upcoming Activities rows populated from APIs
-    expect(html).toContain('Open Shift: EVENING (EV-20261216) · 412 L · 31');
+    // Verify genuine Upcoming Activities rows populated from APIs (shift hides unverified quantity total)
+    expect(html).toContain('Open Shift: EVENING (EV-20261216) · 31 entries');
+    expect(html).not.toContain('412');
     expect(html).toContain('Pending Farmer Approvals: 3');
     expect(html).toContain('Farmer Settlement Payable: ₹ 18,450');
     expect(html).toContain('Low Feed Stock Alerts: 1');
+    expect(html).toContain('Devices Not Online: 2');
 
     // Verify module tile navigation goes through routeGuard to existing routes
     capturedHandlers.get('command-tile-milk-collection')?.();
@@ -362,8 +378,8 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
     capturedHandlers.get('command-tile-help-center')?.();
     expect(mockPush).toHaveBeenCalledWith('/(staff)/support');
 
-    // Sync Now triggers genuine connectivity check + permitted dashboard refetches
-    await capturedHandlers.get('sync-now-button')?.();
+    // Refresh Status triggers genuine connectivity check + permitted dashboard refetches
+    await capturedHandlers.get('refresh-status-button')?.();
     expect(mockCheckConnection).toHaveBeenCalledTimes(1);
 
     // Wide viewport switches cleanly to 4 columns & row KPI layout without error
@@ -374,7 +390,8 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
       </QueryClientProvider>
     );
     expect(wideHtml).toContain('data-testid="owner-hero-banner"');
-    expect(wideHtml).toContain('1,248 L');
+    expect(wideHtml).toContain('Mixed units');
+    expect(wideHtml).not.toContain('>1,248<');
 
     qc.clear();
   });
@@ -515,9 +532,10 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
         <StaffHomeScreen />
       </QueryClientProvider>
     );
-    expect(loadingHtml).toContain('Today&#x27;s Milk');
+    expect(loadingHtml).toContain('Today&#x27;s Milk Qty');
     expect(loadingHtml).toContain('—');
     expect(loadingHtml).toContain('Checking Server…');
+    expect(loadingHtml).toContain('Checking…');
     mockConnectivityStatus = 'ONLINE';
     loadingQc.clear();
 
@@ -555,8 +573,12 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
         <StaffHomeScreen />
       </QueryClientProvider>
     );
-    expect(emptyDataHtml).toContain('0 L');
+    expect(emptyDataHtml).toContain('Mixed units');
+    expect(emptyDataHtml).toContain('Total unavailable');
+    expect(emptyDataHtml).not.toContain('>0 L<');
+    expect(emptyDataHtml).not.toContain('>0 kg<');
     expect(emptyDataHtml).toContain('₹ 0');
+    expect(emptyDataHtml).toContain('0 entries');
     expect(emptyDataHtml).toContain('0/0 delivered');
     expect(emptyDataHtml).toContain('No open shifts or pending operational tasks right now');
     expect(capturedDash.metricsAllowed).toBe(true);
@@ -607,6 +629,236 @@ describe('Phase 4.3 — Owner Command Center Dashboard', () => {
       sessions: parsedSessions,
       permissions: BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.SUPERVISOR,
     });
-    expect(supActivities.map((a) => a.id)).toEqual(['shift-s1', 'pending-farmers', 'offline-stations']);
+    expect(supActivities.map((a) => a.id)).toEqual(['shift-s1', 'pending-farmers', 'devices-not-online']);
+    expect(supActivities.find((a) => a.id === 'devices-not-online')?.titleKey).toBe(
+      'dashboardActivityDevicesNotOnline'
+    );
+    expect(supActivities.find((a) => a.id === 'shift-s1')?.detail).toBe('MORNING (M-1) · 4');
+    expect(supActivities.find((a) => a.id === 'shift-s1')?.appendEntriesLabel).toBe(true);
+  });
+
+  it('Gate 4.3.1.2: hides mixed/unverified aggregate milk quantities, preserves independent metrics, and uses Devices Not Online + Refresh Status across EN/MR/KN', async () => {
+    // 1. Fail-closed unit-consistency resolver matrix
+    expect(resolveQuantityUnitConsistency({ totalLiters: 120 })).toEqual({
+      consistency: 'UNKNOWN',
+      displayUnitSuffix: null,
+      isSafeAggregate: false,
+    });
+    expect(resolveQuantityUnitConsistency({ totalLiters: 120, measurementUnit: 'KG' })).toEqual({
+      consistency: 'UNKNOWN',
+      displayUnitSuffix: null,
+      isSafeAggregate: false,
+    });
+    expect(
+      resolveQuantityUnitConsistency({
+        totalLiters: 120,
+        measurementUnits: ['KG', 'LITERS'],
+      })
+    ).toEqual({
+      consistency: 'MIXED',
+      displayUnitSuffix: null,
+      isSafeAggregate: false,
+    });
+    expect(
+      resolveQuantityUnitConsistency({
+        totalLiters: 120,
+        measurementUnit: 'KG',
+        unitConsistent: false,
+      })
+    ).toEqual({
+      consistency: 'MIXED',
+      displayUnitSuffix: null,
+      isSafeAggregate: false,
+    });
+    expect(
+      resolveQuantityUnitConsistency({
+        totalLiters: 120,
+        measurementUnit: 'KG',
+        unitConsistent: true,
+      })
+    ).toEqual({
+      consistency: 'UNIFORM_KG',
+      displayUnitSuffix: 'kg',
+      isSafeAggregate: true,
+    });
+    expect(
+      resolveQuantityUnitConsistency({
+        totalLiters: 120,
+        measurementUnits: ['LITERS'],
+      })
+    ).toEqual({
+      consistency: 'UNIFORM_LITERS',
+      displayUnitSuffix: 'L',
+      isSafeAggregate: true,
+    });
+
+    // Parsed metrics fail closed when mixed or unknown
+    const mixedMetrics = parseDashboardMetricsPayload({
+      todayCollection: {
+        totalLiters: 999,
+        cowLiters: 555,
+        buffaloLiters: 444,
+        transactionCount: 18,
+        totalAmount: 42000,
+        measurementUnits: ['KG', 'LITERS'],
+      },
+    });
+    expect(mixedMetrics.isQuantityAggregateSafe).toBe(false);
+    expect(mixedMetrics.unitConsistency).toBe('MIXED');
+    expect(mixedMetrics.todayTotalQuantity).toBeNull();
+    expect(mixedMetrics.todayCowQuantity).toBeNull();
+    expect(mixedMetrics.todayBuffaloQuantity).toBeNull();
+    expect(mixedMetrics.todayTransactionCount).toBe(18);
+    expect(mixedMetrics.todayTotalAmount).toBe(42000);
+
+    // Explicitly uniform metrics expose verified aggregate with explicit unit
+    const uniformMetrics = parseDashboardMetricsPayload({
+      todayCollection: {
+        totalLiters: 310,
+        cowLiters: 190,
+        buffaloLiters: 120,
+        transactionCount: 14,
+        totalAmount: 19500,
+        measurementUnit: 'KG',
+        unitConsistent: true,
+      },
+    });
+    expect(uniformMetrics.isQuantityAggregateSafe).toBe(true);
+    expect(uniformMetrics.unitConsistency).toBe('UNIFORM_KG');
+    expect(uniformMetrics.quantityUnitSuffix).toBe('kg');
+    expect(uniformMetrics.todayTotalQuantity).toBe(310);
+    expect(uniformMetrics.todayCowQuantity).toBe(190);
+    expect(uniformMetrics.todayBuffaloQuantity).toBe(120);
+
+    // 2. Translations across EN, MR, KN exist cleanly without misleading sync/kiosk claims
+    const dicts = getTranslationDictionaries();
+    for (const locale of ['en', 'mr', 'kn'] as const) {
+      expect(dicts.dashboardKpiMilkLabel[locale]).toBeTruthy();
+      expect(dicts.dashboardKpiMixedUnitsValue[locale]).toBeTruthy();
+      expect(dicts.dashboardKpiMixedUnitsSub[locale]).toBeTruthy();
+      expect(dicts.dashboardMixedUnitsNotice[locale]).toBeTruthy();
+      expect(dicts.dashboardRefreshStatusBtn[locale]).toBeTruthy();
+      expect(dicts.dashboardCheckingStatusBtn[locale]).toBeTruthy();
+      expect(dicts.dashboardActivityDevicesNotOnline[locale]).toBeTruthy();
+      expect(dicts.dashboardKpiRetryHint[locale]).toBeTruthy();
+      expect(dicts.dashboardMetricsErrorBanner[locale]).toBeTruthy();
+      expect(dicts.dashboardRefreshStatusBtn[locale].toLowerCase()).not.toContain('sync');
+      expect(dicts.dashboardRefreshStatusBtn[locale]).not.toContain('सिंक');
+      expect(dicts.dashboardRefreshStatusBtn[locale]).not.toContain('ಸಿಂಕ್');
+      expect(dicts.dashboardActivityDevicesNotOnline[locale].toLowerCase()).not.toContain('kiosk');
+      expect(dicts.dashboardActivityDevicesNotOnline[locale]).not.toContain('किऑस्क');
+      expect(dicts.dashboardActivityDevicesNotOnline[locale]).not.toContain('ಕಿಯೋಸ್ಕ್');
+    }
+
+    // 3. Render StaffHomeScreen with mixed units in Marathi & Kannada and confirm Refresh Status triggers /health/live + refetches without offline-sync claims
+    mockStaffAuthSession(
+      'DAIRY_OWNER',
+      BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.DAIRY_OWNER!,
+      'Ramesh Patil'
+    );
+    const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url === '/dashboard/metrics') {
+        return {
+          data: {
+            success: true,
+            data: {
+              dairyProfile: { name: 'Green Valley Dairy', businessDate: '2026-12-16' },
+              todayCollection: {
+                totalLiters: 512.5,
+                cowLiters: 312.5,
+                buffaloLiters: 200,
+                transactionCount: 24,
+                totalAmount: 28000,
+                measurementUnits: ['KG', 'LITERS'],
+              },
+              customers: { activeCustomers: 40, pendingApprovals: 0, totalApprovedCustomers: 45, deliveredCount: 24 },
+              systemStatus: { connectedDevicesCount: 1, offlineDevicesCount: 3 },
+            },
+          },
+        } as any;
+      }
+      return {
+        data: {
+          success: true,
+          data: [
+            {
+              id: 'sess-mix',
+              sessionId: 'S-MIX',
+              date: '2026-12-16',
+              shift: 'MORNING',
+              status: 'OPEN',
+              totals: { totalLiters: 215, transactionCount: 11 },
+            },
+          ],
+        },
+      } as any;
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <StaffHomeScreen />
+      </QueryClientProvider>
+    );
+    await qc.getQueryCache().find({ queryKey: ['staff-dashboard', 'metrics', '11111111-1111-4111-8111-111111111111', null] })?.fetch();
+    await qc.getQueryCache().find({ queryKey: ['staff-dashboard', 'sessions', '11111111-1111-4111-8111-111111111111', null] })?.fetch();
+
+    const mrSpy = jest.spyOn(LanguageModule, 'useCustomerTranslation').mockImplementation(() => ({
+      locale: 'mr',
+      setLocale: jest.fn(),
+      toggleLocale: jest.fn(),
+      t: (key) => dicts[key]?.mr || dicts[key]?.en || String(key),
+    }));
+    const mrHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <StaffHomeScreen />
+      </QueryClientProvider>
+    );
+    expect(mrHtml).toContain('आजचे दूध प्रमाण');
+    expect(mrHtml).toContain('मिश्र एकके');
+    expect(mrHtml).toContain('एकूण उपलब्ध नाही');
+    expect(mrHtml).toContain('24 नोंदी');
+    expect(mrHtml).toContain('₹ 28,000');
+    expect(mrHtml).toContain('स्थिती रिफ्रेश करा');
+    expect(mrHtml).toContain('ऑनलाइन नसलेली उपकरणे: 3');
+    expect(mrHtml).toContain('S-MIX) · 11 नोंदी');
+    expect(mrHtml).not.toContain('512.5');
+    expect(mrHtml).not.toContain('312.5');
+    expect(mrHtml).not.toContain('215');
+    expect(mrHtml).not.toContain('सिंक करा');
+    expect(mrHtml).not.toContain('किऑस्क');
+    mrSpy.mockRestore();
+
+    const knSpy = jest.spyOn(LanguageModule, 'useCustomerTranslation').mockImplementation(() => ({
+      locale: 'kn',
+      setLocale: jest.fn(),
+      toggleLocale: jest.fn(),
+      t: (key) => dicts[key]?.kn || dicts[key]?.en || String(key),
+    }));
+    const knHtml = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <StaffHomeScreen />
+      </QueryClientProvider>
+    );
+    expect(knHtml).toContain('ಇಂದಿನ ಹಾಲಿನ ಪ್ರಮಾಣ');
+    expect(knHtml).toContain('ಮಿಶ್ರ ಘಟಕಗಳು');
+    expect(knHtml).toContain('ಒಟ್ಟು ಲಭ್ಯವಿಲ್ಲ');
+    expect(knHtml).toContain('24 ದಾಖಲೆಗಳು');
+    expect(knHtml).toContain('₹ 28,000');
+    expect(knHtml).toContain('ಸ್ಥಿತಿ ರಿಫ್ರೆಶ್ ಮಾಡಿ');
+    expect(knHtml).toContain('ಆನ್‌ಲೈನ್ ಇಲ್ಲದ ಸಾಧನಗಳು: 3');
+    expect(knHtml).toContain('S-MIX) · 11 ದಾಖಲೆಗಳು');
+    expect(knHtml).not.toContain('512.5');
+    expect(knHtml).not.toContain('312.5');
+    expect(knHtml).not.toContain('215');
+    expect(knHtml).not.toContain('ಸಿಂಕ್ ಮಾಡಿ');
+    expect(knHtml).not.toContain('ಕಿಯೋಸ್ಕ್');
+    knSpy.mockRestore();
+
+    // Triggering Refresh Status checks connection + refetches metrics/sessions without calling any sync mutation endpoint
+    await capturedHandlers.get('refresh-status-button')?.();
+    expect(mockCheckConnection).toHaveBeenCalledTimes(1);
+    expect(getSpy).toHaveBeenCalledWith('/dashboard/metrics', { params: undefined });
+    qc.clear();
   });
 });

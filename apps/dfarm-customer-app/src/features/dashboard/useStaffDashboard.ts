@@ -10,6 +10,14 @@ import {
 } from '../auth/unified/permissions';
 import { canAccessRouteGroup } from '../auth/unified/routeGuard';
 
+export type QuantityUnitConsistency = 'UNIFORM_KG' | 'UNIFORM_LITERS' | 'MIXED' | 'UNKNOWN';
+
+export interface QuantityUnitGuardResult {
+  consistency: QuantityUnitConsistency;
+  displayUnitSuffix: 'kg' | 'L' | null;
+  isSafeAggregate: boolean;
+}
+
 export interface StaffDashboardMetrics {
   dairyName: string | null;
   dairyCode: string | null;
@@ -18,9 +26,12 @@ export interface StaffDashboardMetrics {
   businessDate: string | null;
   timezone: string | null;
   serverTime: string | null;
-  todayTotalLiters: number;
-  todayCowLiters: number;
-  todayBuffaloLiters: number;
+  unitConsistency: QuantityUnitConsistency;
+  quantityUnitSuffix: 'kg' | 'L' | null;
+  isQuantityAggregateSafe: boolean;
+  todayTotalQuantity: number | null;
+  todayCowQuantity: number | null;
+  todayBuffaloQuantity: number | null;
   todayTransactionCount: number;
   todayTotalAmount: number;
   activeFarmersCount: number;
@@ -40,7 +51,10 @@ export interface StaffShiftSessionSummary {
   date: string;
   shift: string;
   status: string;
-  totalLiters: number;
+  unitConsistency: QuantityUnitConsistency;
+  quantityUnitSuffix: 'kg' | 'L' | null;
+  isQuantityAggregateSafe: boolean;
+  totalQuantity: number | null;
   transactionCount: number;
   openedAt?: string;
   closedAt?: string;
@@ -55,8 +69,9 @@ export interface UpcomingActivityItem {
     | 'dashboardActivityPendingFarmers'
     | 'dashboardActivityPayables'
     | 'dashboardActivityLowStock'
-    | 'dashboardActivityOfflineStations';
+    | 'dashboardActivityDevicesNotOnline';
   detail: string;
+  appendEntriesLabel?: boolean;
   badgeType: 'today' | 'review' | 'open';
   route?: string;
 }
@@ -75,18 +90,23 @@ export function formatIndianInteger(value: number): string {
   }
 }
 
-export function formatMilkLiters(value: number): string {
+/**
+ * Formats an aggregated milk quantity as a neutral locale-grouped numeric string
+ * without appending a unit (`L` or `kg`), because `milk_collections.net_weight` sums
+ * rows with mixed `KG` and `LITERS` write paths and `/dashboard/metrics` does not
+ * return an authoritative uniform unit or density conversion.
+ */
+export function formatMilkQuantity(value: number): string {
   const clean = toFiniteNumber(value, 0);
   const rounded = Math.round(clean * 10) / 10;
   const hasFraction = Math.abs(rounded - Math.round(rounded)) >= 0.05;
   try {
-    const formatted = new Intl.NumberFormat('en-IN', {
+    return new Intl.NumberFormat('en-IN', {
       minimumFractionDigits: hasFraction ? 1 : 0,
       maximumFractionDigits: hasFraction ? 1 : 0,
     }).format(rounded);
-    return `${formatted} L`;
   } catch {
-    return `${rounded} L`;
+    return String(rounded);
   }
 }
 
@@ -100,9 +120,94 @@ export function formatInrCurrency(value: number): string {
   }
 }
 
+function normalizeSingleUnitToken(raw: unknown): 'KG' | 'LITERS' | 'MIXED' | null {
+  if (typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'KG' || upper === 'KGS' || upper === 'KILOGRAM' || upper === 'KILOGRAMS') {
+    return 'KG';
+  }
+  if (upper === 'LITER' || upper === 'LITERS' || upper === 'LITRE' || upper === 'LITRES' || upper === 'L') {
+    return 'LITERS';
+  }
+  if (upper === 'MIXED' || upper === 'MULTIPLE') {
+    return 'MIXED';
+  }
+  return null;
+}
+
+/**
+ * Fail-closed guard for aggregated milk quantity payloads (`milk_collections.net_weight`).
+ *
+ * Current backend `/dashboard/metrics` and `/collections/sessions` sum `net_weight` across
+ * mixed `KG` and `LITERS` ingestion paths without returning row-level unit consistency or
+ * density conversions. Aggregate numeric totals are exposed ONLY when an API contract
+ * explicitly proves uniform row-level units (`measurementUnits: [single]` or
+ * `unitConsistent === true` with an unambiguous `measurementUnit`). Otherwise returns
+ * `isSafeAggregate: false` so mixed-unit totals remain hidden.
+ */
+export function resolveQuantityUnitConsistency(
+  primary: any,
+  secondary?: any
+): QuantityUnitGuardResult {
+  const candidates = [primary, secondary].filter((x) => x && typeof x === 'object');
+
+  for (const obj of candidates) {
+    if (
+      obj.isUnitUniform === false ||
+      obj.unitConsistent === false ||
+      obj.mixedUnits === true ||
+      normalizeSingleUnitToken(obj.measurementUnit) === 'MIXED'
+    ) {
+      return {
+        consistency: 'MIXED',
+        displayUnitSuffix: null,
+        isSafeAggregate: false,
+      };
+    }
+
+    if (Array.isArray(obj.measurementUnits) && obj.measurementUnits.length > 0) {
+      const normalizedSet = new Set<'KG' | 'LITERS' | 'MIXED'>();
+      let hasUnknown = false;
+      for (const entry of obj.measurementUnits) {
+        const u = normalizeSingleUnitToken(entry);
+        if (!u) {
+          hasUnknown = true;
+        } else {
+          normalizedSet.add(u);
+        }
+      }
+      if (normalizedSet.has('MIXED') || normalizedSet.size > 1) {
+        return { consistency: 'MIXED', displayUnitSuffix: null, isSafeAggregate: false };
+      }
+      if (hasUnknown || normalizedSet.size === 0) {
+        return { consistency: 'UNKNOWN', displayUnitSuffix: null, isSafeAggregate: false };
+      }
+      const single = Array.from(normalizedSet)[0];
+      return single === 'KG'
+        ? { consistency: 'UNIFORM_KG', displayUnitSuffix: 'kg', isSafeAggregate: true }
+        : { consistency: 'UNIFORM_LITERS', displayUnitSuffix: 'L', isSafeAggregate: true };
+    }
+
+    const explicitUniformFlag = obj.unitConsistent === true || obj.isUnitUniform === true;
+    const unitToken = normalizeSingleUnitToken(obj.measurementUnit);
+    if (explicitUniformFlag && unitToken === 'KG') {
+      return { consistency: 'UNIFORM_KG', displayUnitSuffix: 'kg', isSafeAggregate: true };
+    }
+    if (explicitUniformFlag && unitToken === 'LITERS') {
+      return { consistency: 'UNIFORM_LITERS', displayUnitSuffix: 'L', isSafeAggregate: true };
+    }
+  }
+
+  return {
+    consistency: 'UNKNOWN',
+    displayUnitSuffix: null,
+    isSafeAggregate: false,
+  };
+}
+
 /**
  * Normalizes real `GET /api/v1/dashboard/metrics` response payload safely without
- * inventing or extrapolating unreturned metrics.
+ * inventing or exposing mathematically invalid mixed-unit totals.
  */
 export function parseDashboardMetricsPayload(raw: any): StaffDashboardMetrics {
   const d = raw?.data ?? raw ?? {};
@@ -112,6 +217,11 @@ export function parseDashboardMetricsPayload(raw: any): StaffDashboardMetrics {
   const finance = d.finance ?? {};
   const inv = d.inventory ?? {};
   const sys = d.systemStatus ?? d.deviceStatus ?? {};
+  const unitGuard = resolveQuantityUnitConsistency(todayColl, d);
+
+  const rawTotal = toFiniteNumber(todayColl.totalLiters ?? d.todayTotalMilkQtyKg, 0);
+  const rawCow = toFiniteNumber(todayColl.cowLiters ?? d.todayCowMilkQtyKg, 0);
+  const rawBuffalo = toFiniteNumber(todayColl.buffaloLiters ?? d.todayBuffaloMilkQtyKg, 0);
 
   return {
     dairyName: typeof profile.name === 'string' ? profile.name : null,
@@ -122,18 +232,12 @@ export function parseDashboardMetricsPayload(raw: any): StaffDashboardMetrics {
     businessDate: typeof profile.businessDate === 'string' ? profile.businessDate : null,
     timezone: typeof profile.timezone === 'string' ? profile.timezone : null,
     serverTime: typeof profile.serverTime === 'string' ? profile.serverTime : null,
-    todayTotalLiters: toFiniteNumber(
-      todayColl.totalLiters ?? d.todayTotalMilkQtyKg,
-      0
-    ),
-    todayCowLiters: toFiniteNumber(
-      todayColl.cowLiters ?? d.todayCowMilkQtyKg,
-      0
-    ),
-    todayBuffaloLiters: toFiniteNumber(
-      todayColl.buffaloLiters ?? d.todayBuffaloMilkQtyKg,
-      0
-    ),
+    unitConsistency: unitGuard.consistency,
+    quantityUnitSuffix: unitGuard.displayUnitSuffix,
+    isQuantityAggregateSafe: unitGuard.isSafeAggregate,
+    todayTotalQuantity: unitGuard.isSafeAggregate ? rawTotal : null,
+    todayCowQuantity: unitGuard.isSafeAggregate ? rawCow : null,
+    todayBuffaloQuantity: unitGuard.isSafeAggregate ? rawBuffalo : null,
     todayTransactionCount: toFiniteNumber(
       todayColl.transactionCount ?? d.todayTotalCollections,
       0
@@ -179,20 +283,27 @@ export function parseShiftSessionsPayload(raw: any): StaffShiftSessionSummary[] 
   const list = Array.isArray(raw?.data) ? raw.data : Array.isArray(raw) ? raw : [];
   return list
     .filter((item: any) => item && (item.id || item.sessionId))
-    .map((item: any) => ({
-      id: String(item.id || item.sessionId),
-      sessionCode: String(item.sessionId || item.sessionCode || 'SHIFT'),
-      date: String(item.date || item.businessDate || '').slice(0, 10),
-      shift: String(item.shift || '').toUpperCase(),
-      status: String(item.status || '').toUpperCase(),
-      totalLiters: toFiniteNumber(item.totals?.totalLiters ?? item.totalLiters, 0),
-      transactionCount: toFiniteNumber(
-        item.totals?.transactionCount ?? item.transactionCount,
-        0
-      ),
-      openedAt: typeof item.openedAt === 'string' ? item.openedAt : undefined,
-      closedAt: typeof item.closedAt === 'string' ? item.closedAt : undefined,
-    }));
+    .map((item: any) => {
+      const unitGuard = resolveQuantityUnitConsistency(item.totals, item);
+      const rawSessionTotal = toFiniteNumber(item.totals?.totalLiters ?? item.totalLiters, 0);
+      return {
+        id: String(item.id || item.sessionId),
+        sessionCode: String(item.sessionId || item.sessionCode || 'SHIFT'),
+        date: String(item.date || item.businessDate || '').slice(0, 10),
+        shift: String(item.shift || '').toUpperCase(),
+        status: String(item.status || '').toUpperCase(),
+        unitConsistency: unitGuard.consistency,
+        quantityUnitSuffix: unitGuard.displayUnitSuffix,
+        isQuantityAggregateSafe: unitGuard.isSafeAggregate,
+        totalQuantity: unitGuard.isSafeAggregate ? rawSessionTotal : null,
+        transactionCount: toFiniteNumber(
+          item.totals?.transactionCount ?? item.transactionCount,
+          0
+        ),
+        openedAt: typeof item.openedAt === 'string' ? item.openedAt : undefined,
+        closedAt: typeof item.closedAt === 'string' ? item.closedAt : undefined,
+      };
+    });
 }
 
 /**
@@ -216,9 +327,13 @@ export function buildUpcomingActivities(params: {
 
   if (todaySession && canAccessStaffModule(permissions, 'milk-collection')) {
     const shiftLabel = todaySession.shift || 'SHIFT';
-    const metricText = `${formatMilkLiters(todaySession.totalLiters)} · ${formatIndianInteger(
-      todaySession.transactionCount
-    )}`;
+    const txnCountText = formatIndianInteger(todaySession.transactionCount);
+    const metricText =
+      todaySession.isQuantityAggregateSafe &&
+      todaySession.totalQuantity !== null &&
+      todaySession.quantityUnitSuffix
+        ? `${formatMilkQuantity(todaySession.totalQuantity)} ${todaySession.quantityUnitSuffix} · ${txnCountText}`
+        : txnCountText;
     items.push({
       id: `shift-${todaySession.id}`,
       kind: 'clock',
@@ -227,6 +342,7 @@ export function buildUpcomingActivities(params: {
           ? 'dashboardActivityOpenShift'
           : 'dashboardActivityLatestShift',
       detail: `${shiftLabel} (${todaySession.sessionCode}) · ${metricText}`,
+      appendEntriesLabel: true,
       badgeType: todaySession.status === 'OPEN' ? 'open' : 'today',
       route: '/(staff)/module/milk-collection',
     });
@@ -288,9 +404,9 @@ export function buildUpcomingActivities(params: {
     ])
   ) {
     items.push({
-      id: 'offline-stations',
+      id: 'devices-not-online',
       kind: 'clock',
-      titleKey: 'dashboardActivityOfflineStations',
+      titleKey: 'dashboardActivityDevicesNotOnline',
       detail: `${formatIndianInteger(metrics.offlineDevicesCount)}`,
       badgeType: 'review',
       route: canAccessStaffModule(permissions, 'settings')
@@ -302,15 +418,24 @@ export function buildUpcomingActivities(params: {
   return items;
 }
 
-export function useStaffDashboard(enabled = true) {
+export interface UseStaffDashboardOptions {
+  fetchMetrics?: boolean;
+  fetchSessions?: boolean;
+}
+
+export function useStaffDashboard(enabled = true, options?: UseStaffDashboardOptions) {
   const { session } = useAuth();
   const permissions = session?.permissions;
   const isStaffSession = Boolean(
     enabled && session?.token && canAccessRouteGroup(session, '(staff)')
   );
 
+  const allowMetricsFetch = options?.fetchMetrics ?? true;
+  const allowSessionsFetch = options?.fetchSessions ?? true;
   const metricsAllowed = isStaffSession && canAccessDashboardMetrics(permissions);
   const sessionsAllowed = isStaffSession && canReadShiftSessions(permissions);
+  const shouldFetchMetrics = metricsAllowed && allowMetricsFetch;
+  const shouldFetchSessions = sessionsAllowed && allowSessionsFetch;
 
   const metricsQuery = useQuery<StaffDashboardMetrics>({
     queryKey: ['staff-dashboard', 'metrics', session?.dairyId, session?.centerId],
@@ -320,7 +445,7 @@ export function useStaffDashboard(enabled = true) {
       });
       return parseDashboardMetricsPayload(res.data);
     },
-    enabled: metricsAllowed,
+    enabled: shouldFetchMetrics,
     staleTime: 15_000,
   });
 
@@ -330,20 +455,20 @@ export function useStaffDashboard(enabled = true) {
       const res = await apiClient.get('/collections/sessions');
       return parseShiftSessionsPayload(res.data);
     },
-    enabled: sessionsAllowed,
+    enabled: shouldFetchSessions,
     staleTime: 15_000,
   });
 
   const refetchAll = useCallback(async () => {
     const tasks: Promise<unknown>[] = [];
-    if (metricsAllowed) {
+    if (shouldFetchMetrics) {
       tasks.push(metricsQuery.refetch());
     }
-    if (sessionsAllowed) {
+    if (shouldFetchSessions) {
       tasks.push(sessionsQuery.refetch());
     }
     await Promise.all(tasks);
-  }, [metricsAllowed, sessionsAllowed, metricsQuery, sessionsQuery]);
+  }, [shouldFetchMetrics, shouldFetchSessions, metricsQuery, sessionsQuery]);
 
   const upcomingActivities = buildUpcomingActivities({
     metrics: metricsQuery.data,
@@ -357,12 +482,12 @@ export function useStaffDashboard(enabled = true) {
     upcomingActivities,
     metricsAllowed,
     sessionsAllowed,
-    isLoadingMetrics: metricsAllowed && metricsQuery.isLoading,
-    isFetchingMetrics: metricsAllowed && metricsQuery.isFetching,
-    isMetricsError: metricsAllowed && metricsQuery.isError,
+    isLoadingMetrics: shouldFetchMetrics && metricsQuery.isLoading,
+    isFetchingMetrics: shouldFetchMetrics && metricsQuery.isFetching,
+    isMetricsError: shouldFetchMetrics && metricsQuery.isError,
     metricsError: metricsQuery.error,
-    isLoadingSessions: sessionsAllowed && sessionsQuery.isLoading,
-    isSessionsError: sessionsAllowed && sessionsQuery.isError,
+    isLoadingSessions: shouldFetchSessions && sessionsQuery.isLoading,
+    isSessionsError: shouldFetchSessions && sessionsQuery.isError,
     refetchAll,
   };
 }
