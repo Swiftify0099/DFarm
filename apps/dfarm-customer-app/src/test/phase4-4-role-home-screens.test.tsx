@@ -246,7 +246,7 @@ async function flushAllActiveQueries(qc: QueryClient, session: ReturnType<typeof
   );
   const gates = resolveRoleHomeQueryGates(
     resolveStaffHomeVariant(session.role),
-    session.permissions,
+    session,
     true
   );
   const queries = qc
@@ -384,13 +384,48 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     expect(parseCustomerDirectoryCountPayload({ count: 1, data: [{}], total: 92 }).totalRegisteredFarmers).toBe(92);
   });
 
-  it('CENTER_MANAGER renders Manager Center Operations Home with mixed-unit guard and pending approvals', async () => {
-    const sess = mockStaffAuthSession(
+  it('CENTER_MANAGER is strictly center-scoped (no unscoped /dashboard/metrics, /collections/sessions, or /customers/pending) while org DAIRY_ADMIN retains metrics', async () => {
+    // 1. Center-scoped CENTER_MANAGER: ZERO org-wide calls, active center session works
+    const centerMgrSess = mockStaffAuthSession(
       'CENTER_MANAGER',
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.CENTER_MANAGER!,
-      'Prakash Shinde'
+      'Prakash Shinde',
+      'Karve Center'
     );
     const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url === '/collections/sessions/active') {
+        return {
+          data: {
+            isCollectionOpen: true,
+            data: { id: 's1', sessionId: 'CM-01', shift: 'MORNING', status: 'OPEN', totals: { transactionCount: 18 } },
+          },
+        } as any;
+      }
+      return { data: { success: true, data: [] } } as any;
+    });
+
+    const qcCenter = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const centerHtml = await flushAllActiveQueries(qcCenter, centerMgrSess);
+    expect(centerHtml).toContain('data-testid="role-home-manager"');
+    expect(centerHtml).toContain('By Center');
+    expect(centerHtml).toContain('Org-wide metrics hidden');
+    expect(centerHtml).toContain('CM-01');
+    expect(getSpy.mock.calls.some((c) => c[0] === '/dashboard/metrics')).toBe(false);
+    expect(getSpy.mock.calls.some((c) => c[0] === '/collections/sessions')).toBe(false);
+    expect(getSpy.mock.calls.some((c) => c[0] === '/customers/pending')).toBe(false);
+    expect(getSpy.mock.calls.some((c) => c[0] === '/ledger/advances/report')).toBe(false);
+    expect(centerHtml).not.toContain('data-testid="command-tile-settings"');
+    qcCenter.clear();
+    getSpy.mockClear();
+
+    // 2. Org-wide DAIRY_ADMIN (no single-center restriction): retains mixed-unit guarded metrics
+    const orgMgrSess = mockStaffAuthSession(
+      'DAIRY_ADMIN',
+      BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.DAIRY_ADMIN!,
+      'Prakash Shinde',
+      null
+    );
+    jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url === '/dashboard/metrics') {
         return {
           data: {
@@ -412,9 +447,6 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
           },
         } as any;
       }
-      if (url === '/collections/sessions/active') {
-        return { data: { isCollectionOpen: true, data: { id: 's1', shift: 'MORNING', status: 'OPEN' } } } as any;
-      }
       if (url === '/customers/pending') {
         return { data: { count: 3, data: [] } } as any;
       }
@@ -422,7 +454,7 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     });
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const html = await flushAllActiveQueries(qc, sess);
+    const html = await flushAllActiveQueries(qc, orgMgrSess);
 
     expect(html).toContain('data-testid="role-home-manager"');
     expect(html).toContain('Center Operations');
@@ -434,9 +466,6 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     expect(html).toContain('Pending Approvals');
     expect(html).toContain('>3<');
     expect(html).toContain('Devices Not Online');
-    // Excluded finance-only cashbook request not triggered on Manager
-    expect(getSpy.mock.calls.some((c) => c[0] === '/reports/cash-bank-book')).toBe(false);
-    // Settings tile not present in Center Manager priority grid
     expect(html).not.toContain('data-testid="command-tile-settings"');
 
     // Authorized tile click triggers guarded navigation
@@ -498,7 +527,8 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     const sess = mockStaffAuthSession(
       'ACCOUNTANT',
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.ACCOUNTANT!,
-      'Vidya Joshi'
+      'Vidya Joshi',
+      null
     );
     const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url === '/reports/cash-bank-book') {
@@ -570,7 +600,7 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
 
     // Now test ACCOUNTANT role label with ZERO permissions -> zero finance requests issued!
     getSpy.mockClear();
-    const blockedSess = mockStaffAuthSession('ACCOUNTANT', [], 'Unpermitted Accountant');
+    const blockedSess = mockStaffAuthSession('ACCOUNTANT', [], 'Unpermitted Accountant', null);
     const blockedGetSpy = jest.spyOn(apiClient, 'get').mockResolvedValue({ data: {} } as any);
     blockedGetSpy.mockClear();
     const qcBlocked = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -589,8 +619,9 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.COLLECTION_OPERATOR!,
       'Ganesh More'
     );
-    const gates = resolveRoleHomeQueryGates('OPERATOR', sess.permissions, true);
+    const gates = resolveRoleHomeQueryGates('OPERATOR', sess, true);
     expect(gates.metricsFetchAllowed).toBe(false);
+    expect(gates.sessionsFetchAllowed).toBe(false);
     expect(gates.cashBankAllowed).toBe(false);
     expect(gates.paymentBatchesAllowed).toBe(false);
     expect(gates.advancesReportAllowed).toBe(false);
@@ -646,9 +677,10 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     const sess = mockStaffAuthSession(
       'INVENTORY_MANAGER',
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.INVENTORY_MANAGER!,
-      'Sachin Pawar'
+      'Sachin Pawar',
+      null
     );
-    expect(resolveRoleHomeQueryGates('INVENTORY', sess.permissions, true).metricsFetchAllowed).toBe(false);
+    expect(resolveRoleHomeQueryGates('INVENTORY', sess, true).metricsFetchAllowed).toBe(false);
 
     const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url === '/feed/products') {
@@ -692,10 +724,11 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     expect(getSpy.mock.calls.some((c) => c[0] === '/dashboard/metrics')).toBe(false);
     qc.clear();
 
-    // Only `feed:sell` permission -> /feed/products allowed, /feed/financial-summary MUST NOT fire!
+    // Center-assigned seller holding only `feed:sell` -> /feed/products?centerId=... allowed, /feed/financial-summary MUST NOT fire!
     getSpy.mockClear();
-    const sellSess = mockStaffAuthSession('INVENTORY_MANAGER', ['feed:sell'], 'Counter Seller');
-    expect(resolveRoleHomeQueryGates('INVENTORY', sellSess.permissions, true).feedFinancialAllowed).toBe(false);
+    const sellSess = mockStaffAuthSession('INVENTORY_MANAGER', ['feed:sell'], 'Counter Seller', 'Karve Center');
+    expect(resolveRoleHomeQueryGates('INVENTORY', sellSess, true).feedFinancialAllowed).toBe(false);
+    expect(resolveRoleHomeQueryGates('INVENTORY', sellSess, true).feedProductsAllowed).toBe(true);
     const sellOnlySpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
       if (url === '/feed/products') {
         return {
@@ -717,28 +750,20 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     qcSell.clear();
   });
 
-  it('REGISTRATION_OFFICER renders Registration & Identity Desk without calling /dashboard/metrics or /reports', async () => {
+  it('REGISTRATION_OFFICER renders Registration & Identity Desk without calling /dashboard/metrics, /collections/sessions, or org-wide /customers/pending', async () => {
     const sess = mockStaffAuthSession(
       'REGISTRATION_OFFICER',
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.REGISTRATION_OFFICER!,
       'Kavita Mane'
     );
-    const regGates = resolveRoleHomeQueryGates('REGISTRATION', sess.permissions, true);
+    const regGates = resolveRoleHomeQueryGates('REGISTRATION', sess, true);
     expect(regGates.metricsFetchAllowed).toBe(false);
     expect(regGates.sessionsFetchAllowed).toBe(false);
     expect(regGates.cashBankAllowed).toBe(false);
+    expect(regGates.pendingCustomersAllowed).toBe(false);
+    expect(regGates.directoryCountAllowed).toBe(true);
 
     const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
-      if (url === '/customers/pending') {
-        return {
-          data: {
-            count: 2,
-            data: [
-              { id: 'pc1', fullName: 'Nitin Patil', farmerCode: 'F-109', phone: '9876543210', status: 'PENDING_APPROVAL' },
-            ],
-          },
-        } as any;
-      }
       if (url === '/customers') {
         return {
           data: {
@@ -756,14 +781,14 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
 
     expect(html).toContain('data-testid="role-home-registration"');
     expect(html).toContain('Farmer Registration Desk');
-    expect(html).toContain('>2<');
+    expect(html).toContain('Center Scoped');
+    expect(html).toContain('Organization-wide pending approvals remain restricted');
     expect(html).toContain('104');
     expect(html).toContain('Face &amp; RFID');
-    expect(html).toContain('Nitin Patil');
-    expect(html).toContain('F-109 · ***3210');
     expect(html).not.toContain('modBiometricsTitle');
 
     const calledUrls = getSpy.mock.calls.map((c) => c[0]);
+    expect(calledUrls).not.toContain('/customers/pending');
     expect(calledUrls).not.toContain('/dashboard/metrics');
     expect(calledUrls).not.toContain('/collections/sessions');
     expect(calledUrls).not.toContain('/reports/cash-bank-book');
@@ -777,24 +802,25 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
       ['feed:read', 'feed:manage', 'customers:read', 'customers:approve'],
       'Anil Deshpande'
     );
-    const branchGates = resolveRoleHomeQueryGates('CUSTOM', branchSess.permissions, true);
+    const branchGates = resolveRoleHomeQueryGates('CUSTOM', branchSess, true);
     expect(branchGates.feedProductsAllowed).toBe(true);
-    expect(branchGates.feedFinancialAllowed).toBe(true);
-    expect(branchGates.pendingCustomersAllowed).toBe(true);
+    expect(branchGates.feedFinancialAllowed).toBe(false);
+    expect(branchGates.pendingCustomersAllowed).toBe(false);
+    expect(branchGates.directoryCountAllowed).toBe(true);
     expect(branchGates.metricsFetchAllowed).toBe(false);
     expect(branchGates.cashBankAllowed).toBe(false);
 
     const getSpy = jest.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
-      if (url === '/feed/products' || url === '/feed/financial-summary') {
+      if (url === '/feed/products') {
         return {
           data: {
             count: 4,
-            data: { totalProducts: 4, lowStockProductsCount: 0, totalInventoryValueAtCost: 50000 },
+            data: [{ id: 'f1', name: 'Cattle Feed', currentStock: 10, minimumStockLevel: 5, baseUnit: 'bag', status: 'ACTIVE' }],
           },
         } as any;
       }
-      if (url === '/customers/pending') {
-        return { data: { count: 1, data: [] } } as any;
+      if (url === '/customers') {
+        return { data: { count: 1, data: [], total: 28 } } as any;
       }
       return { data: { success: true } } as any;
     });
@@ -807,15 +833,18 @@ describe('Phase 4.4 — Role-Specific Home Screens & Strict Permission Isolation
     expect(html).toContain('data-testid="command-tile-stock-inventory"');
     expect(html).toContain('data-testid="command-tile-farmers"');
     expect(html).not.toContain('data-testid="command-tile-billing-payments"');
+    expect(getSpy.mock.calls.some((c) => c[0] === '/feed/financial-summary')).toBe(false);
+    expect(getSpy.mock.calls.some((c) => c[0] === '/customers/pending')).toBe(false);
     expect(getSpy.mock.calls.some((c) => c[0] === '/dashboard/metrics')).toBe(false);
     expect(getSpy.mock.calls.some((c) => c[0] === '/reports/cash-bank-book')).toBe(false);
     qc.clear();
 
-    // API Error on Accountant displays honest Unavailable + Error Banner without fabricated cash figures
+    // API Error on org-wide Accountant displays honest Unavailable + Error Banner without fabricated cash figures
     const errSess = mockStaffAuthSession(
       'ACCOUNTANT',
       BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE.ACCOUNTANT!,
-      'Vidya Joshi'
+      'Vidya Joshi',
+      null
     );
     jest.spyOn(apiClient, 'get').mockRejectedValue(new Error('503 Service Unavailable'));
     const errQc = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });

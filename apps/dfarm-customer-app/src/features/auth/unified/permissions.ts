@@ -801,6 +801,9 @@ export const DASHBOARD_METRICS_PERMISSIONS: readonly string[] = [
 /**
  * Exact backend authorization requirement for `GET /api/v1/collections/sessions`
  * (`services/backend/src/presentation/routes/collections.routes.ts` line 69).
+ * Note: Because the backend endpoint returns all sessions across the organization without
+ * center filtering, frontend calls must also require `canReadOrgShiftSessionsList` AND
+ * verified organization-wide data scope.
  */
 export const SHIFT_SESSIONS_READ_PERMISSIONS: readonly string[] = [
   'collections:view_all',
@@ -808,6 +811,15 @@ export const SHIFT_SESSIONS_READ_PERMISSIONS: readonly string[] = [
   'sessions:active',
   'sessions:read',
   'sessions:manage',
+];
+
+/**
+ * Organization-wide shift session list permission (`GET /api/v1/collections/sessions`).
+ * Holding `sessions:manage`, `sessions:active`, or `collections:view_session` alone
+ * must NOT query the org-wide session list.
+ */
+export const ORG_SHIFT_SESSIONS_LIST_PERMISSIONS: readonly string[] = [
+  'collections:view_all',
 ];
 
 export function canAccessDashboardMetrics(
@@ -820,6 +832,12 @@ export function canReadShiftSessions(
   effectivePermissions: readonly string[] | undefined | null
 ): boolean {
   return hasEffectivePermission(effectivePermissions, SHIFT_SESSIONS_READ_PERMISSIONS);
+}
+
+export function canReadOrgShiftSessionsList(
+  effectivePermissions: readonly string[] | undefined | null
+): boolean {
+  return hasEffectivePermission(effectivePermissions, ORG_SHIFT_SESSIONS_LIST_PERMISSIONS);
 }
 
 export type OwnerCommandTileKey =

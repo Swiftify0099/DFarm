@@ -37,14 +37,21 @@ import {
 } from './StaffHomeSharedSections';
 import type { useAuth } from '../features/auth/useAuth';
 import {
+  canAccessDashboardMetrics,
   canAccessStaffModule,
+  canReadCashBankBook,
+  canReadFeedFinancialSummary,
+  canReadPaymentBatches,
+  canReadPendingCustomers,
   getVisibleOwnerCommandTiles,
   getVisibleRoleQuickTiles,
   hasEffectivePermission,
   type StaffQuickTileDescriptor,
 } from '../features/auth/unified/permissions';
+import type { StaffDataScope } from '../features/auth/unified/dataScope';
 import { evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 import {
+  buildUpcomingActivities,
   formatIndianInteger,
   formatInrCurrency,
 } from '../features/dashboard/useStaffDashboard';
@@ -172,6 +179,44 @@ function formatMaskedOrCode(farmerCode: string | null, phoneMasked: string | nul
   return farmerCode || phoneMasked || 'Pending Review';
 }
 
+function resolveScopeBlockedLabel(
+  dataScope: StaffDataScope,
+  hasPermission: boolean,
+  t: TranslateFn
+): { value: string; subtitle: string } {
+  if (dataScope.mode === 'MISSING_CENTER' || dataScope.mode === 'INCONSISTENT') {
+    return {
+      value: t('dashboardKpiUnavailable'),
+      subtitle: t('roleHomeMissingCenterTitle'),
+    };
+  }
+  if (!dataScope.isOrganizationWide && hasPermission) {
+    return {
+      value: t('roleHomeCenterScopeKpiValue'),
+      subtitle: t('roleHomeCenterScopeHint'),
+    };
+  }
+  return {
+    value: t('dashboardKpiRestricted'),
+    subtitle: t('dashboardKpiRestrictedHint'),
+  };
+}
+
+const MissingCenterNoticeBanner: React.FC<{ dataScope: StaffDataScope; t: TranslateFn }> = ({
+  dataScope,
+  t,
+}) => {
+  if (dataScope.mode !== 'MISSING_CENTER' && dataScope.mode !== 'INCONSISTENT') {
+    return null;
+  }
+  return (
+    <View testID="missing-center-scope-banner" style={styles.scopeNoticeBanner}>
+      <Text style={styles.scopeNoticeTitle}>{t('roleHomeMissingCenterTitle')}</Text>
+      <Text style={styles.scopeNoticeDesc}>{t('roleHomeMissingCenterDesc')}</Text>
+    </View>
+  );
+};
+
 const ManagerHomeView: React.FC<RoleHomeProps> = ({
   session,
   roleLabel,
@@ -186,17 +231,38 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
   t,
 }) => {
   const permissions = session?.permissions || [];
+  const hasMetricsPerm = canAccessDashboardMetrics(permissions);
   const kpiStrings = resolveDashboardKpiStrings({
     metricsAllowed: data.metricsAllowed,
     isMetricsError: data.isMetricsError,
     metrics: data.metrics,
     t,
   });
+  const scopeMetricsFallback = resolveScopeBlockedLabel(
+    data.dataScope,
+    hasMetricsPerm,
+    t
+  );
+
+  const milkKpiValue = !data.metricsAllowed
+    ? scopeMetricsFallback.value
+    : kpiStrings.milkValue;
+  const milkKpiSub = !data.metricsAllowed
+    ? scopeMetricsFallback.subtitle
+    : kpiStrings.milkSubtitle;
+  const collectionKpiValue = !data.metricsAllowed
+    ? scopeMetricsFallback.value
+    : kpiStrings.collectionValue;
+  const collectionKpiSub = !data.metricsAllowed
+    ? scopeMetricsFallback.subtitle
+    : kpiStrings.collectionSubtitle;
 
   const canOpenCollection = canAccessStaffModule(permissions, 'milk-collection');
   const canOpenBilling = canAccessStaffModule(permissions, 'billing-payments');
   const canOpenFarmers = canAccessStaffModule(permissions, 'farmers');
 
+  const hasApprovalsPerm =
+    canReadPendingCustomers(permissions) || hasMetricsPerm;
   const approvalsAllowed = data.pendingCustomersAllowed || data.metricsAllowed;
   const approvalsLoading =
     (data.pendingCustomersAllowed && data.isLoadingPendingCustomers) ||
@@ -207,21 +273,43 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
   const pendingCount = data.pendingCustomersAllowed && data.pendingCustomers
     ? data.pendingCustomers.count
     : data.metrics?.pendingApprovals ?? 0;
+  const scopeApprovalsFallback = resolveScopeBlockedLabel(
+    data.dataScope,
+    hasApprovalsPerm,
+    t
+  );
 
   const approvalsValue = !approvalsAllowed
-    ? t('dashboardKpiRestricted')
+    ? scopeApprovalsFallback.value
     : approvalsError
     ? t('dashboardKpiUnavailable')
     : formatIndianInteger(pendingCount);
   const approvalsSub = !approvalsAllowed
-    ? t('dashboardKpiRestrictedHint')
+    ? scopeApprovalsFallback.subtitle
     : approvalsError
     ? t('dashboardKpiRetryHint')
     : pendingCount > 0
     ? t('dashboardActionTag')
     : t('roleHomeManagerNoPending');
 
-  const openShiftsCount = data.sessions.filter((s) => s.status === 'OPEN').length;
+  const activeShiftSession = data.activeSession?.activeSession || null;
+  const openShiftsCount = data.sessionsAllowed
+    ? data.sessions.filter((s) => s.status === 'OPEN').length
+    : activeShiftSession
+    ? (data.activeSession?.isCollectionOpen || activeShiftSession.status === 'OPEN' ? 1 : 0)
+    : 0;
+  const shiftSummaryAllowed = data.sessionsAllowed || data.activeSessionAllowed;
+  const managerActivities =
+    data.upcomingActivities.length > 0
+      ? data.upcomingActivities
+      : activeShiftSession
+      ? buildUpcomingActivities({
+          metrics: null,
+          sessions: [activeShiftSession],
+          permissions,
+        })
+      : [];
+
   const visibleTiles = getVisibleRoleQuickTiles(permissions, MANAGER_TILE_ORDER);
   const connectivitySubtitle = buildConnectivitySubtitle(connectivityStatus, latencyMs, t);
 
@@ -238,12 +326,14 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
         onRolePress={onHeroRolePress}
       />
 
+      <MissingCenterNoticeBanner dataScope={data.dataScope} t={t} />
+
       <View testID="manager-kpi-row" style={[styles.kpiRow, { gap: layout.kpiGap }]}>
         <KpiCard
           testID="kpi-todays-milk"
           label={t('dashboardKpiMilkLabel')}
-          value={kpiStrings.milkValue}
-          subtitle={kpiStrings.milkSubtitle}
+          value={milkKpiValue}
+          subtitle={milkKpiSub}
           subtitleNumberOfLines={2}
           tone="blue"
           layout={layout.kpiLayout}
@@ -256,8 +346,9 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
         <KpiCard
           testID="kpi-collection-value"
           label={t('dashboardKpiValueLabel')}
-          value={kpiStrings.collectionValue}
-          subtitle={kpiStrings.collectionSubtitle}
+          value={collectionKpiValue}
+          subtitle={collectionKpiSub}
+          subtitleNumberOfLines={2}
           tone="green"
           layout={layout.kpiLayout}
           loading={data.isLoadingMetrics}
@@ -271,6 +362,7 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
           label={t('roleHomeManagerKpiApprovals')}
           value={approvalsValue}
           subtitle={approvalsSub}
+          subtitleNumberOfLines={2}
           tone="amber"
           layout={layout.kpiLayout}
           loading={approvalsLoading}
@@ -300,7 +392,7 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
           <PanelSummaryRow
             label={t('roleHomeManagerKpiOpenShifts')}
             value={
-              data.sessionsAllowed
+              shiftSummaryAllowed
                 ? formatIndianInteger(openShiftsCount)
                 : t('dashboardKpiRestricted')
             }
@@ -313,7 +405,7 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
           />
           <PanelSummaryRow
             label={t('dashboardKpiFarmersLabel')}
-            value={kpiStrings.farmersValue}
+            value={data.metricsAllowed ? kpiStrings.farmersValue : scopeMetricsFallback.value}
           />
           <PanelSummaryRow
             label={t('dashboardActivityDevicesNotOnline')}
@@ -322,7 +414,7 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
                 ? formatIndianInteger(data.metrics.offlineDevicesCount)
                 : data.metricsAllowed
                 ? t('dashboardKpiUnavailable')
-                : t('dashboardKpiRestricted')
+                : scopeMetricsFallback.value
             }
           />
         </ClayCard>
@@ -350,12 +442,12 @@ const ManagerHomeView: React.FC<RoleHomeProps> = ({
 
       <StaffUpcomingActivitiesCard
         metricsAllowed={data.metricsAllowed}
-        sessionsAllowed={data.sessionsAllowed}
+        sessionsAllowed={shiftSummaryAllowed}
         isLoadingMetrics={data.isLoadingMetrics}
-        isLoadingSessions={data.isLoadingSessions}
+        isLoadingSessions={data.isLoadingSessions || data.isLoadingActiveSession}
         isMetricsError={data.isMetricsError}
-        isSessionsError={data.isSessionsError}
-        upcomingActivities={data.upcomingActivities}
+        isSessionsError={data.isSessionsError || data.isActiveSessionError}
+        upcomingActivities={managerActivities}
         onViewAll={() => navigateGuarded('/(staff)/notifications')}
         onRetry={onRefreshStatus}
         onActivityPress={navigateGuarded}
@@ -530,6 +622,8 @@ const SupervisorHomeView: React.FC<RoleHomeProps> = ({
         t={t}
       />
 
+      <MissingCenterNoticeBanner dataScope={data.dataScope} t={t} />
+
       <StaffSecurityConnectivityStrip
         title={t('dashboardSafeSecureTitle')}
         subtitle={connectivitySubtitle}
@@ -541,12 +635,18 @@ const SupervisorHomeView: React.FC<RoleHomeProps> = ({
 
       <StaffUpcomingActivitiesCard
         metricsAllowed={data.metricsAllowed}
-        sessionsAllowed={data.sessionsAllowed}
+        sessionsAllowed={data.sessionsAllowed || data.activeSessionAllowed}
         isLoadingMetrics={data.isLoadingMetrics}
-        isLoadingSessions={data.isLoadingSessions}
+        isLoadingSessions={data.isLoadingSessions || data.isLoadingActiveSession}
         isMetricsError={data.isMetricsError}
-        isSessionsError={data.isSessionsError}
-        upcomingActivities={data.upcomingActivities}
+        isSessionsError={data.isSessionsError || data.isActiveSessionError}
+        upcomingActivities={
+          data.upcomingActivities.length > 0
+            ? data.upcomingActivities
+            : openSession
+            ? buildUpcomingActivities({ metrics: null, sessions: [openSession], permissions })
+            : []
+        }
         onViewAll={() => navigateGuarded('/(staff)/notifications')}
         onRetry={onRefreshStatus}
         onActivityPress={navigateGuarded}
@@ -570,13 +670,29 @@ const AccountantHomeView: React.FC<RoleHomeProps> = ({
   t,
 }) => {
   const permissions = session?.permissions || [];
+  const cashBankFallback = resolveScopeBlockedLabel(
+    data.dataScope,
+    canReadCashBankBook(permissions),
+    t
+  );
+  const payablesFallback = resolveScopeBlockedLabel(
+    data.dataScope,
+    canAccessDashboardMetrics(permissions),
+    t
+  );
+  const batchesFallback = resolveScopeBlockedLabel(
+    data.dataScope,
+    canReadPaymentBatches(permissions),
+    t
+  );
+
   const cashBankValue = !data.cashBankAllowed
-    ? t('dashboardKpiRestricted')
+    ? cashBankFallback.value
     : data.isCashBankError
     ? t('dashboardKpiUnavailable')
     : formatInrCurrency(data.cashBank?.netCombinedCashAndBank ?? 0);
   const cashBankSub = !data.cashBankAllowed
-    ? t('dashboardKpiRestrictedHint')
+    ? cashBankFallback.subtitle
     : data.isCashBankError
     ? t('dashboardKpiRetryHint')
     : data.cashBank
@@ -584,12 +700,12 @@ const AccountantHomeView: React.FC<RoleHomeProps> = ({
     : undefined;
 
   const payablesValue = !data.metricsAllowed
-    ? t('dashboardKpiRestricted')
+    ? payablesFallback.value
     : data.isMetricsError
     ? t('dashboardKpiUnavailable')
     : formatInrCurrency(data.metrics?.totalCustomerPayables ?? 0);
   const payablesSub = !data.metricsAllowed
-    ? t('dashboardKpiRestrictedHint')
+    ? payablesFallback.subtitle
     : data.isMetricsError
     ? t('dashboardKpiRetryHint')
     : data.metrics
@@ -597,12 +713,12 @@ const AccountantHomeView: React.FC<RoleHomeProps> = ({
     : undefined;
 
   const batchesValue = !data.paymentBatchesAllowed
-    ? t('dashboardKpiRestricted')
+    ? batchesFallback.value
     : data.isPaymentBatchesError
     ? t('dashboardKpiUnavailable')
     : formatIndianInteger(data.paymentBatches?.pendingCount ?? 0);
   const batchesSub = !data.paymentBatchesAllowed
-    ? t('dashboardKpiRestrictedHint')
+    ? batchesFallback.subtitle
     : data.isPaymentBatchesError
     ? t('dashboardKpiRetryHint')
     : data.paymentBatches
@@ -826,6 +942,8 @@ const OperatorHomeView: React.FC<RoleHomeProps> = ({
         showPastureArtwork={false}
         onRolePress={onHeroRolePress}
       />
+
+      <MissingCenterNoticeBanner dataScope={data.dataScope} t={t} />
 
       <View testID="operator-quick-entry-card">
         <ClayCard variant="raised" style={styles.operatorCard}>
@@ -1057,14 +1175,22 @@ const InventoryHomeView: React.FC<RoleHomeProps> = ({
           label={t('roleHomeInventoryKpiValue')}
           value={
             !data.feedFinancialAllowed
-              ? t('dashboardKpiRestricted')
+              ? resolveScopeBlockedLabel(
+                  data.dataScope,
+                  canReadFeedFinancialSummary(permissions),
+                  t
+                ).value
               : data.isFeedFinancialError
               ? t('dashboardKpiUnavailable')
               : formatInrCurrency(data.feedFinancial?.totalInventoryValueAtCost ?? 0)
           }
           subtitle={
             !data.feedFinancialAllowed
-              ? t('dashboardKpiRestrictedHint')
+              ? resolveScopeBlockedLabel(
+                  data.dataScope,
+                  canReadFeedFinancialSummary(permissions),
+                  t
+                ).subtitle
               : data.isFeedFinancialError
               ? t('dashboardKpiRetryHint')
               : data.feedFinancial
@@ -1198,24 +1324,35 @@ const RegistrationHomeView: React.FC<RoleHomeProps> = ({
         onRolePress={onHeroRolePress}
       />
 
+      <MissingCenterNoticeBanner dataScope={data.dataScope} t={t} />
+
       <View testID="registration-kpi-row" style={[styles.kpiRow, { gap: layout.kpiGap }]}>
         <KpiCard
           testID="kpi-registration-pending"
           label={t('roleHomeRegKpiPending')}
           value={
             !data.pendingCustomersAllowed
-              ? t('dashboardKpiRestricted')
+              ? resolveScopeBlockedLabel(
+                  data.dataScope,
+                  canReadPendingCustomers(permissions),
+                  t
+                ).value
               : data.isPendingCustomersError
               ? t('dashboardKpiUnavailable')
               : formatIndianInteger(data.pendingCustomers?.count ?? 0)
           }
           subtitle={
             !data.pendingCustomersAllowed
-              ? t('dashboardKpiRestrictedHint')
+              ? resolveScopeBlockedLabel(
+                  data.dataScope,
+                  canReadPendingCustomers(permissions),
+                  t
+                ).subtitle
               : (data.pendingCustomers?.count ?? 0) > 0
               ? t('dashboardActionTag')
               : t('roleHomeManagerNoPending')
           }
+          subtitleNumberOfLines={2}
           tone="amber"
           layout={layout.kpiLayout}
           loading={data.isLoadingPendingCustomers}
@@ -1231,16 +1368,21 @@ const RegistrationHomeView: React.FC<RoleHomeProps> = ({
           label={t('roleHomeRegKpiDirectory')}
           value={
             !data.directoryCountAllowed
-              ? t('dashboardKpiRestricted')
+              ? data.dataScope.mode === 'MISSING_CENTER' || data.dataScope.mode === 'INCONSISTENT'
+                ? t('dashboardKpiUnavailable')
+                : t('dashboardKpiRestricted')
               : data.isDirectoryCountError
               ? t('dashboardKpiUnavailable')
               : formatIndianInteger(data.directoryCount?.totalRegisteredFarmers ?? 0)
           }
           subtitle={
             !data.directoryCountAllowed
-              ? t('dashboardKpiRestrictedHint')
+              ? data.dataScope.mode === 'MISSING_CENTER' || data.dataScope.mode === 'INCONSISTENT'
+                ? t('roleHomeMissingCenterTitle')
+                : t('dashboardKpiRestrictedHint')
               : t('dashboardKpiFarmersLabel')
           }
+          subtitleNumberOfLines={2}
           tone="green"
           layout={layout.kpiLayout}
           loading={data.isLoadingDirectoryCount}
@@ -1274,14 +1416,20 @@ const RegistrationHomeView: React.FC<RoleHomeProps> = ({
               label={
                 data.pendingCustomersAllowed
                   ? formatIndianInteger(data.pendingCustomers?.count ?? 0)
+                  : !data.dataScope.isOrganizationWide && canReadPendingCustomers(permissions)
+                  ? t('roleHomeCenterScopeRestricted')
                   : t('dashboardKpiRestricted')
               }
-              variant={(data.pendingCustomers?.count ?? 0) > 0 ? 'warning' : 'success'}
+              variant={(data.pendingCustomers?.count ?? 0) > 0 ? 'warning' : 'neutral'}
             />
           </View>
 
           {!data.pendingCustomersAllowed ? (
-            <Text style={styles.advisoryNote}>{t('dashboardKpiRestrictedHint')}</Text>
+            <Text style={styles.advisoryNote}>
+              {!data.dataScope.isOrganizationWide && canReadPendingCustomers(permissions)
+                ? t('roleHomePendingQueueCenterRestrictedDesc')
+                : t('dashboardKpiRestrictedHint')}
+            </Text>
           ) : data.isPendingCustomersError ? (
             <View style={styles.inlineRetryRow}>
               <Text style={styles.advisoryNote}>{t('dashboardActivityErrorDesc')}</Text>
@@ -1395,6 +1543,8 @@ const CustomRoleHomeView: React.FC<RoleHomeProps> = ({
         showPastureArtwork={false}
         onRolePress={onHeroRolePress}
       />
+
+      <MissingCenterNoticeBanner dataScope={data.dataScope} t={t} />
 
       <View testID="custom-permission-summary">
         <ClayCard variant="inset" style={styles.summaryCard}>
@@ -1629,5 +1779,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  scopeNoticeBanner: {
+    backgroundColor: '#FAF4E4',
+    borderWidth: 1,
+    borderColor: '#E5D3A7',
+    borderRadius: DFARM_RADIUS.md,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 3,
+  },
+  scopeNoticeTitle: {
+    ...DFARM_TYPOGRAPHY.bodyMd,
+    fontSize: 13,
+    fontWeight: '800',
+    color: DFARM_COLORS.brassInk,
+  },
+  scopeNoticeDesc: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.brassInk,
+    lineHeight: 17,
   },
 });

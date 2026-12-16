@@ -1051,6 +1051,36 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'एकूण',
     kn: 'ಒಟ್ಟು',
   },
+  roleHomeCenterScopeRestricted: {
+    en: 'Center Scoped',
+    mr: 'केंद्र मर्यादित',
+    kn: 'ಕೇಂದ್ರ ಸೀಮಿತ',
+  },
+  roleHomeCenterScopeKpiValue: {
+    en: 'By Center',
+    mr: 'केंद्रानुसार',
+    kn: 'ಕೇಂದ್ರ ಸೀಮಿತ',
+  },
+  roleHomeCenterScopeHint: {
+    en: 'Org-wide metrics hidden',
+    mr: 'संपूर्ण डेअरी आकडेवारी मर्यादित',
+    kn: 'ಸಂಪೂರ್ಣ ಡೈರಿ ಅಂಕಿಅಂಶಗಳು ನಿರ್ಬಂಧಿತ',
+  },
+  roleHomeMissingCenterTitle: {
+    en: 'Center Context Required',
+    mr: 'केंद्र संदर्भ आवश्यक',
+    kn: 'ಕೇಂದ್ರದ ಮಾಹಿತಿ ಅಗತ್ಯವಿದೆ',
+  },
+  roleHomeMissingCenterDesc: {
+    en: 'Assigned collection center context is unavailable or inconsistent. Unscoped center queries stay disabled.',
+    mr: 'नियुक्त संकलन केंद्राची माहिती उपलब्ध नाही किंवा विसंगत आहे. अमर्यादित केंद्र शोध बंद ठेवले आहेत.',
+    kn: 'ನಿಯೋಜಿತ ಸಂಗ್ರಹ ಕೇಂದ್ರದ ಮಾಹಿತಿ ಲಭ್ಯವಿಲ್ಲ ಅಥವಾ ಅಸಮಂಜಸವಾಗಿದೆ. ಮಿತಿಯಿಲ್ಲದ ಪ್ರಶ್ನೆಗಳನ್ನು ನಿಷ್ಕ್ರಿಯಗೊಳಿಸಲಾಗಿದೆ.',
+  },
+  roleHomePendingQueueCenterRestrictedDesc: {
+    en: 'Organization-wide pending approvals remain restricted for center-scoped staff until a server-filtered center queue is enabled.',
+    mr: 'केंद्र-मर्यादित कर्मचाऱ्यांसाठी सर्व डेअरी प्रलंबित मंजुरी यादी प्रतिबंधित आहे.',
+    kn: 'ಕೇಂದ್ರ-ಸೀಮಿತ ಸಿಬ್ಬಂದಿಗೆ ಸಂಪೂರ್ಣ ಡೈರಿ ಬಾಕಿ ಅನುಮೋದನೆ ಪಟ್ಟಿ ನಿರ್ಬಂಧಿತವಾಗಿದೆ.',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

@@ -2,6 +2,11 @@ import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../services/api-client';
 import { useAuth } from '../auth/useAuth';
+import {
+  resolveStaffDataScope,
+  type StaffDataScope,
+  type StaffScopeSessionInput,
+} from '../auth/unified/dataScope';
 import { canAccessRouteGroup } from '../auth/unified/routeGuard';
 import {
   canAccessDashboardMetrics,
@@ -11,9 +16,9 @@ import {
   canReadCustomerDirectory,
   canReadFeedFinancialSummary,
   canReadFeedProducts,
+  canReadOrgShiftSessionsList,
   canReadPaymentBatches,
   canReadPendingCustomers,
-  canReadShiftSessions,
   type StaffHomeVariant,
 } from '../auth/unified/permissions';
 import {
@@ -309,6 +314,7 @@ export function parseCustomerDirectoryCountPayload(raw: any): CustomerDirectoryC
 }
 
 export interface RoleHomeQueryGates {
+  dataScope: StaffDataScope;
   needsMetrics: boolean;
   needsSessions: boolean;
   metricsFetchAllowed: boolean;
@@ -325,9 +331,16 @@ export interface RoleHomeQueryGates {
 
 export function resolveRoleHomeQueryGates(
   variant: StaffHomeVariant,
-  permissions: readonly string[] | undefined | null,
+  session: StaffScopeSessionInput | null | undefined,
   isStaffSession: boolean
 ): RoleHomeQueryGates {
+  const permissions = session?.permissions;
+  const dataScope = resolveStaffDataScope(session);
+  const hasVerifiedCenter = Boolean(dataScope.verifiedCenterId);
+  const isOrgWide = isStaffSession && dataScope.isOrganizationWide;
+  const isValidCenterOrOrg =
+    isStaffSession && (isOrgWide || (dataScope.isCenterScoped && hasVerifiedCenter));
+
   const needsMetrics =
     variant === 'OWNER' ||
     variant === 'MANAGER' ||
@@ -342,48 +355,55 @@ export function resolveRoleHomeQueryGates(
     variant === 'CUSTOM';
 
   return {
+    dataScope,
     needsMetrics,
     needsSessions,
+    // Organization-wide endpoints require verified global scope + server permission:
     metricsFetchAllowed:
-      isStaffSession && needsMetrics && canAccessDashboardMetrics(permissions),
+      isOrgWide && needsMetrics && canAccessDashboardMetrics(permissions),
     sessionsFetchAllowed:
-      isStaffSession && needsSessions && canReadShiftSessions(permissions),
-    activeSessionAllowed:
-      isStaffSession &&
-      canReadActiveSession(permissions) &&
-      (variant === 'MANAGER' ||
-        variant === 'SUPERVISOR' ||
-        variant === 'OPERATOR' ||
-        variant === 'CUSTOM'),
+      isOrgWide && needsSessions && canReadOrgShiftSessionsList(permissions),
     cashBankAllowed:
-      isStaffSession &&
+      isOrgWide &&
       canReadCashBankBook(permissions) &&
       (variant === 'ACCOUNTANT' || variant === 'CUSTOM'),
     paymentBatchesAllowed:
-      isStaffSession &&
+      isOrgWide &&
       canReadPaymentBatches(permissions) &&
       (variant === 'ACCOUNTANT' || variant === 'CUSTOM'),
-    advancesReportAllowed:
-      isStaffSession &&
-      canReadAdvancesReport(permissions) &&
-      (variant === 'ACCOUNTANT' || variant === 'MANAGER'),
-    feedProductsAllowed:
-      isStaffSession &&
-      canReadFeedProducts(permissions) &&
-      (variant === 'INVENTORY' || variant === 'CUSTOM'),
     feedFinancialAllowed:
-      isStaffSession &&
+      isOrgWide &&
       canReadFeedFinancialSummary(permissions) &&
       (variant === 'INVENTORY' || variant === 'CUSTOM'),
     pendingCustomersAllowed:
-      isStaffSession &&
+      isOrgWide &&
       canReadPendingCustomers(permissions) &&
       (variant === 'REGISTRATION' ||
         variant === 'MANAGER' ||
         variant === 'SUPERVISOR' ||
         variant === 'CUSTOM'),
-    directoryCountAllowed:
+
+    // Center-scoped endpoints require a verified centerId when not org-wide
+    // (never allow unscoped fallback requests when centerId is missing/inconsistent):
+    activeSessionAllowed:
       isStaffSession &&
+      hasVerifiedCenter &&
+      dataScope.isValid &&
+      canReadActiveSession(permissions) &&
+      (variant === 'MANAGER' ||
+        variant === 'SUPERVISOR' ||
+        variant === 'OPERATOR' ||
+        variant === 'CUSTOM'),
+    advancesReportAllowed:
+      isValidCenterOrOrg &&
+      canReadAdvancesReport(permissions) &&
+      variant === 'ACCOUNTANT',
+    feedProductsAllowed:
+      isValidCenterOrOrg &&
+      canReadFeedProducts(permissions) &&
+      (variant === 'INVENTORY' || variant === 'CUSTOM'),
+    directoryCountAllowed:
+      isValidCenterOrOrg &&
       canReadCustomerDirectory(permissions) &&
       (variant === 'REGISTRATION' || variant === 'CUSTOM'),
   };
@@ -391,12 +411,12 @@ export function resolveRoleHomeQueryGates(
 
 export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
   const { session } = useAuth();
-  const permissions = session?.permissions;
   const isStaffSession = Boolean(
     enabled && session?.token && canAccessRouteGroup(session, '(staff)')
   );
 
-  const gates = resolveRoleHomeQueryGates(variant, permissions, isStaffSession);
+  const gates = resolveRoleHomeQueryGates(variant, session, isStaffSession);
+  const { dataScope } = gates;
 
   const baseDashboard = useStaffDashboard(enabled, {
     fetchMetrics: gates.needsMetrics,
@@ -414,13 +434,17 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
     directoryCountAllowed,
   } = gates;
 
-  const scopeKey = [session?.dairyId || 'no-dairy', session?.centerId || 'all-centers'];
+  const scopeKey = [
+    session?.dairyId || 'no-dairy',
+    dataScope.mode,
+    dataScope.verifiedCenterId || 'unscoped',
+  ];
 
   const activeSessionQuery = useQuery<ActiveSessionOverview>({
     queryKey: ['role-home', 'active-session', ...scopeKey],
     queryFn: async () => {
       const res = await apiClient.get('/collections/sessions/active', {
-        params: session?.centerId ? { centerId: session.centerId } : undefined,
+        params: { centerId: dataScope.verifiedCenterId },
       });
       return parseActiveSessionPayload(res.data);
     },
@@ -432,7 +456,7 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
     queryKey: ['role-home', 'cash-bank-book', ...scopeKey],
     queryFn: async () => {
       const res = await apiClient.get('/reports/cash-bank-book', {
-        params: session?.centerId ? { centerId: session.centerId } : undefined,
+        params: dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : undefined,
       });
       return parseCashBankBookPayload(res.data);
     },
@@ -444,7 +468,7 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
     queryKey: ['role-home', 'payment-batches', ...scopeKey],
     queryFn: async () => {
       const res = await apiClient.get('/payments/batches', {
-        params: session?.centerId ? { centerId: session.centerId } : undefined,
+        params: dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : undefined,
       });
       return parsePaymentBatchesPayload(res.data);
     },
@@ -456,7 +480,7 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
     queryKey: ['role-home', 'advances-report', ...scopeKey],
     queryFn: async () => {
       const res = await apiClient.get('/ledger/advances/report', {
-        params: session?.centerId ? { centerId: session.centerId } : undefined,
+        params: dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : undefined,
       });
       return parseAdvancesReportPayload(res.data);
     },
@@ -467,7 +491,9 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
   const feedProductsQuery = useQuery<FeedProductsOverview>({
     queryKey: ['role-home', 'feed-products', ...scopeKey],
     queryFn: async () => {
-      const res = await apiClient.get('/feed/products');
+      const res = await apiClient.get('/feed/products', {
+        params: dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : undefined,
+      });
       return parseFeedProductsPayload(res.data);
     },
     enabled: feedProductsAllowed,
@@ -498,7 +524,11 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
     queryKey: ['role-home', 'customers-directory-count', ...scopeKey],
     queryFn: async () => {
       const res = await apiClient.get('/customers', {
-        params: { limit: 1, offset: 0, ...(session?.centerId ? { centerId: session.centerId } : {}) },
+        params: {
+          limit: 1,
+          offset: 0,
+          ...(dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : {}),
+        },
       });
       return parseCustomerDirectoryCountPayload(res.data);
     },
@@ -550,6 +580,7 @@ export function useRoleHomeData(variant: StaffHomeVariant, enabled = true) {
 
   return {
     ...baseDashboard,
+    dataScope,
     activeSessionAllowed,
     activeSession: activeSessionQuery.data ?? null,
     isLoadingActiveSession: activeSessionAllowed && activeSessionQuery.isLoading,

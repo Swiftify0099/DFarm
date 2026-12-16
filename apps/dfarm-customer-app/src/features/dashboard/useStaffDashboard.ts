@@ -2,10 +2,11 @@ import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../services/api-client';
 import { useAuth } from '../auth/useAuth';
+import { resolveStaffDataScope } from '../auth/unified/dataScope';
 import {
   canAccessDashboardMetrics,
   canAccessStaffModule,
-  canReadShiftSessions,
+  canReadOrgShiftSessionsList,
   hasEffectivePermission,
 } from '../auth/unified/permissions';
 import { canAccessRouteGroup } from '../auth/unified/routeGuard';
@@ -430,18 +431,23 @@ export function useStaffDashboard(enabled = true, options?: UseStaffDashboardOpt
     enabled && session?.token && canAccessRouteGroup(session, '(staff)')
   );
 
+  const dataScope = resolveStaffDataScope(session);
   const allowMetricsFetch = options?.fetchMetrics ?? true;
   const allowSessionsFetch = options?.fetchSessions ?? true;
-  const metricsAllowed = isStaffSession && canAccessDashboardMetrics(permissions);
-  const sessionsAllowed = isStaffSession && canReadShiftSessions(permissions);
+  // Both org-wide endpoints require explicit verified organization-wide scope plus permissions;
+  // center-scoped staff never query unscoped organization metrics or full org session lists.
+  const metricsAllowed =
+    isStaffSession && dataScope.isOrganizationWide && canAccessDashboardMetrics(permissions);
+  const sessionsAllowed =
+    isStaffSession && dataScope.isOrganizationWide && canReadOrgShiftSessionsList(permissions);
   const shouldFetchMetrics = metricsAllowed && allowMetricsFetch;
   const shouldFetchSessions = sessionsAllowed && allowSessionsFetch;
 
   const metricsQuery = useQuery<StaffDashboardMetrics>({
-    queryKey: ['staff-dashboard', 'metrics', session?.dairyId, session?.centerId],
+    queryKey: ['staff-dashboard', 'metrics', session?.dairyId, dataScope.verifiedCenterId],
     queryFn: async () => {
       const res = await apiClient.get('/dashboard/metrics', {
-        params: session?.centerId ? { centerId: session.centerId } : undefined,
+        params: dataScope.verifiedCenterId ? { centerId: dataScope.verifiedCenterId } : undefined,
       });
       return parseDashboardMetricsPayload(res.data);
     },
@@ -450,7 +456,7 @@ export function useStaffDashboard(enabled = true, options?: UseStaffDashboardOpt
   });
 
   const sessionsQuery = useQuery<StaffShiftSessionSummary[]>({
-    queryKey: ['staff-dashboard', 'sessions', session?.dairyId, session?.centerId],
+    queryKey: ['staff-dashboard', 'sessions', session?.dairyId, dataScope.verifiedCenterId],
     queryFn: async () => {
       const res = await apiClient.get('/collections/sessions');
       return parseShiftSessionsPayload(res.data);
@@ -477,6 +483,7 @@ export function useStaffDashboard(enabled = true, options?: UseStaffDashboardOpt
   });
 
   return {
+    dataScope,
     metrics: metricsQuery.data ?? null,
     sessions: sessionsQuery.data ?? [],
     upcomingActivities,

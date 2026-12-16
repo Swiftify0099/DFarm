@@ -83,7 +83,12 @@ export function hasConsistentActorAndRole(
  */
 export function decodeJwtIdentityClaimsUnsafe(
   token: string | null | undefined
-): { actorType: CanonicalActorType | 'INVALID' | null; role: string | null } | null {
+): {
+  actorType: CanonicalActorType | 'INVALID' | null;
+  role: string | null;
+  centerId: string | null;
+  organizationId: string | null;
+} | null {
   try {
     if (!token || typeof token !== 'string') return null;
     const parts = token.trim().split('.');
@@ -100,9 +105,17 @@ export function decodeJwtIdentityClaimsUnsafe(
     }
     const payload = JSON.parse(jsonStr);
     if (!payload || typeof payload !== 'object') return null;
+    const rawCenter = typeof payload.centerId === 'string' && payload.centerId.trim()
+      ? payload.centerId.trim()
+      : null;
+    const rawOrg = typeof payload.organizationId === 'string' && payload.organizationId.trim()
+      ? payload.organizationId.trim()
+      : null;
     return {
       actorType: normalizeActorType(payload.actorType),
       role: normalizeRoleKey(payload.role) || null,
+      centerId: rawCenter,
+      organizationId: rawOrg,
     };
   } catch {
     return null;
