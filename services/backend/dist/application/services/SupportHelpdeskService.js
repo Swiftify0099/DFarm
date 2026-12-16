@@ -3,7 +3,10 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { checkEffectivePermission } from './PermissionService.js';
 import { buildSqlInClause, isValidUuid, parseRequestedCenterParam, verifyCenterBelongsToOrg, } from '../../presentation/middleware/centerScope.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
+import { AppError, BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
+import { DomainError } from '../../domain/errors/index.js';
+import { sanitizePostgresLogMessage } from '../../shared/errors/postgres-error.js';
+import { logger } from '../../shared/logger/index.js';
 import { SupportAttachmentStorage } from './SupportAttachmentStorage.js';
 const DEFAULT_SLA_MINUTES = {
     LOW: { response: 480, resolution: 2880, escalation: 1440, warningPct: 80 },
@@ -253,23 +256,42 @@ export class SupportHelpdeskService {
     async resolveStaffScopeInTx(tx, organizationId, actor) {
         this.rejectPlatformActor(actor);
         const rawActorRole = String(actor.role || '').trim().toUpperCase();
-        if (actor.actorType !== 'STAFF' ||
+        if (!actor ||
+            actor.actorType !== 'STAFF' ||
+            !actor.userId ||
+            !String(actor.userId).trim() ||
             rawActorRole === 'FARMER_CUSTOMER' ||
             rawActorRole === 'GUEST_FARMER') {
             throw new ForbiddenError('Staff actor context is required for helpdesk staff operations.');
         }
-        const uRes = await tx.query(`SELECT id, organization_id, full_name, role, user_role, status
-       FROM users
-       WHERE id = $1 LIMIT 1;`, [actor.userId]);
+        let uResRows = [];
+        try {
+            const uRes = await tx.query(`SELECT id, organization_id, full_name, role, user_role, status
+         FROM users
+         WHERE id = $1 LIMIT 1;`, [actor.userId]);
+            uResRows = uRes.rows;
+        }
+        catch (err) {
+            if (err instanceof AppError || err instanceof DomainError) {
+                throw err;
+            }
+            logger.error({
+                organizationId,
+                userId: actor.userId,
+                err: sanitizePostgresLogMessage(err),
+            }, '[SupportHelpdeskService] Authoritative staff identity verification failed (failing closed)');
+            throw new AppError('Unable to verify staff identity.', 503, 'STAFF_VERIFICATION_FAILED');
+        }
         let effectiveRole = String(actor.role || 'STAFF').trim().toUpperCase();
         let fullName = actor.fullName || 'Dairy Staff';
-        if (uRes.rows.length > 0) {
-            const u = uRes.rows[0];
+        if (uResRows.length > 0) {
+            const u = uResRows[0];
             effectiveRole = String(u.user_role || u.role || effectiveRole).trim().toUpperCase();
             if (PLATFORM_ROLES.has(effectiveRole)) {
                 throw new ForbiddenError('Platform roles cannot access dairy-internal helpdesk endpoints.');
             }
-            if (u.organization_id && u.organization_id !== organizationId) {
+            if (!u.organization_id ||
+                String(u.organization_id).toLowerCase() !== organizationId.toLowerCase()) {
                 throw new ForbiddenError('Cross-tenant staff actor blocked.');
             }
             if (String(u.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
@@ -277,28 +299,47 @@ export class SupportHelpdeskService {
             }
             fullName = u.full_name || fullName;
         }
+        // Authoritative database center-assignment query:
+        // - Uses INNER JOIN so orphaned/deleted centers are never treated as valid.
+        // - Enforces active center status and requested organization ownership.
+        // - Fails closed on database/schema errors without unvalidated SQL or JWT fallbacks.
         let cResRows = [];
         try {
             const cRes = await tx.query(`SELECT uca.center_id
          FROM user_center_assignments uca
-         LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+         INNER JOIN dairy_centers dc ON dc.id = uca.center_id
          WHERE uca.user_id = $1
-           AND (dc.id IS NULL OR UPPER(COALESCE(dc.status, 'ACTIVE')) = 'ACTIVE');`, [actor.userId]);
+           AND dc.organization_id = $2
+           AND UPPER(COALESCE(dc.status, '')) = 'ACTIVE';`, [actor.userId, organizationId]);
             cResRows = cRes.rows;
         }
-        catch {
-            const cResFallback = await tx.query(`SELECT center_id FROM user_center_assignments WHERE user_id = $1;`, [actor.userId]);
-            cResRows = cResFallback.rows;
+        catch (err) {
+            if (err instanceof AppError || err instanceof DomainError) {
+                throw err;
+            }
+            logger.error({
+                organizationId,
+                userId: actor.userId,
+                err: sanitizePostgresLogMessage(err),
+            }, '[SupportHelpdeskService] Authoritative center-assignment verification failed (failing closed)');
+            throw new AppError('Unable to verify collection-center assignment.', 503, 'CENTER_ASSIGNMENT_VERIFICATION_FAILED');
         }
-        const assignedSet = new Set(cResRows.map((r) => String(r.center_id)));
-        if (assignedSet.size === 0 && Array.isArray(actor.centerIds)) {
-            for (const c of actor.centerIds) {
-                if (typeof c === 'string' && c.trim()) {
-                    assignedSet.add(c.trim());
+        // Never populate assignedSet from actor.centerIds or actor.centerId.
+        const assignedSet = new Set();
+        for (const r of cResRows) {
+            if (r.center_id !== null && r.center_id !== undefined) {
+                const cid = String(r.center_id).trim();
+                if (cid) {
+                    assignedSet.add(cid);
                 }
             }
         }
         const sessionCenterPin = typeof actor.centerId === 'string' && actor.centerId.trim() ? actor.centerId.trim() : null;
+        const claimedCenterIds = Array.isArray(actor.centerIds)
+            ? actor.centerIds
+                .filter((c) => typeof c === 'string' && c.trim().length > 0)
+                .map((c) => c.trim())
+            : [];
         const isAlwaysOrgWide = ALWAYS_DAIRY_WIDE_ROLES.has(effectiveRole);
         if (!isAlwaysOrgWide && sessionCenterPin) {
             const matchesAssigned = Array.from(assignedSet).some((c) => c.toLowerCase() === sessionCenterPin.toLowerCase());
@@ -306,8 +347,13 @@ export class SupportHelpdeskService {
                 throw new ForbiddenError('Your collection-center assignment has been revoked or does not match the active center context.');
             }
         }
-        const hasCenterPin = assignedSet.size > 0 || Boolean(sessionCenterPin);
+        // Claimed pins (session centerId / JWT centerIds) can restrict a conditional org-wide role
+        // from being treated as unpinned, but can never grant access to any center.
+        const hasCenterPin = assignedSet.size > 0 || Boolean(sessionCenterPin) || claimedCenterIds.length > 0;
         const isDairyWide = isAlwaysOrgWide || (UNPINNED_DAIRY_WIDE_ROLES.has(effectiveRole) && !hasCenterPin);
+        if (!isDairyWide && assignedSet.size === 0) {
+            throw new ForbiddenError('No active collection-center assignment found for this staff account.', 'CENTER_ASSIGNMENT_REQUIRED');
+        }
         return {
             userId: actor.userId,
             fullName,
