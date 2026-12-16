@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
   SupportKbCreateSchema,
@@ -30,6 +31,7 @@ function buildSupportActor(req: Request): SupportActorContext {
     fullName: req.user?.fullName,
     centerId: req.user?.centerId,
     centerIds: req.user?.centerIds,
+    permissions: req.user?.permissions,
   };
 }
 
@@ -156,7 +158,7 @@ router.put(
 router.post(
   '/sla/evaluate',
   authenticate,
-  authorizePermission('helpdesk:manage', 'reports:dairy_read'),
+  authorizePermission('helpdesk:manage'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
@@ -165,11 +167,31 @@ router.post(
       }
       const organizationId = resolveSupportOrgId(req, res);
       if (!organizationId) return;
+
+      const requestedCenterId =
+        (typeof req.body?.centerId === 'string' ? req.body.centerId : undefined) ||
+        (req.query['centerId'] as string | undefined);
+      const requestedAll =
+        String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+
+      const evalScope = await resolveStaffCenterScope(req, {
+        requestedCenterId,
+        requestedAll,
+        organizationId,
+        requireOrganizationWide: true,
+        requiredOrgPermissions: ['helpdesk:manage'],
+        allowSuperAdmin: false,
+      });
+
       const nowMs =
         typeof req.body?.nowIso === 'string' && !Number.isNaN(Date.parse(req.body.nowIso))
           ? Date.parse(req.body.nowIso)
           : undefined;
-      const outcome = await supportHelpdeskService.evaluateSlaBreaches(organizationId, nowMs);
+      const outcome = await supportHelpdeskService.evaluateSlaBreaches(organizationId, nowMs, {
+        actor: buildSupportActor(req),
+        centerId: evalScope.requestedCenterId ?? undefined,
+      });
       res.json({ success: true, data: outcome });
     } catch (err) {
       next(err);
@@ -185,10 +207,28 @@ const slaReportHandler = async (req: Request, res: Response, next: NextFunction)
     }
     const organizationId = resolveSupportOrgId(req, res);
     if (!organizationId) return;
+
+    const analyticsPermissions = ['helpdesk:manage', 'reports:dairy_read'] as const;
+    const requestedCenterId = req.query['centerId'] as string | undefined;
+    const requestedAll =
+      String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+      String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+
+    const centerScope = await resolveStaffCenterScope(req, {
+      requestedCenterId,
+      requestedAll,
+      organizationId,
+      requiredOrgPermissions: analyticsPermissions,
+      requiredCenterPermissions: analyticsPermissions,
+      allowSuperAdmin: false,
+    });
+
     const data = await supportHelpdeskService.getAnalytics(organizationId, {
-      centerId: req.query['centerId'] as string | undefined,
+      centerId: centerScope.requestedCenterId ?? undefined,
+      requestedAll,
       fromDate: req.query['fromDate'] as string | undefined,
       toDate: req.query['toDate'] as string | undefined,
+      actor: buildSupportActor(req),
     });
     res.json({ success: true, data });
   } catch (err) {

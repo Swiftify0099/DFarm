@@ -15,6 +15,13 @@ import type {
 } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { checkEffectivePermission } from './PermissionService.js';
+import {
+  buildSqlInClause,
+  isValidUuid,
+  parseRequestedCenterParam,
+  verifyCenterBelongsToOrg,
+} from '../../presentation/middleware/centerScope.js';
 import {
   BadRequestError,
   ConflictError,
@@ -31,6 +38,7 @@ export interface SupportActorContext {
   fullName?: string;
   centerId?: string | null;
   centerIds?: string[] | null;
+  permissions?: readonly string[] | null;
 }
 
 const DEFAULT_SLA_MINUTES: Record<
@@ -86,7 +94,8 @@ const BUILTIN_FAQ_ARTICLES = [
   },
 ];
 
-const DAIRY_WIDE_ROLES = new Set(['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN']);
+const ALWAYS_DAIRY_WIDE_ROLES = new Set(['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER']);
+const UNPINNED_DAIRY_WIDE_ROLES = new Set(['DAIRY_ADMIN']);
 const PLATFORM_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
 
 const ALLOWED_STATUS_TRANSITIONS: Record<string, Set<string>> = {
@@ -306,6 +315,14 @@ export class SupportHelpdeskService {
     allowedCenterIds: string[];
   }> {
     this.rejectPlatformActor(actor);
+    const rawActorRole = String(actor.role || '').trim().toUpperCase();
+    if (
+      actor.actorType !== 'STAFF' ||
+      rawActorRole === 'FARMER_CUSTOMER' ||
+      rawActorRole === 'GUEST_FARMER'
+    ) {
+      throw new ForbiddenError('Staff actor context is required for helpdesk staff operations.');
+    }
 
     const uRes = await tx.query(
       `SELECT id, organization_id, full_name, role, user_role, status
@@ -332,16 +349,52 @@ export class SupportHelpdeskService {
       fullName = u.full_name || fullName;
     }
 
-    const isDairyWide = DAIRY_WIDE_ROLES.has(effectiveRole);
-    const cRes = await tx.query<{ center_id: string }>(
-      `SELECT center_id FROM user_center_assignments WHERE user_id = $1;`,
-      [actor.userId]
-    );
-    const assignedSet = new Set<string>(cRes.rows.map((r) => String(r.center_id)));
-    if (assignedSet.size === 0) {
-      for (const c of actor.centerIds || []) assignedSet.add(String(c));
-      if (actor.centerId) assignedSet.add(String(actor.centerId));
+    let cResRows: Array<{ center_id: string }> = [];
+    try {
+      const cRes = await tx.query<{ center_id: string }>(
+        `SELECT uca.center_id
+         FROM user_center_assignments uca
+         LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+         WHERE uca.user_id = $1
+           AND (dc.id IS NULL OR UPPER(COALESCE(dc.status, 'ACTIVE')) = 'ACTIVE');`,
+        [actor.userId]
+      );
+      cResRows = cRes.rows;
+    } catch {
+      const cResFallback = await tx.query<{ center_id: string }>(
+        `SELECT center_id FROM user_center_assignments WHERE user_id = $1;`,
+        [actor.userId]
+      );
+      cResRows = cResFallback.rows;
     }
+
+    const assignedSet = new Set<string>(cResRows.map((r) => String(r.center_id)));
+    if (assignedSet.size === 0 && Array.isArray(actor.centerIds)) {
+      for (const c of actor.centerIds) {
+        if (typeof c === 'string' && c.trim()) {
+          assignedSet.add(c.trim());
+        }
+      }
+    }
+
+    const sessionCenterPin =
+      typeof actor.centerId === 'string' && actor.centerId.trim() ? actor.centerId.trim() : null;
+    const isAlwaysOrgWide = ALWAYS_DAIRY_WIDE_ROLES.has(effectiveRole);
+
+    if (!isAlwaysOrgWide && sessionCenterPin) {
+      const matchesAssigned = Array.from(assignedSet).some(
+        (c) => c.toLowerCase() === sessionCenterPin.toLowerCase()
+      );
+      if (!matchesAssigned) {
+        throw new ForbiddenError(
+          'Your collection-center assignment has been revoked or does not match the active center context.'
+        );
+      }
+    }
+
+    const hasCenterPin = assignedSet.size > 0 || Boolean(sessionCenterPin);
+    const isDairyWide =
+      isAlwaysOrgWide || (UNPINNED_DAIRY_WIDE_ROLES.has(effectiveRole) && !hasCenterPin);
 
     return {
       userId: actor.userId,
@@ -1336,13 +1389,18 @@ export class SupportHelpdeskService {
           if (String(assignee.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
             throw new BadRequestError('Cannot assign ticket to an inactive staff member.');
           }
-          // Non-dairy-wide roles cannot reassign across centers if ticket has centerId
-          if (cur.center_id && !DAIRY_WIDE_ROLES.has(assigneeRole)) {
-            const assignCenterCheck = await tx.query(
-              `SELECT center_id FROM user_center_assignments WHERE user_id = $1 AND center_id = $2 LIMIT 1;`,
-              [assignee.id, cur.center_id]
+          // Non-owner roles pinned to centers cannot receive assignments outside their assigned center
+          if (cur.center_id && !ALWAYS_DAIRY_WIDE_ROLES.has(assigneeRole)) {
+            const allAssigns = await tx.query<{ center_id: string }>(
+              `SELECT center_id FROM user_center_assignments WHERE user_id = $1;`,
+              [assignee.id]
             );
-            if (assignCenterCheck.rows.length === 0) {
+            const canCrossCenter =
+              UNPINNED_DAIRY_WIDE_ROLES.has(assigneeRole) && allAssigns.rows.length === 0;
+            const assignedToTicketCenter = allAssigns.rows.some(
+              (r) => String(r.center_id).toLowerCase() === String(cur.center_id).toLowerCase()
+            );
+            if (!canCrossCenter && !assignedToTicketCenter) {
               throw new ForbiddenError('Target assignee is not assigned to the ticket collection center.');
             }
           }
@@ -1380,7 +1438,12 @@ export class SupportHelpdeskService {
       let escReason = cur.escalation_reason;
 
       const wantsPlatformEscalation = patch.escalationTarget === 'PLATFORM';
-      if (wantsPlatformEscalation && !DAIRY_WIDE_ROLES.has(staffScope.effectiveRole) && staffScope.effectiveRole !== 'CENTER_MANAGER') {
+      if (
+        wantsPlatformEscalation &&
+        !ALWAYS_DAIRY_WIDE_ROLES.has(staffScope.effectiveRole) &&
+        !UNPINNED_DAIRY_WIDE_ROLES.has(staffScope.effectiveRole) &&
+        staffScope.effectiveRole !== 'CENTER_MANAGER'
+      ) {
         throw new ForbiddenError('Only Dairy Owner, Admin, or Center Manager can escalate tickets to Platform Support.');
       }
 
@@ -2163,7 +2226,14 @@ export class SupportHelpdeskService {
     return ins.rows.length > 0;
   }
 
-  public async evaluateSlaBreaches(organizationId: string, nowOverrideMs?: number) {
+  public async evaluateSlaBreaches(
+    organizationId: string,
+    nowOverrideMs?: number,
+    options?: {
+      actor?: SupportActorContext;
+      centerId?: string;
+    }
+  ) {
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
     const nowMs = nowOverrideMs ?? Date.now();
     const slas = await this.getSlaConfigs(organizationId);
@@ -2173,13 +2243,53 @@ export class SupportHelpdeskService {
     let breachesRecorded = 0;
 
     await db.withTransaction(async (tx) => {
+      const ticketParams: unknown[] = [organizationId];
+      let centerClause = '';
+
+      if (options?.actor) {
+        const staffScope = await this.resolveStaffScopeInTx(tx, organizationId, options.actor);
+        const canEvaluate = checkEffectivePermission(
+          staffScope.effectiveRole,
+          options.actor.permissions ?? undefined,
+          'helpdesk:manage'
+        );
+        if (!canEvaluate) {
+          throw new ForbiddenError('Manual SLA evaluation requires helpdesk:manage permission.');
+        }
+        if (!staffScope.isDairyWide) {
+          throw new ForbiddenError(
+            'Organization-wide authorization is required for manual SLA breach evaluation.'
+          );
+        }
+        if (options.centerId) {
+          const parsedCenter = parseRequestedCenterParam(options.centerId, false);
+          if (parsedCenter.requestedCenterId) {
+            if (!isValidUuid(parsedCenter.requestedCenterId)) {
+              throw new BadRequestError('Invalid centerId parameter format.');
+            }
+            const belongs = await verifyCenterBelongsToOrg(
+              parsedCenter.requestedCenterId,
+              organizationId,
+              tx as any
+            );
+            if (!belongs) {
+              throw new ForbiddenError(
+                'Requested collection center does not belong to your dairy organization or is inactive.'
+              );
+            }
+            ticketParams.push(parsedCenter.requestedCenterId);
+            centerClause = ` AND center_id = $${ticketParams.length}`;
+          }
+        }
+      }
+
       const openTickets = await tx.query(
         `SELECT * FROM dairy_support_tickets
-         WHERE organization_id = $1
+         WHERE organization_id = $1${centerClause}
            AND status NOT IN ('RESOLVED', 'CLOSED', 'REJECTED', 'WAITING_FOR_CUSTOMER', 'AWAITING_CUSTOMER')
            AND sla_paused_at IS NULL
          FOR UPDATE;`,
-        [organizationId]
+        ticketParams
       );
 
       for (const t of openTickets.rows) {
@@ -2453,22 +2563,95 @@ export class SupportHelpdeskService {
     return res.rows[0];
   }
 
+  /**
+   * Read-only Support SLA analytics query.
+   * Never performs SLA breach writes, ticket mutations, history inserts, or notification dispatches.
+   * Always enforces server-side actor and center scope via resolveStaffScopeInTx.
+   */
   public async getAnalytics(
     organizationId: string,
-    filters?: { centerId?: string; fromDate?: string; toDate?: string }
+    filters?: {
+      centerId?: string;
+      requestedAll?: boolean;
+      fromDate?: string;
+      toDate?: string;
+      actor?: SupportActorContext;
+    }
   ): Promise<SupportSlaReportDTO & { byStatus: Record<string, number> }> {
+    if (!filters?.actor) {
+      throw new ForbiddenError(
+        'Authenticated staff actor context is required for support analytics.'
+      );
+    }
+
     const db = await tenantDbManager.getStrictTenantDb(organizationId);
 
-    // Evaluate pending breaches quietly so analytics reflects live SLA status
-    try {
-      await this.evaluateSlaBreaches(organizationId);
-    } catch {}
+    const staffScope = await db.withTransaction(async (tx) =>
+      this.resolveStaffScopeInTx(tx, organizationId, filters.actor!)
+    );
+
+    const perms = filters.actor.permissions ?? undefined;
+    const hasAnalyticsPermission =
+      checkEffectivePermission(staffScope.effectiveRole, perms, 'helpdesk:manage') ||
+      checkEffectivePermission(staffScope.effectiveRole, perms, 'reports:dairy_read');
+    if (!hasAnalyticsPermission) {
+      throw new ForbiddenError(
+        'Missing required server-issued permission for support SLA analytics.'
+      );
+    }
+
+    const { requestedAll, requestedCenterId } = parseRequestedCenterParam(
+      filters.centerId,
+      Boolean(filters.requestedAll)
+    );
+
+    if (requestedAll && !staffScope.isDairyWide) {
+      throw new ForbiddenError(
+        'Center-scoped staff cannot request organization-wide support analytics.'
+      );
+    }
+
+    let scopedCenterIds: string[] | null = null;
+    if (!staffScope.isDairyWide) {
+      if (staffScope.allowedCenterIds.length === 0) {
+        throw new ForbiddenError(
+          'No active collection-center assignment found for support analytics.'
+        );
+      }
+      if (requestedCenterId) {
+        if (!isValidUuid(requestedCenterId)) {
+          throw new BadRequestError('Invalid centerId parameter format.');
+        }
+        const matchedCenter = staffScope.allowedCenterIds.find(
+          (id) => id.toLowerCase() === requestedCenterId.toLowerCase()
+        );
+        if (!matchedCenter) {
+          throw new ForbiddenError(
+            'Access denied: requested collection center is outside your assignment.'
+          );
+        }
+        scopedCenterIds = [matchedCenter];
+      } else {
+        scopedCenterIds = [...staffScope.allowedCenterIds];
+      }
+    } else if (requestedCenterId) {
+      if (!isValidUuid(requestedCenterId)) {
+        throw new BadRequestError('Invalid centerId parameter format.');
+      }
+      const belongs = await verifyCenterBelongsToOrg(requestedCenterId, organizationId, db);
+      if (!belongs) {
+        throw new ForbiddenError(
+          'Requested collection center does not belong to your dairy organization or is inactive.'
+        );
+      }
+      scopedCenterIds = [requestedCenterId];
+    }
 
     const params: any[] = [organizationId];
     const conds: string[] = ['t.organization_id = $1'];
-    if (filters?.centerId && filters.centerId !== 'ALL') {
-      params.push(filters.centerId);
-      conds.push(`t.center_id = $${params.length}`);
+    if (scopedCenterIds !== null) {
+      conds.push('t.center_id IS NOT NULL');
+      conds.push(buildSqlInClause('t.center_id::text', scopedCenterIds, params));
     }
     if (filters?.fromDate) {
       params.push(filters.fromDate);
@@ -2560,13 +2743,20 @@ export class SupportHelpdeskService {
       centerMap.set(ctrKey, ctrCur);
     }
 
+    const breachParams: any[] = [organizationId];
+    const breachConds: string[] = ['b.organization_id = $1', 't.organization_id = $1'];
+    if (scopedCenterIds !== null) {
+      breachConds.push('t.center_id IS NOT NULL');
+      breachConds.push(buildSqlInClause('t.center_id::text', scopedCenterIds, breachParams));
+    }
+
     const breachRes = await db.query(
       `SELECT b.*, t.ticket_number
        FROM dairy_support_sla_breach_events b
        JOIN dairy_support_tickets t ON t.id = b.ticket_id
-       WHERE b.organization_id = $1
+       WHERE ${breachConds.join(' AND ')}
        ORDER BY b.detected_at DESC LIMIT 25;`,
-      [organizationId]
+      breachParams
     );
 
     return {

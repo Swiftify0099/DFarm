@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { SupportKbCreateSchema, SupportSlaUpdateSchema, SupportTicketAttachmentUploadSchema, SupportTicketCloseSchema, SupportTicketCreateSchema, SupportTicketReopenSchema, SupportTicketReplySchema, SupportTicketWorkflowSchema, } from '@dfarm/shared-validation';
 import { supportHelpdeskService } from '../../application/services/SupportHelpdeskService.js';
@@ -17,6 +18,7 @@ function buildSupportActor(req) {
         fullName: req.user?.fullName,
         centerId: req.user?.centerId,
         centerIds: req.user?.centerIds,
+        permissions: req.user?.permissions,
     };
 }
 function resolveSupportOrgId(req, res) {
@@ -116,7 +118,7 @@ router.put('/sla', authenticate, authorizePermission('helpdesk:manage', 'setting
         next(err);
     }
 });
-router.post('/sla/evaluate', authenticate, authorizePermission('helpdesk:manage', 'reports:dairy_read'), async (req, res, next) => {
+router.post('/sla/evaluate', authenticate, authorizePermission('helpdesk:manage'), async (req, res, next) => {
     try {
         if (req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER') {
             res.status(403).json({ success: false, error: 'SLA evaluation is restricted to dairy staff.' });
@@ -125,10 +127,25 @@ router.post('/sla/evaluate', authenticate, authorizePermission('helpdesk:manage'
         const organizationId = resolveSupportOrgId(req, res);
         if (!organizationId)
             return;
+        const requestedCenterId = (typeof req.body?.centerId === 'string' ? req.body.centerId : undefined) ||
+            req.query['centerId'];
+        const requestedAll = String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+        const evalScope = await resolveStaffCenterScope(req, {
+            requestedCenterId,
+            requestedAll,
+            organizationId,
+            requireOrganizationWide: true,
+            requiredOrgPermissions: ['helpdesk:manage'],
+            allowSuperAdmin: false,
+        });
         const nowMs = typeof req.body?.nowIso === 'string' && !Number.isNaN(Date.parse(req.body.nowIso))
             ? Date.parse(req.body.nowIso)
             : undefined;
-        const outcome = await supportHelpdeskService.evaluateSlaBreaches(organizationId, nowMs);
+        const outcome = await supportHelpdeskService.evaluateSlaBreaches(organizationId, nowMs, {
+            actor: buildSupportActor(req),
+            centerId: evalScope.requestedCenterId ?? undefined,
+        });
         res.json({ success: true, data: outcome });
     }
     catch (err) {
@@ -144,10 +161,24 @@ const slaReportHandler = async (req, res, next) => {
         const organizationId = resolveSupportOrgId(req, res);
         if (!organizationId)
             return;
+        const analyticsPermissions = ['helpdesk:manage', 'reports:dairy_read'];
+        const requestedCenterId = req.query['centerId'];
+        const requestedAll = String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+        const centerScope = await resolveStaffCenterScope(req, {
+            requestedCenterId,
+            requestedAll,
+            organizationId,
+            requiredOrgPermissions: analyticsPermissions,
+            requiredCenterPermissions: analyticsPermissions,
+            allowSuperAdmin: false,
+        });
         const data = await supportHelpdeskService.getAnalytics(organizationId, {
-            centerId: req.query['centerId'],
+            centerId: centerScope.requestedCenterId ?? undefined,
+            requestedAll,
             fromDate: req.query['fromDate'],
             toDate: req.query['toDate'],
+            actor: buildSupportActor(req),
         });
         res.json({ success: true, data });
     }

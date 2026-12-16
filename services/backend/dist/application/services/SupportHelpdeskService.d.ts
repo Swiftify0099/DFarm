@@ -7,6 +7,7 @@ export interface SupportActorContext {
     fullName?: string;
     centerId?: string | null;
     centerIds?: string[] | null;
+    permissions?: readonly string[] | null;
 }
 export declare function normalizeTicketStatus(status?: string | null): string;
 export declare class SupportHelpdeskService {
@@ -153,7 +154,10 @@ export declare class SupportHelpdeskService {
         expiresAt: string;
     }>;
     private insertSlaBreachEventIfNewInTx;
-    evaluateSlaBreaches(organizationId: string, nowOverrideMs?: number): Promise<{
+    evaluateSlaBreaches(organizationId: string, nowOverrideMs?: number, options?: {
+        actor?: SupportActorContext;
+        centerId?: string;
+    }): Promise<{
         warningsRecorded: number;
         breachesRecorded: number;
     }>;
@@ -191,10 +195,17 @@ export declare class SupportHelpdeskService {
         bodyMr?: string | null;
         tags?: string[];
     }): Promise<any>;
+    /**
+     * Read-only Support SLA analytics query.
+     * Never performs SLA breach writes, ticket mutations, history inserts, or notification dispatches.
+     * Always enforces server-side actor and center scope via resolveStaffScopeInTx.
+     */
     getAnalytics(organizationId: string, filters?: {
         centerId?: string;
+        requestedAll?: boolean;
         fromDate?: string;
         toDate?: string;
+        actor?: SupportActorContext;
     }): Promise<SupportSlaReportDTO & {
         byStatus: Record<string, number>;
     }>;
