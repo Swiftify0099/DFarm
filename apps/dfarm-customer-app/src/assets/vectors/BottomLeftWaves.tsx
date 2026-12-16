@@ -26,23 +26,23 @@ export const BottomLeftWaves: React.FC<BottomLeftWavesProps> = ({
       {...props}
     >
       <Defs>
-        {/* Deep background wave — rich orange at bottom */}
+        {/* Deep background wave — Forest to Sage */}
         <LinearGradient id="wgBack" x1="0" y1="90" x2="100" y2="0" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#F57200" stopOpacity={0.9} />
-          <Stop offset="55%" stopColor="#FFB27A" stopOpacity={0.55} />
-          <Stop offset="100%" stopColor="#FFD6B0" stopOpacity={0.08} />
+          <Stop offset="0%" stopColor="#173F33" stopOpacity={0.85} />
+          <Stop offset="55%" stopColor="#4F8D6A" stopOpacity={0.48} />
+          <Stop offset="100%" stopColor="#DDE9DC" stopOpacity={0.08} />
         </LinearGradient>
-        {/* Mid wave — warm amber */}
+        {/* Mid wave — Evergreen to soft Sage */}
         <LinearGradient id="wgMid" x1="0" y1="90" x2="85" y2="10" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#FF8C00" stopOpacity={0.85} />
-          <Stop offset="60%" stopColor="#FFBE82" stopOpacity={0.4} />
-          <Stop offset="100%" stopColor="#FFE0B8" stopOpacity={0.05} />
+          <Stop offset="0%" stopColor="#245844" stopOpacity={0.78} />
+          <Stop offset="60%" stopColor="#77AF8E" stopOpacity={0.36} />
+          <Stop offset="100%" stopColor="#EEF3EA" stopOpacity={0.05} />
         </LinearGradient>
-        {/* Front wave — peach highlight */}
+        {/* Front wave — Sage highlight */}
         <LinearGradient id="wgFront" x1="0" y1="90" x2="70" y2="20" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#FF6600" stopOpacity={0.75} />
-          <Stop offset="50%" stopColor="#FFA060" stopOpacity={0.45} />
-          <Stop offset="100%" stopColor="#FFD0A0" stopOpacity={0.0} />
+          <Stop offset="0%" stopColor="#326D52" stopOpacity={0.68} />
+          <Stop offset="50%" stopColor="#94C5A8" stopOpacity={0.38} />
+          <Stop offset="100%" stopColor="#EEF3EA" stopOpacity={0.0} />
         </LinearGradient>
       </Defs>
 

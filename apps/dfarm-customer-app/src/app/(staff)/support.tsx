@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -14,14 +15,18 @@ import {
   ClayInput,
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
+import { canAccessStaffModule } from '../../features/auth/unified/permissions';
+import { StaffAccessDeniedView } from '../../components/StaffShellViews';
 import {
   customerOperationsService,
   type CustomerSupportTicket,
 } from '../../services/operations.service';
 
 export default function StaffSupportInboxScreen() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { session } = useAuth();
+  const hasSupportPermission = canAccessStaffModule(session?.permissions, 'support');
   const [quickFilter, setQuickFilter] = useState<'ALL' | 'MINE' | 'UNASSIGNED' | 'ESCALATED'>('ALL');
   const [selected, setSelected] = useState<CustomerSupportTicket | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -37,19 +42,19 @@ export default function StaffSupportInboxScreen() {
         unassigned: quickFilter === 'UNASSIGNED',
         escalated: quickFilter === 'ESCALATED',
       }),
-    enabled: Boolean(session?.token),
+    enabled: Boolean(session?.token) && hasSupportPermission,
   });
 
   const analyticsQuery = useQuery({
     queryKey: ['staff-support-analytics', session?.dairyId],
     queryFn: () => customerOperationsService.getSupportAnalytics(),
-    enabled: Boolean(session?.token),
+    enabled: Boolean(session?.token) && hasSupportPermission,
   });
 
   const detailQuery = useQuery({
     queryKey: ['staff-support-detail', selected?.id],
     queryFn: () => customerOperationsService.getSupportTicketDetail(selected!.id),
-    enabled: Boolean(selected?.id),
+    enabled: Boolean(selected?.id) && hasSupportPermission,
   });
 
   const refresh = async () => {
@@ -88,12 +93,25 @@ export default function StaffSupportInboxScreen() {
   const analytics = analyticsQuery.data || {};
   const active = detailQuery.data?.ticket || selected;
 
+  if (!hasSupportPermission) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
+        <StaffAccessDeniedView
+          missingContext="helpdesk:read · helpdesk:create · helpdesk:manage"
+          onBackHome={() => router.replace('/(staff)' as any)}
+        />
+      </SafeAreaView>
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <ClayHeader
         title="Staff Support Inbox"
         subtitle={session?.centerName || session?.dairyName || 'Center Support Queue'}
-        rightElement={<ClayBadge label={`${analytics.openCount ?? tickets.length} Open`} variant="orange" />}
+        surface="paper"
+        onBack={() => router.replace('/(staff)' as any)}
+        rightElement={<ClayBadge label={`${analytics.openCount ?? tickets.length} Open`} variant="forest" />}
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -257,7 +275,7 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
     borderColor: DFARM_COLORS.border,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
   },
   chipActive: { backgroundColor: DFARM_COLORS.primaryOrange, borderColor: DFARM_COLORS.primaryOrange },
   chipText: { ...DFARM_TYPOGRAPHY.bodySm, fontSize: 11, fontWeight: '700', color: DFARM_COLORS.secondaryText },
@@ -265,5 +283,5 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   ticketCode: { ...DFARM_TYPOGRAPHY.bodySm, fontWeight: '800', color: DFARM_COLORS.primaryOrange },
   ticketSubject: { ...DFARM_TYPOGRAPHY.bodyMd, fontWeight: '700', color: DFARM_COLORS.primaryText },
-  errorText: { ...DFARM_TYPOGRAPHY.bodySm, color: '#D32F2F', fontWeight: '700' },
+  errorText: { ...DFARM_TYPOGRAPHY.bodySm, color: DFARM_COLORS.error, fontWeight: '700' },
 });

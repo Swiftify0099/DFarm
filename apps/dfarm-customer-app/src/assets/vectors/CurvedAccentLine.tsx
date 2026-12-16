@@ -26,11 +26,11 @@ export const CurvedAccentLine: React.FC<CurvedAccentLineProps> = ({
     >
       <Defs>
         <LinearGradient id="accentArcGrad" x1="0" y1="0" x2="160" y2="0" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#FF6A00" stopOpacity={0.0} />
-          <Stop offset="20%" stopColor="#FF6A00" stopOpacity={0.65} />
-          <Stop offset="50%" stopColor="#FF7A1A" stopOpacity={0.9} />
-          <Stop offset="80%" stopColor="#FFA040" stopOpacity={0.65} />
-          <Stop offset="100%" stopColor="#FFA040" stopOpacity={0.0} />
+          <Stop offset="0%" stopColor="#245844" stopOpacity={0.0} />
+          <Stop offset="20%" stopColor="#245844" stopOpacity={0.65} />
+          <Stop offset="50%" stopColor="#C6A66A" stopOpacity={0.95} />
+          <Stop offset="80%" stopColor="#245844" stopOpacity={0.65} />
+          <Stop offset="100%" stopColor="#245844" stopOpacity={0.0} />
         </LinearGradient>
       </Defs>
 

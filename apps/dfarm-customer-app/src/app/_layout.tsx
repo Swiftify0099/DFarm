@@ -1,10 +1,19 @@
 import React, { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import {
+  Stack,
+  useGlobalSearchParams,
+  usePathname,
+  useRouter,
+  useSegments,
+} from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as SplashScreen from 'expo-splash-screen';
 import { DFARM_COLORS } from '../design-system/theme';
+import { useAuth } from '../features/auth/useAuth';
+import { evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 
 // Prevent native splash screen from auto-hiding before React is ready
 SplashScreen.preventAutoHideAsync().catch(() => {
@@ -21,36 +30,88 @@ const queryClient = new QueryClient({
   },
 });
 
+function RouteAuthGate({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const segments = useSegments();
+  const pathname = usePathname();
+  const params = useGlobalSearchParams();
+  const { session, isLoadingSession } = useAuth();
+
+  const target = segments && segments.length > 0 ? segments : pathname;
+  const decision = evaluateRouteAccess(session, target, {
+    isLoadingSession,
+    params: params as Record<string, string | string[] | undefined>,
+  });
+
+  useEffect(() => {
+    if (!isLoadingSession && !decision.allowed && decision.redirectTo) {
+      router.replace(decision.redirectTo as any);
+    }
+  }, [isLoadingSession, decision.allowed, decision.redirectTo, router]);
+
+  const shouldConceal = decision.status === 'LOADING' || !decision.allowed;
+
+  return (
+    <View style={styles.rootContainer}>
+      {children}
+      {shouldConceal && (
+        <View style={styles.guardOverlay} pointerEvents="auto">
+          <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
+        </View>
+      )}
+    </View>
+  );
+}
+
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
         <StatusBar style="dark" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: DFARM_COLORS.primaryCream },
-            animation: 'slide_from_right',
-          }}
-        >
-          <Stack.Screen name="index" options={{ animation: 'fade' }} />
-          <Stack.Screen name="(auth)/unified-login" />
-          <Stack.Screen name="(auth)/unified-verify-otp" />
-          <Stack.Screen name="(auth)/account-context" />
-          <Stack.Screen name="(auth)/staff-dairy-select" />
-          <Stack.Screen name="(auth)/device-recovery" />
-          <Stack.Screen name="(auth)/staff-invite-activate" />
-          <Stack.Screen name="(auth)/login" />
-          <Stack.Screen name="(auth)/verify-otp" />
-          <Stack.Screen name="(auth)/select-dairy" />
-          <Stack.Screen name="(onboarding)/dairy-discovery" />
-          <Stack.Screen name="(onboarding)/register" />
-          <Stack.Screen name="(onboarding)/face-enroll" />
-          <Stack.Screen name="(onboarding)/pending-approval" />
-          <Stack.Screen name="(main)" />
-          <Stack.Screen name="(staff)" />
-        </Stack>
+        <RouteAuthGate>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: DFARM_COLORS.primaryCream },
+              animation: 'slide_from_right',
+            }}
+          >
+            <Stack.Screen name="index" options={{ animation: 'fade' }} />
+            <Stack.Screen name="(auth)/unified-login" />
+            <Stack.Screen name="(auth)/unified-verify-otp" />
+            <Stack.Screen name="(auth)/account-context" />
+            <Stack.Screen name="(auth)/staff-dairy-select" />
+            <Stack.Screen name="(auth)/device-recovery" />
+            <Stack.Screen name="(auth)/staff-invite-activate" />
+            <Stack.Screen name="(auth)/login" />
+            <Stack.Screen name="(auth)/verify-otp" />
+            <Stack.Screen name="(auth)/select-dairy" />
+            <Stack.Screen name="(onboarding)/dairy-discovery" />
+            <Stack.Screen name="(onboarding)/register" />
+            <Stack.Screen name="(onboarding)/face-enroll" />
+            <Stack.Screen name="(onboarding)/pending-approval" />
+            <Stack.Screen name="(main)" />
+            <Stack.Screen name="(staff)" />
+          </Stack>
+        </RouteAuthGate>
       </QueryClientProvider>
     </SafeAreaProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  rootContainer: {
+    flex: 1,
+  },
+  guardOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: DFARM_COLORS.ivory,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 999,
+  },
+});

@@ -9,7 +9,22 @@ module.exports = {
     '^.+\\.tsx?$': [
       'ts-jest',
       {
-        tsconfig: '<rootDir>/tsconfig.json',
+        tsconfig: {
+          target: 'es2020',
+          module: 'commonjs',
+          moduleResolution: 'node',
+          lib: ['esnext', 'dom'],
+          jsx: 'react-jsx',
+          allowJs: true,
+          strict: true,
+          esModuleInterop: true,
+          allowSyntheticDefaultImports: true,
+          skipLibCheck: true,
+          resolveJsonModule: true,
+          paths: {
+            '@/*': ['./src/*'],
+          },
+        },
         diagnostics: false,
       },
     ],

@@ -66,11 +66,11 @@ export const ClayModal: React.FC<ClayModalProps> = ({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(33, 27, 24, 0.45)',
+    backgroundColor: 'rgba(23, 63, 51, 0.42)',
     justifyContent: 'flex-end',
   },
   bottomSheet: {
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderTopLeftRadius: DFARM_RADIUS.xl,
     borderTopRightRadius: DFARM_RADIUS.xl,
     paddingHorizontal: 20,
@@ -78,14 +78,14 @@ const styles = StyleSheet.create({
     paddingBottom: 32,
     maxHeight: '82%',
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.clayTabBar,
   },
   handleBar: {
     width: 44,
     height: 5,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: '#DDD5CD',
+    backgroundColor: DFARM_COLORS.line,
     alignSelf: 'center',
     marginBottom: 14,
   },

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Tabs, Redirect } from 'expo-router';
-import { View, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet, Platform, ActivityIndicator } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from '../../design-system/theme';
 import {
   NavHomeIcon,
@@ -11,13 +11,22 @@ import {
 } from '../../assets/vectors/NavAssets';
 import { useCustomerRealtimeSync } from '../../features/realtime/useCustomerRealtimeSync';
 import { useAuth } from '../../features/auth/useAuth';
+import { canAccessRouteGroup, resolveInitialAuthDestination } from '../../features/auth/unified/routeGuard';
 
 export default function MainTabsLayout() {
   const { session, isLoadingSession } = useAuth();
   useCustomerRealtimeSync();
 
-  if (!isLoadingSession && session?.token && session.actorType === 'STAFF') {
-    return <Redirect href={'/(staff)' as any} />;
+  if (isLoadingSession) {
+    return (
+      <View style={styles.loadingWrap}>
+        <ActivityIndicator size="large" color={DFARM_COLORS.forest} />
+      </View>
+    );
+  }
+
+  if (!canAccessRouteGroup(session, '(main)')) {
+    return <Redirect href={resolveInitialAuthDestination(session) as any} />;
   }
 
   return (
@@ -116,6 +125,12 @@ function TabIconSlot({
 }
 
 const styles = StyleSheet.create({
+  loadingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: DFARM_COLORS.ivory,
+  },
   tabBar: {
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1.5,

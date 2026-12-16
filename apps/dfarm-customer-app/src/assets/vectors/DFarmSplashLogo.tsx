@@ -27,19 +27,19 @@ export const DFarmSplashSproutIcon: React.FC<SvgProps & { size?: number }> = ({
     >
       <Defs>
         <LinearGradient id="sproutGradCenter" x1="24" y1="46" x2="24" y2="4" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#E65100" />
-          <Stop offset="50%" stopColor="#FF6A00" />
-          <Stop offset="100%" stopColor="#FFA726" />
+          <Stop offset="0%" stopColor={DFARM_COLORS.forest} />
+          <Stop offset="55%" stopColor={DFARM_COLORS.evergreen} />
+          <Stop offset="100%" stopColor="#4EA76B" />
         </LinearGradient>
         <LinearGradient id="sproutGradLeft" x1="22" y1="44" x2="6" y2="10" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#D84315" />
-          <Stop offset="55%" stopColor="#F57C00" />
-          <Stop offset="100%" stopColor="#FFB74D" />
+          <Stop offset="0%" stopColor="#123228" />
+          <Stop offset="55%" stopColor={DFARM_COLORS.evergreen} />
+          <Stop offset="100%" stopColor="#6FC56D" />
         </LinearGradient>
         <LinearGradient id="sproutGradRight" x1="26" y1="44" x2="42" y2="10" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#E65100" />
-          <Stop offset="55%" stopColor="#FF6A00" />
-          <Stop offset="100%" stopColor="#FFA726" />
+          <Stop offset="0%" stopColor={DFARM_COLORS.forest} />
+          <Stop offset="55%" stopColor={DFARM_COLORS.evergreenBright} />
+          <Stop offset="100%" stopColor="#81C784" />
         </LinearGradient>
       </Defs>
 
@@ -85,7 +85,7 @@ export const DFarmSplashSproutIcon: React.FC<SvgProps & { size?: number }> = ({
       {/* Stem base join */}
       <Path
         d="M22 42 C23 45 25 45 26 42 Z"
-        fill="#BF360C"
+        fill={DFARM_COLORS.brass}
       />
     </Svg>
   );
@@ -93,9 +93,9 @@ export const DFarmSplashSproutIcon: React.FC<SvgProps & { size?: number }> = ({
 
 /**
  * Centered DFarm Brand Block for the Splash Screen:
- * 1. 3-leaf orange sprout icon centered on top
+ * 1. 3-leaf forest sprout icon centered on top
  * 2. "DFarm" bold title
- * 3. "—  Smart Dairy Transparency  —" flanked with subtle horizontal accent lines
+ * 3. "—  Smart Dairy Transparency  —" flanked with subtle brass/line accents
  */
 export const DFarmSplashLogo: React.FC<DFarmSplashLogoProps> = ({
   sproutSize = 54,
@@ -130,7 +130,7 @@ const styles = StyleSheet.create({
   wordmark: {
     fontFamily: 'System',
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.forest,
     letterSpacing: -0.6,
     marginTop: 8,
     marginBottom: 6,
@@ -145,14 +145,14 @@ const styles = StyleSheet.create({
   flankLine: {
     width: 32,
     height: 1.2,
-    backgroundColor: '#D1C6BD',
+    backgroundColor: DFARM_COLORS.brass,
     borderRadius: 1,
   },
   taglineText: {
     fontFamily: 'System',
     fontSize: 13,
     fontWeight: '600',
-    color: '#6E645D',
+    color: DFARM_COLORS.muted,
     letterSpacing: 0.4,
     includeFontPadding: false,
   },

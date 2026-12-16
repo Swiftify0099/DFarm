@@ -1,0 +1,814 @@
+import type { TranslationKey } from '../../i18n/useCustomerLanguage';
+
+/**
+ * Authoritative DDFarm mobile permission evaluator & role-aware navigation catalog.
+ *
+ * Parity sources (read-only alignment, zero backend modifications):
+ * - packages/shared-types/src/permissions.ts (PERMISSION_ALIASES, UNIFIED_ROLE_DEFAULT_PERMISSIONS, hasEffectivePermission, normalizeRoleKey)
+ * - services/backend/src/application/services/PermissionService.ts (LEGACY_ROLE_COMPAT_TOKENS, checkEffectivePermission)
+ *
+ * Security invariants:
+ * - Server-issued `session.permissions` is the ONLY authority for granting access.
+ * - Never infer or grant permissions based on a role label (including OWNER, DAIRY_ADMIN, BRANCH_MANAGER, or custom roles).
+ * - Missing, empty, or unknown permissions always default to DENY (`false`).
+ * - Synthetic `'ALL'` or `'*'` tokens are strictly ignored.
+ */
+
+export const FORBIDDEN_MOBILE_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
+
+export const FARMER_ROLES = new Set(['FARMER_CUSTOMER', 'GUEST_FARMER']);
+
+export const KNOWN_DAIRY_STAFF_ROLES = [
+  'PRIMARY_DAIRY_ADMIN',
+  'DAIRY_OWNER',
+  'DAIRY_ADMIN',
+  'CENTER_MANAGER',
+  'BRANCH_MANAGER',
+  'SUPERVISOR',
+  'COLLECTION_OPERATOR',
+  'ACCOUNTANT',
+  'INVENTORY_MANAGER',
+  'REGISTRATION_OFFICER',
+] as const;
+
+export type KnownDairyStaffRole = (typeof KNOWN_DAIRY_STAFF_ROLES)[number];
+
+/**
+ * Exact parity copy of PERMISSION_ALIASES from packages/shared-types/src/permissions.ts.
+ */
+export const PERMISSION_ALIASES: Record<string, readonly string[]> = {
+  VIEW_RATE_CHARTS: ['rate_charts:read', 'rate_charts:manage'],
+  'rate_charts:read': [
+    'VIEW_RATE_CHARTS',
+    'CREATE_RATE_CHART',
+    'EDIT_RATE_CHART',
+    'SUBMIT_RATE_CHART',
+    'APPROVE_RATE_CHART',
+    'PUBLISH_RATE_CHART',
+    'rate_charts:manage',
+  ],
+  'rate_charts:manage': ['EDIT_RATE_CHART', 'APPROVE_RATE_CHART', 'PUBLISH_RATE_CHART'],
+  'rates:view': ['VIEW_RATE_CHARTS', 'rate_charts:read', 'rate_charts:manage'],
+  'rates:create': ['CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'],
+  MANAGE_STAFF: ['dairy:manage_staff'],
+  'dairy:manage_staff': ['MANAGE_STAFF'],
+  'dairy:read_staff': ['dairy:manage_staff', 'MANAGE_STAFF', 'MANAGE_RATE_CHART_PERMISSIONS'],
+  MANAGE_DAIRY_SALES_RATES: ['sales:manage_rates', 'settings:manage'],
+  'sales:manage_rates': ['MANAGE_DAIRY_SALES_RATES', 'settings:manage'],
+  MANAGE_SNF_FORMULA: ['settings:manage_snf_formula', 'settings:manage'],
+  'settings:manage_snf_formula': ['MANAGE_SNF_FORMULA', 'settings:manage'],
+  'settings:update_dairy_profile': ['settings:manage', 'MANAGE_SNF_FORMULA'],
+  'sales:milk_debit': ['collections:record_dairy_sale'],
+  'collections:record_dairy_sale': ['sales:milk_debit'],
+  'collections:intake': ['collections:create_milk_intake', 'collections:sync_offline_batch'],
+  'collections:create_milk_intake': ['collections:intake'],
+  'collections:sync_offline_batch': ['collections:intake'],
+  'customers:create': ['customers:register_provisional', 'customers:approve', 'customers:update'],
+};
+
+const FULL_DAIRY_ADMIN_REFERENCE: readonly string[] = [
+  'VIEW_RATE_CHARTS',
+  'CREATE_RATE_CHART',
+  'EDIT_RATE_CHART',
+  'SUBMIT_RATE_CHART',
+  'APPROVE_RATE_CHART',
+  'PUBLISH_RATE_CHART',
+  'MANAGE_RATE_CHART_PERMISSIONS',
+  'rate_charts:read',
+  'rate_charts:manage',
+  'dairy:read_staff',
+  'dairy:manage_staff',
+  'MANAGE_STAFF',
+  'MANAGE_DAIRY_SALES_RATES',
+  'MANAGE_SNF_FORMULA',
+  'collections:intake',
+  'collections:read',
+  'collections:adjust',
+  'sessions:manage',
+  'sales:milk_debit',
+  'sales:read',
+  'sales:retail',
+  'sales:return',
+  'dispatch:read',
+  'dispatch:manage',
+  'dispatch:settle',
+  'customers:read',
+  'customers:register_provisional',
+  'customers:reconcile',
+  'customers:approve',
+  'customers:update',
+  'customers:delete',
+  'customers:identify_face',
+  'customers:identify_rfid',
+  'customers:identify_manual',
+  'biometrics:manage',
+  'rfid:manage',
+  'rfid:manage_dairy_debit_cards',
+  'ledger:read',
+  'ledger:adjustment',
+  'advances:read',
+  'advances:request',
+  'advances:approve',
+  'advances:disburse',
+  'advances:recover',
+  'billing:read',
+  'billing:manage',
+  'payouts:maker',
+  'payouts:approve',
+  'bonus:read',
+  'bonus:manage',
+  'bonus:approve',
+  'bonus:post',
+  'accounts:cashbook_read',
+  'accounts:cashbook_manage',
+  'expenses:manage',
+  'feed:manage',
+  'feed:sale',
+  'devices:read',
+  'devices:manage',
+  'reports:dairy_read',
+  'helpdesk:read',
+  'helpdesk:create',
+  'helpdesk:manage',
+  'audit:read',
+  'settings:manage',
+];
+
+/**
+ * Read-only reference snapshot of backend combined defaults (`UNIFIED_ROLE_DEFAULT_PERMISSIONS` +
+ * `LEGACY_ROLE_COMPAT_TOKENS` in `PermissionService.ts`) used strictly for UI role-grouping
+ * verification tests and diagnostics. NEVER used as a runtime fallback grant.
+ */
+export const BACKEND_ROLE_DEFAULT_PERMISSIONS_REFERENCE: Record<string, readonly string[]> = {
+  PRIMARY_DAIRY_ADMIN: [
+    ...FULL_DAIRY_ADMIN_REFERENCE,
+    'dairy:manage_config',
+    'customers:reject',
+    'sessions:open',
+    'sessions:close',
+    'sessions:active',
+    'sessions:audit',
+    'feed:read',
+    'feed:sell',
+    'collections:view_all',
+    'policies:rate_read',
+    'policies:fat_snf_read',
+  ],
+  DAIRY_OWNER: [
+    ...FULL_DAIRY_ADMIN_REFERENCE,
+    'dairy:manage_config',
+    'customers:reject',
+    'sessions:open',
+    'sessions:close',
+    'sessions:active',
+    'sessions:audit',
+    'feed:read',
+    'feed:sell',
+    'collections:view_all',
+    'policies:rate_read',
+    'policies:fat_snf_read',
+  ],
+  DAIRY_ADMIN: [
+    ...FULL_DAIRY_ADMIN_REFERENCE.filter((p) => p !== 'MANAGE_RATE_CHART_PERMISSIONS'),
+    'customers:reject',
+    'sessions:read',
+    'sessions:open',
+    'sessions:close',
+    'sessions:active',
+    'sessions:audit',
+    'feed:read',
+    'feed:sell',
+    'collections:view_all',
+    'policies:rate_read',
+    'policies:fat_snf_read',
+  ],
+  CENTER_MANAGER: [
+    'VIEW_RATE_CHARTS',
+    'CREATE_RATE_CHART',
+    'EDIT_RATE_CHART',
+    'SUBMIT_RATE_CHART',
+    'rate_charts:read',
+    'dairy:read_staff',
+    'collections:intake',
+    'collections:read',
+    'collections:adjust',
+    'sessions:manage',
+    'sales:milk_debit',
+    'sales:read',
+    'sales:retail',
+    'sales:return',
+    'dispatch:read',
+    'dispatch:manage',
+    'dispatch:settle',
+    'customers:read',
+    'customers:register_provisional',
+    'customers:reconcile',
+    'customers:approve',
+    'customers:update',
+    'customers:identify_face',
+    'customers:identify_rfid',
+    'customers:identify_manual',
+    'biometrics:manage',
+    'rfid:manage',
+    'rfid:manage_dairy_debit_cards',
+    'ledger:read',
+    'advances:read',
+    'advances:request',
+    'advances:approve',
+    'advances:disburse',
+    'advances:recover',
+    'billing:read',
+    'payouts:maker',
+    'bonus:read',
+    'bonus:manage',
+    'accounts:cashbook_read',
+    'expenses:manage',
+    'feed:manage',
+    'feed:sale',
+    'devices:read',
+    'reports:dairy_read',
+    'helpdesk:read',
+    'helpdesk:create',
+    'helpdesk:manage',
+    'audit:read',
+    'sessions:read',
+    'sessions:open',
+    'sessions:close',
+    'sessions:active',
+    'sessions:audit',
+    'feed:read',
+    'feed:sell',
+    'collections:view_all',
+    'policies:rate_read',
+    'policies:fat_snf_read',
+  ],
+  SUPERVISOR: [
+    'VIEW_RATE_CHARTS',
+    'CREATE_RATE_CHART',
+    'EDIT_RATE_CHART',
+    'SUBMIT_RATE_CHART',
+    'rate_charts:read',
+    'collections:intake',
+    'collections:read',
+    'collections:adjust',
+    'sessions:manage',
+    'sales:milk_debit',
+    'sales:read',
+    'sales:retail',
+    'dispatch:read',
+    'dispatch:manage',
+    'customers:read',
+    'customers:register_provisional',
+    'customers:reconcile',
+    'customers:identify_face',
+    'customers:identify_rfid',
+    'customers:identify_manual',
+    'rfid:manage',
+    'ledger:read',
+    'advances:read',
+    'advances:request',
+    'advances:approve',
+    'bonus:read',
+    'feed:sale',
+    'devices:read',
+    'reports:dairy_read',
+    'helpdesk:read',
+    'helpdesk:create',
+    'helpdesk:manage',
+    'sessions:active',
+    'sessions:audit',
+    'collections:review_exceptions',
+    'collections:view_session',
+    'hardware:kiosk_read',
+  ],
+  COLLECTION_OPERATOR: [
+    'VIEW_RATE_CHARTS',
+    'rate_charts:read',
+    'collections:intake',
+    'collections:read',
+    'sessions:manage',
+    'sales:milk_debit',
+    'sales:read',
+    'sales:retail',
+    'dispatch:read',
+    'customers:read',
+    'customers:register_provisional',
+    'customers:reconcile',
+    'customers:identify_face',
+    'customers:identify_rfid',
+    'customers:identify_manual',
+    'biometrics:manage',
+    'rfid:manage',
+    'ledger:read',
+    'advances:read',
+    'advances:request',
+    'feed:sale',
+    'devices:read',
+    'helpdesk:read',
+    'helpdesk:create',
+    'sessions:open',
+    'sessions:close',
+    'sessions:active',
+    'collections:view_session',
+    'hardware:kiosk_read',
+    'feed:read',
+    'feed:sell',
+  ],
+  ACCOUNTANT: [
+    'VIEW_RATE_CHARTS',
+    'rate_charts:read',
+    'collections:read',
+    'sales:read',
+    'sales:retail',
+    'sales:return',
+    'dispatch:read',
+    'dispatch:settle',
+    'customers:read',
+    'ledger:read',
+    'ledger:adjustment',
+    'advances:read',
+    'advances:disburse',
+    'advances:recover',
+    'billing:read',
+    'billing:manage',
+    'payouts:maker',
+    'bonus:read',
+    'bonus:manage',
+    'bonus:post',
+    'accounts:cashbook_read',
+    'accounts:cashbook_manage',
+    'expenses:manage',
+    'reports:dairy_read',
+    'helpdesk:read',
+    'helpdesk:create',
+    'audit:read',
+    'feed:read',
+    'feed:sell',
+  ],
+  INVENTORY_MANAGER: [
+    'customers:read',
+    'feed:manage',
+    'feed:sale',
+    'accounts:cashbook_read',
+    'reports:dairy_read',
+    'helpdesk:read',
+    'helpdesk:create',
+    'feed:read',
+    'feed:sell',
+  ],
+  REGISTRATION_OFFICER: [
+    'VIEW_RATE_CHARTS',
+    'rate_charts:read',
+    'customers:read',
+    'customers:register_provisional',
+    'customers:reconcile',
+    'customers:update',
+    'customers:identify_face',
+    'customers:identify_rfid',
+    'biometrics:manage',
+    'rfid:manage',
+    'helpdesk:read',
+    'helpdesk:create',
+    'customers:reject',
+  ],
+  // BRANCH_MANAGER & custom roles receive ZERO implicit client defaults; permissions come from DB grants.
+  BRANCH_MANAGER: [],
+};
+
+export function normalizeRoleKey(role?: string | null): string {
+  const clean = String(role || '').trim().toUpperCase();
+  if (clean === 'SHIFT_SUPERVISOR') return 'SUPERVISOR';
+  return clean;
+}
+
+export function isForbiddenMobileRole(role?: string | null): boolean {
+  const norm = normalizeRoleKey(role);
+  return norm.length > 0 && FORBIDDEN_MOBILE_ROLES.has(norm);
+}
+
+export function isFarmerRole(role?: string | null): boolean {
+  const norm = normalizeRoleKey(role);
+  return norm.length > 0 && FARMER_ROLES.has(norm);
+}
+
+export function isKnownStaffRole(role?: string | null): boolean {
+  const norm = normalizeRoleKey(role);
+  return (KNOWN_DAIRY_STAFF_ROLES as readonly string[]).includes(norm);
+}
+
+/**
+ * Checks whether server-issued `effectivePermissions` satisfy at least one required permission.
+ * Aligns deterministically with `hasEffectivePermission` + `checkEffectivePermission` (`category:*`)
+ * while rejecting `'ALL'`, `'*'`, empty lists, and missing targets.
+ */
+export function hasEffectivePermission(
+  effectivePermissions: readonly string[] | undefined | null,
+  requiredPermission: string | readonly string[]
+): boolean {
+  if (!Array.isArray(effectivePermissions) || effectivePermissions.length === 0) {
+    return false;
+  }
+
+  const cleanSet = new Set(
+    effectivePermissions
+      .map((p) => String(p || '').trim())
+      .filter((p) => p.length > 0 && p !== 'ALL' && p !== '*')
+  );
+
+  if (cleanSet.size === 0) {
+    return false;
+  }
+
+  const rawTargets = Array.isArray(requiredPermission) ? requiredPermission : [requiredPermission];
+  const targets = rawTargets
+    .map((t) => String(t || '').trim())
+    .filter((t) => t.length > 0 && t !== 'ALL' && t !== '*');
+
+  if (targets.length === 0) {
+    return false;
+  }
+
+  for (const target of targets) {
+    if (cleanSet.has(target)) {
+      return true;
+    }
+
+    const aliases = PERMISSION_ALIASES[target];
+    if (aliases && aliases.some((alias) => cleanSet.has(alias))) {
+      return true;
+    }
+
+    // Category-level wildcard parity with PermissionService.checkEffectivePermission (e.g., `collections:*`)
+    const colonIdx = target.indexOf(':');
+    if (colonIdx > 0) {
+      const category = target.slice(0, colonIdx);
+      if (category && cleanSet.has(`${category}:*`)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function hasAllEffectivePermissions(
+  effectivePermissions: readonly string[] | undefined | null,
+  requiredPermissions: readonly string[]
+): boolean {
+  if (!Array.isArray(requiredPermissions) || requiredPermissions.length === 0) {
+    return false;
+  }
+  return requiredPermissions.every((perm) => hasEffectivePermission(effectivePermissions, perm));
+}
+
+export type StaffModuleId =
+  | 'milk-collection'
+  | 'farmers'
+  | 'billing-payments'
+  | 'advances'
+  | 'ledger'
+  | 'bonus-incentives'
+  | 'stock-inventory'
+  | 'retail-dispatch'
+  | 'reports'
+  | 'rate-charts'
+  | 'biometrics-rfid'
+  | 'support'
+  | 'settings';
+
+export type StaffTabId = 'home' | 'analytics' | 'scan' | 'notifications' | 'more';
+
+export type StaffTone = 'forest' | 'blue' | 'green' | 'violet' | 'amber' | 'teal' | 'rose' | 'orange' | 'brass';
+
+export interface StaffNavModuleSpec {
+  id: StaffModuleId;
+  titleKey: TranslationKey;
+  subtitleKey: TranslationKey;
+  route: string;
+  tone: StaffTone;
+  requiredAnyPermissions: readonly string[];
+  phaseStatus: 'IMPLEMENTED' | 'GATE_4_5_SHELL';
+  group: 'OPERATIONS' | 'FINANCE' | 'STOCK_SALES' | 'SERVICE';
+}
+
+export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
+  {
+    id: 'milk-collection',
+    titleKey: 'modMilkCollectionTitle',
+    subtitleKey: 'modMilkCollectionDesc',
+    route: '/(staff)/module/milk-collection',
+    tone: 'blue',
+    requiredAnyPermissions: [
+      'collections:intake',
+      'collections:create_milk_intake',
+      'collections:read',
+      'collections:adjust',
+      'collections:view_all',
+      'collections:view_session',
+      'sessions:manage',
+      'sessions:open',
+      'sessions:active',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'OPERATIONS',
+  },
+  {
+    id: 'farmers',
+    titleKey: 'modFarmersTitle',
+    subtitleKey: 'modFarmersDesc',
+    route: '/(staff)/module/farmers',
+    tone: 'orange',
+    requiredAnyPermissions: [
+      'customers:read',
+      'customers:register_provisional',
+      'customers:reconcile',
+      'customers:approve',
+      'customers:update',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'OPERATIONS',
+  },
+  {
+    id: 'biometrics-rfid',
+    titleKey: 'modBiometricsRfidTitle',
+    subtitleKey: 'modBiometricsRfidDesc',
+    route: '/(staff)/module/biometrics-rfid',
+    tone: 'forest',
+    requiredAnyPermissions: [
+      'biometrics:manage',
+      'rfid:manage',
+      'rfid:manage_dairy_debit_cards',
+      'customers:identify_face',
+      'customers:identify_rfid',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'OPERATIONS',
+  },
+  {
+    id: 'billing-payments',
+    titleKey: 'modBillingTitle',
+    subtitleKey: 'modBillingDesc',
+    route: '/(staff)/module/billing-payments',
+    tone: 'green',
+    requiredAnyPermissions: ['billing:read', 'billing:manage', 'payouts:maker', 'payouts:approve'],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'FINANCE',
+  },
+  {
+    id: 'advances',
+    titleKey: 'modAdvancesTitle',
+    subtitleKey: 'modAdvancesDesc',
+    route: '/(staff)/module/advances',
+    tone: 'forest',
+    requiredAnyPermissions: [
+      'advances:read',
+      'advances:request',
+      'advances:approve',
+      'advances:disburse',
+      'advances:recover',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'FINANCE',
+  },
+  {
+    id: 'ledger',
+    titleKey: 'modLedgerTitle',
+    subtitleKey: 'modLedgerDesc',
+    route: '/(staff)/module/ledger',
+    tone: 'blue',
+    requiredAnyPermissions: [
+      'ledger:adjustment',
+      'accounts:cashbook_read',
+      'accounts:cashbook_manage',
+      'expenses:manage',
+      'billing:read',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'FINANCE',
+  },
+  {
+    id: 'bonus-incentives',
+    titleKey: 'modBonusTitle',
+    subtitleKey: 'modBonusDesc',
+    route: '/(staff)/module/bonus-incentives',
+    tone: 'rose',
+    requiredAnyPermissions: ['bonus:read', 'bonus:manage', 'bonus:approve', 'bonus:post'],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'FINANCE',
+  },
+  {
+    id: 'stock-inventory',
+    titleKey: 'modStockTitle',
+    subtitleKey: 'modStockDesc',
+    route: '/(staff)/module/stock-inventory',
+    tone: 'teal',
+    requiredAnyPermissions: ['feed:manage'],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'STOCK_SALES',
+  },
+  {
+    id: 'retail-dispatch',
+    titleKey: 'modDispatchTitle',
+    subtitleKey: 'modDispatchDesc',
+    route: '/(staff)/module/retail-dispatch',
+    tone: 'amber',
+    requiredAnyPermissions: [
+      'sales:read',
+      'sales:retail',
+      'sales:return',
+      'sales:milk_debit',
+      'dispatch:read',
+      'dispatch:manage',
+      'dispatch:settle',
+      'feed:sale',
+      'feed:sell',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'STOCK_SALES',
+  },
+  {
+    id: 'rate-charts',
+    titleKey: 'modRateChartsTitle',
+    subtitleKey: 'modRateChartsDesc',
+    route: '/(staff)/module/rate-charts',
+    tone: 'brass',
+    requiredAnyPermissions: [
+      'VIEW_RATE_CHARTS',
+      'rate_charts:read',
+      'rate_charts:manage',
+      'CREATE_RATE_CHART',
+      'EDIT_RATE_CHART',
+      'SUBMIT_RATE_CHART',
+      'APPROVE_RATE_CHART',
+      'PUBLISH_RATE_CHART',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'OPERATIONS',
+  },
+  {
+    id: 'reports',
+    titleKey: 'modReportsTitle',
+    subtitleKey: 'modReportsDesc',
+    route: '/(staff)/analytics',
+    tone: 'violet',
+    requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'audit:read'],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'SERVICE',
+  },
+  {
+    id: 'support',
+    titleKey: 'modSupportTitle',
+    subtitleKey: 'modSupportDesc',
+    route: '/(staff)/support',
+    tone: 'violet',
+    requiredAnyPermissions: ['helpdesk:read', 'helpdesk:create', 'helpdesk:manage'],
+    phaseStatus: 'IMPLEMENTED',
+    group: 'SERVICE',
+  },
+  {
+    id: 'settings',
+    titleKey: 'modSettingsTitle',
+    subtitleKey: 'modSettingsDesc',
+    route: '/(staff)/module/settings',
+    tone: 'forest',
+    requiredAnyPermissions: [
+      'dairy:read_staff',
+      'dairy:manage_staff',
+      'MANAGE_STAFF',
+      'MANAGE_RATE_CHART_PERMISSIONS',
+      'MANAGE_DAIRY_SALES_RATES',
+      'MANAGE_SNF_FORMULA',
+      'settings:manage',
+      'dairy:manage_config',
+      'devices:manage',
+    ],
+    phaseStatus: 'GATE_4_5_SHELL',
+    group: 'SERVICE',
+  },
+];
+
+const MODULE_MAP = new Map<string, StaffNavModuleSpec>(STAFF_MODULES.map((m) => [m.id, m]));
+
+export interface StaffTabSpec {
+  id: StaffTabId;
+  routeName: 'index' | 'analytics' | 'scan' | 'notifications' | 'more';
+  titleKey: TranslationKey;
+  requiredAnyPermissions: readonly string[] | null;
+}
+
+export const ANALYTICS_TAB_PERMISSIONS: readonly string[] = [
+  'reports:dairy_read',
+  'reports:read',
+  'audit:read',
+];
+
+export const SCAN_ACTION_TAB_PERMISSIONS: readonly string[] = [
+  'collections:intake',
+  'collections:create_milk_intake',
+  'sessions:manage',
+  'sessions:open',
+  'sales:milk_debit',
+  'collections:record_dairy_sale',
+  'customers:identify_face',
+  'customers:identify_rfid',
+  'customers:identify_manual',
+  'biometrics:manage',
+  'rfid:manage',
+];
+
+export const STAFF_BOTTOM_TABS: readonly StaffTabSpec[] = [
+  {
+    id: 'home',
+    routeName: 'index',
+    titleKey: 'tabHome',
+    requiredAnyPermissions: null,
+  },
+  {
+    id: 'analytics',
+    routeName: 'analytics',
+    titleKey: 'tabAnalytics',
+    requiredAnyPermissions: ANALYTICS_TAB_PERMISSIONS,
+  },
+  {
+    id: 'scan',
+    routeName: 'scan',
+    titleKey: 'tabScan',
+    requiredAnyPermissions: SCAN_ACTION_TAB_PERMISSIONS,
+  },
+  {
+    id: 'notifications',
+    routeName: 'notifications',
+    titleKey: 'tabNotifications',
+    requiredAnyPermissions: null,
+  },
+  {
+    id: 'more',
+    routeName: 'more',
+    titleKey: 'tabMore',
+    requiredAnyPermissions: null,
+  },
+];
+
+export function getStaffModuleSpec(moduleId: string | undefined | null): StaffNavModuleSpec | null {
+  if (!moduleId) return null;
+  return MODULE_MAP.get(String(moduleId).trim().toLowerCase()) || null;
+}
+
+export function canAccessStaffModule(
+  effectivePermissions: readonly string[] | undefined | null,
+  moduleId: string | undefined | null
+): boolean {
+  const spec = getStaffModuleSpec(moduleId);
+  if (!spec) return false;
+  return hasEffectivePermission(effectivePermissions, spec.requiredAnyPermissions);
+}
+
+export function getVisibleStaffModules(
+  effectivePermissions: readonly string[] | undefined | null
+): StaffNavModuleSpec[] {
+  return STAFF_MODULES.filter((mod) =>
+    hasEffectivePermission(effectivePermissions, mod.requiredAnyPermissions)
+  );
+}
+
+export function canAccessStaffTab(
+  effectivePermissions: readonly string[] | undefined | null,
+  tabId: StaffTabId
+): boolean {
+  const spec = STAFF_BOTTOM_TABS.find((t) => t.id === tabId);
+  if (!spec) return false;
+  if (!spec.requiredAnyPermissions) return true;
+  return hasEffectivePermission(effectivePermissions, spec.requiredAnyPermissions);
+}
+
+export function getVisibleStaffTabs(
+  effectivePermissions: readonly string[] | undefined | null
+): StaffTabSpec[] {
+  return STAFF_BOTTOM_TABS.filter((tab) => canAccessStaffTab(effectivePermissions, tab.id));
+}
+
+export function getRoleDisplayTranslationKey(role?: string | null): TranslationKey {
+  switch (normalizeRoleKey(role)) {
+    case 'PRIMARY_DAIRY_ADMIN':
+    case 'DAIRY_OWNER':
+      return 'roleOwnerLabel';
+    case 'DAIRY_ADMIN':
+      return 'roleDairyAdminLabel';
+    case 'CENTER_MANAGER':
+      return 'roleCenterManagerLabel';
+    case 'BRANCH_MANAGER':
+      return 'roleBranchManagerLabel';
+    case 'SUPERVISOR':
+      return 'roleSupervisorLabel';
+    case 'ACCOUNTANT':
+      return 'roleAccountantLabel';
+    case 'COLLECTION_OPERATOR':
+      return 'roleCollectionOperatorLabel';
+    case 'INVENTORY_MANAGER':
+      return 'roleInventoryManagerLabel';
+    case 'REGISTRATION_OFFICER':
+      return 'roleRegistrationOfficerLabel';
+    default:
+      return 'roleCustomStaffLabel';
+  }
+}

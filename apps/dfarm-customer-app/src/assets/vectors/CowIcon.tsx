@@ -5,19 +5,19 @@ import { VectorIconProps } from './DFarmBrandMark';
 
 export const CowIcon: React.FC<VectorIconProps> = ({
   size = 36,
-  color = DFARM_COLORS.primaryOrange,
+  color = DFARM_COLORS.cowTag,
   ...props
 }) => {
   return (
     <Svg width={size} height={size} viewBox="0 0 36 36" fill="none" {...props}>
       <Defs>
         <LinearGradient id="cowGrad" x1="0" y1="0" x2="1" y2="1">
-          <Stop offset="0%" stopColor="#FFF3E0" />
-          <Stop offset="100%" stopColor="#FFE0B2" />
+          <Stop offset="0%" stopColor={DFARM_COLORS.cowTagBg} />
+          <Stop offset="100%" stopColor={DFARM_COLORS.brassPale} />
         </LinearGradient>
       </Defs>
       {/* Background Soft Pill */}
-      <Circle cx="18" cy="18" r="17" fill="url(#cowGrad)" stroke="#FFE0B2" strokeWidth="1" />
+      <Circle cx="18" cy="18" r="17" fill="url(#cowGrad)" stroke={DFARM_COLORS.brassBorder} strokeWidth="1" />
       {/* Cow Horns */}
       <Path
         d="M10 13 C8 7, 12 5, 13 8 C13 10, 11 12, 10 13 Z"

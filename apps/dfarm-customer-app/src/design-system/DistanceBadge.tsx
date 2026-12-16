@@ -18,7 +18,7 @@ export const DistanceBadge: React.FC<DistanceBadgeProps> = ({ distanceKm, style 
 
   return (
     <View style={[styles.badge, style]}>
-      <LocationPinIcon size={14} color={DFARM_COLORS.primaryOrange} />
+      <LocationPinIcon size={14} color={DFARM_COLORS.forest} />
       <Text style={styles.text}>{label}</Text>
     </View>
   );
@@ -28,8 +28,8 @@ const styles = StyleSheet.create({
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF3E0',
-    borderColor: '#FFE0B2',
+    backgroundColor: DFARM_COLORS.sageSoft,
+    borderColor: DFARM_COLORS.sage,
     borderWidth: 1,
     paddingVertical: 3,
     paddingHorizontal: 8,
@@ -38,7 +38,7 @@ const styles = StyleSheet.create({
   },
   text: {
     ...DFARM_TYPOGRAPHY.badge,
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     fontWeight: '700',
   },
 });

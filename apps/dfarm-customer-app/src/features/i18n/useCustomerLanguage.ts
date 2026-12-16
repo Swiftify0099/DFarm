@@ -305,15 +305,275 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
   },
   dismissAlertBtn: { en: 'Mark Read', mr: 'वाचले म्हणून खूण करा', kn: 'ಓದಲಾಗಿದೆ ಎಂದು ಗುರುತಿಸಿ' },
 
-  // Staff Home
+  // Staff Home & Unified Shell (Gate 4.2 EN/MR/KN)
   staffDashboardTitle: {
     en: 'DDFarm Operations',
     mr: 'DDFarm डेअरी कामकाज',
     kn: 'DDFarm ಡೈರಿ ಕಾರ್ಯಾಚರಣೆ',
   },
+  staffBrandTagline: {
+    en: 'Smart Dairy. Prosperous Farmers.',
+    mr: 'स्मार्ट डेअरी. समृद्ध शेतकरी.',
+    kn: 'ಸ್ಮಾರ್ಟ್ ಡೈರಿ. ಸಮೃದ್ಧ ರೈತರು.',
+  },
   staffScopeLabel: { en: 'Authorized Scope', mr: 'अधिकृत कार्यक्षेत्र', kn: 'ಅಧಿಕೃತ ವ್ಯಾಪ್ತಿ' },
+  staffAllCentersScope: {
+    en: 'All Authorized Centers',
+    mr: 'सर्व अधिकृत संकलन केंद्रे',
+    kn: 'ಎಲ್ಲಾ ಅಧಿಕೃತ ಕೇಂದ್ರಗಳು',
+  },
   staffPermissionsHeading: { en: 'Active Staff Permissions', mr: 'सक्रिय कर्मचारी अधिकार', kn: 'ಸಕ್ರಿಯ ಸಿಬ್ಬಂದಿ ಅನುಮತಿಗಳು' },
   logoutBtnLabel: { en: 'Secure Logout', mr: 'सुरक्षित लॉगआउट', kn: 'ಸುರಕ್ಷಿತ ಲಾಗ್‌ಔಟ್' },
+
+  // Bottom Navigation (5 positions)
+  tabHome: { en: 'Home', mr: 'होम', kn: 'ಮುಖಪುಟ' },
+  tabAnalytics: { en: 'Analytics', mr: 'विश्लेषण', kn: 'ವಿಶ್ಲೇಷಣೆ' },
+  tabScan: { en: 'Scan / Collect', mr: 'स्कॅन / संकलन', kn: 'ಸ್ಕ್ಯಾನ್ / ಸಂಗ್ರಹ' },
+  tabNotifications: { en: 'Alerts', mr: 'सूचना', kn: 'ಸೂಚನೆಗಳು' },
+  tabMore: { en: 'More', mr: 'अधिक', kn: 'ಇನ್ನಷ್ಟು' },
+
+  // Role Display Labels (design labels only; authorization strictly from session.permissions)
+  roleOwnerLabel: { en: 'Dairy Owner', mr: 'डेअरी मालक', kn: 'ಡೈರಿ ಮಾಲೀಕರು' },
+  roleDairyAdminLabel: { en: 'Dairy Admin', mr: 'डेअरी प्रशासक', kn: 'ಡೈರಿ ನಿರ್ವಾಹಕರು' },
+  roleCenterManagerLabel: { en: 'Center Manager', mr: 'केंद्र व्यवस्थापक', kn: 'ಕೇಂದ್ರ ವ್ಯವಸ್ಥಾಪಕರು' },
+  roleBranchManagerLabel: { en: 'Branch Manager', mr: 'शाखा व्यवस्थापक', kn: 'ಶಾಖಾ ವ್ಯವಸ್ಥಾಪಕರು' },
+  roleSupervisorLabel: { en: 'Shift Supervisor', mr: 'शिफ्ट पर्यवेक्षक', kn: 'ಪಾಳಿ ಮೇಲ್ವಿಚಾರಕರು' },
+  roleAccountantLabel: { en: 'Accountant', mr: 'लेखापाल', kn: 'ಲೆಕ್ಕಪತ್ರಗಾರರು' },
+  roleCollectionOperatorLabel: { en: 'Collection Operator', mr: 'संकलन ऑपरेटर', kn: 'ಸಂಗ್ರಹ ಆಪರೇಟರ್' },
+  roleInventoryManagerLabel: { en: 'Storekeeper', mr: 'साठा व्यवस्थापक', kn: 'ದಾಸ್ತಾನು ವ್ಯವಸ್ಥಾಪಕರು' },
+  roleRegistrationOfficerLabel: { en: 'Registration Officer', mr: 'नोंदणी अधिकारी', kn: 'ನೋಂದಣಿ ಅಧಿಕಾರಿ' },
+  roleCustomStaffLabel: { en: 'Staff Member', mr: 'डेअरी कर्मचारी', kn: 'ಸಿಬ್ಬಂದಿ ಸದಸ್ಯರು' },
+
+  // Connectivity & Sync Status (Truthful server health checks)
+  syncStatusOnline: {
+    en: 'Server Online',
+    mr: 'सर्व्हर जोडलेला',
+    kn: 'ಸರ್ವರ್ ಆನ್‌ಲೈನ್',
+  },
+  syncStatusChecking: {
+    en: 'Checking Server…',
+    mr: 'संपर्क तपासत आहे…',
+    kn: 'ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸುತ್ತಿದೆ…',
+  },
+  syncStatusOffline: {
+    en: 'Server Unreachable',
+    mr: 'सर्व्हर संपर्क तुटला',
+    kn: 'ಸರ್ವರ್ ಸಂಪರ್ಕವಿಲ್ಲ',
+  },
+  syncStatusTapRefresh: {
+    en: 'Tap to check server status',
+    mr: 'सर्व्हर स्थिती तपासण्यासाठी टॅप करा',
+    kn: 'ಸರ್ವರ್ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ',
+  },
+  syncCheckedPrefix: { en: 'Checked', mr: 'तपासले:', kn: 'ಪರಿಶೀಲಿಸಲಾಗಿದೆ:' },
+
+  // Shell Sections & Actions
+  shellWorkspaceEyebrow: {
+    en: 'UNIFIED STAFF SHELL',
+    mr: 'एकत्रित कर्मचारी पोर्टल',
+    kn: 'ಏಕೀಕೃತ ಸಿಬ್ಬಂದಿ ಪೋರ್ಟಲ್',
+  },
+  shellAuthorizedNavTitle: {
+    en: 'Authorized Operations',
+    mr: 'अधिकृत कामकाज विभाग',
+    kn: 'ಅಧಿಕೃತ ಕಾರ್ಯಾಚರಣೆಗಳು',
+  },
+  shellAuthorizedNavSubtitle: {
+    en: 'Modules filtered strictly by your server-issued permissions',
+    mr: 'तुमच्या सर्व्हर-मंजूर अधिकारांनुसारच विभाग दिसत आहेत',
+    kn: 'ನಿಮ್ಮ ಸರ್ವರ್ ಅನುಮತಿಗಳ ಆಧಾರದ ಮೇಲೆ ಮಾತ್ರ ವಿಭಾಗಗಳು ಲಭ್ಯವಿವೆ',
+  },
+  shellNoModulesTitle: {
+    en: 'No Operational Modules Granted',
+    mr: 'कोणतेही कामकाज विभाग मंजूर नाहीत',
+    kn: 'ಯಾವುದೇ ಕಾರ್ಯಾಚರಣೆ ವಿಭಾಗಗಳನ್ನು ಅನುಮತಿಸಲಾಗಿಲ್ಲ',
+  },
+  shellNoModulesDesc: {
+    en: 'Your active staff role currently has no assigned module permissions. Contact your Dairy Owner or Administrator to grant access.',
+    mr: 'तुमच्या सक्रिय भूमिकेला अद्याप कोणतेही कामकाज अधिकार दिलेले नाहीत. अधिकारांसाठी डेअरी प्रशासकांशी संपर्क साधा.',
+    kn: 'ನಿಮ್ಮ ಪ್ರಸ್ತುತ ಸಿಬ್ಬಂದಿ ಪಾತ್ರಕ್ಕೆ ಯಾವುದೇ ವಿಭಾಗದ ಅನುಮತಿಗಳಿಲ್ಲ. ಪ್ರವೇಶಕ್ಕಾಗಿ ಡೈರಿ ನಿರ್ವಾಹಕರನ್ನು ಸಂಪರ್ಕಿಸಿ.',
+  },
+  shellOwnerGate43Note: {
+    en: 'Gate 4.2 Shell Active · Owner Command Center KPIs & activity dashboard arrive in Gate 4.3.',
+    mr: 'गेट ४.२ शेल सक्रिय · मालक कमांड सेंटर व डॅशबोर्ड पुढील टप्प्यात (गेट ४.३) जोडले जातील.',
+    kn: 'ಗೇಟ್ 4.2 ಶೆಲ್ ಸಕ್ರಿಯವಾಗಿದೆ · ಮಾಲೀಕರ ಕಮಾಂಡ್ ಸೆಂಟರ್ ಗೇಟ್ 4.3 ರಲ್ಲಿ ಬರಲಿದೆ.',
+  },
+  shellAccessDeniedTitle: {
+    en: 'Access Restricted',
+    mr: 'प्रवेश मर्यादित आहे',
+    kn: 'ಪ್ರವೇಶ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ',
+  },
+  shellAccessDeniedDesc: {
+    en: 'Your server-issued permissions do not authorize this destination. No data or actions are accessible here.',
+    mr: 'तुमच्या सर्व्हर-मंजूर अधिकारांमध्ये या विभागाचा समावेश नाही.',
+    kn: 'ನಿಮ್ಮ ಸರ್ವರ್-ನೀಡಿದ ಅನುಮತಿಗಳಲ್ಲಿ ಈ ವಿಭಾಗಕ್ಕೆ ಪ್ರವೇಶವಿಲ್ಲ.',
+  },
+  shellBackHomeBtn: {
+    en: 'Return to Staff Home',
+    mr: 'होम स्क्रीनवर परत जा',
+    kn: 'ಸಿಬ್ಬಂದಿ ಮುಖಪುಟಕ್ಕೆ ಹಿಂತಿರುಗಿ',
+  },
+  shellUpcomingGateBadge: {
+    en: 'Gate 4.5 / Phase 6 Preview',
+    mr: 'पुढील टप्पा (गेट ४.५ / टप्पा ६)',
+    kn: 'ಗೇಟ್ 4.5 / ಹಂತ 6 ಪೂರ್ವವೀಕ್ಷಣೆ',
+  },
+  shellTemporaryNotice: {
+    en: 'Route and permission gate verified. Interactive transactional workflows will open in Gate 4.5 / Phase 6.',
+    mr: 'हा रस्ता व अधिकार तपासणी पूर्ण झाली आहे. प्रत्यक्ष व्यवहार पुढील टप्प्यात उपलब्ध होतील.',
+    kn: 'ಮಾರ್ಗ ಮತ್ತು ಅನುಮತಿ ತಪಾಸಣೆ ಪೂರ್ಣವಾಗಿದೆ. ಪೂರ್ಣ ಕಾರ್ಯವಿಧಾನಗಳು ಗೇಟ್ 4.5 / ಹಂತ 6 ರಲ್ಲಿ ಲಭ್ಯವಾಗಲಿವೆ.',
+  },
+  shellOpenSecurityBtn: {
+    en: 'Device & Security Settings',
+    mr: 'डिव्हाइस व सुरक्षा सेटिंग्ज',
+    kn: 'ಸಾಧನ ಮತ್ತು ಭದ್ರತಾ ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
+  },
+  shellOpenSupportBtn: {
+    en: 'Support Helpdesk Inbox',
+    mr: 'मदत कक्ष (सपोर्ट इनबॉक्स)',
+    kn: 'ಬೆಂಬಲ ಸಹಾಯ ಕೇಂದ್ರ',
+  },
+
+  // Analytics & Scan Shell Screens
+  analyticsTitle: { en: 'Analytics & Reports', mr: 'अहवाल व विश्लेषण', kn: 'ವಿಶ್ಲೇಷಣೆ ಮತ್ತು ವರದಿಗಳು' },
+  analyticsSubtitle: {
+    en: 'Authorized operational intelligence & audit visibility',
+    mr: 'अधिकृत कामकाज अहवाल व ऑडिट माहिती',
+    kn: 'ಅಧಿಕೃತ ಕಾರ್ಯಾಚರಣೆ ವರದಿಗಳು ಮತ್ತು ಆಡಿಟ್',
+  },
+  scanTitle: {
+    en: 'Center Scan & Quick Desk',
+    mr: 'संकलन स्कॅन व ओळख केंद्र',
+    kn: 'ಕೇಂದ್ರ ಸ್ಕ್ಯಾನ್ ಮತ್ತು ಗುರುತಿಸುವಿಕೆ',
+  },
+  scanSubtitle: {
+    en: 'Milk intake & farmer recognition shortcuts permitted for your role',
+    mr: 'तुमच्या अधिकारानुसार दूध संकलन व शेतकरी ओळख पर्याय',
+    kn: 'ನಿಮ್ಮ ಅನುಮತಿಗೆ ಅನುಗುಣವಾಗಿ ಹಾಲು ಸಂಗ್ರಹ ಮತ್ತು ರೈತ ಗುರುತಿಸುವಿಕೆ',
+  },
+  scanIntakeActionTitle: {
+    en: 'Milk Intake Counter Entry',
+    mr: 'दूध संकलन नोंदणी कक्ष',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹ ಕೌಂಟರ್',
+  },
+  scanSessionActionTitle: {
+    en: 'Shift Session Controls',
+    mr: 'संकलन सत्रांचे व्यवस्थापन',
+    kn: 'ಪಾಳಿ ಸೆಷನ್ ನಿಯಂತ್ರಣ',
+  },
+  scanIdentifyActionTitle: {
+    en: 'Farmer Face & RFID Identification',
+    mr: 'शेतकरी चेहरा व RFID ओळख',
+    kn: 'ರೈತರ ಮುಖ ಮತ್ತು RFID ಗುರುತಿಸುವಿಕೆ',
+  },
+
+  // Notifications & More Tabs
+  notificationsTitle: { en: 'Notifications & Alerts', mr: 'सूचना व सुरक्षा सतर्कता', kn: 'ಸೂಚನೆಗಳು ಮತ್ತು ಎಚ್ಚರಿಕೆಗಳು' },
+  notificationsSubtitle: {
+    en: 'Trusted device security alerts & authorized queue updates',
+    mr: 'मोबाईल डिव्हाइस सुरक्षा सूचना व अधिकृत माहिती',
+    kn: 'ಸಾಧನ ಭದ್ರತಾ ಎಚ್ಚರಿಕೆಗಳು ಮತ್ತು ಅಧಿಕೃತ ನವೀಕರಣಗಳು',
+  },
+  notificationsEmptyTitle: {
+    en: 'All Caught Up',
+    mr: 'कोणतीही प्रलंबित सूचना नाही',
+    kn: 'ಯಾವುದೇ ಬಾಕಿ ಸೂಚನೆಗಳಿಲ್ಲ',
+  },
+  notificationsEmptyDesc: {
+    en: 'There are no unread device security alerts at this moment.',
+    mr: 'सध्या कोणतीही न वाचलेली डिव्हाइस सुरक्षा सूचना नाही.',
+    kn: 'ಪ್ರಸ್ತುತ ಓದದಿರುವ ಯಾವುದೇ ಸಾಧನ ಭದ್ರತಾ ಎಚ್ಚರಿಕೆಗಳಿಲ್ಲ.',
+  },
+  moreTitle: { en: 'Menu & Preferences', mr: 'अधिक पर्याय व सेटिंग्ज', kn: 'ಮೆನು ಮತ್ತು ಆದ್ಯತೆಗಳು' },
+  moreSubtitle: {
+    en: 'Profile, contexts, language, and permitted tools',
+    mr: 'प्रोफाइल, खाते निवड, भाषा व अधिकृत विभाग',
+    kn: 'ಪ್ರೊಫೈಲ್, ಖಾತೆ ಆಯ್ಕೆ, ಭಾಷೆ ಮತ್ತು ಅನುಮತಿಸಿದ ವಿಭಾಗಗಳು',
+  },
+
+  // Role-Aware Module Directory Labels
+  modMilkCollectionTitle: { en: 'Milk Collection', mr: 'दूध संकलन', kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ' },
+  modMilkCollectionDesc: {
+    en: 'Collection intake, shift sessions & entries',
+    mr: 'दैनिक दूध संकलन, सत्रे व नोंदी',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹ, ಪಾಳಿಗಳು ಮತ್ತು ನಮೂದುಗಳು',
+  },
+  modFarmersTitle: { en: 'Farmers', mr: 'शेतकरी व्यवस्थापन', kn: 'ರೈತರು' },
+  modFarmersDesc: {
+    en: 'Directory, onboarding approvals & profiles',
+    mr: 'शेतकरी यादी, नोंदणी व मंजुरी',
+    kn: 'ರೈತರ ಪಟ್ಟಿ, ಅನುಮೋದನೆ ಮತ್ತು ವಿವರಗಳು',
+  },
+  modBiometricsRfidTitle: {
+    en: 'Face & RFID Identity',
+    mr: 'चेहरा व RFID ओळख',
+    kn: 'ಮುಖ ಮತ್ತು RFID ಗುರುತು',
+  },
+  modBiometricsRfidDesc: {
+    en: 'Biometric enrollment & farmer RFID cards',
+    mr: 'फेस बायोमेट्रिक व RFID कार्ड व्यवस्थापन',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ನೋಂದಣಿ ಮತ್ತು RFID ಕಾರ್ಡ್‌ಗಳು',
+  },
+  modBillingTitle: { en: 'Billing & Payments', mr: 'बिले व देयके', kn: 'ಬಿಲ್ಲಿಂಗ್ ಮತ್ತು ಪಾವತಿ' },
+  modBillingDesc: {
+    en: 'Farmer bill cycles, payout desk & settlements',
+    mr: 'शेतकरी दूध बिले व पेमेंट वितरण',
+    kn: 'ರೈತರ ಬಿಲ್‌ಗಳು ಮತ್ತು ಪಾವತಿ ಇತ್ಯರ್ಥ',
+  },
+  modAdvancesTitle: { en: 'Advances', mr: 'उचल / आगाऊ', kn: 'ಮುಂಗಡಗಳು' },
+  modAdvancesDesc: {
+    en: 'Advance requests, approvals & recovery',
+    mr: 'उचल विनंत्या, मंजुरी व वसुली',
+    kn: 'ಮುಂಗಡ ವಿನಂತಿ, ಅನುಮೋದನೆ ಮತ್ತು ವಸೂಲಾತಿ',
+  },
+  modLedgerTitle: { en: 'Ledger & Cash Book', mr: 'खातेवही व रोख पुस्तक', kn: 'ಲೆಡ್ಜರ್ ಮತ್ತು ನಗದು ಪುಸ್ತಕ' },
+  modLedgerDesc: {
+    en: 'Khata adjustments, cashbook & expenses',
+    mr: 'खाते नोंदी, रोख-बँक व्यवहार व खर्च',
+    kn: 'ಖಾತೆ ಹೊಂದಾಣಿಕೆ, ನಗದು ಮತ್ತು ವೆಚ್ಚಗಳು',
+  },
+  modBonusTitle: { en: 'Bonus & Incentives', mr: 'बोनस व प्रोत्साहन', kn: 'ಬೋನಸ್ ಮತ್ತು ಪ್ರೋತ್ಸಾಹಧನ' },
+  modBonusDesc: {
+    en: 'Annual bonus rules, calculation & posting',
+    mr: 'वार्षिक बोनस गणना व खाते जमा',
+    kn: 'ವಾರ್ಷಿಕ ಬೋನಸ್ ಲೆಕ್ಕಾಚಾರ ಮತ್ತು ಜಮಾ',
+  },
+  modStockTitle: { en: 'Stock & Inventory', mr: 'साठा व पशुखाद्य', kn: 'ದಾಸ್ತಾನು ಮತ್ತು ಮೇವು' },
+  modStockDesc: {
+    en: 'Feed inventory, purchases & suppliers',
+    mr: 'पशुखाद्य साठा, खरेदी व पुरवठादार',
+    kn: 'ಮೇವು ದಾಸ್ತಾನು, ಖರೀದಿ ಮತ್ತು ಪೂರೈಕೆದಾರರು',
+  },
+  modDispatchTitle: { en: 'Retail & Dispatch', mr: 'विक्री व दूध पाठवणी', kn: 'ಚಿಲ್ಲರೆ ಮತ್ತು ರವಾನೆ' },
+  modDispatchDesc: {
+    en: 'Retail POS milk/feed sales & tanker dispatch',
+    mr: 'किरकोळ दूध/खाद्य विक्री व टँकर डिस्पॅच',
+    kn: 'ಚಿಲ್ಲರೆ ಹಾಲು/ಮೇವು ಮಾರಾಟ ಮತ್ತು ರವಾನೆ',
+  },
+  modRateChartsTitle: { en: 'Rate Charts', mr: 'दरपत्रके', kn: 'ದರ ಪಟ್ಟಿಗಳು' },
+  modRateChartsDesc: {
+    en: 'Cow & Buffalo milk fat/SNF rate matrices',
+    mr: 'गाय व म्हैस फॅट/SNF दरपत्रके',
+    kn: 'ಹಸು ಮತ್ತು ಎಮ್ಮೆ ಹಾಲಿನ ದರ ಪಟ್ಟಿಗಳು',
+  },
+  modReportsTitle: { en: 'Reports', mr: 'अहवाल', kn: 'ವರದಿಗಳು' },
+  modReportsDesc: {
+    en: 'Dairy operational, finance & audit reports',
+    mr: 'डेअरी कामकाज, आर्थिक व ऑडिट अहवाल',
+    kn: 'ಡೈರಿ ಕಾರ್ಯಾಚರಣೆ ಮತ್ತು ಹಣಕಾಸು ವರದಿಗಳು',
+  },
+  modSupportTitle: { en: 'Support', mr: 'मदत कक्ष', kn: 'ಸಹಾಯ ಕೇಂದ್ರ' },
+  modSupportDesc: {
+    en: 'Authorized helpdesk ticket inbox & SLA queue',
+    mr: 'अधिकृत तक्रार निवारण व मदत कक्ष',
+    kn: 'ಅಧಿಕೃತ ಸಹಾಯ ಟಿಕೆಟ್ ಇನ್‌ಬಾಕ್ಸ್',
+  },
+  modSettingsTitle: { en: 'Settings', mr: 'सेटिंग्ज व प्रशासन', kn: 'ಸೆಟ್ಟಿಂಗ್‌ಗಳು' },
+  modSettingsDesc: {
+    en: 'Staff permissions, formulas & dairy setup',
+    mr: 'कर्मचारी अधिकार, SNF सूत्रे व डेअरी सेटिंग्ज',
+    kn: 'ಸಿಬ್ಬಂದಿ ಅನುಮತಿಗಳು ಮತ್ತು ಡೈರಿ ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;
