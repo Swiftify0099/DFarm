@@ -52,12 +52,18 @@ export class ConflictRepository {
     const sanitizedServerSnapshot = sanitizePlaintextSnapshot(
       ev.aggregateType,
       input.serverSnapshot ?? null,
-      { isEncryptedAtRest: this.db.isEncryptedAtRest }
+      {
+        isEncryptedAtRest: this.db.isEncryptedAtRest,
+        strictNonSensitiveAllowlistEnforced: this.db.strictNonSensitiveAllowlistEnforced,
+      }
     );
     const sanitizedDetails = sanitizePlaintextSnapshot(
       ev.aggregateType,
       input.details ?? null,
-      { isEncryptedAtRest: this.db.isEncryptedAtRest }
+      {
+        isEncryptedAtRest: this.db.isEncryptedAtRest,
+        strictNonSensitiveAllowlistEnforced: this.db.strictNonSensitiveAllowlistEnforced,
+      }
     );
 
     const record: ConflictRecord = {

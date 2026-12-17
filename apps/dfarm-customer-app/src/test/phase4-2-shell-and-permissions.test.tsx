@@ -676,7 +676,7 @@ describe('Phase 4.2 — Unified App Shell, Authoritative Permissions & Guarded N
     mockUseLocalSearchParams.mockReturnValue({ moduleId: 'milk-collection' });
     const allowedModule = wrap(<StaffGuardedModuleShellScreen />);
     expect(allowedModule).toContain('Milk Collection');
-    expect(allowedModule).toContain('Gate 4.5 / Phase 6 Preview');
+    expect(allowedModule).toContain('Read-Only Shell');
 
     // 2. REGISTRATION_OFFICER rendering Scan screen sees Face & RFID Identification ONLY (no intake/session actions)
     authSpy.mockReturnValue({

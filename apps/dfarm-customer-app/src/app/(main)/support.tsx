@@ -14,6 +14,7 @@ import {
   ClayModal,
   ClayInput,
 } from '../../design-system';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import {
@@ -219,6 +220,7 @@ export default function FarmerSupportScreen() {
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        <OfflineSensitiveNoticeBanner />
         <ClayCard variant="raised" style={styles.heroCard}>
           <Text style={styles.sectionTitle}>{t('supportHeroCenterTitle')}</Text>
           <Text style={styles.metaText}>

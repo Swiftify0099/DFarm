@@ -22,6 +22,7 @@ import {
   ClayModal,
   ClayInput,
 } from '../../design-system';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
 import { useLedger } from '../../features/ledger/useLedger';
 import { useAuth } from '../../features/auth/useAuth';
 import {
@@ -141,6 +142,9 @@ export default function LedgerScreen() {
       />
 
       {/* Section Segmented Pills */}
+      <View style={{ paddingHorizontal: 16 }}>
+        <OfflineSensitiveNoticeBanner />
+      </View>
       <View style={styles.segmentRow}>
         {(
           [

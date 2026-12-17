@@ -655,7 +655,15 @@ function createSqliteTransactionContext(
 export class BaseSqliteStorageAdapter implements OfflineStorageBackend {
   readonly kind: OfflineStorageKind;
   readonly storageName: string;
-  readonly isEncryptedAtRest = false;
+  readonly isEncryptedAtRest: boolean = false;
+  readonly encryptionAlgorithm: string | null = null;
+  readonly encryptionVersion: number = 0;
+  readonly keyManagementProvider: string = 'none';
+  readonly lastEncryptionVerificationAt: string | null = null;
+  readonly isPayloadEncrypted: boolean = false;
+  readonly isHardwareBackedEncryption: boolean = false;
+  readonly activeKeyVersion: number | null = null;
+  readonly strictNonSensitiveAllowlistEnforced?: boolean;
 
   private initialized = false;
   private initPromise: Promise<void> | null = null;

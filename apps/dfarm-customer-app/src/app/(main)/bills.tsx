@@ -21,6 +21,7 @@ import {
   ClayButton,
   ClayEmptyState,
 } from '../../design-system';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
 import { useBills } from '../../features/bills/useBills';
 import { BillStatement } from '../../types/bills';
 import { NavBillsIcon } from '../../assets/vectors/NavAssets';
@@ -84,6 +85,9 @@ export default function BillsScreen() {
         title={t('farmerBillsTitle')}
         subtitle={t('farmerBillsSubtitle')}
       />
+      <View style={{ paddingHorizontal: 16 }}>
+        <OfflineSensitiveNoticeBanner />
+      </View>
 
       {bills.length === 0 ? (
         <ClayEmptyState

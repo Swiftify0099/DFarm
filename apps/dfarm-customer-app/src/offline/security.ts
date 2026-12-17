@@ -15,10 +15,35 @@ export const OFFLINE_INDEXEDDB_NAME = 'ddfarm_customer_offline_v1';
 export const LEGACY_COLLECTION_PWA_DB_NAME = 'dfarm_collection_local_db';
 
 /**
+ * Business entities explicitly disabled from local offline persistence in Phase 5.7
+ * until Phase 6 business integration is separately authorized.
+ */
+export const PHASE6_DISABLED_BUSINESS_ENTITIES = new Set([
+  'CUSTOMER_PROFILE',
+  'STAFF_PROFILE',
+  'MILK_COLLECTION',
+  'FARMER_LEDGER',
+  'ADVANCE',
+  'BILL_PAYMENT',
+  'PAYMENT',
+  'BONUS',
+  'STOCK',
+  'INVENTORY',
+  'RETAIL_SALE',
+  'BULK_DISPATCH',
+  'RATE_CHART',
+  'BIOMETRIC_DATA',
+]);
+
+/**
  * Business entities that MUST NEVER be resolved via blind last-write-wins.
  * Conflicts on these entities preserve local & server snapshots and enter reviewable conflict state.
  */
 const SENSITIVE_BUSINESS_ENTITY_TYPES = new Set([
+  'CUSTOMER_PROFILE',
+  'STAFF_PROFILE',
+  'FARMER_PROFILE',
+  'BIOMETRIC_DATA',
   'MILK_COLLECTION',
   'COLLECTION',
   'COLLECTION_ENTRY',
@@ -288,17 +313,31 @@ export function assertPlaintextStringSafe(text: string, path: string): void {
 export function assertPlaintextSafeStorage(
   entityType: string,
   payload: unknown,
-  options: { isEncryptedAtRest: boolean; label?: string }
+  options: {
+    isEncryptedAtRest: boolean;
+    strictNonSensitiveAllowlistEnforced?: boolean;
+    label?: string;
+  }
 ): void {
   const path = options.label || entityType;
   assertNoSensitiveCredentialsInPayload(payload, path);
 
-  if (options.isEncryptedAtRest) {
+  const normalizedType = String(entityType || '').trim().toUpperCase();
+  const enforceAllowlist =
+    options.strictNonSensitiveAllowlistEnforced ?? !options.isEncryptedAtRest;
+
+  if (options.isEncryptedAtRest && !enforceAllowlist) {
     return;
   }
 
-  const normalizedType = String(entityType || '').trim().toUpperCase();
   if (!PLAINTEXT_SAFE_ENTITY_TYPES.has(normalizedType)) {
+    if (options.isEncryptedAtRest || PHASE6_DISABLED_BUSINESS_ENTITIES.has(normalizedType)) {
+      throw new Error(
+        options.isEncryptedAtRest
+          ? `SECURITY_PHASE6_ENTITY_DISABLED_IN_PHASE5: Entity type "${normalizedType}" remains blocked until Phase 6 offline business integration`
+          : `SECURITY_PLAINTEXT_ENTITY_DISALLOWED: Entity type "${normalizedType}" cannot be persisted without verified at-rest encryption`
+      );
+    }
     throw new Error(
       `SECURITY_PLAINTEXT_ENTITY_DISALLOWED: Entity type "${normalizedType}" cannot be persisted without verified at-rest encryption`
     );
@@ -337,10 +376,15 @@ export function assertPlaintextSafeStorage(
 export function sanitizePlaintextSnapshot(
   entityType: string,
   snapshot: Record<string, unknown> | null | undefined,
-  options: { isEncryptedAtRest: boolean }
+  options: {
+    isEncryptedAtRest: boolean;
+    strictNonSensitiveAllowlistEnforced?: boolean;
+  }
 ): Record<string, unknown> | null {
   if (!snapshot || typeof snapshot !== 'object') return null;
-  if (options.isEncryptedAtRest) {
+  const enforceAllowlist =
+    options.strictNonSensitiveAllowlistEnforced ?? !options.isEncryptedAtRest;
+  if (options.isEncryptedAtRest && !enforceAllowlist) {
     return sanitizeDiagnosticsSnapshot(snapshot);
   }
   const normalizedType = String(entityType || '').trim().toUpperCase();

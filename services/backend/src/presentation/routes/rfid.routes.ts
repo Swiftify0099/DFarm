@@ -464,16 +464,17 @@ router.post(
       }
       const prior = priorRes.rows[0];
 
+      const isReactivate = targetStatus === 'ACTIVE';
       const upd = await client.query(
         `UPDATE rfid_cards
          SET status = $1,
-             revoked_by = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE $2 END,
-             revoked_at = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE NOW() END,
-             revocation_reason = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE $3 END,
+             revoked_by = CASE WHEN $6 THEN NULL ELSE $2 END,
+             revoked_at = CASE WHEN $6 THEN NULL ELSE NOW() END,
+             revocation_reason = CASE WHEN $6 THEN NULL ELSE $3 END,
              updated_at = NOW()
          WHERE id = $4 AND organization_id = $5
          RETURNING *;`,
-        [targetStatus, actorId, reason, cardId, organizationId]
+        [targetStatus, actorId, reason, cardId, organizationId, isReactivate]
       );
 
       await client.query(

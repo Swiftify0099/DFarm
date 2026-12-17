@@ -20,6 +20,30 @@ export function hasPermission(
   return checkEffectivePermission(role, effectivePermissions, requiredPermission);
 }
 
+const ACTIVE_APPROVED_CUSTOMER_ONLY_PERMISSIONS = new Set<string>([
+  'collections:read',
+  'ledger:read',
+  'billing:read',
+  'advances:read',
+  'advances:request',
+  'bonus:read',
+  'passbook:view_own',
+  'bills:view_own',
+  'feed:view_own',
+  'profile:update_bank',
+]);
+
+function isUnapprovedCustomerSession(user: Request['user'] | undefined): boolean {
+  if (!user) return false;
+  if (user.actorType !== 'CUSTOMER' && user.role !== 'FARMER_CUSTOMER' && user.role !== 'GUEST_FARMER') {
+    return false;
+  }
+  if (user.role === 'GUEST_FARMER') return true;
+  if (!user.registrationStatus) return false;
+  const normalized = String(user.registrationStatus).trim().toUpperCase();
+  return normalized !== 'APPROVED' && normalized !== 'COMPLETED';
+}
+
 /**
  * Granular Server-Side Permission Authorization Middleware.
  * Evaluates effective DB-backed permissions attached to req.user.permissions alongside role defaults.
@@ -36,10 +60,24 @@ export function authorizePermission(...requiredPermissions: string[]) {
 
     const role = String(req.user.role || '').trim().toUpperCase();
     const effective = req.user.permissions;
-    const isAuthorized = requiredPermissions.some((p) =>
+    const unapprovedCustomer = isUnapprovedCustomerSession(req.user);
+    const allowedPermissions = unapprovedCustomer
+      ? requiredPermissions.filter((p) => !ACTIVE_APPROVED_CUSTOMER_ONLY_PERMISSIONS.has(p))
+      : requiredPermissions;
+
+    const isAuthorized = allowedPermissions.some((p) =>
       checkEffectivePermission(role, effective, p)
     );
     if (!isAuthorized) {
+      if (
+        unapprovedCustomer &&
+        requiredPermissions.some((p) => ACTIVE_APPROVED_CUSTOMER_ONLY_PERMISSIONS.has(p))
+      ) {
+        throw new ForbiddenError(
+          'Forbidden: Farmer membership is pending dairy approval. Operational portal access requires an APPROVED membership.',
+          'CUSTOMER_PENDING_APPROVAL'
+        );
+      }
       throw new ForbiddenError(
         `Forbidden: Actor with role '${role}' lacks required permission [${requiredPermissions.join(', ')}]`
       );

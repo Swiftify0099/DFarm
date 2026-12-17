@@ -1065,10 +1065,10 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                  notes = COALESCE($7, notes),
                  fat_min = COALESCE($8, fat_min),
                  fat_max = COALESCE($9, fat_max),
-                 snf_min = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($10, snf_min) END,
-                 snf_max = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($11, snf_max) END,
-                 degree_min = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($12, degree_min) ELSE NULL END,
-                 degree_max = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($13, degree_max) ELSE NULL END,
+                 snf_min = CASE WHEN $15 THEN NULL ELSE COALESCE($10, snf_min) END,
+                 snf_max = CASE WHEN $15 THEN NULL ELSE COALESCE($11, snf_max) END,
+                 degree_min = CASE WHEN $16 THEN COALESCE($12, degree_min) ELSE NULL END,
+                 degree_max = CASE WHEN $16 THEN COALESCE($13, degree_max) ELSE NULL END,
                  effective_from = COALESCE($14::timestamptz, effective_from),
                  updated_at = NOW()
              WHERE id = $1;`, [
@@ -1086,6 +1086,8 @@ router.put('/:versionId', authenticate, authorizePermission('EDIT_RATE_CHART', '
                     body.minDegree !== undefined && body.minDegree !== null ? Number(body.minDegree) : null,
                     body.maxDegree !== undefined && body.maxDegree !== null ? Number(body.maxDegree) : null,
                     nextEffectiveFrom,
+                    nextAxesMode === 'FAT_ONLY',
+                    nextAxesMode === 'FAT_SNF_DEGREE',
                 ]);
             }
             else {

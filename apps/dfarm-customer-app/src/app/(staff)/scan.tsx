@@ -1,14 +1,14 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   DFARM_COLORS,
-  DFARM_RADIUS,
   DFARM_TYPOGRAPHY,
   ClayBadge,
   ClayButton,
   ClayCard,
+  ClayInput,
 } from '../../design-system';
 import {
   MilkCollectionTileIcon,
@@ -16,6 +16,10 @@ import {
   RetailDispatchTileIcon,
   SecurityShieldSolidIcon,
 } from '../../assets/vectors/DashboardIcons';
+import {
+  OfflineSensitiveNoticeBanner,
+  useBusinessOnlineStatus,
+} from '../../components/BusinessOperationFeedback';
 import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
 import { useAuth } from '../../features/auth/useAuth';
@@ -25,11 +29,16 @@ import {
   hasEffectivePermission,
 } from '../../features/auth/unified/permissions';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { dairyBusinessService } from '../../services/dairy-business.service';
 
 export default function StaffScanActionScreen() {
   const router = useRouter();
   const { session } = useAuth();
   const { t } = useCustomerTranslation();
+  const { isOffline } = useBusinessOnlineStatus();
+  const [rfidUid, setRfidUid] = useState('');
+  const [rfidLookupMsg, setRfidLookupMsg] = useState<string | null>(null);
+  const [rfidBusy, setRfidBusy] = useState(false);
 
   const permissions = session?.permissions;
   const isAuthorized = canAccessStaffTab(permissions, 'scan');
@@ -69,11 +78,13 @@ export default function StaffScanActionScreen() {
             <View style={styles.heroIconWrap}>
               <QrScanIcon size={28} color="#FFFFFF" />
             </View>
-            <ClayBadge label={t('shellUpcomingGateBadge')} variant="brass" />
+            <ClayBadge label={t('modShellPhase6ActiveBadge')} variant="brass" />
           </View>
           <Text style={styles.heroTitle}>{t('scanTitle')}</Text>
           <Text style={styles.heroSub}>{t('scanSubtitle')}</Text>
         </ClayCard>
+
+        <OfflineSensitiveNoticeBanner />
 
         {canIntake && (
           <ClayCard variant="raised" style={styles.actionCard}>
@@ -130,6 +141,36 @@ export default function StaffScanActionScreen() {
               <Text style={styles.actionTitle}>{t('scanIdentifyActionTitle')}</Text>
             </View>
             <Text style={styles.actionDesc}>{t('modBiometricsRfidDesc')}</Text>
+            <ClayInput
+              label={t('opsMilkRfidUidLabel')}
+              value={rfidUid}
+              onChangeText={setRfidUid}
+              placeholder="RFID-00412"
+            />
+            {rfidLookupMsg ? (
+              <Text style={styles.actionDesc}>{rfidLookupMsg}</Text>
+            ) : null}
+            <ClayButton
+              title={rfidBusy ? t('opsProcessingLabel') : t('opsMilkLookupRfidBtn')}
+              variant="secondary"
+              size="sm"
+              disabled={isOffline || rfidBusy || rfidUid.trim().length < 2}
+              onPress={async () => {
+                setRfidBusy(true);
+                try {
+                  const res = await dairyBusinessService.lookupRfidCard(rfidUid.trim());
+                  const name = res?.fullName || res?.customerName || 'Registered Farmer';
+                  const code = res?.farmerCode || res?.customerCode || '';
+                  setRfidLookupMsg(`${name}${code ? ` (${code})` : ''}`);
+                } catch (err: any) {
+                  setRfidLookupMsg(
+                    err?.response?.data?.message || err?.message || t('modShellErrorTitle')
+                  );
+                } finally {
+                  setRfidBusy(false);
+                }
+              }}
+            />
             <ClayButton
               title={t('modBiometricsRfidTitle')}
               variant="outline"

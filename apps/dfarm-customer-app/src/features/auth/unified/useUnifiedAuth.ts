@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { apiClient } from '../../../services/api-client';
+import { apiClient, clearApiDiagnostics } from '../../../services/api-client';
 import { secureStorage } from '../../../services/secure-storage';
+import { clearSensitiveBusinessQueries } from '../../business/queryLifecycle';
 import { buildDeviceInstallationPayload } from '../../devices/deviceIdentity';
 import {
   hasConsistentActorAndRole,
@@ -247,13 +248,8 @@ export function useUnifiedAuth(options?: { enableContextsQuery?: boolean }) {
 
       await persistUnifiedSession(queryClient, data);
 
-      // Clear tenant-scoped and actor-scoped operational caches cleanly on context switch
-      queryClient.removeQueries({ queryKey: ['customers'] });
-      queryClient.removeQueries({ queryKey: ['collection'] });
-      queryClient.removeQueries({ queryKey: ['ledger'] });
-      queryClient.removeQueries({ queryKey: ['bills'] });
-      queryClient.removeQueries({ queryKey: ['profile'] });
-      queryClient.removeQueries({ queryKey: ['staff'] });
+      // Clear all memory-only sensitive tenant and actor operational caches cleanly on context switch
+      clearSensitiveBusinessQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['auth', 'unified', 'contexts'] });
       queryClient.invalidateQueries({ queryKey: ['auth', 'unified', 'devices'] });
 
@@ -316,6 +312,7 @@ export function useUnifiedAuth(options?: { enableContextsQuery?: boolean }) {
         // Proceed clearing local tokens even offline
       }
       await secureStorage.clearSession();
+      clearApiDiagnostics();
       useUnifiedLoginDraftStore.getState().clearDraft();
       queryClient.clear();
     },

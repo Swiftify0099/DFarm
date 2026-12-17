@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiClient, subscribeCustomerAuthExpired } from '../../services/api-client';
+import { apiClient, clearApiDiagnostics, subscribeCustomerAuthExpired } from '../../services/api-client';
 import { secureStorage } from '../../services/secure-storage';
+import { clearSensitiveBusinessQueries } from '../business/queryLifecycle';
 import {
   RequestOtpRequest,
   RequestOtpResponse,
@@ -24,7 +25,7 @@ export function useAuth() {
   useEffect(() => {
     return subscribeCustomerAuthExpired(() => {
       queryClient.setQueryData(['auth', 'session'], null);
-      queryClient.removeQueries({ queryKey: ['customers', 'memberships'] });
+      clearSensitiveBusinessQueries(queryClient);
     });
   }, [queryClient]);
 
@@ -208,12 +209,8 @@ export function useAuth() {
         identityEstablished: true,
       });
 
-      // Clear all tenant-scoped operational query caches
-      queryClient.removeQueries({ queryKey: ['customers'] });
-      queryClient.removeQueries({ queryKey: ['collection'] });
-      queryClient.removeQueries({ queryKey: ['ledger'] });
-      queryClient.removeQueries({ queryKey: ['bills'] });
-      queryClient.removeQueries({ queryKey: ['profile'] });
+      // Clear all memory-only sensitive tenant/actor operational query caches
+      clearSensitiveBusinessQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['customers', 'memberships'] });
 
       return res;
@@ -229,6 +226,7 @@ export function useAuth() {
         // Continue clearing client session even if network fails
       }
       await secureStorage.clearSession();
+      clearApiDiagnostics();
       queryClient.clear();
     },
   });

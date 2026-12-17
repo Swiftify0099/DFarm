@@ -60,10 +60,12 @@ export class OutboxRepository {
     const payload = (input.outboxPayload ?? input.entityData) as Record<string, unknown>;
     assertPlaintextSafeStorage(input.aggregateType, input.entityData, {
       isEncryptedAtRest: this.db.isEncryptedAtRest,
+      strictNonSensitiveAllowlistEnforced: this.db.strictNonSensitiveAllowlistEnforced,
       label: `${input.aggregateType}.entityData`,
     });
     assertPlaintextSafeStorage(input.aggregateType, payload, {
       isEncryptedAtRest: this.db.isEncryptedAtRest,
+      strictNonSensitiveAllowlistEnforced: this.db.strictNonSensitiveAllowlistEnforced,
       label: `${input.aggregateType}.outboxPayload`,
     });
 

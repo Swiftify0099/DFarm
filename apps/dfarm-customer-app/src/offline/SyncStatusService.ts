@@ -148,4 +148,34 @@ export class SyncStatusService {
 
     return this.getSnapshot();
   }
+
+  setEncryptionStatusProvider(
+    provider: () => import('./types').AtRestEncryptionStatus
+  ): void {
+    syncEncryptionProviders.set(this, provider);
+  }
+
+  getEncryptionStatus(): import('./types').AtRestEncryptionStatus {
+    const provider = syncEncryptionProviders.get(this);
+    if (provider) {
+      return provider();
+    }
+    return {
+      isEncryptedAtRest: false,
+      encryptionAlgorithm: null,
+      encryptionVersion: 0,
+      keyManagementProvider: 'none',
+      lastEncryptionVerificationAt: null,
+      isPayloadEncrypted: false,
+      isHardwareBackedEncryption: false,
+      activeKeyVersion: null,
+      sqlcipherVersion: null,
+      strictNonSensitiveAllowlistEnforced: true,
+    };
+  }
 }
+
+const syncEncryptionProviders = new WeakMap<
+  SyncStatusService,
+  () => import('./types').AtRestEncryptionStatus
+>();

@@ -887,6 +887,7 @@ router.post('/', authenticate, authorizePermission('billing:manage'), async (req
 
     res.status(outcome.isReplay ? 200 : 201).json({
       success: true,
+      isIdempotentReplay: outcome.isReplay,
       message: outcome.isReplay
         ? `Payout of ₹${outcome.amount} already recorded (idempotent replay)`
         : `Payout of ₹${outcome.amount} (${outcome.status}) recorded successfully`,

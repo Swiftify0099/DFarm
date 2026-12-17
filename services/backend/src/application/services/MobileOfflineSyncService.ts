@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
-import type { QueryCapable } from '../../infrastructure/database/tenant-mirror.js';
 import {
   BadRequestError,
   DomainError,
@@ -388,7 +387,7 @@ export class MobileOfflineSyncService {
 
   private async validateEventAuthorization(
     req: Request,
-    tenantDb: QueryCapable,
+    tenantDb: Awaited<ReturnType<typeof tenantDbManager.getStrictTenantDb>>,
     caller: ReturnType<MobileOfflineSyncService['assertCallerAllowed']>,
     event: IncomingOutboxEventInput
   ): Promise<{ authorizedCenterId: string | null } | { error: MobileOutboxAckResult }> {
@@ -514,19 +513,21 @@ export class MobileOfflineSyncService {
           }
         | undefined;
       try {
-        const custRes = await tenantDb.query<{
-          id: string;
-          organization_id: string;
-          primary_center_id: string | null;
-          registration_status: string;
-          status: string;
-          is_deleted: boolean;
-        }>(
-          `SELECT id, organization_id, primary_center_id, registration_status, status, is_deleted
-           FROM customers
-           WHERE id::text = $1
-           LIMIT 1;`,
-          [caller.actorId]
+        const custRes = await tenantDb.withTransaction((txDb) =>
+          txDb.query<{
+            id: string;
+            organization_id: string;
+            primary_center_id: string | null;
+            registration_status: string;
+            status: string;
+            is_deleted: boolean;
+          }>(
+            `SELECT id, organization_id, primary_center_id, registration_status, status, is_deleted
+             FROM customers
+             WHERE id::text = $1
+             LIMIT 1;`,
+            [caller.actorId]
+          )
         );
         customerRow = custRes.rows[0];
       } catch (err) {
@@ -590,10 +591,8 @@ export class MobileOfflineSyncService {
         };
       }
       if (targetCenterId) {
-        const validCenter = await verifyCenterBelongsToOrg(
-          targetCenterId,
-          caller.organizationId,
-          tenantDb
+        const validCenter = await tenantDb.withTransaction((txDb) =>
+          verifyCenterBelongsToOrg(targetCenterId, caller.organizationId, txDb)
         );
         if (!validCenter) {
           return {
@@ -613,57 +612,61 @@ export class MobileOfflineSyncService {
     // STAFF callers must pass live authoritative DB center-assignment checks.
     // Center DB verification failures (503) rethrow directly so the client safely retries later.
     try {
-      const scope = await resolveStaffCenterScope(req, {
-        requestedCenterId: event.centerId ?? undefined,
-        organizationId: caller.organizationId,
-        db: tenantDb,
-        verifyDbAssignments: true,
-        allowSuperAdmin: false,
-        allowCustomerSelfCenter: false,
+      const authScopeResult = await tenantDb.withTransaction(async (txDb) => {
+        const scope = await resolveStaffCenterScope(req, {
+          requestedCenterId: event.centerId ?? undefined,
+          organizationId: caller.organizationId,
+          db: txDb,
+          verifyDbAssignments: true,
+          allowSuperAdmin: false,
+          allowCustomerSelfCenter: false,
+        });
+
+        const resolvedCenterId =
+          event.centerId ??
+          scope.effectiveCenterId ??
+          (scope.allowedCenterIds.length === 1 ? scope.allowedCenterIds[0] : null);
+
+        if (!scope.isOrganizationWide && event.centerId) {
+          const allowed = scope.allowedCenterIds.some(
+            (id) => id.toLowerCase() === event.centerId!.toLowerCase()
+          );
+          if (!allowed) {
+            return {
+              error: {
+                eventId: event.eventId,
+                idempotencyKey: event.idempotencyKey,
+                status: 'REJECTED_AUTH' as const,
+                errorCode: 'CENTER_SCOPE_DENIED',
+                errorMessage: 'Staff caller is not authorized for the event collection center',
+              },
+            };
+          }
+        }
+
+        if (resolvedCenterId) {
+          const validCenter = await verifyCenterBelongsToOrg(
+            resolvedCenterId,
+            caller.organizationId,
+            txDb
+          );
+          if (!validCenter) {
+            return {
+              error: {
+                eventId: event.eventId,
+                idempotencyKey: event.idempotencyKey,
+                status: 'REJECTED_AUTH' as const,
+                errorCode: 'CENTER_OWNERSHIP_INVALID',
+                errorMessage: 'Collection center is inactive or belongs to another dairy',
+              },
+            };
+          }
+        }
+
+        return { authorizedCenterId: resolvedCenterId ?? null };
       });
 
-      const resolvedCenterId =
-        event.centerId ??
-        scope.effectiveCenterId ??
-        (scope.allowedCenterIds.length === 1 ? scope.allowedCenterIds[0] : null);
-
-      if (!scope.isOrganizationWide && event.centerId) {
-        const allowed = scope.allowedCenterIds.some(
-          (id) => id.toLowerCase() === event.centerId!.toLowerCase()
-        );
-        if (!allowed) {
-          return {
-            error: {
-              eventId: event.eventId,
-              idempotencyKey: event.idempotencyKey,
-              status: 'REJECTED_AUTH',
-              errorCode: 'CENTER_SCOPE_DENIED',
-              errorMessage: 'Staff caller is not authorized for the event collection center',
-            },
-          };
-        }
-      }
-
-      if (resolvedCenterId) {
-        const validCenter = await verifyCenterBelongsToOrg(
-          resolvedCenterId,
-          caller.organizationId,
-          tenantDb
-        );
-        if (!validCenter) {
-          return {
-            error: {
-              eventId: event.eventId,
-              idempotencyKey: event.idempotencyKey,
-              status: 'REJECTED_AUTH',
-              errorCode: 'CENTER_OWNERSHIP_INVALID',
-              errorMessage: 'Collection center is inactive or belongs to another dairy',
-            },
-          };
-        }
-      }
-
-      return { authorizedCenterId: resolvedCenterId ?? null };
+      return authScopeResult;
     } catch (err) {
       if (err instanceof DomainError && err.statusCode >= 500) {
         throw err;
@@ -1206,13 +1209,36 @@ export class MobileOfflineSyncService {
     }
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(caller.organizationId);
-    const countsRes = await tenantDb.query<{ status: string; cnt: number }>(
-      `SELECT status, COUNT(*)::int AS cnt
-       FROM mobile_offline_outbox_receipts
-       WHERE organization_id = $1 AND actor_type = $2 AND actor_id = $3
-       GROUP BY status;`,
-      [caller.organizationId, caller.actorType, caller.actorId]
-    );
+    const { countsRes, cursorsRes } = await tenantDb.withTransaction(async (txDb) => {
+      const counts = await txDb.query<{ status: string; cnt: number }>(
+        `SELECT status, COUNT(*)::int AS cnt
+         FROM mobile_offline_outbox_receipts
+         WHERE organization_id = $1 AND actor_type = $2 AND actor_id = $3
+         GROUP BY status;`,
+        [caller.organizationId, caller.actorType, caller.actorId]
+      );
+
+      const cursorParams: unknown[] = [
+        caller.organizationId,
+        caller.actorType,
+        caller.actorId,
+      ];
+      let deviceClause = '';
+      if (deviceId || caller.mobileDeviceId) {
+        deviceClause = 'AND device_id = $4';
+        cursorParams.push(deviceId || caller.mobileDeviceId);
+      }
+
+      const cursors = await txDb.query<Record<string, unknown>>(
+        `SELECT resource, device_id, last_cursor, last_synced_at, updated_at
+         FROM mobile_offline_sync_cursors
+         WHERE organization_id = $1 AND actor_type = $2 AND actor_id = $3 ${deviceClause}
+         ORDER BY updated_at DESC;`,
+        cursorParams
+      );
+      return { countsRes: counts, cursorsRes: cursors };
+    });
+
     const receiptCounts: Record<string, number> = {
       PROCESSING: 0,
       APPLIED: 0,
@@ -1222,25 +1248,6 @@ export class MobileOfflineSyncService {
     for (const row of countsRes.rows) {
       receiptCounts[String(row.status)] = Number(row.cnt || 0);
     }
-
-    const cursorParams: unknown[] = [
-      caller.organizationId,
-      caller.actorType,
-      caller.actorId,
-    ];
-    let deviceClause = '';
-    if (deviceId || caller.mobileDeviceId) {
-      deviceClause = 'AND device_id = $4';
-      cursorParams.push(deviceId || caller.mobileDeviceId);
-    }
-
-    const cursorsRes = await tenantDb.query<Record<string, unknown>>(
-      `SELECT resource, device_id, last_cursor, last_synced_at, updated_at
-       FROM mobile_offline_sync_cursors
-       WHERE organization_id = $1 AND actor_type = $2 AND actor_id = $3 ${deviceClause}
-       ORDER BY updated_at DESC;`,
-      cursorParams
-    );
 
     return {
       organizationId: caller.organizationId,

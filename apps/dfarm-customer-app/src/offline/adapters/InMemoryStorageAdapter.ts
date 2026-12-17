@@ -44,6 +44,14 @@ export class InMemoryStorageAdapter implements OfflineStorageBackend {
   readonly kind = 'indexeddb' as const;
   readonly storageName: string;
   readonly isEncryptedAtRest = false;
+  readonly encryptionAlgorithm = null;
+  readonly encryptionVersion = 0;
+  readonly keyManagementProvider = 'none';
+  readonly lastEncryptionVerificationAt = null;
+  readonly isPayloadEncrypted = false;
+  readonly isHardwareBackedEncryption = false;
+  readonly activeKeyVersion = null;
+  readonly strictNonSensitiveAllowlistEnforced = true;
 
   private migrations: SchemaMigrationRecord[] = [];
   private entities: EntityMap = new Map();

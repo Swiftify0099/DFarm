@@ -39,6 +39,7 @@ export function getSharedOfflineEngine(): SharedOfflineEngine {
     const conflictRepo = new ConflictRepository(db);
     const connectivity = new ConnectivityMonitor();
     const statusService = new SyncStatusService(outboxRepo, syncMetaRepo);
+    statusService.setEncryptionStatusProvider(() => db.getEncryptionStatus());
     const transport = new HttpOutboxSyncTransport();
     const coordinator = new SyncCoordinator({
       db,

@@ -3304,8 +3304,8 @@ export class RetailAndBulkMilkSalesService {
              rejection_notes = $11,
              received_by = $12,
              received_at = NOW(),
-             accepted_at = CASE WHEN $10 IN ('ACCEPTED', 'PARTIALLY_ACCEPTED') THEN NOW() ELSE NULL END,
-             rejected_at = CASE WHEN $10 = 'REJECTED' THEN NOW() ELSE NULL END,
+             accepted_at = CASE WHEN $14 THEN NOW() ELSE NULL END,
+             rejected_at = CASE WHEN $15 THEN NOW() ELSE NULL END,
              updated_at = NOW()
          WHERE id = $13
          RETURNING *;`,
@@ -3323,6 +3323,8 @@ export class RetailAndBulkMilkSalesService {
           input.rejectionNotes || null,
           verifiedActor.userId,
           dispatchId,
+          nextStatus === BulkDispatchStatus.ACCEPTED || nextStatus === BulkDispatchStatus.PARTIALLY_ACCEPTED,
+          nextStatus === BulkDispatchStatus.REJECTED,
         ]
       );
 

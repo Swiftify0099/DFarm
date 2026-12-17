@@ -439,9 +439,9 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
     for (const modId of dynamicModuleIds) {
       mockRouteParams = { moduleId: modId };
       const html = renderWithQuery(<StaffGuardedModuleShellScreen />);
-      expect(html).toContain('Read-Only Shell');
+      expect(html).toContain(modId === 'settings' ? 'Read-Only Shell' : 'Online Operations');
       expect(html).not.toContain('StaffAccessDeniedView');
-      // Assert no operational write buttons are injected
+      // Assert no unauthorized fallback placeholders leak
       expect(html).not.toContain('Generate Bill Now');
       expect(html).not.toContain('Approve Payout Now');
       expect(html).not.toContain('Publish Rate Chart');
@@ -758,7 +758,7 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
     mockRouteParams = { moduleId: 'stock-inventory' };
     const mrHtml = renderWithQuery(<StaffGuardedModuleShellScreen />);
     expect(mrHtml).toContain('पशुखाद्य व साठा यादी');
-    expect(mrHtml).toContain('फक्त पाहण्यासाठी');
+    expect(mrHtml).toContain('ऑनलाइन कामकाज');
 
     tSpy.mockReturnValue({
       locale: 'kn',
@@ -768,7 +768,7 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
     });
     const knHtml = renderWithQuery(<StaffGuardedModuleShellScreen />);
     expect(knHtml).toContain('ಮೇವು ಮತ್ತು ದಾಸ್ತಾನು ಪಟ್ಟಿ');
-    expect(knHtml).toContain('ಓದಲು-ಮಾತ್ರ');
+    expect(knHtml).toContain('ಆನ್‌ಲೈನ್ ಕಾರ್ಯಾಚರಣೆ');
     tSpy.mockRestore();
   });
 });

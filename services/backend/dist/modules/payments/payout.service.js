@@ -465,7 +465,7 @@ export class PayoutService {
              SET amount_paid = $1,
                  remaining_payable = $2,
                  payment_status = $3,
-                 paid_at = CASE WHEN $3 = 'PAID' THEN $4 ELSE paid_at END,
+                 paid_at = CASE WHEN $8 THEN $4 ELSE paid_at END,
                  last_payment_reference = $5,
                  updated_at = NOW()
              WHERE id = $6 AND organization_id = $7;`, [
@@ -476,6 +476,7 @@ export class PayoutService {
                         trimmedRef,
                         bill.id,
                         organizationId,
+                        nextPaymentStatus === 'PAID',
                     ]);
                 }
             }

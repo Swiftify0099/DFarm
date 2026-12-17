@@ -3675,6 +3675,406 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'लोड होत आहे...',
     kn: 'ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
   },
+
+  // Phase 6 Shared Business Operations, Feedback & Offline Guards
+  modShellPhase6ActiveBadge: {
+    en: 'Online Operations',
+    mr: 'ऑनलाइन कामकाज',
+    kn: 'ಆನ್‌ಲೈನ್ ಕಾರ್ಯಾಚರಣೆ',
+  },
+  modShellOnlineMemoryNote: {
+    en: 'Online-first memory-only session. Sensitive dairy records are never written to offline local storage.',
+    mr: 'ऑनलाइन-प्रथम मेमरी सत्र. संवेदनशील डेअरी नोंदी ऑफलाइन संचयनात साठवल्या जात नाहीत.',
+    kn: 'ಆನ್‌ಲೈನ್-ಮೊದಲ ಮೆಮೊರಿ ಅವಧಿ. ಸೂಕ್ಷ್ಮ ಡೈರಿ ದಾಖಲೆಗಳನ್ನು ಆಫ್‌ಲೈನ್ ಸಂಗ್ರಹದಲ್ಲಿ ಉಳಿಸಲಾಗುವುದಿಲ್ಲ.',
+  },
+  offlineSensitiveBannerTitle: {
+    en: 'Offline — Live Server Required',
+    mr: 'ऑफलाइन — सर्व्हर संपर्क आवश्यक',
+    kn: 'ಆಫ್‌ಲೈನ್ — ಲೈವ್ ಸರ್ವರ್ ಅಗತ್ಯವಿದೆ',
+  },
+  offlineSensitiveBannerDesc: {
+    en: 'Dairy records and business submissions require an active internet connection. Pending sensitive records are never queued in unapproved local storage.',
+    mr: 'दुग्ध नोंदी व आर्थिक व्यवहारांसाठी इंटरनेट व सर्व्हर संपर्क आवश्यक आहे. ऑफलाइन असुरक्षित साठवणूक बंद आहे.',
+    kn: 'ಹಾಲು ದಾಖಲೆಗಳು ಮತ್ತು ಆರ್ಥಿಕ ವಹಿವಾಟುಗಳಿಗೆ ಸಕ್ರಿಯ ಇಂಟರ್ನೆಟ್ ಸಂಪರ್ಕ ಅಗತ್ಯವಿದೆ. ಅನುಮೋದಿತವಲ್ಲದ ಆಫ್‌ಲೈನ್ ಸಂಗ್ರಹಣೆ ನಿಷ್ಕ್ರಿಯವಾಗಿದೆ.',
+  },
+  opsSuccessTitle: { en: 'Action Completed', mr: 'कारवाई पूर्ण झाली', kn: 'ಕ್ರಿಯೆ ಪೂರ್ಣಗೊಂಡಿದೆ' },
+  opsCancelBtn: { en: 'Cancel', mr: 'रद्द करा', kn: 'ರದ್ದುಮಾಡಿ' },
+  opsConfirmBtn: { en: 'Confirm', mr: 'निश्चित करा', kn: 'ದೃಢೀಕರಿಸಿ' },
+  opsSubmitBtn: { en: 'Submit', mr: 'सबमिट करा', kn: 'ಸಲ್ಲಿಸಿ' },
+  opsCloseBtn: { en: 'Close', mr: 'बंद करा', kn: 'ಮುಚ್ಚಿ' },
+  opsProcessingLabel: { en: 'Processing...', mr: 'प्रक्रिया सुरू आहे...', kn: 'ಪ್ರಕ್ರಿಯೆ ನಡೆಯುತ್ತಿದೆ...' },
+  opsSelectFarmerLabel: { en: 'Selected Farmer', mr: 'निवडलेला शेतकरी', kn: 'ಆಯ್ಕೆಮಾಡಿದ ರೈತ' },
+  opsSelectItemLabel: {
+    en: 'Tap a record below to select',
+    mr: 'निवडण्यासाठी खालील नोंदीवर टॅप करा',
+    kn: 'ಆಯ್ಕೆ ಮಾಡಲು ಕೆಳಗಿನ ದಾಖಲೆಯನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ',
+  },
+  opsCenterRequiredErr: {
+    en: 'Verified center context is required for this operation.',
+    mr: 'या कारवाईसाठी अधिकृत केंद्र संदर्भ आवश्यक आहे.',
+    kn: 'ಈ ಕ್ರಿಯೆಗೆ ಪರಿಶೀಲಿಸಿದ ಕೇಂದ್ರದ ಸಂದರ್ಭ ಅಗತ್ಯವಿದೆ.',
+  },
+  opsAmountLabel: { en: 'Amount (₹)', mr: 'रक्कम (₹)', kn: 'ಮೊತ್ತ (₹)' },
+  opsReasonLabel: { en: 'Reason / Note', mr: 'कारण / नोंद', kn: 'ಕಾರಣ / ಟಿಪ್ಪಣಿ' },
+  opsReferenceLabel: {
+    en: 'Transaction / UTR Reference',
+    mr: 'व्यवहार / UTR संदर्भ',
+    kn: 'ವಹಿವಾಟು / UTR ಉಲ್ಲೇಖ',
+  },
+
+  // Gate 6.1 Farmer Lifecycle
+  opsFarmerSelectedTitle: {
+    en: 'Farmer Profile & Lifecycle',
+    mr: 'शेतकरी तपशील व व्यवस्थापन',
+    kn: 'ರೈತರ ವಿವರ ಮತ್ತು ನಿರ್ವಹಣೆ',
+  },
+  opsFarmerCodeOptLabel: {
+    en: 'Farmer Code (Optional)',
+    mr: 'शेतकरी कोड (ऐच्छिक)',
+    kn: 'ರೈತ ಕೋಡ್ (ಐಚ್ಛಿಕ)',
+  },
+  opsFarmerVillageLabel: { en: 'Village / Area', mr: 'गाव / विभाग', kn: 'ಗ್ರಾಮ / ಪ್ರದೇಶ' },
+  opsFarmerNameLabel: { en: 'Farmer Name', mr: 'शेतकरी नाव', kn: 'ರೈತರ ಹೆಸರು' },
+  opsFarmerCategoriesLabel: {
+    en: 'Supply Categories',
+    mr: 'दूध प्रकार',
+    kn: 'ಹಾಲಿನ ವರ್ಗಗಳು',
+  },
+  opsFarmerApproveBtn: {
+    en: 'Approve Registration',
+    mr: 'नोंदणी मंजूर करा',
+    kn: 'ನೋಂದಣಿ ಅನುಮೋದಿಸಿ',
+  },
+  opsFarmerRejectBtn: { en: 'Reject', mr: 'नाकारा', kn: 'ತಿರಸ್ಕರಿಸಿ' },
+  opsFarmerSuspendBtn: { en: 'Suspend', mr: 'निलंबित करा', kn: 'ಅಮಾನತುಗೊಳಿಸಿ' },
+  opsFarmerReactivateBtn: {
+    en: 'Reactivate',
+    mr: 'पुन्हा सक्रिय करा',
+    kn: 'ಮತ್ತೆ ಸಕ್ರಿಯಗೊಳಿಸಿ',
+  },
+  opsFarmerSaveEditBtn: {
+    en: 'Update Profile',
+    mr: 'माहिती अद्यतनित करा',
+    kn: 'ಪ್ರೊಫೈಲ್ ನವೀಕರಿಸಿ',
+  },
+  opsFarmerBiometricTag: {
+    en: 'Biometric: {status}',
+    mr: 'चेहरा ओळख: {status}',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್: {status}',
+  },
+  opsFarmerCenterLabel: {
+    en: 'Assigned Center: {center}',
+    mr: 'नेमलेले केंद्र: {center}',
+    kn: 'ನಿಯೋಜಿತ ಕೇಂದ್ರ: {center}',
+  },
+
+  // Gate 6.2 Daily Milk Collection
+  opsMilkShiftControlsTitle: {
+    en: 'Shift Session Controls',
+    mr: 'पाळी सत्र नियंत्रण',
+    kn: 'ಪಾಳಿ ಅವಧಿ ನಿಯಂತ್ರಣ',
+  },
+  opsMilkOpenShiftBtn: {
+    en: 'Open Shift Session',
+    mr: 'पाळी सत्र सुरू करा',
+    kn: 'ಪಾಳಿ ಅವಧಿ ತೆರೆಯಿರಿ',
+  },
+  opsMilkCloseShiftBtn: {
+    en: 'Close Active Shift',
+    mr: 'सक्रिय पाळी बंद करा',
+    kn: 'ಸಕ್ರಿಯ ಪಾಳಿ ಮುಚ್ಚಿ',
+  },
+  opsMilkReopenShiftBtn: {
+    en: 'Reopen Closed Shift',
+    mr: 'बंद पाळी पुन्हा उघडा',
+    kn: 'ಮುಚ್ಚಿದ ಪಾಳಿ ಮತ್ತೆ ತೆರೆಯಿರಿ',
+  },
+  opsMilkCloseShiftConfirm: {
+    en: 'Confirm closing shift {code}? Totals will be finalized on the server.',
+    mr: 'पाळी {code} बंद करायची का? एकूण नोंदी सर्व्हरवर अंतिम होतील.',
+    kn: 'ಪಾಳಿ {code} ಮುಚ್ಚಲು ದೃಢೀಕರಿಸುವಿರಾ? ಒಟ್ಟು ಲೆಕ್ಕ ಸರ್ವರ್‌ನಲ್ಲಿ ಅಂತಿಮಗೊಳ್ಳುತ್ತದೆ.',
+  },
+  opsMilkIntakeFormTitle: {
+    en: 'Record Daily Milk Intake',
+    mr: 'दैनिक दूध संकलन नोंदवा',
+    kn: 'ದೈನಂದಿನ ಹಾಲು ಸಂಗ್ರಹಣೆ ದಾಖಲಿಸಿ',
+  },
+  opsMilkConfigLine: {
+    en: 'Pricing Axes: {mode}',
+    mr: 'दर प्रणाली: {mode}',
+    kn: 'ದರ ವಿಧಾನ: {mode}',
+  },
+  opsMilkSearchFarmerHint: {
+    en: 'Search farmer by name/code or tap RFID lookup',
+    mr: 'नाव/कोडने शेतकरी शोधा किंवा RFID तपासा',
+    kn: 'ಹೆಸರು/ಕೋಡ್ ಮೂಲಕ ರೈತರನ್ನು ಹುಡುಕಿ ಅಥವಾ RFID ಪರಿಶೀಲಿಸಿ',
+  },
+  opsMilkRfidUidLabel: { en: 'RFID Card UID', mr: 'RFID कार्ड क्रमांक', kn: 'RFID ಕಾರ್ಡ್ ಸಂಖ್ಯೆ' },
+  opsMilkLookupRfidBtn: { en: 'Lookup RFID', mr: 'RFID शोधा', kn: 'RFID ಹುಡುಕಿ' },
+  opsMilkCategoryLabel: { en: 'Milk Category', mr: 'दुधाचा प्रकार', kn: 'ಹಾಲಿನ ಪ್ರಕಾರ' },
+  opsMilkCategoryCow: { en: 'Cow', mr: 'गाय', kn: 'ಹಸು' },
+  opsMilkCategoryBuffalo: { en: 'Buffalo', mr: 'म्हैस', kn: 'ಎಮ್ಮೆ' },
+  opsMilkCategoryMixed: { en: 'Mixed', mr: 'मिश्र', kn: 'ಮಿಶ್ರ' },
+  opsMilkQuantityLitersLabel: { en: 'Quantity (L)', mr: 'प्रमाण (लि)', kn: 'ಪ್ರಮಾಣ (ಲೀ)' },
+  opsMilkFatLabel: { en: 'FAT %', mr: 'फॅट %', kn: 'ಫ್ಯಾಟ್ %' },
+  opsMilkSnfLabel: { en: 'SNF %', mr: 'एसएनएफ %', kn: 'ಎಸ್ಎನ್ಎಫ್ %' },
+  opsMilkDegreeLabel: { en: 'Degree', mr: 'डिग्री', kn: 'ಡಿಗ್ರಿ' },
+  opsMilkPreviewRateBtn: {
+    en: 'Calculate Server Rate',
+    mr: 'सर्व्हर दर तपासा',
+    kn: 'ಸರ್ವರ್ ದರ ಲೆಕ್ಕಹಾಕಿ',
+  },
+  opsMilkSubmitIntakeBtn: {
+    en: 'Submit Milk Intake',
+    mr: 'दूध संकलन नोंदवा',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ ಸಲ್ಲಿಸಿ',
+  },
+  opsMilkPreviewBox: {
+    en: 'Server Rate: {rate} · Total: {total}',
+    mr: 'सर्व्हर दर: {rate} · एकूण: {total}',
+    kn: 'ಸರ್ವರ್ ದರ: {rate} · ಒಟ್ಟು: {total}',
+  },
+  opsMilkReceiptSuccess: {
+    en: 'Saved Receipt {receipt} · Total {total}',
+    mr: 'पावती {receipt} जतन · एकूण {total}',
+    kn: 'ರಸೀದಿ {receipt} ಉಳಿಸಲಾಗಿದೆ · ಒಟ್ಟು {total}',
+  },
+  opsMilkAdjustTitle: {
+    en: 'Adjust Collection Weight',
+    mr: 'संकलन वजन दुरुस्त करा',
+    kn: 'ಸಂಗ್ರಹಣೆ ತೂಕ ಸರಿಪಡಿಸಿ',
+  },
+  opsMilkAdjustBtn: { en: 'Adjust Weight', mr: 'वजन बदला', kn: 'ತೂಕ ಬದಲಿಸಿ' },
+  opsMilkNewWeightLabel: {
+    en: 'New Quantity (L)',
+    mr: 'नवीन प्रमाण (लि)',
+    kn: 'ಹೊಸ ಪ್ರಮಾಣ (ಲೀ)',
+  },
+
+  // Gate 6.3 Billing, Payments & Ledger
+  opsBillGenerateTitle: {
+    en: 'Generate Customer Bill',
+    mr: 'शेतकरी बिल तयार करा',
+    kn: 'ರೈತರ ಬಿಲ್ ರಚಿಸಿ',
+  },
+  opsBillStartDateLabel: { en: 'Period Start', mr: 'सुरुवातीची तारीख', kn: 'ಪ್ರಾರಂಭ ದಿನಾಂಕ' },
+  opsBillEndDateLabel: { en: 'Period End', mr: 'अखेरची तारीख', kn: 'ಅಂತಿಮ ದಿನಾಂಕ' },
+  opsBillCycleNameLabel: { en: 'Cycle Label', mr: 'बिल हंगाम नाव', kn: 'ಬಿಲ್ ಅವಧಿ ಹೆಸರು' },
+  opsBillRecoverAdvToggle: {
+    en: 'Deduct active advance if available',
+    mr: 'उपलब्ध उचल कपात लागू करा',
+    kn: 'ಲಭ್ಯವಿದ್ದರೆ ಸಕ್ರಿಯ ಮುಂಗಡ ಕಡಿತಗೊಳಿಸಿ',
+  },
+  opsBillGenerateBtn: { en: 'Generate Bill', mr: 'बिल तयार करा', kn: 'ಬಿಲ್ ರಚಿಸಿ' },
+  opsBillCancelBtn: {
+    en: 'Cancel Selected Bill',
+    mr: 'निवडलेले बिल रद्द करा',
+    kn: 'ಆಯ್ಕೆಮಾಡಿದ ಬಿಲ್ ರದ್ದುಮಾಡಿ',
+  },
+  opsPayPayoutTitle: {
+    en: 'Record Farmer Payout',
+    mr: 'शेतकरी देयक नोंदवा',
+    kn: 'ರೈತರ ಪಾವತಿ ದಾಖಲಿಸಿ',
+  },
+  opsPayMethodLabel: { en: 'Payment Method', mr: 'देयक माध्यम', kn: 'ಪಾವತಿ ವಿಧಾನ' },
+  opsPayMethodBank: { en: 'Bank Transfer', mr: 'बँक हस्तांतरण', kn: 'ಬ್ಯಾಂಕ್ ವರ್ಗಾವಣೆ' },
+  opsPayMethodCash: { en: 'Cash', mr: 'रोख', kn: 'ನಗದು' },
+  opsPayMethodUpi: { en: 'UPI', mr: 'UPI द्वारे', kn: 'UPI ಮೂಲಕ' },
+  opsPaySubmitBtn: { en: 'Submit Payout', mr: 'देयक सबमिट करा', kn: 'ಪಾವತಿ ಸಲ್ಲಿಸಿ' },
+  opsPayMarkBatchSubmitted: {
+    en: 'Mark Batch Submitted',
+    mr: 'गट सादर नोंदवा',
+    kn: 'ಬ್ಯಾಚ್ ಸಲ್ಲಿಸಲಾಗಿದೆ ಎಂದು ಗುರುತಿಸಿ',
+  },
+  opsPayPayableBal: {
+    en: 'Payable: {amount}',
+    mr: 'देय शिल्लक: {amount}',
+    kn: 'ಪಾವತಿಸಬೇಕಾದ್ದು: {amount}',
+  },
+  opsLedCashEntryTitle: {
+    en: 'Record Cash / Bank Entry',
+    mr: 'रोख / बँक नोंद करा',
+    kn: 'ನಗದು / ಬ್ಯಾಂಕ್ ನಮೂದು ದಾಖಲಿಸಿ',
+  },
+  opsLedDirectionIn: { en: 'Inflow', mr: 'जमा', kn: 'ಒಳಹರಿವು' },
+  opsLedDirectionOut: { en: 'Outflow', mr: 'खर्च', kn: 'ಹೊರಹರಿವು' },
+  opsLedLookupCustomerTitle: {
+    en: 'Farmer Khata Inspection',
+    mr: 'शेतकरी खतावणी तपासणी',
+    kn: 'ರೈತರ ಖಾತೆ ಪರಿಶೀಲನೆ',
+  },
+  opsLedAdjustTitle: {
+    en: 'Manual Ledger Adjustment',
+    mr: 'हस्ते खाते समायोजन',
+    kn: 'ಹಸ್ತಚಾಲಿತ ಖಾತೆ ಹೊಂದಾಣಿಕೆ',
+  },
+  opsLedAdjustCredit: { en: 'Credit (+)', mr: 'जमा (+)', kn: 'ಜಮಾ (+)' },
+  opsLedAdjustDebit: { en: 'Debit (-)', mr: 'नावे (-)', kn: 'ಖರ್ಚು (-)' },
+  opsLedPostAdjustBtn: {
+    en: 'Post Adjustment',
+    mr: 'समायोजन नोंदवा',
+    kn: 'ಹೊಂದಾಣಿಕೆ ದಾಖಲಿಸಿ',
+  },
+
+  // Gate 6.4 Advances & Bonus
+  opsAdvRequestTitle: {
+    en: 'Request Farmer Advance',
+    mr: 'नवीन उचल विनंती',
+    kn: 'ರೈತ ಮುಂಗಡ ವಿನಂತಿಸಿ',
+  },
+  opsAdvRequestBtn: {
+    en: 'Create Advance Request',
+    mr: 'उचल मागणी नोंदवा',
+    kn: 'ಮುಂಗಡ ವಿನಂತಿ ರಚಿಸಿ',
+  },
+  opsAdvApproveBtn: { en: 'Approve', mr: 'मंजूर करा', kn: 'ಅನುಮೋದಿಸಿ' },
+  opsAdvRejectBtn: { en: 'Reject', mr: 'नाकारा', kn: 'ತಿರಸ್ಕರಿಸಿ' },
+  opsAdvDisburseBtn: { en: 'Disburse', mr: 'वितरित करा', kn: 'ವಿತರಿಸಿ' },
+  opsAdvRecoverBtn: { en: 'Record Recovery', mr: 'वसुली नोंदवा', kn: 'ವಸೂಲಿ ದಾಖಲಿಸಿ' },
+  opsBonSchemesTitle: {
+    en: 'Bonus Schemes & Actions',
+    mr: 'बोनस योजना व कार्यवाही',
+    kn: 'ಬೋನಸ್ ಯೋಜನೆಗಳು ಮತ್ತು ಕ್ರಿಯೆಗಳು',
+  },
+  opsBonNewPeriodTitle: {
+    en: 'Create Financial Bonus Period',
+    mr: 'नवीन बोनस कालावधी तयार करा',
+    kn: 'ಹೊಸ ಬೋನಸ್ ಅವಧಿ ರಚಿಸಿ',
+  },
+  opsBonPeriodNameLabel: { en: 'Period Name', mr: 'कालावधीचे नाव', kn: 'ಅವಧಿಯ ಹೆಸರು' },
+  opsBonFyLabel: { en: 'Financial Year', mr: 'आर्थिक वर्ष', kn: 'ಆರ್ಥಿಕ ವರ್ಷ' },
+  opsBonCreatePeriodBtn: {
+    en: 'Create Period',
+    mr: 'कालावधी तयार करा',
+    kn: 'ಅವಧಿ ರಚಿಸಿ',
+  },
+  opsBonCalcBtn: { en: 'Calculate', mr: 'गणना करा', kn: 'ಲೆಕ್ಕಹಾಕಿ' },
+  opsBonSubmitBtn: {
+    en: 'Submit Scheme',
+    mr: 'मंजुरीसाठी पाठवा',
+    kn: 'ಅನುಮೋದನೆಗೆ ಕಳುಹಿಸಿ',
+  },
+  opsBonApproveBtn: { en: 'Approve Scheme', mr: 'योजना मंजूर करा', kn: 'ಯೋಜನೆ ಅನುಮೋದಿಸಿ' },
+  opsBonPostBtn: {
+    en: 'Post Bonus to Ledgers',
+    mr: 'बोनस खात्यात जमा करा',
+    kn: 'ಬೋನಸ್ ಖಾತೆಗೆ ಜಮಾ ಮಾಡಿ',
+  },
+
+  // Gate 6.5 Feed Inventory, Retail & Bulk Dispatch
+  opsFeedStockInTitle: {
+    en: 'Add Feed Stock Inflow',
+    mr: 'पशुखाद्य साठा वाढवा',
+    kn: 'ಮೇವು ದಾಸ್ತಾನು ಸೇರಿಸಿ',
+  },
+  opsFeedQtyLabel: { en: 'Quantity', mr: 'प्रमाण', kn: 'ಪ್ರಮಾಣ' },
+  opsFeedCostLabel: { en: 'Unit Cost (₹)', mr: 'खरेदी दर (₹)', kn: 'ಖರೀದಿ ದರ (₹)' },
+  opsFeedAddStockBtn: { en: 'Add Stock', mr: 'साठा जमा करा', kn: 'ದಾಸ್ತಾನು ಸೇರಿಸಿ' },
+  opsFeedSaleTitle: {
+    en: 'Record Farmer Feed Sale',
+    mr: 'शेतकरी पशुखाद्य विक्री',
+    kn: 'ರೈತ ಮೇವು ಮಾರಾಟ ದಾಖಲಿಸಿ',
+  },
+  opsFeedSaleBtn: { en: 'Record Feed Sale', mr: 'विक्री नोंदवा', kn: 'ಮಾರಾಟ ದಾಖಲಿಸಿ' },
+  opsFeedNewProdTitle: {
+    en: 'Create Feed Product',
+    mr: 'नवीन पशुखाद्य उत्पादन',
+    kn: 'ಹೊಸ ಮೇವು ಉತ್ಪನ್ನ ರಚಿಸಿ',
+  },
+  opsFeedProdNameLabel: { en: 'Product Name', mr: 'उत्पादनाचे नाव', kn: 'ಉತ್ಪನ್ನದ ಹೆಸರು' },
+  opsFeedUnitLabel: { en: 'Base Unit', mr: 'मूळ एकक', kn: 'ಮೂಲ ಘಟಕ' },
+  opsFeedSellPriceLabel: { en: 'Selling Price (₹)', mr: 'विक्री दर (₹)', kn: 'ಮಾರಾಟ ದರ (₹)' },
+  opsFeedCreateProdBtn: { en: 'Save Product', mr: 'उत्पादन जतन करा', kn: 'ಉತ್ಪನ್ನ ಉಳಿಸಿ' },
+  opsFeedMovementsTitle: {
+    en: 'Recent Stock Movements',
+    mr: 'अलीकडील साठा हालचाली',
+    kn: 'ಇತ್ತೀಚಿನ ದಾಸ್ತಾನು ಚಲನೆಗಳು',
+  },
+  opsRetNewSaleTitle: {
+    en: 'Record Retail Milk Sale',
+    mr: 'किरकोळ दूध विक्री नोंदवा',
+    kn: 'ಚಿಲ್ಲರೆ ಹಾಲು ಮಾರಾಟ ದಾಖಲಿಸಿ',
+  },
+  opsRetBuyerLabel: { en: 'Buyer Name', mr: 'खरेदीदाराचे नाव', kn: 'ಖರೀದಿದಾರರ ಹೆಸರು' },
+  opsRetRateLabel: { en: 'Rate / L (₹)', mr: 'दर / लि (₹)', kn: 'ದರ / ಲೀ (₹)' },
+  opsRetCreateSaleBtn: {
+    en: 'Record Retail Sale',
+    mr: 'किरकोळ विक्री नोंदवा',
+    kn: 'ಚಿಲ್ಲರೆ ಮಾರಾಟ ದಾಖಲಿಸಿ',
+  },
+  opsRetRecentTitle: {
+    en: 'Recent Retail Sales',
+    mr: 'अलीकडील किरकोळ विक्री',
+    kn: 'ಇತ್ತೀಚಿನ ಚಿಲ್ಲರೆ ಮಾರಾಟಗಳು',
+  },
+  opsBulkCreateTitle: {
+    en: 'Create Bulk Tanker Dispatch',
+    mr: 'मोठे टँकर प्रेषण तयार करा',
+    kn: 'ಬಲ್ಕ್ ಟ್ಯಾಂಕರ್ ರವಾನೆ ರಚಿಸಿ',
+  },
+  opsBulkTankerLabel: { en: 'Tanker Number', mr: 'टँकर क्रमांक', kn: 'ಟ್ಯಾಂಕರ್ ಸಂಖ್ಯೆ' },
+  opsBulkDispatchBtn: {
+    en: 'Issue Bulk Dispatch',
+    mr: 'प्रेषण नोंदवा',
+    kn: 'ರವಾನೆ ಸಲ್ಲಿಸಿ',
+  },
+  opsBulkSettleBtn: { en: 'Settle Selected', mr: 'जमा नोंदवा', kn: 'ಇತ್ಯರ್ಥಗೊಳಿಸಿ' },
+  opsBulkRecentTitle: {
+    en: 'Recent Tanker Dispatches',
+    mr: 'अलीकडील टँकर प्रेषणे',
+    kn: 'ಇತ್ತೀಚಿನ ಟ್ಯಾಂಕರ್ ರವಾನೆಗಳು',
+  },
+
+  // Gate 6.6 Rate Charts, RFID/Biometrics, Reports & Settings
+  opsRatePreviewTitle: {
+    en: 'Rate Calculator Preview',
+    mr: 'दर तक्ता कॅल्क्युलेटर',
+    kn: 'ದರ ಪಟ್ಟಿ ಕ್ಯಾಲ್ಕುಲೇಟರ್',
+  },
+  opsRateDraftTitle: {
+    en: 'Create New Rate Chart Draft',
+    mr: 'नवीन दरपत्रक मसुदा तयार करा',
+    kn: 'ಹೊಸ ದರ ಪಟ್ಟಿ ಕರಡು ರಚಿಸಿ',
+  },
+  opsRateChartNameLabel: { en: 'Chart Title', mr: 'दरपत्रक शीर्षक', kn: 'ದರ ಪಟ್ಟಿ ಶೀರ್ಷಿಕೆ' },
+  opsRateBaseRateLabel: { en: 'Base Rate (₹)', mr: 'मूळ दर (₹)', kn: 'ಮೂಲ ದರ (₹)' },
+  opsRateCreateDraftBtn: { en: 'Create Draft', mr: 'मसुदा तयार करा', kn: 'ಕರಡು ರಚಿಸಿ' },
+  opsRateSubmitBtn: { en: 'Submit', mr: 'सबमिट', kn: 'ಸಲ್ಲಿಸಿ' },
+  opsRateApproveBtn: { en: 'Approve', mr: 'मंजूर', kn: 'ಅನುಮೋದಿಸಿ' },
+  opsRateActivateBtn: { en: 'Activate', mr: 'सक्रिय करा', kn: 'ಸಕ್ರಿಯಗೊಳಿಸಿ' },
+  opsRateCellsTitle: {
+    en: 'Matrix Rate Cells Preview',
+    mr: 'तक्त्यातील दर नमुना',
+    kn: 'ದರ ಕೋಷ್ಟಕದ ಮಾದರಿ',
+  },
+  opsRfidAssignTitle: {
+    en: 'Lookup & Assign RFID Card',
+    mr: 'RFID कार्ड तपासणी व वाटप',
+    kn: 'RFID ಕಾರ್ಡ್ ಹುಡುಕಾಟ ಮತ್ತು ಹಂಚಿಕೆ',
+  },
+  opsRfidAssignBtn: { en: 'Assign Card', mr: 'कार्ड जोडा', kn: 'ಕಾರ್ಡ್ ನಿಯೋಜಿಸಿ' },
+  opsRfidMarkLostBtn: {
+    en: 'Mark Lost',
+    mr: 'हरवले नोंदवा',
+    kn: 'ಕಳೆದಿದೆ ಎಂದು ಗುರುತಿಸಿ',
+  },
+  opsRfidUnassignBtn: { en: 'Unassign', mr: 'वेगळे करा', kn: 'ಹಂಚಿಕೆ ರದ್ದುಮಾಡಿ' },
+  opsRepLoadBtn: { en: 'Load Report Data', mr: 'अहवाल पहा', kn: 'ವರದಿ ಲೋಡ್ ಮಾಡಿ' },
+  opsSettingsMeasurementTitle: {
+    en: 'Measurement & Shift Config',
+    mr: 'मापन व पाळी संरचना',
+    kn: 'ಮಾಪನ ಮತ್ತು ಪಾಳಿ ವಿನ್ಯಾಸ',
+  },
+  opsSettingsStaffRosterTitle: {
+    en: 'Dairy Staff Directory',
+    mr: 'डेअरी कर्मचारी यादी',
+    kn: 'ಡೈರಿ ಸಿಬ್ಬಂದಿ ಪಟ್ಟಿ',
+  },
+  opsSettingsOfflineSecTitle: {
+    en: 'Local Storage Security Status',
+    mr: 'स्थानिक सुरक्षा स्थिती',
+    kn: 'ಸ್ಥಳೀಯ ಸಂಗ್ರಹ ಭದ್ರತಾ ಸ್ಥಿತಿ',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

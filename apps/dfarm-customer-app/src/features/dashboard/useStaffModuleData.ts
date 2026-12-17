@@ -170,6 +170,7 @@ export interface BulkDispatchSummaryReadData {
 
 export interface RateChartReadItem {
   chartId: string;
+  versionId?: string | null;
   name: string;
   milkCategory: string;
   pricingType: string;
@@ -561,6 +562,7 @@ export function parseRateChartsPayload(
   const rows = Array.isArray(raw?.data) ? raw.data : [];
   const mapped: RateChartReadItem[] = rows.map((r: any, idx: number) => ({
     chartId: String(r?.chartId || r?.chart_id || r?.id || `rc-${idx}`),
+    versionId: r?.versionId || r?.version_id ? String(r?.versionId || r?.version_id) : null,
     name: String(r?.name || r?.chartName || 'Rate Chart'),
     milkCategory: String(r?.milkCategory || r?.milk_category || 'COW').toUpperCase(),
     pricingType: String(r?.pricingType || r?.pricing_type || 'FAT_SNF_TABLE'),

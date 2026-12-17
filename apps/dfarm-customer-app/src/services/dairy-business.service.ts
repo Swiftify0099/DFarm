@@ -1,0 +1,1228 @@
+import { apiClient } from './api-client';
+import {
+  assertOnlineForSensitiveBusinessAction,
+  createOperationIdempotencyKey,
+} from '../features/business/queryLifecycle';
+
+export interface DairyCenterOption {
+  id: string;
+  code: string;
+  name: string;
+  villageTown: string | null;
+  district: string | null;
+  status: string;
+}
+
+export interface CustomerDetailProfile {
+  id: string;
+  organizationId: string;
+  centerId: string | null;
+  centerName: string | null;
+  farmerCode: string;
+  fullName: string;
+  maskedPhone: string | null;
+  village: string | null;
+  status: string;
+  registrationStatus: string;
+  categories: string[];
+  isBiometricEnrolled: boolean;
+  bankVerificationStatus: string | null;
+  ledgerBalance: number | null;
+}
+
+export interface DairyMeasurementConfigSummary {
+  organizationId: string;
+  centerId: string | null;
+  pricingAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+  fatEnabled: boolean;
+  fatRequired: boolean;
+  snfEnabled: boolean;
+  snfRequired: boolean;
+  degreeEnabled: boolean;
+  degreeRequired: boolean;
+  morningShiftStartHour: number;
+  morningShiftEndHour: number;
+  eveningShiftStartHour: number;
+  eveningShiftEndHour: number;
+  source: string;
+}
+
+export interface MilkRatePreviewResult {
+  milkCategory: 'COW' | 'BUFFALO';
+  rateChartVersionId: string | null;
+  rateChartVersion: number | null;
+  axesMode: string;
+  fatPercentage: number;
+  snfPercentage: number | null;
+  degreeValue: number | null;
+  weightLiters: number;
+  ratePerLiter: number;
+  totalAmount: number;
+}
+
+export interface MilkIntakeCommitResult {
+  receiptNumber: string;
+  customerId: string;
+  farmerCode: string;
+  farmerName: string;
+  totalAmount: number;
+  appliedRatePerLiter: number;
+  customerBalanceAfter: number | null;
+  isIdempotentReplay: boolean;
+}
+
+export interface PayableCustomerSummary {
+  customerId: string;
+  farmerCode: string;
+  fullName: string;
+  centerId: string | null;
+  payableBalance: number;
+  bankVerificationStatus: string;
+  openBillsCount: number;
+  openBills: Array<{
+    id: string;
+    periodStart: string | null;
+    periodEnd: string | null;
+    netPayable: number;
+    remainingPayable: number;
+    paymentStatus: string;
+  }>;
+}
+
+export interface CustomerLedgerSnapshot {
+  customerId: string;
+  currentBalance: number;
+  totalMilkEarnings: number;
+  totalDeductions: number;
+  totalAdvances: number;
+  totalPayouts: number;
+}
+
+export interface BonusSchemeItem {
+  id: string;
+  periodId: string | null;
+  name: string;
+  financialYear: string;
+  calculationModel: string;
+  status: string;
+  totalAllocatedAmount: number;
+  eligibleCount: number;
+}
+
+export interface FeedCategoryOption {
+  id: string;
+  code: string;
+  name: string;
+}
+
+export interface FeedMovementItem {
+  id: string;
+  productName: string;
+  movementType: string;
+  quantity: number;
+  baseUnit: string;
+  createdAt: string | null;
+}
+
+export interface FeedSaleItem {
+  id: string;
+  invoiceNumber: string;
+  customerName: string;
+  productName: string;
+  quantity: number;
+  baseUnit: string;
+  totalAmount: number;
+  paymentMode: string;
+  createdAt: string | null;
+}
+
+export interface RetailSaleListItem {
+  id: string;
+  saleCode: string;
+  buyerName: string;
+  milkCategory: string;
+  quantityLiters: number;
+  netAmount: number;
+  paidAmount: number;
+  balanceAmount: number;
+  paymentMode: string;
+  status: string;
+  businessDate: string;
+}
+
+export interface BulkBuyerItem {
+  id: string;
+  buyerCode: string;
+  name: string;
+  buyerType: string;
+  defaultCowRate: number | null;
+  defaultBuffaloRate: number | null;
+  defaultMixedRate: number | null;
+  isActive: boolean;
+}
+
+export interface BulkDispatchItem {
+  id: string;
+  challanNumber: string;
+  buyerId: string;
+  buyerName: string;
+  milkCategory: string;
+  dispatchedQuantityLiters: number;
+  acceptedQuantityLiters: number | null;
+  netReceivableAmount: number;
+  settledAmount: number;
+  status: string;
+  dispatchDate: string;
+}
+
+export interface DairySalesRateItem {
+  id: string;
+  milkCategory: string;
+  ratePerLiter: number;
+  effectiveFrom: string | null;
+  isActive: boolean;
+}
+
+export interface RateChartCellItem {
+  fatPercentage: number;
+  snfPercentage: number | null;
+  degreeValue: number | null;
+  ratePerLiter: number;
+}
+
+export interface RfidCardItem {
+  id: string;
+  cardUid: string;
+  cardPurpose: string;
+  customerId: string | null;
+  customerCode: string | null;
+  customerName: string | null;
+  assignedCenterId: string | null;
+  status: string;
+}
+
+export interface DairyStaffMemberItem {
+  id: string;
+  fullName: string;
+  role: string;
+  status: string;
+  centerName: string | null;
+}
+
+function maskSafePhone(raw: unknown): string | null {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 4) return null;
+  return `******${digits.slice(-4)}`;
+}
+
+export const dairyBusinessService = {
+  // -------------------------------------------------------------------------
+  // Gate 6.1 — Farmer / Producer Management & Centers
+  // -------------------------------------------------------------------------
+  async listDairyCenters(): Promise<DairyCenterOption[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/staff/centers');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((c: any) => ({
+      id: String(c.id),
+      code: String(c.code || ''),
+      name: String(c.name || 'Center'),
+      villageTown: c.village_town ? String(c.village_town) : null,
+      district: c.district ? String(c.district) : null,
+      status: String(c.status || 'ACTIVE'),
+    }));
+  },
+
+  async getCustomerDetail(customerId: string): Promise<CustomerDetailProfile> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(`/customers/${encodeURIComponent(customerId)}`);
+    const d = res.data?.data ?? res.data ?? {};
+    return {
+      id: String(d.id || customerId),
+      organizationId: String(d.organizationId || d.dairyId || ''),
+      centerId: d.centerId || d.primaryCenterId ? String(d.centerId || d.primaryCenterId) : null,
+      centerName: d.centerName || d.primaryCenterName ? String(d.centerName || d.primaryCenterName) : null,
+      farmerCode: String(d.farmerCode || d.customerCode || '—'),
+      fullName: String(d.fullName || 'Farmer'),
+      maskedPhone: maskSafePhone(d.maskedPhone ?? d.mobileNumber ?? d.phoneNumber),
+      village: d.village ? String(d.village) : d.address?.village ? String(d.address.village) : null,
+      status: String(d.status || 'ACTIVE').toUpperCase(),
+      registrationStatus: String(d.registrationStatus || d.membershipStatus || d.status || 'PENDING_APPROVAL').toUpperCase(),
+      categories: Array.isArray(d.categories)
+        ? d.categories.map((x: unknown) => String(x).toUpperCase())
+        : Array.isArray(d.permittedCategories)
+        ? d.permittedCategories.map((x: unknown) => String(x).toUpperCase())
+        : ['COW'],
+      isBiometricEnrolled: Boolean(d.isBiometricEnrolled ?? d.biometricStatus?.isEnrolled ?? false),
+      bankVerificationStatus: d.bankDetails?.verificationStatus
+        ? String(d.bankDetails.verificationStatus)
+        : d.bankVerificationStatus
+        ? String(d.bankVerificationStatus)
+        : null,
+      ledgerBalance: d.currentBalance != null ? Number(d.currentBalance) : null,
+    };
+  },
+
+  async approveCustomer(
+    customerId: string,
+    payload?: { farmerCode?: string }
+  ): Promise<{ message: string; farmerCode: string; status: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/customers/${encodeURIComponent(customerId)}/approve`,
+      payload?.farmerCode ? { customerCode: payload.farmerCode.trim() } : {}
+    );
+    return {
+      message: String(res.data?.message || 'Farmer registration approved.'),
+      farmerCode: String(res.data?.farmerCode || res.data?.customerCode || ''),
+      status: String(res.data?.status || 'APPROVED'),
+    };
+  },
+
+  async rejectCustomer(customerId: string, reason: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/customers/${encodeURIComponent(customerId)}/reject`,
+      { reason: reason.trim() }
+    );
+    return { message: String(res.data?.message || 'Registration rejected.') };
+  },
+
+  async suspendCustomer(customerId: string, reason: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/customers/${encodeURIComponent(customerId)}/suspend`,
+      { reason: reason.trim() }
+    );
+    return { message: String(res.data?.message || 'Customer suspended.') };
+  },
+
+  async reactivateCustomer(customerId: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/customers/${encodeURIComponent(customerId)}/reactivate`,
+      {}
+    );
+    return { message: String(res.data?.message || 'Customer reactivated.') };
+  },
+
+  async updateCustomerProfile(
+    customerId: string,
+    patch: { fullName?: string; village?: string; permittedCategories?: Array<'COW' | 'BUFFALO'> }
+  ): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.patch<any>(
+      `/customers/${encodeURIComponent(customerId)}`,
+      patch
+    );
+    return { message: String(res.data?.message || 'Farmer profile updated.') };
+  },
+
+  // -------------------------------------------------------------------------
+  // Gate 6.2 — Daily Milk Collection, Shift Sessions & Measurement Config
+  // -------------------------------------------------------------------------
+  async getDairyMeasurementConfig(
+    dairyId: string,
+    centerId?: string | null
+  ): Promise<DairyMeasurementConfigSummary> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(
+      `/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
+      { params: centerId ? { centerId } : undefined }
+    );
+    const cfg = res.data?.data?.activeConfig ?? res.data?.data ?? {};
+    return {
+      organizationId: String(cfg.organizationId || dairyId),
+      centerId: cfg.centerId ? String(cfg.centerId) : centerId || null,
+      pricingAxesMode:
+        cfg.pricingAxesMode === 'FAT_ONLY' ||
+        cfg.pricingAxesMode === 'FAT_SNF' ||
+        cfg.pricingAxesMode === 'FAT_SNF_DEGREE'
+          ? cfg.pricingAxesMode
+          : 'FAT_SNF',
+      fatEnabled: Boolean(cfg.fatEnabled ?? true),
+      fatRequired: Boolean(cfg.fatRequired ?? true),
+      snfEnabled: Boolean(cfg.snfEnabled ?? true),
+      snfRequired: Boolean(cfg.snfRequired ?? true),
+      degreeEnabled: Boolean(cfg.degreeEnabled ?? false),
+      degreeRequired: Boolean(cfg.degreeRequired ?? false),
+      morningShiftStartHour: Number(cfg.morningShiftStartHour ?? 5),
+      morningShiftEndHour: Number(cfg.morningShiftEndHour ?? 12),
+      eveningShiftStartHour: Number(cfg.eveningShiftStartHour ?? 16),
+      eveningShiftEndHour: Number(cfg.eveningShiftEndHour ?? 23),
+      source: String(res.data?.data?.source || cfg.source || 'ACTIVE_TENANT_CONFIG'),
+    };
+  },
+
+  async openShiftSession(params: {
+    centerId?: string | null;
+    shift?: 'MORNING' | 'EVENING';
+  }): Promise<{ message: string; sessionId: string; sessionCode: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/collections/sessions/open', {
+      ...(params.centerId ? { centerId: params.centerId } : {}),
+      ...(params.shift ? { shift: params.shift } : {}),
+    });
+    const d = res.data?.data ?? {};
+    return {
+      message: String(res.data?.message || 'Shift session opened.'),
+      sessionId: String(d.id || d.sessionId || ''),
+      sessionCode: String(d.sessionCode || d.sessionId || ''),
+    };
+  },
+
+  async closeShiftSession(sessionIdOrCode: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/collections/sessions/${encodeURIComponent(sessionIdOrCode)}/close`,
+      { sessionCode: sessionIdOrCode }
+    );
+    return { message: String(res.data?.message || 'Shift session closed.') };
+  },
+
+  async reopenShiftSession(sessionCode: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/collections/sessions/reopen', { sessionCode });
+    return { message: String(res.data?.message || 'Shift session reopened.') };
+  },
+
+  async previewMilkRate(payload: {
+    milkCategory: 'COW' | 'BUFFALO';
+    fatPercentage: number;
+    snfPercentage?: number | null;
+    degreeValue?: number | null;
+    weightLiters: number;
+    centerId?: string | null;
+  }): Promise<MilkRatePreviewResult> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/rate-charts/preview', {
+      milkCategory: payload.milkCategory,
+      fatPercentage: payload.fatPercentage,
+      ...(payload.snfPercentage !== undefined && payload.snfPercentage !== null
+        ? { snfPercentage: payload.snfPercentage }
+        : {}),
+      ...(payload.degreeValue !== undefined && payload.degreeValue !== null
+        ? { degreeValue: payload.degreeValue }
+        : {}),
+      weightLiters: payload.weightLiters,
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+    });
+    const d = res.data?.data ?? res.data ?? {};
+    return {
+      milkCategory: payload.milkCategory,
+      rateChartVersionId: d.rateChartVersionId ? String(d.rateChartVersionId) : null,
+      rateChartVersion: d.rateChartVersion != null ? Number(d.rateChartVersion) : null,
+      axesMode: String(d.axesMode || 'FAT_SNF'),
+      fatPercentage: Number(d.fatPercentage ?? payload.fatPercentage),
+      snfPercentage: d.snfPercentage != null ? Number(d.snfPercentage) : null,
+      degreeValue: d.degreeValue != null ? Number(d.degreeValue) : null,
+      weightLiters: Number(d.weightLiters ?? payload.weightLiters),
+      ratePerLiter: Number(d.ratePerLiter ?? 0),
+      totalAmount: Number(d.totalAmount ?? d.totalPayable ?? 0),
+    };
+  },
+
+  async createMilkIntake(payload: {
+    customerId: string;
+    sessionId?: string | null;
+    sessionCode?: string | null;
+    milkCategory: 'COW' | 'BUFFALO';
+    weightLiters: number;
+    fatPercentage: number;
+    snfPercentage?: number | null;
+    degreeValue?: number | null;
+    identificationMethod?: 'MANUAL_SEARCH' | 'RFID_CARD' | 'FACE_RECOGNITION';
+    idempotencyKey?: string;
+  }): Promise<MilkIntakeCommitResult> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('COLL-IN');
+    const res = await apiClient.post<any>(
+      '/collections/intake',
+      {
+        customerId: payload.customerId,
+        ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+        ...(payload.sessionCode ? { sessionCode: payload.sessionCode } : {}),
+        milkCategory: payload.milkCategory,
+        weightLiters: payload.weightLiters,
+        fatPercentage: payload.fatPercentage,
+        ...(payload.snfPercentage !== undefined && payload.snfPercentage !== null
+          ? { snfPercentage: payload.snfPercentage }
+          : {}),
+        ...(payload.degreeValue !== undefined && payload.degreeValue !== null
+          ? { degreeValue: payload.degreeValue }
+          : {}),
+        identificationMethod: payload.identificationMethod || 'MANUAL_SEARCH',
+        idempotencyKey: key,
+      },
+      { headers: { 'Idempotency-Key': key, 'X-Idempotency-Key': key } }
+    );
+    const txn = res.data?.data ?? {};
+    return {
+      receiptNumber: String(res.data?.receiptNumber || txn.receiptNumber || txn.transactionCode || ''),
+      customerId: String(res.data?.customerId || payload.customerId),
+      farmerCode: String(res.data?.farmerCode || ''),
+      farmerName: String(res.data?.farmerName || ''),
+      totalAmount: Number(txn.totalAmount ?? 0),
+      appliedRatePerLiter: Number(txn.appliedRatePerLiter ?? txn.appliedRate ?? 0),
+      customerBalanceAfter:
+        res.data?.customerBalanceAfter != null ? Number(res.data.customerBalanceAfter) : null,
+      isIdempotentReplay: Boolean(res.data?.isIdempotentReplay),
+    };
+  },
+
+  async adjustMilkCollection(payload: {
+    collectionId: string;
+    newWeight: number;
+    reason: string;
+    idempotencyKey?: string;
+  }): Promise<{ message: string; isIdempotentReplay: boolean }> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('COLL-ADJ');
+    const res = await apiClient.post<any>(
+      `/collections/transactions/${encodeURIComponent(payload.collectionId)}/adjust`,
+      {
+        newWeight: payload.newWeight,
+        reason: payload.reason.trim(),
+        idempotencyKey: key,
+      }
+    );
+    return {
+      message: String(res.data?.message || 'Collection quantity adjusted.'),
+      isIdempotentReplay: Boolean(res.data?.isIdempotentReplay),
+    };
+  },
+
+  // -------------------------------------------------------------------------
+  // Gate 6.3 — Billing, Payments & Ledger
+  // -------------------------------------------------------------------------
+  async generateCustomerBill(payload: {
+    customerId: string;
+    periodStart: string;
+    periodEnd: string;
+    cycleName?: string;
+    applyAdvanceRecovery?: boolean;
+    advanceRecoveryAmount?: number;
+  }): Promise<{ message: string; billNumber: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/bills/generate', payload);
+    return {
+      message: String(res.data?.message || 'Bill generated successfully.'),
+      billNumber: String(res.data?.data?.bill_number || res.data?.data?.billNumber || ''),
+    };
+  },
+
+  async cancelCustomerBill(billId: string, reason: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/bills/${encodeURIComponent(billId)}/cancel`,
+      { reason: reason.trim() }
+    );
+    return { message: String(res.data?.message || 'Bill cancelled.') };
+  },
+
+  async listPayableCustomers(centerId?: string | null): Promise<PayableCustomerSummary[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/payments/payable-customers', {
+      params: centerId ? { centerId } : undefined,
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((r: any) => ({
+      customerId: String(r.customerId),
+      farmerCode: String(r.farmerCode || '—'),
+      fullName: String(r.fullName || 'Farmer'),
+      centerId: r.centerId ? String(r.centerId) : null,
+      payableBalance: Number(r.payableBalance ?? 0),
+      bankVerificationStatus: String(r.bankVerificationStatus || 'UNVERIFIED'),
+      openBillsCount: Number(r.openBillsCount ?? 0),
+      openBills: Array.isArray(r.openBills) ? r.openBills : [],
+    }));
+  },
+
+  async createCustomerPayment(payload: {
+    customerId: string;
+    amount: number;
+    paymentMethod: 'BANK_TRANSFER' | 'UPI' | 'CASH' | 'CHEQUE';
+    transactionReference?: string;
+    linkedBillId?: string;
+    confirmImmediate?: boolean;
+    notes?: string;
+    idempotencyKey?: string;
+  }): Promise<{ message: string; status: string; isIdempotentReplay: boolean }> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('PAY');
+    const res = await apiClient.post<any>('/payments', {
+      customerId: payload.customerId,
+      amount: payload.amount,
+      paymentMethod: payload.paymentMethod,
+      ...(payload.transactionReference?.trim()
+        ? { transactionReference: payload.transactionReference.trim() }
+        : {}),
+      ...(payload.linkedBillId ? { linkedBillId: payload.linkedBillId } : {}),
+      ...(typeof payload.confirmImmediate === 'boolean'
+        ? { confirmImmediate: payload.confirmImmediate }
+        : {}),
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+      idempotencyKey: key,
+    });
+    return {
+      message: String(res.data?.message || 'Payout recorded.'),
+      status: String(res.data?.data?.status || res.data?.status || 'SUBMITTED'),
+      isIdempotentReplay: Boolean(res.data?.isIdempotentReplay),
+    };
+  },
+
+  async markPaymentBatchSubmitted(batchId: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/payments/batches/${encodeURIComponent(batchId)}/mark-submitted`,
+      {}
+    );
+    return { message: String(res.data?.message || 'Payout batch marked submitted.') };
+  },
+
+  async recordCashBankEntry(payload: {
+    direction: 'INFLOW' | 'OUTFLOW';
+    paymentChannel: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE';
+    amount: number;
+    description: string;
+    counterpartyName?: string;
+    paymentReference?: string;
+    centerId?: string | null;
+    idempotencyKey?: string;
+  }): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('CBK');
+    await apiClient.post<any>('/reports/cash-bank-book', {
+      direction: payload.direction,
+      paymentChannel: payload.paymentChannel,
+      amount: payload.amount,
+      description: payload.description.trim(),
+      ...(payload.counterpartyName?.trim() ? { counterpartyName: payload.counterpartyName.trim() } : {}),
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      idempotencyKey: key,
+    });
+    return { message: 'Cash & bank book entry recorded.' };
+  },
+
+  async getCustomerLedgerSnapshot(customerId: string): Promise<CustomerLedgerSnapshot> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(`/ledger/accounts/${encodeURIComponent(customerId)}`);
+    const d = res.data?.data ?? res.data ?? {};
+    return {
+      customerId: String(d.customerId || customerId),
+      currentBalance: Number(d.currentBalance ?? d.balance ?? 0),
+      totalMilkEarnings: Number(d.totalMilkEarnings ?? 0),
+      totalDeductions: Number(d.totalDeductions ?? 0),
+      totalAdvances: Number(d.totalAdvances ?? 0),
+      totalPayouts: Number(d.totalPayouts ?? 0),
+    };
+  },
+
+  async createManualLedgerAdjustment(payload: {
+    customerId: string;
+    type: 'CREDIT_ADJUSTMENT' | 'DEBIT_ADJUSTMENT';
+    amount: number;
+    reason: string;
+  }): Promise<{ message: string; balanceAfter: number }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/ledger/adjustment', {
+      customerId: payload.customerId,
+      type: payload.type,
+      amount: payload.amount,
+      reason: payload.reason.trim(),
+      description: payload.reason.trim(),
+    });
+    return {
+      message: String(res.data?.message || 'Ledger adjustment posted.'),
+      balanceAfter: Number(res.data?.data?.balanceAfter ?? 0),
+    };
+  },
+
+  // -------------------------------------------------------------------------
+  // Gate 6.4 — Advances & Annual Bonus
+  // -------------------------------------------------------------------------
+  async requestCustomerAdvance(payload: {
+    customerId: string;
+    requestedAmount: number;
+    recoveryType: 'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS' | 'MANUAL';
+    installmentCount?: number;
+    reason: string;
+    idempotencyKey?: string;
+  }): Promise<{ id: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('ADV-REQ');
+    const res = await apiClient.post<any>('/ledger/advances/request', {
+      customerId: payload.customerId,
+      requestedAmount: payload.requestedAmount,
+      recoveryType: payload.recoveryType,
+      ...(payload.installmentCount ? { installmentCount: payload.installmentCount } : {}),
+      reason: payload.reason.trim(),
+      idempotencyKey: key,
+    });
+    return { id: String(res.data?.data?.id || '') };
+  },
+
+  async approveCustomerAdvance(
+    advanceId: string,
+    payload?: { approvedAmount?: number; approvalNotes?: string; idempotencyKey?: string }
+  ): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload?.idempotencyKey || createOperationIdempotencyKey('ADV-APP');
+    await apiClient.post<any>(`/ledger/advances/${encodeURIComponent(advanceId)}/approve`, {
+      ...(payload?.approvedAmount ? { approvedAmount: payload.approvedAmount } : {}),
+      ...(payload?.approvalNotes?.trim() ? { approvalNotes: payload.approvalNotes.trim() } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async rejectCustomerAdvance(advanceId: string, rejectionReason: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/ledger/advances/${encodeURIComponent(advanceId)}/reject`, {
+      rejectionReason: rejectionReason.trim(),
+    });
+  },
+
+  async disburseCustomerAdvance(
+    advanceId: string,
+    payload: {
+      disbursementChannel: 'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE';
+      disbursementReference?: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('ADV-DISB');
+    await apiClient.post<any>(`/ledger/advances/${encodeURIComponent(advanceId)}/disburse`, {
+      disbursementChannel: payload.disbursementChannel,
+      ...(payload.disbursementReference?.trim()
+        ? { disbursementReference: payload.disbursementReference.trim() }
+        : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async recoverCustomerAdvance(
+    advanceId: string,
+    payload: {
+      amount: number;
+      recoveryMode?: 'MANUAL_CASH' | 'MANUAL_ONLINE' | 'LEDGER_OFFSET';
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<{ isIdempotentReplay: boolean }> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('ADV-REC');
+    const res = await apiClient.post<any>(`/ledger/advances/${encodeURIComponent(advanceId)}/recover`, {
+      amount: payload.amount,
+      recoveryMode: payload.recoveryMode || 'MANUAL_CASH',
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+      idempotencyKey: key,
+    });
+    return { isIdempotentReplay: Boolean(res.data?.isIdempotentReplay) };
+  },
+
+  async listBonusSchemes(financialYear?: string): Promise<BonusSchemeItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/bonus/schemes', {
+      params: financialYear ? { financialYear } : undefined,
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((s: any) => ({
+      id: String(s.id),
+      periodId: s.periodId || s.period_id ? String(s.periodId || s.period_id) : null,
+      name: String(s.name || 'Bonus Scheme'),
+      financialYear: String(s.financialYear || s.financial_year || '—'),
+      calculationModel: String(s.calculationModel || s.calculation_model || 'PER_LITER'),
+      status: String(s.status || 'DRAFT').toUpperCase(),
+      totalAllocatedAmount: Number(s.totalAllocatedAmount ?? s.total_allocated_amount ?? 0),
+      eligibleCount: Number(s.eligibleCount ?? s.eligible_count ?? 0),
+    }));
+  },
+
+  async createBonusPeriod(payload: {
+    name: string;
+    financialYear: string;
+    startDate: string;
+    endDate: string;
+  }): Promise<{ id: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/bonus/periods', {
+      name: payload.name.trim(),
+      periodType: 'ANNUAL',
+      financialYear: payload.financialYear.trim(),
+      startDate: payload.startDate.trim(),
+      endDate: payload.endDate.trim(),
+    });
+    return { id: String(res.data?.data?.id || '') };
+  },
+
+  async calculateBonusScheme(schemeId: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/bonus/schemes/${encodeURIComponent(schemeId)}/calculate`, {});
+  },
+
+  async submitBonusScheme(schemeId: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/bonus/schemes/${encodeURIComponent(schemeId)}/submit`, {});
+  },
+
+  async approveBonusScheme(schemeId: string, approvalNotes?: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/bonus/schemes/${encodeURIComponent(schemeId)}/approve`, {
+      ...(approvalNotes?.trim() ? { approvalNotes: approvalNotes.trim() } : {}),
+    });
+  },
+
+  async rejectBonusScheme(schemeId: string, reason: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/bonus/schemes/${encodeURIComponent(schemeId)}/reject`, {
+      reason: reason.trim(),
+    });
+  },
+
+  async postBonusSchemeToLedger(schemeId: string, idempotencyKey?: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = idempotencyKey || createOperationIdempotencyKey('BONUS-POST');
+    await apiClient.post<any>(
+      `/bonus/schemes/${encodeURIComponent(schemeId)}/post`,
+      { idempotencyKey: key },
+      { headers: { 'X-Idempotency-Key': key } }
+    );
+  },
+
+  // -------------------------------------------------------------------------
+  // Gate 6.5 — Feed Inventory, Retail Milk Sales & Bulk Dispatch
+  // -------------------------------------------------------------------------
+  async listFeedCategories(): Promise<FeedCategoryOption[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/categories');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((c: any) => ({
+      id: String(c.id),
+      code: String(c.code || ''),
+      name: String(c.name || 'Feed'),
+    }));
+  },
+
+  async listFeedMovements(centerId?: string | null): Promise<FeedMovementItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/movements', {
+      params: { limit: 15, ...(centerId ? { centerId } : {}) },
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((m: any, idx: number) => ({
+      id: String(m.id || `mv-${idx}`),
+      productName: String(m.productName || m.product_name || 'Feed Item'),
+      movementType: String(m.movementType || m.movement_type || 'STOCK_IN'),
+      quantity: Number(m.quantity ?? m.quantityChange ?? 0),
+      baseUnit: String(m.baseUnit || m.base_unit || 'UNIT'),
+      createdAt: m.createdAt ? String(m.createdAt) : m.created_at ? String(m.created_at) : null,
+    }));
+  },
+
+  async listFeedSales(centerId?: string | null): Promise<FeedSaleItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/sales', {
+      params: { limit: 15, ...(centerId ? { centerId } : {}) },
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((s: any, idx: number) => ({
+      id: String(s.id || `fs-${idx}`),
+      invoiceNumber: String(s.invoiceNumber || s.invoice_number || `FS-${idx + 1}`),
+      customerName: String(s.customerName || s.customer_name || 'Farmer'),
+      productName: String(s.productName || s.product_name || 'Feed'),
+      quantity: Number(s.quantity ?? 0),
+      baseUnit: String(s.baseUnit || s.base_unit || 'UNIT'),
+      totalAmount: Number(s.totalAmount ?? s.total_amount ?? 0),
+      paymentMode: String(s.paymentMode || s.payment_mode || 'CREDIT'),
+      createdAt: s.createdAt ? String(s.createdAt) : null,
+    }));
+  },
+
+  async createFeedProduct(payload: {
+    name: string;
+    baseUnit: string;
+    sellingPrice: number;
+    defaultPurchasePrice: number;
+    minimumStockLevel?: number;
+    centerId?: string | null;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>('/feed/products', {
+      name: payload.name.trim(),
+      baseUnit: payload.baseUnit.trim().toUpperCase(),
+      sellingPrice: payload.sellingPrice,
+      defaultPurchasePrice: payload.defaultPurchasePrice,
+      minimumStockLevel: payload.minimumStockLevel ?? 5,
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+    });
+  },
+
+  async addFeedStock(payload: {
+    productId: string;
+    quantity: number;
+    unitCost: number;
+    centerId?: string | null;
+    referenceNumber?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('STK-IN');
+    await apiClient.post<any>('/feed/stock', {
+      productId: payload.productId,
+      quantity: payload.quantity,
+      unitCost: payload.unitCost,
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      ...(payload.referenceNumber?.trim() ? { referenceNumber: payload.referenceNumber.trim() } : {}),
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async recordFeedSale(payload: {
+    customerId: string;
+    productId: string;
+    quantity: number;
+    paymentMode: 'CREDIT' | 'CASH' | 'ONLINE';
+    paymentReference?: string;
+    centerId?: string | null;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('FEED-SALE');
+    await apiClient.post<any>('/feed/sales', {
+      customerId: payload.customerId,
+      productId: payload.productId,
+      quantity: payload.quantity,
+      paymentMode: payload.paymentMode,
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async listDairySalesRates(centerId?: string | null): Promise<DairySalesRateItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/sales/rates', {
+      params: centerId ? { centerId } : undefined,
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((r: any, idx: number) => ({
+      id: String(r.id || `sr-${idx}`),
+      milkCategory: String(r.milkCategory || r.milk_category || 'COW'),
+      ratePerLiter: Number(r.ratePerLiter ?? r.rate_per_liter ?? 0),
+      effectiveFrom: r.effectiveFrom ? String(r.effectiveFrom) : null,
+      isActive: Boolean(r.isActive ?? true),
+    }));
+  },
+
+  async listRetailSales(centerId?: string | null): Promise<RetailSaleListItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/sales/retail', {
+      params: { limit: 15, ...(centerId ? { centerId } : {}) },
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((s: any) => ({
+      id: String(s.id),
+      saleCode: String(s.saleCode || ''),
+      buyerName: String(s.buyerName || 'Walk-in Buyer'),
+      milkCategory: String(s.milkCategory || 'COW'),
+      quantityLiters: Number(s.quantityLiters ?? 0),
+      netAmount: Number(s.netAmount ?? 0),
+      paidAmount: Number(s.paidAmount ?? 0),
+      balanceAmount: Number(s.balanceAmount ?? 0),
+      paymentMode: String(s.paymentMode || 'CASH'),
+      status: String(s.status || 'COMPLETED'),
+      businessDate: String(s.businessDate || ''),
+    }));
+  },
+
+  async createRetailSale(payload: {
+    buyerName?: string;
+    customerId?: string;
+    milkCategory: 'COW' | 'BUFFALO' | 'MIXED';
+    quantityLiters: number;
+    ratePerLiter?: number;
+    paymentMode: 'CASH' | 'UPI' | 'ONLINE' | 'BANK_TRANSFER' | 'CREDIT_LEDGER';
+    paymentReference?: string;
+    centerId?: string | null;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('RETAIL-SALE');
+    await apiClient.post<any>('/sales/retail', {
+      idempotencyKey: key,
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      ...(payload.customerId ? { customerId: payload.customerId } : {}),
+      ...(payload.buyerName?.trim() ? { buyerName: payload.buyerName.trim() } : {}),
+      milkCategory: payload.milkCategory,
+      quantityLiters: payload.quantityLiters,
+      ...(payload.ratePerLiter ? { ratePerLiter: payload.ratePerLiter } : {}),
+      paymentMode: payload.paymentMode,
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+    });
+  },
+
+  async recordRetailSalePayment(
+    saleId: string,
+    payload: {
+      amount: number;
+      paymentMode: 'CASH' | 'UPI' | 'ONLINE' | 'BANK_TRANSFER' | 'CHEQUE';
+      paymentReference?: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('RETAIL-PAY');
+    await apiClient.post<any>(`/sales/retail/${encodeURIComponent(saleId)}/payments`, {
+      amount: payload.amount,
+      paymentMode: payload.paymentMode,
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async listBulkBuyers(): Promise<BulkBuyerItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/sales/bulk-buyers');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((b: any) => ({
+      id: String(b.id),
+      buyerCode: String(b.buyerCode || ''),
+      name: String(b.name || 'Buyer'),
+      buyerType: String(b.buyerType || 'MILK_PLANT'),
+      defaultCowRate: b.defaultCowRate != null ? Number(b.defaultCowRate) : null,
+      defaultBuffaloRate: b.defaultBuffaloRate != null ? Number(b.defaultBuffaloRate) : null,
+      defaultMixedRate: b.defaultMixedRate != null ? Number(b.defaultMixedRate) : null,
+      isActive: Boolean(b.isActive ?? true),
+    }));
+  },
+
+  async listBulkDispatches(centerId?: string | null): Promise<BulkDispatchItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/sales/bulk-dispatch', {
+      params: { limit: 15, ...(centerId ? { centerId } : {}) },
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((d: any) => ({
+      id: String(d.id),
+      challanNumber: String(d.challanNumber || ''),
+      buyerId: String(d.buyerId || ''),
+      buyerName: String(d.buyerName || 'Bulk Buyer'),
+      milkCategory: String(d.milkCategory || 'MIXED'),
+      dispatchedQuantityLiters: Number(d.dispatchedQuantityLiters ?? 0),
+      acceptedQuantityLiters:
+        d.acceptedQuantityLiters != null ? Number(d.acceptedQuantityLiters) : null,
+      netReceivableAmount: Number(d.netReceivableAmount ?? 0),
+      settledAmount: Number(d.settledAmount ?? 0),
+      status: String(d.status || 'DRAFT'),
+      dispatchDate: String(d.dispatchDate || ''),
+    }));
+  },
+
+  async createBulkDispatch(payload: {
+    buyerId: string;
+    milkCategory: 'COW' | 'BUFFALO' | 'MIXED';
+    dispatchedQuantityLiters: number;
+    ratePerLiter?: number;
+    tankerNumber?: string;
+    centerId?: string | null;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('BULK-DISP');
+    await apiClient.post<any>('/sales/bulk-dispatch', {
+      idempotencyKey: key,
+      buyerId: payload.buyerId,
+      milkCategory: payload.milkCategory,
+      dispatchedQuantityLiters: payload.dispatchedQuantityLiters,
+      ...(payload.ratePerLiter ? { ratePerLiter: payload.ratePerLiter, dispatchRateMode: 'MANUAL' } : {}),
+      ...(payload.tankerNumber?.trim() ? { tankerNumber: payload.tankerNumber.trim() } : {}),
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      status: 'DISPATCHED',
+    });
+  },
+
+  async receiveBulkDispatch(
+    dispatchId: string,
+    payload: { acceptedQuantityLiters: number; rejectedQuantityLiters?: number }
+  ): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>(`/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}/receive`, {
+      acceptedQuantityLiters: payload.acceptedQuantityLiters,
+      rejectedQuantityLiters: payload.rejectedQuantityLiters ?? 0,
+    });
+  },
+
+  async settleBulkDispatch(
+    dispatchId: string,
+    payload: {
+      amount: number;
+      paymentChannel: 'BANK_TRANSFER' | 'UPI' | 'CASH' | 'ONLINE' | 'CHEQUE';
+      paymentReference: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('BULK-SETTLE');
+    await apiClient.post<any>(`/sales/bulk-dispatch/${encodeURIComponent(dispatchId)}/settle`, {
+      amount: payload.amount,
+      paymentChannel: payload.paymentChannel,
+      paymentReference: payload.paymentReference.trim(),
+      idempotencyKey: key,
+    });
+  },
+
+  // -------------------------------------------------------------------------
+  // Gate 6.6 — Rate Charts, RFID/Biometrics, Staff Roster & Reports
+  // -------------------------------------------------------------------------
+  async getRateChartVersionCells(versionId: string): Promise<RateChartCellItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(
+      `/rate-charts/versions/${encodeURIComponent(versionId)}/cells`
+    );
+    const payload = res.data?.data;
+    const rows = Array.isArray(payload?.cells)
+      ? payload.cells
+      : Array.isArray(payload)
+      ? payload
+      : [];
+    return rows.map((c: any) => ({
+      fatPercentage: Number(c.fat ?? c.fatPercentage ?? c.fat_percentage ?? 0),
+      snfPercentage:
+        c.snf != null
+          ? Number(c.snf)
+          : c.snfPercentage != null
+          ? Number(c.snfPercentage)
+          : c.snf_percentage != null
+          ? Number(c.snf_percentage)
+          : null,
+      degreeValue:
+        c.degree != null
+          ? Number(c.degree)
+          : c.degreeValue != null
+          ? Number(c.degreeValue)
+          : c.degree_percentage != null
+          ? Number(c.degree_percentage)
+          : null,
+      ratePerLiter: Number(c.ratePerLiter ?? c.rate_per_liter ?? 0),
+    }));
+  },
+
+  async createRateChartDraft(payload: {
+    title: string;
+    milkCategory: 'COW' | 'BUFFALO';
+    baseRatePerLiter: number;
+    centerId?: string | null;
+  }): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/rate-charts/draft', {
+      title: payload.title.trim(),
+      milkCategory: payload.milkCategory,
+      baseRatePerLiter: payload.baseRatePerLiter,
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+    });
+    return { message: String(res.data?.message || 'Rate chart draft created.') };
+  },
+
+  async submitRateChartVersion(versionId: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/rate-charts/${encodeURIComponent(versionId)}/submit`,
+      {}
+    );
+    return { message: String(res.data?.message || 'Rate chart submitted.') };
+  },
+
+  async approveRateChartVersion(versionId: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/rate-charts/${encodeURIComponent(versionId)}/approve`,
+      {}
+    );
+    return { message: String(res.data?.message || 'Rate chart approved.') };
+  },
+
+  async activateRateChart(chartOrVersionId: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/rate-charts/${encodeURIComponent(chartOrVersionId)}/activate`,
+      {}
+    );
+    return { message: String(res.data?.message || 'Rate chart activated.') };
+  },
+
+  async listRfidCards(): Promise<RfidCardItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/rfid/');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((r: any) => ({
+      id: String(r.id),
+      cardUid: String(r.cardUid || ''),
+      cardPurpose: String(r.cardPurpose || 'FARMER_MILK_INTAKE'),
+      customerId: r.customerId ? String(r.customerId) : null,
+      customerCode: r.customerCode ? String(r.customerCode) : null,
+      customerName: r.customerName ? String(r.customerName) : null,
+      assignedCenterId: r.assignedCenterId ? String(r.assignedCenterId) : null,
+      status: String(r.status || 'ACTIVE'),
+    }));
+  },
+
+  async lookupRfidCard(cardUid: string): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/rfid/lookup', {
+      params: { cardUid: cardUid.trim() },
+    });
+    return res.data?.data ?? res.data;
+  },
+
+  async assignRfidCard(payload: { cardUid: string; customerId: string }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>('/rfid/assign', {
+      cardUid: payload.cardUid.trim(),
+      customerId: payload.customerId,
+    });
+  },
+
+  async markRfidCardLost(cardId: string, reason: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>('/rfid/mark-lost', {
+      cardId,
+      reason: reason.trim(),
+    });
+  },
+
+  async unassignRfidCard(cardId: string, reason: string): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>('/rfid/unassign', {
+      cardId,
+      reason: reason.trim(),
+    });
+  },
+
+  async listDairyStaff(): Promise<DairyStaffMemberItem[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/staff');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((u: any) => ({
+      id: String(u.id),
+      fullName: String(u.fullName || u.full_name || 'Staff Member'),
+      role: String(u.role || 'STAFF'),
+      status: String(u.status || 'ACTIVE'),
+      centerName: u.centerName || u.center_name ? String(u.centerName || u.center_name) : null,
+    }));
+  },
+
+  async getScopedReport(
+    reportId: 'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health',
+    centerId?: string | null
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(`/reports/${reportId}`, {
+      params: centerId ? { centerId } : undefined,
+    });
+    return res.data?.data ?? res.data;
+  },
+};

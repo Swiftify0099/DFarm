@@ -259,10 +259,36 @@ export interface OfflineTransactionContext {
   getOutboxCounts(filter: ScopedQueryFilter): Promise<OutboxCountsSummary>;
 }
 
+export interface AtRestEncryptionStatus {
+  readonly isEncryptedAtRest: boolean;
+  readonly encryptionAlgorithm: string | null;
+  readonly encryptionVersion: number;
+  readonly keyManagementProvider: string;
+  readonly lastEncryptionVerificationAt: string | null;
+  readonly isPayloadEncrypted: boolean;
+  readonly isHardwareBackedEncryption: boolean;
+  readonly activeKeyVersion: number | null;
+  readonly sqlcipherVersion?: string | null;
+  readonly strictNonSensitiveAllowlistEnforced: boolean;
+}
+
 export interface OfflineStorageBackend {
   readonly kind: OfflineStorageKind;
   readonly storageName: string;
   readonly isEncryptedAtRest: boolean;
+  readonly encryptionAlgorithm?: string | null;
+  readonly encryptionVersion?: number;
+  readonly keyManagementProvider?: string;
+  readonly lastEncryptionVerificationAt?: string | null;
+  readonly isPayloadEncrypted?: boolean;
+  readonly isHardwareBackedEncryption?: boolean;
+  readonly activeKeyVersion?: number | null;
+  readonly strictNonSensitiveAllowlistEnforced?: boolean;
+  getEncryptionStatus?(): AtRestEncryptionStatus;
+  rotateEncryptionKey?(options?: {
+    onPauseSync?: () => Promise<void> | void;
+    onResumeSync?: () => Promise<void> | void;
+  }): Promise<{ previousKeyVersion: number; activeKeyVersion: number }>;
   initialize(): Promise<void>;
   withTransaction<T>(fn: (tx: OfflineTransactionContext) => Promise<T>): Promise<T>;
   readOnly<T>(fn: (tx: OfflineTransactionContext) => Promise<T>): Promise<T>;

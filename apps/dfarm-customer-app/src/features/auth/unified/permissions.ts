@@ -480,6 +480,8 @@ export type StaffTabId = 'home' | 'analytics' | 'scan' | 'notifications' | 'more
 
 export type StaffTone = 'forest' | 'blue' | 'green' | 'violet' | 'amber' | 'teal' | 'rose' | 'orange' | 'brass';
 
+export type StaffNavModulePhaseStatus = 'IMPLEMENTED' | 'GATE_4_5_SHELL';
+
 export interface StaffNavModuleSpec {
   id: StaffModuleId;
   titleKey: TranslationKey;
@@ -487,7 +489,7 @@ export interface StaffNavModuleSpec {
   route: string;
   tone: StaffTone;
   requiredAnyPermissions: readonly string[];
-  phaseStatus: 'IMPLEMENTED' | 'GATE_4_5_SHELL';
+  phaseStatus: StaffNavModulePhaseStatus;
   group: 'OPERATIONS' | 'FINANCE' | 'STOCK_SALES' | 'SERVICE';
 }
 
@@ -509,7 +511,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'sessions:open',
       'sessions:active',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'OPERATIONS',
   },
   {
@@ -525,7 +527,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'customers:approve',
       'customers:update',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'OPERATIONS',
   },
   {
@@ -541,7 +543,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'customers:identify_face',
       'customers:identify_rfid',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'OPERATIONS',
   },
   {
@@ -551,7 +553,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
     route: '/(staff)/module/billing-payments',
     tone: 'green',
     requiredAnyPermissions: ['billing:read', 'billing:manage', 'payouts:maker', 'payouts:approve'],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'FINANCE',
   },
   {
@@ -567,7 +569,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'advances:disburse',
       'advances:recover',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'FINANCE',
   },
   {
@@ -583,7 +585,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'expenses:manage',
       'billing:read',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'FINANCE',
   },
   {
@@ -593,7 +595,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
     route: '/(staff)/module/bonus-incentives',
     tone: 'rose',
     requiredAnyPermissions: ['bonus:read', 'bonus:manage', 'bonus:approve', 'bonus:post'],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'FINANCE',
   },
   {
@@ -603,7 +605,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
     route: '/(staff)/module/stock-inventory',
     tone: 'teal',
     requiredAnyPermissions: ['feed:manage'],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'STOCK_SALES',
   },
   {
@@ -623,7 +625,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'feed:sale',
       'feed:sell',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'STOCK_SALES',
   },
   {
@@ -642,7 +644,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'APPROVE_RATE_CHART',
       'PUBLISH_RATE_CHART',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'OPERATIONS',
   },
   {
@@ -652,7 +654,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
     route: '/(staff)/analytics',
     tone: 'violet',
     requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'audit:read'],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'SERVICE',
   },
   {
@@ -682,7 +684,7 @@ export const STAFF_MODULES: readonly StaffNavModuleSpec[] = [
       'dairy:manage_config',
       'devices:manage',
     ],
-    phaseStatus: 'GATE_4_5_SHELL',
+    phaseStatus: 'IMPLEMENTED',
     group: 'SERVICE',
   },
 ];
@@ -1370,4 +1372,144 @@ export function getVisibleRoleQuickTiles(
     }
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 Operational Action Permission Helpers (server-issued permissions only)
+// ---------------------------------------------------------------------------
+
+export function canOpenShiftSession(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['sessions:open', 'sessions:manage']);
+}
+
+export function canCloseShiftSession(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['sessions:close', 'sessions:manage']);
+}
+
+export function canReopenShiftSession(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['sessions:audit', 'dairy:manage_config']);
+}
+
+export function canRecordMilkIntake(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['collections:intake', 'collections:create_milk_intake']);
+}
+
+export function canAdjustMilkCollection(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['collections:review_exceptions', 'sessions:manage', 'billing:manage']);
+}
+
+export function canApproveCustomers(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['customers:approve']);
+}
+
+export function canRejectCustomers(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['customers:approve', 'customers:reject']);
+}
+
+export function canUpdateCustomers(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['customers:update']);
+}
+
+export function canGenerateBills(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['billing:manage']);
+}
+
+export function canCancelBills(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['billing:manage']);
+}
+
+export function canManagePayments(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['billing:manage']);
+}
+
+export function canRequestAdvance(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['advances:request']);
+}
+
+export function canApproveAdvances(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['advances:approve']);
+}
+
+export function canDisburseAdvances(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['advances:disburse']);
+}
+
+export function canRecoverAdvances(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['advances:recover', 'advances:disburse']);
+}
+
+export function canManageCashBankBook(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['accounts:cashbook_manage', 'expenses:manage', 'billing:manage']);
+}
+
+export function canPostManualLedgerAdjustment(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['billing:manage']);
+}
+
+export function canManageBonus(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['bonus:manage', 'billing:manage']);
+}
+
+export function canApproveBonus(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['bonus:approve']);
+}
+
+export function canPostBonus(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['bonus:post', 'bonus:approve']);
+}
+
+export function canManageFeedInventory(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['feed:manage']);
+}
+
+export function canSellFeed(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['feed:sell', 'feed:sale', 'feed:manage']);
+}
+
+export function canManageRetailSales(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['sales:retail', 'sales:milk_debit', 'billing:manage']);
+}
+
+export function canRecordRetailPayment(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['sales:retail', 'billing:manage', 'accounts:cashbook_manage']);
+}
+
+export function canManageBulkDispatch(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['dispatch:manage']);
+}
+
+export function canSettleBulkDispatch(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['dispatch:settle', 'dispatch:manage', 'accounts:cashbook_manage']);
+}
+
+export function canManageDairySalesRates(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['MANAGE_DAIRY_SALES_RATES', 'settings:manage', 'rate_charts:manage', 'sales:manage_rates']);
+}
+
+export function canCreateRateChart(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['CREATE_RATE_CHART', 'rate_charts:manage']);
+}
+
+export function canSubmitRateChart(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['SUBMIT_RATE_CHART', 'rate_charts:manage']);
+}
+
+export function canApproveRateChart(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['APPROVE_RATE_CHART', 'rate_charts:manage']);
+}
+
+export function canPublishRateChart(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['PUBLISH_RATE_CHART', 'rate_charts:manage']);
+}
+
+export function canManageRfidCards(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['rfid:manage', 'customers:update']);
+}
+
+export function canLookupRfidCards(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['customers:identify_rfid', 'customers:read', 'rfid:manage']);
+}
+
+export function canReadDairyStaff(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF']);
 }

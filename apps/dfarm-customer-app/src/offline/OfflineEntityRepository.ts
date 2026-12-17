@@ -70,6 +70,7 @@ export class OfflineEntityRepository {
     assertValidOfflineActorContext(context);
     assertPlaintextSafeStorage(params.entityType, params.data, {
       isEncryptedAtRest: this.db.isEncryptedAtRest,
+      strictNonSensitiveAllowlistEnforced: this.db.strictNonSensitiveAllowlistEnforced,
       label: `${params.entityType}.data`,
     });
 

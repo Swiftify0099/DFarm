@@ -1873,6 +1873,7 @@ export class TenantDatabaseManager {
       '070_annual_bonus_and_incentives.sql',
       '071_dairy_support_helpdesk.sql',
       '072_mobile_offline_outbox_idempotency.sql',
+      '073_tenant_users_role_and_mobile_parity.sql',
     ];
 
     const possibleDirs = [

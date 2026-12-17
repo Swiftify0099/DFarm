@@ -9,3 +9,6 @@ export * from './ConflictRepository';
 export * from './ConnectivityMonitor';
 export * from './SyncStatusService';
 export * from './SyncCoordinator';
+export * from './nativeKeyManager';
+export * from './nativeSqlcipherMigration';
+export * from './webCryptoManager';

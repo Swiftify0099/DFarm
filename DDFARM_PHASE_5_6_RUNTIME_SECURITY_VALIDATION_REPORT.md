@@ -203,3 +203,59 @@ Every command below ran **after** all Phase 5.6 source edits were completed (`HE
 - **No commits or pushes performed.** (`git status` contains only the 13 validated Phase 5.6 working-tree updates plus this report.)
 - **No Phase 6 implementation started.**
 - **Collection PWA `dfarm_collection_local_db` v4 preserved untouched.**
+
+
+---
+
+## 11. Phase 5.6.1 — Final Regression Closure (Evening Shift Window)
+
+**Execution Window:** `2026-12-17 16:13:43 +05:30` to `2026-12-17 16:56 +05:30` (Active Evening Shift `16:00–23:00 IST`)
+
+### 11.1 Git State & Workspace Reconciliation (Phase 5.6.1 Entry vs Exit)
+- **Expected Base Commit:** `25ee0369f70be13422353707fb18966549c43356`
+- **Actual Entry HEAD:** `e07eee3ad8e9c1d88704be4aeb03a7cde9530945` (`feat: add offline-first SQLite sync, security validation reports, and backend service hardening`, `2026-12-17 16:12:48 +0530`) — commit `e07eee3ad` preserved and committed all `13` Phase 5.6 modified files plus the initial `DDFARM_PHASE_5_6_RUNTIME_SECURITY_VALIDATION_REPORT.md` (`14 files changed, 1442 insertions(+), 54 deletions(-)`), leaving a clean working tree (`git status --short` empty) before Phase 5.6.1 checks began.
+- **Collection PWA Untouched:** Zero edits in `apps/dfarm-collection-app`; zero commits, pushes, staging, resets, or branch switches were run during Phase 5.6.1.
+
+### 11.2 Evening-Window Full Backend Regression (`16:14:11–16:16:34 +05:30`)
+- **Command:** `Push-Location services\backend; node --test tests/*.test.mjs`
+- **Start Timestamp:** `2026-12-17 16:14:11 +05:30` (Evening Shift open `16:00–23:00 IST`)
+- **Finish Timestamp:** `2026-12-17 16:16:34 +05:30` (`duration_ms: 142079.6746`)
+- **Exit Code:** `0`
+- **Totals:** `166/166` tests passed across `29/29` suites (`25` top-level suites), **`0` failed, `0` cancelled, `0` skipped, `0` todo**.
+- **Closure Resolution:** All 3 suites that had failed during the `15:36 IST` inter-shift gap (`DFarm Deep Audit Problem Areas 1-4`, `Phase 4.7 Security Remediation: Direct Server-Side Center Isolation on All 4 Report Endpoints`, and `Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429`) passed cleanly in the Evening shift window without weakening or modifying any shift authorization rules. Zero remaining backend failures exist in `pg-mem`.
+
+### 11.3 Plaintext Security Allowlist Verification Summary (`isEncryptedAtRest = false`)
+Audited [apps/dfarm-customer-app/src/offline/security.ts](apps/dfarm-customer-app/src/offline/security.ts), [OfflineEntityRepository.ts](apps/dfarm-customer-app/src/offline/OfflineEntityRepository.ts), [OutboxRepository.ts](apps/dfarm-customer-app/src/offline/OutboxRepository.ts), [ConflictRepository.ts](apps/dfarm-customer-app/src/offline/ConflictRepository.ts), and [SyncMetadataRepository.ts](apps/dfarm-customer-app/src/offline/SyncMetadataRepository.ts):
+- **Rejects Unencrypted Storage of Sensitive Categories:**
+  - Farmer/staff PII & identity records (`CUSTOMER_PROFILE`, `STAFF_PROFILE`, keys `farmerName`, `customerName`, `staffName`, `address`, `village`, `aadhaar`, `pan`, `ifsc`, `upi`, `faceEmbedding`).
+  - Phone numbers & contact details (`phone`, `phoneNumber`, `mobile`, `mobileNumber`, `email`).
+  - Milk collection & pricing records (`MILK_COLLECTION`, `COLLECTION`, `COLLECTION_ENTRY`, `RATE_CHART`, keys `liters`, `fat`, `snf`, `degree`, `clr`, `rate`, `ratePerLiter`, `ratePerKg`).
+  - Balances, advances, bills & payments (`FARMER_LEDGER`, `LEDGER_ENTRY`, `PAYMENT`, `BILL_PAYMENT`, `ADVANCE`, `FARMER_ADVANCE`, unlisted `BILL`/`BILLS`, keys `balance`, `currentBalance`, `outstandingBalance`, `advanceAmount`, `paymentAmount`, `amount`, `utr`, `bankAccount`).
+  - Bonuses & stock/inventory (`BONUS`, `ANNUAL_BONUS`, `STOCK`, `INVENTORY`, `RETAIL_SALE`, `BULK_DISPATCH`, key `bonusAmount`, and any non-allowlisted entity type).
+  - Passwords, OTPs, PINs & tokens (`FORBIDDEN_CREDENTIAL_KEYS`: `otp`, `password`, `pin`, `mpin`, `accessToken`, `refreshToken`, `deviceCredential`, `privateKey`, `secretKey`, `jwt`, `bearer`).
+  - Sensitive free-text payloads & conflict snapshots (strings >240 chars or matching Indian phone/email/Aadhaar/PAN/IFSC/UPI/`₹`/`Rs`/`INR`/bank-account regexes rejected by `assertPlaintextStringSafe`; incoming server conflict snapshots and details scrubbed via `sanitizePlaintextSnapshot`; `SyncMetadataRepository` stores only cursor/sync-state metadata and sanitized log summaries).
+- **Allowed Non-Sensitive Metadata & Drafts Preserved:** Strictly the 6 allowlisted types (`OFFLINE_DIAGNOSTIC_PING`, `SYNC_CHECKPOINT`, `PROFILE_PREFERENCE_DRAFT`, `STAFF_SHIFT_CHECKLIST_DRAFT`, `CLIENT_NOTE`, `FARMER_DRAFT_NOTE`) with flat primitive allowlisted keys.
+
+### 11.4 Phase 5.6.1 Final Regression & Export Verification Matrix
+All checks below executed cleanly after HEAD `e07eee3ad8e9c1d88704be4aeb03a7cde9530945` inside the Evening shift window:
+
+| Check | Exact Command | Exit Code | Actual Output / Counts | Environment |
+|---|---|---|---|---|
+| 1. Full Backend Regression (Evening) | `Push-Location services\backend; node --test tests/*.test.mjs` | `0` | **166/166 tests, 29/29 suites (`25` top-level) passed** (`0` fail, `0` cancel, `0` skip) | `pg-mem` + `supertest` (`16:14:11–16:16:34 +05:30`) |
+| 2. Backend TypeScript Build | `npm run build --workspace=services/backend` | `0` | Passed (`tsc`, `0` errors) | Node `v22.20.0` |
+| 3. Targeted Phase 5 Idempotency Suite | `Push-Location services\backend; node --test tests\phase5-offline-outbox-idempotency.test.mjs` | `0` | **5/5 subtests (1/1 suite) passed** (`0` fail) | `pg-mem` + `supertest` |
+| 4. Expo App TypeScript | `npm run typecheck --workspace=apps/dfarm-customer-app` | `0` | Passed (`tsc --noEmit`, `0` errors) | TypeScript |
+| 5. Complete Expo Jest Suite | `Push-Location apps\dfarm-customer-app; npx jest --no-cache` | `0` | **18/18 suites passed, 88/88 tests passed** (`0` fail, `0` skip) | Jest + `node:sqlite` + RNTL mocks |
+| 6. Collection PWA Vitest (Sequential) | `Push-Location apps\dfarm-collection-app; npx vitest run --no-file-parallelism` | `0` | **11/11 files passed, 41/41 tests passed** (`0` fail; code unmodified) | Vitest `5.1.0` |
+| 7. Expo Web Export | `Push-Location apps\dfarm-customer-app; npx expo export --platform web --clear --output-dir ...\scratch\p5-web-export` | `0` | Passed (`1127` modules, `39` web bundles, `20` assets) | Metro Web static bundler |
+| 8. Expo Android Hermes Export | `Push-Location apps\dfarm-customer-app; npx expo export --platform android --clear --output-dir ...\scratch\p5-android-export` | `0` | Passed (`1501` modules, `4.4 MB` `.hbc`, `28` assets) | Metro Hermes bytecode bundler |
+
+*(Prior Phase 5.6 live Android Emulator `expo-sqlite` PASS and headless Playwright Chromium Web IndexedDB PASS remain valid because zero source code files changed after commit `e07eee3ad8e9c1d88704be4aeb03a7cde9530945`.)*
+
+### 11.5 Final Limitations, Phase 6 Readiness & Git Confirmation
+- **Remaining Limitations:**
+  1. Live PostgreSQL / Supabase staging validation for `supabase/migrations/072_mobile_offline_outbox_idempotency.sql` remains unexecuted (no `psql`, local PostgreSQL service, or running Docker daemon in host environment; target `.env` database not verified disposable).
+  2. Verified SQLCipher / at-rest database encryption (`isEncryptedAtRest = false`) is not yet integrated.
+  3. Physical ARM64 Android device runtime validation remains unexecuted (native runtime was verified on x86_64 Android Emulator `emulator-5554`).
+- **Phase 6 Readiness Status:** **READY ONLY FOR NON-SENSITIVE PHASE 6 WIRING; GATED (BLOCKED) FOR SENSITIVE PII / MILK / FINANCIAL OFFLINE PERSISTENCE** until SQLCipher/verified at-rest encryption is integrated and Migration `072` is validated on live PostgreSQL/staging.
+- **Final Git State:** Only `M DDFARM_PHASE_5_6_RUNTIME_SECURITY_VALIDATION_REPORT.md` modified in working tree atop HEAD `e07eee3ad8e9c1d88704be4aeb03a7cde9530945`; **no commit, push, merge, or Phase 6 code introduced**.

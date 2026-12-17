@@ -27,6 +27,7 @@ import { CowIcon } from '../../assets/vectors/CowIcon';
 import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
 import { BiometricSuccessBadge } from '../../assets/vectors/BiometricAssets';
 import { DairySwitchModal } from '../../components/DairySwitchModal';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
 import {
   formatLocalizedCurrency,
   formatLocalizedMilkQuantity,
@@ -137,6 +138,7 @@ export default function DashboardScreen() {
           />
         }
       >
+        <OfflineSensitiveNoticeBanner />
         {/* Biometric Enrollment Action Banner (When Approved but not yet enrolled) */}
         {profile && !profile?.biometricStatus?.isEnrolled && (
           <ClayCard variant="highlight" style={styles.enrollmentBanner}>

@@ -32,6 +32,7 @@ import { CowIcon } from '../../assets/vectors/CowIcon';
 import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
 import { ShiftSunIcon, ShiftMoonIcon, ReceiptSealIcon } from '../../assets/vectors/NavAssets';
 import { DateRangePreset, exportMilkDiaryPdf } from '../../services/milk-diary-export';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
 import {
   formatLocalizedCurrency,
   formatLocalizedMilkQuantity,
@@ -327,6 +328,7 @@ export default function CollectionHistoryScreen() {
 
   const renderDairyBookHeader = () => (
     <View style={styles.headerControls}>
+      <OfflineSensitiveNoticeBanner />
       {/* Action Bar: View Toggle + Export PDF / Print */}
       <View style={styles.actionRow}>
         <View style={styles.viewModeSwitch}>

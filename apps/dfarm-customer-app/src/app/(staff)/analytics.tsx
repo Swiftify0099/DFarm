@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -11,6 +11,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ClayBadge,
+  ClayButton,
   ClayCard,
   DFARM_COLORS,
   DFARM_RADIUS,
@@ -24,6 +25,10 @@ import {
   RupeeKpiIcon,
   SecurityShieldSolidIcon,
 } from '../../assets/vectors/DashboardIcons';
+import {
+  OfflineSensitiveNoticeBanner,
+  useBusinessOnlineStatus,
+} from '../../components/BusinessOperationFeedback';
 import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
 import {
@@ -45,6 +50,7 @@ import {
   formatMilkQuantity,
 } from '../../features/dashboard/useStaffDashboard';
 import { useCustomerTranslation, type TranslationKey } from '../../features/i18n/useCustomerLanguage';
+import { dairyBusinessService } from '../../services/dairy-business.service';
 
 const RESTRICTED_REPORT_TITLE_KEY: Record<
   'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health',
@@ -61,11 +67,55 @@ export default function StaffAnalyticsScreen() {
   const { width } = useWindowDimensions();
   const { session } = useAuth();
   const { t } = useCustomerTranslation();
+  const { isOffline } = useBusinessOnlineStatus();
+  const [loadedReports, setLoadedReports] = useState<
+    Record<string, { summary: string; error?: string }>
+  >({});
+  const [loadingReportId, setLoadingReportId] = useState<string | null>(null);
   const {
     gates,
     collectionsReportQuery,
     profitLossQuery,
   } = useStaffModuleData('reports');
+
+  const handleLoadReport = async (
+    reportId: 'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health'
+  ) => {
+    setLoadingReportId(reportId);
+    try {
+      const centerArg = gates.dataScope.isOrganizationWide
+        ? null
+        : gates.dataScope.verifiedCenterId;
+      const data = await dairyBusinessService.getScopedReport(reportId, centerArg);
+      const count = Array.isArray(data?.rows)
+        ? data.rows.length
+        : Array.isArray(data?.items)
+        ? data.items.length
+        : Array.isArray(data)
+        ? data.length
+        : Number(data?.count ?? data?.totalCount ?? 0);
+      const summaryParts = [`Rows: ${count}`];
+      if (data?.totalRevenue != null) {
+        summaryParts.push(formatInrCurrency(Number(data.totalRevenue)));
+      } else if (data?.totalOutstanding != null) {
+        summaryParts.push(formatInrCurrency(Number(data.totalOutstanding)));
+      }
+      setLoadedReports((prev) => ({
+        ...prev,
+        [reportId]: { summary: summaryParts.join(' · ') },
+      }));
+    } catch (err: any) {
+      setLoadedReports((prev) => ({
+        ...prev,
+        [reportId]: {
+          summary: '',
+          error: err?.response?.data?.message || err?.message || t('modShellErrorTitle'),
+        },
+      }));
+    } finally {
+      setLoadingReportId(null);
+    }
+  };
 
   const permissions = session?.permissions;
   const isAuthorized =
@@ -267,11 +317,38 @@ export default function StaffAnalyticsScreen() {
               {gates.restrictedReports.map((item) => {
                 const labelKey = RESTRICTED_REPORT_TITLE_KEY[item.id];
                 const isCenterBlocked = item.blockedByCenterScope;
+                const canTriggerOnDemand =
+                  !isOffline &&
+                  gates.dataScope.isValid &&
+                  item.permitted &&
+                  (gates.dataScope.isOrganizationWide || Boolean(gates.dataScope.verifiedCenterId));
+                const reportState = loadedReports[item.id];
                 return (
                   <View key={item.id} style={styles.grantRow}>
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 1, gap: 4 }}>
                       <Text style={styles.grantLabel}>{t(labelKey)}</Text>
                       <Text style={styles.endpointMeta}>{item.endpoint}</Text>
+                      {reportState?.summary ? (
+                        <Text style={styles.endpointMeta}>{reportState.summary}</Text>
+                      ) : null}
+                      {reportState?.error ? (
+                        <Text style={styles.endpointMeta}>{reportState.error}</Text>
+                      ) : null}
+                      {canTriggerOnDemand ? (
+                        <View style={{ alignSelf: 'flex-start', marginTop: 2 }}>
+                          <ClayButton
+                            title={
+                              loadingReportId === item.id
+                                ? t('opsProcessingLabel')
+                                : t('opsRepLoadBtn')
+                            }
+                            onPress={() => handleLoadReport(item.id)}
+                            variant="outline"
+                            size="sm"
+                            disabled={loadingReportId === item.id}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                     <ClayBadge
                       label={
@@ -289,7 +366,8 @@ export default function StaffAnalyticsScreen() {
             </View>
           </ClayCard>
 
-          <ModuleReadOnlyFooter note={t('modShellReadOnlyNote')} />
+          <OfflineSensitiveNoticeBanner />
+          <ModuleReadOnlyFooter note={t('modShellOnlineMemoryNote')} />
         </View>
       </ScrollView>
     </SafeAreaView>

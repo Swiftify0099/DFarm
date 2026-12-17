@@ -1272,6 +1272,26 @@ router.post(
       }
 
       const client = await getStrictPaymentTenantDb(organizationId);
+      const centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        requestedCenterId: centerId,
+        allowSuperAdmin: false,
+        db: client,
+        requiredOrgPermissions: ['accounts:cashbook_manage', 'expenses:manage', 'billing:manage'],
+        requiredCenterPermissions: ['accounts:cashbook_manage', 'expenses:manage', 'billing:manage'],
+      });
+      const resolvedCenterId = centerScope.isOrganizationWide
+        ? (centerScope.requestedCenterId || centerScope.effectiveCenterId || null)
+        : (centerScope.effectiveCenterId || centerScope.allowedCenterIds[0] || null);
+      if (!centerScope.isOrganizationWide && !resolvedCenterId) {
+        res.status(403).json({
+          success: false,
+          code: 'CENTER_SCOPE_REQUIRED',
+          error: 'Valid active collection center assignment is required to post cash/bank book entries.',
+        });
+        return;
+      }
+
       const idem = String(idempotencyKey || `CASHBOOK-${organizationId}-${crypto.randomUUID()}`);
       const ins = await client.query(
         `INSERT INTO dairy_cash_bank_entries (
@@ -1285,7 +1305,7 @@ router.post(
         RETURNING *;`,
         [
           organizationId,
-          centerId || req.user.centerId || null,
+          resolvedCenterId,
           entryDate && ISO_DATE_RE.test(entryDate) ? entryDate : new Date().toISOString().slice(0, 10),
           String(entryType || 'MANUAL_CASH_ENTRY').slice(0, 50),
           ['CASH', 'ONLINE', 'BANK_TRANSFER', 'UPI', 'CHEQUE'].includes(String(paymentChannel).toUpperCase())
