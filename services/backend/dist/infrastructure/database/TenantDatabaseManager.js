@@ -1492,6 +1492,7 @@ export class TenantDatabaseManager {
             '068_retail_milk_sales_and_bulk_dispatch.sql',
             '070_annual_bonus_and_incentives.sql',
             '071_dairy_support_helpdesk.sql',
+            '072_mobile_offline_outbox_idempotency.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

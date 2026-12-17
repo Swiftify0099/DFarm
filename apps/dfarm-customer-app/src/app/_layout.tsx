@@ -12,6 +12,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as SplashScreen from 'expo-splash-screen';
 import { DFARM_COLORS } from '../design-system/theme';
+import { useOfflineSyncLifecycle } from '../offline/useOfflineSyncCoordinator';
 import { useAuth } from '../features/auth/useAuth';
 import { evaluateRouteAccess } from '../features/auth/unified/routeGuard';
 import { hydrateCustomerLocale } from '../features/i18n/useCustomerLanguage';
@@ -34,6 +35,7 @@ const queryClient = new QueryClient({
 function RouteAuthGate({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const segments = useSegments();
+  useOfflineSyncLifecycle();
   const pathname = usePathname();
   const params = useGlobalSearchParams();
   const { session, isLoadingSession } = useAuth();

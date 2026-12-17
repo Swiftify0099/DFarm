@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { mobileOfflineSyncRouter } from './mobileOfflineSync.routes.js';
 import {
   ProcessOfflineSyncBatchUseCase,
   ProcessMilkIntakeUseCase,
@@ -138,6 +139,7 @@ router.post('/transactions', authenticate, authorizePermission('collections:inta
 
 // Mount device-authenticated syncRouter for /push, /pull, /acknowledge, /status (and /conflicts, /events)
 // /push must NEVER be shadowed by operator-authenticated handleSyncBatch.
+router.use('/outbox', mobileOfflineSyncRouter);
 router.use('/', syncRouter);
 
 export const syncRoutes = router;

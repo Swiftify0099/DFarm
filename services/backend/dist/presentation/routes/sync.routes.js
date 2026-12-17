@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { mobileOfflineSyncRouter } from './mobileOfflineSync.routes.js';
 import { ProcessOfflineSyncBatchUseCase, ProcessMilkIntakeUseCase, BulkCollectionSyncUseCase, } from '../../application/use-cases/index.js';
 import { PostgresCustomerRepository, PostgresShiftSessionRepository, PostgresCollectionTransactionRepository, PostgresRateChartRepository, PostgresLedgerRepository, } from '../../infrastructure/index.js';
 import { authenticate } from '../middleware/authenticate.js';
@@ -101,6 +102,7 @@ const handleSyncBatch = async (req, res, next) => {
 router.post('/transactions', authenticate, authorizePermission('collections:intake', 'sessions:manage'), handleSyncBatch);
 // Mount device-authenticated syncRouter for /push, /pull, /acknowledge, /status (and /conflicts, /events)
 // /push must NEVER be shadowed by operator-authenticated handleSyncBatch.
+router.use('/outbox', mobileOfflineSyncRouter);
 router.use('/', syncRouter);
 export const syncRoutes = router;
 //# sourceMappingURL=sync.routes.js.map
