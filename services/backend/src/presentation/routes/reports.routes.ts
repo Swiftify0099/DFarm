@@ -5,7 +5,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
-import { resolveStaffCenterScope } from '../middleware/centerScope.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 import { computeFeedFinancialSummary, round2 } from '../../application/services/FeedAccountingService.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
@@ -68,6 +68,40 @@ function resolveAuthorizedOrgId(req: Request, res: Response): string | undefined
     return undefined;
   }
   return orgId;
+}
+
+/**
+ * Authorizes a report request and resolves authoritative DB-backed staff center scope.
+ * Fails closed on invalid/revoked assignments, cross-center spoofing, or DB failures.
+ */
+async function authorizeCenterScopedReportRequest(
+  req: Request,
+  res: Response,
+  requiredPermissions: readonly string[]
+) {
+  const organizationId = resolveAuthorizedOrgId(req, res);
+  if (!organizationId) return null;
+
+  const client = await getStrictPaymentTenantDb(organizationId);
+  const rawRequestedCenterId =
+    (req.query['centerId'] as string | undefined) ||
+    (req.headers['x-center-id'] as string | undefined);
+  const requestedAll =
+    String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+    String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+
+  const centerScope = await resolveStaffCenterScope(req, {
+    requestedCenterId: rawRequestedCenterId,
+    requestedAll,
+    organizationId,
+    db: client,
+    allowSuperAdmin: false,
+    requiredOrgPermissions: requiredPermissions,
+    requiredCenterPermissions: requiredPermissions,
+    verifyDbAssignments: true,
+  });
+
+  return { organizationId, client, centerScope };
 }
 
 // 1. Daily & Shift Collection Report
@@ -891,14 +925,26 @@ router.get(
   authorizePermission('reports:dairy_read', 'sales:read', 'dispatch:read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
-      const client = await getStrictPaymentTenantDb(organizationId);
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'sales:read',
+        'dispatch:read',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+
       const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate']) ? req.query['fromDate'] : undefined;
       const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate']) ? req.query['toDate'] : undefined;
+      const scopedCenterIds = !centerScope.isOrganizationWide ? centerScope.allowedCenterIds : undefined;
 
-      const retailSales = await retailAndBulkMilkSalesService.listRetailSales(organizationId, { limit: 250 });
+      const retailSales = await retailAndBulkMilkSalesService.listRetailSales(organizationId, {
+        ...(scopedCenterIds !== undefined ? { centerIds: scopedCenterIds } : {}),
+        fromDate,
+        toDate,
+        limit: 250,
+      });
       const bulkDispatches = await retailAndBulkMilkSalesService.listBulkDispatches(organizationId, {
+        ...(scopedCenterIds !== undefined ? { centerIds: scopedCenterIds } : {}),
         fromDate,
         toDate,
         limit: 250,
@@ -910,14 +956,30 @@ router.get(
         return true;
       });
 
+      const rfidParams: unknown[] = [organizationId];
+      const rfidFilters: string[] = [
+        'organization_id = $1',
+        `COALESCE(transaction_status, 'COMPLETED') = 'COMPLETED'`,
+      ];
+      if (!centerScope.isOrganizationWide) {
+        rfidFilters.push(
+          buildSqlInClause('center_id::text', centerScope.allowedCenterIds, rfidParams)
+        );
+      }
+      if (fromDate) {
+        rfidParams.push(fromDate);
+        rfidFilters.push(`business_date >= $${rfidParams.length}::date`);
+      }
+      if (toDate) {
+        rfidParams.push(toDate);
+        rfidFilters.push(`business_date <= $${rfidParams.length}::date`);
+      }
+
       const rfidRes = await client.query(
         `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(quantity_liters), 0) AS liters, COALESCE(SUM(total_amount), 0) AS revenue
          FROM dairy_milk_sales
-         WHERE organization_id = $1
-           AND COALESCE(transaction_status, 'COMPLETED') = 'COMPLETED'
-           ${fromDate ? `AND business_date >= '${fromDate}'::date` : ''}
-           ${toDate ? `AND business_date <= '${toDate}'::date` : ''};`,
-        [organizationId]
+         WHERE ${rfidFilters.join(' AND ')};`,
+        rfidParams
       );
 
       const retailNetRevenue = round2(filteredRetail.filter((s) => s.status !== 'CANCELLED').reduce((acc, s) => acc + s.netAmount, 0));
@@ -1251,9 +1313,23 @@ router.get(
   authorizePermission('reports:dairy_read', 'billing:read', 'ledger:read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
-      const client = await getStrictPaymentTenantDb(organizationId);
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'billing:read',
+        'ledger:read',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+
+      const custParams: unknown[] = [organizationId];
+      let custCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        custCenterFilter = `AND ${buildSqlInClause(
+          'c.primary_center_id::text',
+          centerScope.allowedCenterIds,
+          custParams
+        )}`;
+      }
       const rows = await client.query(
         `SELECT c.id, c.farmer_code, c.full_name, c.normalized_mobile_number AS phone_number, dc.name AS center_name,
                 COALESCE(cla.current_balance, 0) AS ledger_balance
@@ -1261,28 +1337,65 @@ router.get(
          LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id
          LEFT JOIN dairy_centers dc ON dc.id = c.primary_center_id
          WHERE c.organization_id = $1 AND COALESCE(c.is_deleted, FALSE) = FALSE
+           ${custCenterFilter}
          ORDER BY c.farmer_code ASC, c.full_name ASC;`,
-        [organizationId]
+        custParams
       );
 
+      const advParams: unknown[] = [organizationId];
+      let advCenterJoin = '';
+      let advCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        advCenterJoin =
+          'JOIN customers c ON c.id = ca.customer_id AND c.organization_id = $1 AND COALESCE(c.is_deleted, FALSE) = FALSE';
+        advCenterFilter = `AND ${buildSqlInClause(
+          'ca.center_id::text',
+          centerScope.allowedCenterIds,
+          advParams
+        )} AND ${buildSqlInClause(
+          'c.primary_center_id::text',
+          centerScope.allowedCenterIds,
+          advParams
+        )}`;
+      }
       const advRes = await client.query(
-        `SELECT customer_id, COALESCE(SUM(outstanding_amount), 0) AS adv_outstanding
-         FROM customer_advances
-         WHERE organization_id = $1 AND status = 'ACTIVE' AND outstanding_amount > 0
-         GROUP BY customer_id;`,
-        [organizationId]
+        `SELECT ca.customer_id, COALESCE(SUM(ca.outstanding_amount), 0) AS adv_outstanding
+         FROM customer_advances ca
+         ${advCenterJoin}
+         WHERE ca.organization_id = $1 AND ca.status = 'ACTIVE' AND ca.outstanding_amount > 0
+           ${advCenterFilter}
+         GROUP BY ca.customer_id;`,
+        advParams
       );
       const advMap = new Map<string, number>();
       for (const a of advRes.rows) {
         advMap.set(a.customer_id, round2(Number(a.adv_outstanding || 0)));
       }
 
+      const billParams: unknown[] = [organizationId];
+      let billCenterJoin = '';
+      let billCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        billCenterJoin =
+          'JOIN customers c ON c.id = mb.customer_id AND c.organization_id = $1 AND COALESCE(c.is_deleted, FALSE) = FALSE';
+        billCenterFilter = `AND ${buildSqlInClause(
+          'mb.center_id::text',
+          centerScope.allowedCenterIds,
+          billParams
+        )} AND ${buildSqlInClause(
+          'c.primary_center_id::text',
+          centerScope.allowedCenterIds,
+          billParams
+        )}`;
+      }
       const billRes = await client.query(
-        `SELECT customer_id, COALESCE(SUM(remaining_payable), 0) AS unpaid_bills
-         FROM monthly_bills
-         WHERE organization_id = $1 AND bill_status <> 'CANCELLED' AND payment_status IN ('UNPAID', 'PARTIALLY_PAID')
-         GROUP BY customer_id;`,
-        [organizationId]
+        `SELECT mb.customer_id, COALESCE(SUM(mb.remaining_payable), 0) AS unpaid_bills
+         FROM monthly_bills mb
+         ${billCenterJoin}
+         WHERE mb.organization_id = $1 AND mb.bill_status <> 'CANCELLED' AND mb.payment_status IN ('UNPAID', 'PARTIALLY_PAID')
+           ${billCenterFilter}
+         GROUP BY mb.customer_id;`,
+        billParams
       );
       const billMap = new Map<string, number>();
       for (const b of billRes.rows) {
@@ -1328,19 +1441,44 @@ router.get(
   authorizePermission('reports:dairy_read', 'audit:read', 'dairy:read_staff'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
-      const client = await getStrictPaymentTenantDb(organizationId);
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'audit:read',
+        'dairy:read_staff',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+
+      const logParams: unknown[] = [organizationId];
+      let logCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        logCenterFilter = `AND ${buildSqlInClause(
+          'a.center_id::text',
+          centerScope.allowedCenterIds,
+          logParams
+        )}`;
+      }
       const logsRes = await client.query(
         `SELECT a.id, a.action, a.entity_type, a.entity_id, a.created_at,
                 u.full_name AS user_name, u.role AS user_role
          FROM audit_logs a
          LEFT JOIN users u ON u.id = a.user_id
          WHERE a.organization_id = $1
+           ${logCenterFilter}
          ORDER BY a.created_at DESC
          LIMIT 150;`,
-        [organizationId]
+        logParams
       );
+
+      const collParams: unknown[] = [organizationId];
+      let collCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        collCenterFilter = `AND ${buildSqlInClause(
+          'mc.center_id::text',
+          centerScope.allowedCenterIds,
+          collParams
+        )}`;
+      }
       const collRes = await client.query(
         `SELECT COALESCE(u.full_name, mc.device_id, 'Counter Operator') AS staff_name,
                 COUNT(*)::int AS collection_count,
@@ -1350,8 +1488,9 @@ router.get(
          LEFT JOIN kiosk_shift_sessions kss ON kss.id = mc.kiosk_shift_session_id
          LEFT JOIN users u ON u.id = kss.opening_operator_id
          WHERE dc.organization_id = $1
+           ${collCenterFilter}
          GROUP BY COALESCE(u.full_name, mc.device_id, 'Counter Operator');`,
-        [organizationId]
+        collParams
       );
       res.json({
         success: true,
@@ -1372,9 +1511,22 @@ router.get(
   authorizePermission('reports:dairy_read', 'devices:read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
-      const client = await getStrictPaymentTenantDb(organizationId);
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'devices:read',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+
+      const devParams: unknown[] = [organizationId];
+      let devCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        devCenterFilter = `AND ${buildSqlInClause(
+          'd.center_id::text',
+          centerScope.allowedCenterIds,
+          devParams
+        )}`;
+      }
       const devsRes = await client.query(
         `SELECT d.id, d.device_identifier, d.device_type, d.status, d.last_seen_at,
                 dc.name AS center_name,
@@ -1383,16 +1535,28 @@ router.get(
          LEFT JOIN dairy_centers dc ON dc.id = d.center_id
          LEFT JOIN device_sync_state dss ON dss.device_id = d.id
          WHERE d.organization_id = $1
+           ${devCenterFilter}
          ORDER BY d.last_seen_at DESC NULLS LAST;`,
-        [organizationId]
+        devParams
       );
+
+      const conflictParams: unknown[] = [organizationId];
+      let conflictCenterFilter = '';
+      if (!centerScope.isOrganizationWide) {
+        conflictCenterFilter = `AND ${buildSqlInClause(
+          'd.center_id::text',
+          centerScope.allowedCenterIds,
+          conflictParams
+        )}`;
+      }
       const conflictsRes = await client.query(
         `SELECT scr.id, scr.entity_type, scr.conflict_reason, scr.recorded_at, scr.resolved_by
          FROM sync_conflict_records scr
          JOIN devices d ON d.id = scr.device_id
          WHERE d.organization_id = $1
+           ${conflictCenterFilter}
          ORDER BY scr.recorded_at DESC LIMIT 50;`,
-        [organizationId]
+        conflictParams
       );
       res.json({
         success: true,

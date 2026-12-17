@@ -1,7 +1,7 @@
 import type { Request } from 'express';
 import { normalizeRoleKey } from '@dfarm/shared-types';
 import { checkEffectivePermission } from '../../application/services/PermissionService.js';
-import { DomainValidationError, ForbiddenError } from '../../domain/errors/index.js';
+import { DomainError, DomainValidationError, ForbiddenError } from '../../domain/errors/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import type { QueryCapable } from '../../infrastructure/database/tenant-mirror.js';
 
@@ -47,6 +47,8 @@ export interface ResolveStaffCenterScopeOptions {
   db?: QueryCapable;
   /** Resolved tenant organization ID for the request. */
   organizationId?: string;
+  /** Re-verify active center assignments against control/tenant DB inside the resolver. */
+  verifyDbAssignments?: boolean;
 }
 
 export interface ResolvedCenterScope {
@@ -124,28 +126,122 @@ export async function verifyCenterBelongsToOrg(
     LIMIT 1;
   `;
 
-  if (controlDb) {
-    const controlRes = await controlDb.query<{ id: string }>(queryText, [
-      centerId.trim(),
-      organizationId,
-    ]);
-    if (controlRes.rows.length > 0) {
-      return true;
+  try {
+    if (controlDb) {
+      const controlRes = await controlDb.query<{ id: string }>(queryText, [
+        centerId.trim(),
+        organizationId,
+      ]);
+      if (controlRes.rows.length > 0) {
+        return true;
+      }
+      if (!db || db === controlDb) {
+        return false;
+      }
     }
-    if (!db || db === controlDb) {
-      return false;
-    }
-  }
 
-  if (db) {
-    const tenantRes = await db.query<{ id: string }>(queryText, [
-      centerId.trim(),
-      organizationId,
-    ]);
-    return tenantRes.rows.length > 0;
+    if (db) {
+      const tenantRes = await db.query<{ id: string }>(queryText, [
+        centerId.trim(),
+        organizationId,
+      ]);
+      return tenantRes.rows.length > 0;
+    }
+  } catch (err) {
+    if (err instanceof DomainError) {
+      throw err;
+    }
+    throw new DomainError(
+      'Unable to verify collection-center ownership.',
+      'CENTER_ASSIGNMENT_VERIFICATION_FAILED',
+      503
+    );
   }
 
   return false;
+}
+
+async function verifyActiveStaffAssignmentsInDb(
+  userId: string,
+  organizationId: string,
+  db?: QueryCapable
+): Promise<{ activeCenterIds: string[]; hasAnyRawAssignment: boolean }> {
+  let controlDb: QueryCapable | null = null;
+  try {
+    controlDb = tenantDbManager.getControlPlaneDb();
+  } catch {
+    controlDb = null;
+  }
+
+  const dbsToCheck: QueryCapable[] = [];
+  if (db) dbsToCheck.push(db);
+  if (controlDb && controlDb !== db) dbsToCheck.push(controlDb);
+
+  if (dbsToCheck.length === 0) {
+    throw new DomainError(
+      'Unable to verify collection-center assignments.',
+      'CENTER_ASSIGNMENT_VERIFICATION_FAILED',
+      503
+    );
+  }
+
+  const activeSql = `
+    SELECT uca.center_id
+    FROM user_center_assignments uca
+    INNER JOIN dairy_centers dc ON dc.id = uca.center_id
+    WHERE uca.user_id::text = $1
+      AND dc.organization_id::text = $2
+      AND UPPER(COALESCE(dc.status, '')) = 'ACTIVE';
+  `;
+  const rawSql = `
+    SELECT 1 AS has_row
+    FROM user_center_assignments
+    WHERE user_id::text = $1
+    LIMIT 1;
+  `;
+
+  try {
+    let intersectedIds: string[] | null = null;
+    let hasAnyRawAssignment = false;
+
+    for (const targetDb of dbsToCheck) {
+      const [activeRes, rawRes] = await Promise.all([
+        targetDb.query<{ center_id: string }>(activeSql, [userId, organizationId]),
+        targetDb.query<{ has_row: number }>(rawSql, [userId]),
+      ]);
+      if (rawRes.rows.length > 0) {
+        hasAnyRawAssignment = true;
+      }
+
+      const dbIds = new Map<string, string>();
+      for (const row of activeRes.rows) {
+        const cid = typeof row.center_id === 'string' ? row.center_id.trim() : '';
+        if (cid) {
+          dbIds.set(cid.toLowerCase(), cid);
+        }
+      }
+
+      if (intersectedIds === null) {
+        intersectedIds = Array.from(dbIds.values());
+      } else {
+        intersectedIds = intersectedIds.filter((id) => dbIds.has(id.toLowerCase()));
+      }
+    }
+
+    return {
+      activeCenterIds: intersectedIds ?? [],
+      hasAnyRawAssignment,
+    };
+  } catch (err) {
+    if (err instanceof DomainError) {
+      throw err;
+    }
+    throw new DomainError(
+      'Unable to verify collection-center assignment.',
+      'CENTER_ASSIGNMENT_VERIFICATION_FAILED',
+      503
+    );
+  }
 }
 
 /**
@@ -294,13 +390,39 @@ export async function resolveStaffCenterScope(
   const rawCenterIds = Array.isArray(user.centerIds) ? user.centerIds : [];
   const seenCenters = new Set<string>();
   const assignedCenterIds: string[] = [];
-  for (const id of rawCenterIds) {
-    const trimmed = typeof id === 'string' ? id.trim() : '';
-    if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
-    if (!seenCenters.has(lower)) {
-      seenCenters.add(lower);
-      assignedCenterIds.push(trimmed);
+  let hasAnyRawAssignment = false;
+
+  if (options.verifyDbAssignments) {
+    const dbCheck = await verifyActiveStaffAssignmentsInDb(
+      user.userId,
+      organizationId,
+      options.db
+    );
+    hasAnyRawAssignment = dbCheck.hasAnyRawAssignment;
+    const preVerifiedLower = new Set(
+      rawCenterIds
+        .map((id) => (typeof id === 'string' ? id.trim().toLowerCase() : ''))
+        .filter(Boolean)
+    );
+    for (const cid of dbCheck.activeCenterIds) {
+      const lower = cid.toLowerCase();
+      if (rawCenterIds.length > 0 && !preVerifiedLower.has(lower)) {
+        continue;
+      }
+      if (!seenCenters.has(lower)) {
+        seenCenters.add(lower);
+        assignedCenterIds.push(cid);
+      }
+    }
+  } else {
+    for (const id of rawCenterIds) {
+      const trimmed = typeof id === 'string' ? id.trim() : '';
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (!seenCenters.has(lower)) {
+        seenCenters.add(lower);
+        assignedCenterIds.push(trimmed);
+      }
     }
   }
 
@@ -322,7 +444,11 @@ export async function resolveStaffCenterScope(
   // Conditional roles become strictly center-bound whenever ANY center assignment exists.
   const canBeOrganizationWide =
     isAlwaysOrgEligible ||
-    (isUnpinnedOrgEligible && assignedCenterIds.length === 0 && !sessionCenterId);
+    (isUnpinnedOrgEligible &&
+      assignedCenterIds.length === 0 &&
+      !sessionCenterId &&
+      rawCenterIds.length === 0 &&
+      !hasAnyRawAssignment);
 
   if (options.requireOrganizationWide && !canBeOrganizationWide) {
     throw new ForbiddenError(

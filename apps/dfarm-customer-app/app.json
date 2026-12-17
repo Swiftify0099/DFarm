@@ -4,7 +4,7 @@
     "slug": "dfarm-customer-app",
     "version": "1.0.0",
     "orientation": "portrait",
-    "primaryColor": "#FF6A00",
+    "primaryColor": "#173F33",
     "icon": "./assets/branding/icon.png",
     "scheme": "dfarm",
     "userInterfaceStyle": "light",
@@ -15,7 +15,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/branding/adaptive-icon.png",
-        "backgroundColor": "#FFF5EE"
+        "backgroundColor": "#F7F5EB"
       },
       "package": "com.dfarm.customer",
       "permissions": [

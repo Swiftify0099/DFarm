@@ -15,6 +15,7 @@ export declare class RetailAndBulkMilkSalesService {
     private appendDispatchHistory;
     listRetailSales(organizationId: string, filters: {
         centerId?: string;
+        centerIds?: string[];
         businessDate?: string;
         fromDate?: string;
         toDate?: string;
@@ -189,6 +190,7 @@ export declare class RetailAndBulkMilkSalesService {
     listBulkDispatches(organizationId: string, filters: {
         buyerId?: string;
         centerId?: string;
+        centerIds?: string[];
         status?: string;
         fromDate?: string;
         toDate?: string;
@@ -197,6 +199,7 @@ export declare class RetailAndBulkMilkSalesService {
     getBulkDispatchSummary(organizationId: string, filters: {
         buyerId?: string;
         centerId?: string;
+        centerIds?: string[];
         fromDate?: string;
         toDate?: string;
     }): Promise<{

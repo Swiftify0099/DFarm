@@ -19,6 +19,8 @@ export interface ResolveStaffCenterScopeOptions {
     db?: QueryCapable;
     /** Resolved tenant organization ID for the request. */
     organizationId?: string;
+    /** Re-verify active center assignments against control/tenant DB inside the resolver. */
+    verifyDbAssignments?: boolean;
 }
 export interface ResolvedCenterScope {
     isOrganizationWide: boolean;

@@ -15,7 +15,12 @@ import { BellIcon, SupportTileIcon } from '../../assets/vectors/DashboardIcons';
 import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { useAuth } from '../../features/auth/useAuth';
 import { useMobileDevices } from '../../features/devices/useMobileDevices';
-import { canAccessStaffModule } from '../../features/auth/unified/permissions';
+import {
+  canAccessStaffModule,
+  canReadSupportAnalytics,
+} from '../../features/auth/unified/permissions';
+import { resolveStaffDataScope } from '../../features/auth/unified/dataScope';
+import { canAccessRouteGroup } from '../../features/auth/unified/routeGuard';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { customerOperationsService } from '../../services/operations.service';
 
@@ -31,18 +36,23 @@ export default function StaffNotificationsScreen() {
     markAlertRead,
   } = useMobileDevices(Boolean(session?.token));
 
-  const hasSupportPermission = canAccessStaffModule(session?.permissions, 'support');
+  const dataScope = resolveStaffDataScope(session);
+  const isAuthorizedStaff = canAccessRouteGroup(session, '(staff)') && dataScope.isValid;
+  const hasSupportPermission =
+    isAuthorizedStaff && canAccessStaffModule(session?.permissions, 'support');
+  const canQuerySupportAnalytics =
+    hasSupportPermission && canReadSupportAnalytics(session?.permissions);
 
   const supportStatsQuery = useQuery({
-    queryKey: ['staff-notifications-support-sla', session?.dairyId],
+    queryKey: ['staff-notifications-support-sla', session?.dairyId, session?.centerId ?? null],
     queryFn: () => customerOperationsService.getSupportAnalytics(),
-    enabled: Boolean(session?.token) && hasSupportPermission,
+    enabled: Boolean(session?.token) && canQuerySupportAnalytics,
     staleTime: 30_000,
   });
 
   const handleRefresh = async () => {
     await refetchDevices();
-    if (hasSupportPermission) {
+    if (canQuerySupportAnalytics) {
       await supportStatsQuery.refetch();
     }
   };
@@ -74,10 +84,12 @@ export default function StaffNotificationsScreen() {
                 <SupportTileIcon size={24} />
                 <Text style={styles.sectionTitle}>{t('modSupportTitle')}</Text>
               </View>
-              <ClayBadge
-                label={`${supportStatsQuery.data?.openCount ?? 0}`}
-                variant="forest"
-              />
+              {canQuerySupportAnalytics && (
+                <ClayBadge
+                  label={`${supportStatsQuery.data?.openCount ?? 0}`}
+                  variant="forest"
+                />
+              )}
             </View>
             <Text style={styles.metaText}>{t('modSupportDesc')}</Text>
             <ClayButton

@@ -18,6 +18,26 @@ function assertValidUuid(value, label, errorCode = 'INVALID_SALE') {
     }
     return value;
 }
+function appendCenterScopeFilter(columnExpr, centerId, centerIds, params, where, errorCode) {
+    if (centerId) {
+        assertValidUuid(centerId, 'centerId', errorCode);
+        params.push(centerId);
+        where.push(`${columnExpr} = $${params.length}`);
+    }
+    else if (centerIds !== undefined) {
+        if (centerIds.length === 0) {
+            where.push('1 = 0');
+        }
+        else {
+            const centerPlaceholders = centerIds.map((cid) => {
+                assertValidUuid(cid, 'centerId', errorCode);
+                params.push(cid);
+                return `$${params.length}`;
+            });
+            where.push(`${columnExpr}::text IN (${centerPlaceholders.join(', ')})`);
+        }
+    }
+}
 function toPaise(value) {
     return toScaledInt(Number(value ?? 0), 2);
 }
@@ -418,11 +438,7 @@ export class RetailAndBulkMilkSalesService {
         const db = await tenantDbManager.getStrictTenantDb(organizationId);
         const params = [organizationId];
         const where = ['rms.organization_id = $1'];
-        if (filters.centerId) {
-            assertValidUuid(filters.centerId, 'centerId', 'INVALID_SALE');
-            params.push(filters.centerId);
-            where.push(`rms.center_id = $${params.length}`);
-        }
+        appendCenterScopeFilter('rms.center_id', filters.centerId, filters.centerIds, params, where, 'INVALID_SALE');
         if (filters.businessDate) {
             params.push(filters.businessDate.slice(0, 10));
             where.push(`rms.business_date = $${params.length}::date`);
@@ -1942,11 +1958,7 @@ export class RetailAndBulkMilkSalesService {
             params.push(filters.buyerId);
             where.push(`bmd.buyer_id = $${params.length}`);
         }
-        if (filters.centerId) {
-            assertValidUuid(filters.centerId, 'centerId', 'INVALID_DISPATCH');
-            params.push(filters.centerId);
-            where.push(`bmd.center_id = $${params.length}`);
-        }
+        appendCenterScopeFilter('bmd.center_id', filters.centerId, filters.centerIds, params, where, 'INVALID_DISPATCH');
         if (filters.status) {
             params.push(filters.status.toUpperCase());
             where.push(`bmd.status = $${params.length}`);
@@ -1978,11 +1990,7 @@ export class RetailAndBulkMilkSalesService {
             params.push(filters.buyerId);
             where.push(`bmd.buyer_id = $${params.length}`);
         }
-        if (filters.centerId) {
-            assertValidUuid(filters.centerId, 'centerId', 'INVALID_DISPATCH');
-            params.push(filters.centerId);
-            where.push(`bmd.center_id = $${params.length}`);
-        }
+        appendCenterScopeFilter('bmd.center_id', filters.centerId, filters.centerIds, params, where, 'INVALID_DISPATCH');
         if (filters.fromDate) {
             params.push(filters.fromDate.slice(0, 10));
             where.push(`bmd.dispatch_date >= $${params.length}::date`);
