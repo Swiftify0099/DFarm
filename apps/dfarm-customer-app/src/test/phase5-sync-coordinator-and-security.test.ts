@@ -276,7 +276,7 @@ describe('Phase 5 Gate 5.3 & 5.5: SyncCoordinator, Response Handling, Concurrenc
       aggregateId: 'agg-422',
       operationType: 'CREATE',
       idempotencyKey: 'idem-422',
-      entityData: { bad: true },
+      entityData: { status: 'TEST_422', note: 'trigger server validation rejection' },
     });
     h.setHandler(async () => ({
       httpStatus: 422,
@@ -309,18 +309,30 @@ describe('Phase 5 Gate 5.3 & 5.5: SyncCoordinator, Response Handling, Concurrenc
     await h.db.close();
   });
 
-  it('prevents automatic last-write-wins for sensitive milk/financial conflicts (409) and preserves reviewable state', async () => {
+  it('handles 409 conflict on allowlisted plaintext draft cleanly, blocks plaintext MILK_COLLECTION, and guards sensitive LWW override when encrypted storage is present', async () => {
+    // 1. Verify plaintext SQLite blocks MILK_COLLECTION writes while allowing safe operational checklist conflicts
     const h = setupHarness({ initialOnline: true });
     await h.db.initialize();
     await h.coordinator.setActiveContext(STAFF_CENTER_A, { autoSync: false });
 
+    await expect(
+      h.outboxRepo.saveLocalAndEnqueue(STAFF_CENTER_A, {
+        aggregateType: 'MILK_COLLECTION',
+        aggregateId: 'col-plaintext-blocked',
+        operationType: 'UPDATE',
+        expectedServerVersion: 1,
+        idempotencyKey: 'idem-blocked-col',
+        entityData: { liters: 18.5, fat: 4.4 },
+      })
+    ).rejects.toThrow('SECURITY_PLAINTEXT_ENTITY_DISALLOWED');
+
     await h.outboxRepo.saveLocalAndEnqueue(STAFF_CENTER_A, {
-      aggregateType: 'MILK_COLLECTION',
-      aggregateId: 'col-1001',
+      aggregateType: 'STAFF_SHIFT_CHECKLIST_DRAFT',
+      aggregateId: 'chk-1001',
       operationType: 'UPDATE',
       expectedServerVersion: 1,
-      idempotencyKey: 'idem-col-conflict',
-      entityData: { liters: 18.5, unit: 'LITERS', fat: 4.4 },
+      idempotencyKey: 'idem-chk-conflict',
+      entityData: { shiftCode: 'MORNING', step: 1, valveSealed: false },
     });
 
     h.setHandler(async (events) => ({
@@ -331,47 +343,92 @@ describe('Phase 5 Gate 5.3 & 5.5: SyncCoordinator, Response Handling, Concurrenc
           idempotencyKey: events[0].idempotencyKey,
           status: 'CONFLICT',
           conflictType: 'STALE_VERSION',
-          serverRecordId: 'srv-col-1001',
+          serverRecordId: 'srv-chk-1001',
           serverVersion: 2,
-          serverSnapshot: { liters: 19.0, unit: 'LITERS', fat: 4.5 },
+          serverSnapshot: { shiftCode: 'MORNING', step: 2, valveSealed: true, farmerName: 'SHOULD_REDACT' },
           errorCode: 'STALE_VERSION',
-          errorMessage: 'Another terminal updated collection col-1001',
+          errorMessage: 'Another terminal updated checklist chk-1001',
         },
       ],
     }));
 
-    const res = await h.coordinator.syncNow('conflict_409');
+    const res = await h.coordinator.syncNow('conflict_409_plaintext');
     expect(res.conflictCount).toBe(1);
 
     const conflicts = await h.conflictRepo.list(STAFF_CENTER_A);
     expect(conflicts).toHaveLength(1);
-    expect(conflicts[0].isSensitiveBusinessRecord).toBe(true);
-    expect(conflicts[0].resolutionState).toBe('REQUIRES_REVIEW');
-    expect(JSON.parse(conflicts[0].localSnapshotJson).liters).toBe(18.5);
-    expect(JSON.parse(conflicts[0].serverSnapshotJson!).liters).toBe(19.0);
+    expect(conflicts[0].resolutionState).toBe('OPEN');
+    const parsedSrvSnap = JSON.parse(conflicts[0].serverSnapshotJson!);
+    expect(parsedSrvSnap.valveSealed).toBe(true);
+    expect(parsedSrvSnap.farmerName).toBeUndefined(); // sanitized from conflict snapshot!
 
-    // Blind automatic LWW override MUST throw for sensitive business records
-    await expect(
-      h.conflictRepo.resolveConflict(STAFF_CENTER_A, conflicts[0].id, 'KEEP_LOCAL_RETRY')
-    ).rejects.toThrow('FORBIDDEN_AUTO_LWW_OVERRIDE');
-
-    // Explicit human acceptance of authoritative server state resolves cleanly
-    const resolved = await h.conflictRepo.resolveConflict(
+    await h.conflictRepo.resolveConflict(STAFF_CENTER_A, conflicts[0].id, 'ACCEPT_SERVER');
+    const localAfter = await h.entityRepo.get<{ step: number; valveSealed: boolean }>(
       STAFF_CENTER_A,
-      conflicts[0].id,
-      'ACCEPT_SERVER'
+      'STAFF_SHIFT_CHECKLIST_DRAFT',
+      'chk-1001'
     );
-    expect(resolved.resolutionState).toBe('ACCEPT_SERVER');
-
-    const localAfter = await h.entityRepo.get<{ liters: number }>(
-      STAFF_CENTER_A,
-      'MILK_COLLECTION',
-      'col-1001'
-    );
-    expect(localAfter?.data.liters).toBe(19.0);
+    expect(localAfter?.data.valveSealed).toBe(true);
 
     h.coordinator.destroy();
     await h.db.close();
+
+    // 2. When verified encrypted storage is used (`isEncryptedAtRest: true`), sensitive business entities
+    //    enforce `REQUIRES_REVIEW` + `FORBIDDEN_AUTO_LWW_OVERRIDE` against silent last-write-wins.
+    const encryptedDb = createNodeSqliteOfflineDb(':memory:');
+    Object.defineProperty(encryptedDb, 'isEncryptedAtRest', { value: true });
+    await encryptedDb.initialize();
+    const encEntityRepo = new OfflineEntityRepository(encryptedDb);
+    const encOutboxRepo = new OutboxRepository(encryptedDb);
+    const encSyncMeta = new SyncMetadataRepository(encryptedDb);
+    const encConflictRepo = new ConflictRepository(encryptedDb);
+    const encConn = new ConnectivityMonitor({ initialOnline: true, attachPlatformListeners: false });
+    const encStatus = new SyncStatusService(encOutboxRepo, encSyncMeta);
+    const encCoord = new SyncCoordinator({
+      db: encryptedDb,
+      outboxRepo: encOutboxRepo,
+      syncMetaRepo: encSyncMeta,
+      conflictRepo: encConflictRepo,
+      connectivity: encConn,
+      statusService: encStatus,
+      transport: {
+        async sendBatch(events) {
+          return {
+            httpStatus: 409,
+            results: [
+              {
+                eventId: events[0].id,
+                idempotencyKey: events[0].idempotencyKey,
+                status: 'CONFLICT',
+                conflictType: 'STALE_VERSION',
+                serverRecordId: 'srv-col-1001',
+                serverVersion: 2,
+                serverSnapshot: { liters: 19.0, unit: 'LITERS', fat: 4.5 },
+              },
+            ],
+          };
+        },
+      },
+    });
+    await encCoord.setActiveContext(STAFF_CENTER_A, { autoSync: false });
+    await encOutboxRepo.saveLocalAndEnqueue(STAFF_CENTER_A, {
+      aggregateType: 'MILK_COLLECTION',
+      aggregateId: 'col-1001',
+      operationType: 'UPDATE',
+      expectedServerVersion: 1,
+      idempotencyKey: 'idem-col-enc-conflict',
+      entityData: { liters: 18.5, unit: 'LITERS', fat: 4.4 },
+    });
+    await encCoord.syncNow('enc_conflict');
+    const encConflicts = await encConflictRepo.list(STAFF_CENTER_A);
+    expect(encConflicts).toHaveLength(1);
+    expect(encConflicts[0].isSensitiveBusinessRecord).toBe(true);
+    expect(encConflicts[0].resolutionState).toBe('REQUIRES_REVIEW');
+    await expect(
+      encConflictRepo.resolveConflict(STAFF_CENTER_A, encConflicts[0].id, 'KEEP_LOCAL_RETRY')
+    ).rejects.toThrow('FORBIDDEN_AUTO_LWW_OVERRIDE');
+    encCoord.destroy();
+    await encryptedDb.close();
   });
 
   it('isolates Actor A vs Actor B, quarantines tampered Center/Device context, rejects Super Admin/Guest, and preserves queue on logout', async () => {

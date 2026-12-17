@@ -65,6 +65,143 @@ const ALLOWED_SYNC_AGGREGATE_TYPES = new Set([
   'STAFF_SHIFT_CHECKLIST_DRAFT',
 ]);
 
+const ALLOWED_PAYLOAD_KEYS_BY_ENTITY: Record<string, ReadonlySet<string>> = {
+  OFFLINE_DIAGNOSTIC_PING: new Set([
+    'pingId',
+    'seq',
+    'clientTimeIso',
+    'probeTag',
+    'status',
+    'value',
+    'connectivityMode',
+  ]),
+  SYNC_CHECKPOINT: new Set([
+    'checkpointId',
+    'cursor',
+    'stage',
+    'completed',
+    'recordedAt',
+  ]),
+  PROFILE_PREFERENCE_DRAFT: new Set([
+    'preferredLocale',
+    'language',
+    'theme',
+    'density',
+    'defaultShift',
+    'updatedAt',
+  ]),
+  STAFF_SHIFT_CHECKLIST_DRAFT: new Set([
+    'shiftCode',
+    'step',
+    'stepIndex',
+    'valveSealed',
+    'checked',
+    'chillerTempC',
+    'sanitationOk',
+    'canCount',
+    'equipmentReady',
+    'recordedAt',
+  ]),
+  CLIENT_NOTE: new Set([
+    'category',
+    'tagCode',
+    'status',
+    'step',
+    'priority',
+    'checked',
+    'value',
+    'celsius',
+    'preserved',
+    'x',
+    'title',
+    'text',
+    'note',
+    'summary',
+    'recordedAt',
+  ]),
+  FARMER_DRAFT_NOTE: new Set([
+    'category',
+    'tagCode',
+    'status',
+    'step',
+    'priority',
+    'checked',
+    'value',
+    'title',
+    'text',
+    'note',
+    'summary',
+    'recordedAt',
+  ]),
+};
+
+const FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS = new Set([
+  'name',
+  'fullname',
+  'farmername',
+  'customername',
+  'staffname',
+  'firstname',
+  'lastname',
+  'phone',
+  'phonenumber',
+  'mobile',
+  'mobilenumber',
+  'email',
+  'aadhaar',
+  'aadhar',
+  'pan',
+  'ifsc',
+  'bankaccount',
+  'accountnumber',
+  'upi',
+  'upiid',
+  'address',
+  'village',
+  'faceembedding',
+  'biometric',
+  'balance',
+  'currentbalance',
+  'outstandingbalance',
+  'payableamount',
+  'netamount',
+  'grossamount',
+  'totalamount',
+  'amount',
+  'paymentamount',
+  'advanceamount',
+  'bonusamount',
+  'disbursement',
+  'disbursementamount',
+  'utr',
+  'bankref',
+  'liters',
+  'qtyliters',
+  'quantitykg',
+  'quantity',
+  'fat',
+  'snf',
+  'degree',
+  'clr',
+  'rate',
+  'rateperliter',
+  'rateperkg',
+  'milkcategory',
+  'cowliters',
+  'buffaloliters',
+]);
+
+const SERVER_PII_TEXT_PATTERNS: ReadonlyArray<{ name: string; regex: RegExp }> = [
+  { name: 'MOBILE_NUMBER', regex: /(?:\+91[\s-]?)?[6-9]\d{9}\b/ },
+  { name: 'EMAIL_ADDRESS', regex: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i },
+  { name: 'AADHAAR_NUMBER', regex: /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/ },
+  { name: 'PAN_NUMBER', regex: /\b[A-Z]{5}\d{4}[A-Z]\b/i },
+  { name: 'IFSC_CODE', regex: /\b[A-Z]{4}0[A-Z0-9]{6}\b/i },
+  { name: 'UPI_HANDLE', regex: /\b[\w.-]+@(?:okaxis|okicici|okhdfcbank|oksbi|ybl|paytm|upi|ibl|axl)\b/i },
+  { name: 'CURRENCY_AMOUNT', regex: /(?:₹|rs\.?|inr)\s*\d/i },
+  { name: 'BANK_ACCOUNT_PHRASE', regex: /\baccount\s*(?:no|number|#)?\s*[:=]?\s*\d{6,}/i },
+];
+
 const FORBIDDEN_CREDENTIAL_FIELDS = new Set([
   'otp',
   'otpcode',
@@ -291,7 +428,24 @@ export class MobileOfflineSyncService {
       };
     }
 
-    if (caller.mobileDeviceId && event.deviceId !== caller.mobileDeviceId) {
+    const trimmedDeviceId = String(event.deviceId || '').trim();
+    if (
+      !trimmedDeviceId ||
+      trimmedDeviceId.length < 4 ||
+      /^(null|undefined|unknown|none)$/i.test(trimmedDeviceId)
+    ) {
+      return {
+        error: {
+          eventId: event.eventId,
+          idempotencyKey: event.idempotencyKey,
+          status: 'REJECTED_AUTH',
+          errorCode: 'DEVICE_IDENTITY_REQUIRED',
+          errorMessage: 'Valid active deviceId is required for offline synchronization',
+        },
+      };
+    }
+
+    if (caller.mobileDeviceId && trimmedDeviceId !== caller.mobileDeviceId) {
       return {
         error: {
           eventId: event.eventId,
@@ -303,16 +457,135 @@ export class MobileOfflineSyncService {
       };
     }
 
+    // Check control-plane mobile device registry whenever UUID or personId is bound,
+    // blocking revoked devices even if stale tokens omitted mobileDeviceId.
+    const controlDb = tenantDbManager.getControlPlaneDb();
+    try {
+      const devRes = await controlDb.query<{ id: string; person_id: string; status: string }>(
+        `SELECT id, person_id, status
+         FROM global_mobile_app_devices
+         WHERE id::text = $1 OR installation_id = $1
+         LIMIT 1;`,
+        [trimmedDeviceId]
+      );
+      const devRow = devRes.rows[0];
+      if (devRow) {
+        if (String(devRow.status || '').toUpperCase() === 'REVOKED') {
+          return {
+            error: {
+              eventId: event.eventId,
+              idempotencyKey: event.idempotencyKey,
+              status: 'REJECTED_AUTH',
+              errorCode: 'MOBILE_DEVICE_REVOKED',
+              errorMessage: 'Target mobile device has been revoked and cannot sync',
+            },
+          };
+        }
+        if (req.user?.personId && String(devRow.person_id) !== String(req.user.personId)) {
+          return {
+            error: {
+              eventId: event.eventId,
+              idempotencyKey: event.idempotencyKey,
+              status: 'REJECTED_AUTH',
+              errorCode: 'DEVICE_IDENTITY_MISMATCH',
+              errorMessage: 'Mobile device belongs to another verified person identity',
+            },
+          };
+        }
+      }
+    } catch (err) {
+      if (err instanceof DomainError) throw err;
+      throw new DomainError(
+        'Unable to verify personal mobile device state.',
+        'DEVICE_VERIFICATION_FAILED',
+        503
+      );
+    }
+
     if (caller.actorType === 'CUSTOMER') {
-      const targetCenterId = event.centerId ?? caller.centerId ?? null;
-      if (event.centerId && caller.centerId && event.centerId !== caller.centerId) {
+      let customerRow:
+        | {
+            id: string;
+            organization_id: string;
+            primary_center_id: string | null;
+            registration_status: string;
+            status: string;
+            is_deleted: boolean;
+          }
+        | undefined;
+      try {
+        const custRes = await tenantDb.query<{
+          id: string;
+          organization_id: string;
+          primary_center_id: string | null;
+          registration_status: string;
+          status: string;
+          is_deleted: boolean;
+        }>(
+          `SELECT id, organization_id, primary_center_id, registration_status, status, is_deleted
+           FROM customers
+           WHERE id::text = $1
+           LIMIT 1;`,
+          [caller.actorId]
+        );
+        customerRow = custRes.rows[0];
+      } catch (err) {
+        if (err instanceof DomainError) throw err;
+        throw new DomainError(
+          'Unable to verify customer authorization record.',
+          'CUSTOMER_AUTHORIZATION_CHECK_FAILED',
+          503
+        );
+      }
+
+      if (
+        !customerRow ||
+        customerRow.is_deleted ||
+        String(customerRow.organization_id) !== caller.organizationId
+      ) {
+        return {
+          error: {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_AUTH',
+            errorCode: 'CUSTOMER_NOT_AUTHORIZED',
+            errorMessage: 'Customer account is not active in this dairy organization',
+          },
+        };
+      }
+
+      if (
+        String(customerRow.registration_status || '').toUpperCase() !== 'APPROVED' ||
+        String(customerRow.status || '').toUpperCase() !== 'ACTIVE'
+      ) {
+        return {
+          error: {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_AUTH',
+            errorCode: 'FARMER_APPROVAL_REQUIRED',
+            errorMessage: 'Customer membership is no longer active or approved',
+          },
+        };
+      }
+
+      const dbCenterId = customerRow.primary_center_id
+        ? String(customerRow.primary_center_id)
+        : null;
+      const targetCenterId = event.centerId ?? dbCenterId ?? caller.centerId ?? null;
+      if (
+        event.centerId &&
+        ((dbCenterId && event.centerId !== dbCenterId) ||
+          (!dbCenterId && caller.centerId && event.centerId !== caller.centerId) ||
+          (!dbCenterId && !caller.centerId))
+      ) {
         return {
           error: {
             eventId: event.eventId,
             idempotencyKey: event.idempotencyKey,
             status: 'REJECTED_AUTH',
             errorCode: 'CUSTOMER_CENTER_MISMATCH',
-            errorMessage: 'Farmer event centerId does not match assigned center',
+            errorMessage: 'Farmer event centerId does not match authoritative center assignment',
           },
         };
       }
@@ -449,6 +722,60 @@ export class MobileOfflineSyncService {
           errorCode: 'VALIDATION_REJECTED',
           errorMessage: 'Event payload failed server validation rules',
         };
+      }
+
+      const allowedKeys = ALLOWED_PAYLOAD_KEYS_BY_ENTITY[aggregateUpper];
+      for (const [k, v] of Object.entries(p)) {
+        const normKey = k.toLowerCase().replace(/[\s_-]/g, '');
+        if (FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS.has(normKey)) {
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_VALIDATION',
+            errorCode: 'FORBIDDEN_SENSITIVE_PLAINTEXT_FIELD',
+            errorMessage: `Sensitive PII or financial field "${k}" cannot be synchronized via plaintext offline outbox`,
+          };
+        }
+        if (!allowedKeys || !allowedKeys.has(k)) {
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_VALIDATION',
+            errorCode: 'UNLISTED_PAYLOAD_FIELD',
+            errorMessage: `Field "${k}" is not in the allowlist for offline entity ${aggregateUpper}`,
+          };
+        }
+        if (v !== null && v !== undefined && typeof v === 'object') {
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_VALIDATION',
+            errorCode: 'UNLISTED_PAYLOAD_FIELD',
+            errorMessage: `Nested object/array field "${k}" is not permitted for ${aggregateUpper}`,
+          };
+        }
+        if (typeof v === 'string') {
+          if (v.length > 240) {
+            return {
+              eventId: event.eventId,
+              idempotencyKey: event.idempotencyKey,
+              status: 'REJECTED_VALIDATION',
+              errorCode: 'VALIDATION_REJECTED',
+              errorMessage: `String field "${k}" exceeds safe 240-character limit`,
+            };
+          }
+          for (const pat of SERVER_PII_TEXT_PATTERNS) {
+            if (pat.regex.test(v)) {
+              return {
+                eventId: event.eventId,
+                idempotencyKey: event.idempotencyKey,
+                status: 'REJECTED_VALIDATION',
+                errorCode: 'FORBIDDEN_SENSITIVE_PII_PATTERN',
+                errorMessage: `Field "${k}" contains disallowed sensitive ${pat.name} pattern`,
+              };
+            }
+          }
+        }
       }
     }
 

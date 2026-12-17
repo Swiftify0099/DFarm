@@ -283,6 +283,59 @@ describe('Phase 5: Mobile Offline Outbox Server Idempotency, Conflict Detection 
       });
     assert.equal(secretFieldRes.status, 422);
     assert.equal(secretFieldRes.body.data.results[0].errorCode, 'FORBIDDEN_CREDENTIAL_FIELD');
+
+    const piiFieldRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .set('Authorization', `Bearer ${operatorTokenWithDevice}`)
+      .send({
+        events: [
+          {
+            eventId: crypto.randomUUID(),
+            idempotencyKey: `k-pii-${crypto.randomUUID()}`,
+            aggregateType: 'CLIENT_NOTE',
+            aggregateId: 'note-pii',
+            operationType: 'CREATE',
+            sequenceNumber: 1,
+            payload: { farmerName: 'Ramesh', balance: 5000 },
+            actorType: 'STAFF',
+            actorId: tenant.operatorId,
+            organizationId: tenant.orgId,
+            centerId: tenant.centerAId,
+            deviceId: operatorDeviceId,
+          },
+        ],
+      });
+    assert.equal(piiFieldRes.status, 422);
+    assert.equal(piiFieldRes.body.data.results[0].errorCode, 'FORBIDDEN_SENSITIVE_PLAINTEXT_FIELD');
+
+    const invalidDeviceRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .set('Authorization', `Bearer ${tenant.operatorToken}`)
+      .send({
+        events: [
+          {
+            eventId: crypto.randomUUID(),
+            idempotencyKey: `k-invdev-${crypto.randomUUID()}`,
+            aggregateType: 'CLIENT_NOTE',
+            aggregateId: 'note-invdev',
+            operationType: 'CREATE',
+            sequenceNumber: 1,
+            payload: { note: 'invalid device' },
+            actorType: 'STAFF',
+            actorId: tenant.operatorId,
+            organizationId: tenant.orgId,
+            centerId: tenant.centerAId,
+            deviceId: 'unknown',
+          },
+        ],
+      });
+    assert.equal(invalidDeviceRes.status, 403);
+    assert.equal(invalidDeviceRes.body.data.results[0].errorCode, 'DEVICE_IDENTITY_REQUIRED');
+
+    const unauthRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .send({ events: [] });
+    assert.equal(unauthRes.status, 401);
   });
 
   it('blocks Actor A->B spoofing, Center A->B escalation, Super Admin, unapproved farmers, revoked centers & revoked devices', async () => {
@@ -488,6 +541,85 @@ describe('Phase 5: Mobile Offline Outbox Server Idempotency, Conflict Detection 
       revokedDevRes.status === 401 || revokedDevRes.status === 403,
       `Expected 401/403 for revoked device, got ${revokedDevRes.status}`
     );
+
+    // 8. Stale JWT omitting mobileDeviceId CANNOT sync under a REVOKED device ID either
+    const staleJwtRevokedDevRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .set('Authorization', `Bearer ${tenant.operatorToken}`)
+      .send({
+        events: [
+          {
+            eventId: crypto.randomUUID(),
+            idempotencyKey: `k-rd-stale-${crypto.randomUUID()}`,
+            aggregateType: 'CLIENT_NOTE',
+            aggregateId: 'cn-rd-stale',
+            operationType: 'CREATE',
+            sequenceNumber: 1,
+            payload: { note: 'revoked device without token claim' },
+            actorType: 'STAFF',
+            actorId: tenant.operatorId,
+            organizationId: tenant.orgId,
+            centerId: tenant.centerAId,
+            deviceId: operatorDeviceId,
+          },
+        ],
+      });
+    assert.equal(staleJwtRevokedDevRes.status, 403);
+    assert.equal(staleJwtRevokedDevRes.body.data.results[0].errorCode, 'MOBILE_DEVICE_REVOKED');
+
+    // 9. Farmer spoofing Center B when assigned to Center A -> 403 CUSTOMER_CENTER_MISMATCH
+    const farmerCrossCenterRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .set('Authorization', `Bearer ${farmer.customerToken}`)
+      .send({
+        events: [
+          {
+            eventId: crypto.randomUUID(),
+            idempotencyKey: `k-fxc-${crypto.randomUUID()}`,
+            aggregateType: 'FARMER_DRAFT_NOTE',
+            aggregateId: 'fn-xc',
+            operationType: 'CREATE',
+            sequenceNumber: 1,
+            payload: { note: 'wrong center' },
+            actorType: 'CUSTOMER',
+            actorId: farmer.customerId,
+            organizationId: tenant.orgId,
+            centerId: tenant.centerBId,
+            deviceId: 'dev-farmer-01',
+          },
+        ],
+      });
+    assert.equal(farmerCrossCenterRes.status, 403);
+    assert.equal(farmerCrossCenterRes.body.data.results[0].errorCode, 'CUSTOMER_CENTER_MISMATCH');
+
+    // 10. Suspended farmer in DB rejected even with valid unexpired JWT -> 403
+    const tempSusFarmer = await seedApprovedFarmer(tenant, { centerId: tenant.centerAId });
+    await tenant.tenantDb.query(
+      `UPDATE customers SET status = 'SUSPENDED' WHERE id = $1;`,
+      [tempSusFarmer.customerId]
+    );
+    const susFarmerRes = await api
+      .post('/api/v1/sync/outbox/batch')
+      .set('Authorization', `Bearer ${tempSusFarmer.customerToken}`)
+      .send({
+        events: [
+          {
+            eventId: crypto.randomUUID(),
+            idempotencyKey: `k-sf-${crypto.randomUUID()}`,
+            aggregateType: 'FARMER_DRAFT_NOTE',
+            aggregateId: 'fn-sf',
+            operationType: 'CREATE',
+            sequenceNumber: 1,
+            payload: { note: 'suspended farmer' },
+            actorType: 'CUSTOMER',
+            actorId: tempSusFarmer.customerId,
+            organizationId: tenant.orgId,
+            centerId: tenant.centerAId,
+            deviceId: 'dev-sf-01',
+          },
+        ],
+      });
+    assert.ok(susFarmerRes.status === 401 || susFarmerRes.status === 403);
   });
 
   it('fails closed with 503 if center-assignment verification database fails', async () => {

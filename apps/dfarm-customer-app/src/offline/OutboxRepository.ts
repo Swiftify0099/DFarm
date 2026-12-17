@@ -1,6 +1,6 @@
 import type { OfflineDatabase } from './OfflineDatabase';
 import {
-  assertNoSensitiveCredentialsInPayload,
+  assertPlaintextSafeStorage,
   assertValidOfflineActorContext,
   canonicalJsonStringify,
   doesOutboxEventMatchContext,
@@ -58,8 +58,14 @@ export class OutboxRepository {
     const filter = toScopedQueryFilter(context);
 
     const payload = (input.outboxPayload ?? input.entityData) as Record<string, unknown>;
-    assertNoSensitiveCredentialsInPayload(input.entityData, `${input.aggregateType}.entityData`);
-    assertNoSensitiveCredentialsInPayload(payload, `${input.aggregateType}.outboxPayload`);
+    assertPlaintextSafeStorage(input.aggregateType, input.entityData, {
+      isEncryptedAtRest: this.db.isEncryptedAtRest,
+      label: `${input.aggregateType}.entityData`,
+    });
+    assertPlaintextSafeStorage(input.aggregateType, payload, {
+      isEncryptedAtRest: this.db.isEncryptedAtRest,
+      label: `${input.aggregateType}.outboxPayload`,
+    });
 
     const canonicalPayloadJson = canonicalJsonStringify(payload);
     const idempotencyKey =

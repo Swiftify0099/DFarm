@@ -208,6 +208,9 @@ export class IndexedDBStorageAdapter implements OfflineStorageBackend {
       return conflictsCache;
     };
 
+    const idbGetMigrations = () =>
+      this.readStoreAll<SchemaMigrationRecord>(STORE_MIGRATIONS);
+
     const assertWritable = () => {
       if (!isWrite) {
         throw new Error('READONLY_TRANSACTION: Write attempted inside readOnly context');
@@ -546,8 +549,6 @@ export class IndexedDBStorageAdapter implements OfflineStorageBackend {
         return summary;
       },
     };
-
-    const idbGetMigrations = () => this.readStoreAll<SchemaMigrationRecord>(STORE_MIGRATIONS);
   }
 
   private flushWritesAtomically(writes: QueuedWrite[]): Promise<void> {

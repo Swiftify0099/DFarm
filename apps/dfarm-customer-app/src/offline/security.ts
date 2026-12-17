@@ -66,6 +66,160 @@ const FORBIDDEN_ROLES_FOR_OFFLINE_BUSINESS_WRITES = new Set([
   'GUEST_FARMER',
 ]);
 
+/**
+ * Explicit allowlist of non-PII, non-financial offline entity/aggregate types permitted
+ * when local database storage is NOT verified as encrypted at rest (`isEncryptedAtRest === false`).
+ */
+export const PLAINTEXT_SAFE_ENTITY_TYPES = new Set([
+  'OFFLINE_DIAGNOSTIC_PING',
+  'SYNC_CHECKPOINT',
+  'PROFILE_PREFERENCE_DRAFT',
+  'STAFF_SHIFT_CHECKLIST_DRAFT',
+  'CLIENT_NOTE',
+  'FARMER_DRAFT_NOTE',
+]);
+
+const PLAINTEXT_ALLOWED_KEYS_BY_ENTITY: Record<string, ReadonlySet<string>> = {
+  OFFLINE_DIAGNOSTIC_PING: new Set([
+    'pingId',
+    'seq',
+    'clientTimeIso',
+    'probeTag',
+    'status',
+    'value',
+    'connectivityMode',
+  ]),
+  SYNC_CHECKPOINT: new Set([
+    'checkpointId',
+    'cursor',
+    'stage',
+    'completed',
+    'recordedAt',
+  ]),
+  PROFILE_PREFERENCE_DRAFT: new Set([
+    'preferredLocale',
+    'language',
+    'theme',
+    'density',
+    'defaultShift',
+    'updatedAt',
+  ]),
+  STAFF_SHIFT_CHECKLIST_DRAFT: new Set([
+    'shiftCode',
+    'step',
+    'stepIndex',
+    'valveSealed',
+    'checked',
+    'chillerTempC',
+    'sanitationOk',
+    'canCount',
+    'equipmentReady',
+    'recordedAt',
+  ]),
+  CLIENT_NOTE: new Set([
+    'category',
+    'tagCode',
+    'status',
+    'step',
+    'priority',
+    'checked',
+    'value',
+    'celsius',
+    'preserved',
+    'x',
+    'title',
+    'text',
+    'note',
+    'summary',
+    'recordedAt',
+  ]),
+  FARMER_DRAFT_NOTE: new Set([
+    'category',
+    'tagCode',
+    'status',
+    'step',
+    'priority',
+    'checked',
+    'value',
+    'title',
+    'text',
+    'note',
+    'summary',
+    'recordedAt',
+  ]),
+};
+
+/**
+ * Explicitly blocked PII and financial/business keys in plaintext local SQLite / IndexedDB.
+ */
+const FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS = new Set([
+  'name',
+  'fullname',
+  'farmername',
+  'customername',
+  'staffname',
+  'firstname',
+  'lastname',
+  'phone',
+  'phonenumber',
+  'mobile',
+  'mobilenumber',
+  'email',
+  'aadhaar',
+  'aadhar',
+  'pan',
+  'ifsc',
+  'bankaccount',
+  'accountnumber',
+  'upi',
+  'upiid',
+  'address',
+  'village',
+  'faceembedding',
+  'biometric',
+  'balance',
+  'currentbalance',
+  'outstandingbalance',
+  'payableamount',
+  'netamount',
+  'grossamount',
+  'totalamount',
+  'amount',
+  'paymentamount',
+  'advanceamount',
+  'bonusamount',
+  'disbursement',
+  'disbursementamount',
+  'utr',
+  'bankref',
+  'liters',
+  'qtyliters',
+  'quantitykg',
+  'quantity',
+  'fat',
+  'snf',
+  'degree',
+  'clr',
+  'rate',
+  'rateperliter',
+  'rateperkg',
+  'milkcategory',
+  'cowliters',
+  'buffaloliters',
+]);
+
+const PLAINTEXT_MAX_STRING_LENGTH = 240;
+const PII_TEXT_PATTERNS: ReadonlyArray<{ name: string; regex: RegExp }> = [
+  { name: 'MOBILE_NUMBER', regex: /(?:\+91[\s-]?)?[6-9]\d{9}\b/ },
+  { name: 'EMAIL_ADDRESS', regex: /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i },
+  { name: 'AADHAAR_NUMBER', regex: /\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/ },
+  { name: 'PAN_NUMBER', regex: /\b[A-Z]{5}\d{4}[A-Z]\b/i },
+  { name: 'IFSC_CODE', regex: /\b[A-Z]{4}0[A-Z0-9]{6}\b/i },
+  { name: 'UPI_HANDLE', regex: /\b[\w.-]+@(?:okaxis|okicici|okhdfcbank|oksbi|ybl|paytm|upi|ibl|axl)\b/i },
+  { name: 'CURRENCY_AMOUNT', regex: /(?:₹|rs\.?|inr)\s*\d/i },
+  { name: 'BANK_ACCOUNT_PHRASE', regex: /\baccount\s*(?:no|number|#)?\s*[:=]?\s*\d{6,}/i },
+];
+
 export function isSensitiveBusinessEntityType(entityType: string): boolean {
   const normalized = String(entityType || '').trim().toUpperCase();
   if (!normalized) return true;
@@ -109,6 +263,115 @@ export function assertNoSensitiveCredentialsInPayload(
     }
     assertNoSensitiveCredentialsInPayload(nested, `${path}.${key}`);
   }
+}
+
+export function assertPlaintextStringSafe(text: string, path: string): void {
+  if (text.length > PLAINTEXT_MAX_STRING_LENGTH) {
+    throw new Error(
+      `SECURITY_PLAINTEXT_TEXT_TOO_LONG: Field at ${path} exceeds safe plaintext operational note limit (${PLAINTEXT_MAX_STRING_LENGTH} chars)`
+    );
+  }
+  for (const pattern of PII_TEXT_PATTERNS) {
+    if (pattern.regex.test(text)) {
+      throw new Error(
+        `SECURITY_PLAINTEXT_PII_PATTERN: Field at ${path} contains disallowed sensitive ${pattern.name} pattern in unencrypted storage`
+      );
+    }
+  }
+}
+
+/**
+ * Enforces an explicit fail-closed allowlist whenever local storage is NOT encrypted at rest.
+ * Rejects unapproved entity types (e.g., milk collection, farmer balances, advances, profiles),
+ * disallowed keys, PII/financial attributes, and sensitive free-text patterns.
+ */
+export function assertPlaintextSafeStorage(
+  entityType: string,
+  payload: unknown,
+  options: { isEncryptedAtRest: boolean; label?: string }
+): void {
+  const path = options.label || entityType;
+  assertNoSensitiveCredentialsInPayload(payload, path);
+
+  if (options.isEncryptedAtRest) {
+    return;
+  }
+
+  const normalizedType = String(entityType || '').trim().toUpperCase();
+  if (!PLAINTEXT_SAFE_ENTITY_TYPES.has(normalizedType)) {
+    throw new Error(
+      `SECURITY_PLAINTEXT_ENTITY_DISALLOWED: Entity type "${normalizedType}" cannot be persisted without verified at-rest encryption`
+    );
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(
+      `SECURITY_PLAINTEXT_PAYLOAD_INVALID: Payload for "${normalizedType}" must be a structured flat object`
+    );
+  }
+
+  const allowedKeys = PLAINTEXT_ALLOWED_KEYS_BY_ENTITY[normalizedType];
+  for (const [key, val] of Object.entries(payload as Record<string, unknown>)) {
+    const normalizedKey = key.toLowerCase().replace(/[\s_-]/g, '');
+    if (FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS.has(normalizedKey)) {
+      throw new Error(
+        `SECURITY_PLAINTEXT_PII_OR_FINANCIAL_DENIED: Disallowed sensitive field "${key}" at ${path}.${key} cannot be persisted in unencrypted local storage`
+      );
+    }
+    if (!allowedKeys || !allowedKeys.has(key)) {
+      throw new Error(
+        `SECURITY_PLAINTEXT_FIELD_DISALLOWED: Unlisted field "${key}" at ${path}.${key} is rejected by plaintext storage allowlist for ${normalizedType}`
+      );
+    }
+    if (val !== null && val !== undefined && typeof val === 'object') {
+      throw new Error(
+        `SECURITY_PLAINTEXT_NESTED_OBJECT_DISALLOWED: Nested object/array field "${key}" at ${path}.${key} is disallowed in unencrypted storage`
+      );
+    }
+    if (typeof val === 'string') {
+      assertPlaintextStringSafe(val, `${path}.${key}`);
+    }
+  }
+}
+
+export function sanitizePlaintextSnapshot(
+  entityType: string,
+  snapshot: Record<string, unknown> | null | undefined,
+  options: { isEncryptedAtRest: boolean }
+): Record<string, unknown> | null {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  if (options.isEncryptedAtRest) {
+    return sanitizeDiagnosticsSnapshot(snapshot);
+  }
+  const normalizedType = String(entityType || '').trim().toUpperCase();
+  const allowedKeys = PLAINTEXT_ALLOWED_KEYS_BY_ENTITY[normalizedType];
+  const sanitized: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(snapshot)) {
+    const norm = k.toLowerCase().replace(/[\s_-]/g, '');
+    if (
+      FORBIDDEN_CREDENTIAL_KEYS.has(norm) ||
+      FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS.has(norm)
+    ) {
+      continue;
+    }
+    if (k === 'serverVersion' || k === 'syncedAt' || k === 'errorCode') {
+      sanitized[k] = v;
+      continue;
+    }
+    if (allowedKeys?.has(k) && (v === null || typeof v !== 'object')) {
+      if (typeof v === 'string') {
+        try {
+          assertPlaintextStringSafe(v, k);
+          sanitized[k] = v;
+        } catch {
+          sanitized[k] = '[REDACTED_SENSITIVE_TEXT]';
+        }
+      } else {
+        sanitized[k] = v;
+      }
+    }
+  }
+  return sanitized;
 }
 
 export function validateOfflineActorContext(
@@ -249,6 +512,10 @@ export function generateUuidV4(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === 'function') {
     return c.randomUUID();
+  }
+  const expoRuntime = (globalThis as { expo?: { uuidv4?: () => string } }).expo;
+  if (expoRuntime && typeof expoRuntime.uuidv4 === 'function') {
+    return expoRuntime.uuidv4();
   }
   const bytes = new Uint8Array(16);
   if (c && typeof c.getRandomValues === 'function') {

@@ -1,6 +1,6 @@
 import type { OfflineDatabase } from './OfflineDatabase';
 import {
-  assertNoSensitiveCredentialsInPayload,
+  assertPlaintextSafeStorage,
   assertValidOfflineActorContext,
   toScopedQueryFilter,
 } from './security';
@@ -68,7 +68,10 @@ export class OfflineEntityRepository {
     }
   ): Promise<LocalEntityRecord> {
     assertValidOfflineActorContext(context);
-    assertNoSensitiveCredentialsInPayload(params.data, `${params.entityType}.data`);
+    assertPlaintextSafeStorage(params.entityType, params.data, {
+      isEncryptedAtRest: this.db.isEncryptedAtRest,
+      label: `${params.entityType}.data`,
+    });
 
     const filter = toScopedQueryFilter(context);
     const existing = await tx.getLocalEntity(filter, params.entityType, params.entityId);

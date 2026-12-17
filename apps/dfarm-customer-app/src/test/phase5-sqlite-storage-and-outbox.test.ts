@@ -81,7 +81,7 @@ describe('Phase 5 Gate 5.1 & 5.2: Real SQLite Storage, Migrations & Transactiona
         aggregateId: 'note-restart-1',
         operationType: 'CREATE',
         idempotencyKey: 'idem-restart-1',
-        entityData: { title: 'Morning Herd Note', qtyLiters: 14.5 },
+        entityData: { title: 'Morning Chiller Check', tagCode: 'CHILLER_OK', celsius: 4.2 },
       });
 
       await syncMeta1.upsert(FARMER_CONTEXT, {
@@ -108,14 +108,19 @@ describe('Phase 5 Gate 5.1 & 5.2: Real SQLite Storage, Migrations & Transactiona
       const migrationsAfterReopen = await db2.readOnly((tx) => tx.listAppliedMigrations());
       expect(migrationsAfterReopen).toHaveLength(1);
 
-      const restoredEntity = await entities2.get<{ title: string; qtyLiters: number }>(
+      const restoredEntity = await entities2.get<{
+        title: string;
+        tagCode: string;
+        celsius: number;
+      }>(
         FARMER_CONTEXT,
         'CLIENT_NOTE',
         'note-restart-1'
       );
       expect(restoredEntity).not.toBeNull();
-      expect(restoredEntity?.data.title).toBe('Morning Herd Note');
-      expect(restoredEntity?.data.qtyLiters).toBe(14.5);
+      expect(restoredEntity?.data.title).toBe('Morning Chiller Check');
+      expect(restoredEntity?.data.tagCode).toBe('CHILLER_OK');
+      expect(restoredEntity?.data.celsius).toBe(4.2);
 
       const restoredEvents = await outbox2.listForContext(FARMER_CONTEXT);
       expect(restoredEvents).toHaveLength(1);
@@ -267,6 +272,89 @@ describe('Phase 5 Gate 5.1 & 5.2: Real SQLite Storage, Migrations & Transactiona
         entityData: { note: 'leak', refreshToken: 'rt-secret-token' },
       })
     ).rejects.toThrow('SECURITY_FORBIDDEN_LOCAL_SECRET');
+
+    expect(await outbox.listForContext(FARMER_CONTEXT)).toHaveLength(0);
+    await db.close();
+  });
+
+  it('enforces explicit plaintext allowlist when isEncryptedAtRest is false and rejects PII, milk, balances, payments, and free-text PII patterns', async () => {
+    const db = createNodeSqliteOfflineDb(':memory:');
+    await db.initialize();
+    const outbox = new OutboxRepository(db);
+    const entities = new OfflineEntityRepository(db);
+
+    expect(db.isEncryptedAtRest).toBe(false);
+
+    // 1. Sensitive business & personal entities MUST be rejected in plaintext storage
+    for (const disallowedType of [
+      'MILK_COLLECTION',
+      'FARMER_LEDGER',
+      'PAYMENT',
+      'ADVANCE',
+      'CUSTOMER_PROFILE',
+      'STAFF_PROFILE',
+    ]) {
+      await expect(
+        outbox.saveLocalAndEnqueue(FARMER_CONTEXT, {
+          aggregateType: disallowedType,
+          aggregateId: `bad-${disallowedType}`,
+          operationType: 'CREATE',
+          idempotencyKey: `idem-${disallowedType}`,
+          entityData: { title: 'Blocked entity' },
+        })
+      ).rejects.toThrow('SECURITY_PLAINTEXT_ENTITY_DISALLOWED');
+
+      await expect(
+        db.withTransaction((tx) =>
+          entities.saveCleanSnapshotInTx(tx, FARMER_CONTEXT, {
+            entityType: disallowedType,
+            entityId: `snap-${disallowedType}`,
+            data: { note: 'blocked snapshot' },
+            serverVersion: 1,
+          })
+        )
+      ).rejects.toThrow('SECURITY_PLAINTEXT_ENTITY_DISALLOWED');
+    }
+
+    // 2. PII & financial keys MUST be rejected even inside allowlisted CLIENT_NOTE / FARMER_DRAFT_NOTE
+    for (const sensitivePayload of [
+      { farmerName: 'Ramesh' },
+      { phoneNumber: '9876543210' },
+      { balance: 1500 },
+      { advanceAmount: 500 },
+      { paymentAmount: 900 },
+      { liters: 12.5, fat: 4.5 },
+      { unlistedArbitraryField: 'anything' },
+    ]) {
+      await expect(
+        outbox.saveLocalAndEnqueue(FARMER_CONTEXT, {
+          aggregateType: 'FARMER_DRAFT_NOTE',
+          aggregateId: 'pii-key-block',
+          operationType: 'CREATE',
+          idempotencyKey: `pii-${Math.random()}`,
+          entityData: sensitivePayload,
+        })
+      ).rejects.toThrow(/SECURITY_PLAINTEXT_/);
+    }
+
+    // 3. Free-text PII/financial regex patterns inside allowlisted note fields MUST be rejected
+    for (const piiText of [
+      'Call farmer on +91 9876543210',
+      'Send to ramesh@okicici',
+      'Balance Rs 2500 pending',
+      'Aadhaar 1234 5678 9012',
+      'Mail user@example.com',
+    ]) {
+      await expect(
+        outbox.saveLocalAndEnqueue(FARMER_CONTEXT, {
+          aggregateType: 'CLIENT_NOTE',
+          aggregateId: 'pii-regex-block',
+          operationType: 'CREATE',
+          idempotencyKey: `regex-${Math.random()}`,
+          entityData: { note: piiText },
+        })
+      ).rejects.toThrow('SECURITY_PLAINTEXT_PII_PATTERN');
+    }
 
     expect(await outbox.listForContext(FARMER_CONTEXT)).toHaveLength(0);
     await db.close();

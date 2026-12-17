@@ -2,6 +2,7 @@ import type { OfflineDatabase } from './OfflineDatabase';
 import {
   generateUuidV4,
   isSensitiveBusinessEntityType,
+  sanitizePlaintextSnapshot,
   toScopedQueryFilter,
 } from './security';
 import type {
@@ -48,6 +49,17 @@ export class ConflictRepository {
       ev.aggregateId
     );
 
+    const sanitizedServerSnapshot = sanitizePlaintextSnapshot(
+      ev.aggregateType,
+      input.serverSnapshot ?? null,
+      { isEncryptedAtRest: this.db.isEncryptedAtRest }
+    );
+    const sanitizedDetails = sanitizePlaintextSnapshot(
+      ev.aggregateType,
+      input.details ?? null,
+      { isEncryptedAtRest: this.db.isEncryptedAtRest }
+    );
+
     const record: ConflictRecord = {
       id: generateUuidV4(),
       outboxEventId: ev.id,
@@ -63,10 +75,12 @@ export class ConflictRepository {
       resolutionState: isSensitive ? 'REQUIRES_REVIEW' : 'OPEN',
       isSensitiveBusinessRecord: isSensitive,
       localSnapshotJson: localEntity?.dataJson || ev.payloadJson,
-      serverSnapshotJson: input.serverSnapshot ? JSON.stringify(input.serverSnapshot) : null,
+      serverSnapshotJson: sanitizedServerSnapshot
+        ? JSON.stringify(sanitizedServerSnapshot)
+        : null,
       localVersion: localEntity?.localVersion ?? ev.expectedServerVersion ?? 1,
       serverVersion: input.serverVersion ?? null,
-      detailsJson: input.details ? JSON.stringify(input.details) : null,
+      detailsJson: sanitizedDetails ? JSON.stringify(sanitizedDetails) : null,
       createdAt: new Date().toISOString(),
       resolvedAt: null,
       resolvedBy: null,

@@ -64,6 +64,10 @@ export function getSharedOfflineEngine(): SharedOfflineEngine {
       statusService,
       coordinator,
     };
+
+    if (typeof (globalThis as any).__DEV__ === 'boolean' && (globalThis as any).__DEV__) {
+      (globalThis as any).__DDFARM_OFFLINE_ENGINE__ = sharedEngine;
+    }
   }
   return sharedEngine;
 }
