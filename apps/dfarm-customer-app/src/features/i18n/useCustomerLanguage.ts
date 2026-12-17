@@ -2,20 +2,97 @@ import { create } from 'zustand';
 
 export type CustomerLocale = 'en' | 'mr' | 'kn';
 
-interface CustomerLanguageState {
-  locale: CustomerLocale;
-  setLocale: (locale: CustomerLocale) => void;
-  toggleLocale: () => void;
+interface PreferredLocaleStorage {
+  setPreferredLocale?: (val: CustomerLocale) => Promise<void>;
+  getPreferredLocale?: () => Promise<CustomerLocale | null>;
 }
 
-export const useCustomerLanguageStore = create<CustomerLanguageState>((set) => ({
+function getPreferredLocaleStorage(): PreferredLocaleStorage | null {
+  try {
+    // Resolve lazily so component unit tests without an expo-secure-store Jest mock do not fail at module load.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('../../services/secure-storage') as {
+      secureStorage?: PreferredLocaleStorage;
+    };
+    return mod?.secureStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const observedMissingTranslationKeys = new Set<string>();
+
+function persistPreferredLocaleSafely(locale: CustomerLocale): void {
+  try {
+    const fn = getPreferredLocaleStorage()?.setPreferredLocale;
+    if (typeof fn === 'function') {
+      void fn(locale).catch(() => {
+        // Non-fatal in minimal test mocks or transient storage issues
+      });
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export function normalizeCustomerLocale(value: unknown): CustomerLocale {
+  if (value === 'mr' || value === 'kn' || value === 'en') {
+    return value;
+  }
+  return 'en';
+}
+
+interface CustomerLanguageState {
+  locale: CustomerLocale;
+  hasHydratedLocale: boolean;
+  setLocale: (locale: CustomerLocale) => void;
+  toggleLocale: () => void;
+  hydrateLocale: () => Promise<CustomerLocale>;
+}
+
+export const useCustomerLanguageStore = create<CustomerLanguageState>((set, get) => ({
   locale: 'en',
-  setLocale: (locale) => set({ locale }),
+  hasHydratedLocale: false,
+  setLocale: (locale) => {
+    const normalized = normalizeCustomerLocale(locale);
+    set({ locale: normalized, hasHydratedLocale: true });
+    persistPreferredLocaleSafely(normalized);
+  },
   toggleLocale: () =>
-    set((s) => ({
-      locale: s.locale === 'en' ? 'mr' : s.locale === 'mr' ? 'kn' : 'en',
-    })),
+    set((s) => {
+      const next: CustomerLocale =
+        s.locale === 'en' ? 'mr' : s.locale === 'mr' ? 'kn' : 'en';
+      persistPreferredLocaleSafely(next);
+      return { locale: next, hasHydratedLocale: true };
+    }),
+  hydrateLocale: async (): Promise<CustomerLocale> => {
+    try {
+      const fn = getPreferredLocaleStorage()?.getPreferredLocale;
+      const saved = typeof fn === 'function' ? await fn() : null;
+      if (saved === 'en' || saved === 'mr' || saved === 'kn') {
+        set({ locale: saved, hasHydratedLocale: true });
+        return saved;
+      }
+    } catch {
+      // Non-fatal fallback to active/default locale
+    }
+    const current = get().locale;
+    set({ locale: current, hasHydratedLocale: true });
+    return current;
+  },
 }));
+
+export async function hydrateCustomerLocale(): Promise<CustomerLocale> {
+  return useCustomerLanguageStore.getState().hydrateLocale();
+}
+
+export function getObservedMissingTranslationKeys(): string[] {
+  return Array.from(observedMissingTranslationKeys);
+}
+
+export function clearObservedMissingTranslationKeys(): void {
+  observedMissingTranslationKeys.clear();
+}
 
 const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
   // Existing Farmer Khata / Profile translations (preserved + Kannada added)
@@ -1522,12 +1599,2116 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'SLA सारांशासाठी मदत कक्ष व्यवस्थापन अधिकार आवश्यक आहे.',
     kn: 'SLA ಸಾರಾಂಶಕ್ಕಾಗಿ ಸಹಾಯ ಕೇಂದ್ರ ನಿರ್ವಹಣಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ.',
   },
+  // === Phase 4.6 Complete Trilingual Additions ===
+  commonBack: { en: 'Back', mr: 'मागे', kn: 'ಹಿಂದೆ' },
+  commonCancel: { en: 'Cancel', mr: 'रद्द करा', kn: 'ರದ್ದುಮಾಡಿ' },
+  commonConfirm: { en: 'Confirm', mr: 'निश्चित करा', kn: 'ದೃಢೀಕರಿಸಿ' },
+  commonSave: { en: 'Save', mr: 'जतन करा', kn: 'ಉಳಿಸಿ' },
+  commonClose: { en: 'Close', mr: 'बंद करा', kn: 'ಮುಚ್ಚಿ' },
+  commonOk: { en: 'OK', mr: 'ठीक आहे', kn: 'ಸರಿ' },
+  commonErrorTitle: { en: 'Error', mr: 'त्रुटी', kn: 'ದೋಷ' },
+  commonSuccessTitle: { en: 'Success', mr: 'यशस्वी', kn: 'ಯಶಸ್ವಿ' },
+  commonWarningTitle: { en: 'Notice', mr: 'सूचना', kn: 'ಸೂಚನೆ' },
+  commonDone: { en: 'Done', mr: 'पूर्ण झाले', kn: 'ಮುಗಿದಿದೆ' },
+  commonAll: { en: 'All', mr: 'सर्व', kn: 'ಎಲ್ಲಾ' },
+  commonToday: { en: 'Today', mr: 'आज', kn: 'ಇಂದು' },
+  commonCustom: { en: 'Custom', mr: 'कस्टम', kn: 'ಕಸ್ಟಮ್' },
+  commonActiveBadge: { en: 'ACTIVE', mr: 'सक्रिय', kn: 'ಸಕ್ರಿಯ' },
+  commonInactiveBadge: { en: 'INACTIVE', mr: 'निष्क्रिय', kn: 'ನಿಷ್ಕ್ರಿಯ' },
+  commonPendingBadge: { en: 'PENDING', mr: 'प्रलंबित', kn: 'ಬಾಕಿ ಇದೆ' },
+  commonApprovedBadge: { en: 'APPROVED', mr: 'मंजूर', kn: 'ಅನುಮೋದಿತ' },
+  commonRejectedBadge: { en: 'REJECTED', mr: 'नाकारले', kn: 'ತಿರಸ್ಕರಿಸಲಾಗಿದೆ' },
+  commonRevokedBadge: { en: 'REVOKED', mr: 'रद्द केले', kn: 'ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ' },
+  commonPrimaryBadge: { en: 'PRIMARY', mr: 'मुख्य', kn: 'ಪ್ರಾಥಮಿಕ' },
+  commonSecondaryBadge: { en: 'SECONDARY', mr: 'दुय्यम', kn: 'ದ್ವಿತೀಯ' },
+  commonPaidBadge: { en: 'PAID', mr: 'दिलेले', kn: 'ಪಾವತಿಸಲಾಗಿದೆ' },
+  commonSettledBadge: { en: 'SETTLED', mr: 'निकाली', kn: 'ಇತ್ಯರ್ಥಗೊಂಡಿದೆ' },
+  commonUnpaidBadge: { en: 'UNPAID', mr: 'थकीत', kn: 'ಪಾವತಿಸಿಲ್ಲ' },
+  commonPartialBadge: { en: 'PARTIALLY PAID', mr: 'अंशतः दिलेले', kn: 'ಭಾಗಶಃ ಪಾವತಿ' },
+  commonDraftBadge: { en: 'DRAFT', mr: 'मसुदा', kn: 'ಕರಡು' },
+  commonOnlineBadge: { en: 'ONLINE', mr: 'ऑनलाइन', kn: 'ಆನ್‌ಲೈನ್' },
+  commonOfflineBadge: { en: 'OFFLINE', mr: 'ऑफलाइन', kn: 'ಆಫ್‌ಲೈನ್' },
+  commonClear: { en: 'Clear', mr: 'साफ करा', kn: 'ತೆರವುಗೊಳಿಸಿ' },
+  commonSubmit: { en: 'Submit', mr: 'पाठवा', kn: 'ಸಲ್ಲಿಸಿ' },
+  commonSubmitting: { en: 'Submitting...', mr: 'पाठवत आहे...', kn: 'ಸಲ್ಲಿಸಲಾಗುತ್ತಿದೆ...' },
+  commonVerifying: { en: 'Verifying...', mr: 'पडताळणी सुरू आहे...', kn: 'ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ...' },
+  commonNotAvailable: { en: 'N/A', mr: 'उपलब्ध नाही', kn: 'ಲಭ್ಯವಿಲ್ಲ' },
+
+  // Splash & Branding
+  splashLine1: { en: 'Building a Smarter', mr: 'अधिक स्मार्ट', kn: 'ಚುರುಕಾದ ಡೈರಿ' },
+  splashLine2: { en: 'Dairy Ecosystem', mr: 'दुग्ध व्यवसाय', kn: 'ವ್ಯವಸ್ಥೆಯನ್ನು ಒಟ್ಟಿಗೆ' },
+  splashLine3: { en: 'Together', mr: 'घडवूया एकत्र', kn: 'ನಿರ್ಮಿಸೋಣ' },
+  splashLoadingText: { en: 'Loading...', mr: 'लोड होत आहे...', kn: 'ಲೋಡ್ ಆಗುತ್ತಿದೆ...' },
+  splashTaglineText: {
+    en: 'Smart Dairy Transparency',
+    mr: 'स्मार्ट दुग्ध पारदर्शकता',
+    kn: 'ಸ್ಮಾರ್ಟ್ ಡೈರಿ ಪಾರದರ್ಶಕತೆ',
+  },
+  splashLogoA11y: {
+    en: 'DDFarm Smart Dairy Transparency Logo',
+    mr: 'DDFarm स्मार्ट दुग्ध पारदर्शकता लोगो',
+    kn: 'DDFarm ಸ್ಮಾರ್ಟ್ ಡೈರಿ ಪಾರದರ್ಶಕತೆ ಲೋಗೋ',
+  },
+  brandSwitchLanguageA11y: {
+    en: 'Switch language to {language}',
+    mr: 'भाषा {language} मध्ये बदला',
+    kn: 'ಭಾಷೆಯನ್ನು {language} ಗೆ ಬದಲಾಯಿಸಿ',
+  },
+
+  // Design System
+  navGoBackA11y: { en: 'Go back', mr: 'मागे जा', kn: 'ಹಿಂದಕ್ಕೆ ಹೋಗಿ' },
+  animalSelectorLabel: {
+    en: 'Cattle / Animal Type',
+    mr: 'जनावराचा प्रकार (गाय / म्हैस)',
+    kn: 'ಪಶು / ಪ್ರಾಣಿ ಪ್ರಕಾರ',
+  },
+  animalCowLabel: { en: 'Cow', mr: 'गाय', kn: 'ಹಸು' },
+  animalBuffaloLabel: { en: 'Buffalo', mr: 'म्हैस', kn: 'ಎಮ್ಮೆ' },
+  animalBothLabel: { en: 'Both', mr: 'दोन्ही', kn: 'ಎರಡೂ' },
+  stateLoadingDefault: {
+    en: 'Loading data...',
+    mr: 'माहिती लोड होत आहे...',
+    kn: 'ಮಾಹಿತಿ ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
+  },
+  stateErrorDefaultTitle: {
+    en: 'Something went wrong',
+    mr: 'काहीतरी तांत्रिक अडचण आली',
+    kn: 'ಏನೋ ದೋಷ ಸಂಭವಿಸಿದೆ',
+  },
+  stateTryAgainBtn: {
+    en: 'Try Again',
+    mr: 'पुन्हा प्रयत्न करा',
+    kn: 'ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ',
+  },
+
+  // Context & Dairy Modals
+  ctxModalDairyFallback: {
+    en: 'Dairy Cooperative',
+    mr: 'दुग्ध सहकारी संस्था',
+    kn: 'ಹಾಲು ಉತ್ಪಾದಕರ ಸಹಕಾರ ಸಂಘ',
+  },
+  ctxModalCodePrefix: { en: 'Code', mr: 'कोड', kn: 'ಕೋಡ್' },
+  ctxModalSwitchFailed: {
+    en: 'Failed to switch account context.',
+    mr: 'खाते संदर्भ बदलताना त्रुटी आली.',
+    kn: 'ಖಾತೆ ಸಂದರ್ಭ ಬದಲಾಯಿಸಲು ವಿಫಲವಾಗಿದೆ.',
+  },
+  dairySwitchTitle: {
+    en: 'Switch Dairy Account',
+    mr: 'डेअरी खाते बदला',
+    kn: 'ಡೈರಿ ಖಾತೆ ಬದಲಾಯಿಸಿ',
+  },
+  dairySwitchSubtitle: {
+    en: 'Select which cooperative your app connects to:',
+    mr: 'तुमचे अ‍ॅप कोणत्या डेअरी संस्थेशी जोडायचे ते निवडा:',
+    kn: 'ನಿಮ್ಮ ಅಪ್ಲಿಕೇಶನ್ ಯಾವ ಸಹಕಾರಿ ಡೈರಿಗೆ ಸಂಪರ್ಕಿಸಬೇಕು ಎಂದು ಆಯ್ಕೆಮಾಡಿ:',
+  },
+  dairySwitchEmpty: {
+    en: 'No additional dairy memberships found.',
+    mr: 'इतर कोणत्याही डेअरीचे सभासदत्व आढळले नाही.',
+    kn: 'ಯಾವುದೇ ಹೆಚ್ಚುವರಿ ಡೈರಿ ಸದಸ್ಯತ್ವಗಳು ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  dairySwitchConfirmTitle: {
+    en: 'Dairy Switched',
+    mr: 'डेअरी यशस्वीरित्या बदलली',
+    kn: 'ಡೈರಿ ಬದಲಾಯಿಸಲಾಗಿದೆ',
+  },
+  dairySwitchConfirmMsg: {
+    en: 'Now viewing {dairyName}',
+    mr: 'आता {dairyName} मधील माहिती दिसत आहे',
+    kn: 'ಈಗ {dairyName} ವಿವರಗಳನ್ನು ನೋಡುತ್ತಿದ್ದೀರಿ',
+  },
+  dairySwitchFailedMsg: {
+    en: 'Could not switch dairy. Please try again.',
+    mr: 'डेअरी बदलता आली नाही. कृपया पुन्हा प्रयत्न करा.',
+    kn: 'ಡೈರಿ ಬದಲಾಯಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  dairySwitchJoinAnotherBtn: {
+    en: '+ Register at Another Dairy',
+    mr: '+ नवीन डेअरीमध्ये नोंदणी करा',
+    kn: '+ ಮತ್ತೊಂದು ಡೈರಿಯಲ್ಲಿ ನೋಂದಾಯಿಸಿ',
+  },
+
+  // Device Security View
+  secActiveDevicesHeading: {
+    en: 'Active Devices',
+    mr: 'सक्रिय उपकरणे',
+    kn: 'ಸಕ್ರಿಯ ಸಾಧನಗಳು',
+  },
+  secMaxTwoActiveBadge: {
+    en: 'MAX 2 ACTIVE',
+    mr: 'कमाल २ सक्रिय',
+    kn: 'ಗರಿಷ್ಠ 2 ಸಕ್ರಿಯ',
+  },
+  secSlotAvailableBadge: {
+    en: 'SLOT AVAILABLE',
+    mr: 'स्लॉट उपलब्ध',
+    kn: 'ಸ್ಲಾಟ್ ಲಭ್ಯವಿದೆ',
+  },
+  secNoPrimaryBound: {
+    en: 'No Primary device bound yet. Sign in from your own handset to register.',
+    mr: 'अद्याप मुख्य डिव्हाइस जोडलेले नाही. नोंदणी करण्यासाठी तुमच्या स्वतःच्या फोनवरून लॉगिन करा.',
+    kn: 'ಇನ್ನೂ ಪ್ರಾಥಮಿಕ ಸಾಧನವನ್ನು ಜೋಡಿಸಲಾಗಿಲ್ಲ. ನೋಂದಾಯಿಸಲು ನಿಮ್ಮ ಸ್ವಂತ ಫೋನ್‌ನಿಂದ ಸೈನ್ ಇನ್ ಮಾಡಿ.',
+  },
+  secSlotOpenTitle: {
+    en: 'Available slot for one secondary phone',
+    mr: 'एका दुय्यम फोनसाठी जागा उपलब्ध आहे',
+    kn: 'ಒಂದು ದ್ವಿತೀಯ ಫೋನ್‌ಗಾಗಿ ಸ್ಥಳ ಲಭ್ಯವಿದೆ',
+  },
+  secSlotOpenDesc: {
+    en: 'You may sign in on one secondary device (maximum 2 active devices total).',
+    mr: 'तुम्ही एका दुय्यम फोनवर लॉगिन करू शकता (एकूण कमाल २ सक्रिय उपकरणे).',
+    kn: 'ನೀವು ಒಂದು ದ್ವಿತೀಯ ಸಾಧನದಲ್ಲಿ ಸೈನ್ ಇನ್ ಮಾಡಬಹುದು (ಒಟ್ಟು ಗರಿಷ್ಠ 2 ಸಕ್ರಿಯ ಸಾಧನಗಳು).',
+  },
+  secRecentRevokedTitle: {
+    en: 'Recent Revoked Devices',
+    mr: 'अलीकडे रद्द केलेली उपकरणे',
+    kn: 'ಇತ್ತೀಚೆಗೆ ರದ್ದುಗೊಳಿಸಲಾದ ಸಾಧನಗಳು',
+  },
+  secPrimaryRecoveryDesc: {
+    en: 'If your primary phone is lost, damaged, or stolen, recover access cleanly using OTP verification.',
+    mr: 'तुमचा मुख्य फोन हरवला, खराब झाला किंवा चोरीला गेला असल्यास, OTP पडताळणीद्वारे पुन्हा प्रवेश मिळवा.',
+    kn: 'ನಿಮ್ಮ ಪ್ರಾಥಮಿಕ ಫೋನ್ ಕಳೆದುಹೋದರೆ ಅಥವಾ ಹಾನಿಗೊಳಗಾದರೆ, OTP ಪರಿಶೀಲನೆಯ ಮೂಲಕ ಪ್ರವೇಶವನ್ನು ಮರಳಿ ಪಡೆಯಿರಿ.',
+  },
+  secRevokeModalTitle: {
+    en: 'Revoke Secondary Device?',
+    mr: 'दुय्यम डिव्हाइस रद्द करायचे का?',
+    kn: 'ದ್ವಿತೀಯ ಸಾಧನವನ್ನು ರದ್ದುಗೊಳಿಸಬೇಕೇ?',
+  },
+  secRevokeModalDesc: {
+    en: 'That handset will be signed out immediately and can no longer access your account until re-authorized.',
+    mr: 'ते उपकरण ताबडतोब लॉगआउट केले जाईल आणि पुन्हा परवानगी दिल्याशिवाय खात्यात प्रवेश करू शकणार नाही.',
+    kn: 'ಆ ಸಾಧನವು ತಕ್ಷಣವೇ ಸೈನ್ ಔಟ್ ಆಗುತ್ತದೆ ಮತ್ತು ಮರು-ಅಧಿಕಾರ ನೀಡುವವರೆಗೆ ನಿಮ್ಮ ಖಾತೆಯನ್ನು ಪ್ರವೇಶಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.',
+  },
+  secRevokeConfirmBtn: {
+    en: 'Revoke Device',
+    mr: 'डिव्हाइस रद्द करा',
+    kn: 'ಸಾಧನ ರದ್ದುಮಾಡಿ',
+  },
+  secRevokeSuccessMsg: {
+    en: 'Secondary device revoked cleanly.',
+    mr: 'दुय्यम डिव्हाइस यशस्वीरित्या रद्द केले.',
+    kn: 'ದ್ವಿತೀಯ ಸಾಧನವನ್ನು ಯಶಸ್ವಿಯಾಗಿ ರದ್ದುಗೊಳಿಸಲಾಗಿದೆ.',
+  },
+  secRevokeFailedMsg: {
+    en: 'Failed to revoke secondary device.',
+    mr: 'दुय्यम डिव्हाइस रद्द करता आले नाही.',
+    kn: 'ದ್ವಿತೀಯ ಸಾಧನವನ್ನು ರದ್ದುಗೊಳಿಸಲು ವಿಫಲವಾಗಿದೆ.',
+  },
+  secPrimaryDeviceFallback: { en: 'Primary Phone', mr: 'मुख्य फोन', kn: 'ಪ್ರಾಥಮಿಕ ಫೋನ್' },
+  secSecondaryDeviceFallback: { en: 'Secondary Phone', mr: 'दुय्यम फोन', kn: 'ದ್ವಿತೀಯ ಫೋನ್' },
+  secUnknownDeviceFallback: { en: 'Device', mr: 'डिव्हाइस', kn: 'ಸಾಧನ' },
+  secRevokeReasonLabel: {
+    en: 'Reason (Optional)',
+    mr: 'कारण (ऐच्छिक)',
+    kn: 'ಕಾರಣ (ಐಚ್ಛಿಕ)',
+  },
+  secRevokeReasonPlaceholder: {
+    en: 'e.g. Changed phone or gave away old tablet',
+    mr: 'उदा. नवीन फोन घेतला किंवा जुना फोन बदलला',
+    kn: 'ಉದಾ. ಫೋನ್ ಬದಲಾಯಿಸಲಾಗಿದೆ ಅಥವಾ ಹಳೆಯ ಟ್ಯಾಬ್ಲೆಟ್ ನೀಡಲಾಗಿದೆ',
+  },
+  secRevokeModalPrompt: {
+    en: 'Remove "{deviceName}" ({maskedId})? Its active sessions will terminate immediately without affecting your dairy account.',
+    mr: '"{deviceName}" ({maskedId}) काढायचे का? तुमचे डेअरी खाते सुरक्षित राहील आणि त्या डिव्हाइसवरील लॉगिन लगेच बंद होईल.',
+    kn: '"{deviceName}" ({maskedId}) ಅನ್ನು ತೆಗೆದುಹಾಕಬೇಕೇ? ನಿಮ್ಮ ಡೈರಿ ಖಾತೆಗೆ ಧಕ್ಕೆಯಾಗದಂತೆ ಅದರ ಸೆಷನ್‌ಗಳು ತಕ್ಷಣವೇ ಕೊನೆಗೊಳ್ಳುತ್ತವೆ.',
+  },
+
+  // Unified & Legacy Auth Screens
+  authOtpTitleBar: {
+    en: 'OTP Verification',
+    mr: 'OTP पडताळणी',
+    kn: 'OTP ಪರಿಶೀಲನೆ',
+  },
+  authBackToSignInBtn: {
+    en: 'Back to Sign In',
+    mr: 'लॉगिनकडे परत जा',
+    kn: 'ಸೈನ್ ಇನ್‌ಗೆ ಹಿಂತಿರುಗಿ',
+  },
+  authMembershipStatusTitle: {
+    en: 'Membership Status',
+    mr: 'सदस्यत्व स्थिती',
+    kn: 'ಸದಸ್ಯತ್ವದ ಸ್ಥಿತಿ',
+  },
+  authStaffDairySelectTitle: {
+    en: 'Select Staff Dairy',
+    mr: 'स्टाफ डेअरी निवडा',
+    kn: 'ಸಿಬ್ಬಂದಿ ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ',
+  },
+  authStaffCenterScopeLabel: {
+    en: 'Center Scope',
+    mr: 'केंद्र कार्यक्षेत्र',
+    kn: 'ಕೇಂದ್ರ ವ್ಯಾಪ್ತಿ',
+  },
+  authOtpResendWaitFormatted: {
+    en: 'Resend in {seconds}s',
+    mr: '{seconds} सेकंदात पुन्हा पाठवा',
+    kn: '{seconds} ಸೆಕೆಂಡ್‌ಗಳಲ್ಲಿ ಮರುಕಳುಹಿಸಿ',
+  },
+  authRecoveryOtpLabel: {
+    en: '6-Digit Recovery OTP',
+    mr: '६-अंकी रिकव्हरी OTP',
+    kn: '6-ಅಂಕಿಯ ಮರುಪಡೆಯುವಿಕೆ OTP',
+  },
+  authRecoveryReasonPlaceholder: {
+    en: 'e.g. Lost old phone or replaced handset',
+    mr: 'उदा. जुना फोन हरवला किंवा नवीन फोन घेतला',
+    kn: 'ಉದಾ. ಹಳೆಯ ಫೋನ್ ಕಳೆದುಹೋಗಿದೆ ಅಥವಾ ಬದಲಾಯಿಸಲಾಗಿದೆ',
+  },
+  authRecoveryInvalidOtpErr: {
+    en: 'Enter the 6-digit recovery OTP.',
+    mr: '६-अंकी रिकव्हरी OTP प्रविष्ट करा.',
+    kn: '6-ಅಂಕಿಯ ಮರುಪಡೆಯುವಿಕೆ OTP ನಮೂದಿಸಿ.',
+  },
+  authRecoverySuccessTitle: {
+    en: 'Primary Device Recovered',
+    mr: 'मुख्य डिव्हाइस पुनर्प्राप्त झाले',
+    kn: 'ಪ್ರಾಥಮಿಕ ಸಾಧನವನ್ನು ಮರುಪಡೆಯಲಾಗಿದೆ',
+  },
+  authRecoverySuccessMsg: {
+    en: 'Your old primary device slot has been retired. Sign in again with your mobile OTP to bind this handset.',
+    mr: 'तुमचे जुने मुख्य डिव्हाइस बंद करण्यात आले आहे. हे डिव्हाइस जोडण्यासाठी पुन्हा मोबाइल OTP द्वारे लॉगिन करा.',
+    kn: 'ನಿಮ್ಮ ಹಳೆಯ ಪ್ರಾಥಮಿಕ ಸಾಧನವನ್ನು ನಿವೃತ್ತಿಗೊಳಿಸಲಾಗಿದೆ. ಈ ಸಾಧನವನ್ನು ಜೋಡಿಸಲು ಮೊಬೈಲ್ OTP ಮೂಲಕ ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.',
+  },
+  authInviteHeaderTitle: {
+    en: 'Staff Account Activation',
+    mr: 'स्टाफ खाते सक्रियकरण',
+    kn: 'ಸಿಬ್ಬಂದಿ ಖಾತೆ ಸಕ್ರಿಯಗೊಳಿಸುವಿಕೆ',
+  },
+  authInviteCodeLabel: {
+    en: 'Invite Token / Code',
+    mr: 'निमंत्रण कोड (Invite Code)',
+    kn: 'ಆಮಂತ್ರಣ ಕೋಡ್ (Invite Code)',
+  },
+  authInviteValidateBtn: {
+    en: 'Validate Invite',
+    mr: 'निमंत्रण तपासा',
+    kn: 'ಆಮಂತ್ರಣ ಪರಿಶೀಲಿಸಿ',
+  },
+  authInviteActivateBtn: {
+    en: 'Activate Staff Account',
+    mr: 'स्टाफ खाते सक्रिय करा',
+    kn: 'ಸಿಬ್ಬಂದಿ ಖಾತೆ ಸಕ್ರಿಯಗೊಳಿಸಿ',
+  },
+  authInviteValidatedTitle: {
+    en: 'Verified Staff Invitation',
+    mr: 'पडताळलेले स्टाफ निमंत्रण',
+    kn: 'ಪರಿಶೀಲಿಸಿದ ಸಿಬ್ಬಂದಿ ಆಮಂತ್ರಣ',
+  },
+  authInviteSuccessTitle: {
+    en: 'Staff Account Activated',
+    mr: 'स्टाफ खाते सक्रिय झाले',
+    kn: 'ಸಿಬ್ಬಂದಿ ಖಾತೆ ಸಕ್ರಿಯಗೊಂಡಿದೆ',
+  },
+  authInviteBackLoginBtn: {
+    en: 'Sign In to Activated Account',
+    mr: 'सक्रिय केलेल्या खात्यावर लॉगिन करा',
+    kn: 'ಸಕ್ರಿಯಗೊಂಡ ಖಾತೆಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ',
+  },
+  authRegisterNewDairyBtn: {
+    en: '+ Register at Another Dairy',
+    mr: '+ नवीन डेअरीत नोंदणी करा',
+    kn: '+ ಮತ್ತೊಂದು ಡೈರಿಯಲ್ಲಿ ನೋಂದಾಯಿಸಿ',
+  },
+  authVerifySmsSentPrefix: {
+    en: 'Enter 6-digit OTP sent to +91 {phone}',
+    mr: '+91 {phone} वर पाठवलेला ६-अंकी OTP टाका',
+    kn: '+91 {phone} ಗೆ ಕಳುಹಿಸಲಾದ 6-ಅಂಕಿಯ OTP ನಮೂದಿಸಿ',
+  },
+  authVerifyOtpFallbackErr: {
+    en: 'OTP verification failed. Please check the code and retry.',
+    mr: 'OTP पडताळणी अयशस्वी झाली. कृपया कोड तपासून पुन्हा प्रयत्न करा.',
+    kn: 'OTP ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಕೋಡ್ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  authLegacySelectTitle: {
+    en: 'Choose Active Dairy',
+    mr: 'सक्रिय डेअरी निवडा',
+    kn: 'ಸಕ್ರಿಯ ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ',
+  },
+  authLegacySelectSub: {
+    en: 'Tap a dairy cooperative membership to continue.',
+    mr: 'पुढे जाण्यासाठी तुमचे डेअरी खाते निवडा.',
+    kn: 'ಮುಂದುವರಿಸಲು ನಿಮ್ಮ ಡೈರಿ ಸದಸ್ಯತ್ವವನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ.',
+  },
+  authLegacyFarmerCodePrefix: {
+    en: 'Farmer Code',
+    mr: 'शेतकरी कोड',
+    kn: 'ರೈತ ಕೋಡ್',
+  },
+  authSwitchAccountErr: {
+    en: 'Unable to activate selected account context right now.',
+    mr: 'निवडलेले खाते सध्या सक्रिय करता येत नाही.',
+    kn: 'ಆಯ್ಕೆಮಾಡಿದ ಖಾತೆ ಸಂದರ್ಭವನ್ನು ಇದೀಗ ಸಕ್ರಿಯಗೊಳಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ.',
+  },
+  authOtpRequestErr: {
+    en: 'Failed to request OTP. Please check your connection and try again.',
+    mr: 'OTP पाठवण्यात अडचण आली. कृपया इंटरनेट तपासा व पुन्हा प्रयत्न करा.',
+    kn: 'OTP ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  authEmptyContextsMsg: {
+    en: 'No verified account contexts found. Return to sign in and request a fresh OTP.',
+    mr: 'कोणतेही पडताळलेले खाते आढळले नाही. लॉगिनवर परत जा व नवीन OTP मिळवा.',
+    kn: 'ಯಾವುದೇ ಪರಿಶೀಲಿಸಿದ ಖಾತೆ ಸಂದರ್ಭಗಳು ಕಂಡುಬಂದಿಲ್ಲ. ಸೈನ್ ಇನ್‌ಗೆ ಹಿಂತಿರುಗಿ ಹೊಸ OTP ಪಡೆಯಿರಿ.',
+  },
+  authStaffHeaderSub: { en: 'DDFarm Staff', mr: 'DDFarm स्टाफ', kn: 'DDFarm ಸಿಬ್ಬಂದಿ' },
+  authStaffSelectRequiredErr: {
+    en: 'Select a dairy organization to continue.',
+    mr: 'पुढे जाण्यासाठी डेअरी संस्था निवडा.',
+    kn: 'ಮುಂದುವರಿಸಲು ಡೈರಿ ಸಂಸ್ಥೆಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.',
+  },
+  authStaffDairyFallbackName: {
+    en: 'Dairy Organization',
+    mr: 'दुग्ध संस्था',
+    kn: 'ಡೈರಿ ಸಂಸ್ಥೆ',
+  },
+  authStaffAllCentersLabel: {
+    en: 'All Dairy Centers',
+    mr: 'सर्व संकलन केंद्रे',
+    kn: 'ಎಲ್ಲಾ ಡೈರಿ ಕೇಂದ್ರಗಳು',
+  },
+  authRecoveryHeaderSub: {
+    en: 'DDFarm Account Security',
+    mr: 'DDFarm खाते सुरक्षा',
+    kn: 'DDFarm ಖಾತೆ ಭದ್ರತೆ',
+  },
+  authRecoverySendOtpErr: {
+    en: 'Failed to send recovery OTP.',
+    mr: 'रिकव्हरी OTP पाठवता आला नाही.',
+    kn: 'ಮರುಪಡೆಯುವಿಕೆ OTP ಕಳುಹಿಸಲು ವಿಫಲವಾಗಿದೆ.',
+  },
+  authRecoveryReasonReqErr: {
+    en: 'Please enter a short reason for revoking your lost Primary device.',
+    mr: 'हरवलेले मुख्य डिव्हाइस रद्द करण्याचे थोडक्यात कारण लिहा.',
+    kn: 'ನಿಮ್ಮ ಕಳೆದುಹೋದ ಪ್ರಾಥಮಿಕ ಸಾಧನವನ್ನು ರದ್ದುಗೊಳಿಸಲು ದಯವಿಟ್ಟು ಸಣ್ಣ ಕಾರಣವನ್ನು ನಮೂದಿಸಿ.',
+  },
+  authRecoveryFailedErr: {
+    en: 'Primary device recovery failed.',
+    mr: 'मुख्य डिव्हाइस पुनर्प्राप्ती अयशस्वी झाली.',
+    kn: 'ಪ್ರಾಥಮಿಕ ಸಾಧನ ಮರುಪಡೆಯುವಿಕೆ ವಿಫಲವಾಗಿದೆ.',
+  },
+  authInviteHeaderSub: {
+    en: 'DDFarm Authorized Invitation',
+    mr: 'DDFarm अधिकृत निमंत्रण',
+    kn: 'DDFarm ಅಧಿಕೃತ ಆಮಂತ್ರಣ',
+  },
+  authInviteActivatedBadge: {
+    en: 'ACTIVATED',
+    mr: 'सक्रिय झाले',
+    kn: 'ಸಕ್ರಿಯಗೊಂಡಿದೆ',
+  },
+  authInviteTokenPlaceholder: {
+    en: 'Paste single-use invitation token',
+    mr: 'एकदा वापरण्याचा निमंत्रण टोकन येथे पेस्ट करा',
+    kn: 'ಒಂದು-ಬಾರಿ ಬಳಕೆಯ ಆಮಂತ್ರಣ ಟೋಕನ್ ಅನ್ನು ಇಲ್ಲಿ ಅಂಟಿಸಿ',
+  },
+  authInviteBoundMobile: {
+    en: 'Bound Mobile: {mobile}',
+    mr: 'नोंदवलेला मोबाइल: {mobile}',
+    kn: 'ಜೋಡಿಸಿದ ಮೊಬೈಲ್: {mobile}',
+  },
+  authInviteSendFailed: {
+    en: 'Unable to send OTP.',
+    mr: 'OTP पाठवता आला नाही.',
+    kn: 'OTP ಕಳುಹಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.',
+  },
+  authInviteActivateFailed: {
+    en: 'Activation failed.',
+    mr: 'सक्रियकरण अयशस्वी झाले.',
+    kn: 'ಸಕ್ರಿಯಗೊಳಿಸುವಿಕೆ ವಿಫಲವಾಗಿದೆ.',
+  },
+  authLegacyPortalBadge: {
+    en: 'Customer & Farmer Portal',
+    mr: 'ग्राहक व शेतकरी पोर्टल',
+    kn: 'ಗ್ರಾಹಕ ಮತ್ತು ರೈತ ಪೋರ್ಟಲ್',
+  },
+  authLegacyHeading: {
+    en: 'Enter Mobile Number',
+    mr: 'मोबाईल क्रमांक टाका',
+    kn: 'ಮೊಬೈಲ್ ಸಂಖ್ಯೆ ನಮೂದಿಸಿ',
+  },
+  authLegacySub: {
+    en: 'We will send an instant SMS verification code to connect with your dairy.',
+    mr: 'तुमच्या डेअरीशी जोडण्यासाठी आम्ही तात्काळ SMS पडताळणी कोड पाठवू.',
+    kn: 'ನಿಮ್ಮ ಡೈರಿಯೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಲು ತಕ್ಷಣವೇ SMS ಪರಿಶೀಲನೆ ಕೋಡ್ ಕಳುಹಿಸುತ್ತೇವೆ.',
+  },
+  authLegacyPhonePlaceholder: { en: 'Mobile Number', mr: 'मोबाईल नंबर', kn: 'ಮೊಬೈಲ್ ಸಂಖ್ಯೆ' },
+  authLegacyGetOtpBtn: {
+    en: 'Get OTP Verification Code',
+    mr: 'OTP पडताळणी कोड मिळवा',
+    kn: 'OTP ಪರಿಶೀಲನೆ ಕೋಡ್ ಪಡೆಯಿರಿ',
+  },
+  authLegacyPrefixErr: {
+    en: 'Mobile number must begin with digits 6, 7, 8, or 9.',
+    mr: 'मोबाईल नंबर ६, ७, ८ किंवा ९ या अंकाने सुरू होणे आवश्यक आहे.',
+    kn: 'ಮೊಬೈಲ್ ಸಂಖ್ಯೆಯು 6, 7, 8, ಅಥವಾ 9 ರಿಂದ ಪ್ರಾರಂಭವಾಗಬೇಕು.',
+  },
+  authLegacyTermsPrefix: {
+    en: "By proceeding, you agree to DDFarm's",
+    mr: 'पुढे जाऊन तुम्ही DDFarm च्या',
+    kn: 'ಮುಂದುವರಿಸುವ ಮೂಲಕ ನೀವು DDFarm ನ',
+  },
+  authLegacyTermsLink: {
+    en: 'Milk Producer Service Terms & Biometric Policy.',
+    mr: 'दुग्ध उत्पादक सेवा अटी व बायोमेट्रिक धोरण यांना संमती देत आहात.',
+    kn: 'ಹಾಲು ಉತ್ಪಾದಕರ ಸೇವಾ ನಿಯಮಗಳು ಮತ್ತು ಬಯೋಮೆಟ್ರಿಕ್ ನೀತಿಗೆ ಒಪ್ಪುತ್ತೀರಿ.',
+  },
+  authVerifyHeaderSub: { en: 'OTP Security Check', mr: 'ओटीपी पडताळणी', kn: 'OTP ಸುರಕ್ಷತಾ ಪರಿಶೀಲನೆ' },
+  authVerifyStepBadge: {
+    en: 'Step 2 of 2: OTP Security',
+    mr: 'टप्पा २ / २: OTP सुरक्षा',
+    kn: 'ಹಂತ 2 / 2: OTP ಭದ್ರತೆ',
+  },
+  authVerifyEnterCode: { en: 'Enter 6-Digit Code', mr: '६-अंकी कोड प्रविष्ट करा', kn: '6-ಅಂಕಿಯ ಕೋಡ್ ನಮೂದಿಸಿ' },
+  authVerifyDispatched: {
+    en: 'Code dispatched via SMS to',
+    mr: 'SMS द्वारे कोड पाठवला:',
+    kn: 'SMS ಮೂಲಕ ಕೋಡ್ ಕಳುಹಿಸಲಾಗಿದೆ:',
+  },
+  authVerifyEditPhone: { en: 'Edit Phone Number', mr: 'नंबर बदला', kn: 'ಫೋನ್ ಸಂಖ್ಯೆ ಬದಲಾಯಿಸಿ' },
+  authVerifyDidntReceive: { en: "Didn't receive code?", mr: 'कोड आला नाही का?', kn: 'ಕೋಡ್ ಬಂದಿಲ್ಲವೇ?' },
+  authSelectHeaderTitle: { en: 'Your Dairy Accounts', mr: 'तुमची डेअरी खाती', kn: 'ನಿಮ್ಮ ಡೈರಿ ಖಾತೆಗಳು' },
+  authSelectIdentityLabel: { en: 'Verified Mobile', mr: 'सत्यापित मोबाइल', kn: 'ಪರಿಶೀಲಿಸಿದ ಮೊಬೈಲ್' },
+  authSelectOtpVerifiedBadge: { en: 'OTP Verified', mr: 'OTP पडताळलेले', kn: 'OTP ಪರಿಶೀಲಿಸಲಾಗಿದೆ' },
+  authSelectConnectedTitle: {
+    en: 'Connected Dairies ({count})',
+    mr: 'जोडलेल्या डेअऱ्या ({count})',
+    kn: 'ಸಂಪರ್ಕಿತ ಡೈರಿಗಳು ({count})',
+  },
+  authSelectConnectedSub: {
+    en: 'Select a dairy to view passbook, milk records, and ledger',
+    mr: 'पासबुक, दूध नोंदी आणि खाते पाहण्यासाठी डेअरी निवडा',
+    kn: 'ಪಾಸ್‌ಬುಕ್, ಹಾಲು ದಾಖಲೆಗಳು ಮತ್ತು ಖಾತೆ ನೋಡಲು ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ',
+  },
+  authSelectLoadErrTitle: { en: 'Could Not Load Dairies', mr: 'डेअरी खाती लोड होऊ शकली नाहीत', kn: 'ಡೈರಿಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗಲಿಲ್ಲ' },
+  authSelectLoadErrDesc: {
+    en: 'Network or server error prevented loading your dairy accounts. Please retry.',
+    mr: 'नेटवर्क किंवा सर्व्हर त्रुटीमुळे तुमची डेअरी खाती लोड होऊ शकली नाहीत. कृपया पुन्हा प्रयत्न करा.',
+    kn: 'ನೆಟ್‌ವರ್ಕ್ ಅಥವಾ ಸರ್ವರ್ ದೋಷದಿಂದ ನಿಮ್ಮ ಡೈರಿ ಖಾತೆಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.',
+  },
+  authSelectEmptyTitle: { en: 'No Dairies Connected', mr: 'कोणतीही डेअरी जोडलेली नाही', kn: 'ಯಾವುದೇ ಡೈರಿ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ' },
+  authSelectEmptyDesc: {
+    en: 'You are not connected to any dairy yet. Discover a nearby cooperative.',
+    mr: 'तुम्ही अद्याप कोणत्याही डेअरीशी जोडलेले नाही. जवळची डेअरी शोधा.',
+    kn: 'ನೀವು ಇನ್ನೂ ಯಾವುದೇ ಡೈರಿಗೆ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ. ಹತ್ತಿರದ ಡೈರಿಯನ್ನು ಹುಡುಕಿ.',
+  },
+  authSelectDiscoverBtn: { en: 'Discover Nearby Dairies', mr: 'जवळची डेअरी शोधा', kn: 'ಹತ್ತಿರದ ಡೈರಿಗಳನ್ನು ಹುಡುಕಿ' },
+  authSelectStatusSuspended: { en: 'Suspended', mr: 'निलंबित', kn: 'ಅಮಾನತುಗೊಂಡಿದೆ' },
+  authSelectCodeLabel: { en: 'FARMER CODE', mr: 'शेतकरी कोड', kn: 'ರೈತ ಕೋಡ್' },
+  authSelectCenterLabel: { en: 'CENTER', mr: 'केंद्र', kn: 'ಕೇಂದ್ರ' },
+  authSelectAwaitingApproval: { en: 'Awaiting Approval', mr: 'मंजुरी प्रलंबित', kn: 'ಅನುಮೋದನೆಗಾಗಿ ಕಾಯಲಾಗುತ್ತಿದೆ' },
+  authSelectMainCenter: { en: 'Main Collection Center', mr: 'मुख्य संकलन केंद्र', kn: 'ಮುಖ್ಯ ಸಂಗ್ರಹಣಾ ಕೇಂದ್ರ' },
+  authSelectCurrentTag: { en: 'CURRENT', mr: 'सध्याचे', kn: 'ಪ್ರಸ್ತುತ' },
+  authSelectSwitching: { en: 'Switching...', mr: 'बदलत आहे...', kn: 'ಬದಲಾಯಿಸಲಾಗುತ್ತಿದೆ...' },
+  authSelectActiveDashboardBtn: { en: 'Active Dashboard', mr: 'सक्रिय डॅशबोर्ड उघडा', kn: 'ಸಕ್ರಿಯ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್' },
+  authSelectChooseBtn: { en: 'Select Dairy', mr: 'ही डेअरी निवडा', kn: 'ಈ ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ' },
+  authSelectViewStatusBtn: { en: 'View Application Status', mr: 'अर्ज स्थिती पहा', kn: 'ಅರ್ಜಿ ಸ್ಥಿತಿ ನೋಡಿ' },
+  authSelectContactAdmin: {
+    en: 'Contact Dairy Administrator for reactivation.',
+    mr: 'पुन्हा सक्रिय करण्यासाठी डेअरी व्यवस्थापकांशी संपर्क साधा.',
+    kn: 'ಮರು-ಸಕ್ರಿಯಗೊಳಿಸಲು ಡೈರಿ ನಿರ್ವಾಹಕರನ್ನು ಸಂಪರ್ಕಿಸಿ.',
+  },
+  authSelectAddTitle: {
+    en: 'Want to deliver to another Dairy?',
+    mr: 'दुसऱ्या डेअरीलाही दूध घालायचे आहे का?',
+    kn: 'ಮತ್ತೊಂದು ಡೈರಿಗೆ ಹಾಲು ಪೂರೈಸಲು ಬಯಸುವಿರಾ?',
+  },
+  authSelectAddDesc: {
+    en: 'You can register with another dairy using the same phone number. Your existing account stays safe.',
+    mr: 'तुम्ही एकाच फोन नंबरने दुसऱ्या डेअरीतही नोंदणी करू शकता. जुने खाते सुरक्षित राहील.',
+    kn: 'ಅದೇ ಫೋನ್ ಸಂಖ್ಯೆಯನ್ನು ಬಳಸಿ ನೀವು ಇನ್ನೊಂದು ಡೈರಿಯಲ್ಲಿ ನೋಂದಾಯಿಸಬಹುದು. ನಿಮ್ಮ ಹಳೆಯ ಖಾತೆ ಸುರಕ್ಷಿತವಾಗಿರುತ್ತದೆ.',
+  },
+  authSelectCannotSwitch: {
+    en: 'Cannot switch: Account status is {status}.',
+    mr: 'बदलता येत नाही: खाते स्थिती {status} आहे.',
+    kn: 'ಬದಲಾಯಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ: ಖಾತೆ ಸ್ಥಿತಿ {status}.',
+  },
+  // === Phase 4.6 Onboarding Extensions ===
+  onbDiscHeaderTitle: { en: 'Select Your Dairy', mr: 'तुमची डेअरी निवडा', kn: 'ನಿಮ್ಮ ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ' },
+  onbDiscHeaderSub: {
+    en: 'Connect to your local village collection center',
+    mr: 'तुमच्या गावातील दुग्ध संकलन केंद्राशी जोडा',
+    kn: 'ನಿಮ್ಮ ಸ್ಥಳೀಯ ಹಾಲು ಸಂಗ್ರಹಣಾ ಕೇಂದ್ರದೊಂದಿಗೆ ಸಂಪರ್ಕಿಸಿ',
+  },
+  onbDiscOfflineAlertTitle: { en: 'Dairy Database Offline', mr: 'डेअरी प्रणाली सुरू होत आहे', kn: 'ಡೈರಿ ಡೇಟಾಬೇಸ್ ಆಫ್‌ಲೈನ್' },
+  onbDiscOfflineAlertMsg: {
+    en: 'The selected dairy ({dairyName}) is undergoing setup and cannot accept registrations right now. Please select another nearby operational dairy.',
+    mr: 'निवडलेल्या डेअरीची ({dairyName}) प्रणाली सेटअप सुरू असल्याने सध्या नोंदणी स्वीकारली जात नाही. कृपया जवळची दुसरी डेअरी निवडा.',
+    kn: 'ಆಯ್ಕೆಮಾಡಿದ ಡೈರಿ ({dairyName}) ಸೆಟಪ್ ಹಂತದಲ್ಲಿದೆ ಮತ್ತು ಇದೀಗ ನೋಂದಣಿ ಸ್ವೀಕರಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಮತ್ತೊಂದು ಡೈರಿ ಆಯ್ಕೆಮಾಡಿ.',
+  },
+  onbDiscGpsDetectingBanner: {
+    en: 'Detecting your GPS location...',
+    mr: 'तुमचे GPS लोकेशन शोधत आहे...',
+    kn: 'ನಿಮ್ಮ GPS ಸ್ಥಳವನ್ನು ಪತ್ತೆ ಮಾಡಲಾಗುತ್ತಿದೆ...',
+  },
+  onbDiscGpsDeniedBanner: {
+    en: 'Location permission denied — showing all dairies',
+    mr: 'लोकेशन परवानगी नाकारली — सर्व डेअऱ्या दाखवत आहे',
+    kn: 'ಸ್ಥಳ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ — ಎಲ್ಲಾ ಡೈರಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ',
+  },
+  onbDiscGpsUnavailableBanner: {
+    en: 'GPS unavailable — showing all dairies',
+    mr: 'GPS उपलब्ध नाही — सर्व डेअऱ्या दाखवत आहे',
+    kn: 'GPS ಲಭ್ಯವಿಲ್ಲ — ಎಲ್ಲಾ ಡೈರಿಗಳನ್ನು ತೋರಿಸಲಾಗುತ್ತಿದೆ',
+  },
+  onbDiscGpsRefreshingBanner: {
+    en: 'Refreshing GPS location...',
+    mr: 'GPS लोकेशन पुन्हा तपासत आहे...',
+    kn: 'GPS ಸ್ಥಳವನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಲಾಗುತ್ತಿದೆ...',
+  },
+  onbDiscEmptyAreaBanner: {
+    en: 'No registered dairies found in this area',
+    mr: 'या भागात कोणतीही नोंदणीकृत डेअरी आढळली नाही',
+    kn: 'ಈ ಪ್ರದೇಶದಲ್ಲಿ ಯಾವುದೇ ನೋಂದಾಯಿತ ಡೈರಿ ಕಂಡುಬಂದಿಲ್ಲ',
+  },
+  onbDiscAreaFallbackLabel: { en: 'this area', mr: 'हा भाग', kn: 'ಈ ಪ್ರದೇಶ' },
+  onbDiscFoundSummary: {
+    en: '{area}: {count} registered {noun}{closest}',
+    mr: '{area}: {count} नोंदणीकृत {noun}{closest}',
+    kn: '{area}: {count} ನೋಂದಾಯಿತ {noun}{closest}',
+  },
+  onbDiscNounSingle: { en: 'dairy', mr: 'डेअरी', kn: 'ಡೈರಿ' },
+  onbDiscNounPlural: { en: 'dairies', mr: 'डेअऱ्या', kn: 'ಡೈರಿಗಳು' },
+  onbDiscClosestSuffix: {
+    en: ' (closest: {dist})',
+    mr: ' (सर्वात जवळ: {dist})',
+    kn: ' (ಅತ್ಯಂತ ಹತ್ತಿರ: {dist})',
+  },
+  onbDiscGpsOfflineTitle: { en: 'GPS Location Offline', mr: 'GPS लोकेशन बंद आहे', kn: 'GPS ಸ್ಥಳ ಆಫ್‌ಲೈನ್' },
+  onbDiscGpsOfflineDesc: {
+    en: 'Enable device location or tap an area chip below to find your village dairy.',
+    mr: 'तुमची डेअरी शोधण्यासाठी लोकेशन चालू करा किंवा खालील भाग निवडा.',
+    kn: 'ನಿಮ್ಮ ಗ್ರಾಮದ ಡೈರಿಯನ್ನು ಹುಡುಕಲು ಸ್ಥಳ ಅನುಮತಿ ನೀಡಿ ಅಥವಾ ಕೆಳಗಿನ ಪ್ರದೇಶವನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ.',
+  },
+  onbDiscEnableGpsBtn: { en: 'Enable GPS', mr: 'GPS चालू करा', kn: 'GPS ಸಕ್ರಿಯಗೊಳಿಸಿ' },
+  onbDiscSearchPlaceholder: {
+    en: 'Search by dairy, village, or in-charge...',
+    mr: 'डेअरी, गाव किंवा संचालकाच्या नावाने शोधा...',
+    kn: 'ಡೈರಿ, ಗ್ರಾಮ ಅಥವಾ ಮೇಲ್ವಿಚಾರಕರ ಹೆಸರಿನಿಂದ ಹುಡುಕಿ...',
+  },
+  onbDiscGpsLiveChip: { en: 'GPS Live', mr: 'थेट GPS', kn: 'GPS ಲೈವ್' },
+  onbDiscDetectingChip: { en: 'Detecting GPS...', mr: 'GPS शोधत आहे...', kn: 'GPS ಪತ್ತೆ...' },
+  onbDiscSearchingDairies: {
+    en: 'Searching nearby registered dairies...',
+    mr: 'जवळच्या नोंदणीकृत डेअऱ्या शोधत आहे...',
+    kn: 'ಹತ್ತಿರದ ನೋಂದಾಯಿತ ಡೈರಿಗಳನ್ನು ಹುಡುಕಲಾಗುತ್ತಿದೆ...',
+  },
+  onbDiscSearchAllBtn: { en: 'Search All Areas', mr: 'सर्व भागात शोधा', kn: 'ಎಲ್ಲಾ ಪ್ರದೇಶಗಳಲ್ಲಿ ಹುಡುಕಿ' },
+  onbDiscInchargePrefix: { en: 'In-charge:', mr: 'संपर्क व्यक्ती:', kn: 'ಪ್ರಭಾರಿ:' },
+  onbDiscSetupInProgress: { en: 'Setup In Progress', mr: 'डेटाबेस तयार होत आहे', kn: 'ಸೆಟಪ್ ಪ್ರಗತಿಯಲ್ಲಿದೆ' },
+  onbDiscAlreadyRegistered: { en: 'Already Registered', mr: 'नोंदणीकृत', kn: 'ಈಗಾಗಲೇ ನೋಂದಾಯಿತ' },
+  onbDiscSelectedSwitch: {
+    en: 'Select to Switch Active Dairy',
+    mr: 'सक्रिय डेअरी बदलण्यासाठी निवडा',
+    kn: 'ಸಕ್ರಿಯ ಡೈರಿ ಬದಲಾಯಿಸಲು ಆಯ್ಕೆಮಾಡಿ',
+  },
+  onbDiscSelectedPending: {
+    en: 'Tap to View Application Status',
+    mr: 'अर्जाची स्थिती पाहण्यासाठी दाबा',
+    kn: 'ಅರ್ಜಿ ಸ್ಥಿತಿಯನ್ನು ನೋಡಲು ಟ್ಯಾಪ್ ಮಾಡಿ',
+  },
+  onbDiscSelectedNew: {
+    en: 'Selected for Affiliation',
+    mr: 'नोंदणीसाठी निवडलेले',
+    kn: 'ನೋಂದಣಿಗಾಗಿ ಆಯ್ಕೆಮಾಡಲಾಗಿದೆ',
+  },
+  onbDiscBtnOffline: {
+    en: '{dairyName} Setup In Progress',
+    mr: '{dairyName} प्रणाली तयार होत आहे',
+    kn: '{dairyName} ಸೆಟಪ್ ಪ್ರಗತಿಯಲ್ಲಿದೆ',
+  },
+  onbDiscBtnSwitchTo: { en: 'Switch to {dairyName}', mr: '{dairyName} वर बदला', kn: '{dairyName} ಗೆ ಬದಲಾಯಿಸಿ' },
+  onbDiscBtnViewStatus: {
+    en: 'View Status for {dairyName}',
+    mr: '{dairyName} स्थिती पहा',
+    kn: '{dairyName} ಸ್ಥಿತಿ ನೋಡಿ',
+  },
+  onbDiscBtnContinueWith: {
+    en: 'Continue with {dairyName}',
+    mr: '{dairyName} सोबत पुढे जा',
+    kn: '{dairyName} ನೊಂದಿಗೆ ಮುಂದುವರಿಯಿರಿ',
+  },
+  onbDiscOfflineNotice: {
+    en: 'This dairy is currently undergoing system setup. Please select another nearby dairy.',
+    mr: 'या डेअरीची प्रणाली सध्या तयार होत आहे. कृपया जवळची दुसरी डेअरी निवडा.',
+    kn: 'ಈ ಡೈರಿ ಪ್ರಸ್ತುತ ಸಿಸ್ಟಮ್ ಸೆಟಪ್‌ನಲ್ಲಿದೆ. ದಯವಿಟ್ಟು ಹತ್ತಿರದ ಮತ್ತೊಂದು ಡೈರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.',
+  },
+  onbDiscAreaAll: { en: 'All Areas', mr: 'सर्व भाग', kn: 'ಎಲ್ಲಾ ಪ್ರದೇಶಗಳು' },
+  onbDiscAreaKolhapur: { en: 'Kolhapur', mr: 'कोल्हापूर', kn: 'ಕೊಲ್ಲಾಪುರ' },
+  onbDiscAreaSangli: { en: 'Sangli', mr: 'सांगली', kn: 'ಸಾಂಗ್ಲಿ' },
+  onbDiscAreaPune: { en: 'Pune', mr: 'पुणे', kn: 'ಪುಣೆ' },
+
+  onbRegNavSub: {
+    en: 'Personal, cattle & bank details',
+    mr: 'वैयक्तिक, जनावरे व बँक तपशील',
+    kn: 'ವೈಯಕ್ತಿಕ, ಜಾನುವಾರು ಮತ್ತು ಬ್ಯಾಂಕ್ ವಿವರಗಳು',
+  },
+  onbRegStep1Personal: {
+    en: '1. Personal & Animals',
+    mr: '१. वैयक्तिक व जनावरे',
+    kn: '1. ವೈಯಕ್ತಿಕ ಮತ್ತು ಪಶುಗಳು',
+  },
+  onbRegStep2Biometric: {
+    en: '2. Live Face Biometrics',
+    mr: '२. थेट चेहरा ओळख',
+    kn: '2. ಲೈವ್ ಮುಖ ಬಯೋಮೆಟ್ರಿಕ್ಸ್',
+  },
+  onbRegAffiliatedBadge: { en: 'Affiliated Dairy Center', mr: 'संलग्न डेअरी केंद्र', kn: 'ಸಂಯೋಜಿತ ಡೈರಿ ಕೇಂದ್ರ' },
+  onbRegChangeBtn: { en: 'Change', mr: 'बदला', kn: 'ಬದಲಾಯಿಸಿ' },
+  onbRegCenterLocPrefix: { en: 'Center Location:', mr: 'केंद्र ठिकाण:', kn: 'ಕೇಂದ್ರ ಸ್ಥಳ:' },
+  onbRegFullNameLabelEx: {
+    en: 'Full Name (as per Bank / Aadhaar)',
+    mr: 'संपूर्ण नाव (बँक / आधारनुसार)',
+    kn: 'ಪೂರ್ಣ ಹೆಸರು (ಬ್ಯಾಂಕ್ / ಆಧಾರ್ ಪ್ರಕಾರ)',
+  },
+  onbRegFullNamePlaceholderEx: {
+    en: 'e.g. Vitthal Dnyandeo Patil',
+    mr: 'उदा. विठ्ठल ज्ञानदेव पाटील',
+    kn: 'ಉದಾ. ವಿಠ್ಠಲ ಜ್ಞಾನದೇವ ಪಾಟೀಲ್',
+  },
+  onbRegVillageLabelEx: {
+    en: 'Village / Gram Panchayat',
+    mr: 'गाव किंवा ग्रामपंचायत',
+    kn: 'ಗ್ರಾಮ / ಗ್ರಾಮ ಪಂಚಾಯಿತಿ',
+  },
+  onbRegVillagePlaceholderEx: { en: 'e.g. Manchar', mr: 'उदा. मंचर', kn: 'ಉದಾ. ಮಂಚರ್' },
+  onbRegAnimalsLabel: { en: 'Milk Supply Animals', mr: 'दूध देणारे जनावर', kn: 'ಹಾಲು ನೀಡುವ ಪ್ರಾಣಿಗಳು' },
+  onbRegBankHeader: { en: 'Bank Settlement Details', mr: 'बँक खाते तपशील', kn: 'ಬ್ಯಾಂಕ್ ಪಾವತಿ ವಿವರಗಳು' },
+  onbRegDirectPayoutBadge: { en: 'For Direct Payouts', mr: 'थेट पेमेंटसाठी', kn: 'ನೇರ ಪಾವತಿಗಾಗಿ' },
+  onbRegHolderLabel: { en: 'Account Holder Name', mr: 'खातेदाराचे नाव', kn: 'ಖಾತೆದಾರರ ಹೆಸರು' },
+  onbRegHolderPlaceholder: {
+    en: 'As per bank passbook',
+    mr: 'बँक पासबुकनुसार',
+    kn: 'ಬ್ಯಾಂಕ್ ಪಾಸ್‌ಬುಕ್ ಪ್ರಕಾರ',
+  },
+  onbRegAccountPlaceholder: { en: 'e.g. 10293847561', mr: 'उदा. 10293847561', kn: 'ಉದಾ. 10293847561' },
+  onbRegConfirmAccountLabel: {
+    en: 'Confirm Account Number',
+    mr: 'खाते क्रमांक पुन्हा टाका',
+    kn: 'ಖಾತೆ ಸಂಖ್ಯೆ ದೃಢೀಕರಿಸಿ',
+  },
+  onbRegConfirmAccountPlaceholder: {
+    en: 'Re-enter bank account number',
+    mr: 'बँक खाते क्रमांक पुन्हा टाका',
+    kn: 'ಬ್ಯಾಂಕ್ ಖಾತೆ ಸಂಖ್ಯೆಯನ್ನು ಮತ್ತೆ ನಮೂದಿಸಿ',
+  },
+  onbRegIfscPlaceholder: { en: 'e.g. SBIN0001234', mr: 'उदा. SBIN0001234', kn: 'ಉದಾ. SBIN0001234' },
+  onbRegBankNameLabel: { en: 'Bank Name', mr: 'बँकेचे नाव', kn: 'ಬ್ಯಾಂಕ್ ಹೆಸರು' },
+  onbRegBankNamePlaceholder: { en: 'e.g. SBI', mr: 'उदा. SBI', kn: 'ಉದಾ. SBI' },
+  onbRegConsentTitle: {
+    en: 'Biometric Data Privacy Consent',
+    mr: 'बायोमेट्रिक माहिती संमती',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಡೇಟಾ ಗೌಪ್ಯತೆ ಒಪ್ಪಿಗೆ',
+  },
+  onbRegConsentText: {
+    en: 'I grant explicit consent to DDFarm and my affiliated dairy society to enroll and store my facial biometric vector using OpenCV YuNet + SFace INT8 for contactless milk pour authentication and automatic ledger crediting.',
+    mr: 'मी DDFarm आणि माझ्या संलग्न डेअरी संस्थेस OpenCV YuNet + SFace INT8 प्रणालीद्वारे विना-स्पर्श दूध संकलन ओळख व स्वयंचलित खाते जमा होण्यासाठी माझा बायोमेट्रिक चेहरा तपशील नोंदवण्याची संमती देत आहे.',
+    kn: 'ಸಂಪರ್ಕರಹಿತ ಹಾಲು ಸಂಗ್ರಹಣೆ ಗುರುತಿಸುವಿಕೆ ಮತ್ತು ಸ್ವಯಂಚಾಲಿತ ಖಾತೆ ಜಮಾ ಮಾಡಲು OpenCV YuNet + SFace INT8 ಬಳಸಿ ನನ್ನ ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ವೆಕ್ಟರ್ ಅನ್ನು ಸಂಗ್ರಹಿಸಲು DDFarm ಮತ್ತು ನನ್ನ ಡೈರಿಗೆ ನಾನು ಒಪ್ಪಿಗೆ ನೀಡುತ್ತೇನೆ.',
+  },
+  onbRegConsentErr: {
+    en: 'Biometric consent is mandatory to proceed with contactless collection',
+    mr: 'नोंदणीसाठी बायोमेट्रिक संमती देणे आवश्यक आहे',
+    kn: 'ಮುಂದುವರಿಸಲು ಬಯೋಮೆಟ್ರಿಕ್ ಒಪ್ಪಿಗೆ ಕಡ್ಡಾಯವಾಗಿದೆ',
+  },
+  onbRegAccDigitsErr: {
+    en: 'Bank account number must be between 9 and 18 digits',
+    mr: 'बँक खाते क्रमांक ९ ते १८ अंकांचा असावा',
+    kn: 'ಬ್ಯಾಂಕ್ ಖಾತೆ ಸಂಖ್ಯೆಯು 9 ರಿಂದ 18 ಅಂಕೆಗಳ ನಡುವೆ ಇರಬೇಕು',
+  },
+  onbRegAccMismatchErr: {
+    en: 'Account numbers do not match',
+    mr: 'बँक खाते क्रमांक जुळत नाहीत',
+    kn: 'ಖಾತೆ ಸಂಖ್ಯೆಗಳು ಹೊಂದಾಣಿಕೆಯಾಗುತ್ತಿಲ್ಲ',
+  },
+  onbRegIfscErr: {
+    en: 'Valid 11-character IFSC code is required (e.g. SBIN0001234)',
+    mr: 'वैध ११-अक्षरी IFSC कोड टाका (उदा. SBIN0001234)',
+    kn: 'ಮಾನ್ಯವಾದ 11-ಅಕ್ಷರದ IFSC ಕೋಡ್ ಅಗತ್ಯವಿದೆ (ಉದಾ. SBIN0001234)',
+  },
+  onbRegNextBiometricBtn: {
+    en: 'Next: Live Face Biometric',
+    mr: 'पुढे: थेट चेहरा ओळख',
+    kn: 'ಮುಂದೆ: ಲೈವ್ ಮುಖ ಬಯೋಮೆಟ್ರಿಕ್',
+  },
+
+  onbFaceNavSub: {
+    en: 'Biometric Face Enrollment (Step 2 of 2)',
+    mr: 'बायोमेट्रिक चेहरा नोंदणी (टप्पा २ / २)',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಮುಖ ನೋಂದಣಿ (ಹಂತ 2 / 2)',
+  },
+  onbFaceDefaultPrompt: {
+    en: 'Center your face inside the oval reticle',
+    mr: 'तुमचा चेहरा गोलाकार चौकटीच्या मध्यभागी ठेवा',
+    kn: 'ಅಂಡಾಕಾರದ ಚೌಕಟ್ಟಿನ ಮಧ್ಯದಲ್ಲಿ ನಿಮ್ಮ ಮುಖವನ್ನು ಇರಿಸಿ',
+  },
+  onbFaceEngineActive: {
+    en: 'YuNet + SFace Active ({count}/{total} verified)',
+    mr: 'YuNet + SFace सक्रिय ({count}/{total} तपासलेले)',
+    kn: 'YuNet + SFace ಸಕ್ರಿಯ ({count}/{total} ಪರಿಶೀಲಿಸಲಾಗಿದೆ)',
+  },
+  onbFaceEngineChecking: {
+    en: 'Checking Face Engine Readiness...',
+    mr: 'चेहरा ओळख प्रणाली तपासत आहे...',
+    kn: 'ಮುಖ ಎಂಜಿನ್ ಸಿದ್ಧತೆ ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ...',
+  },
+  onbFaceEngineLoading: {
+    en: 'Warming Up Face Models...',
+    mr: 'चेहरा प्रणाली सुरू होत आहे...',
+    kn: 'ಮುಖದ ಮಾದರಿಗಳನ್ನು ಸಿದ್ಧಗೊಳಿಸಲಾಗುತ್ತಿದೆ...',
+  },
+  onbFaceEngineUnavailable: {
+    en: 'Face Engine Unavailable',
+    mr: 'चेहरा प्रणाली उपलब्ध नाही',
+    kn: 'ಮುಖ ಎಂಜಿನ್ ಲಭ್ಯವಿಲ್ಲ',
+  },
+  onbFaceRetryEngineBtn: {
+    en: 'Retry Face Engine Check',
+    mr: 'प्रणाली पुन्हा तपासा',
+    kn: 'ಮುಖ ಎಂಜಿನ್ ಮತ್ತೆ ಪರಿಶೀಲಿಸಿ',
+  },
+  onbFaceCamAccessTitle: {
+    en: 'Camera Access Required',
+    mr: 'कॅमेरा परवानगी आवश्यक',
+    kn: 'ಕ್ಯಾಮೆರಾ ಪ್ರವೇಶ ಅಗತ್ಯವಿದೆ',
+  },
+  onbFaceCamAccessDesc: {
+    en: 'DDFarm requires front camera access to capture your facial biometric template for contactless dairy intake authentication.',
+    mr: 'विना-स्पर्श दूध संकलन ओळखीसाठी बायोमेट्रिक चेहरा नोंदवण्याकरिता फ्रंट कॅमेरा परवानगी आवश्यक आहे.',
+    kn: 'ಸಂಪರ್ಕರಹಿತ ಹಾಲು ಪೂರೈಕೆ ಗುರುತಿಸುವಿಕೆಗಾಗಿ ನಿಮ್ಮ ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ಸೆರೆಹಿಡಿಯಲು ಮುಂಭಾಗದ ಕ್ಯಾಮೆರಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ.',
+  },
+  onbFaceResumeBtn: {
+    en: 'Resume Face Capture ({count}/{total} Saved)',
+    mr: 'पुढे नोंदवा ({count}/{total} जतन केले)',
+    kn: 'ಸೆರೆಹಿಡಿಯುವಿಕೆ ಮುಂದುವರಿಸಿ ({count}/{total} ಉಳಿಸಲಾಗಿದೆ)',
+  },
+  onbFaceRetryCaptureBtn: {
+    en: 'Retry Face Capture',
+    mr: 'पुन्हा फोटो काढा',
+    kn: 'ಮತ್ತೆ ಮುಖ ಸೆರೆಹಿಡಿಯಿರಿ',
+  },
+  onbFaceTipDaylight: {
+    en: 'Ensure adequate daylight and face the camera directly without head tilt.',
+    mr: 'पुरेसा उजेड ठेवा आणि मान न झुकवता सरळ कॅमेऱ्याकडे पहा.',
+    kn: 'ಸಾಕಷ್ಟು ಬೆಳಕಿರುವಂತೆ ನೋಡಿಕೊಳ್ಳಿ ಮತ್ತು ತಲೆ ಬಾಗಿಸದೆ ಕ್ಯಾಮೆರಾವನ್ನು ನೇರವಾಗಿ ನೋಡಿ.',
+  },
+  onbFaceTipNoMask: {
+    en: 'Remove sunglasses, cap, or face covering before capturing.',
+    mr: 'फोटो काढण्यापूर्वी गॉगल, टोपी किंवा मास्क काढा.',
+    kn: 'ಸೆರೆಹಿಡಿಯುವ ಮೊದಲು ಕನ್ನಡಕ, ಟೋಪಿ ಅಥವಾ ಮುಖವಾಡ ತೆಗೆಯಿರಿ.',
+  },
+  onbFaceTipSinglePerson: {
+    en: 'Only 1 person must be visible in the camera frame.',
+    mr: 'कॅमेऱ्याच्या चौकटीत फक्त १ व्यक्ती दिसणे आवश्यक आहे.',
+    kn: 'ಕ್ಯಾಮೆರಾ ಚೌಕಟ್ಟಿನಲ್ಲಿ ಒಬ್ಬ ವ್ಯಕ್ತಿ ಮಾತ್ರ ಕಾಣಿಸಬೇಕು.',
+  },
+  onbFaceProcessingBtn: {
+    en: 'Processing Biometrics...',
+    mr: 'बायोमेट्रिक तपासणी सुरू आहे...',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ಸ್ ಪ್ರಕ್ರಿಯೆ ನಡೆಯುತ್ತಿದೆ...',
+  },
+  onbFaceWaitEngineBtn: {
+    en: 'Capture & Submit (Wait for Engine)',
+    mr: 'फोटो काढा व पाठवा (प्रणाली तयार होत आहे)',
+    kn: 'ಸೆರೆಹಿಡಿದು ಸಲ್ಲಿಸಿ (ಎಂಜಿನ್‌ಗಾಗಿ ಕಾಯಿರಿ)',
+  },
+  onbFaceCaptureSubmitBtn: {
+    en: 'Capture & Submit Registration',
+    mr: 'चेहरा नोंदवा व अर्ज पाठवा',
+    kn: 'ಮುಖ ಸೆರೆಹಿಡಿದು ನೋಂದಣಿ ಸಲ್ಲಿಸಿ',
+  },
+  onbFaceFailFallback: {
+    en: 'Face enrollment failed. Please ensure your face is well-lit and retry.',
+    mr: 'चेहरा नोंदणी अयशस्वी झाली. कृपया पुरेशा उजेडात पुन्हा प्रयत्न करा.',
+    kn: 'ಮುಖ ನೋಂದಣಿ ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಉತ್ತಮ ಬೆಳಕಿನಲ್ಲಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  onbFaceResumeStatusMsg: {
+    en: '{count}/{total} samples saved. Tap Retry to resume.',
+    mr: '{count}/{total} नमुने जतन केले आहेत. पुढे जाण्यासाठी पुन्हा दाबा.',
+    kn: '{count}/{total} ಮಾದರಿಗಳನ್ನು ಉಳಿಸಲಾಗಿದೆ. ಮುಂದುವರಿಸಲು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  onbFaceCaptureFailShort: {
+    en: 'Face capture failed. Please retry.',
+    mr: 'चेहरा फोटो घेता आला नाही. पुन्हा प्रयत्न करा.',
+    kn: 'ಮುಖ ಸೆರೆಹಿಡಿಯಲು ವಿಫಲವಾಗಿದೆ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  onbFaceRegErrorAlertTitle: {
+    en: 'Registration Error',
+    mr: 'नोंदणी त्रुटी',
+    kn: 'ನೋಂದಣಿ ದೋಷ',
+  },
+
+  onbPendingNavTitle: { en: 'Registration Status', mr: 'नोंदणी स्थिती', kn: 'ನೋಂದಣಿ ಸ್ಥಿತಿ' },
+  onbPendingNavSub: {
+    en: 'Status & dairy verification',
+    mr: 'नोंदणी स्थिती व पडताळणी',
+    kn: 'ಸ್ಥಿತಿ ಮತ್ತು ಡೈರಿ ಪರಿಶೀಲನೆ',
+  },
+  onbPendingDefaultDairy: {
+    en: 'DDFarm Cooperative Society',
+    mr: 'DDFarm दुग्ध सहकारी संस्था',
+    kn: 'DDFarm ಸಹಕಾರಿ ಸಂಘ',
+  },
+  onbPendingDefaultFarmer: { en: 'Registered Farmer', mr: 'नोंदणीकृत शेतकरी', kn: 'ನೋಂದಾಯಿತ ರೈತ' },
+  onbPendingCodePending: { en: 'Pending Assignment', mr: 'प्रतीक्षेत', kn: 'ನಿಯೋಜನೆ ಬಾಕಿ' },
+  onbPendingApprovedBadge: { en: 'Registration Approved', mr: 'नोंदणी मंजूर झाली', kn: 'ನೋಂದಣಿ ಅನುಮೋದಿಸಲಾಗಿದೆ' },
+  onbPendingActivatedHeading: { en: 'Account Activated!', mr: 'खाते सक्रिय झाले!', kn: 'ಖಾತೆ ಸಕ್ರಿಯಗೊಂಡಿದೆ!' },
+  onbPendingActivatedDesc: {
+    en: 'Your producer registration has been verified and approved by {dairyName}. You can now begin delivering milk and track daily pour logs.',
+    mr: 'तुमची उत्पादक नोंदणी {dairyName} ने तपासून मंजूर केली आहे. आता तुम्ही दूध पुरवठा सुरू करू शकता आणि रोजच्या नोंदी पाहू शकता.',
+    kn: 'ನಿಮ್ಮ ಉತ್ಪಾದಕ ನೋಂದಣಿಯನ್ನು {dairyName} ಪರಿಶೀಲಿಸಿ ಅನುಮೋದಿಸಿದೆ. ಈಗ ನೀವು ಹಾಲು ಪೂರೈಕೆ ಪ್ರಾರಂಭಿಸಬಹುದು ಮತ್ತು ದೈನಂದಿನ ದಾಖಲೆಗಳನ್ನು ನೋಡಬಹುದು.',
+  },
+  onbPendingApplicantLabel: { en: 'Applicant Name', mr: 'अर्जदाराचे नाव', kn: 'ಅರ್ಜಿದಾರರ ಹೆಸರು' },
+  onbPendingCodeLabel: { en: 'Assigned Farmer Code', mr: 'नेमलेला शेतकरी कोड', kn: 'ನಿಯೋಜಿಸಿದ ರೈತ ಕೋಡ್' },
+  onbPendingEngineLabel: { en: 'Biometric Engine', mr: 'बायोमेट्रिक प्रणाली', kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಎಂಜಿನ್' },
+  onbPendingEngineVal: { en: 'YuNet + SFace Active', mr: 'YuNet + SFace सक्रिय', kn: 'YuNet + SFace ಸಕ್ರಿಯ' },
+  onbPendingStatusLabel: { en: 'Account Status', mr: 'खाते स्थिती', kn: 'ಖಾತೆ ಸ್ಥಿತಿ' },
+  onbPendingProceedDashBtn: { en: 'Proceed to Dashboard', mr: 'डॅशबोर्डवर जा', kn: 'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್‌ಗೆ ಹೋಗಿ' },
+  onbPendingRejectedBadge: { en: 'Registration Rejected', mr: 'नोंदणी नाकारली', kn: 'ನೋಂದಣಿ ತಿರಸ್ಕರಿಸಲಾಗಿದೆ' },
+  onbPendingRejectedHeading: { en: 'Application Review Failed', mr: 'अर्ज नामंजूर झाला', kn: 'ಅರ್ಜಿ ಪರಿಶೀಲನೆ ವಿಫಲವಾಗಿದೆ' },
+  onbPendingRejectedDesc: {
+    en: 'Your registration was reviewed by {dairyName} and could not be approved at this time.',
+    mr: 'तुमचा नोंदणी अर्ज {dairyName} कडून तपासला गेला आणि सध्या मंजूर होऊ शकला नाही.',
+    kn: 'ನಿಮ್ಮ ನೋಂದಣಿಯನ್ನು {dairyName} ಪರಿಶೀಲಿಸಿದೆ ಮತ್ತು ಈ ಸಮಯದಲ್ಲಿ ಅನುಮೋದಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.',
+  },
+  onbPendingReviewNoteLabel: { en: 'Dairy Admin Review Note:', mr: 'डेअरी व्यवस्थापकांची नोंद:', kn: 'ಡೈರಿ ನಿರ್ವಾಹಕರ ಟಿಪ್ಪಣಿ:' },
+  onbPendingRejectionFallback: {
+    en: 'Identity uniqueness or village boundaries could not be verified by dairy administrator.',
+    mr: 'ओळख किंवा गावाची माहिती डेअरी व्यवस्थापकांकडून पडताळता आली नाही.',
+    kn: 'ಗುರುತು ಅಥವಾ ಗ್ರಾಮದ ವಿವರಗಳನ್ನು ಡೈರಿ ನಿರ್ವಾಹಕರಿಂದ ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.',
+  },
+  onbPendingReapplyBtn: {
+    en: 'Edit & Re-submit Registration',
+    mr: 'माहिती दुरुस्त करून पुन्हा अर्ज करा',
+    kn: 'ತಿದ್ದುಪಡಿ ಮಾಡಿ ಮತ್ತೆ ನೋಂದಣಿ ಸಲ್ಲಿಸಿ',
+  },
+  onbPendingUnderReviewBadge: { en: 'Under Dairy Admin Review', mr: 'डेअरी तपासणी सुरू आहे', kn: 'ಡೈರಿ ಪರಿಶೀಲನೆಯಲ್ಲಿದೆ' },
+  onbPendingHeading: { en: 'Approval Pending', mr: 'मंजुरी प्रलंबित आहे', kn: 'ಅನುಮೋದನೆ ಬಾಕಿ ಇದೆ' },
+  onbPendingDesc: {
+    en: 'Your registration request has been submitted to {dairyName}. The dairy administrator will verify your details and activate your milk collection account.',
+    mr: 'तुमचा नोंदणी अर्ज {dairyName} कडे पाठवला आहे. डेअरी व्यवस्थापक तुमचा तपशील तपासून तुमचे दूध संकलन खाते सक्रिय करतील.',
+    kn: 'ನಿಮ್ಮ ನೋಂದಣಿ ವಿನಂತಿಯನ್ನು {dairyName} ಗೆ ಸಲ್ಲಿಸಲಾಗಿದೆ. ಡೈರಿ ನಿರ್ವಾಹಕರು ನಿಮ್ಮ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ ಖಾತೆಯನ್ನು ಸಕ್ರಿಯಗೊಳಿಸುತ್ತಾರೆ.',
+  },
+  onbPendingBioStatusLabel: { en: 'Biometric Status', mr: 'बायोमेट्रिक स्थिती', kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಸ್ಥಿತಿ' },
+  onbPendingBioStatusVal: {
+    en: 'Enrolled (128-D Vector)',
+    mr: 'नोंदणीकृत (128-D वेक्टर)',
+    kn: 'ನೋಂದಾಯಿತ (128-D ವೆಕ್ಟರ್)',
+  },
+  onbPendingRefLabel: { en: 'Application Reference', mr: 'अर्ज संदर्भ क्रमांक', kn: 'ಅರ್ಜಿ ಉಲ್ಲೇಖ ಸಂಖ್ಯೆ' },
+  onbPendingViewAllAccBtn: {
+    en: 'View All My Dairy Accounts',
+    mr: 'माझी सर्व डेअरी खाती पहा',
+    kn: 'ನನ್ನ ಎಲ್ಲಾ ಡೈರಿ ಖಾತೆಗಳನ್ನು ನೋಡಿ',
+  },
+  onbPendingStep1DoneTitle: {
+    en: 'Biometric Enrollment Completed',
+    mr: 'बायोमेट्रिक नोंदणी पूर्ण झाली',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ನೋಂದಣಿ ಪೂರ್ಣಗೊಂಡಿದೆ',
+  },
+  onbPendingStep1DoneSub: {
+    en: 'OpenCV YuNet detection & SFace INT8 128-D vector saved',
+    mr: 'OpenCV YuNet व SFace INT8 चेहरा तपशील जतन केले',
+    kn: 'OpenCV YuNet ಮತ್ತು SFace INT8 128-D ವೆಕ್ಟರ್ ಉಳಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStep2DoneTitle: {
+    en: 'Dairy Society Review Approved',
+    mr: 'डेअरी संस्थेची मंजुरी मिळाली',
+    kn: 'ಡೈರಿ ಸಂಘದ ಪರಿಶೀಲನೆ ಅನುಮೋದಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStep2DoneSub: {
+    en: 'Verified by {dairyName} administrative desk',
+    mr: '{dairyName} प्रशासन विभागाकडून पडताळलेले',
+    kn: '{dairyName} ಆಡಳಿತ ವಿಭಾಗದಿಂದ ಪರಿಶೀಲಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStep3DoneTitle: {
+    en: 'Milk Collection Card Activated',
+    mr: 'दूध संकलन कार्ड सक्रिय झाले',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ ಕಾರ್ಡ್ ಸಕ್ರಿಯಗೊಂಡಿದೆ',
+  },
+  onbPendingStep3DoneSub: {
+    en: 'Farmer code assigned and ready for daily milk intake',
+    mr: 'शेतकरी कोड मिळाला असून दैनंदिन दूध पुरवठ्यासाठी सज्ज आहे',
+    kn: 'ರೈತ ಕೋಡ್ ನಿಯೋಜಿಸಲಾಗಿದ್ದು ದೈನಂದಿನ ಹಾಲು ಪೂರೈಕೆಗೆ ಸಿದ್ಧವಾಗಿದೆ',
+  },
+  onbPendingStep1SubTitle: {
+    en: 'Biometric Enrollment Submitted',
+    mr: 'बायोमेट्रिक नोंदणी सादर केली',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ನೋಂದಣಿ ಸಲ್ಲಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStep2RejTitle: {
+    en: 'Society Review Not Approved',
+    mr: 'संस्थेने अर्ज मंजूर केला नाही',
+    kn: 'ಸಂಘದ ಪರಿಶೀಲನೆ ಅನುಮೋದಿತವಾಗಿಲ್ಲ',
+  },
+  onbPendingStep3RejTitle: { en: 'Account Inactive', mr: 'खाते निष्क्रिय आहे', kn: 'ಖಾತೆ ನಿಷ್ಕ್ರಿಯವಾಗಿದೆ' },
+  onbPendingStep3RejSub: {
+    en: 'Please correct details and re-apply for registration',
+    mr: 'कृपया तपशील दुरुस्त करा व पुन्हा नोंदणी करा',
+    kn: 'ದಯವಿಟ್ಟು ವಿವರಗಳನ್ನು ಸರಿಪಡಿಸಿ ಮತ್ತೆ ನೋಂದಣಿಗೆ ಅರ್ಜಿ ಸಲ್ಲಿಸಿ',
+  },
+  onbPendingStep1WaitSub: {
+    en: '128-D vector encrypted and submitted with consent',
+    mr: 'संमतीसह सुरक्षित बायोमेट्रिक माहिती पाठवली आहे',
+    kn: 'ಒಪ್ಪಿಗೆಯೊಂದಿಗೆ 128-D ವೆಕ್ಟರ್ ಸುರಕ್ಷಿತವಾಗಿ ಸಲ್ಲಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStep2WaitTitle: {
+    en: 'Dairy Admin Verification in Progress',
+    mr: 'डेअरी व्यवस्थापक तपासणी सुरू आहे',
+    kn: 'ಡೈರಿ ನಿರ್ವಾಹಕರ ಪರಿಶೀಲನೆ ಪ್ರಗತಿಯಲ್ಲಿದೆ',
+  },
+  onbPendingStep2WaitSub: {
+    en: 'Currently being reviewed by {dairyName}',
+    mr: 'सध्या {dairyName} कडून तपासणी सुरू आहे',
+    kn: 'ಪ್ರಸ್ತುತ {dairyName} ಪರಿಶೀಲಿಸುತ್ತಿದೆ',
+  },
+  onbPendingStep3WaitTitle: {
+    en: 'Producer Account Activation',
+    mr: 'उत्पादक खाते सक्रिय होईल',
+    kn: 'ಉತ್ಪಾದಕ ಖಾತೆ ಸಕ್ರಿಯಗೊಳಿಸುವಿಕೆ',
+  },
+  onbPendingStep3WaitSub: {
+    en: 'Contactless milk pouring will be activated upon approval',
+    mr: 'मंजुरीनंतर विना-स्पर्श दूध संकलन लगेच सुरू होईल',
+    kn: 'ಅನುಮೋದನೆಯ ನಂತರ ಸಂಪರ್ಕರಹಿತ ಹಾಲು ಪೂರೈಕೆ ಸಕ್ರಿಯಗೊಳ್ಳುತ್ತದೆ',
+  },
+
+  // Onboarding Flow
+  onbDiscoveryTitle: {
+    en: 'Find Your Dairy',
+    mr: 'तुमची डेअरी शोधा',
+    kn: 'ನಿಮ್ಮ ಡೈರಿಯನ್ನು ಹುಡುಕಿ',
+  },
+  onbDiscoverySub: {
+    en: 'Search cooperatives nearby by name, code, or taluka to register.',
+    mr: 'नोंदणी करण्यासाठी जवळची डेअरी नाव, कोड किंवा तालुक्यानुसार शोधा.',
+    kn: 'ನೋಂದಾಯಿಸಲು ಹೆಸರು, ಕೋಡ್ ಅಥವಾ ತಾಲ್ಲೂಕಿನ ಮೂಲಕ ಹತ್ತಿರದ ಡೈರಿ ಹುಡುಕಿ.',
+  },
+  onbDiscoverySearchPlaceholder: {
+    en: 'Search dairy name, code or taluka...',
+    mr: 'डेअरीचे नाव, कोड किंवा तालुका शोधा...',
+    kn: 'ಡೈರಿ ಹೆಸರು, ಕೋಡ್ ಅಥವಾ ತಾಲ್ಲೂಕು ಹುಡುಕಿ...',
+  },
+  onbDiscoveryPresetsHeading: {
+    en: 'Quick District Filter',
+    mr: 'जिल्हा निवडा',
+    kn: 'ಜಿಲ್ಲೆ ಆಯ್ಕೆ',
+  },
+  onbDiscoveryUseGpsBtn: {
+    en: 'Use GPS Location',
+    mr: 'GPS लोकेशन वापरा',
+    kn: 'GPS ಸ್ಥಳ ಬಳಸಿ',
+  },
+  onbDiscoveryLocating: {
+    en: 'Detecting GPS location...',
+    mr: 'लोकेशन शोधत आहे...',
+    kn: 'GPS ಸ್ಥಳವನ್ನು ಪತ್ತೆ ಮಾಡಲಾಗುತ್ತಿದೆ...',
+  },
+  onbDiscoveryFoundHeading: {
+    en: 'Available Dairies ({count})',
+    mr: 'उपलब्ध डेअऱ्या ({count})',
+    kn: 'ಲಭ್ಯವಿರುವ ಡೈರಿಗಳು ({count})',
+  },
+  onbDiscoveryJoinBtn: {
+    en: 'Join This Dairy',
+    mr: 'या डेअरीत सामील व्हा',
+    kn: 'ಈ ಡೈರಿಗೆ ಸೇರಿ',
+  },
+  onbDiscoveryVerifiedLabel: {
+    en: 'Verified Cooperative',
+    mr: 'पडताळलेली डेअरी',
+    kn: 'ಪರಿಶೀಲಿತ ಸಹಕಾರಿ ಡೈರಿ',
+  },
+  onbDiscoveryFarmersMetric: {
+    en: '{count} Farmers',
+    mr: '{count} शेतकरी',
+    kn: '{count} ರೈತರು',
+  },
+  onbDiscoveryCentersMetric: {
+    en: '{count} Centers',
+    mr: '{count} केंद्रे',
+    kn: '{count} ಕೇಂದ್ರಗಳು',
+  },
+  onbDiscoveryEmptyTitle: {
+    en: 'No Dairies Matched',
+    mr: 'जुळणारी डेअरी आढळली नाही',
+    kn: 'ಯಾವುದೇ ಡೈರಿ ಕಂಡುಬಂದಿಲ್ಲ',
+  },
+  onbDiscoveryEmptySub: {
+    en: 'Try clearing the search query or select All Nearby to browse all cooperatives.',
+    mr: 'शोध शब्द बदलून पहा किंवा सर्व डेअऱ्या पाहण्यासाठी फिल्टर साफ करा.',
+    kn: 'ಹುಡುಕಾಟವನ್ನು ತೆರವುಗೊಳಿಸಿ ಅಥವಾ ಎಲ್ಲಾ ಡೈರಿಗಳನ್ನು ನೋಡಲು ಫಿಲ್ಟರ್ ಬದಲಾಯಿಸಿ.',
+  },
+  onbAreaAllNearby: { en: 'All Nearby', mr: 'जवळपासच्या सर्व', kn: 'ಹತ್ತಿರದ ಎಲ್ಲಾ' },
+  onbAreaPune: { en: 'Pune', mr: 'पुणे', kn: 'ಪುಣೆ' },
+  onbAreaKolhapur: { en: 'Kolhapur', mr: 'कोल्हापूर', kn: 'ಕೊಲ್ಲಾಪುರ' },
+  onbAreaSatara: { en: 'Satara', mr: 'सातारा', kn: 'ಸಾತಾರಾ' },
+  onbAreaSangli: { en: 'Sangli', mr: 'सांगली', kn: 'ಸಾಂಗ್ಲಿ' },
+  onbAreaNashik: { en: 'Nashik', mr: 'नाशिक', kn: 'ನಾಸಿಕ್' },
+  onbAreaAhmednagar: { en: 'Ahilyanagar', mr: 'अहिल्यानगर', kn: 'ಅಹಲ್ಯಾನಗರ' },
+  onbAreaBelagavi: { en: 'Belagavi', mr: 'बेळगाव', kn: 'ಬೆಳಗಾವಿ' },
+
+  onbRegHeaderTitle: {
+    en: 'Farmer Registration',
+    mr: 'शेतकरी नोंदणी',
+    kn: 'ರೈತ ನೋಂದಣಿ',
+  },
+  onbRegStepIndicator: {
+    en: 'Step {step} of {total}',
+    mr: 'टप्पा {step} / {total}',
+    kn: 'ಹಂತ {step} / {total}',
+  },
+  onbRegSelectedDairyLabel: {
+    en: 'Selected Dairy',
+    mr: 'निवडलेली डेअरी',
+    kn: 'ಆಯ್ಕೆಮಾಡಿದ ಡೈರಿ',
+  },
+  onbRegFullNameLabel: {
+    en: 'Full Name (as per Bank / Aadhaar) *',
+    mr: 'संपूर्ण नाव (बँक / आधारनुसार) *',
+    kn: 'ಪೂರ್ಣ ಹೆಸರು (ಬ್ಯಾಂಕ್ / ಆಧಾರ್ ಪ್ರಕಾರ) *',
+  },
+  onbRegFullNamePlaceholder: {
+    en: 'e.g. Ramesh Tukaram Patil',
+    mr: 'उदा. रमेश तुकाराम पाटील',
+    kn: 'ಉದಾ. ರಮೇಶ್ ತುಕಾರಾಂ ಪಾಟೀಲ್',
+  },
+  onbRegVillageLabel: {
+    en: 'Village / Town *',
+    mr: 'गाव / शहर *',
+    kn: 'ಗ್ರಾಮ / ಊರು *',
+  },
+  onbRegVillagePlaceholder: {
+    en: 'e.g. Shirur',
+    mr: 'उदा. शिरूर',
+    kn: 'ಉದಾ. ಶಿರೂರು',
+  },
+  onbRegDailyMilkLabel: {
+    en: 'Approx. Daily Milk Supply (L/day)',
+    mr: 'दैनिक अंदाजे दूध पुरवठा (लिटर/दिवस)',
+    kn: 'ದೈನಂದಿನ ಅಂದಾಜು ಹಾಲು ಪೂರೈಕೆ (ಲೀ/ದಿನ)',
+  },
+  onbRegBankTitle: {
+    en: 'Optional Bank Payout Details',
+    mr: 'ऐच्छिक बँक खाते तपशील',
+    kn: 'ಐಚ್ಛಿಕ ಬ್ಯಾಂಕ್ ಖಾತೆ ವಿವರಗಳು',
+  },
+  onbRegBankAccLabel: {
+    en: 'Bank Account Number',
+    mr: 'बँक खाते क्रमांक',
+    kn: 'ಬ್ಯಾಂಕ್ ಖಾತೆ ಸಂಖ್ಯೆ',
+  },
+  onbRegIfscLabel: {
+    en: 'IFSC Code',
+    mr: 'IFSC कोड',
+    kn: 'IFSC ಕೋಡ್',
+  },
+  onbRegProceedFaceBtn: {
+    en: 'Continue to Face Enrollment',
+    mr: 'चेहरा नोंदणीकडे पुढे जा',
+    kn: 'ಮುಖ ನೋಂದಣಿಗೆ ಮುಂದುವರಿಯಿರಿ',
+  },
+  onbRegNameErr: {
+    en: 'Please enter your valid full name.',
+    mr: 'कृपया तुमचे योग्य संपूर्ण नाव टाका.',
+    kn: 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ಸರಿಯಾದ ಪೂರ್ಣ ಹೆಸರನ್ನು ನಮೂದಿಸಿ.',
+  },
+  onbRegVillageErr: {
+    en: 'Please enter your village or town name.',
+    mr: 'कृपया तुमच्या गावाचे किंवा शहराचे नाव टाका.',
+    kn: 'ದಯವಿಟ್ಟು ನಿಮ್ಮ ಗ್ರಾಮ ಅಥವಾ ಊರಿನ ಹೆಸರನ್ನು ನಮೂದಿಸಿ.',
+  },
+
+  onbFaceHeaderTitle: {
+    en: 'Biometric Face Enrollment',
+    mr: 'बायोमेट्रिक चेहरा नोंदणी',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಮುಖ ನೋಂದಣಿ',
+  },
+  onbFaceSubtitle: {
+    en: 'Look straight into good light to enroll your face for fast center verification.',
+    mr: 'केंद्रावर त्वरित ओळखीसाठी पुरेशा प्रकाशात कॅमेऱ्यासमोर सरळ पहा.',
+    kn: 'ಕೇಂದ್ರದಲ್ಲಿ ತ್ವರಿತ ಗುರುತಿಸುವಿಕೆಗಾಗಿ ಉತ್ತಮ ಬೆಳಕಿನಲ್ಲಿ ಕ್ಯಾಮೆರಾ ಕಡೆ ನೇರವಾಗಿ ನೋಡಿ.',
+  },
+  onbFaceCaptureBtn: {
+    en: 'Capture & Verify Face',
+    mr: 'फोटो काढा व तपासा',
+    kn: 'ಮುಖವನ್ನು ಸೆರೆಹಿಡಿದು ಪರಿಶೀಲಿಸಿ',
+  },
+  onbFaceCapturing: {
+    en: 'Analyzing facial landmarks...',
+    mr: 'चेहऱ्याची वैशिष्ट्ये तपासत आहे...',
+    kn: 'ಮುಖದ ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ವಿಶ್ಲೇಷಿಸಲಾಗುತ್ತಿದೆ...',
+  },
+  onbFaceRetakeBtn: {
+    en: 'Retake Photo',
+    mr: 'पुन्हा फोटो काढा',
+    kn: 'ಮತ್ತೆ ಫೋಟೋ ತೆಗೆಯಿರಿ',
+  },
+  onbFaceSubmitRegBtn: {
+    en: 'Complete Registration',
+    mr: 'नोंदणी पूर्ण करा',
+    kn: 'ನೋಂದಣಿ ಪೂರ್ಣಗೊಳಿಸಿ',
+  },
+  onbFacePermissionTitle: {
+    en: 'Camera Permission Needed',
+    mr: 'कॅमेरा परवानगी आवश्यक',
+    kn: 'ಕ್ಯಾಮೆರಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ',
+  },
+  onbFacePermissionDesc: {
+    en: 'DDFarm needs front-camera access strictly to generate your encrypted biometric template.',
+    mr: 'तुमची सुरक्षित बायोमेट्रिक ओळख तयार करण्यासाठी फ्रंट कॅमेऱ्याची परवानगी आवश्यक आहे.',
+    kn: 'ನಿಮ್ಮ ಸುರಕ್ಷಿತ ಬಯೋಮೆಟ್ರಿಕ್ ಗುರುತನ್ನು ರಚಿಸಲು ಮುಂಭಾಗದ ಕ್ಯಾಮೆರಾ ಅನುಮತಿ ಅಗತ್ಯವಿದೆ.',
+  },
+  onbFaceGrantPermBtn: {
+    en: 'Allow Camera Access',
+    mr: 'कॅमेरा परवानगी द्या',
+    kn: 'ಕ್ಯಾಮೆರಾ ಅನುಮತಿ ನೀಡಿ',
+  },
+  onbFaceWebNotice: {
+    en: 'Live camera hardware is unavailable on web preview; use Android or iOS for production biometric capture.',
+    mr: 'वेब प्रिव्ह्यूवर थेट कॅमेरा उपलब्ध नाही; प्रत्यक्ष नोंदणीसाठी Android किंवा iOS अ‍ॅप वापरा.',
+    kn: 'ವೆಬ್ ಪೂರ್ವವೀಕ್ಷಣೆಯಲ್ಲಿ ಲೈವ್ ಕ್ಯಾಮೆರಾ ಲಭ್ಯವಿಲ್ಲ; ನೈಜ ನೋಂದಣಿಗಾಗಿ Android ಅಥವಾ iOS ಬಳಸಿ.',
+  },
+  onbFaceQualityScoreLabel: {
+    en: 'Face Quality Score: {score}%',
+    mr: 'फोटो गुणवत्ता: {score}%',
+    kn: 'ಮುಖದ ಗುಣಮಟ್ಟ: {score}%',
+  },
+
+  onbPendingTitle: {
+    en: 'Application Under Review',
+    mr: 'अर्ज तपासणीखाली आहे',
+    kn: 'ಅರ್ಜಿ ಪರಿಶೀಲನೆಯಲ್ಲಿದೆ',
+  },
+  onbPendingSubtitle: {
+    en: 'Your dairy administrator is verifying your registration details and face enrollment.',
+    mr: 'तुमचे डेअरी प्रशासक तुमचा नोंदणी तपशील व चेहरा पडताळणी तपासत आहेत.',
+    kn: 'ನಿಮ್ಮ ಡೈರಿ ನಿರ್ವಾಹಕರು ನಿಮ್ಮ ನೋಂದಣಿ ವಿವರಗಳು ಮತ್ತು ಮುಖ ನೋಂದಣಿಯನ್ನು ಪರಿಶೀಲಿಸುತ್ತಿದ್ದಾರೆ.',
+  },
+  onbPendingRejectedTitle: {
+    en: 'Registration Returned',
+    mr: 'नोंदणी नाकारली / परत पाठवली',
+    kn: 'ನೋಂದಣಿ ತಿರಸ್ಕರಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStepSubmitted: {
+    en: 'Registration Submitted',
+    mr: 'नोंदणी सादर केली',
+    kn: 'ನೋಂದಣಿ ಸಲ್ಲಿಸಲಾಗಿದೆ',
+  },
+  onbPendingStepReview: {
+    en: 'Dairy Verification',
+    mr: 'डेअरी पडताळणी सुरू',
+    kn: 'ಡೈರಿ ಪರಿಶೀಲನೆ',
+  },
+  onbPendingStepActive: {
+    en: 'Portal Activated',
+    mr: 'पोर्टल सक्रिय होईल',
+    kn: 'ಪೋರ್ಟಲ್ ಸಕ್ರಿಯಗೊಳ್ಳಲಿದೆ',
+  },
+  onbPendingCheckNowBtn: {
+    en: 'Check Approval Status',
+    mr: 'मंजुरी स्थिती तपासा',
+    kn: 'ಅನುಮೋದನೆ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ',
+  },
+  onbPendingApplyAgainBtn: {
+    en: 'Submit New Registration',
+    mr: 'पुन्हा नोंदणी करा',
+    kn: 'ಹೊಸ ನೋಂದಣಿ ಸಲ್ಲಿಸಿ',
+  },
+  onbPendingHelpBtn: {
+    en: 'Contact Dairy Helpdesk',
+    mr: 'डेअरी मदत कक्षाशी संपर्क साधा',
+    kn: 'ಡೈರಿ ಸಹಾಯ ಕೇಂದ್ರವನ್ನು ಸಂಪರ್ಕಿಸಿ',
+  },
+
+  // Farmer Bottom Tabs & Home Dashboard
+  farmerTabHome: { en: 'Home', mr: 'मुख्यपृष्ठ', kn: 'ಮುಖಪುಟ' },
+  farmerTabCollection: { en: 'Milk', mr: 'संकलन', kn: 'ಹಾಲು' },
+  farmerTabKhata: { en: 'Khata', mr: 'खाते', kn: 'ಖಾತೆ' },
+  farmerTabBills: { en: 'Bills', mr: 'बिले', kn: 'ಬಿಲ್‌ಗಳು' },
+  farmerTabProfile: { en: 'Profile', mr: 'प्रोफाइल', kn: 'ಪ್ರೊಫೈಲ್' },
+
+  farmerHomeGreetingPrefix: { en: 'Namaste,', mr: 'नमस्कार,', kn: 'ನಮಸ್ಕಾರ,' },
+  farmerHomeSwitchBtn: { en: 'Switch ▾', mr: 'बदला ▾', kn: 'ಬದಲಾಯಿಸಿ ▾' },
+  farmerHomeLiveTag: { en: 'Live Sync', mr: 'थेट जोडलेले', kn: 'ಲೈವ್ ಸಂಪರ್ಕ' },
+  farmerHomeAutoSyncTag: { en: 'Auto Sync', mr: 'स्वयं संकलन', kn: 'ಸ್ವಯಂ ಸಂಪರ್ಕ' },
+  farmerHomeConnectingTag: { en: 'Connecting...', mr: 'जोडत आहे...', kn: 'ಸಂಪರ್ಕಿಸುತ್ತಿದೆ...' },
+  farmerHomeOfflineTag: { en: 'Cached Mode', mr: 'ऑफलाइन जतन', kn: 'ಆಫ್‌ಲೈನ್ ಮೋಡ್' },
+  farmerHomeTestFaceBtn: { en: 'Test Face', mr: 'चेहरा तपासा', kn: 'ಮುಖ ಪರೀಕ್ಷೆ' },
+  farmerHomeTodayCardTitle: {
+    en: "Today's Milk Delivery",
+    mr: 'आजचे दूध संकलन',
+    kn: 'ಇಂದಿನ ಹಾಲು ಪೂರೈಕೆ',
+  },
+  farmerHomeNoTodayTitle: {
+    en: 'No Milk Entry Recorded Today',
+    mr: 'आजची कोणतीही दूध नोंद नाही',
+    kn: 'ಇಂದು ಯಾವುದೇ ಹಾಲು ನಮೂದು ದಾಖಲಾಗಿಲ್ಲ',
+  },
+  farmerHomeNoTodaySub: {
+    en: 'Your next morning or evening pour will appear here as soon as the center submits it.',
+    mr: 'केंद्रावर दूध संकलन नोंद होताच सकाळ किंवा संध्याकाळचा तपशील येथे त्वरित दिसेल.',
+    kn: 'ಕೇಂದ್ರದಲ್ಲಿ ಹಾಲು ಸಂಗ್ರಹಣೆ ದಾಖಲಾದ ತಕ್ಷಣ ಬೆಳಗಿನ ಅಥವಾ ಸಂಜೆಯ ವಿವರಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.',
+  },
+  farmerHomeMorningLabel: { en: 'Morning', mr: 'सकाळ', kn: 'ಬೆಳಗ್ಗೆ' },
+  farmerHomeEveningLabel: { en: 'Evening', mr: 'संध्याकाळ', kn: 'ಸಂಜೆ' },
+  farmerHomeKhataCardTitle: {
+    en: 'Khata Ledger Balance',
+    mr: 'खाते शिल्लक (खतावणी)',
+    kn: 'ಖಾತೆ ಬಾಕಿ ಮೊತ್ತ',
+  },
+  farmerHomePayableToYou: {
+    en: 'Payable to You',
+    mr: 'तुमची येणे रक्कम',
+    kn: 'ನಿಮಗೆ ಬರಬೇಕಾದ ಮೊತ್ತ',
+  },
+  farmerHomeDueToDairy: {
+    en: 'Due to Dairy',
+    mr: 'डेअरीचे देणे',
+    kn: 'ಡೈರಿಗೆ ಪಾವತಿಸಬೇಕಾದ ಮೊತ್ತ',
+  },
+  farmerHomeMilkCreditsStat: { en: 'Milk Credits', mr: 'दूध जमा', kn: 'ಹಾಲು ಜಮಾ' },
+  farmerHomeFeedDebitsStat: { en: 'Feed Debits', mr: 'पशुखाद्य वजा', kn: 'ಮೇವು ಖರ್ಚು' },
+  farmerHomeOtherDebitsStat: { en: 'Other / Advances', mr: 'इतर / उचल', kn: 'ಇತರ / ಮುಂಗಡ' },
+  farmerHomeMonthTitle: {
+    en: '{monthYear} Summary',
+    mr: '{monthYear} सारांश',
+    kn: '{monthYear} ಸಾರಾಂಶ',
+  },
+  farmerHomeTotalMilkStat: { en: 'Total Milk', mr: 'एकूण दूध', kn: 'ಒಟ್ಟು ಹಾಲು' },
+  farmerHomeAvgQualityStat: { en: 'Avg FAT / SNF', mr: 'सरासरी FAT / SNF', kn: 'ಸರಾಸರಿ FAT / SNF' },
+  farmerHomeQuickAccessTitle: { en: 'Quick Actions', mr: 'त्वरित सेवा', kn: 'ತ್ವರಿತ ಸೇವೆಗಳು' },
+  farmerHomeActionMilkBook: { en: 'Milk Book', mr: 'दूध पासबुक', kn: 'ಹಾಲಿನ ಪುಸ್ತಕ' },
+  farmerHomeActionKhata: { en: 'Khata & Advances', mr: 'खाते व उचल', kn: 'ಖಾತೆ ಮತ್ತು ಮುಂಗಡ' },
+  farmerHomeActionBills: { en: 'Billing Cycles', mr: 'बिल पत्रके', kn: 'ಬಿಲ್ ವಿವರಗಳು' },
+  farmerHomeActionSupport: { en: 'Support & FAQ', mr: 'मदत केंद्र', kn: 'ಸಹಾಯ ಕೇಂದ್ರ' },
+  farmerHomeRatePerUnitLabel: { en: 'Rate', mr: 'दर', kn: 'ದರ' },
+  farmerHomeValueLabel: { en: 'Amount', mr: 'रक्कम', kn: 'ಮೊತ್ತ' },
+
+  // Farmer Milk Collection / Book
+  farmerColHeaderTitle: { en: 'Milk Collection', mr: 'दूध संकलन', kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ' },
+  farmerColHeaderSubtitle: {
+    en: 'Shift-wise daily receipts & monthly dairy book',
+    mr: 'वेळेनुसार दैनंदिन पावत्या आणि मासिक दूध पासबुक',
+    kn: 'ದೈನಂದಿನ ರಸೀದಿಗಳು ಮತ್ತು ಮಾಸಿಕ ಹಾಲಿನ ಪುಸ್ತಕ',
+  },
+  farmerColDateAll: { en: 'All Dates', mr: 'सर्व तारखा', kn: 'ಎಲ್ಲಾ ದಿನಾಂಕಗಳು' },
+  farmerColDate7d: { en: 'Last 7 Days', mr: 'मागील ७ दिवस', kn: 'ಕಳೆದ 7 ದಿನಗಳು' },
+  farmerColDate30d: { en: 'Last 30 Days', mr: 'मागील ३० दिवस', kn: 'ಕಳೆದ 30 ದಿನಗಳು' },
+  farmerColDateCustom: { en: 'Custom', mr: 'निवडलेल्या तारखा', kn: 'ಕಸ್ಟಮ್ ದಿನಾಂಕ' },
+  farmerColModeList: { en: 'Entry List', mr: 'यादी', kn: 'ಪಟ್ಟಿ' },
+  farmerColModeBook: { en: 'Dairy Book', mr: 'पासबुक', kn: 'ಹಾಲಿನ ಪುಸ್ತಕ' },
+  farmerColExportPdfBtn: { en: 'PDF / Print', mr: 'PDF / प्रिंट', kn: 'PDF / ಪ್ರಿಂಟ್' },
+  farmerColDailyTotalLabel: { en: 'Daily Total:', mr: 'दैनिक एकूण:', kn: 'ದೈನಂದಿನ ಒಟ್ಟು:' },
+  farmerColNoEntriesTitle: {
+    en: 'No Collection Records Found',
+    mr: 'कोणत्याही दूध नोंदी आढळल्या नाहीत',
+    kn: 'ಯಾವುದೇ ಹಾಲು ಸಂಗ್ರಹಣೆ ದಾಖಲೆಗಳಿಲ್ಲ',
+  },
+  farmerColNoEntriesSub: {
+    en: 'Try changing the shift, animal, or date range filter above.',
+    mr: 'कृपया वरील शिफ्ट, जनावर किंवा तारखेचा फिल्टर बदलून पहा.',
+    kn: 'ದಯವಿಟ್ಟು ಮೇಲಿನ ಶಿಫ್ಟ್, ಪಶು ಅಥವಾ ದಿನಾಂಕದ ಫಿಲ್ಟರ್ ಬದಲಾಯಿಸಿ.',
+  },
+  farmerColReceiptModalTitle: {
+    en: 'Collection Receipt',
+    mr: 'दूध संकलन पावती',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ ರಸೀದಿ',
+  },
+  farmerColReceiptNumber: { en: 'Receipt No.', mr: 'पावती क्र.', kn: 'ರಸೀದಿ ಸಂಖ್ಯೆ' },
+  farmerColReceiptCenter: { en: 'Collection Center', mr: 'संकलन केंद्र', kn: 'ಸಂಗ್ರಹಣಾ ಕೇಂದ್ರ' },
+  farmerColReceiptDateTime: { en: 'Date & Shift', mr: 'तारीख व वेळ', kn: 'ದಿನಾಂಕ ಮತ್ತು ಶಿಫ್ಟ್' },
+  farmerColCustomDateModalTitle: {
+    en: 'Custom Date Range',
+    mr: 'विशिष्ट तारीख निवडा',
+    kn: 'ಕಸ್ಟಮ್ ದಿನಾಂಕ ಆಯ್ಕೆ',
+  },
+  farmerColStartDateLabel: {
+    en: 'Start Date (YYYY-MM-DD)',
+    mr: 'सुरुवातीची तारीख (YYYY-MM-DD)',
+    kn: 'ಪ್ರಾರಂಭ ದಿನಾಂಕ (YYYY-MM-DD)',
+  },
+  farmerColEndDateLabel: {
+    en: 'End Date (YYYY-MM-DD)',
+    mr: 'शेवटची तारीख (YYYY-MM-DD)',
+    kn: 'ಅಂತಿಮ ದಿನಾಂಕ (YYYY-MM-DD)',
+  },
+  farmerColApplyFilterBtn: { en: 'Apply Filter', mr: 'फिल्टर लावा', kn: 'ಫಿಲ್ಟರ್ ಅನ್ವಯಿಸಿ' },
+  farmerColQuantityCol: { en: 'Quantity', mr: 'प्रमाण', kn: 'ಪ್ರಮಾಣ' },
+  farmerColFatSnfCol: { en: 'FAT / SNF', mr: 'FAT / SNF', kn: 'FAT / SNF' },
+
+  // Farmer Ledger Extras
+  farmerLedgerCurrentBal: { en: 'Current Balance', mr: 'सध्याची शिल्लक', kn: 'ಪ್ರಸ್ತುತ ಬಾಕಿ' },
+  farmerLedgerTotalCredits: { en: 'Total Credits', mr: 'एकूण जमा', kn: 'ಒಟ್ಟು ಜಮಾ' },
+  farmerLedgerFeedDebits: { en: 'Feed Debits', mr: 'पशुखाद्य वजा', kn: 'ಮೇವು ಖರ್ಚು' },
+  farmerLedgerAllLabel: { en: 'all', mr: 'एकूण', kn: 'ಒಟ್ಟು' },
+  farmerLedgerMilkCreditItem: {
+    en: 'Milk Intake Credit',
+    mr: 'दूध संकलन जमा',
+    kn: 'ಹಾಲು ಪೂರೈಕೆ ಜಮಾ',
+  },
+  farmerLedgerFeedDebitItem: {
+    en: 'Cattle Feed Debit',
+    mr: 'पशुखाद्य वजा',
+    kn: 'ಪಶು ಆಹಾರ ಖರ್ಚು',
+  },
+  farmerLedgerPaymentItem: {
+    en: 'Payout Settlement',
+    mr: 'बिल पेमेंट / देय',
+    kn: 'ಪಾವತಿ ವಿತರಣೆ',
+  },
+  farmerLedgerDeductionPaymentDesc: {
+    en: 'Deduction / Payment',
+    mr: 'कपात / पेमेंट',
+    kn: 'ಕಡಿತ / ಪಾವತಿ',
+  },
+  farmerLedgerRunningBalanceLabel: { en: 'Balance', mr: 'शिल्लक', kn: 'ಬಾಕಿ' },
+  farmerLedgerCategoryAll: { en: 'All', mr: 'सर्व', kn: 'ಎಲ್ಲಾ' },
+  farmerLedgerCategoryMilk: { en: 'Milk', mr: 'दूध', kn: 'ಹಾಲು' },
+  farmerLedgerCategoryFeed: { en: 'Feed', mr: 'पशुखाद्य', kn: 'ಮೇವು' },
+  farmerLedgerCategoryPayouts: { en: 'Payments', mr: 'पेमेंट', kn: 'ಪಾವತಿ' },
+  farmerLedgerOutstandingAdvTitle: {
+    en: 'Outstanding Advance Balance',
+    mr: 'एकूण थकीत उचल शिल्लक',
+    kn: 'ಬಾಕಿ ಇರುವ ಮುಂಗಡ ಮೊತ್ತ',
+  },
+  farmerLedgerPrincipalPrefix: { en: 'Principal:', mr: 'मूळ रक्कम:', kn: 'ಅಸಲು:' },
+  farmerLedgerRecoveredPrefix: { en: 'Recovered:', mr: 'वसुली:', kn: 'ವಸೂಲಾತಿ:' },
+  farmerLedgerInstallmentTag: { en: 'Installment Plan', mr: 'हप्ता योजना', kn: 'ಕಂತು ಯೋಜನೆ' },
+  farmerLedgerMonthlyRecoveryTag: { en: 'Monthly Recovery', mr: 'मासिक वसुली', kn: 'ಮಾಸಿಕ ವಸೂಲಾತಿ' },
+  farmerLedgerAdvanceReqTitle: {
+    en: 'Request Dairy Advance',
+    mr: 'नवीन उचल मागणी करा',
+    kn: 'ಡೈರಿ ಮುಂಗಡ ವಿನಂತಿಸಿ',
+  },
+  farmerLedgerAdvanceAmtLabel: {
+    en: 'Requested Amount (₹)',
+    mr: 'मागणी केलेली रक्कम (₹)',
+    kn: 'ವಿನಂತಿಸಿದ ಮೊತ್ತ (₹)',
+  },
+  farmerLedgerAdvanceReasonLabel: {
+    en: 'Purpose / Reason',
+    mr: 'उद्देश / कारण',
+    kn: 'ಉದ್ದೇಶ / ಕಾರಣ',
+  },
+  farmerLedgerAdvanceReasonPlaceholder: {
+    en: 'e.g. Cattle feed or farm expense',
+    mr: 'उदा. पशुखाद्य किंवा शेती खर्च',
+    kn: 'ಉದಾ. ಪಶು ಆಹಾರ ಅಥವಾ ಕೃಷಿ ವೆಚ್ಚ',
+  },
+  farmerLedgerAdvanceSubmitBtn: {
+    en: 'Submit Request',
+    mr: 'मागणी पाठवा',
+    kn: 'ವಿನಂತಿ ಸಲ್ಲಿಸಿ',
+  },
+  farmerLedgerAdvanceSuccessMsg: {
+    en: 'Advance request submitted to dairy administrator for approval.',
+    mr: 'उचल मागणी मंजुरीसाठी डेअरी व्यवस्थापकाकडे पाठवली आहे.',
+    kn: 'ಮುಂಗಡ ವಿನಂತಿಯನ್ನು ಅನುಮೋದನೆಗಾಗಿ ಡೈರಿ ನಿರ್ವಾಹಕರಿಗೆ ಸಲ್ಲಿಸಲಾಗಿದೆ.',
+  },
+  farmerLedgerBonusFixed: { en: 'Fixed', mr: 'निश्चित', kn: 'ನಿಗದಿತ' },
+  farmerLedgerBonusVolume: { en: 'Volume', mr: 'प्रमाण', kn: 'ಪ್ರಮಾಣ' },
+  farmerLedgerBonusQuality: { en: 'Quality', mr: 'गुणवत्ता', kn: 'ಗುಣಮಟ್ಟ' },
+  farmerLedgerBonusValuePct: { en: 'Value %', mr: 'रक्कम %', kn: 'ಮೌಲ್ಯ %' },
+  farmerLedgerBonusOverride: { en: 'Manual Override', mr: 'सुधारित', kn: 'ತಿದ್ದುಪಡಿ' },
+  farmerLedgerBonusDays: { en: '{count} days', mr: '{count} दिवस', kn: '{count} ದಿನಗಳು' },
+
+  // Farmer Bills Screen
+  farmerBillsTitle: { en: 'Billing Cycles', mr: 'दूध बिल पत्रके', kn: 'ಬಿಲ್ ಪತ್ರಗಳು' },
+  farmerBillsSubtitle: {
+    en: 'Settlements, deductions & payment status',
+    mr: 'हिशोब, वजावट आणि पेमेंटची सद्यस्थिती',
+    kn: 'ಪಾವತಿ ವಿವರಗಳು, ಕಡಿತಗಳು ಮತ್ತು ಸ್ಥಿತಿ',
+  },
+  farmerBillsTotalMilk: { en: 'Total Milk', mr: 'एकूण दूध', kn: 'ಒಟ್ಟು ಹಾಲು' },
+  farmerBillsGrossEarnings: { en: 'Gross Earnings', mr: 'एकूण दूध रक्कम', kn: 'ಒಟ್ಟು ಹಾಲಿನ ಆದಾಯ' },
+  farmerBillsDeductions: { en: 'Deductions', mr: 'एकूण वजावट', kn: 'ಒಟ್ಟು ಕಡಿತಗಳು' },
+  farmerBillsNetSummary: {
+    en: 'Net Payable (Paid {paid} • Due {due})',
+    mr: 'निव्वळ देय (दिलेले {paid} • बाकी {due})',
+    kn: 'ನಿವ್ವಳ ಪಾವತಿ (ಪಾವತಿ {paid} • ಬಾಕಿ {due})',
+  },
+  farmerBillsPaidOnPrefix: {
+    en: 'Paid on {date}',
+    mr: '{date} रोजी जमा',
+    kn: '{date} ರಂದು ಪಾವತಿ',
+  },
+  farmerBillsEmptyTitle: {
+    en: 'No Billing Cycles Yet',
+    mr: 'कोणतेही बिल अद्याप तयार नाही',
+    kn: 'ಇನ್ನೂ ಯಾವುದೇ ಬಿಲ್ ಸಿದ್ಧವಾಗಿಲ್ಲ',
+  },
+  farmerBillsEmptySub: {
+    en: 'Generated billing cycles and payout statements from your dairy will appear here.',
+    mr: 'डेअरीने तयार केलेली बिल पत्रके व देयक तपशील येथे दिसतील.',
+    kn: 'ನಿಮ್ಮ ಡೈರಿಯಿಂದ ರಚಿಸಲಾದ ಬಿಲ್ ಆವರ್ತಗಳು ಮತ್ತು ಪಾವತಿ ವಿವರಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ.',
+  },
+  farmerBillsModalTitle: {
+    en: 'Billing Statement',
+    mr: 'बिल तपशील पत्रक',
+    kn: 'ಬಿಲ್ ವಿವರ ಪತ್ರ',
+  },
+  farmerBillsInvoicePrefix: { en: 'Invoice #{number}', mr: 'पावती #{number}', kn: 'ಇನ್‌ವಾಯ್ಸ್ #{number}' },
+  farmerBillsCycleDuration: { en: 'Cycle Duration', mr: 'बिल कालावधी', kn: 'ಬಿಲ್ ಅವಧಿ' },
+  farmerBillsTotalSupplied: { en: 'Total Milk Supplied', mr: 'एकूण दूध पुरवठा', kn: 'ಒಟ್ಟು ಹಾಲು ಪೂರೈಕೆ' },
+  farmerBillsGrossValue: { en: 'Gross Milk Value', mr: 'एकूण दूध मूल्य', kn: 'ಒಟ್ಟು ಹಾಲಿನ ಮೌಲ್ಯ' },
+  farmerBillsFeedDed: { en: 'Cattle Feed Deductions', mr: 'पशुखाद्य वजावट', kn: 'ಪಶು ಆಹಾರ ಕಡಿತ' },
+  farmerBillsOtherDed: {
+    en: 'Other Deductions / Advances',
+    mr: 'इतर वजावट / उचल',
+    kn: 'ಇತರ ಕಡಿತಗಳು / ಮುಂಗಡ',
+  },
+  farmerBillsPaidToDate: {
+    en: 'Amount Paid to Date',
+    mr: 'आतापर्यंत दिलेली रक्कम',
+    kn: 'ಇಲ್ಲಿಯವರೆಗೆ ಪಾವತಿಸಿದ ಮೊತ್ತ',
+  },
+  farmerBillsRemainingDue: {
+    en: 'Remaining Payable Balance',
+    mr: 'शिल्लक देय रक्कम',
+    kn: 'ಉಳಿದ ಪಾವತಿಸಬೇಕಾದ ಮೊತ್ತ',
+  },
+  farmerBillsDateWiseHeading: {
+    en: 'Date-Wise Statement ({count} entries)',
+    mr: 'तारीखनिहाय तपशील ({count} नोंदी)',
+    kn: 'ದಿನಾಂಕವಾರು ವಿವರ ({count} ನಮೂದುಗಳು)',
+  },
+  farmerBillsSettlementHeading: {
+    en: 'Bank Settlement Details',
+    mr: 'बँक पेमेंट तपशील',
+    kn: 'ಬ್ಯಾಂಕ್ ಪಾವತಿ ವಿವರಗಳು',
+  },
+  farmerBillsSettledViaText: {
+    en: 'Paid via {mode} on {date}',
+    mr: '{date} रोजी {mode} द्वारे जमा',
+    kn: '{date} ರಂದು {mode} ಮೂಲಕ ಪಾವತಿಸಲಾಗಿದೆ',
+  },
+  farmerBillsDirectTransferFallback: {
+    en: 'Direct Bank Transfer',
+    mr: 'थेट बँक हस्तांतरण',
+    kn: 'ನೇರ ಬ್ಯಾಂಕ್ ವರ್ಗಾವಣೆ',
+  },
+
+  // Profile, Face Update, Diagnostics
+  farmerProfDefaultName: {
+    en: 'DDFarm Registered Producer',
+    mr: 'DDFarm नोंदणीकृत उत्पादक',
+    kn: 'DDFarm ನೋಂದಾಯಿತ ಉತ್ಪಾದಕ',
+  },
+  farmerProfVerifiedProducer: {
+    en: 'Verified Producer',
+    mr: 'पडताळलेले उत्पादक',
+    kn: 'ಪರಿಶೀಲಿತ ಉತ್ಪಾದಕರು',
+  },
+  farmerProfMemberIdLabel: { en: 'Member ID', mr: 'सभासद क्र.', kn: 'ಸದಸ್ಯ ID' },
+  farmerProfMembershipsTitle: {
+    en: 'Dairy Memberships',
+    mr: 'डेअरी सभासदत्वे',
+    kn: 'ಡೈರಿ ಸದಸ್ಯತ್ವಗಳು',
+  },
+  farmerProfSwitchAction: { en: 'Switch', mr: 'बदला', kn: 'ಬದಲಾಯಿಸಿ' },
+  farmerProfBankSectionTitle: {
+    en: 'Bank Beneficiary Details',
+    mr: 'बँक लाभार्थी तपशील',
+    kn: 'ಬ್ಯಾಂಕ್ ಖಾತೆ ವಿವರಗಳು',
+  },
+  farmerProfAccountNoLabel: { en: 'Account No.', mr: 'खाते क्र.', kn: 'ಖಾತೆ ಸಂಖ್ಯೆ' },
+  farmerProfNotLinked: { en: 'Not linked', mr: 'जोडलेले नाही', kn: 'ಲಿಂಕ್ ಆಗಿಲ್ಲ' },
+  farmerProfBiometricsSection: {
+    en: 'Biometrics & Devices',
+    mr: 'बायोमेट्रिक्स व उपकरणे',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ಸ್ ಮತ್ತು ಸಾಧನಗಳು',
+  },
+  farmerProfUpdateFaceItem: {
+    en: 'Update Face Recognition',
+    mr: 'चेहरा ओळख अद्ययावत करा',
+    kn: 'ಮುಖ ಗುರುತಿಸುವಿಕೆ ನವೀಕರಿಸಿ',
+  },
+  farmerProfDiagnosticsItem: {
+    en: 'Face AI Diagnostics',
+    mr: 'चेहरा AI तपासणी',
+    kn: 'ಮುಖ AI ರೋಗನಿರ್ಣಯ',
+  },
+  farmerProfDevicesItem: {
+    en: 'Personal Device Security',
+    mr: 'वैयक्तिक डिव्हाइस सुरक्षा',
+    kn: 'ವೈಯಕ್ತಿಕ ಸಾಧನ ಭದ್ರತೆ',
+  },
+  farmerProfAppSettingsTitle: {
+    en: 'Application Settings',
+    mr: 'अ‍ॅप सेटिंग्ज',
+    kn: 'ಅಪ್ಲಿಕೇಶನ್ ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
+  },
+  farmerProfLogoutBtn: {
+    en: 'Secure Logout',
+    mr: 'सुरक्षित लॉगआउट',
+    kn: 'ಸುರಕ್ಷಿತ ಲಾಗ್‌ಔಟ್',
+  },
+  farmerProfLogoutConfirmMsg: {
+    en: 'Are you sure you want to sign out of your DDFarm account?',
+    mr: 'तुम्हाला तुमच्या DDFarm खात्यातून लॉगआउट करायचे आहे का?',
+    kn: 'ನಿಮ್ಮ DDFarm ಖಾತೆಯಿಂದ ಸೈನ್ ಔಟ್ ಮಾಡಲು ಖಚಿತವಾಗಿದ್ದೀರಾ?',
+  },
+  farmerFaceUpdateHeader: {
+    en: 'Update Face Enrollment',
+    mr: 'चेहरा नोंदणी अद्ययावत करा',
+    kn: 'ಮುಖ ನೋಂದಣಿ ನವೀಕರಿಸಿ',
+  },
+  farmerFaceUpdateSub: {
+    en: 'Re-capture your face photo if lighting, appearance, or camera angle changed.',
+    mr: 'चेहऱ्यात बदल झाला असल्यास किंवा ओळख अडचण येत असल्यास नवीन फोटो काढा.',
+    kn: 'ಕೇಂದ್ರದಲ್ಲಿ ಗುರುತಿಸುವಿಕೆ ಸುಧಾರಿಸಲು ನಿಮ್ಮ ಹೊಸ ಮುಖದ ಫೋಟೋವನ್ನು ನವೀಕರಿಸಿ.',
+  },
+  farmerFaceDiagHeader: {
+    en: 'Face AI Diagnostics',
+    mr: 'चेहरा AI चाचणी व तपासणी',
+    kn: 'ಮುಖ AI ಪರೀಕ್ಷೆ ಮತ್ತು ವಿಶ್ಲೇಷಣೆ',
+  },
+  farmerFaceDiagCosineText: {
+    en: 'Cosine Similarity: {score}% (Threshold: {threshold}%)',
+    mr: 'साम्य गुण (Cosine Similarity): {score}% (मर्यादा: {threshold}%)',
+    kn: 'ಹೋಲಿಕೆ ಸ್ಕೋರ್ (Cosine Similarity): {score}% (ಮಿತಿ: {threshold}%)',
+  },
+
+  // Support Portal (Farmer + Staff)
+  supportStatusOpen: { en: 'Open', mr: 'सुरू', kn: 'ತೆರೆದಿದೆ' },
+  supportStatusWaitingCust: {
+    en: 'Waiting Customer',
+    mr: 'ग्राहकाची प्रतीक्षा',
+    kn: 'ಗ್ರಾಹಕರ ನಿರೀಕ್ಷೆ',
+  },
+  supportStatusEscalated: { en: 'Escalated', mr: 'वरिष्ठांकडे वर्ग', kn: 'ಮೇಲಧಿಕಾರಿಗೆ ವರ್ಗ' },
+  supportStatusResolved: { en: 'Resolved', mr: 'सोडवले', kn: 'ಪರಿಹರಿಸಲಾಗಿದೆ' },
+  supportStatusClosed: { en: 'Closed', mr: 'बंद', kn: 'ಮುಚ್ಚಲಾಗಿದೆ' },
+  supportSlaBreachedLabel: { en: 'SLA Breached', mr: 'वेळ मर्यादा ओलांडली', kn: 'SLA ಮೀರಿದೆ' },
+  supportAssignToMeBtn: { en: 'Assign to Me', mr: 'स्वतःकडे घ्या', kn: 'ನನಗೆ ನಿಯೋಜಿಸಿ' },
+  supportWaitCustomerBtn: { en: 'Wait Customer', mr: 'ग्राहकाची प्रतीक्षा', kn: 'ಗ್ರಾಹಕ ನಿರೀಕ್ಷೆ' },
+  supportResolveBtn: { en: 'Resolve', mr: 'सोडवले म्हणून चिन्हांकित करा', kn: 'ಪರಿಹರಿಸಿ' },
+  supportEscalateBtn: { en: 'Escalate Internal', mr: 'वरिष्ठांकडे पाठवा', kn: 'ಆಂತರಿಕವಾಗಿ ಮೇಲ್ದರ್ಜೆಗೆ' },
+  supportInternalNoteLabel: { en: 'Internal Staff Note', mr: 'अंतर्गत स्टाफ नोंद', kn: 'ಆಂತರಿಕ ಸಿಬ್ಬಂದಿ ಟಿಪ್ಪಣಿ' },
+  supportSendReplyBtn: { en: 'Send Reply', mr: 'उत्तर पाठवा', kn: 'ಉತ್ತರ ಕಳುಹಿಸಿ' },
+  supportReplyPlaceholder: { en: 'Type your response...', mr: 'तुमचे उत्तर येथे लिहा...', kn: 'ನಿಮ್ಮ ಉತ್ತರವನ್ನು ಇಲ್ಲಿ ಬರೆಯಿರಿ...' },
+  supportCreateSubjectLabel: { en: 'Subject', mr: 'विषय', kn: 'ವಿಷಯ' },
+  supportCreateDescLabel: { en: 'Description', mr: 'सविस्तर माहिती', kn: 'ವಿವರಣೆ' },
+  supportCreateSubmitBtn: { en: 'Submit Ticket', mr: 'तक्रार पाठवा', kn: 'ಟಿಕೆಟ್ ಸಲ್ಲಿಸಿ' },
+
+  // Shared Labels & Print Export
+  staffModuleDairyLabel: { en: 'Dairy', mr: 'डेअरी', kn: 'ಡೈರಿ' },
+  staffModuleRoleLabel: { en: 'Role', mr: 'पद', kn: 'ಪಾತ್ರ' },
+  staffModuleScopeLabel: { en: 'Scope', mr: 'कार्यक्षेत्र', kn: 'ವ್ಯಾಪ್ತಿ' },
+  staffPendingReviewBadge: { en: 'Pending Review', mr: 'तपासणी प्रलंबित', kn: 'ಪರಿಶೀಲನೆ ಬಾಕಿ' },
+  staffModFarmerFallback: { en: 'Farmer', mr: 'शेतकरी', kn: 'ರೈತ' },
+  staffModFeedItemFallback: { en: 'Feed', mr: 'पशुखाद्य', kn: 'ಮೇವು' },
+  staffModPayoutsSuffix: { en: 'payouts', mr: 'पेमेंट', kn: 'ಪಾವತಿಗಳು' },
+  milkExportTitle: {
+    en: 'DDFarm Milk Collection Passbook',
+    mr: 'DDFarm दूध संकलन पासबुक',
+    kn: 'DDFarm ಹಾಲು ಸಂಗ್ರಹಣೆ ಪಾಸ್‌ಬುಕ್',
+  },
+  milkExportPeriodPrefix: { en: 'Period:', mr: 'कालावधी:', kn: 'ಅವಧಿ:' },
+  milkExportFarmerPrefix: { en: 'Farmer:', mr: 'शेतकरी:', kn: 'ರೈತ:' },
+  milkExportTotalRowLabel: { en: 'TOTAL', mr: 'एकूण', kn: 'ಒಟ್ಟು' },
+  milkExportPdfSavedMsg: {
+    en: 'Passbook saved at: {uri}',
+    mr: 'पासबुक PDF जतन केले: {uri}',
+    kn: 'ಪಾಸ್‌ಬುಕ್ PDF ಇಲ್ಲಿ ಉಳಿಸಲಾಗಿದೆ: {uri}',
+  },
+  milkExportPdfFailedMsg: {
+    en: 'Could not generate Milk Passbook PDF. Please try again.',
+    mr: 'दूध पासबुक PDF तयार करता आली नाही. कृपया पुन्हा प्रयत्न करा.',
+    kn: 'ಹಾಲಿನ ಪಾಸ್‌ಬುಕ್ PDF ರಚಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.',
+  },
+  // === Phase 4.6 Farmer Home, Collection, Ledger, Bills, Support & Diagnostics Extensions ===
+  farmerHomeDefaultUser: { en: 'DDFarm Producer', mr: 'DDFarm उत्पादक', kn: 'DDFarm ಉತ್ಪಾದಕ' },
+  farmerHomeDefaultDairy: {
+    en: 'DDFarm Cooperative Society',
+    mr: 'DDFarm दुग्ध सहकारी संस्था',
+    kn: 'DDFarm ಸಹಕಾರಿ ಸಂಘ',
+  },
+  farmerHomeBioAlertTitle: {
+    en: 'Face Biometrics Not Enrolled',
+    mr: 'चेहरा नोंदणी अपूर्ण आहे',
+    kn: 'ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ಸ್ ನೋಂದಾಯಿಸಲಾಗಿಲ್ಲ',
+  },
+  farmerHomeBioAlertSub: {
+    en: 'Please enroll your face (5 quality-checked samples) to enable seamless, instant milk collection recognition at the center.',
+    mr: 'केंद्रावर जलद व बिनचूक दूध संकलन ओळखीसाठी कृपया तुमचा चेहरा (५ नमुने) नोंदवा.',
+    kn: 'ಕೇಂದ್ರದಲ್ಲಿ ತಕ್ಷಣದ ಹಾಲು ಸಂಗ್ರಹಣೆ ಗುರುತಿಸುವಿಕೆಗಾಗಿ ದಯವಿಟ್ಟು ನಿಮ್ಮ ಮುಖವನ್ನು (5 ಮಾದರಿಗಳು) ನೋಂದಾಯಿಸಿ.',
+  },
+  farmerHomeEnrollFaceCta: {
+    en: 'Enroll Face Biometrics Now (5 Samples) →',
+    mr: 'आताच चेहरा नोंदणी पूर्ण करा (५ नमुने) →',
+    kn: 'ಈಗಲೇ ಮುಖ ಬಯೋಮೆಟ್ರಿಕ್ಸ್ ನೋಂದಾಯಿಸಿ (5 ಮಾದರಿಗಳು) →',
+  },
+  farmerHomeShiftBadgeFormat: {
+    en: '{shift} SHIFT',
+    mr: '{shift} शिफ्ट',
+    kn: '{shift} ಶಿಫ್ಟ್',
+  },
+  farmerHomeTodayShiftBadge: { en: 'TODAY SHIFT', mr: 'आजची पाळी', kn: 'ಇಂದಿನ ಶಿಫ್ಟ್' },
+  farmerHomeVolumeLabel: { en: 'Milk Volume', mr: 'दुधाचे प्रमाण', kn: 'ಹಾಲಿನ ಪ್ರಮಾಣ' },
+  farmerHomeTodayValueLabel: { en: "Today's Value", mr: 'आजचे मूल्य', kn: 'ಇಂದಿನ ಮೌಲ್ಯ' },
+  farmerHomeFatLabel: { en: 'FAT', mr: 'फॅट (FAT)', kn: 'ಫ್ಯಾಟ್ (FAT)' },
+  farmerHomeSnfLabel: { en: 'SNF', mr: 'एस.एन.एफ (SNF)', kn: 'ಎಸ್‌ಎನ್‌ಎಫ್ (SNF)' },
+  farmerHomeRateUpperLabel: { en: 'RATE', mr: 'दर', kn: 'ದರ' },
+  farmerHomeMonthlyPerfSuffix: {
+    en: '{monthYear} Performance',
+    mr: '{monthYear} कामगिरी',
+    kn: '{monthYear} ಕಾರ್ಯಕ್ಷಮತೆ',
+  },
+  farmerHomePoursBadge: { en: '{count} Pours', mr: '{count} नोंदी', kn: '{count} ಪೂರೈಕೆಗಳು' },
+  farmerHomeTotalVolLabel: { en: 'Total Volume', mr: 'एकूण दूध', kn: 'ಒಟ್ಟು ಪ್ರಮಾಣ' },
+  farmerHomeAvgFatSnfLabel: { en: 'Avg FAT / SNF', mr: 'सरासरी FAT / SNF', kn: 'ಸರಾಸರಿ FAT / SNF' },
+  farmerHomeCowVolLabel: { en: 'Cow Volume', mr: 'गाईचे दूध', kn: 'ಹಸುವಿನ ಹಾಲು' },
+  farmerHomeBuffaloVolLabel: { en: 'Buffalo Volume', mr: 'म्हशीचे दूध', kn: 'ಎಮ್ಮೆ ಹಾಲು' },
+  farmerHomeQuickHistory: { en: 'Shift History', mr: 'पाळी इतिहास', kn: 'ಶಿಫ್ಟ್ ಇತಿಹಾಸ' },
+  farmerHomeQuickStatements: { en: 'Statements', mr: 'बिले व पत्रके', kn: 'ಬಿಲ್ ವಿವರಗಳು' },
+  farmerHomeQuickSensor: { en: 'Face Sensor', mr: 'चेहरा तपासणी', kn: 'ಮುಖ ಸಂವೇದಕ' },
+
+  farmerColNoEntryShort: { en: 'No Entry', mr: 'नोंद नाही', kn: 'ನಮೂದು ಇಲ್ಲ' },
+  farmerColPourSingular: { en: 'Pour', mr: 'नोंद', kn: 'ಪೂರೈಕೆ' },
+  farmerColPourPlural: { en: 'Pours', mr: 'नोंदी', kn: 'ಪೂರೈಕೆಗಳು' },
+  farmerColPrintBtn: { en: 'Print', mr: 'प्रिंट', kn: 'ಪ್ರಿಂಟ್' },
+  farmerColExportPdfShort: { en: 'Export PDF', mr: 'PDF डाउनलोड', kn: 'PDF ಡೌನ್‌ಲೋಡ್' },
+  farmerColAllShiftsOption: { en: 'All Shifts', mr: 'सर्व पाळ्या', kn: 'ಎಲ್ಲಾ ಶಿಫ್ಟ್‌ಗಳು' },
+  farmerColAllMilkOption: { en: 'All Milk', mr: 'सर्व प्रकार', kn: 'ಎಲ್ಲಾ ಹಾಲು' },
+  farmerColRangeSummaryLabel: { en: 'All Recorded Dates', mr: 'सर्व नोंदवलेल्या तारखा', kn: 'ಎಲ್ಲಾ ದಾಖಲಾದ ದಿನಾಂಕಗಳು' },
+  farmerColPoursSummary: {
+    en: '{count} Pours (M:{morning} / E:{evening})',
+    mr: '{count} नोंदी (स:{morning} / सं:{evening})',
+    kn: '{count} ಪೂರೈಕೆ (ಬೆ:{morning} / ಸಂ:{evening})',
+  },
+  farmerColFilteredTotalLabel: { en: 'Filtered Total', mr: 'निवडलेल्या कालावधीची रक्कम', kn: 'ಫಿಲ್ಟರ್ ಒಟ್ಟು ಮೊತ್ತ' },
+  farmerColNoMatchListSub: {
+    en: 'No milk collection transactions match the selected filter.',
+    mr: 'निवडलेल्या फिल्टरनुसार कोणतेही दूध संकलन सापडले नाही.',
+    kn: 'ಆಯ್ಕೆಮಾಡಿದ ಫಿಲ್ಟರ್‌ಗೆ ಹೊಂದಿಕೆಯಾಗುವ ಯಾವುದೇ ಹಾಲು ಸಂಗ್ರಹಣೆ ಇಲ್ಲ.',
+  },
+  farmerColOfficerPrefix: { en: 'Officer:', mr: 'अधिकारी:', kn: 'ಅಧಿಕಾರಿ:' },
+  farmerColTotalAmtCol: { en: 'Total Amount', mr: 'एकूण रक्कम', kn: 'ಒಟ್ಟು ಮೊತ್ತ' },
+  farmerColInvalidDateTitle: { en: 'Invalid Date Format', mr: 'अयोग्य तारीख स्वरूप', kn: 'ಅಮಾನ್ಯ ದಿನಾಂಕ ಸ್ವರೂಪ' },
+  farmerColInvalidDateMsg: {
+    en: 'Please enter dates in YYYY-MM-DD format (e.g. 2026-12-04).',
+    mr: 'कृपया तारीख YYYY-MM-DD स्वरूपात टाका (उदा. 2026-12-04).',
+    kn: 'ದಯವಿಟ್ಟು ದಿನಾಂಕವನ್ನು YYYY-MM-DD ಸ್ವರೂಪದಲ್ಲಿ ನಮೂದಿಸಿ (ಉದಾ. 2026-12-04).',
+  },
+  farmerColInvalidRangeTitle: { en: 'Invalid Date Range', mr: 'अयोग्य तारीख कालावधी', kn: 'ಅಮಾನ್ಯ ದಿನಾಂಕ ಶ್ರೇಣಿ' },
+  farmerColInvalidRangeMsg: {
+    en: 'From date cannot be after To date.',
+    mr: 'सुरुवातीची तारीख शेवटच्या तारखेनंतरची असू शकत नाही.',
+    kn: 'ಪ್ರಾರಂಭ ದಿನಾಂಕವು ಅಂತಿಮ ದಿನಾಂಕಕ್ಕಿಂತ ನಂತರವಿರಲು ಸಾಧ್ಯವಿಲ್ಲ.',
+  },
+  farmerColPrintFailedTitle: { en: 'Print Failed', mr: 'प्रिंट अयशस्वी', kn: 'ಪ್ರಿಂಟ್ ವಿಫಲವಾಗಿದೆ' },
+  farmerColPdfFailedTitle: { en: 'PDF Export Failed', mr: 'PDF डाउनलोड अयशस्वी', kn: 'PDF ರಫ್ತು ವಿಫಲವಾಗಿದೆ' },
+  farmerColReceiptSubtitle: { en: 'Receipt #{num}', mr: 'पावती क्र. #{num}', kn: 'ರಸೀದಿ ಸಂಖ್ಯೆ #{num}' },
+  farmerColBioAuthBadge: {
+    en: 'Biometrically Authenticated',
+    mr: 'बायोमेट्रिक प्रमाणित',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ದೃಢೀಕರಿಸಲಾಗಿದೆ',
+  },
+  farmerColReceiptAnimal: { en: 'Animal Milk Category', mr: 'दुधाचा प्रकार', kn: 'ಹಾಲಿನ ವರ್ಗ' },
+  farmerColReceiptShift: { en: 'Collection Shift', mr: 'संकलन पाळी', kn: 'ಸಂಗ್ರಹಣೆ ಶಿಫ್ಟ್' },
+  farmerColReceiptNetQty: { en: 'Net Measured Quantity', mr: 'निव्वळ मोजलेले प्रमाण', kn: 'ನಿವ್ವಳ ಅಳತೆ ಪ್ರಮಾಣ' },
+  farmerColReceiptFatFull: { en: 'Fat Percentage (FAT)', mr: 'फॅट टक्केवारी (FAT)', kn: 'ಫ್ಯಾಟ್ ಶೇಕಡಾವಾರು (FAT)' },
+  farmerColReceiptSnfFull: { en: 'Solids-Not-Fat (SNF)', mr: 'एस.एन.एफ (SNF)', kn: 'ಎಸ್‌ಎನ್‌ಎಫ್ (SNF)' },
+  farmerColReceiptLactoFull: { en: 'Lactometer Degree', mr: 'लॅक्टोमीटर डिग्री', kn: 'ಲ್ಯಾಕ್ಟೋಮೀಟರ್ ಡಿಗ್ರಿ' },
+  farmerColReceiptOfficialRate: { en: 'Official Applied Rate', mr: 'अधिकृत दर', kn: 'ಅಧಿಕೃತ ದರ' },
+  farmerColReceiptGrossCredit: { en: 'Gross Shift Credit', mr: 'पाळीची एकूण रक्कम', kn: 'ಶಿಫ್ಟ್ ಒಟ್ಟು ಜಮಾ' },
+  farmerColReceiptCertifiedBy: {
+    en: 'Certified Collection Officer:',
+    mr: 'प्रमाणित संकलन अधिकारी:',
+    kn: 'ಪ್ರಮಾಣೀಕೃತ ಸಂಗ್ರಹಣಾ ಅಧಿಕಾರಿ:',
+  },
+
+  farmerLedgerNoEntriesTitle: { en: 'No Ledger Entries', mr: 'खाते नोंद नाही', kn: 'ಯಾವುದೇ ಖಾತೆ ನಮೂದು ಇಲ್ಲ' },
+  farmerLedgerNoEntriesDesc: {
+    en: 'Your Khata ledger does not have any recorded transactions yet.',
+    mr: 'तुमच्या खात्यात अद्याप कोणताही व्यवहार नोंदवलेला नाही.',
+    kn: 'ನಿಮ್ಮ ಖಾತೆಯಲ್ಲಿ ಇನ್ನೂ ಯಾವುದೇ ವಹಿವಾಟು ದಾಖಲಾಗಿಲ್ಲ.',
+  },
+  farmerLedgerAuditNote: {
+    en: 'Official Dairy Khata: Double-entry audit trail certified by dairy administration.',
+    mr: 'अधिकृत दुग्ध खाते: डेअरी प्रशासनाद्वारे प्रमाणित दुहेरी नोंद लेखातपासणी प्रणाली.',
+    kn: 'ಅಧಿಕೃತ ಡೈರಿ ಖಾತೆ: ಡೈರಿ ಆಡಳಿತದಿಂದ ಪ್ರಮಾಣೀಕೃತ ಡಬಲ್-ಎಂಟ್ರಿ ಆಡಿಟ್ ವಿವರ.',
+  },
+  farmerLedgerFeedReturnCredit: { en: 'Feed Return / Repayment', mr: 'पशुखाद्य परत / जमा', kn: 'ಮೇವು ವಾಪಸು / ಮರುಪಾವತಿ' },
+  farmerLedgerDairyMilkDebit: { en: 'Dairy Milk Purchase', mr: 'डेअरी दूध खरेदी', kn: 'ಡೈರಿ ಹಾಲು ಖರೀದಿ' },
+  farmerLedgerAdvanceDebitItem: { en: 'Advance Debit', mr: 'उचल वजा', kn: 'ಮುಂಗಡ ಖರ್ಚು' },
+  farmerLedgerCreditItem: { en: 'Ledger Credit', mr: 'खाते जमा', kn: 'ಖಾತೆ ಜಮಾ' },
+  farmerLedgerAdjustmentItem: { en: 'Ledger Adjustment', mr: 'खाते समायोजन', kn: 'ಖಾತೆ ಹೊಂದಾಣಿಕೆ' },
+  farmerLedgerOutstandingLabel: { en: 'Outstanding', mr: 'थकीत बाकी', kn: 'ಬಾಕಿ ಮೊತ್ತ' },
+  farmerLedgerRefPrefix: { en: 'Ref: #', mr: 'संदर्भ: #', kn: 'ಉಲ್ಲೇಖ: #' },
+  farmerLedgerDetailsBtn: { en: 'Details', mr: 'तपशील', kn: 'ವಿವರಗಳು' },
+  farmerLedgerBonusExplanationFallback: {
+    en: 'Computed on verified dairy milk receipts.',
+    mr: 'पडताळलेल्या दूध संकलन पावत्यांवरून गणना केलेले.',
+    kn: 'ಪರಿಶೀಲಿಸಿದ ಹಾಲು ಸಂಗ್ರಹಣೆ ರಸೀದಿಗಳ ಆಧಾರದ ಮೇಲೆ ಲೆಕ್ಕಹಾಕಲಾಗಿದೆ.',
+  },
+  farmerLedgerAdvanceSubtitle: {
+    en: 'Submitted to Dairy Supervisor/Admin for approval before disbursement',
+    mr: 'वितरणापूर्वी मंजुरीसाठी डेअरी पर्यवेक्षक / व्यवस्थापकांकडे पाठवले जाईल',
+    kn: 'ವಿತರಿಸುವ ಮೊದಲು ಅನುಮೋದನೆಗಾಗಿ ಡೈರಿ ಮೇಲ್ವಿಚಾರಕ/ನಿರ್ವಾಹಕರಿಗೆ ಸಲ್ಲಿಸಲಾಗುತ್ತದೆ',
+  },
+  farmerLedgerAdvanceAmtErr: {
+    en: 'Please enter a valid positive advance amount.',
+    mr: 'कृपया योग्य व वैध उचल रक्कम टाका.',
+    kn: 'ದಯವಿಟ್ಟು ಮಾನ್ಯವಾದ ಮುಂಗಡ ಮೊತ್ತವನ್ನು ನಮೂದಿಸಿ.',
+  },
+  farmerLedgerAdvanceReasonErr: {
+    en: 'Please provide a clear reason (at least 3 characters).',
+    mr: 'कृपया स्पष्ट कारण लिहा (किमान ३ अक्षरे).',
+    kn: 'ದಯವಿಟ್ಟು ಸ್ಪಷ್ಟವಾದ ಕಾರಣವನ್ನು ನೀಡಿ (ಕನಿಷ್ಠ 3 ಅಕ್ಷರಗಳು).',
+  },
+  farmerLedgerIdentityErr: {
+    en: 'Customer identity not loaded.',
+    mr: 'शेतकरी ओळख अद्याप लोड झाली नाही.',
+    kn: 'ಗ್ರಾಹಕರ ಗುರುತು ಲೋಡ್ ಆಗಿಲ್ಲ.',
+  },
+  farmerLedgerPdfDownloadBtn: { en: 'Download PDF', mr: 'PDF डाउनलोड', kn: 'PDF ಡೌನ್‌ಲೋಡ್' },
+  farmerLedgerBonusPdfFailed: {
+    en: 'Unable to export bonus statement PDF.',
+    mr: 'बोनस पत्रक PDF तयार करता आली नाही.',
+    kn: 'ಬೋನಸ್ ವಿವರ PDF ರಫ್ತು ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.',
+  },
+  farmerLedgerCowBuffBasis: {
+    en: '{total} ({cowLabel} {cow} / {buffLabel} {buff}) • {days} • {quality}',
+    mr: '{total} ({cowLabel} {cow} / {buffLabel} {buff}) • {days} • {quality}',
+    kn: '{total} ({cowLabel} {cow} / {buffLabel} {buff}) • {days} • {quality}',
+  },
+
+  farmerBillsBillNoPrefix: { en: 'Bill #{number}', mr: 'बिल क्र. #{number}', kn: 'ಬಿಲ್ #{number}' },
+  farmerBillsCloseBtn: { en: 'Close Statement', mr: 'पत्रक बंद करा', kn: 'ವಿವರ ಪತ್ರ ಮುಚ್ಚಿ' },
+  farmerBillsCycleDatesFmt: { en: '{start} to {end}', mr: '{start} ते {end}', kn: '{start} ರಿಂದ {end}' },
+  farmerBillsStatementLineMeta: {
+    en: '{cat} • {qty} • FAT {fat}% / SNF {snf}% @ {rate}',
+    mr: '{cat} • {qty} • फॅट {fat}% / एस.एन.एफ {snf}% @ {rate}',
+    kn: '{cat} • {qty} • ಫ್ಯಾಟ್ {fat}% / ಎಸ್‌ಎನ್‌ಎಫ್ {snf}% @ {rate}',
+  },
+
+  farmerProfAffiliatedDairyLabel: { en: 'Affiliated Dairy', mr: 'संलग्न डेअरी', kn: 'ಸಂಯೋಜಿತ ಡೈರಿ' },
+  farmerProfVillageLabel: { en: 'Village', mr: 'गाव', kn: 'ಗ್ರಾಮ' },
+  farmerProfSupplyAnimalsLabel: { en: 'Supply Animals', mr: 'जनावरे', kn: 'ಪಶು ಪ್ರಕಾರ' },
+  farmerProfBothAnimalsText: { en: 'Cow & Buffalo', mr: 'गाय व म्हैस', kn: 'ಹಸು ಮತ್ತು ಎಮ್ಮೆ' },
+  farmerProfRegisteredCountBadge: { en: '{count} Registered', mr: '{count} नोंदणीकृत', kn: '{count} ನೋಂದಾಯಿತ' },
+  farmerProfMembershipsDesc: {
+    en: 'Active: {dairyName}. Each dairy has an isolated passbook, ledger, and approval lifecycle.',
+    mr: 'सक्रिय: {dairyName}. प्रत्येक डेअरीचे पासबुक, खाते आणि मंजुरी प्रक्रिया स्वतंत्र असते.',
+    kn: 'ಸಕ್ರಿಯ: {dairyName}. ಪ್ರತಿಯೊಂದು ಡೈರಿಯು ಪ್ರತ್ಯೇಕ ಪಾಸ್‌ಬುಕ್, ಖಾತೆ ಮತ್ತು ಅನುಮೋದನೆ ಪ್ರಕ್ರಿಯೆಯನ್ನು ಹೊಂದಿರುತ್ತದೆ.',
+  },
+  farmerProfBioDesc: {
+    en: 'Your facial biometric template is enrolled and encrypted using OpenCV YuNet (Face Detection) and SFace INT8 (128-D Feature Extraction) for contactless collection.',
+    mr: 'विना-स्पर्श दूध संकलनासाठी तुमचा चेहरा बायोमेट्रिक डेटा OpenCV YuNet व SFace INT8 द्वारे सुरक्षितपणे नोंदवलेला आहे.',
+    kn: 'ಸಂಪರ್ಕರಹಿತ ಹಾಲು ಸಂಗ್ರಹಣೆಗಾಗಿ ನಿಮ್ಮ ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ಟೆಂಪ್ಲೇಟ್ ಅನ್ನು OpenCV YuNet ಮತ್ತು SFace INT8 ಬಳಸಿ ಎನ್‌ಕ್ರಿಪ್ಟ್ ಮಾಡಿ ನೋಂದಾಯಿಸಲಾಗಿದೆ.',
+  },
+  farmerProfDetailsSubmitted: { en: 'Details Submitted', mr: 'तपशील जमा', kn: 'ವಿವರ ಸಲ್ಲಿಸಲಾಗಿದೆ' },
+  farmerProfActionRequired: { en: 'Action Required', mr: 'तपशील अपूर्ण', kn: 'ಮಾಹಿತಿ ಅಗತ್ಯ' },
+  farmerProfBankSecurityNote: {
+    en: 'Payout disbursements are deposited directly to this registered bank account via double-entry subledger reconciliation.',
+    mr: 'सर्व बिल देयके या नोंदणीकृत बँक खात्यात स्वयंचलित हिशोब प्रणालीद्वारे थेट जमा केली जातात.',
+    kn: 'ಎಲ್ಲಾ ಬಿಲ್ ಪಾವತಿಗಳನ್ನು ಈ ನೋಂದಾಯಿತ ಬ್ಯಾಂಕ್ ಖಾತೆಗೆ ನೇರವಾಗಿ ಜಮಾ ಮಾಡಲಾಗುತ್ತದೆ.',
+  },
+  farmerProfTicketsCountBadge: { en: '{count} Tickets', mr: '{count} तक्रारी', kn: '{count} ಟಿಕೆಟ್‌ಗಳು' },
+  farmerProfSupportCardDesc: {
+    en: 'Raise billing, collection, advance, or KYC helpdesk tickets directly with your affiliated dairy office.',
+    mr: 'बिल, संकलन, उचल किंवा केवायसी विषयी तक्रारी थेट तुमच्या डेअरी कार्यालयाकडे नोंदवा.',
+    kn: 'ಬಿಲ್, ಸಂಗ್ರಹಣೆ, ಮುಂಗಡ ಅಥವಾ KYC ಕುರಿತು ದೂರುಗಳನ್ನು ನೇರವಾಗಿ ನಿಮ್ಮ ಡೈರಿ ಕಚೇರಿಗೆ ಸಲ್ಲಿಸಿ.',
+  },
+  farmerProfOpenFullHelpBtn: {
+    en: 'Open Full Help & Support Desk',
+    mr: 'संपूर्ण मदत व तक्रार केंद्र उघडा',
+    kn: 'ಸಂಪೂರ್ಣ ಸಹಾಯ ಮತ್ತು ಬೆಂಬಲ ಕೇಂದ್ರ ತೆರೆಯಿರಿ',
+  },
+  farmerProfAlertBadgeSingle: { en: '{count} Alert', mr: '{count} सूचना', kn: '{count} ಎಚ್ಚರಿಕೆ' },
+  farmerProfDevicesFraction: { en: '{count}/2 Devices', mr: '{count}/2 उपकरणे', kn: '{count}/2 ಸಾಧನಗಳು' },
+  farmerProfPlatformBuildLabel: { en: 'Platform Build', mr: 'अ‍ॅप आवृत्ती', kn: 'ಅಪ್ಲಿಕೇಶನ್ ಆವೃತ್ತಿ' },
+  farmerProfBioArchLabel: { en: 'Biometric Architecture', mr: 'बायोमेट्रिक प्रणाली', kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ವಿನ್ಯಾಸ' },
+  farmerProfSecurityDevicesNav: { en: 'Security & Devices', mr: 'सुरक्षा व उपकरणे', kn: 'ಭದ್ರತೆ ಮತ್ತು ಸಾಧನಗಳು' },
+  farmerProfNotProvided: { en: 'Not Provided', mr: 'दिलेले नाही', kn: 'ನೀಡಿಲ್ಲ' },
+  farmerProfNotRegistered: { en: 'Not Registered', mr: 'नोंदवलेले नाही', kn: 'ನೋಂದಾಯಿಸಲಾಗಿಲ್ಲ' },
+
+  farmerFaceUpdateSubHeader: {
+    en: 'Re-capture facial biometric template',
+    mr: 'बायोमेट्रिक फोटो अद्ययावत करा',
+    kn: 'ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ನವೀಕರಿಸಿ',
+  },
+  farmerFaceVersionTitle: { en: 'Active Biometric Profile', mr: 'सक्रिय बायोमेट्रिक प्रोफाइल', kn: 'ಸಕ್ರಿಯ ಬಯೋಮೆಟ್ರಿಕ್ ಪ್ರೊಫೈಲ್' },
+  farmerFaceVersionDesc: {
+    en: 'DDFarm maintains an encrypted biometric audit trail. Capturing an updated photo generates an active version template while previous templates are securely superseded.',
+    mr: 'DDFarm सुरक्षित बायोमेट्रिक नोंद ठेवते. नवीन फोटो घेतल्याने जुन्या नोंदीऐवजी नवीन सुरक्षित आवृत्ती तयार होते.',
+    kn: 'DDFarm ಸುರಕ್ಷಿತ ಬಯೋಮೆಟ್ರಿಕ್ ದಾಖಲೆಯನ್ನು ನಿರ್ವಹಿಸುತ್ತದೆ. ಹೊಸ ಫೋಟೋವನ್ನು ಸೆರೆಹಿಡಿಯುವುದರಿಂದ ಸುರಕ್ಷಿತವಾದ ಹೊಸ ಆವೃತ್ತಿ ಸಿದ್ಧವಾಗುತ್ತದೆ.',
+  },
+  farmerFaceCamSubUpdate: {
+    en: 'Enable camera to record updated face biometric enrollment.',
+    mr: 'नवीन बायोमेट्रिक चेहरा नोंदणीसाठी कॅमेरा चालू करा.',
+    kn: 'ನವೀಕರಿಸಿದ ಮುಖ ನೋಂದಣಿಯನ್ನು ದಾಖಲಿಸಲು ಕ್ಯಾಮೆರಾ ಸಕ್ರಿಯಗೊಳಿಸಿ.',
+  },
+  farmerFaceEnableCamBtn: { en: 'Enable Camera', mr: 'कॅमेरा चालू करा', kn: 'ಕ್ಯಾಮೆರಾ ಆನ್ ಮಾಡಿ' },
+  farmerFaceUpdateSuccessTitle: { en: 'Biometric Template Updated!', mr: 'चेहरा नोंदणी अद्ययावत झाली!', kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಟೆಂಪ್ಲೇಟ್ ನವೀಕರಿಸಲಾಗಿದೆ!' },
+  farmerFaceUpdateSuccessDesc: {
+    en: 'Your facial vector has been encrypted and connected with your dairy society records.',
+    mr: 'तुमचा नवीन बायोमेट्रिक चेहरा सुरक्षितपणे डेअरी प्रणालीमध्ये जतन केला आहे.',
+    kn: 'ನಿಮ್ಮ ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ಡೇಟಾವನ್ನು ಎನ್‌ಕ್ರಿಪ್ಟ್ ಮಾಡಿ ನಿಮ್ಮ ಡೈರಿ ದಾಖಲೆಗಳಿಗೆ ಜೋಡಿಸಲಾಗಿದೆ.',
+  },
+  farmerFaceReturnProfBtn: { en: 'Return to Profile', mr: 'प्रोफाइलवर परत जा', kn: 'ಪ್ರೊಫೈಲ್‌ಗೆ ಹಿಂತಿರುಗಿ' },
+  farmerFaceResumeUpdateBtn: {
+    en: 'Resume Update ({count}/{total} Saved)',
+    mr: 'पुढे अद्ययावत करा ({count}/{total} जतन)',
+    kn: 'ನವೀಕರಣ ಮುಂದುವರಿಸಿ ({count}/{total} ಉಳಿಸಲಾಗಿದೆ)',
+  },
+  farmerFaceWaitEngineUpdateBtn: {
+    en: 'Capture & Update (Wait for Engine)',
+    mr: 'फोटो काढा व अद्ययावत करा (प्रणाली सुरू होत आहे)',
+    kn: 'ಸೆರೆಹಿಡಿದು ನವೀಕರಿಸಿ (ಎಂಜಿನ್‌ಗಾಗಿ ಕಾಯಿರಿ)',
+  },
+  farmerFaceCaptureUpdateBtn: {
+    en: 'Capture & Update Template',
+    mr: 'नवीन चेहरा नोंदवा व जतन करा',
+    kn: 'ಸೆರೆಹಿಡಿದು ಟೆಂಪ್ಲೇಟ್ ನವೀಕರಿಸಿ',
+  },
+  farmerFaceUpdateAlertTitle: { en: 'Update Failed', mr: 'अद्ययावत अयशस्वी', kn: 'ನವೀಕರಣ ವಿಫಲವಾಗಿದೆ' },
+
+  farmerDiagNavTitle: { en: 'Test My Face', mr: 'माझा चेहरा तपासा', kn: 'ನನ್ನ ಮುಖ ಪರೀಕ್ಷಿಸಿ' },
+  farmerDiagNavSub: {
+    en: 'Biometric sensor & model diagnostics',
+    mr: 'बायोमेट्रिक सेन्सर व मॉडेल चाचणी',
+    kn: 'ಬಯೋಮೆಟ್ರಿಕ್ ಸೆನ್ಸರ್ ಮತ್ತು ಮಾದರಿ ಪರೀಕ್ಷೆ',
+  },
+  farmerDiagDisclaimerTitle: {
+    en: 'Diagnostics & Verification Mode',
+    mr: 'तपासणी आणि पडताळणी मोड',
+    kn: 'ರೋಗನಿರ್ಣಯ ಮತ್ತು ಪರಿಶೀಲನೆ ಮೋಡ್',
+  },
+  farmerDiagDisclaimerText: {
+    en: 'This test verifies live front-camera sensor telemetry, OpenCV YuNet face detection, and SFace INT8 embedding extraction against your enrolled profile template.',
+    mr: 'ही चाचणी फ्रंट कॅमेरा सेन्सर, OpenCV YuNet चेहरा ओळख आणि तुमचा नोंदणीकृत चेहरा जुळतो का हे तपासते.',
+    kn: 'ಈ ಪರೀಕ್ಷೆಯು ನಿಮ್ಮ ನೋಂದಾಯಿತ ಮುಖದ ವಿರುದ್ಧ ಲೈವ್ ಫ್ರಂಟ್-ಕ್ಯಾಮೆರಾ, OpenCV YuNet ಪತ್ತೆ ಮತ್ತು SFace INT8 ಹೊಂದಾಣಿಕೆಯನ್ನು ಪರಿಶೀಲಿಸುತ್ತದೆ.',
+  },
+  farmerDiagCamReqDesc: {
+    en: 'Allow camera access to test face sensor and real-time inference.',
+    mr: 'चेहरा सेन्सर आणि थेट तपासणीसाठी कॅमेरा परवानगी द्या.',
+    kn: 'ಮುಖ ಸಂವೇದಕ ಮತ್ತು ನೈಜ-ಸಮಯದ ಪರೀಕ್ಷೆಗಾಗಿ ಕ್ಯಾಮೆರಾ ಪ್ರವೇಶವನ್ನು ಅನುಮತಿಸಿ.',
+  },
+  farmerDiagTelemetryTitle: { en: 'Diagnostic Telemetry', mr: 'तपासणी अहवाल', kn: 'ರೋಗನಿರ್ಣಯ ಟೆಲಿಮೆಟ್ರಿ' },
+  farmerDiagMatchedTitle: { en: '✅ FACE MATCHED', mr: '✅ चेहरा यशस्वीरित्या जुळला', kn: '✅ ಮುಖ ಹೊಂದಿಕೆಯಾಗಿದೆ' },
+  farmerDiagNotMatchedTitle: { en: '❌ FACE NOT MATCHED', mr: '❌ चेहरा जुळला नाही', kn: '❌ ಮುಖ ಹೊಂದಿಕೆಯಾಗಿಲ್ಲ' },
+  farmerDiagNotEnrolledTitle: { en: '⚠️ ENROLLMENT NOT FOUND', mr: '⚠️ बायोमेट्रिक नोंदणी आढळली नाही', kn: '⚠️ ನೋಂದಣಿ ಕಂಡುಬಂದಿಲ್ಲ' },
+  farmerDiagNoFaceTitle: { en: '👤 NO FACE DETECTED', mr: '👤 चेहरा आढळला नाही', kn: '👤 ಯಾವುದೇ ಮುಖ ಕಂಡುಬಂದಿಲ್ಲ' },
+  farmerDiagMultiFaceTitle: { en: '👥 MULTIPLE FACES DETECTED', mr: '👥 एकाधिक चेहरे आढळले', kn: '👥 ಅನೇಕ ಮುಖಗಳು ಕಂಡುಬಂದಿವೆ' },
+  farmerDiagModelFailTitle: { en: '⚠️ MODEL LOAD FAILED', mr: '⚠️ मॉडेल लोड अयशस्वी', kn: '⚠️ ಮಾದರಿ ಲೋಡ್ ವಿಫಲವಾಗಿದೆ' },
+  farmerDiagNetErrTitle: { en: '📡 NETWORK ERROR', mr: '📡 नेटवर्क त्रुटी', kn: '📡 ನೆಟ್‌ವರ್ಕ್ ದೋಷ' },
+  farmerDiagDetectedFallback: { en: 'FACE DETECTED', mr: 'चेहरा ओळखला', kn: 'ಮುಖ ಪತ್ತೆಯಾಗಿದೆ' },
+  farmerDiagCamSensorLabel: { en: 'Camera Sensor', mr: 'कॅमेरा सेन्सर', kn: 'ಕ್ಯಾಮೆರಾ ಸೆನ್ಸರ್' },
+  farmerDiagCamGrantedBadge: { en: 'Granted (30 FPS)', mr: 'सक्रिय (30 FPS)', kn: 'ಅನುಮತಿಸಲಾಗಿದೆ (30 FPS)' },
+  farmerDiagCamDeniedBadge: { en: 'Denied', mr: 'नाकारले', kn: 'ನಿರಾಕರಿಸಲಾಗಿದೆ' },
+  farmerDiagYunetLabel: { en: 'YuNet Face Detector', mr: 'YuNet चेहरा शोधक', kn: 'YuNet ಮುಖ ಪತ್ತೆಕಾರಕ' },
+  farmerDiagSfaceLabel: { en: 'SFace INT8 Embedder', mr: 'SFace INT8 प्रणाली', kn: 'SFace INT8 ಎಂಬೆಡರ್' },
+  farmerDiagLoadedMsBadge: { en: 'Loaded ({ms}ms)', mr: 'सक्रिय ({ms}ms)', kn: 'ಲೋಡ್ ಆಗಿದೆ ({ms}ms)' },
+  farmerDiagFacesCountLabel: { en: 'Face Detection', mr: 'चेहरा संख्या तपासणी', kn: 'ಮುಖ ಪತ್ತೆ' },
+  farmerDiagFacesCountVal: { en: '{count} Face Detected', mr: '{count} चेहरा आढळला', kn: '{count} ಮುಖ ಪತ್ತೆಯಾಗಿದೆ' },
+  farmerDiagAlignLabel: { en: 'Landmark Alignment', mr: 'चेहरा संरेखन', kn: 'ಮುಖದ ಜೋಡಣೆ' },
+  farmerDiagAlignOptimal: { en: 'Optimal', mr: 'योग्य', kn: 'ಉತ್ತಮ' },
+  farmerDiagAlignTilted: { en: 'Tilted', mr: 'तिरपा', kn: 'ಓರೆಯಾಗಿದೆ' },
+  farmerDiagVectorLabel: { en: '128-D Vector Integrity', mr: '128-D वेक्टर अचूकता', kn: '128-D ವೆಕ್ಟರ್ ನಿಖರತೆ' },
+  farmerDiagVectorValid: { en: 'Unit L2 Valid', mr: 'वैध', kn: 'ಮಾನ್ಯವಾಗಿದೆ' },
+  farmerDiagVectorInvalid: { en: 'Invalid', mr: 'अवैध', kn: 'ಅಮಾನ್ಯ' },
+  farmerDiagMatchVerifyLabel: { en: 'Template Match Verification', mr: 'टेम्प्लेट जुळवणी तपासणी', kn: 'ಟೆಂಪ್ಲೇಟ್ ಹೊಂದಾಣಿಕೆ ಪರಿಶೀಲನೆ' },
+  farmerDiagMatchVerified: { en: 'Verified ({name})', mr: 'पडताळलेले ({name})', kn: 'ಪರಿಶೀಲಿಸಲಾಗಿದೆ ({name})' },
+  farmerDiagMatchNotEnrolled: { en: 'Not Enrolled', mr: 'नोंदणी नाही', kn: 'ನೋಂದಾಯಿಸಿಲ್ಲ' },
+  farmerDiagMatchMismatch: { en: 'Template Mismatch', mr: 'जुळले नाही', kn: 'ಹೊಂದಿಕೆಯಾಗಲಿಲ್ಲ' },
+  farmerDiagMatchBackendErr: { en: 'Server Offline', mr: 'सर्व्हर ऑफलाइन', kn: 'ಸರ್ವರ್ ಆಫ್‌ಲೈನ್' },
+  farmerDiagMatchSkipped: { en: 'Skipped', mr: 'वगळले', kn: 'ಬಿಟ್ಟುಬಿಡಲಾಗಿದೆ' },
+  farmerDiagEvalBtn: { en: 'Evaluating Sensors...', mr: 'सेन्सर तपासत आहे...', kn: 'ಸೆನ್ಸರ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ...' },
+  farmerDiagRunBtn: { en: 'Run Diagnostics Test', mr: 'तपासणी चाचणी सुरू करा', kn: 'ರೋಗನಿರ್ಣಯ ಪರೀಕ್ಷೆ ನಡೆಸಿ' },
+
+  // Additional Support Portal Strings (Farmer + Staff)
+  supportHeroCenterTitle: { en: 'Help & Support Center', mr: 'मदत व तक्रार केंद्र', kn: 'ಸಹಾಯ ಮತ್ತು ಬೆಂಬಲ ಕೇಂದ್ರ' },
+  supportHeroCenterDesc: {
+    en: 'Raise billing, collection quality, advance khata, or annual bonus queries with your dairy desk and track every update live.',
+    mr: 'बिल, दूध गुणवत्ता, उचल खाते किंवा वार्षिक बोनसबद्दल शंका थेट डेअरी कार्यालयाकडे नोंदवा व थेट स्थिती पहा.',
+    kn: 'ಬಿಲ್, ಹಾಲಿನ ಗುಣಮಟ್ಟ, ಮುಂಗಡ ಖಾತೆ ಅಥವಾ ವಾರ್ಷಿಕ ಬೋನಸ್ ಪ್ರಶ್ನೆಗಳನ್ನು ನಿಮ್ಮ ಡೈರಿ ಕಚೇರಿಗೆ ಸಲ್ಲಿಸಿ ಮತ್ತು ಸ್ಥಿತಿಯನ್ನು ಟ್ರ್ಯಾಕ್ ಮಾಡಿ.',
+  },
+  supportSubtitleDesk: { en: 'Farmer Help & Support', mr: 'शेतकरी मदत व सेवा कक्ष', kn: 'ರೈತ ಸಹಾಯ ಮತ್ತು ಬೆಂಬಲ' },
+  supportActiveTicketsBadge: { en: '{count} Active', mr: '{count} सक्रिय', kn: '{count} ಸಕ್ರಿಯ' },
+  supportMyTicketsHeading: { en: 'My Tickets ({count})', mr: 'माझ्या तक्रारी ({count})', kn: 'ನನ್ನ ಟಿಕೆಟ್‌ಗಳು ({count})' },
+  supportNoTicketsFilter: {
+    en: 'No support tickets found under this filter.',
+    mr: 'या फिल्टरमध्ये कोणतीही तक्रार आढळली नाही.',
+    kn: 'ಈ ಫಿಲ್ಟರ್ ಅಡಿಯಲ್ಲಿ ಯಾವುದೇ ಟಿಕೆಟ್ ಕಂಡುಬಂದಿಲ್ಲ.',
+  },
+  supportPriorityPrefix: { en: 'Priority:', mr: 'प्राधान्य:', kn: 'ಆದ್ಯತೆ:' },
+  supportSlaPausedTag: { en: 'SLA PAUSED', mr: 'वेळ मर्यादा थांबवली', kn: 'SLA ವಿರಾಮಗೊಂಡಿದೆ' },
+  supportCreateSubtitle: {
+    en: 'Routed directly to your affiliated dairy helpdesk queue',
+    mr: 'थेट तुमच्या डेअरी मदत कक्षाकडे पाठवले जाईल',
+    kn: 'ನೇರವಾಗಿ ನಿಮ್ಮ ಡೈರಿ ಸಹಾಯ ಕೇಂದ್ರಕ್ಕೆ ಕಳುಹಿಸಲಾಗುತ್ತದೆ',
+  },
+  supportSubjectPlaceholder: { en: 'Short issue summary', mr: 'समस्येचा थोडक्यात विषय', kn: 'ಸಮಸ್ಯೆಯ ಸಂಕ್ಷಿಪ್ತ ಸಾರಾಂಶ' },
+  supportDescPlaceholder: {
+    en: 'Describe milk receipt date, shift, or bill number',
+    mr: 'पावतीची तारीख, पाळी किंवा बिल क्रमांक लिहा',
+    kn: 'ಹಾಲು ರಸೀದಿ ದಿನಾಂಕ, ಶಿಫ್ಟ್ ಅಥವಾ ಬಿಲ್ ಸಂಖ್ಯೆಯನ್ನು ವಿವರಿಸಿ',
+  },
+  supportEvidenceNoteLabel: {
+    en: 'Optional Receipt / Evidence Note',
+    mr: 'ऐच्छिक पावती / संदर्भ नोंद',
+    kn: 'ಐಚ್ಛಿಕ ರಸೀದಿ / ಪುರಾವೆ ಟಿಪ್ಪಣಿ',
+  },
+  supportEvidenceNotePlaceholder: {
+    en: 'Paste slip number, reading details, or transaction ref',
+    mr: 'पावती क्र., रीडिंग तपशील किंवा व्यवहार संदर्भ लिहा',
+    kn: 'ಸ್ಲಿಪ್ ಸಂಖ್ಯೆ, ರೀಡಿಂಗ್ ವಿವರ ಅಥವಾ ವಹಿವಾಟು ಉಲ್ಲೇಖವನ್ನು ನಮೂದಿಸಿ',
+  },
+  supportKbModalSub: { en: 'Search dairy help guides', mr: 'मदत मार्गदर्शिका शोधा', kn: 'ಡೈರಿ ಸಹಾಯ ಮಾರ್ಗದರ್ಶಿಗಳನ್ನು ಹುಡುಕಿ' },
+  supportKbSearchPlaceholder: { en: 'Search FAQ...', mr: 'प्रश्न शोधा...', kn: 'FAQ ಹುಡುಕಿ...' },
+  supportAttachmentsTitle: { en: 'Attachments ({count})', mr: 'दस्तऐवज ({count})', kn: 'ಲಗತ್ತುಗಳು ({count})' },
+  supportTabMessages: { en: 'Messages', mr: 'संदेश', kn: 'ಸಂದೇಶಗಳು' },
+  supportTabHistory: { en: 'History', mr: 'इतिहास', kn: 'ಇತಿಹಾಸ' },
+  supportPublicReplyLabel: { en: 'Public Reply', mr: 'सार्वजनिक उत्तर', kn: 'ಸಾರ್ವಜನಿಕ ಉತ್ತರ' },
+  supportCloseConfirmBtn: { en: 'Confirm & Close', mr: 'निश्चित करून बंद करा', kn: 'ದೃಢೀಕರಿಸಿ ಮುಚ್ಚಿ' },
+  supportReopenBtn: { en: 'Reopen Ticket', mr: 'पुन्हा उघडा', kn: 'ಮತ್ತೆ ತೆರೆಯಿರಿ' },
+  supportReopenModalTitle: { en: 'Reopen Support Ticket', mr: 'तक्रार पुन्हा उघडा', kn: 'ಬೆಂಬಲ ಟಿಕೆಟ್ ಮತ್ತೆ ತೆರೆಯಿರಿ' },
+  supportReopenModalSub: { en: 'Provide reason for reopening', mr: 'पुन्हा उघडण्याचे कारण लिहा', kn: 'ಮತ್ತೆ ತೆರೆಯಲು ಕಾರಣವನ್ನು ನಮೂದಿಸಿ' },
+  supportReopenReasonLabel: { en: 'Reason (Required)', mr: 'कारण (आवश्यक)', kn: 'ಕಾರಣ (ಅಗತ್ಯವಿದೆ)' },
+  supportReopenReasonPlaceholder: {
+    en: 'Explain why issue still needs attention',
+    mr: 'समस्या अद्याप का सुटली नाही ते स्पष्ट करा',
+    kn: 'ಸಮಸ್ಯೆಗೆ ಇನ್ನೂ ಗಮನ ಬೇಕಾಗಿರುವುದೇಕೆ ಎಂದು ವಿವರಿಸಿ',
+  },
+  supportConfirmReopenBtn: { en: 'Confirm Reopen', mr: 'पुन्हा उघडणे निश्चित करा', kn: 'ಮತ್ತೆ ತೆರೆಯಲು ದೃಢೀಕರಿಸಿ' },
+  supportReopeningBtn: { en: 'Reopening...', mr: 'पुन्हा उघडत आहे...', kn: 'ಮತ್ತೆ ತೆರೆಯಲಾಗುತ್ತಿದೆ...' },
+  supportSendingBtn: { en: 'Sending...', mr: 'पाठवत आहे...', kn: 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ...' },
+  supportStatusInProgress: { en: 'In Progress', mr: 'काम सुरू', kn: 'ಪ್ರಗತಿಯಲ್ಲಿದೆ' },
+  supportStaffOpenPill: { en: '{count} Open', mr: '{count} सुरू', kn: '{count} ತೆರೆದಿವೆ' },
+  supportStaffSlaLine: {
+    en: 'Open: {open} • Waiting Customer: {waiting} • Escalated: {escalated} • SLA Breached: {breached}',
+    mr: 'सुरू: {open} • ग्राहक प्रतीक्षा: {waiting} • वरिष्ठांकडे: {escalated} • वेळ मर्यादा ओलांडली: {breached}',
+    kn: 'ತೆರೆದಿರುವುದು: {open} • ಗ್ರಾಹಕ ನಿರೀಕ್ಷೆ: {waiting} • ಮೇಲ್ದರ್ಜೆಗೆ: {escalated} • SLA ಮೀರಿದೆ: {breached}',
+  },
+  supportStaffRequesterFallback: { en: 'Requester', mr: 'तक्रारदार', kn: 'ವಿನಂತಿದಾರ' },
+  supportStaffAssigneeLabel: { en: 'Assignee:', mr: 'जबाबदार:', kn: 'ನಿಯೋಜಿತರು:' },
+  supportStaffUnassigned: { en: 'Unassigned', mr: 'नेमलेले नाही', kn: 'ನಿಯೋಜಿಸಲಾಗಿಲ್ಲ' },
+  supportStaffSlaFlagLine: { en: 'SLA Breached: {val}', mr: 'SLA भंग: {val}', kn: 'SLA ಮೀರಿದೆ: {val}' },
+  supportStaffEscNoteLabel: {
+    en: 'Escalation / Resolution Note',
+    mr: 'निराकरण / वरिष्ठ संदर्भ नोंद',
+    kn: 'ಮೇಲ್ದರ್ಜೆ / ಪರಿಹಾರ ಟಿಪ್ಪಣಿ',
+  },
+  supportStaffEscNotePlaceholder: {
+    en: 'Optional note when escalating or resolving...',
+    mr: 'निराकरण किंवा वरिष्ठांकडे पाठवण्यासाठी ऐच्छिक नोंद...',
+    kn: 'ಮೇಲ್ದರ್ಜೆಗೆ ಏರಿಸುವಾಗ ಅಥವಾ ಪರಿಹರಿಸುವಾಗ ಐಚ್ಛಿಕ ಟಿಪ್ಪಣಿ...',
+  },
+  supportStaffModeInternal: {
+    en: 'Mode: Internal Staff Note (Hidden from Farmer)',
+    mr: 'स्थिती: अंतर्गत स्टाफ नोंद (शेतकऱ्यास दिसणार नाही)',
+    kn: 'ವಿಧಾನ: ಆಂತರಿಕ ಸಿಬ್ಬಂದಿ ಟಿಪ್ಪಣಿ (ರೈತರಿಗೆ ಕಾಣಿಸುವುದಿಲ್ಲ)',
+  },
+  supportStaffModePublic: {
+    en: 'Mode: Public Reply (Tap to switch to Internal)',
+    mr: 'स्थिती: सार्वजनिक उत्तर (अंतर्गत नोंदीसाठी दाबा)',
+    kn: 'ವಿಧಾನ: ಸಾರ್ವಜನಿಕ ಉತ್ತರ (ಆಂತರಿಕಕ್ಕೆ ಬದಲಾಯಿಸಲು ಟ್ಯಾಪ್ ಮಾಡಿ)',
+  },
+  supportStaffSaveInternalBtn: { en: 'Save Internal Note', mr: 'अंतर्गत नोंद जतन करा', kn: 'ಆಂತರಿಕ ಟಿಪ್ಪಣಿ ಉಳಿಸಿ' },
+  supportStaffSendPublicBtn: { en: 'Send Public Reply', mr: 'सार्वजनिक उत्तर पाठवा', kn: 'ಸಾರ್ವಜನಿಕ ಉತ್ತರ ಕಳುಹಿಸಿ' },
+  supportStaffQueueSubFallback: { en: 'Center Support Queue', mr: 'केंद्र मदत कक्ष रांग', kn: 'ಕೇಂದ್ರ ಬೆಂಬಲ ಸರದಿ' },
+  supportFilterMine: { en: 'Mine', mr: 'माझ्याकडे', kn: 'ನನ್ನದು' },
+  supportFilterUnassigned: { en: 'Unassigned', mr: 'न नेमलेले', kn: 'ನಿಯೋಜಿಸದ' },
+  supportFilterEscalated: { en: 'Escalated', mr: 'वरिष्ठांकडे', kn: 'ಮೇಲ್ದರ್ಜೆಗೆ' },
+
+  // Milk Diary Print & PDF Export
+  milkExportHeaderLine: {
+    en: '{dairyName} - Milk Collection Dairy Book',
+    mr: '{dairyName} - दूध संकलन पासबुक',
+    kn: '{dairyName} - ಹಾಲು ಸಂಗ್ರಹಣೆ ಡೈರಿ ಪುಸ್ತಕ',
+  },
+  milkExportMetaLine: {
+    en: 'Producer: {producer} | Period: {period} | Shift: {shift} | Type: {animal}',
+    mr: 'उत्पादक: {producer} | कालावधी: {period} | पाळी: {shift} | प्रकार: {animal}',
+    kn: 'ಉತ್ಪಾದಕ: {producer} | ಅವಧಿ: {period} | ಶಿಫ್ಟ್: {shift} | ಪ್ರಕಾರ: {animal}',
+  },
+  milkExportColDate: { en: 'Date', mr: 'तारीख', kn: 'ದಿನಾಂಕ' },
+  milkExportColShift: { en: 'Shift', mr: 'पाळी', kn: 'ಶಿಫ್ಟ್' },
+  milkExportColMilk: { en: 'Milk', mr: 'दूध', kn: 'ಹಾಲು' },
+  milkExportColQty: { en: 'Qty (L)', mr: 'प्रमाण (लि)', kn: 'ಪ್ರಮಾಣ (ಲೀ)' },
+  milkExportColRate: { en: 'Rate', mr: 'दर', kn: 'ದರ' },
+  milkExportColAmount: { en: 'Amount', mr: 'रक्कम', kn: 'ಮೊತ್ತ' },
+  milkExportGrandTotal: {
+    en: 'Grand Total ({count} Pours)',
+    mr: 'एकूण बेरीज ({count} नोंदी)',
+    kn: 'ಒಟ್ಟು ಮೊತ್ತ ({count} ಪೂರೈಕೆಗಳು)',
+  },
+  milkExportPrintPreviewMsg: {
+    en: 'Print preview opened for your filtered milk collection dairy book.',
+    mr: 'तुमच्या दूध संकलन पासबुकचे प्रिंट पूर्वावलोकन उघडले आहे.',
+    kn: 'ನಿಮ್ಮ ಹಾಲು ಸಂಗ್ರಹಣೆ ಡೈರಿ ಪುಸ್ತಕದ ಪ್ರಿಂಟ್ ಪೂರ್ವವೀಕ್ಷಣೆ ತೆರೆಯಲಾಗಿದೆ.',
+  },
+  milkExportPrintDialogMsg: {
+    en: 'Print dialog opened for your filtered milk collection dairy book.',
+    mr: 'तुमच्या दूध संकलन पासबुकसाठी प्रिंट विंडो उघडली आहे.',
+    kn: 'ನಿಮ್ಮ ಹಾಲು ಸಂಗ್ರಹಣೆ ಡೈರಿ ಪುಸ್ತಕಕ್ಕಾಗಿ ಪ್ರಿಂಟ್ ಸಂವಾದ ತೆರೆಯಲಾಗಿದೆ.',
+  },
+  milkExportDownloadedMsg: {
+    en: 'Downloaded {filename}',
+    mr: 'डाउनलोड पूर्ण: {filename}',
+    kn: 'ಡೌನ್‌ಲೋಡ್ ಆಗಿದೆ: {filename}',
+  },
+  milkExportSavedFolderMsg: {
+    en: 'Saved {filename} to your selected folder.',
+    mr: '{filename} निवडलेल्या फोल्डरमध्ये जतन केले.',
+    kn: '{filename} ಆಯ್ಕೆಮಾಡಿದ ಫೋಲ್ಡರ್‌ನಲ್ಲಿ ಉಳಿಸಲಾಗಿದೆ.',
+  },
+  milkExportViewerPrintMsg: {
+    en: 'Opened PDF viewer. Tap Print or Share in the viewer.',
+    mr: 'PDF व्ह्यूअर उघडला आहे. प्रिंट किंवा शेअर करा.',
+    kn: 'PDF ವೀಕ್ಷಕ ತೆರೆಯಲಾಗಿದೆ. ಪ್ರಿಂಟ್ ಅಥವಾ ಹಂಚಿಕೆ ಟ್ಯಾಪ್ ಮಾಡಿ.',
+  },
+  milkExportViewerSaveMsg: {
+    en: 'Opened PDF diary book. You can save, print, or share it.',
+    mr: 'PDF पासबुक उघडले आहे. तुम्ही ते जतन, प्रिंट किंवा शेअर करू शकता.',
+    kn: 'PDF ಡೈರಿ ಪುಸ್ತಕ ತೆರೆಯಲಾಗಿದೆ. ನೀವು ಅದನ್ನು ಉಳಿಸಬಹುದು, ಪ್ರಿಂಟ್ ಮಾಡಬಹುದು ಅಥವಾ ಹಂಚಿಕೊಳ್ಳಬಹುದು.',
+  },
+  milkExportSessionExpiredErr: {
+    en: 'Authentication session expired. Please sign in again to export PDF.',
+    mr: 'लॉगिन सत्र संपले आहे. PDF डाउनलोड करण्यासाठी कृपया पुन्हा लॉगिन करा.',
+    kn: 'ಪ್ರಮಾಣೀಕರಣ ಅವಧಿ ಮುಗಿದಿದೆ. PDF ರಫ್ತು ಮಾಡಲು ದಯವಿಟ್ಟು ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.',
+  },
+  loading: {
+    en: 'Loading...',
+    mr: 'लोड होत आहे...',
+    kn: 'ಲೋಡ್ ಆಗುತ್ತಿದೆ...',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;
+export type TranslationParams = Record<string, string | number>;
 
 export function getTranslationDictionaries() {
   return MESSAGES;
+}
+
+export function translateMessage(
+  key: TranslationKey | string,
+  locale: CustomerLocale,
+  params?: TranslationParams
+): string {
+  const row = (MESSAGES as Record<string, { en: string; mr: string; kn: string }>)[
+    String(key)
+  ];
+  if (!row) {
+    observedMissingTranslationKeys.add(String(key));
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn(`[i18n] Missing translation key: ${String(key)}`);
+    }
+    return '—';
+  }
+  const loc = normalizeCustomerLocale(locale);
+  const template = (row[loc] && row[loc].trim().length > 0 ? row[loc] : row.en) || '—';
+  if (!params) {
+    return template;
+  }
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, token) =>
+    Object.prototype.hasOwnProperty.call(params, token) && params[token] !== undefined
+      ? String(params[token])
+      : match
+  );
 }
 
 export function useCustomerTranslation() {
@@ -1535,11 +3716,8 @@ export function useCustomerTranslation() {
   const setLocale = useCustomerLanguageStore((s) => s.setLocale);
   const toggleLocale = useCustomerLanguageStore((s) => s.toggleLocale);
 
-  const t = (key: TranslationKey): string => {
-    const row = MESSAGES[key];
-    if (!row) return String(key);
-    return row[locale] || row.en;
-  };
+  const t = (key: TranslationKey, params?: TranslationParams): string =>
+    translateMessage(key, locale, params);
 
   return { locale, setLocale, toggleLocale, t };
 }

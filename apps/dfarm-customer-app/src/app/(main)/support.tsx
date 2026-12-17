@@ -188,20 +188,41 @@ export default function FarmerSupportScreen() {
     [tickets]
   );
 
+  const resolveSupportStatusLabel = (st: string): string => {
+    switch (st) {
+      case 'ALL':
+        return t('commonAll');
+      case 'OPEN':
+        return t('supportStatusOpen');
+      case 'IN_PROGRESS':
+        return t('supportStatusInProgress');
+      case 'WAITING_FOR_CUSTOMER':
+        return t('supportStatusWaitingCust');
+      case 'ESCALATED':
+        return t('supportStatusEscalated');
+      case 'RESOLVED':
+        return t('supportStatusResolved');
+      case 'CLOSED':
+        return t('supportStatusClosed');
+      default:
+        return st.replace(/_/g, ' ');
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
         title={t('supportHeading')}
-        subtitle={session?.dairyName || 'Farmer Help & Support'}
+        subtitle={session?.dairyName || t('supportSubtitleDesk')}
         onBack={() => router.back()}
-        rightElement={<ClayBadge label={`${openCount} Active`} variant="brass" />}
+        rightElement={<ClayBadge label={t('supportActiveTicketsBadge', { count: openCount })} variant="brass" />}
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <ClayCard variant="raised" style={styles.heroCard}>
-          <Text style={styles.sectionTitle}>Help &amp; Support Center</Text>
+          <Text style={styles.sectionTitle}>{t('supportHeroCenterTitle')}</Text>
           <Text style={styles.metaText}>
-            Raise billing, collection quality, advance khata, or annual bonus queries with your dairy desk and track every update live.
+            {t('supportHeroCenterDesc')}
           </Text>
           <View style={styles.btnRow}>
             <ClayButton
@@ -231,16 +252,18 @@ export default function FarmerSupportScreen() {
               style={[styles.chip, statusFilter === st && styles.chipActive]}
             >
               <Text style={[styles.chipText, statusFilter === st && styles.chipTextActive]}>
-                {st.replace(/_/g, ' ')}
+                {resolveSupportStatusLabel(st)}
               </Text>
             </Pressable>
           ))}
         </View>
 
-        <Text style={styles.sectionTitle}>My Tickets ({tickets.length})</Text>
+        <Text style={styles.sectionTitle}>
+          {t('supportMyTicketsHeading', { count: tickets.length })}
+        </Text>
         {tickets.length === 0 ? (
           <ClayCard variant="inset" style={{ padding: 16 }}>
-            <Text style={styles.metaText}>No support tickets found under this filter.</Text>
+            <Text style={styles.metaText}>{t('supportNoTicketsFilter')}</Text>
           </ClayCard>
         ) : (
           tickets.map((tkt) => (
@@ -255,13 +278,16 @@ export default function FarmerSupportScreen() {
               <ClayCard variant="raised" style={styles.ticketCard}>
                 <View style={styles.rowBetween}>
                   <Text style={styles.ticketCode}>#{tkt.ticketNumber}</Text>
-                  <ClayBadge label={tkt.status} variant={getTicketBadgeVariant(tkt.status)} />
+                  <ClayBadge
+                    label={resolveSupportStatusLabel(tkt.status)}
+                    variant={getTicketBadgeVariant(tkt.status)}
+                  />
                 </View>
                 <Text style={styles.ticketSubject}>{tkt.subject}</Text>
                 <Text style={styles.metaSmall}>
                   {tkt.category}
-                  {tkt.subcategory ? ` / ${tkt.subcategory}` : ''} • Priority: {tkt.priority}
-                  {tkt.slaPausedAt ? ' • SLA PAUSED' : ''}
+                  {tkt.subcategory ? ` / ${tkt.subcategory}` : ''} • {t('supportPriorityPrefix')} {tkt.priority}
+                  {tkt.slaPausedAt ? ` • ${t('supportSlaPausedTag')}` : ''}
                 </Text>
               </ClayCard>
             </Pressable>
@@ -274,7 +300,7 @@ export default function FarmerSupportScreen() {
         visible={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t('createTicket')}
-        subtitle="Routed directly to your dairy office queue"
+        subtitle={t('supportCreateSubtitle')}
       >
         <View style={{ gap: 10 }}>
           <View style={styles.chipRow}>
@@ -313,23 +339,28 @@ export default function FarmerSupportScreen() {
               </Pressable>
             ))}
           </View>
-          <ClayInput label="Subject" placeholder="Short issue summary" value={subject} onChangeText={setSubject} />
           <ClayInput
-            label="Description"
-            placeholder="Describe milk receipt date, shift, or bill #"
+            label={t('supportCreateSubjectLabel')}
+            placeholder={t('supportSubjectPlaceholder')}
+            value={subject}
+            onChangeText={setSubject}
+          />
+          <ClayInput
+            label={t('supportCreateDescLabel')}
+            placeholder={t('supportDescPlaceholder')}
             value={description}
             onChangeText={setDescription}
             multiline
           />
           <ClayInput
-            label="Optional Receipt / Evidence Note"
-            placeholder="Paste slip number, reading details, or transaction ref"
+            label={t('supportEvidenceNoteLabel')}
+            placeholder={t('supportEvidenceNotePlaceholder')}
             value={evidenceNote}
             onChangeText={setEvidenceNote}
           />
           {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
           <ClayButton
-            title={createMutation.isPending ? 'Submitting...' : 'Submit Ticket'}
+            title={createMutation.isPending ? t('commonSubmitting') : t('supportCreateSubmitBtn')}
             loading={createMutation.isPending}
             onPress={() => createMutation.mutate()}
           />
@@ -337,9 +368,18 @@ export default function FarmerSupportScreen() {
       </ClayModal>
 
       {/* KB & FAQ Modal */}
-      <ClayModal visible={kbOpen} onClose={() => setKbOpen(false)} title={t('viewFaq')} subtitle="Search dairy help guides">
+      <ClayModal
+        visible={kbOpen}
+        onClose={() => setKbOpen(false)}
+        title={t('viewFaq')}
+        subtitle={t('supportKbModalSub')}
+      >
         <View style={{ gap: 10 }}>
-          <ClayInput placeholder="Search FAQ..." value={kbSearch} onChangeText={setKbSearch} />
+          <ClayInput
+            placeholder={t('supportKbSearchPlaceholder')}
+            value={kbSearch}
+            onChangeText={setKbSearch}
+          />
           {(kbQuery.data || []).map((art) => (
             <ClayCard key={art.id} variant="inset" style={{ padding: 12 }}>
               <Text style={styles.ticketSubject}>
@@ -357,20 +397,27 @@ export default function FarmerSupportScreen() {
       <ClayModal
         visible={Boolean(selectedTicket)}
         onClose={() => setSelectedTicket(null)}
-        title={activeTicket ? `#${activeTicket.ticketNumber}` : 'Ticket'}
+        title={activeTicket ? `#${activeTicket.ticketNumber}` : ''}
         subtitle={activeTicket?.subject}
       >
         {activeTicket && (
           <View style={{ gap: 10 }}>
             <View style={styles.rowBetween}>
-              <ClayBadge label={activeTicket.status} variant={getTicketBadgeVariant(activeTicket.status)} />
-              <Text style={styles.metaSmall}>Priority: {activeTicket.priority}</Text>
+              <ClayBadge
+                label={resolveSupportStatusLabel(activeTicket.status)}
+                variant={getTicketBadgeVariant(activeTicket.status)}
+              />
+              <Text style={styles.metaSmall}>
+                {t('supportPriorityPrefix')} {activeTicket.priority}
+              </Text>
             </View>
             <Text style={styles.metaText}>{activeTicket.description}</Text>
 
             {(detailQuery.data?.attachments || []).length > 0 && (
               <ClayCard variant="inset" style={{ padding: 10 }}>
-                <Text style={styles.ticketCode}>Attachments ({detailQuery.data?.attachments.length})</Text>
+                <Text style={styles.ticketCode}>
+                  {t('supportAttachmentsTitle', { count: detailQuery.data?.attachments.length || 0 })}
+                </Text>
                 {(detailQuery.data?.attachments || []).map((att) => (
                   <Text key={att.id} style={styles.metaSmall}>
                     • {att.originalFilename} ({att.validationState})
@@ -381,14 +428,14 @@ export default function FarmerSupportScreen() {
 
             <View style={styles.btnRow}>
               <ClayButton
-                title="Messages"
+                title={t('supportTabMessages')}
                 variant={detailTab === 'MESSAGES' ? 'primary' : 'outline'}
                 size="sm"
                 onPress={() => setDetailTab('MESSAGES')}
                 style={{ flex: 1 }}
               />
               <ClayButton
-                title="History"
+                title={t('supportTabHistory')}
                 variant={detailTab === 'HISTORY' ? 'primary' : 'outline'}
                 size="sm"
                 onPress={() => setDetailTab('HISTORY')}
@@ -400,20 +447,22 @@ export default function FarmerSupportScreen() {
               <View style={{ gap: 8 }}>
                 {(detailQuery.data?.messages || []).map((m) => (
                   <ClayCard key={m.id} variant="inset" style={{ padding: 10 }}>
-                    <Text style={styles.ticketCode}>{m.senderName || m.authorName || 'Dairy Support'}</Text>
+                    <Text style={styles.ticketCode}>
+                      {m.senderName || m.authorName || t('supportSubtitleDesk')}
+                    </Text>
                     <Text style={styles.metaText}>{m.message}</Text>
                   </ClayCard>
                 ))}
                 {!['CLOSED', 'REJECTED'].includes(activeTicket.status) && (
                   <>
                     <ClayInput
-                      label="Public Reply"
-                      placeholder="Write follow-up message..."
+                      label={t('supportPublicReplyLabel')}
+                      placeholder={t('supportReplyPlaceholder')}
                       value={replyText}
                       onChangeText={setReplyText}
                     />
                     <ClayButton
-                      title={replyMutation.isPending ? 'Sending...' : 'Send Reply'}
+                      title={replyMutation.isPending ? t('supportSendingBtn') : t('supportSendReplyBtn')}
                       loading={replyMutation.isPending}
                       onPress={() => replyMutation.mutate()}
                     />
@@ -440,7 +489,7 @@ export default function FarmerSupportScreen() {
             <View style={styles.btnRow}>
               {['RESOLVED', 'OPEN', 'WAITING_FOR_CUSTOMER'].includes(activeTicket.status) && (
                 <ClayButton
-                  title="Confirm & Close"
+                  title={t('supportCloseConfirmBtn')}
                   variant="secondary"
                   size="sm"
                   loading={closeMutation.isPending}
@@ -450,7 +499,7 @@ export default function FarmerSupportScreen() {
               )}
               {['RESOLVED', 'CLOSED'].includes(activeTicket.status) && (
                 <ClayButton
-                  title="Reopen Ticket"
+                  title={t('supportReopenBtn')}
                   variant="outline"
                   size="sm"
                   onPress={() => {
@@ -466,17 +515,22 @@ export default function FarmerSupportScreen() {
       </ClayModal>
 
       {/* Reopen Reason Modal */}
-      <ClayModal visible={reopenOpen} onClose={() => setReopenOpen(false)} title="Reopen Support Ticket" subtitle="Provide reason for reopening">
+      <ClayModal
+        visible={reopenOpen}
+        onClose={() => setReopenOpen(false)}
+        title={t('supportReopenModalTitle')}
+        subtitle={t('supportReopenModalSub')}
+      >
         <View style={{ gap: 10 }}>
           <ClayInput
-            label="Reason (Required)"
-            placeholder="Explain why issue still needs attention"
+            label={t('supportReopenReasonLabel')}
+            placeholder={t('supportReopenReasonPlaceholder')}
             value={reopenReason}
             onChangeText={setReopenReason}
           />
           {errorMsg && <Text style={styles.errorText}>{errorMsg}</Text>}
           <ClayButton
-            title={reopenMutation.isPending ? 'Reopening...' : 'Confirm Reopen'}
+            title={reopenMutation.isPending ? t('supportReopeningBtn') : t('supportConfirmReopenBtn')}
             loading={reopenMutation.isPending}
             onPress={() => reopenMutation.mutate()}
           />

@@ -45,6 +45,10 @@ import {
   useStaffModuleData,
 } from '../features/dashboard/useStaffModuleData';
 import {
+  formatLocalizedCurrency,
+  formatLocalizedPercent,
+} from '../features/i18n/formatters';
+import {
   useCustomerTranslation,
   type CustomerLocale,
 } from '../features/i18n/useCustomerLanguage';
@@ -324,8 +328,8 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
                   </Text>
                   <Text style={styles.rowMeta}>
                     {item.milkCategory} · {item.shiftType}
-                    {item.fat !== null ? ` · FAT ${item.fat.toFixed(1)}%` : ''}
-                    {item.snf !== null ? ` · SNF ${item.snf.toFixed(1)}%` : ''}
+                    {item.fat !== null ? ` · FAT ${formatLocalizedPercent(item.fat, locale)}` : ''}
+                    {item.snf !== null ? ` · SNF ${formatLocalizedPercent(item.snf, locale)}` : ''}
                   </Text>
                 </View>
                 <Text style={styles.rowAmount}>{formatTransactionRowQuantity(item)}</Text>
@@ -517,7 +521,7 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
                 <View key={batch.id} style={styles.listRow}>
                   <View style={styles.listRowMain}>
                     <Text style={styles.rowTitle}>{batch.batchNumber}</Text>
-                    <Text style={styles.rowMeta}>{batch.payoutCount} payouts</Text>
+                    <Text style={styles.rowMeta}>{batch.payoutCount} {t('staffModPayoutsSuffix')}</Text>
                   </View>
                   <View style={styles.rowRightCol}>
                     <Text style={styles.rowAmount}>{formatInrCurrency(batch.totalAmount)}</Text>
@@ -560,7 +564,7 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
               <View key={bill.id} style={styles.listRow}>
                 <View style={styles.listRowMain}>
                   <Text style={styles.rowTitle}>
-                    #{bill.billNumber} · {bill.customerName || bill.customerCode || 'Farmer'}
+                    #{bill.billNumber} · {bill.customerName || bill.customerCode || t('staffModFarmerFallback')}
                   </Text>
                   <Text style={styles.rowMeta}>
                     {bill.cycleName} · {bill.billStatus}
@@ -879,7 +883,7 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
                     {sku.code ? ` (${sku.code})` : ''}
                   </Text>
                   <Text style={styles.rowMeta}>
-                    {sku.categoryName || 'Feed'} · {t('roleHomeInventoryMinLabel')}:{' '}
+                    {sku.categoryName || t('staffModFeedItemFallback')} · {t('roleHomeInventoryMinLabel')}:{' '}
                     {sku.minimumStockLevel} {sku.baseUnit}
                   </Text>
                 </View>
@@ -1079,7 +1083,7 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
                     {chart.milkCategory} · {chart.pricingType}
                     {chart.versionNumber !== null ? ` · v${chart.versionNumber}` : ''}
                     {chart.baseRate !== null
-                      ? ` · ${t('modRatesBaseRateLabel')}: ₹${chart.baseRate.toFixed(2)}`
+                      ? ` · ${t('modRatesBaseRateLabel')}: ${formatLocalizedCurrency(chart.baseRate, locale, { decimals: 2 })}`
                       : ''}
                   </Text>
                 </View>
@@ -1146,15 +1150,15 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
         <ClayCard variant="raised" style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>{t('modSettingsWorkspaceTitle')}</Text>
           <View style={styles.listRow}>
-            <Text style={styles.rowMeta}>Dairy</Text>
+            <Text style={styles.rowMeta}>{t('staffModuleDairyLabel')}</Text>
             <Text style={styles.rowTitle}>{dairyTitle}</Text>
           </View>
           <View style={styles.listRow}>
-            <Text style={styles.rowMeta}>Role</Text>
+            <Text style={styles.rowMeta}>{t('staffModuleRoleLabel')}</Text>
             <ClayBadge label={roleLabel} variant="forest" />
           </View>
           <View style={styles.listRow}>
-            <Text style={styles.rowMeta}>Scope</Text>
+            <Text style={styles.rowMeta}>{t('staffModuleScopeLabel')}</Text>
             <Text style={styles.rowTitle}>
               {gates.dataScope.isOrganizationWide ? t('modShellScopeOrgWide') : scopeSubtitle}
             </Text>
@@ -1171,7 +1175,8 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
                   key={choice.code}
                   onPress={() => setLocale(choice.code)}
                   accessibilityRole="button"
-                  accessibilityLabel={choice.label}
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={t('brandSwitchLanguageA11y', { language: choice.label })}
                   style={[styles.langChip, active && styles.langChipActive]}
                 >
                   <Text style={[styles.langChipText, active && styles.langChipTextActive]}>
@@ -1399,6 +1404,7 @@ const styles = StyleSheet.create({
   },
   rowBetween: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,

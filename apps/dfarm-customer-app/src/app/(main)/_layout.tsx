@@ -12,9 +12,11 @@ import {
 import { useCustomerRealtimeSync } from '../../features/realtime/useCustomerRealtimeSync';
 import { useAuth } from '../../features/auth/useAuth';
 import { canAccessRouteGroup, resolveInitialAuthDestination } from '../../features/auth/unified/routeGuard';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function MainTabsLayout() {
   const { session, isLoadingSession } = useAuth();
+  const { t } = useCustomerTranslation();
   useCustomerRealtimeSync();
 
   if (isLoadingSession) {
@@ -42,7 +44,7 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
+          title: t('farmerTabHome'),
           tabBarIcon: ({ color, focused }) => (
             <TabIconSlot focused={focused}>
               <NavHomeIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
@@ -53,7 +55,7 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="collection"
         options={{
-          title: 'Milk',
+          title: t('farmerTabCollection'),
           tabBarIcon: ({ color, focused }) => (
             <TabIconSlot focused={focused}>
               <NavMilkIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
@@ -64,7 +66,7 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="ledger"
         options={{
-          title: 'Khata',
+          title: t('farmerTabKhata'),
           tabBarIcon: ({ color, focused }) => (
             <TabIconSlot focused={focused}>
               <NavKhataIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
@@ -75,7 +77,7 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="bills"
         options={{
-          title: 'Bills',
+          title: t('farmerTabBills'),
           tabBarIcon: ({ color, focused }) => (
             <TabIconSlot focused={focused}>
               <NavBillsIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
@@ -86,7 +88,7 @@ export default function MainTabsLayout() {
       <Tabs.Screen
         name="profile"
         options={{
-          title: 'Profile',
+          title: t('farmerTabProfile'),
           tabBarIcon: ({ color, focused }) => (
             <TabIconSlot focused={focused}>
               <NavProfileIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
@@ -145,6 +147,7 @@ const styles = StyleSheet.create({
   tabLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 11,
+    lineHeight: 14,
     fontWeight: '700',
     marginTop: 2,
   },

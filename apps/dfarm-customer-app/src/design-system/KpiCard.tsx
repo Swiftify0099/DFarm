@@ -41,7 +41,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   tone = 'forest',
   layout = 'row',
   loading = false,
-  subtitleNumberOfLines = 1,
+  subtitleNumberOfLines = 2,
   onPress,
   style,
   testID,
@@ -101,7 +101,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
           </View>
         ) : null}
         <View style={styles.copyCol}>
-          <Text style={styles.labelRow} numberOfLines={1}>
+          <Text style={styles.labelRow} numberOfLines={2}>
             {label}
           </Text>
           <View style={styles.valueLine}>
@@ -222,6 +222,7 @@ const styles = StyleSheet.create({
   valueLine: {
     flexDirection: 'row',
     alignItems: 'baseline',
+    flexWrap: 'wrap',
     gap: 6,
   },
   valueRow: {

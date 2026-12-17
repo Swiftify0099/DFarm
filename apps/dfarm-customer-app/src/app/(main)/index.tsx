@@ -27,9 +27,20 @@ import { CowIcon } from '../../assets/vectors/CowIcon';
 import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
 import { BiometricSuccessBadge } from '../../assets/vectors/BiometricAssets';
 import { DairySwitchModal } from '../../components/DairySwitchModal';
+import {
+  formatLocalizedCurrency,
+  formatLocalizedMilkQuantity,
+  formatLocalizedMonthYear,
+  formatLocalizedNumber,
+  formatLocalizedPercent,
+  formatLocalizedRatePerUnit,
+  formatLocalizedUnitLabel,
+} from '../../features/i18n/formatters';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function DashboardScreen() {
   const router = useRouter();
+  const { locale, t } = useCustomerTranslation();
   const { session } = useAuth();
   const [switchModalVisible, setSwitchModalVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -56,26 +67,39 @@ export default function DashboardScreen() {
 
   const todayIso = new Date().toISOString().split('T')[0];
   const todayRecord = collections.find((c) => c.collectionDate === todayIso) ?? null;
+  const todayUnit = (todayRecord as any)?.measurementUnit || 'LITERS';
+  const todayQtyNum = Number(
+    todayRecord?.quantityLiters ?? (todayRecord as any)?.weightLiters ?? 0
+  );
+  const todayShiftLabel = todayRecord
+    ? todayRecord.shift === 'EVENING'
+      ? t('farmerHomeEveningLabel')
+      : t('farmerHomeMorningLabel')
+    : null;
+  const todayAnimalRaw =
+    todayRecord?.animalType || (todayRecord as any)?.milkCategory || 'COW';
+  const todayAnimalLabel =
+    todayAnimalRaw === 'BUFFALO' ? t('animalBuffaloLabel') : t('animalCowLabel');
 
   return (
     <SafeAreaView style={styles.container}>
       {/* Top App Bar with Farmer Greeting & Biometric Badge */}
       <View style={styles.topBar}>
         <View style={styles.userColumn}>
-          <Text style={styles.greetingText}>Namaste / नमस्कार,</Text>
-          <Text style={styles.userName} numberOfLines={1}>
-            {profile?.fullName || 'DFarm Producer'}
+          <Text style={styles.greetingText}>{t('farmerHomeGreetingPrefix')}</Text>
+          <Text style={styles.userName} numberOfLines={2}>
+            {profile?.fullName || t('farmerHomeDefaultUser')}
           </Text>
           <Pressable
             onPress={() => setSwitchModalVisible(true)}
             style={({ pressed }) => [styles.dairyTagRow, pressed && styles.pressed]}
           >
             <DairyCenterIcon size={16} />
-            <Text style={styles.dairyTag} numberOfLines={1}>
-              {profile?.dairyName || session?.dairyName || 'DFarm Cooperative Society'}
+            <Text style={styles.dairyTag} numberOfLines={2}>
+              {profile?.dairyName || session?.dairyName || t('farmerHomeDefaultDairy')}
             </Text>
             <View style={styles.switchPill}>
-              <Text style={styles.switchPillText}>बदला ▾</Text>
+              <Text style={styles.switchPillText}>{t('farmerHomeSwitchBtn')}</Text>
             </View>
           </Pressable>
         </View>
@@ -89,14 +113,14 @@ export default function DashboardScreen() {
               ]}
             />
             <Text style={styles.liveSyncText}>
-              {realtimeState === 'CONNECTED' ? 'Live Sync' : 'Auto Sync'}
+              {realtimeState === 'CONNECTED' ? t('farmerHomeLiveTag') : t('farmerHomeAutoSyncTag')}
             </Text>
           </View>
           <Pressable
             onPress={() => router.push('/(main)/profile/diagnostics')}
             style={({ pressed }) => [styles.diagBadgeBtn, pressed && styles.pressed]}
           >
-            <ClayBadge label="Test Face" variant="brass" />
+            <ClayBadge label={t('farmerHomeTestFaceBtn')} variant="brass" />
           </Pressable>
         </View>
       </View>
@@ -122,11 +146,10 @@ export default function DashboardScreen() {
               </View>
               <View style={styles.enrollmentBannerTextBox}>
                 <Text style={styles.enrollmentBannerTitle}>
-                  Face Biometrics Not Enrolled / चेहरा नोंदणी अपूर्ण
+                  {t('farmerHomeBioAlertTitle')}
                 </Text>
                 <Text style={styles.enrollmentBannerSubtitle}>
-                  Please enroll your face (5 quality-checked samples) to enable seamless, instant
-                  milk collection recognition at the center.
+                  {t('farmerHomeBioAlertSub')}
                 </Text>
               </View>
             </View>
@@ -135,7 +158,7 @@ export default function DashboardScreen() {
               style={({ pressed }) => [styles.enrollmentActionBtn, pressed && styles.pressed]}
             >
               <Text style={styles.enrollmentActionBtnText}>
-                Enroll Face Biometrics Now (५ नमुने) →
+                {t('farmerHomeEnrollFaceCta')}
               </Text>
             </Pressable>
           </ClayCard>
@@ -151,16 +174,18 @@ export default function DashboardScreen() {
                 <ShiftSunIcon size={16} />
               )}
               <Text style={styles.shiftPillText}>
-                {todayRecord ? `${todayRecord.shift} SHIFT` : 'TODAY SHIFT'}
+                {todayShiftLabel
+                  ? t('farmerHomeShiftBadgeFormat', { shift: todayShiftLabel })
+                  : t('farmerHomeTodayShiftBadge')}
               </Text>
             </View>
 
             {todayRecord && (
               <ClayBadge
-                label={todayRecord.animalType || (todayRecord as any).milkCategory || 'COW'}
-                variant={(todayRecord.animalType || (todayRecord as any).milkCategory) === 'BUFFALO' ? 'buffalo' : 'cow'}
+                label={todayAnimalLabel}
+                variant={todayAnimalRaw === 'BUFFALO' ? 'buffalo' : 'cow'}
                 icon={
-                  (todayRecord.animalType || (todayRecord as any).milkCategory) === 'BUFFALO' ? (
+                  todayAnimalRaw === 'BUFFALO' ? (
                     <BuffaloIcon size={14} />
                   ) : (
                     <CowIcon size={14} />
@@ -174,19 +199,29 @@ export default function DashboardScreen() {
             <>
               <View style={styles.metricRow}>
                 <View style={styles.metricItem}>
-                  <Text style={styles.metricLabel}>Milk Volume</Text>
+                  <Text style={styles.metricLabel}>{t('farmerHomeVolumeLabel')}</Text>
                   <Text style={styles.metricValueLarge}>
-                    {((todayRecord.quantityLiters ?? (todayRecord as any).weightLiters ?? 0)).toFixed(1)}
-                    <Text style={styles.unitText}> L</Text>
+                    {formatLocalizedNumber(todayQtyNum, locale, {
+                      minimumFractionDigits: 1,
+                      maximumFractionDigits: 1,
+                    })}
+                    <Text style={styles.unitText}>
+                      {' '}
+                      {formatLocalizedUnitLabel(
+                        todayUnit === 'KG' ? 'KG' : 'LITERS',
+                        locale,
+                        'short'
+                      )}
+                    </Text>
                   </Text>
                 </View>
 
                 <View style={styles.metricDivider} />
 
                 <View style={styles.metricItem}>
-                  <Text style={styles.metricLabel}>Today's Value</Text>
+                  <Text style={styles.metricLabel}>{t('farmerHomeTodayValueLabel')}</Text>
                   <Text style={styles.metricValueLarge}>
-                    ₹{((todayRecord.totalAmount ?? 0)).toFixed(2)}
+                    {formatLocalizedCurrency(todayRecord.totalAmount ?? 0, locale, { decimals: 2 })}
                   </Text>
                 </View>
               </View>
@@ -194,31 +229,34 @@ export default function DashboardScreen() {
               {/* Quality Indicators: FAT & SNF */}
               <View style={styles.qualityContainer}>
                 <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>FAT / फॅट</Text>
+                  <Text style={styles.qualityLabel}>{t('farmerHomeFatLabel')}</Text>
                   <Text style={styles.qualityValue}>
-                    {((todayRecord.fatPercentage ?? (todayRecord as any).fat ?? 0)).toFixed(1)}%
+                    {formatLocalizedPercent(todayRecord.fatPercentage ?? (todayRecord as any).fat ?? 0, locale)}
                   </Text>
                 </View>
                 <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>SNF / एस.एन.एफ</Text>
+                  <Text style={styles.qualityLabel}>{t('farmerHomeSnfLabel')}</Text>
                   <Text style={styles.qualityValue}>
-                    {((todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0)).toFixed(1)}%
+                    {formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)}
                   </Text>
                 </View>
                 <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>RATE / दर</Text>
+                  <Text style={styles.qualityLabel}>{t('farmerHomeRateUpperLabel')}</Text>
                   <Text style={styles.qualityValue}>
-                    ₹{((todayRecord.ratePerLiter ?? (todayRecord as any).appliedRatePerLiter ?? 0)).toFixed(2)}/L
+                    {formatLocalizedRatePerUnit(
+                      todayRecord.ratePerLiter ?? (todayRecord as any).appliedRatePerLiter ?? 0,
+                      todayUnit,
+                      locale
+                    )}
                   </Text>
                 </View>
               </View>
             </>
           ) : (
             <View style={styles.emptyToday}>
-              <Text style={styles.emptyTodayTitle}>No Milk Collection Recorded Today</Text>
+              <Text style={styles.emptyTodayTitle}>{t('farmerHomeNoTodayTitle')}</Text>
               <Text style={styles.emptyTodayText}>
-                Deliver your milk to your local collection center. Your shift pour and quality
-                metrics will reflect here automatically.
+                {t('farmerHomeNoTodaySub')}
               </Text>
             </View>
           )}
@@ -231,49 +269,37 @@ export default function DashboardScreen() {
         >
           <ClayCard variant="raised" style={styles.khataCard}>
             <View style={styles.cardHeaderRow}>
-              <Text style={styles.cardSectionTitle}>Khata Ledger Balance / खाते शिल्लक</Text>
+              <Text style={styles.cardSectionTitle}>{t('farmerHomeKhataCardTitle')}</Text>
               <ClayBadge
-                label={(khata?.currentBalance ?? 0) >= 0 ? 'Payable to You' : 'Due to Dairy'}
+                label={(khata?.currentBalance ?? 0) >= 0 ? t('farmerHomePayableToYou') : t('farmerHomeDueToDairy')}
                 variant={(khata?.currentBalance ?? 0) >= 0 ? 'success' : 'error'}
               />
             </View>
 
             <Text style={styles.balanceAmount}>
-              ₹
-              {(khata?.currentBalance ?? 0).toLocaleString('en-IN', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              {formatLocalizedCurrency(khata?.currentBalance ?? 0, locale, { decimals: 2 })}
             </Text>
 
             <View style={styles.khataStatsRow}>
               <View style={styles.khataStatCol}>
-                <Text style={styles.khataSubLabel}>Total Milk Earnings</Text>
+                <Text style={styles.khataSubLabel}>{t('farmerHomeMilkCreditsStat')}</Text>
                 <Text style={styles.khataSubValueCredit}>
-                  +₹
-                  {(khata?.totalMilkEarnings ?? 0).toLocaleString('en-IN', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
+                  {formatLocalizedCurrency(khata?.totalMilkEarnings ?? 0, locale, {
+                    decimals: 2,
+                    showPlusSign: true,
                   })}
                 </Text>
               </View>
               <View style={styles.metricDivider} />
               <View style={styles.khataStatCol}>
-                <Text style={styles.khataSubLabel}>Feed Deductions</Text>
+                <Text style={styles.khataSubLabel}>{t('farmerHomeFeedDebitsStat')}</Text>
                 <Text style={styles.khataSubValueDebit}>
-                  -₹
-                  {(khata?.totalFeedDebits ?? 0).toLocaleString('en-IN', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
+                  -{formatLocalizedCurrency(Math.abs(khata?.totalFeedDebits ?? 0), locale, { decimals: 2 })}
                 </Text>
                 {(khata?.totalOtherDeductions ?? 0) > 0 && (
                   <Text style={styles.khataSubLabel}>
-                    Other / Payouts: -₹
-                    {(khata?.totalOtherDeductions ?? 0).toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+                    {t('farmerHomeOtherDebitsStat')}: -
+                    {formatLocalizedCurrency(Math.abs(khata?.totalOtherDeductions ?? 0), locale, { decimals: 2 })}
                   </Text>
                 )}
               </View>
@@ -285,40 +311,41 @@ export default function DashboardScreen() {
         <ClayCard variant="raised" style={styles.monthlyCard}>
           <View style={styles.cardHeaderRow}>
             <Text style={styles.cardSectionTitle}>
-              {monthlySummary?.monthYear ||
-                new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' })}{' '}
-              Performance
+              {t('farmerHomeMonthlyPerfSuffix', {
+                monthYear:
+                  monthlySummary?.monthYear || formatLocalizedMonthYear(new Date(), locale),
+              })}
             </Text>
             <ClayBadge
-              label={`${monthlySummary?.transactionCount ?? 0} Pours`}
+              label={t('farmerHomePoursBadge', { count: monthlySummary?.transactionCount ?? 0 })}
               variant="neutral"
             />
           </View>
 
           <View style={styles.monthlyGrid}>
             <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>Total Volume</Text>
+              <Text style={styles.gridCellLabel}>{t('farmerHomeTotalVolLabel')}</Text>
               <Text style={styles.gridCellValue}>
-                {(monthlySummary?.totalLiters ?? 0).toFixed(1)} L
+                {formatLocalizedMilkQuantity(monthlySummary?.totalLiters ?? 0, 'LITERS', locale)}
               </Text>
             </View>
             <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>Avg Fat / SNF</Text>
+              <Text style={styles.gridCellLabel}>{t('farmerHomeAvgFatSnfLabel')}</Text>
               <Text style={styles.gridCellValue}>
-                {(monthlySummary?.avgFat ?? 0).toFixed(1)}% /{' '}
-                {(monthlySummary?.avgSnf ?? 0).toFixed(1)}%
+                {formatLocalizedPercent(monthlySummary?.avgFat ?? 0, locale)} /{' '}
+                {formatLocalizedPercent(monthlySummary?.avgSnf ?? 0, locale)}
               </Text>
             </View>
             <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>Cow Volume</Text>
+              <Text style={styles.gridCellLabel}>{t('farmerHomeCowVolLabel')}</Text>
               <Text style={styles.gridCellValue}>
-                {(monthlySummary?.cowLiters ?? 0).toFixed(1)} L
+                {formatLocalizedMilkQuantity(monthlySummary?.cowLiters ?? 0, 'LITERS', locale)}
               </Text>
             </View>
             <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>Buffalo Volume</Text>
+              <Text style={styles.gridCellLabel}>{t('farmerHomeBuffaloVolLabel')}</Text>
               <Text style={styles.gridCellValue}>
-                {(monthlySummary?.buffaloLiters ?? 0).toFixed(1)} L
+                {formatLocalizedMilkQuantity(monthlySummary?.buffaloLiters ?? 0, 'LITERS', locale)}
               </Text>
             </View>
           </View>
@@ -332,7 +359,7 @@ export default function DashboardScreen() {
           >
             <ClayCard variant="raised" style={styles.quickActionInner}>
               <NavMilkIcon size={26} color={DFARM_COLORS.forest} />
-              <Text style={styles.quickActionTitle}>Shift History</Text>
+              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickHistory')}</Text>
             </ClayCard>
           </Pressable>
 
@@ -342,7 +369,7 @@ export default function DashboardScreen() {
           >
             <ClayCard variant="raised" style={styles.quickActionInner}>
               <NavBillsIcon size={26} color={DFARM_COLORS.forest} />
-              <Text style={styles.quickActionTitle}>Statements</Text>
+              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickStatements')}</Text>
             </ClayCard>
           </Pressable>
 
@@ -352,7 +379,7 @@ export default function DashboardScreen() {
           >
             <ClayCard variant="raised" style={styles.quickActionInner}>
               <BiometricSuccessBadge size={26} />
-              <Text style={styles.quickActionTitle}>Face Sensor</Text>
+              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickSensor')}</Text>
             </ClayCard>
           </Pressable>
         </View>

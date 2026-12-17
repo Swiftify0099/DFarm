@@ -3,8 +3,7 @@ import { useRouter } from 'expo-router';
 import { useAuth } from '../features/auth/useAuth';
 import { DFarmSplashScreen } from '../components/splash/DFarmSplashScreen';
 import { resolveInitialAuthDestination } from '../features/auth/unified/routeGuard';
-import { useCustomerLanguageStore } from '../features/i18n/useCustomerLanguage';
-import { secureStorage } from '../services/secure-storage';
+import { hydrateCustomerLocale } from '../features/i18n/useCustomerLanguage';
 
 export default function Index() {
   const router = useRouter();
@@ -13,9 +12,7 @@ export default function Index() {
   const [hasNavigated, setHasNavigated] = useState(false);
 
   useEffect(() => {
-    secureStorage.getPreferredLocale().then((saved) => {
-      if (saved) useCustomerLanguageStore.getState().setLocale(saved);
-    }).catch(() => {});
+    void hydrateCustomerLocale();
   }, []);
 
   const navigateToDestination = useCallback(() => {

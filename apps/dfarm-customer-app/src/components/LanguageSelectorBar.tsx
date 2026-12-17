@@ -2,7 +2,6 @@ import React from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_TYPOGRAPHY } from '../design-system';
 import { useCustomerTranslation, type CustomerLocale } from '../features/i18n/useCustomerLanguage';
-import { secureStorage } from '../services/secure-storage';
 
 const LOCALE_OPTIONS: Array<{ code: CustomerLocale; label: string }> = [
   { code: 'mr', label: 'मराठी' },
@@ -15,7 +14,7 @@ export interface LanguageSelectorBarProps {
 }
 
 export const LanguageSelectorBar: React.FC<LanguageSelectorBarProps> = ({ compact = false }) => {
-  const { locale, setLocale } = useCustomerTranslation();
+  const { locale, setLocale, t } = useCustomerTranslation();
 
   return (
     <View style={[styles.container, compact && styles.containerCompact]}>
@@ -24,12 +23,11 @@ export const LanguageSelectorBar: React.FC<LanguageSelectorBarProps> = ({ compac
         return (
           <Pressable
             key={opt.code}
+            testID={`language-pill-${opt.code}`}
             accessibilityRole="button"
-            accessibilityLabel={`Select ${opt.label} language`}
-            onPress={() => {
-              setLocale(opt.code);
-              secureStorage.setPreferredLocale(opt.code).catch(() => {});
-            }}
+            accessibilityState={{ selected: isActive }}
+            accessibilityLabel={t('brandSwitchLanguageA11y', { language: opt.label })}
+            onPress={() => setLocale(opt.code)}
             style={[
               styles.pill,
               compact && styles.pillCompact,
@@ -61,15 +59,17 @@ const styles = StyleSheet.create({
   },
   pill: {
     flex: 1,
+    minWidth: 0,
+    minHeight: 34,
     paddingVertical: 7,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     borderRadius: DFARM_RADIUS.pill,
     alignItems: 'center',
     justifyContent: 'center',
   },
   pillCompact: {
     paddingVertical: 5,
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
   },
   pillActive: {
     backgroundColor: DFARM_COLORS.primaryOrange,
@@ -78,6 +78,7 @@ const styles = StyleSheet.create({
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
     color: DFARM_COLORS.primaryText,
+    textAlign: 'center',
   },
   textActive: {
     color: '#FFFFFF',

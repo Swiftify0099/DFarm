@@ -28,6 +28,11 @@ import {
   type StaffModuleId,
 } from '../auth/unified/permissions';
 import { canAccessRouteGroup } from '../auth/unified/routeGuard';
+import { formatLocalizedMilkQuantity } from '../i18n/formatters';
+import {
+  type CustomerLocale,
+  useCustomerLanguageStore,
+} from '../i18n/useCustomerLanguage';
 import {
   formatInrCurrency,
   parseDashboardMetricsPayload,
@@ -626,12 +631,19 @@ export function parseCollectionsReportPayload(raw: any): CollectionsReportReadSu
   };
 }
 
-export function formatTransactionRowQuantity(item: CollectionTransactionReadItem): string {
+export function formatTransactionRowQuantity(
+  item: CollectionTransactionReadItem,
+  locale?: CustomerLocale
+): string {
+  const activeLocale = locale ?? useCustomerLanguageStore.getState().locale;
   if (item.quantity === null || !item.measurementUnit) {
-    return formatInrCurrency(item.totalAmount);
+    return formatInrCurrency(item.totalAmount, activeLocale);
   }
-  const suffix = item.measurementUnit === 'KG' ? 'kg' : 'L';
-  return `${item.quantity.toFixed(1)} ${suffix} · ${formatInrCurrency(item.totalAmount)}`;
+  const qtyText = formatLocalizedMilkQuantity(item.quantity, item.measurementUnit, activeLocale, {
+    decimals: 1,
+    style: 'short',
+  });
+  return `${qtyText} · ${formatInrCurrency(item.totalAmount, activeLocale)}`;
 }
 
 export function useStaffModuleData(

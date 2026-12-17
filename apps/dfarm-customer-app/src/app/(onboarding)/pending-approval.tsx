@@ -23,9 +23,11 @@ import {
   StatusApprovedIllustration,
   StatusRejectedIllustration,
 } from '../../assets/vectors/StatusAssets';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function PendingApprovalScreen() {
   const router = useRouter();
+  const { t } = useCustomerTranslation();
   const params = useLocalSearchParams<{
     dairyName?: string;
     farmerName?: string;
@@ -40,9 +42,9 @@ export default function PendingApprovalScreen() {
   const dairyName =
     status?.assignedDairyName ||
     params.dairyName ||
-    'DFarm Cooperative Society';
-  const farmerName = status?.fullName || params.farmerName || 'Registered Farmer';
-  const customerCode = status?.customerCode || status?.farmerCode || 'Pending Assignment';
+    t('onbPendingDefaultDairy');
+  const farmerName = status?.fullName || params.farmerName || t('onbPendingDefaultFarmer');
+  const customerCode = status?.customerCode || status?.farmerCode || t('onbPendingCodePending');
   const rejectionReason = status?.rejectionReason || status?.reason;
 
   const applicationRef =
@@ -70,53 +72,53 @@ export default function PendingApprovalScreen() {
   const timelineSteps = isApproved
     ? [
         {
-          title: 'Biometric Enrollment Completed',
-          subtitle: 'OpenCV YuNet detection & SFace INT8 128-D vector saved',
+          title: t('onbPendingStep1DoneTitle'),
+          subtitle: t('onbPendingStep1DoneSub'),
           status: 'completed' as const,
         },
         {
-          title: 'Dairy Society Review Approved',
-          subtitle: `Verified by ${dairyName} administrative desk`,
+          title: t('onbPendingStep2DoneTitle'),
+          subtitle: t('onbPendingStep2DoneSub', { dairyName }),
           status: 'completed' as const,
         },
         {
-          title: 'Milk Collection Card Activated',
-          subtitle: 'Farmer code assigned and ready for daily milk intake',
+          title: t('onbPendingStep3DoneTitle'),
+          subtitle: t('onbPendingStep3DoneSub'),
           status: 'completed' as const,
         },
       ]
     : isRejected
     ? [
         {
-          title: 'Biometric Enrollment Submitted',
-          subtitle: 'OpenCV YuNet + SFace INT8 template captured',
+          title: t('onbPendingStep1SubTitle'),
+          subtitle: t('onbPendingStep1DoneSub'),
           status: 'completed' as const,
         },
         {
-          title: 'Society Review Not Approved',
-          subtitle: rejectionReason || 'Application could not be approved at this time',
+          title: t('onbPendingStep2RejTitle'),
+          subtitle: rejectionReason || t('onbPendingRejectionFallback'),
           status: 'current' as const,
         },
         {
-          title: 'Account Inactive',
-          subtitle: 'Please correct details and re-apply for registration',
+          title: t('onbPendingStep3RejTitle'),
+          subtitle: t('onbPendingStep3RejSub'),
           status: 'pending' as const,
         },
       ]
     : [
         {
-          title: 'Biometric Enrollment Submitted',
-          subtitle: '128-D vector encrypted and submitted with consent',
+          title: t('onbPendingStep1SubTitle'),
+          subtitle: t('onbPendingStep1WaitSub'),
           status: 'completed' as const,
         },
         {
-          title: 'Dairy Admin Verification in Progress',
-          subtitle: `Currently being reviewed by ${dairyName}`,
+          title: t('onbPendingStep2WaitTitle'),
+          subtitle: t('onbPendingStep2WaitSub', { dairyName }),
           status: 'current' as const,
         },
         {
-          title: 'Producer Account Activation',
-          subtitle: 'Contactless milk pouring will be activated upon approval',
+          title: t('onbPendingStep3WaitTitle'),
+          subtitle: t('onbPendingStep3WaitSub'),
           status: 'pending' as const,
         },
       ];
@@ -124,8 +126,8 @@ export default function PendingApprovalScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Registration Status"
-        subtitle="नोंदणी स्थिती व पडताळणी"
+        title={t('onbPendingNavTitle')}
+        subtitle={t('onbPendingNavSub')}
       />
 
       <ScrollView
@@ -140,22 +142,21 @@ export default function PendingApprovalScreen() {
                 <StatusApprovedIllustration size={76} />
               </View>
 
-              <ClayBadge label="Registration Approved" variant="success" />
+              <ClayBadge label={t('onbPendingApprovedBadge')} variant="success" />
 
-              <Text style={styles.heading}>Account Activated!</Text>
+              <Text style={styles.heading}>{t('onbPendingActivatedHeading')}</Text>
               <Text style={styles.description}>
-                Your producer registration has been verified and approved by{' '}
-                <Text style={styles.boldText}>{dairyName}</Text>. You can now begin delivering milk and track daily pour logs.
+                {t('onbPendingActivatedDesc', { dairyName })}
               </Text>
 
               <View style={styles.detailsBox}>
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Applicant Name</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingApplicantLabel')}</Text>
                   <Text style={styles.detailValue}>{farmerName}</Text>
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Assigned Farmer Code</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingCodeLabel')}</Text>
                   <Text
                     style={[
                       styles.detailValue,
@@ -167,14 +168,14 @@ export default function PendingApprovalScreen() {
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Biometric Engine</Text>
-                  <Text style={styles.detailValue}>YuNet + SFace Active</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingEngineLabel')}</Text>
+                  <Text style={styles.detailValue}>{t('onbPendingEngineVal')}</Text>
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Account Status</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingStatusLabel')}</Text>
                   <Text style={[styles.detailValue, { color: '#2E7D32', fontWeight: '800' }]}>
-                    ACTIVE
+                    {t('commonActiveBadge')}
                   </Text>
                 </View>
               </View>
@@ -185,7 +186,7 @@ export default function PendingApprovalScreen() {
 
             <View style={styles.actionSection}>
               <ClayButton
-                title="Proceed to Dashboard"
+                title={t('onbPendingProceedDashBtn')}
                 onPress={handleProceedToDashboard}
                 variant="primary"
                 style={styles.actionBtn}
@@ -200,18 +201,17 @@ export default function PendingApprovalScreen() {
                 <StatusRejectedIllustration size={76} />
               </View>
 
-              <ClayBadge label="Registration Rejected" variant="error" />
+              <ClayBadge label={t('onbPendingRejectedBadge')} variant="error" />
 
-              <Text style={styles.heading}>Application Review Failed</Text>
+              <Text style={styles.heading}>{t('onbPendingRejectedHeading')}</Text>
               <Text style={styles.description}>
-                Your registration was reviewed by{' '}
-                <Text style={styles.boldText}>{dairyName}</Text> and could not be approved at this time.
+                {t('onbPendingRejectedDesc', { dairyName })}
               </Text>
 
               <View style={[styles.detailsBox, styles.rejectionBox]}>
-                <Text style={styles.rejectionTitle}>Dairy Admin Review Note:</Text>
+                <Text style={styles.rejectionTitle}>{t('onbPendingReviewNoteLabel')}</Text>
                 <Text style={styles.rejectionText}>
-                  "{rejectionReason || 'Identity uniqueness or village boundaries could not be verified by dairy administrator.'}"
+                  "{rejectionReason || t('onbPendingRejectionFallback')}"
                 </Text>
               </View>
 
@@ -221,13 +221,13 @@ export default function PendingApprovalScreen() {
 
             <View style={styles.actionSection}>
               <ClayButton
-                title="Edit & Re-submit Registration"
+                title={t('onbPendingReapplyBtn')}
                 onPress={handleReapply}
                 variant="primary"
                 style={styles.actionBtn}
               />
               <ClayButton
-                title="Check Status Again"
+                title={t('onbPendingCheckNowBtn')}
                 onPress={handleManualCheck}
                 loading={isCheckingStatus}
                 variant="outline"
@@ -243,28 +243,26 @@ export default function PendingApprovalScreen() {
                 <StatusPendingIllustration size={76} />
               </View>
 
-              <ClayBadge label="Under Dairy Admin Review" variant="pending" />
+              <ClayBadge label={t('onbPendingUnderReviewBadge')} variant="pending" />
 
-              <Text style={styles.heading}>Approval Pending</Text>
+              <Text style={styles.heading}>{t('onbPendingHeading')}</Text>
               <Text style={styles.description}>
-                Your registration request has been submitted to{' '}
-                <Text style={styles.boldText}>{dairyName}</Text>. The dairy administrator will verify
-                your details and activate your milk collection account.
+                {t('onbPendingDesc', { dairyName })}
               </Text>
 
               <View style={styles.detailsBox}>
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Applicant Name</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingApplicantLabel')}</Text>
                   <Text style={styles.detailValue}>{farmerName}</Text>
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Biometric Status</Text>
-                  <Text style={styles.detailValue}>Enrolled (128-D Vector)</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingBioStatusLabel')}</Text>
+                  <Text style={styles.detailValue}>{t('onbPendingBioStatusVal')}</Text>
                 </View>
                 <View style={styles.divider} />
                 <View style={styles.detailRow}>
-                  <Text style={styles.detailLabel}>Application Reference</Text>
+                  <Text style={styles.detailLabel}>{t('onbPendingRefLabel')}</Text>
                   <Text style={[styles.detailValue, styles.monoRef]}>{applicationRef}</Text>
                 </View>
               </View>
@@ -275,14 +273,14 @@ export default function PendingApprovalScreen() {
 
             <View style={styles.actionSection}>
               <ClayButton
-                title="Check Approval Status Now"
+                title={t('onbPendingCheckNowBtn')}
                 onPress={handleManualCheck}
                 loading={isCheckingStatus}
                 variant="primary"
                 style={styles.actionBtn}
               />
               <ClayButton
-                title="View All My Dairy Accounts / सर्व खाती पहा"
+                title={t('onbPendingViewAllAccBtn')}
                 onPress={() => router.push('/(auth)/select-dairy')}
                 variant="secondary"
                 style={[styles.actionBtn, { marginTop: 10 }]}

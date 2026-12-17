@@ -60,7 +60,7 @@ export default function UnifiedVerifyOtpScreen() {
       setError(
         err?.response?.data?.error?.message ||
           err?.message ||
-          'Failed to resend OTP.'
+          t('authOtpRequestErr')
       );
     }
   };
@@ -184,7 +184,7 @@ export default function UnifiedVerifyOtpScreen() {
 
             {blockedMembershipNotice && (
               <View style={styles.warnBanner}>
-                <Text style={styles.warnTitle}>Membership Status</Text>
+                <Text style={styles.warnTitle}>{t('authMembershipStatusTitle')}</Text>
                 <Text style={styles.warnText}>{blockedMembershipNotice}</Text>
               </View>
             )}
@@ -197,7 +197,7 @@ export default function UnifiedVerifyOtpScreen() {
                 {limitDevices.map((d) => (
                   <View key={d.id} style={styles.maskedDeviceRow}>
                     <ClayBadge
-                      label={d.slot}
+                      label={d.slot === 'PRIMARY' ? t('commonPrimaryBadge') : t('commonSecondaryBadge')}
                       variant={d.slot === 'PRIMARY' ? 'orange' : 'cow'}
                     />
                     <View style={{ flex: 1 }}>
@@ -235,7 +235,7 @@ export default function UnifiedVerifyOtpScreen() {
             <View style={styles.resendRow}>
               {timer > 0 ? (
                 <Text style={styles.timerText}>
-                  {t('resendInPrefix')} {timer}s
+                  {t('authOtpResendWaitFormatted', { seconds: timer })}
                 </Text>
               ) : (
                 <Pressable onPress={handleResend}>

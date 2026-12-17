@@ -56,7 +56,7 @@ export const HeroBannerCard: React.FC<HeroBannerCardProps> = ({
         style={({ pressed }) => [styles.rolePill, pillStyle, pressed && styles.rolePillPressed]}
       >
         {roleIcon ?? <RoleHouseIcon size={15} color={DFARM_COLORS.forest} />}
-        <Text style={styles.rolePillText} numberOfLines={1}>
+        <Text style={styles.rolePillText} numberOfLines={2}>
           {roleLabel}
         </Text>
         <Text style={styles.roleChevron}>›</Text>
@@ -64,7 +64,7 @@ export const HeroBannerCard: React.FC<HeroBannerCardProps> = ({
     ) : (
       <View style={[styles.rolePill, pillStyle]}>
         {roleIcon ?? <RoleHouseIcon size={15} color={DFARM_COLORS.forest} />}
-        <Text style={styles.rolePillText} numberOfLines={1}>
+        <Text style={styles.rolePillText} numberOfLines={2}>
           {roleLabel}
         </Text>
       </View>
@@ -116,7 +116,7 @@ export const HeroBannerCard: React.FC<HeroBannerCardProps> = ({
       {/* Left Content Column */}
       <View style={[styles.copyColumn, showPastureArtwork && styles.copyColumnWithArt]}>
         {greeting ? (
-          <Text style={styles.greeting} numberOfLines={1}>
+          <Text style={styles.greeting} numberOfLines={2}>
             {greeting}
           </Text>
         ) : null}
@@ -174,6 +174,7 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
     paddingHorizontal: 18,
     alignItems: 'flex-start',
+    minWidth: 0,
   },
   copyColumnWithArt: {
     width: '61%',
@@ -208,6 +209,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
+    maxWidth: '100%',
   },
   rolePillBrass: {
     backgroundColor: '#F3DF8E',

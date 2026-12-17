@@ -124,24 +124,33 @@ export default function StaffSupportInboxScreen() {
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <ConnectedStaffShellHeader
         title={t('staffSupportTitle')}
-        subtitle={session?.centerName || session?.dairyName || 'Support'}
+        subtitle={session?.centerName || session?.dairyName || t('modSupportTitle')}
       />
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <ClayHeader
           title={t('staffSupportTitle')}
-          subtitle={session?.centerName || session?.dairyName || 'Center Support Queue'}
+          subtitle={session?.centerName || session?.dairyName || t('supportStaffQueueSubFallback')}
           surface="paper"
           onBack={() => router.replace('/(staff)' as any)}
-          rightElement={<ClayBadge label={`${analytics.openCount ?? tickets.length} Open`} variant="forest" />}
+          rightElement={
+            <ClayBadge
+              label={t('supportStaffOpenPill', { count: analytics.openCount ?? tickets.length })}
+              variant="forest"
+            />
+          }
         />
 
         <ClayCard variant="raised" style={styles.card}>
           <Text style={styles.sectionTitle}>{t('staffSupportSlaTitle')}</Text>
           {canQuerySupportAnalytics ? (
             <Text style={styles.metaText}>
-              Open: {analytics.openCount ?? 0} • Waiting Customer: {analytics.waitingForCustomerCount ?? 0} • Escalated:{' '}
-              {analytics.escalatedCount ?? 0} • SLA Breached: {analytics.slaBreachedCount ?? 0}
+              {t('supportStaffSlaLine', {
+                open: analytics.openCount ?? 0,
+                waiting: analytics.waitingForCustomerCount ?? 0,
+                escalated: analytics.escalatedCount ?? 0,
+                breached: analytics.slaBreachedCount ?? 0,
+              })}
             </Text>
           ) : (
             <Text style={styles.metaText}>{t('staffSupportNoAnalyticsPerm')}</Text>
@@ -149,17 +158,29 @@ export default function StaffSupportInboxScreen() {
         </ClayCard>
 
         <View style={styles.chipRow}>
-          {(['ALL', 'MINE', 'UNASSIGNED', 'ESCALATED'] as const).map((tab) => (
-            <Pressable
-              key={tab}
-              onPress={() => setQuickFilter(tab)}
-              accessibilityRole="button"
-              accessibilityLabel={`Filter ${tab}`}
-              style={[styles.chip, quickFilter === tab && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, quickFilter === tab && styles.chipTextActive]}>{tab}</Text>
-            </Pressable>
-          ))}
+          {(['ALL', 'MINE', 'UNASSIGNED', 'ESCALATED'] as const).map((tab) => {
+            const tabLabel =
+              tab === 'ALL'
+                ? t('commonAll')
+                : tab === 'MINE'
+                ? t('supportFilterMine')
+                : tab === 'UNASSIGNED'
+                ? t('supportFilterUnassigned')
+                : t('supportFilterEscalated');
+            return (
+              <Pressable
+                key={tab}
+                onPress={() => setQuickFilter(tab)}
+                accessibilityRole="button"
+                accessibilityLabel={tabLabel}
+                style={[styles.chip, quickFilter === tab && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, quickFilter === tab && styles.chipTextActive]}>
+                  {tabLabel}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
         {tickets.length === 0 ? (
@@ -176,8 +197,8 @@ export default function StaffSupportInboxScreen() {
                 </View>
                 <Text style={styles.ticketSubject}>{tkt.subject}</Text>
                 <Text style={styles.metaSmall}>
-                  {tkt.requesterName || 'Requester'} • {tkt.category} • {tkt.priority} • Assignee:{' '}
-                  {tkt.assignedToName || 'Unassigned'}
+                  {tkt.requesterName || t('supportStaffRequesterFallback')} • {tkt.category} • {tkt.priority} • {t('supportStaffAssigneeLabel')}{' '}
+                  {tkt.assignedToName || t('supportStaffUnassigned')}
                 </Text>
               </ClayCard>
             </Pressable>
@@ -188,20 +209,22 @@ export default function StaffSupportInboxScreen() {
       <ClayModal
         visible={Boolean(selected)}
         onClose={() => setSelected(null)}
-        title={active ? `#${active.ticketNumber}` : 'Ticket'}
+        title={active ? `#${active.ticketNumber}` : ''}
         subtitle={active?.subject}
       >
         {active && (
           <View style={{ gap: 10 }}>
             <View style={styles.rowBetween}>
               <ClayBadge label={active.status} variant={active.status === 'RESOLVED' || active.status === 'CLOSED' ? 'success' : 'pending'} />
-              <Text style={styles.metaSmall}>SLA Breached: {active.slaBreachedFlag ? 'YES' : 'NO'}</Text>
+              <Text style={styles.metaSmall}>
+                {t('supportStaffSlaFlagLine', { val: active.slaBreachedFlag ? 'YES' : 'NO' })}
+              </Text>
             </View>
             <Text style={styles.metaText}>{active.description}</Text>
 
             <View style={styles.chipRow}>
               <ClayButton
-                title="Assign to Me"
+                title={t('supportAssignToMeBtn')}
                 size="sm"
                 variant="outline"
                 onPress={() =>
@@ -213,7 +236,7 @@ export default function StaffSupportInboxScreen() {
               />
               {!['WAITING_FOR_CUSTOMER', 'RESOLVED', 'CLOSED', 'REJECTED'].includes(active.status) && (
                 <ClayButton
-                  title="Wait Customer"
+                  title={t('supportWaitCustomerBtn')}
                   size="sm"
                   variant="outline"
                   onPress={() => workflowMutation.mutate({ status: 'WAITING_FOR_CUSTOMER' })}
@@ -221,7 +244,7 @@ export default function StaffSupportInboxScreen() {
               )}
               {!['RESOLVED', 'CLOSED', 'REJECTED'].includes(active.status) && (
                 <ClayButton
-                  title="Resolve"
+                  title={t('supportResolveBtn')}
                   size="sm"
                   onPress={() =>
                     workflowMutation.mutate({
@@ -234,14 +257,14 @@ export default function StaffSupportInboxScreen() {
             </View>
 
             <ClayInput
-              label="Escalation / Resolution Note"
-              placeholder="Optional note when escalating or resolving..."
+              label={t('supportStaffEscNoteLabel')}
+              placeholder={t('supportStaffEscNotePlaceholder')}
               value={actionMsg}
               onChangeText={setActionMsg}
             />
             {!['RESOLVED', 'CLOSED', 'REJECTED'].includes(active.status) && (
               <ClayButton
-                title="Escalate Internal"
+                title={t('supportEscalateBtn')}
                 size="sm"
                 variant="secondary"
                 onPress={() =>
@@ -257,7 +280,7 @@ export default function StaffSupportInboxScreen() {
             {(detailQuery.data?.messages || []).map((m) => (
               <ClayCard key={m.id} variant="inset" style={{ padding: 10 }}>
                 <Text style={styles.ticketCode}>
-                  {m.authorName || m.senderName} {m.isInternalNote ? '• INTERNAL NOTE' : ''}
+                  {m.authorName || m.senderName} {m.isInternalNote ? `• ${t('supportInternalNoteLabel')}` : ''}
                 </Text>
                 <Text style={styles.metaText}>{m.message}</Text>
               </ClayCard>
@@ -267,12 +290,23 @@ export default function StaffSupportInboxScreen() {
               <>
                 <Pressable onPress={() => setIsInternal((v) => !v)} style={[styles.chip, isInternal && styles.chipActive]}>
                   <Text style={[styles.chipText, isInternal && styles.chipTextActive]}>
-                    {isInternal ? 'Mode: Internal Staff Note (Hidden from Farmer)' : 'Mode: Public Reply (Tap to switch to Internal)'}
+                    {isInternal ? t('supportStaffModeInternal') : t('supportStaffModePublic')}
                   </Text>
                 </Pressable>
-                <ClayInput label="Message" placeholder="Write response..." value={replyText} onChangeText={setReplyText} />
+                <ClayInput
+                  label={t('supportTabMessages')}
+                  placeholder={t('supportReplyPlaceholder')}
+                  value={replyText}
+                  onChangeText={setReplyText}
+                />
                 <ClayButton
-                  title={replyMutation.isPending ? 'Posting...' : isInternal ? 'Save Internal Note' : 'Send Public Reply'}
+                  title={
+                    replyMutation.isPending
+                      ? t('supportSendingBtn')
+                      : isInternal
+                      ? t('supportStaffSaveInternalBtn')
+                      : t('supportStaffSendPublicBtn')
+                  }
                   loading={replyMutation.isPending}
                   onPress={() => {
                     if (replyText.trim()) replyMutation.mutate();

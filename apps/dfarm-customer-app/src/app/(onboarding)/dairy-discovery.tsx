@@ -32,6 +32,8 @@ import {
 import { Dairy } from '../../types/dairy';
 import { locationService } from '../../services/location-service';
 import { useAuth } from '../../features/auth/useAuth';
+import { formatLocalizedDistance } from '../../features/i18n/formatters';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import {
   LocationPinIcon,
   GpsPulseIcon,
@@ -49,6 +51,22 @@ export default function DairyDiscoveryScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ mobileNumber?: string }>();
   const { memberships, switchDairy } = useAuth();
+  const { locale, t } = useCustomerTranslation();
+
+  const resolveAreaLabel = (areaId: string, fallback: string): string => {
+    switch (areaId) {
+      case 'all':
+        return t('onbDiscAreaAll');
+      case 'kolhapur':
+        return t('onbDiscAreaKolhapur');
+      case 'sangli':
+        return t('onbDiscAreaSangli');
+      case 'pune':
+        return t('onbDiscAreaPune');
+      default:
+        return fallback;
+    }
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDairy, setSelectedDairy] = useState<Dairy | null>(null);
   const [activeArea, setActiveArea] = useState<string>('gps');
@@ -91,7 +109,7 @@ export default function DairyDiscoveryScreen() {
             kind: 'ready',
             latitude: coords.latitude,
             longitude: coords.longitude,
-            label: 'GPS Current Location',
+            label: t('onbDiscGpsLiveChip'),
           });
         } else {
           setLocationState({ kind: 'denied' });
@@ -113,13 +131,13 @@ export default function DairyDiscoveryScreen() {
   const handleSelectArea = (area: AreaFilter) => {
     setActiveArea(area.id);
     if (area.id === 'all') {
-      setLocationState({ kind: 'manual', label: 'All Areas' });
+      setLocationState({ kind: 'manual', label: t('onbDiscAreaAll') });
     } else if (area.latitude !== undefined && area.longitude !== undefined) {
       setLocationState({
         kind: 'manual',
         latitude: area.latitude,
         longitude: area.longitude,
-        label: area.name,
+        label: resolveAreaLabel(area.id, area.name),
       });
     }
   };
@@ -135,7 +153,7 @@ export default function DairyDiscoveryScreen() {
           kind: 'ready',
           latitude: coords.latitude,
           longitude: coords.longitude,
-          label: 'GPS Current Location',
+          label: t('onbDiscGpsLiveChip'),
         });
       } else {
         setLocationState({ kind: 'denied' });
@@ -157,8 +175,8 @@ export default function DairyDiscoveryScreen() {
     if (!selectedDairy) return;
     if (selectedDairy.isOperational === false || (selectedDairy as any).provisioningStatus === 'FAILED') {
       Alert.alert(
-        'Dairy Database Offline',
-        `The selected dairy (${selectedDairy.name}) is currently undergoing database setup and cannot accept producer registrations at this moment. Please choose another nearby operational dairy.`
+        t('onbDiscOfflineAlertTitle'),
+        t('onbDiscOfflineAlertMsg', { dairyName: selectedDairy.name })
       );
       return;
     }
@@ -201,19 +219,27 @@ export default function DairyDiscoveryScreen() {
   };
 
   const getAreaBannerText = () => {
-    if (locationState.kind === 'detecting') return 'Detecting your GPS location...';
-    if (locationState.kind === 'denied') return 'Location permission denied — showing all dairies';
-    if (locationState.kind === 'unavailable') return 'GPS unavailable — showing all dairies';
-    if (isRefreshingLocation) return 'Refreshing GPS location...';
-    if (!dairies || dairies.length === 0) return 'No registered dairies found in this area';
+    if (locationState.kind === 'detecting') return t('onbDiscGpsDetectingBanner');
+    if (locationState.kind === 'denied') return t('onbDiscGpsDeniedBanner');
+    if (locationState.kind === 'unavailable') return t('onbDiscGpsUnavailableBanner');
+    if (isRefreshingLocation) return t('onbDiscGpsRefreshingBanner');
+    if (!dairies || dairies.length === 0) return t('onbDiscEmptyAreaBanner');
     const areaLabel =
       locationState.kind === 'ready' || locationState.kind === 'manual'
         ? locationState.label
-        : 'this area';
-    const nearestDist = dairies[0]?.distanceKm !== undefined && dairies[0]?.distanceKm !== null
-      ? (dairies[0].distanceKm < 1 ? `${Math.round(dairies[0].distanceKm * 1000)} m` : `${dairies[0].distanceKm.toFixed(1)} km`)
-      : null;
-    return `${areaLabel}: ${dairies.length} registered ${dairies.length === 1 ? 'dairy' : 'dairies'}${nearestDist ? ` (closest: ${nearestDist})` : ''}`;
+        : t('onbDiscAreaFallbackLabel');
+    const nearestDist =
+      dairies[0]?.distanceKm !== undefined && dairies[0]?.distanceKm !== null
+        ? formatLocalizedDistance(dairies[0].distanceKm, locale)
+        : null;
+    const noun = dairies.length === 1 ? t('onbDiscNounSingle') : t('onbDiscNounPlural');
+    const closest = nearestDist ? t('onbDiscClosestSuffix', { dist: nearestDist }) : '';
+    return t('onbDiscFoundSummary', {
+      area: areaLabel,
+      count: dairies.length,
+      noun,
+      closest,
+    });
   };
 
   const renderLocationBanner = () => {
@@ -224,13 +250,13 @@ export default function DairyDiscoveryScreen() {
             <LocationPinIcon size={24} color={DFARM_COLORS.primaryOrange} />
           </View>
           <View style={styles.permissionTextCol}>
-            <Text style={styles.permissionTitle}>GPS Location Offline</Text>
+            <Text style={styles.permissionTitle}>{t('onbDiscGpsOfflineTitle')}</Text>
             <Text style={styles.permissionSubtitle}>
-              Enable device location or tap an area chip below to find your village dairy.
+              {t('onbDiscGpsOfflineDesc')}
             </Text>
           </View>
           <ClayButton
-            title="Enable GPS"
+            title={t('onbDiscEnableGpsBtn')}
             variant="outline"
             size="sm"
             onPress={handleDetectGPS}
@@ -245,8 +271,8 @@ export default function DairyDiscoveryScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Select Your Dairy"
-        subtitle="Connect to your local village collection center"
+        title={t('onbDiscHeaderTitle')}
+        subtitle={t('onbDiscHeaderSub')}
       />
 
       {renderLocationBanner()}
@@ -254,7 +280,7 @@ export default function DairyDiscoveryScreen() {
       {/* Search & Area Filter Bar */}
       <View style={styles.searchSection}>
         <ClayInput
-          placeholder="Search by dairy, village, or in-charge..."
+          placeholder={t('onbDiscSearchPlaceholder')}
           value={searchQuery}
           onChangeText={setSearchQuery}
           containerStyle={styles.searchInput}
@@ -287,8 +313,8 @@ export default function DairyDiscoveryScreen() {
               ]}
             >
               {isRefreshingLocation || locationState.kind === 'detecting'
-                ? 'Detecting GPS...'
-                : 'GPS Live'}
+                ? t('onbDiscDetectingChip')
+                : t('onbDiscGpsLiveChip')}
             </Text>
           </Pressable>
 
@@ -310,7 +336,7 @@ export default function DairyDiscoveryScreen() {
                     isActive && styles.areaChipTextActive,
                   ]}
                 >
-                  {area.name}
+                  {resolveAreaLabel(area.id, area.name)}
                 </Text>
               </Pressable>
             );
@@ -326,14 +352,14 @@ export default function DairyDiscoveryScreen() {
 
       {/* Dairy List */}
       {locationState.kind === 'detecting' ? (
-        <ClayLoadingState message="Detecting your GPS location..." />
+        <ClayLoadingState message={t('onbDiscGpsDetectingBanner')} />
       ) : isLoading ? (
-        <ClayLoadingState message="Searching nearby registered dairies..." />
+        <ClayLoadingState message={t('onbDiscSearchingDairies')} />
       ) : !dairies || dairies.length === 0 ? (
         <ClayEmptyState
-          title="No Dairies Found"
-          description="No registered dairies found in this area. Try searching by name or expanding your location to All Areas."
-          actionTitle="Search All Areas"
+          title={t('onbDiscoveryEmptyTitle')}
+          description={t('onbDiscoveryEmptySub')}
+          actionTitle={t('onbDiscSearchAllBtn')}
           onAction={() =>
             handleSelectArea({
               id: 'all',
@@ -369,7 +395,7 @@ export default function DairyDiscoveryScreen() {
 
                     <View style={styles.dairyInfoCol}>
                       <View style={styles.dairyCardHeader}>
-                        <Text style={styles.dairyName} numberOfLines={1}>
+                        <Text style={styles.dairyName} numberOfLines={2}>
                           {item.name}
                         </Text>
                         <DistanceBadge distanceKm={item.distanceKm} />
@@ -382,14 +408,14 @@ export default function DairyDiscoveryScreen() {
 
                       {item.associatedPerson && (
                         <Text style={styles.dairyAdmin}>
-                          👤 In-charge: {item.associatedPerson}
+                          👤 {t('onbDiscInchargePrefix')} {item.associatedPerson}
                         </Text>
                       )}
 
                       {(!item.isOperational || item.provisioningStatus === 'FAILED') && (
                         <View style={{ marginTop: 6, alignSelf: 'flex-start' }}>
                           <ClayBadge
-                            label="Setup In Progress / डेटाबेस तयार नाही"
+                            label={t('onbDiscSetupInProgress')}
                             variant="orange"
                           />
                         </View>
@@ -398,7 +424,7 @@ export default function DairyDiscoveryScreen() {
                       {existing && (
                         <View style={{ marginTop: 6, alignSelf: 'flex-start' }}>
                           <ClayBadge
-                            label={isApproved ? 'Already Registered / नोंदणीकृत' : isPending ? 'Pending Approval / पडताळणी सुरू' : existing.membershipStatus}
+                            label={isApproved ? t('onbDiscAlreadyRegistered') : isPending ? t('commonPendingBadge') : existing.membershipStatus}
                             variant={isApproved ? 'success' : 'orange'}
                           />
                         </View>
@@ -413,10 +439,10 @@ export default function DairyDiscoveryScreen() {
                       </View>
                       <Text style={styles.selectedText}>
                         {isApproved
-                          ? 'Select to Switch Active Dairy'
+                          ? t('onbDiscSelectedSwitch')
                           : isPending
-                          ? 'Tap to View Application Status'
-                          : 'Selected for Affiliation'}
+                          ? t('onbDiscSelectedPending')
+                          : t('onbDiscSelectedNew')}
                       </Text>
                     </View>
                   )}
@@ -438,14 +464,14 @@ export default function DairyDiscoveryScreen() {
             const isOffline = selectedDairy.isOperational === false || (selectedDairy as any).provisioningStatus === 'FAILED';
 
             const buttonTitle = isSwitchingExisting
-              ? 'Switching Dairy...'
+              ? t('authSelectSwitching')
               : isOffline
-              ? `${selectedDairy.name} Setup In Progress`
+              ? t('onbDiscBtnOffline', { dairyName: selectedDairy.name })
               : isApproved
-              ? `Switch to ${selectedDairy.name} / डेअरी बदला`
+              ? t('onbDiscBtnSwitchTo', { dairyName: selectedDairy.name })
               : isPending
-              ? `View Status for ${selectedDairy.name}`
-              : `Continue with ${selectedDairy.name} / नोंदणी करा`;
+              ? t('onbDiscBtnViewStatus', { dairyName: selectedDairy.name })
+              : t('onbDiscBtnContinueWith', { dairyName: selectedDairy.name });
 
             return (
               <View>
@@ -457,7 +483,7 @@ export default function DairyDiscoveryScreen() {
                 />
                 {isOffline && (
                   <Text style={{ color: '#D32F2F', fontSize: 12, textAlign: 'center', marginTop: 6 }}>
-                    This dairy is currently undergoing system setup. Please select another nearby dairy.
+                    {t('onbDiscOfflineNotice')}
                   </Text>
                 )}
               </View>

@@ -16,6 +16,7 @@ import {
   useUnifiedLoginDraftStore,
 } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { getRoleDisplayTranslationKey } from '../../features/auth/unified/permissions';
 import type { UnifiedAccountContext } from '../../types/unifiedAuth';
 
 export default function AccountContextScreen() {
@@ -32,7 +33,7 @@ export default function AccountContextScreen() {
   const handleContinue = async (contextOverride?: UnifiedAccountContext) => {
     const targetId = contextOverride?.contextId || selectedId;
     if (!targetId) {
-      setError('Please select a dairy account context.');
+      setError(t('authStaffSelectRequiredErr'));
       return;
     }
     setError(null);
@@ -50,7 +51,7 @@ export default function AccountContextScreen() {
       setError(
         err?.response?.data?.error?.message ||
           err?.message ||
-          'Failed to select account context.'
+          t('authSwitchAccountErr')
       );
     }
   };
@@ -75,10 +76,10 @@ export default function AccountContextScreen() {
         {selectable.length === 0 ? (
           <ClayCard variant="raised" style={styles.emptyCard}>
             <Text style={styles.emptyText}>
-              No verified account contexts found. Return to sign in and request a fresh OTP.
+              {t('authEmptyContextsMsg')}
             </Text>
             <ClayButton
-              title="Back to Sign In"
+              title={t('authBackToSignInBtn')}
               onPress={() => router.replace('/(auth)/unified-login' as any)}
               variant="primary"
             />
@@ -103,10 +104,12 @@ export default function AccountContextScreen() {
                         label={isStaff ? t('staffContextBadge') : t('farmerContextBadge')}
                         variant={isStaff ? 'orange' : 'success'}
                       />
-                      <Text style={styles.roleText}>{ctx.role}</Text>
+                      <Text style={styles.roleText}>
+                        {t(getRoleDisplayTranslationKey(ctx.role))}
+                      </Text>
                     </View>
 
-                    <Text style={styles.dairyName}>{ctx.dairyName || 'Dairy Cooperative'}</Text>
+                    <Text style={styles.dairyName}>{ctx.dairyName || t('ctxModalDairyFallback')}</Text>
                     <Text style={styles.scopeText}>
                       {ctx.displayName}
                       {ctx.dairyCode ? ` · ${ctx.dairyCode}` : ''}

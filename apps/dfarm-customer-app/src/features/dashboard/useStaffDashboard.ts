@@ -10,6 +10,15 @@ import {
   hasEffectivePermission,
 } from '../auth/unified/permissions';
 import { canAccessRouteGroup } from '../auth/unified/routeGuard';
+import {
+  formatLocalizedCurrency,
+  formatLocalizedInteger,
+  formatLocalizedNumber,
+} from '../i18n/formatters';
+import {
+  type CustomerLocale,
+  useCustomerLanguageStore,
+} from '../i18n/useCustomerLanguage';
 
 export type QuantityUnitConsistency = 'UNIFORM_KG' | 'UNIFORM_LITERS' | 'MIXED' | 'UNKNOWN';
 
@@ -82,13 +91,9 @@ export function toFiniteNumber(val: unknown, fallback = 0): number {
   return Number.isFinite(num) ? num : fallback;
 }
 
-export function formatIndianInteger(value: number): string {
-  const rounded = Math.round(toFiniteNumber(value, 0));
-  try {
-    return new Intl.NumberFormat('en-IN').format(rounded);
-  } catch {
-    return String(rounded);
-  }
+export function formatIndianInteger(value: number, locale?: CustomerLocale): string {
+  const activeLocale = locale ?? useCustomerLanguageStore.getState().locale;
+  return formatLocalizedInteger(toFiniteNumber(value, 0), activeLocale);
 }
 
 /**
@@ -97,28 +102,24 @@ export function formatIndianInteger(value: number): string {
  * rows with mixed `KG` and `LITERS` write paths and `/dashboard/metrics` does not
  * return an authoritative uniform unit or density conversion.
  */
-export function formatMilkQuantity(value: number): string {
+export function formatMilkQuantity(value: number, locale?: CustomerLocale): string {
   const clean = toFiniteNumber(value, 0);
   const rounded = Math.round(clean * 10) / 10;
   const hasFraction = Math.abs(rounded - Math.round(rounded)) >= 0.05;
-  try {
-    return new Intl.NumberFormat('en-IN', {
-      minimumFractionDigits: hasFraction ? 1 : 0,
-      maximumFractionDigits: hasFraction ? 1 : 0,
-    }).format(rounded);
-  } catch {
-    return String(rounded);
-  }
+  const activeLocale = locale ?? useCustomerLanguageStore.getState().locale;
+  return formatLocalizedNumber(rounded, activeLocale, {
+    minimumFractionDigits: hasFraction ? 1 : 0,
+    maximumFractionDigits: hasFraction ? 1 : 0,
+  });
 }
 
-export function formatInrCurrency(value: number): string {
+export function formatInrCurrency(value: number, locale?: CustomerLocale): string {
   const rounded = Math.round(toFiniteNumber(value, 0));
-  try {
-    const formatted = new Intl.NumberFormat('en-IN').format(rounded);
-    return `₹ ${formatted}`;
-  } catch {
-    return `₹ ${rounded}`;
-  }
+  const activeLocale = locale ?? useCustomerLanguageStore.getState().locale;
+  return formatLocalizedCurrency(rounded, activeLocale, {
+    decimals: 0,
+    spaceAfterSymbol: true,
+  });
 }
 
 function normalizeSingleUnitToken(raw: unknown): 'KG' | 'LITERS' | 'MIXED' | null {

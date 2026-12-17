@@ -281,7 +281,7 @@ export const StaffSecurityConnectivityStrip: React.FC<StaffSecurityConnectivityS
       style={({ pressed }) => [styles.syncBtn, pressed && styles.pressed]}
     >
       <SyncArrowsIcon size={15} color="#FFFFFF" />
-      <Text style={styles.syncBtnText} numberOfLines={1}>
+      <Text style={styles.syncBtnText} numberOfLines={2}>
         {checking ? t('dashboardCheckingStatusBtn') : t('dashboardRefreshStatusBtn')}
       </Text>
     </Pressable>
@@ -504,14 +504,18 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
-    flexShrink: 0,
+    flexShrink: 1,
+    maxWidth: 152,
     ...DFARM_SHADOWS.claySecondaryButton,
   },
   syncBtnText: {
     fontSize: 11.5,
     fontWeight: '800',
     color: '#FFFFFF',
+    flexShrink: 1,
+    textAlign: 'center',
   },
   activitiesCard: {
     backgroundColor: DFARM_COLORS.paper,

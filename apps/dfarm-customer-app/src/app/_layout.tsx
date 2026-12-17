@@ -14,6 +14,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { DFARM_COLORS } from '../design-system/theme';
 import { useAuth } from '../features/auth/useAuth';
 import { evaluateRouteAccess } from '../features/auth/unified/routeGuard';
+import { hydrateCustomerLocale } from '../features/i18n/useCustomerLanguage';
 
 // Prevent native splash screen from auto-hiding before React is ready
 SplashScreen.preventAutoHideAsync().catch(() => {
@@ -73,6 +74,10 @@ function RouteAuthGate({ children }: { children: React.ReactNode }) {
 }
 
 export default function RootLayout() {
+  useEffect(() => {
+    void hydrateCustomerLocale();
+  }, []);
+
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>

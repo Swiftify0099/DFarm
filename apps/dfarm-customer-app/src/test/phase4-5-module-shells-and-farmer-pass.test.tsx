@@ -694,7 +694,7 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
 
     const billsHtml = renderWithQuery(<FarmerBillsScreen />);
     expect(billsHtml).toContain('BILL-2026-12A');
-    expect(billsHtml).toContain('15000.00');
+    expect(billsHtml).toContain('15,000.00');
 
     const ledgerHtml = renderWithQuery(<FarmerLedgerScreen />);
     expect(ledgerHtml).toContain('Milk Intake Credit');

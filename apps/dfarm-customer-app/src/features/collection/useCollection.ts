@@ -6,6 +6,8 @@ import {
 } from '../../types/collection';
 import { normalizeMilkCollectionRecord } from '../../utils/normalizers';
 import { useAuth } from '../auth/useAuth';
+import { formatLocalizedMonthYear } from '../i18n/formatters';
+import { useCustomerLanguageStore } from '../i18n/useCustomerLanguage';
 
 export { normalizeMilkCollectionRecord };
 
@@ -71,9 +73,10 @@ export function useCollection(filters?: CollectionFilterParams) {
         '/collection/summary/monthly'
       );
       const raw = response.data?.data || response.data || {};
+      const activeLocale = useCustomerLanguageStore.getState().locale;
       return {
         monthYear: String(
-          raw.monthYear || new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' })
+          raw.monthYear || formatLocalizedMonthYear(new Date(), activeLocale)
         ),
         totalLiters: Number(raw.totalLiters ?? 0),
         cowLiters: Number(raw.cowLiters ?? 0),

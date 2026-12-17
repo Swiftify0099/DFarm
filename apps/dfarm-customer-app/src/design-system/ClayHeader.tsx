@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from './theme';
+import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 
 export interface ClayHeaderProps {
   title: string;
@@ -21,6 +22,7 @@ export const ClayHeader: React.FC<ClayHeaderProps> = ({
   surface = 'paper',
   showBrandDot = false,
 }) => {
+  const { t } = useCustomerTranslation();
   return (
     <View
       style={[
@@ -33,7 +35,7 @@ export const ClayHeader: React.FC<ClayHeaderProps> = ({
           <Pressable
             onPress={onBack}
             accessibilityRole="button"
-            accessibilityLabel="Go back"
+            accessibilityLabel={t('navGoBackA11y')}
             style={({ pressed }) => [
               styles.backButton,
               pressed && styles.backButtonPressed,
@@ -46,12 +48,12 @@ export const ClayHeader: React.FC<ClayHeaderProps> = ({
         <View style={styles.titleColumn}>
           <View style={styles.titleRow}>
             {showBrandDot && <View style={styles.brandDot} />}
-            <Text style={styles.title} numberOfLines={1}>
+            <Text style={styles.title} numberOfLines={2}>
               {title}
             </Text>
           </View>
           {subtitle && (
-            <Text style={styles.subtitle} numberOfLines={1}>
+            <Text style={styles.subtitle} numberOfLines={2}>
               {subtitle}
             </Text>
           )}
@@ -82,6 +84,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
+    minWidth: 0,
   },
   leftAccessory: {
     marginRight: 10,
@@ -108,6 +111,7 @@ const styles = StyleSheet.create({
   },
   titleColumn: {
     flex: 1,
+    minWidth: 0,
   },
   titleRow: {
     flexDirection: 'row',

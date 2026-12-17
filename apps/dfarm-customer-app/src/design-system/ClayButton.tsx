@@ -211,13 +211,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    maxWidth: '100%',
   },
   iconMargin: {
     marginHorizontal: 6,
+    flexShrink: 0,
   },
   baseText: {
     fontWeight: '700',
     letterSpacing: 0.2,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   primaryText: {
     color: '#FFFFFF',

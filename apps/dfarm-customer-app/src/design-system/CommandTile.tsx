@@ -74,12 +74,12 @@ export const CommandTile: React.FC<CommandTileProps> = ({
         {icon}
       </View>
 
-      <Text style={styles.title} numberOfLines={2}>
+      <Text style={styles.title} numberOfLines={3}>
         {title}
       </Text>
 
       {subtitle ? (
-        <Text style={styles.subtitle} numberOfLines={1}>
+        <Text style={styles.subtitle} numberOfLines={2}>
           {subtitle}
         </Text>
       ) : null}
@@ -174,7 +174,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1,
-    maxWidth: 72,
+    maxWidth: 92,
     zIndex: 2,
   },
   badgeText: {

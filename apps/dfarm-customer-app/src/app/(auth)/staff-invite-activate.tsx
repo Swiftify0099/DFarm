@@ -55,7 +55,7 @@ export default function StaffInviteActivateScreen() {
       await requestStaffInviteOtp(token.trim());
       setOtpSent(true);
     } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || 'Unable to send OTP.');
+      setError(err?.response?.data?.error || err?.message || t('authInviteSendFailed'));
     } finally {
       setBusy(false);
     }
@@ -72,7 +72,7 @@ export default function StaffInviteActivateScreen() {
       const res = await activateStaffInvite({ token: token.trim(), otp: otp.trim() });
       setActivatedMessage(res.message);
     } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || 'Activation failed.');
+      setError(err?.response?.data?.error || err?.message || t('authInviteActivateFailed'));
     } finally {
       setBusy(false);
     }
@@ -85,8 +85,8 @@ export default function StaffInviteActivateScreen() {
         style={{ flex: 1 }}
       >
         <ClayHeader
-          title="Staff Account Activation"
-          subtitle="DDFarm Authorized Invitation"
+          title={t('authInviteHeaderTitle')}
+          subtitle={t('authInviteHeaderSub')}
           onBack={() => router.back()}
         />
 
@@ -94,10 +94,10 @@ export default function StaffInviteActivateScreen() {
           <ClayCard variant="raised" style={styles.card}>
             {activatedMessage ? (
               <View style={{ gap: 14 }}>
-                <ClayBadge label="ACTIVATED" variant="success" />
+                <ClayBadge label={t('authInviteActivatedBadge')} variant="success" />
                 <Text style={styles.title}>{activatedMessage}</Text>
                 <ClayButton
-                  title="Proceed to DDFarm Sign In"
+                  title={t('authInviteBackLoginBtn')}
                   onPress={() => router.replace('/(auth)/unified-login' as any)}
                   variant="primary"
                 />
@@ -105,8 +105,8 @@ export default function StaffInviteActivateScreen() {
             ) : (
               <>
                 <ClayInput
-                  label="Staff Activation Token"
-                  placeholder="Paste single-use invitation token"
+                  label={t('authInviteCodeLabel')}
+                  placeholder={t('authInviteTokenPlaceholder')}
                   value={token}
                   onChangeText={setToken}
                   editable={!inviteInfo}
@@ -114,7 +114,7 @@ export default function StaffInviteActivateScreen() {
 
                 {!inviteInfo && (
                   <ClayButton
-                    title="Verify Invitation"
+                    title={t('authInviteValidateBtn')}
                     onPress={handleValidate}
                     loading={busy}
                     variant="primary"
@@ -129,7 +129,9 @@ export default function StaffInviteActivateScreen() {
                       {inviteInfo.dairyName}
                       {inviteInfo.centerName ? ` · ${inviteInfo.centerName}` : ''}
                     </Text>
-                    <Text style={styles.meta}>Bound Mobile: {inviteInfo.maskedMobile}</Text>
+                    <Text style={styles.meta}>
+                      {t('authInviteBoundMobile', { mobile: inviteInfo.maskedMobile })}
+                    </Text>
 
                     {!otpSent ? (
                       <ClayButton
@@ -143,7 +145,7 @@ export default function StaffInviteActivateScreen() {
                       <View style={{ gap: 12, marginTop: 8 }}>
                         <ClayOTPInput length={6} value={otp} onChange={setOtp} />
                         <ClayButton
-                          title="Verify OTP & Activate Staff Access"
+                          title={t('authInviteActivateBtn')}
                           onPress={handleActivate}
                           loading={busy}
                           variant="primary"

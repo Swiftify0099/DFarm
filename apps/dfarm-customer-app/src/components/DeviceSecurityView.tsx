@@ -19,19 +19,13 @@ import {
   ClayInput,
 } from '../design-system';
 import { useMobileDevices } from '../features/devices/useMobileDevices';
-import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
+import { formatLocalizedDateTime } from '../features/i18n/formatters';
+import { type CustomerLocale, useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 import { useAuth } from '../features/auth/useAuth';
 import type { MaskedMobileDevice } from '../types/unifiedAuth';
 
-function formatDeviceTimestamp(iso?: string): string {
-  if (!iso) return '—';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }) + ' · ' + dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+function formatDeviceTimestamp(iso: string | undefined, locale: CustomerLocale): string {
+  return formatLocalizedDateTime(iso, locale);
 }
 
 export interface DeviceSecurityViewProps {
@@ -41,7 +35,7 @@ export interface DeviceSecurityViewProps {
 export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
   const router = useRouter();
   const { session } = useAuth();
-  const { t } = useCustomerTranslation();
+  const { locale, t } = useCustomerTranslation();
   const {
     activeDevices,
     revokedDevices,
@@ -75,9 +69,9 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
       });
       setDeviceToRevoke(null);
       setRevokeReason('');
-      setActionSuccess('Secondary device revoked successfully.');
+      setActionSuccess(t('secRevokeSuccessMsg'));
     } catch (err: any) {
-      setActionError(err?.message || 'Unable to revoke secondary device.');
+      setActionError(err?.message || t('secRevokeFailedMsg'));
     }
   };
 
@@ -109,11 +103,11 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
             <View style={styles.metaGrid}>
               <View style={styles.metaRow}>
                 <Text style={styles.metaLabel}>{t('registeredOnLabel')}</Text>
-                <Text style={styles.metaValue}>{formatDeviceTimestamp(device.registeredAt)}</Text>
+                <Text style={styles.metaValue}>{formatDeviceTimestamp(device.registeredAt, locale)}</Text>
               </View>
               <View style={styles.metaRow}>
                 <Text style={styles.metaLabel}>{t('lastActiveLabel')}</Text>
-                <Text style={styles.metaValue}>{formatDeviceTimestamp(device.lastSeenAt)}</Text>
+                <Text style={styles.metaValue}>{formatDeviceTimestamp(device.lastSeenAt, locale)}</Text>
               </View>
             </View>
 
@@ -147,8 +141,8 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
           <View style={styles.emptySlotBox}>
             <Text style={styles.emptySlotText}>
               {isPrimarySlot
-                ? 'No Primary device currently registered.'
-                : 'Available slot — sign in on a 2nd phone to register as Secondary.'}
+                ? t('secNoPrimaryBound')
+                : t('secSlotOpenDesc')}
             </Text>
           </View>
         )}
@@ -168,10 +162,10 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
       <ClayCard variant="orange" style={styles.policyCard}>
         <View style={styles.policyHeader}>
           <Text style={styles.policyTitle}>
-            Active Devices ({activeDevices.length} / {maxDevices})
+            {t('secActiveDevicesHeading')} ({activeDevices.length} / {maxDevices})
           </Text>
           <ClayBadge
-            label={activeDevices.length >= maxDevices ? 'MAX 2 ACTIVE' : 'SLOT AVAILABLE'}
+            label={activeDevices.length >= maxDevices ? t('secMaxTwoActiveBadge') : t('secSlotAvailableBadge')}
             variant={activeDevices.length >= maxDevices ? 'warning' : 'success'}
           />
         </View>
@@ -200,7 +194,7 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
               <View style={{ flex: 1 }}>
                 <Text style={styles.alertTitle}>{alert.title}</Text>
                 <Text style={styles.alertMessage}>{alert.message}</Text>
-                <Text style={styles.alertTime}>{formatDeviceTimestamp(alert.createdAt)}</Text>
+                <Text style={styles.alertTime}>{formatDeviceTimestamp(alert.createdAt, locale)}</Text>
               </View>
               <ClayButton
                 title={t('dismissAlertBtn')}
@@ -239,18 +233,18 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
       {/* Revocation Audit Summary */}
       {revokedDevices.length > 0 && (
         <ClayCard variant="inset" style={styles.historyCard}>
-          <Text style={styles.historyHeading}>Recent Revoked Devices</Text>
+          <Text style={styles.historyHeading}>{t('secRecentRevokedTitle')}</Text>
           {revokedDevices.slice(0, 4).map((d) => (
             <View key={d.id} style={styles.historyRow}>
               <View style={{ flex: 1 }}>
                 <Text style={styles.historyDevice}>
-                  {d.deviceName} ({d.slot})
+                  {d.deviceName} ({d.slot === 'PRIMARY' ? t('commonPrimaryBadge') : t('commonSecondaryBadge')})
                 </Text>
                 <Text style={styles.historyReason}>
-                  {d.revocationReason || 'Revoked'} · {formatDeviceTimestamp(d.revokedAt)}
+                  {d.revocationReason || t('commonRevokedBadge')} · {formatDeviceTimestamp(d.revokedAt, locale)}
                 </Text>
               </View>
-              <ClayBadge label="REVOKED" variant="neutral" />
+              <ClayBadge label={t('commonRevokedBadge')} variant="neutral" />
             </View>
           ))}
         </ClayCard>
@@ -262,27 +256,30 @@ export const DeviceSecurityView: React.FC<DeviceSecurityViewProps> = () => {
         title={t('revokeSecondaryBtn')}
         subtitle={
           deviceToRevoke
-            ? `Remove "${deviceToRevoke.deviceName}" (${deviceToRevoke.maskedInstallationId})? Its active sessions will terminate immediately without affecting your dairy account.`
+            ? t('secRevokeModalPrompt', {
+                deviceName: deviceToRevoke.deviceName,
+                maskedId: deviceToRevoke.maskedInstallationId,
+              })
             : undefined
         }
       >
         <View style={{ gap: 12 }}>
           <ClayInput
-            label="Reason (Optional)"
-            placeholder="e.g. Changed phone or gave away old tablet"
+            label={t('secRevokeReasonLabel')}
+            placeholder={t('secRevokeReasonPlaceholder')}
             value={revokeReason}
             onChangeText={setRevokeReason}
           />
           <View style={styles.modalBtnRow}>
             <ClayButton
-              title="Cancel"
+              title={t('commonCancel')}
               variant="outline"
               size="md"
               onPress={() => setDeviceToRevoke(null)}
               style={{ flex: 1 }}
             />
             <ClayButton
-              title="Revoke"
+              title={t('secRevokeConfirmBtn')}
               variant="danger"
               size="md"
               loading={isRevokingSecondary}
@@ -302,12 +299,15 @@ const styles = StyleSheet.create({
   policyCard: { gap: 8 },
   policyHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
   },
   policyTitle: {
     ...DFARM_TYPOGRAPHY.h3,
     color: DFARM_COLORS.primaryText,
+    flexShrink: 1,
   },
   policyBody: {
     ...DFARM_TYPOGRAPHY.bodyMd,

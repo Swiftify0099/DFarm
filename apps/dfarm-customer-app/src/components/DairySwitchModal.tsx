@@ -18,6 +18,7 @@ import {
   ClayBadge,
 } from '../design-system';
 import { useAuth } from '../features/auth/useAuth';
+import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 import { CustomerMembership } from '../types/auth';
 import {
   DairyCenterIcon,
@@ -34,6 +35,7 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
   onClose,
 }) => {
   const router = useRouter();
+  const { t } = useCustomerTranslation();
   const {
     session,
     memberships,
@@ -78,7 +80,7 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
         err?.response?.data?.message ||
         err?.response?.data?.error ||
         err?.message ||
-        'Failed to switch dairy.'
+        t('dairySwitchFailedMsg')
       );
     } finally {
       setSwitchingId(null);
@@ -109,11 +111,16 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
           <View style={styles.indicatorBar} />
 
           <View style={styles.sheetHeader}>
-            <View>
-              <Text style={styles.sheetTitle}>Switch Dairy Account</Text>
-              <Text style={styles.sheetSubtitle}>डेअरी बदला (डेटा स्वतंत्र राहील)</Text>
+            <View style={{ flex: 1, minWidth: 0, paddingRight: 8 }}>
+              <Text style={styles.sheetTitle}>{t('dairySwitchTitle')}</Text>
+              <Text style={styles.sheetSubtitle}>{t('dairySwitchSubtitle')}</Text>
             </View>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
+            <Pressable
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel={t('commonClose')}
+              style={styles.closeBtn}
+            >
               <Text style={styles.closeBtnText}>✕</Text>
             </Pressable>
           </View>
@@ -133,16 +140,16 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
                     <View style={{ paddingVertical: 20, alignItems: 'center' }}>
                       <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
                       <Text style={[styles.itemAddress, { marginTop: 8 }]}>
-                        Loading connected dairies...
+                        {t('loading')}
                       </Text>
                     </View>
                   ) : isMembershipsError && safeMemberships.length === 0 ? (
                     <View style={styles.errorBox}>
                       <Text style={styles.errorText}>
-                        Unable to load connected dairies right now. Please retry before registering a new dairy.
+                        {t('dairySwitchFailedMsg')}
                       </Text>
                       <ClayButton
-                        title="Retry / पुन्हा प्रयत्न करा"
+                        title={t('stateTryAgainBtn')}
                         variant="secondary"
                         onPress={() => {
                           refetchMemberships();
@@ -182,26 +189,32 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
                       </Text>
                       {isCurrent && (
                         <View style={styles.activePill}>
-                          <Text style={styles.activePillText}>ACTIVE</Text>
+                          <Text style={styles.activePillText}>{t('commonActiveBadge')}</Text>
                         </View>
                       )}
                     </View>
 
                     <View style={styles.itemSubRow}>
                       <LocationPinIcon size={12} />
-                      <Text style={styles.itemAddress} numberOfLines={1}>
-                        {m.dairyAddress || m.centerName || 'Regional Center'}
+                      <Text style={styles.itemAddress} numberOfLines={2}>
+                        {m.dairyAddress || m.centerName || t('ctxModalDairyFallback')}
                       </Text>
                       <Text style={styles.dotSeparator}>•</Text>
                       <Text style={styles.itemCode}>
-                        {m.farmerCode || (isApproved ? 'C-100' : 'Pending')}
+                        {m.farmerCode || (isApproved ? 'C-100' : t('commonPendingBadge'))}
                       </Text>
                     </View>
                   </View>
 
                   <View style={styles.itemBadgeCol}>
                     <ClayBadge
-                      label={isApproved ? 'Approved' : isPending ? 'Pending' : m.membershipStatus}
+                      label={
+                        isApproved
+                          ? t('commonApprovedBadge')
+                          : isPending
+                          ? t('commonPendingBadge')
+                          : m.membershipStatus
+                      }
                       variant={badgeVariant}
                     />
                     {switchingId === m.organizationId && (
@@ -222,13 +235,13 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
             <View style={styles.divider} />
 
             <ClayButton
-              title="+ Register With Another Dairy"
+              title={t('dairySwitchJoinAnotherBtn')}
               variant="secondary"
               onPress={handleAddNew}
             />
 
             <Pressable onPress={handleViewAll} style={styles.viewAllBtn}>
-              <Text style={styles.viewAllText}>Manage All Accounts / सर्व खाती व्यवस्थापित करा</Text>
+              <Text style={styles.viewAllText}>{t('chooseContextTitle')}</Text>
             </Pressable>
           </ScrollView>
         </View>

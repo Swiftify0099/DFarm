@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import Svg, { Path, Defs, LinearGradient, Stop, SvgProps } from 'react-native-svg';
 import { DFARM_COLORS } from '../../design-system/theme';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export interface DFarmSplashLogoProps {
   sproutSize?: number;
@@ -102,6 +103,7 @@ export const DFarmSplashLogo: React.FC<DFarmSplashLogoProps> = ({
   fontSize = 42,
   showTagline = true,
 }) => {
+  const { t } = useCustomerTranslation();
   return (
     <View style={styles.container}>
       {/* Centered Sprout Icon */}
@@ -114,7 +116,7 @@ export const DFarmSplashLogo: React.FC<DFarmSplashLogoProps> = ({
       {showTagline && (
         <View style={styles.taglineRow}>
           <View style={styles.flankLine} />
-          <Text style={styles.taglineText}>Smart Dairy Transparency</Text>
+          <Text style={styles.taglineText}>{t('splashTaglineText')}</Text>
           <View style={styles.flankLine} />
         </View>
       )}

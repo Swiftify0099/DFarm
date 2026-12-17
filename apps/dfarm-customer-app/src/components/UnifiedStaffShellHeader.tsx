@@ -123,10 +123,10 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
             <DDFarmEmblemIcon size={30} />
           </View>
           <View style={styles.brandCopy}>
-            <Text style={styles.brandTitle} numberOfLines={1}>
+            <Text style={styles.brandTitle} numberOfLines={2}>
               {title || t('appBrandName')}
             </Text>
-            <Text style={styles.brandTagline} numberOfLines={1}>
+            <Text style={styles.brandTagline} numberOfLines={2}>
               {subtitle || t('staffBrandTagline')}
             </Text>
           </View>
@@ -178,8 +178,8 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
                   icon={<RoleHouseIcon size={12} color={DFARM_COLORS.brassPale} />}
                 />
               </View>
-              <Text style={styles.dairyScopeLine} numberOfLines={1}>
-                {dairyName || 'Dairy Cooperative'}
+              <Text style={styles.dairyScopeLine} numberOfLines={2}>
+                {dairyName || t('ctxModalDairyFallback')}
                 {dairyCode ? ` (${dairyCode})` : ''}
                 {' · '}
                 {centerName || t('staffAllCentersScope')}
@@ -219,7 +219,11 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
             >
               <SecurityShieldSolidIcon size={13} color={DFARM_COLORS.forest} />
               <Text style={styles.securityPillText} numberOfLines={1}>
-                {deviceSlot || 'PRIMARY'}
+                {deviceSlot === 'SECONDARY'
+                  ? t('commonSecondaryBadge')
+                  : deviceSlot === 'PRIMARY' || !deviceSlot
+                  ? t('commonPrimaryBadge')
+                  : deviceSlot}
               </Text>
             </Pressable>
 
@@ -231,7 +235,7 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
                 accessibilityLabel={t('switchContextAction')}
                 style={({ pressed }) => [styles.switchPill, pressed && styles.pressed]}
               >
-                <Text style={styles.switchPillText} numberOfLines={1}>
+                <Text style={styles.switchPillText} numberOfLines={2}>
                   {t('switchContextAction')}
                 </Text>
               </Pressable>

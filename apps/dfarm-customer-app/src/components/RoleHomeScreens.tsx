@@ -174,9 +174,13 @@ function PanelSummaryRow({
   );
 }
 
-function formatMaskedOrCode(farmerCode: string | null, phoneMasked: string | null): string {
+function formatMaskedOrCode(
+  farmerCode: string | null,
+  phoneMasked: string | null,
+  pendingFallback = 'Pending Review'
+): string {
   if (farmerCode && phoneMasked) return `${farmerCode} · ${phoneMasked}`;
-  return farmerCode || phoneMasked || 'Pending Review';
+  return farmerCode || phoneMasked || pendingFallback;
 }
 
 function resolveScopeBlockedLabel(
@@ -952,7 +956,13 @@ const OperatorHomeView: React.FC<RoleHomeProps> = ({
               {!shiftAllowed
                 ? t('dashboardKpiRestricted')
                 : isShiftOpen
-                ? `${activeShift?.shift || 'MORNING'} · ${t('roleHomeSupervisorStatusOpen')}`
+                ? `${
+                    activeShift?.shift === 'EVENING'
+                      ? t('farmerHomeEveningLabel')
+                      : activeShift?.shift === 'MORNING'
+                      ? 'MORNING'
+                      : activeShift?.shift || 'MORNING'
+                  } · ${t('roleHomeSupervisorStatusOpen')}`
                 : t('roleHomeOperatorNoShift')}
             </Text>
             {shiftAllowed ? (
@@ -1447,7 +1457,11 @@ const RegistrationHomeView: React.FC<RoleHomeProps> = ({
               <PanelSummaryRow
                 key={item.id}
                 label={item.fullName}
-                value={formatMaskedOrCode(item.farmerCode, item.phoneMasked)}
+                value={formatMaskedOrCode(
+                  item.farmerCode,
+                  item.phoneMasked,
+                  t('staffPendingReviewBadge')
+                )}
                 badge={t('dashboardActionTag')}
                 badgeVariant="warning"
               />

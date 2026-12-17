@@ -21,23 +21,20 @@ import {
 } from '../../design-system';
 import { DFarmSproutBrandMark, ShieldCheckIcon } from '../../assets/vectors';
 import { useUnifiedAuth } from '../../features/auth/unified/useUnifiedAuth';
-import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
-import { secureStorage } from '../../services/secure-storage';
+import { hydrateCustomerLocale, useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
 
 export default function UnifiedLoginScreen() {
   const router = useRouter();
   const { requestUnifiedOtp, isRequestingOtp } = useUnifiedAuth();
-  const { setLocale, t } = useCustomerTranslation();
+  const { t } = useCustomerTranslation();
 
   const [mobileNumber, setMobileNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    secureStorage.getPreferredLocale().then((saved) => {
-      if (saved) setLocale(saved);
-    }).catch(() => {});
-  }, [setLocale]);
+    void hydrateCustomerLocale();
+  }, []);
 
   const handleSendOtp = async () => {
     setError(null);
@@ -58,7 +55,7 @@ export default function UnifiedLoginScreen() {
         err?.response?.data?.error?.message ||
           err?.response?.data?.message ||
           err?.message ||
-          'Failed to send OTP. Please try again.'
+          t('authOtpRequestErr')
       );
     }
   };
@@ -89,7 +86,7 @@ export default function UnifiedLoginScreen() {
           <ClayCard variant="raised" style={styles.loginCard}>
             <View style={styles.securityPill}>
               <ShieldCheckIcon size={16} color={DFARM_COLORS.primaryOrange} />
-              <Text style={styles.securityPillText}>OTP Verification</Text>
+              <Text style={styles.securityPillText}>{t('authOtpTitleBar')}</Text>
             </View>
 
             <Text style={styles.heroTitle}>{t('loginHeroTitle')}</Text>

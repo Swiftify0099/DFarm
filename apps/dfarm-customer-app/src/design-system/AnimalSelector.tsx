@@ -4,6 +4,7 @@ import { DFARM_COLORS, DFARM_RADIUS, DFARM_TYPOGRAPHY, DFARM_SHADOWS } from './t
 import { CowIcon } from '../assets/vectors/CowIcon';
 import { BuffaloIcon } from '../assets/vectors/BuffaloIcon';
 import { HerdIcon } from '../assets/vectors/HerdIcon';
+import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 
 export type AnimalType = 'COW' | 'BUFFALO' | 'BOTH';
 
@@ -13,23 +14,21 @@ export interface AnimalSelectorProps {
 }
 
 export const AnimalSelector: React.FC<AnimalSelectorProps> = ({ value, onChange }) => {
-  const options: { type: AnimalType; label: string; subLabel: string; renderIcon: (active: boolean) => React.ReactNode }[] = [
+  const { t } = useCustomerTranslation();
+  const options: { type: AnimalType; label: string; renderIcon: (active: boolean) => React.ReactNode }[] = [
     {
       type: 'COW',
-      label: 'Cow',
-      subLabel: 'गाय',
+      label: t('animalCowLabel'),
       renderIcon: () => <CowIcon size={32} />,
     },
     {
       type: 'BUFFALO',
-      label: 'Buffalo',
-      subLabel: 'म्हैस',
+      label: t('animalBuffaloLabel'),
       renderIcon: () => <BuffaloIcon size={32} />,
     },
     {
       type: 'BOTH',
-      label: 'Both',
-      subLabel: 'दोन्ही',
+      label: t('animalBothLabel'),
       renderIcon: () => <HerdIcon size={36} />,
     },
   ];
@@ -41,6 +40,9 @@ export const AnimalSelector: React.FC<AnimalSelectorProps> = ({ value, onChange 
         return (
           <Pressable
             key={opt.type}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: isSelected }}
+            accessibilityLabel={opt.label}
             onPress={() => onChange(opt.type)}
             style={({ pressed }) => [
               styles.optionCard,
@@ -52,9 +54,6 @@ export const AnimalSelector: React.FC<AnimalSelectorProps> = ({ value, onChange 
             <View style={styles.iconContainer}>{opt.renderIcon(isSelected)}</View>
             <Text style={[styles.label, isSelected && styles.labelSelected]}>
               {opt.label}
-            </Text>
-            <Text style={[styles.subLabel, isSelected && styles.subLabelSelected]}>
-              {opt.subLabel}
             </Text>
             {isSelected && (
               <View style={styles.activeCheckPill}>

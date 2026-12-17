@@ -16,6 +16,7 @@ import {
   useUnifiedLoginDraftStore,
 } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { getRoleDisplayTranslationKey } from '../../features/auth/unified/permissions';
 
 export default function StaffDairySelectScreen() {
   const router = useRouter();
@@ -30,7 +31,7 @@ export default function StaffDairySelectScreen() {
 
   const handleConfirm = async () => {
     if (!selectedId) {
-      setError('Select a dairy organization to continue.');
+      setError(t('authStaffSelectRequiredErr'));
       return;
     }
     setError(null);
@@ -42,7 +43,7 @@ export default function StaffDairySelectScreen() {
         router.replace('/(main)');
       }
     } catch (err: any) {
-      setError(err?.response?.data?.error?.message || err?.message || 'Selection failed.');
+      setError(err?.response?.data?.error?.message || err?.message || t('authSwitchAccountErr'));
     }
   };
 
@@ -50,7 +51,7 @@ export default function StaffDairySelectScreen() {
     <SafeAreaView style={styles.container}>
       <ClayHeader
         title={t('chooseStaffDairyTitle')}
-        subtitle="DDFarm Staff"
+        subtitle={t('authStaffHeaderSub')}
         onBack={() => router.replace('/(auth)/unified-login' as any)}
       />
 
@@ -72,12 +73,14 @@ export default function StaffDairySelectScreen() {
                 style={[styles.card, isSelected && styles.cardSelected]}
               >
                 <View style={styles.topRow}>
-                  <ClayBadge label={ctx.role} variant="orange" />
+                  <ClayBadge label={t(getRoleDisplayTranslationKey(ctx.role))} variant="orange" />
                   {ctx.dairyCode && <ClayBadge label={ctx.dairyCode} variant="neutral" />}
                 </View>
-                <Text style={styles.dairyName}>{ctx.dairyName || 'Dairy Organization'}</Text>
+                <Text style={styles.dairyName}>{ctx.dairyName || t('authStaffDairyFallbackName')}</Text>
                 <Text style={styles.centerText}>
-                  {ctx.centerName ? `Center Scope: ${ctx.centerName}` : 'All Dairy Centers'}
+                  {ctx.centerName
+                    ? `${t('authStaffCenterScopeLabel')}: ${ctx.centerName}`
+                    : t('authStaffAllCentersLabel')}
                 </Text>
               </ClayCard>
             </Pressable>

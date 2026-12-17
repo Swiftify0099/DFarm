@@ -9,6 +9,7 @@ import {
   ClayBadge,
 } from '../design-system';
 import { useUnifiedAuth } from '../features/auth/unified/useUnifiedAuth';
+import { getRoleDisplayTranslationKey } from '../features/auth/unified/permissions';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 import { useAuth } from '../features/auth/useAuth';
 
@@ -39,7 +40,7 @@ export const ContextSwitchModal: React.FC<ContextSwitchModalProps> = ({ visible,
         router.replace('/(main)');
       }
     } catch (err: any) {
-      setError(err?.message || 'Unable to switch account context.');
+      setError(err?.message || t('ctxModalSwitchFailed'));
     }
   };
 
@@ -74,13 +75,13 @@ export const ContextSwitchModal: React.FC<ContextSwitchModalProps> = ({ visible,
                   label={ctx.contextType === 'STAFF' ? t('staffContextBadge') : t('farmerContextBadge')}
                   variant={ctx.contextType === 'STAFF' ? 'orange' : 'success'}
                 />
-                {isCurrent && <ClayBadge label="ACTIVE" variant="neutral" />}
+                {isCurrent && <ClayBadge label={t('commonActiveBadge')} variant="neutral" />}
               </View>
-              <Text style={styles.dairyName}>{ctx.dairyName || 'Dairy Cooperative'}</Text>
+              <Text style={styles.dairyName}>{ctx.dairyName || t('ctxModalDairyFallback')}</Text>
               <Text style={styles.roleMeta}>
-                {ctx.role}
+                {t(getRoleDisplayTranslationKey(ctx.role))}
                 {ctx.centerName ? ` · ${ctx.centerName}` : ''}
-                {ctx.farmerCode ? ` · Code ${ctx.farmerCode}` : ''}
+                {ctx.farmerCode ? ` · ${t('ctxModalCodePrefix')} ${ctx.farmerCode}` : ''}
               </Text>
             </Pressable>
           );

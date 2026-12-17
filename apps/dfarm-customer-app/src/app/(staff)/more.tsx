@@ -104,7 +104,7 @@ export default function StaffMoreScreen() {
                   <View style={styles.moduleIcon}>{renderStaffModuleIcon(mod.id, 22)}</View>
                   <View style={styles.moduleCopy}>
                     <Text style={styles.moduleTitle}>{t(mod.titleKey)}</Text>
-                    <Text style={styles.moduleSub} numberOfLines={1}>
+                    <Text style={styles.moduleSub} numberOfLines={2}>
                       {t(mod.subtitleKey)}
                     </Text>
                   </View>

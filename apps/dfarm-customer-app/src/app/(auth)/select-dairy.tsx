@@ -21,6 +21,7 @@ import {
   ClayEmptyState,
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { CustomerMembership } from '../../types/auth';
 import {
   DairyCenterIcon,
@@ -30,6 +31,7 @@ import {
 export default function SelectDairyScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ mobileNumber?: string }>();
+  const { t } = useCustomerTranslation();
   const {
     session,
     memberships,
@@ -64,7 +66,7 @@ export default function SelectDairyScreen() {
         });
         return;
       }
-      setErrorMessage(`Cannot switch: Account status is ${membership.membershipStatus}.`);
+      setErrorMessage(t('authSelectCannotSwitch', { status: membership.membershipStatus }));
       return;
     }
 
@@ -78,7 +80,7 @@ export default function SelectDairyScreen() {
         err?.response?.data?.message ||
         err?.response?.data?.error ||
         err?.message ||
-        'Failed to switch dairy. Please try again.'
+        t('dairySwitchFailedMsg')
       );
     } finally {
       setSelectingDairyId(null);
@@ -100,8 +102,8 @@ export default function SelectDairyScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Your Dairy Accounts"
-        subtitle="तुमची डेअरी खाती"
+        title={t('authSelectHeaderTitle')}
+        subtitle={t('chooseStaffDairySubtitle')}
         onBack={session?.dairyId ? () => router.replace('/(main)') : undefined}
       />
 
@@ -112,10 +114,10 @@ export default function SelectDairyScreen() {
         {/* Verified Mobile Identity Pill */}
         <View style={styles.identityBar}>
           <View style={styles.identityInfo}>
-            <Text style={styles.identityLabel}>Verified Mobile / सत्यापित मोबाइल</Text>
-            <Text style={styles.identityValue}>{maskedPhone || 'Producer Account'}</Text>
+            <Text style={styles.identityLabel}>{t('authSelectIdentityLabel')}</Text>
+            <Text style={styles.identityValue}>{maskedPhone || t('farmerProfVerifiedProducer')}</Text>
           </View>
-          <ClayBadge label="OTP Verified" variant="success" />
+          <ClayBadge label={t('authSelectOtpVerifiedBadge')} variant="success" />
         </View>
 
         {errorMessage && (
@@ -126,36 +128,36 @@ export default function SelectDairyScreen() {
 
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>
-            Connected Dairies ({memberships.length})
+            {t('authSelectConnectedTitle', { count: memberships.length })}
           </Text>
           <Text style={styles.sectionSubtitle}>
-            Select a dairy to view passbook, milk records, and ledger
+            {t('authSelectConnectedSub')}
           </Text>
         </View>
 
         {isLoadingMemberships ? (
           <View style={styles.loadingBox}>
             <ActivityIndicator size="large" color={DFARM_COLORS.primaryOrange} />
-            <Text style={styles.loadingText}>Loading your dairy memberships...</Text>
+            <Text style={styles.loadingText}>{t('stateLoadingDefault')}</Text>
           </View>
         ) : isMembershipsError && memberships.length === 0 ? (
           <ClayEmptyState
-            title="Could Not Load Dairies"
+            title={t('authSelectLoadErrTitle')}
             description={
               (membershipsError as any)?.response?.data?.message ||
               (membershipsError as any)?.message ||
-              'नेटवर्क किंवा सर्व्हर त्रुटीमुळे तुमची डेअरी खाती लोड होऊ शकली नाहीत. कृपया पुन्हा प्रयत्न करा.'
+              t('authSelectLoadErrDesc')
             }
-            actionTitle="Retry / पुन्हा प्रयत्न करा"
+            actionTitle={t('stateTryAgainBtn')}
             onAction={() => {
               refetchMemberships();
             }}
           />
         ) : memberships.length === 0 ? (
           <ClayEmptyState
-            title="No Dairies Connected"
-            description="तुम्ही अद्याप कोणत्याही डेअरीशी जोडलेले नाही. नवीन डेअरी शोधा."
-            actionTitle="Discover Nearby Dairies"
+            title={t('authSelectEmptyTitle')}
+            description={t('authSelectEmptyDesc')}
+            actionTitle={t('authSelectDiscoverBtn')}
             onAction={handleAddNewDairy}
           />
         ) : (
@@ -174,12 +176,12 @@ export default function SelectDairyScreen() {
               : ('neutral' as const);
 
             const statusLabel = isApproved
-              ? 'Approved / मंजूर'
+              ? t('commonApprovedBadge')
               : isPending
-              ? 'Pending Review / पडताळणी सुरू'
+              ? t('commonPendingBadge')
               : isRejected
-              ? 'Rejected / नामंजूर'
-              : 'Suspended / निलंबित';
+              ? t('commonRejectedBadge')
+              : t('authSelectStatusSuspended');
 
             const isSelectingThis = selectingDairyId === membership.organizationId;
 
@@ -194,13 +196,13 @@ export default function SelectDairyScreen() {
                     <DairyCenterIcon size={24} />
                   </View>
                   <View style={styles.dairyTitleColumn}>
-                    <Text style={styles.dairyNameText} numberOfLines={1}>
+                    <Text style={styles.dairyNameText} numberOfLines={2}>
                       {membership.dairyName}
                     </Text>
                     <View style={styles.locationRow}>
                       <LocationPinIcon size={14} />
-                      <Text style={styles.locationText} numberOfLines={1}>
-                        {membership.dairyAddress || membership.centerName || 'Regional Dairy Center'}
+                      <Text style={styles.locationText} numberOfLines={2}>
+                        {membership.dairyAddress || membership.centerName || t('authSelectMainCenter')}
                       </Text>
                     </View>
                   </View>
@@ -210,20 +212,20 @@ export default function SelectDairyScreen() {
                 {/* Account Details Row */}
                 <View style={styles.metaRow}>
                   <View style={styles.metaCol}>
-                    <Text style={styles.metaLabel}>FARMER CODE</Text>
+                    <Text style={styles.metaLabel}>{t('authSelectCodeLabel')}</Text>
                     <Text style={styles.metaValue}>
-                      {membership.farmerCode || (isApproved ? 'C-100' : 'Awaiting Approval')}
+                      {membership.farmerCode || (isApproved ? 'C-100' : t('authSelectAwaitingApproval'))}
                     </Text>
                   </View>
                   <View style={styles.metaCol}>
-                    <Text style={styles.metaLabel}>CENTER</Text>
-                    <Text style={styles.metaValue} numberOfLines={1}>
-                      {membership.centerName || 'Main Collection Center'}
+                    <Text style={styles.metaLabel}>{t('authSelectCenterLabel')}</Text>
+                    <Text style={styles.metaValue} numberOfLines={2}>
+                      {membership.centerName || t('authSelectMainCenter')}
                     </Text>
                   </View>
                   {isCurrentActive && (
                     <View style={styles.activeTag}>
-                      <Text style={styles.activeTagText}>CURRENT</Text>
+                      <Text style={styles.activeTagText}>{t('authSelectCurrentTag')}</Text>
                     </View>
                   )}
                 </View>
@@ -234,10 +236,10 @@ export default function SelectDairyScreen() {
                     <ClayButton
                       title={
                         isSelectingThis
-                          ? 'Switching...'
+                          ? t('authSelectSwitching')
                           : isCurrentActive
-                          ? 'Active Dashboard / डॅशबोर्ड उघडा'
-                          : 'Select Dairy / ही डेअरी निवडा'
+                          ? t('authSelectActiveDashboardBtn')
+                          : t('authSelectChooseBtn')
                       }
                       variant={isCurrentActive ? 'primary' : 'secondary'}
                       disabled={isSwitchingDairy}
@@ -245,13 +247,13 @@ export default function SelectDairyScreen() {
                     />
                   ) : isPending ? (
                     <ClayButton
-                      title="View Application Status / स्थिती पहा"
+                      title={t('authSelectViewStatusBtn')}
                       variant="secondary"
                       onPress={() => handleSelectDairy(membership)}
                     />
                   ) : (
                     <Text style={styles.nonSelectableText}>
-                      Contact Dairy Administrator for reactivation.
+                      {t('authSelectContactAdmin')}
                     </Text>
                   )}
                 </View>
@@ -263,13 +265,13 @@ export default function SelectDairyScreen() {
         {/* Add Another Dairy Action Card */}
         <ClayCard variant="inset" style={styles.addDairyCard}>
           <Text style={styles.addDairyTitle}>
-            Want to deliver to another Dairy?
+            {t('authSelectAddTitle')}
           </Text>
           <Text style={styles.addDairySubtitle}>
-            तुम्ही एकाच फोन नंबरने दुसऱ्या डेअरीतही नोंदणी करू शकता. जुने खाते सुरक्षित राहील.
+            {t('authSelectAddDesc')}
           </Text>
           <ClayButton
-            title="+ Register With Another Dairy / नवीन डेअरी जोडा"
+            title={t('authRegisterNewDairyBtn')}
             variant="secondary"
             onPress={handleAddNewDairy}
           />
@@ -277,7 +279,7 @@ export default function SelectDairyScreen() {
 
         {/* Logout / Switch User */}
         <Pressable onPress={handleLogout} style={styles.logoutButton}>
-          <Text style={styles.logoutText}>Log Out / बाहेर पडा</Text>
+          <Text style={styles.logoutText}>{t('logoutBtnLabel')}</Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>

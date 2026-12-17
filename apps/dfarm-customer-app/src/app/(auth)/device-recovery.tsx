@@ -52,7 +52,7 @@ export default function DeviceRecoveryScreen() {
       setOtpSent(true);
     } catch (err: any) {
       setError(
-        err?.response?.data?.error?.message || err?.message || 'Failed to send recovery OTP.'
+        err?.response?.data?.error?.message || err?.message || t('authRecoverySendOtpErr')
       );
     }
   };
@@ -70,7 +70,7 @@ export default function DeviceRecoveryScreen() {
       return;
     }
     if (reason.trim().length < 3) {
-      setError('Please enter a short reason for revoking your lost Primary device.');
+      setError(t('authRecoveryReasonReqErr'));
       return;
     }
 
@@ -116,7 +116,7 @@ export default function DeviceRecoveryScreen() {
       setError(
         err?.response?.data?.error?.message ||
           err?.message ||
-          'Primary device recovery failed.'
+          t('authRecoveryFailedErr')
       );
     }
   };
@@ -129,7 +129,7 @@ export default function DeviceRecoveryScreen() {
       >
         <ClayHeader
           title={t('recoveryScreenTitle')}
-          subtitle="DDFarm Account Security"
+          subtitle={t('authRecoveryHeaderSub')}
           onBack={() => router.back()}
         />
 
@@ -158,12 +158,12 @@ export default function DeviceRecoveryScreen() {
               <View style={{ gap: 14 }}>
                 <ClayInput
                   label={t('recoveryReasonLabel')}
-                  placeholder="Phone lost or stolen"
+                  placeholder={t('authRecoveryReasonPlaceholder')}
                   value={reason}
                   onChangeText={setReason}
                 />
 
-                <Text style={styles.otpLabel}>6-Digit Recovery OTP</Text>
+                <Text style={styles.otpLabel}>{t('authRecoveryOtpLabel')}</Text>
                 <ClayOTPInput length={6} value={otp} onChange={setOtp} />
 
                 <ClayButton

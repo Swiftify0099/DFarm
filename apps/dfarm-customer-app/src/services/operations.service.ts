@@ -2,6 +2,10 @@ import { Platform } from 'react-native';
 import { File, Paths } from 'expo-file-system';
 import { apiClient, API_BASE_URL } from './api-client';
 import { secureStorage } from './secure-storage';
+import {
+  translateMessage,
+  useCustomerLanguageStore,
+} from '../features/i18n/useCustomerLanguage';
 
 export interface CustomerAdvanceItem {
   id: string;
@@ -219,13 +223,18 @@ export const customerOperationsService = {
         document.body.removeChild(link);
       }
       setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-      return { success: true, message: `Downloaded ${filename}` };
+      const activeLocale = useCustomerLanguageStore.getState().locale;
+      return {
+        success: true,
+        message: translateMessage('milkExportDownloadedMsg', activeLocale, { filename }),
+      };
     }
 
+    const activeLocale = useCustomerLanguageStore.getState().locale;
     const token = await secureStorage.getAccessToken();
     const dairyId = await secureStorage.getDairyId();
     if (!token) {
-      throw new Error('Authentication session expired. Please sign in again.');
+      throw new Error(translateMessage('milkExportSessionExpiredErr', activeLocale));
     }
     const url = `${API_BASE_URL}/bonus/my/${encodeURIComponent(options.item.id)}/pdf`;
     const targetFile = new File(Paths.cache, filename);
@@ -239,7 +248,7 @@ export const customerOperationsService = {
     });
     return {
       success: true,
-      message: `Saved ${filename}`,
+      message: translateMessage('milkExportDownloadedMsg', activeLocale, { filename }),
       fileUri: (downloaded as any)?.uri,
     };
   },
