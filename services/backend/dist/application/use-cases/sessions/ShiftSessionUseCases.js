@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { KioskShiftSession } from '../../../domain/entities/KioskShiftSession.js';
 import { DomainValidationError, SessionConflictError } from '../../../domain/errors/index.js';
 import { getAuthoritativeServerTimeContext, } from '../../services/DairyTimeService.js';
+import { getServerNow } from '../../../shared/time/serverClock.js';
 function assertRequiredContext(params) {
     if (!params.organizationId || !params.organizationId.trim()) {
         throw new DomainValidationError('Authenticated organization ID is required.', 'MISSING_ORGANIZATION_ID');
@@ -86,7 +87,7 @@ export async function reconcileScheduledShiftSession(sessionRepo, params) {
         };
     }
     const targetShift = schedule.shift;
-    const openedAt = (params.now && !Number.isNaN(params.now.getTime()) ? params.now : new Date()).toISOString();
+    const openedAt = getServerNow(params.now).toISOString();
     const sessionCode = await allocateUniqueSessionCode(sessionRepo, ctx.organizationId, schedule.businessDate, targetShift, deviceId);
     const newSession = new KioskShiftSession({
         id: crypto.randomUUID(),

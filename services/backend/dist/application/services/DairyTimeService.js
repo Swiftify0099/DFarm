@@ -1,5 +1,6 @@
 import { DEFAULT_DAIRY_TIMEZONE, DEFAULT_EVENING_SHIFT_END_HOUR, DEFAULT_EVENING_SHIFT_START_HOUR, DEFAULT_MORNING_SHIFT_END_HOUR, DEFAULT_MORNING_SHIFT_START_HOUR, formatDateInTimeZone, formatDateTimeInTimeZone, getShiftScheduleContext, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { getServerNow } from '../../shared/time/serverClock.js';
 /**
  * Computes UTC boundaries [startIso, endIso] covering the full 24h calendar
  * businessDate (YYYY-MM-DD) inside a dairy IANA timezone (e.g. 'Asia/Kolkata').
@@ -8,7 +9,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 export function getTimeZoneDayBounds(businessDate, timeZone = DEFAULT_DAIRY_TIMEZONE) {
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '').trim())
         ? String(businessDate).trim()
-        : formatDateInTimeZone(new Date(), timeZone);
+        : formatDateInTimeZone(getServerNow(), timeZone);
     const partsDate = cleanDate.split('-').map((n) => Number(n));
     const y = partsDate[0] || 2026;
     const m = partsDate[1] || 1;
@@ -188,7 +189,7 @@ export async function resolveDairyShiftBoundaries(organizationId, centerId) {
     };
 }
 export async function getAuthoritativeServerTimeContext(params) {
-    const now = params.now instanceof Date && !Number.isNaN(params.now.getTime()) ? params.now : new Date();
+    const now = getServerNow(params.now);
     const [timezone, shiftBounds] = await Promise.all([
         resolveDairyTimezone(params.organizationId, params.centerId, params.requestedTimezone),
         resolveDairyShiftBoundaries(params.organizationId, params.centerId),

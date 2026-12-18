@@ -128,6 +128,10 @@ export default function RootLayout() {
             <Stack.Screen name="(onboarding)/pending-approval" />
             <Stack.Screen name="(main)" />
             <Stack.Screen name="(staff)" />
+            <Stack.Screen name="privacy" />
+            <Stack.Screen name="privacy-policy" />
+            <Stack.Screen name="account-deletion" />
+            <Stack.Screen name="delete-account" />
           </Stack>
         </RouteAuthGate>
       </QueryClientProvider>

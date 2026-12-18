@@ -1,7 +1,9 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
 
 const sharedTypes = await import('@dfarm/shared-types');
 const { resolveStaffCenterScope } = await import('../dist/presentation/middleware/centerScope.js');
@@ -243,7 +245,7 @@ describe('Gate 4.4.2: Server-Side Center Authorization & Data Isolation', () => 
       adminRole: 'DAIRY_OWNER',
     });
     centerCId = await createCenter(dairyA, { code: 'CTR-C', name: 'East Annex Center' });
-    todayDate = sharedTypes.formatDateInTimeZone(new Date(), 'Asia/Kolkata');
+    todayDate = sharedTypes.formatDateInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
 
     // Primary & Owner staff
     ownerA = dairyA.adminToken;
@@ -395,8 +397,8 @@ describe('Gate 4.4.2: Server-Side Center Authorization & Data Isolation', () => 
       deviceIdentifier: 'KIOSK-ISO-B',
     });
 
-    // Seed an active collection shift matching right now so Collection PWA intake test succeeds
-    const currentShift = sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata');
+    // Seed an active collection shift matching TEST_MORNING_CLOCK so Collection PWA intake test succeeds deterministically
+    const currentShift = sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
     await dairyA.tenantDb.query(
       `INSERT INTO collection_shifts (center_id, shift_type, start_time, end_time, grace_period_minutes, is_active)
        VALUES ($1, $2, '00:00:00'::time, '23:59:59'::time, 30, TRUE)
@@ -946,24 +948,26 @@ describe('Gate 4.4.2: Server-Side Center Authorization & Data Isolation', () => 
     );
 
     // Collection PWA: Center A Operator resolves active session and posts milk intake for Center A farmer
-    const activeSess = await api
-      .get('/api/v1/collections/sessions/active')
-      .set('Authorization', `Bearer ${centerAOperator.token}`);
-    assert.equal(activeSess.status, 200, JSON.stringify(activeSess.body));
-    assert.equal(activeSess.body.data.centerId, dairyA.centerAId);
+    await withTestClock(TEST_MORNING_CLOCK, async () => {
+      const activeSess = await api
+        .get('/api/v1/collections/sessions/active')
+        .set('Authorization', `Bearer ${centerAOperator.token}`);
+      assert.equal(activeSess.status, 200, JSON.stringify(activeSess.body));
+      assert.equal(activeSess.body.data.centerId, dairyA.centerAId);
 
-    const intakeRes = await api
-      .post('/api/v1/collections/intake')
-      .set('Authorization', `Bearer ${centerAOperator.token}`)
-      .send({
-        customerId: farmerA.customerId,
-        milkCategory: 'COW',
-        netWeight: 12.5,
-        fatPercentage: 4.0,
-        snfPercentage: 8.5,
-        identificationMethod: 'SUPERVISOR_MANUAL',
-        idempotencyKey: `iso-pwa-intake-${crypto.randomUUID()}`,
-      });
-    assert.equal(intakeRes.status, 201, JSON.stringify(intakeRes.body));
+      const intakeRes = await api
+        .post('/api/v1/collections/intake')
+        .set('Authorization', `Bearer ${centerAOperator.token}`)
+        .send({
+          customerId: farmerA.customerId,
+          milkCategory: 'COW',
+          netWeight: 12.5,
+          fatPercentage: 4.0,
+          snfPercentage: 8.5,
+          identificationMethod: 'SUPERVISOR_MANUAL',
+          idempotencyKey: `iso-pwa-intake-${crypto.randomUUID()}`,
+        });
+      assert.equal(intakeRes.status, 201, JSON.stringify(intakeRes.body));
+    });
   });
 });

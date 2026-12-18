@@ -8,6 +8,8 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { biometricInferenceService } from '../../infrastructure/services/BiometricInferenceService.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { logger } from '../../shared/logger/index.js';
+import { accountDeletionService } from '../../application/services/AccountDeletionService.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 const router = Router();
 const getFaceTemplates = new GetFaceTemplatesUseCase();
 const encryptor = new Aes256GcmBiometricEncryptor();
@@ -688,24 +690,31 @@ router.post('/face/enrollments/:id/re-enroll', authenticate, authorizePermission
 router.post('/face/enrollments/:id/revoke', authenticate, authorizePermission('biometrics:manage', 'customers:update'), async (req, res, next) => {
     try {
         const { id } = req.params;
+        const enrollmentId = Array.isArray(id) ? id[0] : id;
         const { reason } = req.body;
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'])
             : req.user?.organizationId;
-        if (!organizationId) {
+        if (!enrollmentId || !organizationId) {
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
-        const client = await tenantDbManager.getStrictTenantDb(organizationId);
-        const revRes = await client.query(`UPDATE face_enrollments
-         SET status = 'REVOKED', erased_at = NOW(), erasure_reason = $2
-         WHERE id = $1
-           AND customer_id IN (SELECT id FROM customers WHERE organization_id = $3)
-         RETURNING id;`, [id, reason || 'Revoked by authorized Dairy Admin', organizationId]);
-        if (revRes.rows.length === 0) {
-            res.status(404).json({ success: false, error: 'Face enrollment not found in authorized dairy' });
-            return;
-        }
+        const centerScope = req.user?.actorType === 'STAFF'
+            ? await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+            })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        await accountDeletionService.revokeFaceEnrollmentHardened({
+            enrollmentId,
+            organizationId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            reason,
+            ipAddress: req.ip,
+        });
         res.json({ success: true, message: 'Face enrollment revoked and biometric templates purged from active terminals' });
     }
     catch (err) {

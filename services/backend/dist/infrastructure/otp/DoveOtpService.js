@@ -55,6 +55,8 @@ export class DoveOtpService {
     static MAX_ATTEMPTS = 5; // Max 5 wrong attempts before invalidation
     // Tracks pending test-only async DB cleanup triggered by synchronous resetCooldown() calls
     pendingTestResets = new Map();
+    // In-memory test-only OTP observer so zero-leakage public routes need never return previewOtp over HTTP
+    capturedTestOtps = new Map();
     constructor(smsService = doveSmsService) {
         this.smsService = smsService;
     }
@@ -99,6 +101,11 @@ export class DoveOtpService {
         if (cleanDigits.length < 10)
             return;
         const e164 = `+91${cleanDigits}`;
+        for (const key of Array.from(this.capturedTestOtps.keys())) {
+            if (key.startsWith(`${e164}:`)) {
+                this.capturedTestOtps.delete(key);
+            }
+        }
         const p = Promise.all([
             db.query(`DELETE FROM otp_rate_limits WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
             db.query(`DELETE FROM admin_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
@@ -315,9 +322,18 @@ export class DoveOtpService {
             expiresAt,
         };
         if (isStrictTest) {
+            this.capturedTestOtps.set(`${canonicalPhone}:${purpose}`, rawOtp);
             response.previewOtp = rawOtp;
         }
         return response;
+    }
+    /** Test-only accessor for verifying zero-leakage OTP endpoints without exposing OTPs in HTTP responses. */
+    getTestCapturedOtp(mobileNumber, purpose) {
+        if (!DoveOtpService.isStrictTestMode()) {
+            return null;
+        }
+        const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
+        return this.capturedTestOtps.get(`${canonicalPhone}:${purpose}`) || null;
     }
     /**
      * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes

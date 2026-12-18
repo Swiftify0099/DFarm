@@ -20,11 +20,24 @@ process.env.DATA_ENCRYPTION_KEY_HEX =
 process.env.OFFLINE_LEASE_SIGNING_KEY =
   process.env.OFFLINE_LEASE_SIGNING_KEY || `test-lease-${crypto.randomBytes(24).toString('hex')}`;
 
-const [{ createApp }, { tenantDbManager }, { HmacJwtTokenService }] = await Promise.all([
+const [{ createApp }, { tenantDbManager }, { HmacJwtTokenService }, { getServerNow, setTestClockNow, clearTestClockNow, withTestClock }, { doveOtpService }] = await Promise.all([
   import('../dist/app.js'),
   import('../dist/infrastructure/database/TenantDatabaseManager.js'),
   import('../dist/infrastructure/security/HmacJwtTokenService.js'),
+  import('../dist/shared/time/serverClock.js'),
+  import('../dist/infrastructure/otp/DoveOtpService.js'),
 ]);
+
+export { setTestClockNow, clearTestClockNow, withTestClock };
+export function getServerClockNow() {
+  return getServerNow();
+}
+export function getCapturedTestOtp(phone, purpose) {
+  return doveOtpService.getTestCapturedOtp(phone, purpose);
+}
+export function resetTestOtpCooldown(phone) {
+  return doveOtpService.resetCooldown(phone);
+}
 
 export const app = createApp();
 export const api = request(app);

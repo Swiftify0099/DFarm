@@ -11,6 +11,7 @@ import {
   getShiftScheduleContext,
 } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { getServerNow } from '../../shared/time/serverClock.js';
 
 /**
  * Computes UTC boundaries [startIso, endIso] covering the full 24h calendar
@@ -23,7 +24,7 @@ export function getTimeZoneDayBounds(
 ): { startUtcIso: string; endUtcIso: string } {
   const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '').trim())
     ? String(businessDate).trim()
-    : formatDateInTimeZone(new Date(), timeZone);
+    : formatDateInTimeZone(getServerNow(), timeZone);
 
   const partsDate = cleanDate.split('-').map((n) => Number(n));
   const y = partsDate[0] || 2026;
@@ -251,7 +252,7 @@ export async function getAuthoritativeServerTimeContext(params: {
   requestedTimezone?: string | null;
   now?: Date;
 }): Promise<AuthoritativeServerTimeContext> {
-  const now = params.now instanceof Date && !Number.isNaN(params.now.getTime()) ? params.now : new Date();
+  const now = getServerNow(params.now);
   const [timezone, shiftBounds] = await Promise.all([
     resolveDairyTimezone(params.organizationId, params.centerId, params.requestedTimezone),
     resolveDairyShiftBoundaries(params.organizationId, params.centerId),

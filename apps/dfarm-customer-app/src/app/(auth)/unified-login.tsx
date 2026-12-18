@@ -23,6 +23,7 @@ import { DFarmSproutBrandMark, ShieldCheckIcon } from '../../assets/vectors';
 import { useUnifiedAuth } from '../../features/auth/unified/useUnifiedAuth';
 import { hydrateCustomerLocale, useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
+import { PrivacyDeletionModal } from '../../components/LegalPrivacyDeletionViews';
 
 export default function UnifiedLoginScreen() {
   const router = useRouter();
@@ -31,6 +32,7 @@ export default function UnifiedLoginScreen() {
 
   const [mobileNumber, setMobileNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
 
   useEffect(() => {
     void hydrateCustomerLocale();
@@ -153,8 +155,15 @@ export default function UnifiedLoginScreen() {
           </ClayCard>
 
           <Text style={styles.privacyFooter}>{t('privacyDisclaimer')}</Text>
+          <Pressable onPress={() => setPrivacyModalOpen(true)} style={styles.textLinkBtn}>
+            <Text style={styles.secondaryLink}>{t('farmerProfPrivacyPolicyBtn')}</Text>
+          </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
+      <PrivacyDeletionModal
+        visible={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+      />
     </SafeAreaView>
   );
 }

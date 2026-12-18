@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   DFARM_COLORS,
   DFARM_RADIUS,
@@ -9,33 +10,83 @@ import {
   ClayBadge,
   ClayButton,
   ClayCard,
+  ClayInput,
+  ClayModal,
 } from '../../design-system';
 import { ChevronRightIcon } from '../../assets/vectors/DashboardIcons';
 import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { renderStaffModuleIcon } from '../../components/StaffShellViews';
 import { ContextSwitchModal } from '../../components/ContextSwitchModal';
 import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
+import { PrivacyDeletionModal } from '../../components/LegalPrivacyDeletionViews';
 import { useAuth } from '../../features/auth/useAuth';
 import { useUnifiedAuth } from '../../features/auth/unified/useUnifiedAuth';
 import {
   canAccessStaffModule,
   getVisibleStaffModules,
+  hasEffectivePermission,
 } from '../../features/auth/unified/permissions';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { customerOperationsService } from '../../services/operations.service';
 
 export default function StaffMoreScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { session } = useAuth();
   const { availableContexts, logout } = useUnifiedAuth({
     enableContextsQuery: Boolean(session?.token),
   });
   const { t } = useCustomerTranslation();
   const [switchModalOpen, setSwitchModalOpen] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteSubject, setDeleteSubject] = useState('');
+  const [deleteDesc, setDeleteDesc] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteSuccess, setDeleteSuccess] = useState<string | null>(null);
 
   const permissions = session?.permissions || [];
   const visibleModules = getVisibleStaffModules(permissions);
   const canOpenSupport = canAccessStaffModule(permissions, 'support');
+  const canCreateDeletionTicket = hasEffectivePermission(permissions, [
+    'helpdesk:create',
+    'helpdesk:manage',
+    'ledger:read',
+  ]);
   const selectableCount = availableContexts?.selectableContexts?.length ?? 1;
+
+  const deletionTicketMutation = useMutation({
+    mutationFn: async () => {
+      if (deleteSubject.trim().length < 3) {
+        throw new Error(t('supportCreateSubjectLabel') + ': min 3');
+      }
+      if (deleteDesc.trim().length < 5) {
+        throw new Error(t('supportCreateDescLabel') + ': min 5');
+      }
+      return customerOperationsService.createSupportTicket({
+        category: 'ACCOUNT_ACCESS',
+        priority: 'HIGH',
+        subject: deleteSubject.trim(),
+        description: deleteDesc.trim(),
+      });
+    },
+    onSuccess: async (tkt) => {
+      setDeleteModalOpen(false);
+      setDeleteError(null);
+      setDeleteSuccess(`#${tkt.ticketNumber}`);
+      await queryClient.invalidateQueries({ queryKey: ['staff-support-inbox'] });
+    },
+    onError: (err: any) => {
+      setDeleteError(err?.message || 'Failed to submit deletion request.');
+    },
+  });
+
+  const openDeletionRequest = () => {
+    setDeleteSubject(t('farmerProfDeletePrefillSubject'));
+    setDeleteDesc(t('farmerProfDeletePrefillDesc'));
+    setDeleteError(null);
+    setDeleteModalOpen(true);
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -133,6 +184,28 @@ export default function StaffMoreScreen() {
           </View>
         </ClayCard>
 
+        <ClayCard variant="raised" style={styles.card}>
+          <Text style={styles.sectionTitle}>{t('farmerProfPrivacySectionTitle')}</Text>
+          <Text style={styles.metaText}>{t('farmerProfPrivacySummaryBody')}</Text>
+          {deleteSuccess ? (
+            <ClayBadge label={deleteSuccess} variant="success" />
+          ) : null}
+          <ClayButton
+            title={t('farmerProfPrivacyPolicyBtn')}
+            variant="outline"
+            size="md"
+            onPress={() => setPrivacyModalOpen(true)}
+          />
+          {canCreateDeletionTicket ? (
+            <ClayButton
+              title={t('farmerProfDeleteAccountBtn')}
+              variant="secondary"
+              size="md"
+              onPress={openDeletionRequest}
+            />
+          ) : null}
+        </ClayCard>
+
         <ClayButton
           title={t('logoutBtnLabel')}
           variant="danger"
@@ -140,6 +213,39 @@ export default function StaffMoreScreen() {
           onPress={handleLogout}
         />
       </ScrollView>
+
+      <PrivacyDeletionModal
+        visible={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        onRequestInAppDeletion={canCreateDeletionTicket ? openDeletionRequest : undefined}
+      />
+
+      <ClayModal
+        visible={deleteModalOpen}
+        onClose={() => setDeleteModalOpen(false)}
+        title={t('farmerProfDeleteAccountBtn')}
+        subtitle={t('supportCreateSubtitle')}
+      >
+        <View style={{ gap: 12 }}>
+          <ClayInput
+            label={t('supportCreateSubjectLabel')}
+            value={deleteSubject}
+            onChangeText={setDeleteSubject}
+          />
+          <ClayInput
+            label={t('supportCreateDescLabel')}
+            value={deleteDesc}
+            onChangeText={setDeleteDesc}
+            multiline
+          />
+          {deleteError ? <Text style={styles.metaText}>{deleteError}</Text> : null}
+          <ClayButton
+            title={deletionTicketMutation.isPending ? t('commonSubmitting') : t('supportCreateSubmitBtn')}
+            loading={deletionTicketMutation.isPending}
+            onPress={() => deletionTicketMutation.mutate()}
+          />
+        </View>
+      </ClayModal>
 
       <ContextSwitchModal
         visible={switchModalOpen}

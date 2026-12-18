@@ -19,6 +19,7 @@ import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
 import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 import { logger } from '../../shared/logger/index.js';
 import { encryptBeneficiaryBankAccount, resolveBeneficiaryBankMask } from '../../modules/payments/beneficiary-bank-account.js';
+import { accountDeletionService } from '../../application/services/AccountDeletionService.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const registrationLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -233,6 +234,121 @@ router.get('/me', authenticate, async (req, res, next) => {
                 ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
                 : [];
         res.json({ success: true, data: maskedData, ...maskedData });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2.0 Verified Account & Biometric Deletion Queue / Execution / SLA Escalation (mounted strictly before /:id)
+router.post('/deletion-requests/self', authenticate, async (req, res, next) => {
+    try {
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authentication required' });
+            return;
+        }
+        const actorType = req.user.actorType === 'CUSTOMER' ? 'CUSTOMER' : 'STAFF';
+        const data = await accountDeletionService.submitAuthenticatedDeletionRequest({
+            userId: req.user.userId,
+            actorType,
+            organizationId: req.user.organizationId || null,
+            phoneNumber: req.user.phoneNumber || null,
+            scope: typeof req.body?.scope === 'string' ? req.body.scope : 'FULL_ACCOUNT',
+            reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+            ipAddress: req.ip,
+        });
+        res.status(data.publicSummary.isDuplicate ? 200 : 201).json({
+            success: true,
+            data: data.publicSummary,
+            referenceCode: data.referenceCode,
+            linkedTenantsCount: data.linkedTenantsCount,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const items = await accountDeletionService.listDeletionRequestsForActor({
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            statusFilter: typeof req.query['status'] === 'string' ? req.query['status'] : undefined,
+        });
+        res.json({ success: true, data: items });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/evaluate-overdue', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const result = await accountDeletionService.evaluateOverdueDeletionRequests({
+            actorRole: req.user.role,
+            actorUserId: req.user.userId,
+            actorOrganizationId: req.user?.organizationId || null,
+        });
+        res.json({ success: true, data: result });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests/:requestId', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const detail = await accountDeletionService.getDeletionRequestDetailForActor({
+            requestId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+        });
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/:requestId/complete', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.completeDeletionRequest({
+            requestId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            completionNotes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+            ipAddress: req.ip,
+            simulateTransientFailure: Boolean(req.body?.simulateTransientFailure),
+        });
+        res.json({ success: true, data: result });
     }
     catch (err) {
         next(err);
@@ -1396,7 +1512,7 @@ router.patch('/:id', authenticate, authorizePermission('customers:update'), asyn
         next(err);
     }
 });
-// 11. Soft Delete Customer
+// 11. Soft Delete Customer (with biometric erasure, consent/RFID revocation, device revocation & ledger preservation)
 const handleSoftDeleteCustomer = async (req, res, next) => {
     try {
         const id = req.params.id;
@@ -1411,9 +1527,28 @@ const handleSoftDeleteCustomer = async (req, res, next) => {
             res.status(403).json({ success: false, error: 'Cross-dairy modification blocked' });
             return;
         }
-        const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
-        await tenantDb.query(`UPDATE customers SET is_deleted = TRUE, deletion_reason = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3;`, [reason, customerId, customer.organizationId]);
-        res.json({ success: true, message: 'Customer account marked as soft-deleted in audit records.' });
+        const centerScope = req.user?.actorType === 'STAFF'
+            ? await resolveStaffCenterScope(req, {
+                organizationId: customer.organizationId,
+                allowSuperAdmin: true,
+            })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.executeCustomerSoftDeletionInTenant({
+            customerId,
+            organizationId: customer.organizationId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            reason,
+            scope: 'FULL_ACCOUNT',
+            ipAddress: req.ip,
+        });
+        res.json({
+            success: true,
+            message: 'Customer account marked as soft-deleted in audit records.',
+            data: result,
+        });
     }
     catch (err) {
         next(err);
@@ -2039,6 +2174,121 @@ router.get('/:id', authenticate, async (req, res, next) => {
                 ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
                 : [];
         res.json({ success: true, data: maskedData, ...maskedData });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2.0 Verified Account & Biometric Deletion Queue / Execution / SLA Escalation (mounted strictly before /:id)
+router.post('/deletion-requests/self', authenticate, async (req, res, next) => {
+    try {
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authentication required' });
+            return;
+        }
+        const actorType = req.user.actorType === 'CUSTOMER' ? 'CUSTOMER' : 'STAFF';
+        const data = await accountDeletionService.submitAuthenticatedDeletionRequest({
+            userId: req.user.userId,
+            actorType,
+            organizationId: req.user.organizationId || null,
+            phoneNumber: req.user.phoneNumber || null,
+            scope: typeof req.body?.scope === 'string' ? req.body.scope : 'FULL_ACCOUNT',
+            reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+            ipAddress: req.ip,
+        });
+        res.status(data.publicSummary.isDuplicate ? 200 : 201).json({
+            success: true,
+            data: data.publicSummary,
+            referenceCode: data.referenceCode,
+            linkedTenantsCount: data.linkedTenantsCount,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const items = await accountDeletionService.listDeletionRequestsForActor({
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            statusFilter: typeof req.query['status'] === 'string' ? req.query['status'] : undefined,
+        });
+        res.json({ success: true, data: items });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/evaluate-overdue', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const result = await accountDeletionService.evaluateOverdueDeletionRequests({
+            actorRole: req.user.role,
+            actorUserId: req.user.userId,
+            actorOrganizationId: req.user?.organizationId || null,
+        });
+        res.json({ success: true, data: result });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests/:requestId', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const detail = await accountDeletionService.getDeletionRequestDetailForActor({
+            requestId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+        });
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/:requestId/complete', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.completeDeletionRequest({
+            requestId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            completionNotes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+            ipAddress: req.ip,
+            simulateTransientFailure: Boolean(req.body?.simulateTransientFailure),
+        });
+        res.json({ success: true, data: result });
     }
     catch (err) {
         next(err);

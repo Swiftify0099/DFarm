@@ -166,6 +166,18 @@ export declare class PersonalDeviceService {
         registeredPrimaryDevice: MaskedMobileDeviceDTO | null;
         activeDevices: MaskedMobileDeviceDTO[];
     }>;
+    /**
+     * Revokes every active personal mobile device and active session token bound to an OTP/verified phone
+     * when full account deletion completes cleanly (keeping multi-device audit history intact).
+     */
+    revokeAllDevicesForAccountDeletion(params: {
+        phone: string;
+        reason: string;
+        ipAddress?: string;
+    }): Promise<{
+        revokedCount: number;
+        personId: string | null;
+    }>;
 }
 export declare const personalDeviceService: PersonalDeviceService;
 //# sourceMappingURL=PersonalDeviceService.d.ts.map

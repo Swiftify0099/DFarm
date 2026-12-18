@@ -81,6 +81,7 @@ export const MIGRATION_MANIFEST = [
     { version: '071', filename: '071_dairy_support_helpdesk.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Phase 2C dairy support helpdesk state machine, immutable ticket history, append-only public/internal messages, attachment metadata & validation, SLA pause/resume & breach telemetry, notification dedupe, and platform escalation queue' },
     { version: '072', filename: '072_mobile_offline_outbox_idempotency.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'Phase 5 mobile offline outbox idempotency receipts, optimistic entity version ledger, and actor/device sync cursors' },
     { version: '073', filename: '073_tenant_users_role_and_mobile_parity.sql', target: MigrationTarget.SHARED, description: 'Additive parity for users.user_role, mobile_number, normalized_mobile_number, and activation timestamps across tenant and control-plane databases' },
+    { version: '074', filename: '074_account_deletion_compliance_requests.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Control-plane account and biometric deletion compliance request queue, OTP-verified external tracking, duplicate idempotency, SLA tracking, and immutable audit events' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

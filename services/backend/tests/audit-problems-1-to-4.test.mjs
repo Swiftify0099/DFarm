@@ -1,7 +1,10 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
+const TEST_MIDDAY_CLOSED_CLOCK = '2026-12-18T14:24:00+05:30';
 
 const sharedTypes = await import('@dfarm/shared-types');
 const { VisionOcrService, OpenAICompatibleVisionClient } = await import(
@@ -27,7 +30,7 @@ async function seedKioskSession(tenant, { businessDate, shift, status = 'OPEN', 
       businessDate,
       shift,
       status,
-      status === 'CLOSED' ? new Date().toISOString() : null,
+      status === 'CLOSED' ? new Date(TEST_MORNING_CLOCK).toISOString() : null,
       tenant.operatorId,
     ]
   );
@@ -38,7 +41,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
   let tenant;
   let farmerA;
   let authService;
-  const today = sharedTypes.formatDateInTimeZone(new Date(), 'Asia/Kolkata');
+  const today = sharedTypes.formatDateInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
   let openSession;
 
   before(async () => {
@@ -54,7 +57,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     authService = new OfflineSessionAuthorizationService();
     openSession = await seedKioskSession(tenant, {
       businessDate: today,
-      shift: sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata'),
+      shift: sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata'),
       status: 'OPEN',
     });
   });
@@ -212,7 +215,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(capturedCalls[1].url, 'http://127.0.0.1:8000/qwen/v1/chat/completions');
   });
 
-  it('P1 & P2 & P3 API: Manual Matrix draft (no silent formula), governance, FAT_ONLY enforcement, CLR bounds, & Historical Offline Sync', async () => {
+  it('P1 & P2 & P3 API: Manual Matrix draft (no silent formula), governance, FAT_ONLY enforcement, CLR bounds, & Historical Offline Sync', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     // 1. Configure dairy as FAT_ONLY first (v1)
     const cfg1Res = await api
       .put(`/api/v1/dairies/${tenant.orgId}/measurement-config`)
@@ -234,7 +237,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(cfg1Res.body.data.pricingAxesMode, 'FAT_ONLY');
     const cfg1Version = Number(cfg1Res.body.data.versionNumber);
 
-    const configuredShift = sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata', {
+    const configuredShift = sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata', {
       morningStartHour: 5,
       morningEndHour: 14,
     });
@@ -397,7 +400,7 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
       sessionId: openSession.sessionId,
       sessionCode: openSession.sessionCode,
       businessDate: today,
-      shift: openSession.shift || sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata'),
+      shift: openSession.shift || sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata'),
       deviceIdentifier: 'KIOSK-TEST-01',
       operatorId: tenant.operatorId,
     }).token;
@@ -433,9 +436,9 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
       });
     assert.equal(syncRes.status, 200, JSON.stringify(syncRes.body));
     assert.equal(syncRes.body.results[0].status, 'ACCEPTED', JSON.stringify(syncRes.body.results[0]));
-  });
+  }));
 
-  it('P4: Billing payment_status vs bill_status, Overpayment 409, Union Bank CSV & Replay, Operating Expense, P&L Completeness', async () => {
+  it('P4: Billing payment_status vs bill_status, Overpayment 409, Union Bank CSV & Replay, Operating Expense, P&L Completeness', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     // At this point farmerA has ₹525.00 + ₹380.00 = ₹905.00 net ledger balance
     // 1. Check payable-customers
     const payableRes = await api
@@ -706,31 +709,39 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
       .set('Authorization', `Bearer ${tenant.adminToken}`);
     assert.equal(exportCsvRes.status, 200);
     assert.ok(exportCsvRes.text.includes('Dairy Milk Sales Revenue'));
-  });
+  }));
 
-  it('P9: DB timezone overrides spoofed x-timezone header, and stale yesterday OPEN session auto-closes on rollover', async () => {
+  it('P9: DB timezone overrides spoofed x-timezone header, stale yesterday OPEN session auto-closes on rollover, & closed shift returns 409 SHIFT_CLOSED', async () => {
     // 1. Spoofed x-timezone header must NOT override organization Asia/Kolkata timezone
-    const timeRes = await api
-      .get(`/api/v1/auth/server-time?centerId=${tenant.centerAId}`)
-      .set('Authorization', `Bearer ${tenant.operatorToken}`)
-      .set('x-timezone', 'America/New_York');
+    const timeRes = await withTestClock(TEST_MORNING_CLOCK, () =>
+      api
+        .get(`/api/v1/auth/server-time?centerId=${tenant.centerAId}`)
+        .set('Authorization', `Bearer ${tenant.operatorToken}`)
+        .set('x-timezone', 'America/New_York')
+    );
     assert.equal(timeRes.status, 200);
     assert.equal(timeRes.body.timezone, 'Asia/Kolkata');
 
-    // 2. Seed an isolated yesterday-open session and verify automatic closure + rollover
+    // 2. Seed an isolated stale-day open session and verify automatic closure + rollover during open shift
     const staleTenant = await seedIsolatedDairyTenant({ dairyName: 'Stale Clock Check Dairy' });
-    const yesterday = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+    const yesterday = '2026-12-16';
     const staleSession = await seedKioskSession(staleTenant, {
       businessDate: yesterday,
       shift: 'MORNING',
       status: 'OPEN',
     });
 
-    const activeRes = await api
-      .get(`/api/v1/collections/sessions/active?centerId=${staleTenant.centerAId}`)
-      .set('Authorization', `Bearer ${staleTenant.operatorToken}`);
+    const activeRes = await withTestClock(TEST_MORNING_CLOCK, () =>
+      api
+        .get(`/api/v1/collections/sessions/active?centerId=${staleTenant.centerAId}`)
+        .set('Authorization', `Bearer ${staleTenant.operatorToken}`)
+    );
     assert.equal(activeRes.status, 200, JSON.stringify(activeRes.body));
     assert.equal(activeRes.body.autoClosedSessionCode, staleSession.sessionCode);
+    assert.equal(activeRes.body.isCollectionOpen, true);
+    assert.ok(activeRes.body.data);
+    assert.equal(activeRes.body.data.status, 'OPEN');
+    assert.notEqual(activeRes.body.data.id, staleSession.sessionId);
 
     const staleRowRes = await staleTenant.tenantDb.query(
       `SELECT status, closed_at FROM kiosk_shift_sessions WHERE id = $1 LIMIT 1;`,
@@ -739,12 +750,41 @@ describe('DFarm Deep Audit Problem Areas 1-4 (Rate Charts, Measurements, Pricing
     assert.equal(staleRowRes.rows[0].status, 'CLOSED');
     assert.ok(staleRowRes.rows[0].closed_at);
 
-    if (activeRes.body.isCollectionOpen) {
-      assert.ok(activeRes.body.data);
-      assert.equal(activeRes.body.data.status, 'OPEN');
-      assert.notEqual(activeRes.body.data.id, staleSession.sessionId);
-    } else {
-      assert.equal(activeRes.body.data, null);
-    }
+    // 3. Explicit mid-day gap verification: active session closes stale session without opening a new shift,
+    // and live collection intake fails with 409 SHIFT_CLOSED.
+    const closedGapTenant = await seedIsolatedDairyTenant({ dairyName: 'Closed Gap Verification Dairy' });
+    const closedGapStale = await seedKioskSession(closedGapTenant, {
+      businessDate: yesterday,
+      shift: 'EVENING',
+      status: 'OPEN',
+    });
+    const closedActiveRes = await withTestClock(TEST_MIDDAY_CLOSED_CLOCK, () =>
+      api
+        .get(`/api/v1/collections/sessions/active?centerId=${closedGapTenant.centerAId}`)
+        .set('Authorization', `Bearer ${closedGapTenant.operatorToken}`)
+    );
+    assert.equal(closedActiveRes.status, 200, JSON.stringify(closedActiveRes.body));
+    assert.equal(closedActiveRes.body.isCollectionOpen, false);
+    assert.equal(closedActiveRes.body.data, null);
+    assert.equal(closedActiveRes.body.autoClosedSessionCode, closedGapStale.sessionCode);
+
+    const closedIntakeRes = await withTestClock(TEST_MIDDAY_CLOSED_CLOCK, () =>
+      api
+        .post('/api/v1/collections/intake')
+        .set('Authorization', `Bearer ${tenant.operatorToken}`)
+        .send({
+          customerId: farmerA.customerId,
+          sessionId: openSession.sessionId,
+          milkCategory: 'COW',
+          weightLiters: 5,
+          fatPercentage: 4.0,
+          snfPercentage: null,
+          degreeValue: null,
+          deviceId: 'KIOSK-TEST-01',
+          idempotencyKey: `closed-gap-${Date.now()}`,
+        })
+    );
+    assert.equal(closedIntakeRes.status, 409, JSON.stringify(closedIntakeRes.body));
+    assert.equal(closedIntakeRes.body.error?.code, 'SHIFT_CLOSED');
   });
 });

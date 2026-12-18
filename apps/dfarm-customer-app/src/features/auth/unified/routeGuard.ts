@@ -202,7 +202,7 @@ export function resolveHydratedSessionIdentity(params: {
   return { actorType: null, role: null, identityEstablished: false };
 }
 
-export type RouteGroupKind = '(auth)' | '(main)' | '(staff)' | '(onboarding)' | 'root' | 'unknown';
+export type RouteGroupKind = '(auth)' | '(main)' | '(staff)' | '(onboarding)' | '(legal)' | 'root' | 'unknown';
 
 export interface ParsedRouteTarget {
   raw: string;
@@ -246,6 +246,13 @@ const ONBOARDING_ROUTES = new Set([
   'register',
   'face-enroll',
   'pending-approval',
+]);
+
+const PUBLIC_LEGAL_ROUTES = new Set([
+  'privacy',
+  'privacy-policy',
+  'account-deletion',
+  'delete-account',
 ]);
 
 const FARMER_EXPLICIT_SUBPATHS = new Set([
@@ -416,6 +423,9 @@ export function parseDdfarmRouteTarget(
     if (first === 'index') {
       return { raw: '/', group: 'root', subpath: '' };
     }
+    if (PUBLIC_LEGAL_ROUTES.has(cleanSegs.join('/'))) {
+      return { raw: `/${cleanSegs.join('/')}`, group: '(legal)', subpath: cleanSegs.join('/') };
+    }
   }
 
   const rawStr = Array.isArray(input) ? `/${input.join('/')}` : String(input || '/').trim();
@@ -504,6 +514,9 @@ export function parseDdfarmRouteTarget(
   }
 
   const fullSub = parts.join('/');
+  if (PUBLIC_LEGAL_ROUTES.has(fullSub)) {
+    return { raw: rawStr, group: '(legal)', subpath: fullSub };
+  }
   if (AUTH_ROUTES.has(head) || AUTH_ROUTES.has(fullSub)) {
     return { raw: rawStr, group: '(auth)', subpath: fullSub };
   }
@@ -570,13 +583,16 @@ export function evaluateRouteAccess(
     }
   }
 
-  // Public auth screens are always accessible when not hydrating away from them
-  if (target.group === '(auth)' || target.group === 'root') {
+  // Public auth and legal policy screens are always accessible without authentication
+  if (target.group === '(auth)' || target.group === '(legal)' || target.group === 'root') {
     return {
       allowed: true,
       status: 'ALLOW',
       redirectTo: null,
-      reason: 'Public authentication or launch route.',
+      reason:
+        target.group === '(legal)'
+          ? 'Public privacy and account deletion policy route.'
+          : 'Public authentication or launch route.',
       target,
     };
   }

@@ -13,6 +13,9 @@ const ActivationPage = lazy(() =>
 const PrivacyPolicyPage = lazy(() =>
   import('@/pages/legal/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage }))
 )
+const AccountDeletionPage = lazy(() =>
+  import('@/pages/legal/AccountDeletionPage').then((m) => ({ default: m.AccountDeletionPage }))
+)
 const AdminLayout = lazy(() =>
   import('@/components/layout/AdminLayout').then((m) => ({ default: m.AdminLayout }))
 )
@@ -227,6 +230,8 @@ export function App() {
               <Route path="/activate" element={<ActivationPage />} />
               <Route path="/privacy" element={<PrivacyPolicyPage />} />
               <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+              <Route path="/account-deletion" element={<AccountDeletionPage />} />
+              <Route path="/delete-account" element={<AccountDeletionPage />} />
 
               {/* Protected Unified Dairy Operations & Farmer Portal */}
               <Route path="/" element={<AdminLayout />}>

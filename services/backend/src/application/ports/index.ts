@@ -134,7 +134,9 @@ export type OtpPurpose =
   | 'ADMIN_LOGIN'
   | 'UNIFIED_AUTH'
   | 'DEVICE_RECOVERY'
-  | 'STAFF_INVITATION';
+  | 'STAFF_INVITATION'
+  | 'ACCOUNT_DELETION'
+  | 'ACCOUNT_DELETION_STATUS';
 
 export type JwtTokenType = 'access' | 'refresh' | 'unified_proof' | 'device_recovery';
 

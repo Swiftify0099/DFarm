@@ -107,7 +107,7 @@ export interface ILedgerRepository {
     save(account: CustomerLedgerAccount, newEntry: LedgerEntry, options: LedgerSaveActorOptions): Promise<void>;
     listEntries(customerId: string, limit: number, offset: number, organizationId: string): Promise<LedgerEntry[]>;
 }
-export type OtpPurpose = 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN' | 'UNIFIED_AUTH' | 'DEVICE_RECOVERY' | 'STAFF_INVITATION';
+export type OtpPurpose = 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN' | 'UNIFIED_AUTH' | 'DEVICE_RECOVERY' | 'STAFF_INVITATION' | 'ACCOUNT_DELETION' | 'ACCOUNT_DELETION_STATUS';
 export type JwtTokenType = 'access' | 'refresh' | 'unified_proof' | 'device_recovery';
 export interface TokenPayloadInput {
     userId: string;

@@ -96,8 +96,17 @@ def resolveReleaseSigningValue = { String envPrimary, String envSecondary, Strin
 }
 
 def isPlaceholderSigningValue = { String v ->
-    def upper = (v ?: '').trim().toUpperCase()
-    return upper.isEmpty() || upper.contains('REPLACE_') || upper.contains('PLACEHOLDER') || upper.contains('YOUR_')
+    def trimmed = (v ?: '').trim()
+    def upper = trimmed.toUpperCase()
+    return upper.isEmpty() ||
+        upper.contains('REPLACE_') ||
+        upper.contains('PLACEHOLDER') ||
+        upper.contains('YOUR_') ||
+        upper.contains('CHANGE_ME') ||
+        upper.contains('CHANGEME') ||
+        upper.contains('EXAMPLE') ||
+        trimmed.startsWith('<') ||
+        trimmed.endsWith('>')
 }
 
 def uploadStoreFilePath = resolveReleaseSigningValue('DFARM_UPLOAD_STORE_FILE', 'MYAPP_UPLOAD_STORE_FILE', 'MYAPP_UPLOAD_STORE_FILE')
@@ -234,7 +243,10 @@ tasks.register('validateReleaseSigning') {
                 "Fallback to debug signing is disabled."
             )
         }
-        if (uploadStoreFileResolved.name.equalsIgnoreCase('debug.keystore') || uploadKeyAlias.equalsIgnoreCase('androiddebugkey')) {
+        def debugKeystoreFile = file('debug.keystore')
+        def isDebugStore = uploadStoreFileResolved.name.equalsIgnoreCase('debug.keystore') ||
+            (debugKeystoreFile.exists() && uploadStoreFileResolved.canonicalPath.equalsIgnoreCase(debugKeystoreFile.canonicalPath))
+        if (isDebugStore || uploadKeyAlias.equalsIgnoreCase('androiddebugkey')) {
             throw new GradleException(
                 "BLOCKED — DEBUG KEYSTORE PROHIBITED FOR RELEASE: Refusing to sign release build with debug.keystore / androiddebugkey."
             )
@@ -243,7 +255,7 @@ tasks.register('validateReleaseSigning') {
 }
 
 tasks.configureEach { task ->
-    if (task.name != 'validateReleaseSigning' && task.name ==~ /^(assemble|bundle|package|validateSigning|sign).*Release$/) {
+    if (task.name != 'validateReleaseSigning' && task.name ==~ /^(assemble|bundle|package|validateSigning|sign).*Release(Bundle|Apk|UniversalApk)?$/) {
         task.dependsOn('validateReleaseSigning')
     }
 }

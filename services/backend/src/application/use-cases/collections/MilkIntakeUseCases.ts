@@ -28,6 +28,7 @@ import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeServi
 import { reconcileScheduledShiftSession } from '../sessions/ShiftSessionUseCases.js';
 import { FatPercentage, SnfPercentage, MilkWeight } from '../../../domain/value-objects/index.js';
 import { financialPolicyResolutionService } from '../../../domain/services/FinancialPolicyResolutionService.js';
+import { getServerNow } from '../../../shared/time/serverClock.js';
 
 export interface ProcessMilkIntakeDTO {
   sessionId?: string;
@@ -266,7 +267,7 @@ export class ProcessMilkIntakeUseCase {
     const totalAmount = calculation.totalAmount;
 
     // 6. Resolve SNF formula metadata if derived & capture authoritative timestamps
-    const serverReceivedAt = new Date().toISOString();
+    const serverReceivedAt = getServerNow(dto.now).toISOString();
     const deviceCapturedAt = dto.deviceCapturedAt || serverReceivedAt;
     let effectiveProvenance = dto.provenance ? { ...dto.provenance } : undefined;
     if (effectiveProvenance?.snfSource === 'DERIVED' && !effectiveProvenance.snfFormulaVersion) {

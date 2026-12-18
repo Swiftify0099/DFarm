@@ -721,7 +721,21 @@ export class SupportHelpdeskService {
             });
         }
         catch { }
-        return mapTicketRow(createdRow);
+        const dto = mapTicketRow(createdRow);
+        if (String(input.subcategory || '').toUpperCase() !== 'ACCOUNT_DELETION_WEB') {
+            const { accountDeletionService, isAccountDeletionSupportTicketPayload } = await import('./AccountDeletionService.js');
+            if (isAccountDeletionSupportTicketPayload(input)) {
+                const isFarmer = actor.actorType === 'CUSTOMER' || actor.role === 'FARMER_CUSTOMER';
+                await accountDeletionService.syncFromInAppSupportTicket({
+                    organizationId,
+                    ticket: dto,
+                    actorUserId: actor.userId,
+                    actorType: isFarmer ? 'CUSTOMER' : 'STAFF',
+                    centerId: createdRow.center_id ? String(createdRow.center_id) : null,
+                });
+            }
+        }
+        return dto;
     }
     async listTickets(organizationId, filters) {
         if (filters?.actor)

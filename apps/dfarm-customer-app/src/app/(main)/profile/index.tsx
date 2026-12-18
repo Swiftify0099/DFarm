@@ -32,6 +32,7 @@ import { DairyCenterIcon } from '../../../assets/vectors/LocationAssets';
 import { useUnifiedAuth } from '../../../features/auth/unified/useUnifiedAuth';
 import { useMobileDevices } from '../../../features/devices/useMobileDevices';
 import { ContextSwitchModal } from '../../../components/ContextSwitchModal';
+import { PrivacyDeletionModal } from '../../../components/LegalPrivacyDeletionViews';
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -584,37 +585,18 @@ export default function ProfileScreen() {
         </View>
       </ClayModal>
 
-      <ClayModal
+      <PrivacyDeletionModal
         visible={privacyModalOpen}
         onClose={() => setPrivacyModalOpen(false)}
-        title={t('farmerProfPrivacySectionTitle')}
-        subtitle={t('farmerProfPrivacyModalSub')}
-      >
-        <View style={{ gap: 12 }}>
-          <Text style={styles.bioDescription}>{t('farmerProfPrivacySummaryBody')}</Text>
-          <Text style={styles.bioDescription}>
-            Policy URL path: /privacy · Deletion URL path: /account-deletion · Support: d.farm.expart@gmail.com
-          </Text>
-          <ClayButton
-            title={t('farmerProfDeleteAccountBtn')}
-            onPress={() => {
-              setPrivacyModalOpen(false);
-              setCategory('ACCOUNT_ACCESS');
-              setPriority('HIGH');
-              setSubject(t('farmerProfDeletePrefillSubject'));
-              setDescription(t('farmerProfDeletePrefillDesc'));
-              setTicketError(null);
-              setTicketModalOpen(true);
-            }}
-            variant="primary"
-          />
-          <ClayButton
-            title={t('farmerProfCloseBtn')}
-            onPress={() => setPrivacyModalOpen(false)}
-            variant="outline"
-          />
-        </View>
-      </ClayModal>
+        onRequestInAppDeletion={() => {
+          setCategory('ACCOUNT_ACCESS');
+          setPriority('HIGH');
+          setSubject(t('farmerProfDeletePrefillSubject'));
+          setDescription(t('farmerProfDeletePrefillDesc'));
+          setTicketError(null);
+          setTicketModalOpen(true);
+        }}
+      />
 
       <ContextSwitchModal
         visible={contextModalOpen}

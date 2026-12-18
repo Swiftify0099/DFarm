@@ -652,6 +652,50 @@ export class PostgresDatabase {
         }
         try {
             db.public.none(`
+        CREATE TABLE IF NOT EXISTS account_deletion_requests (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          reference_code VARCHAR(32) NOT NULL UNIQUE,
+          normalized_mobile_number VARCHAR(20) NOT NULL,
+          requester_channel VARCHAR(30) NOT NULL,
+          scope VARCHAR(30) NOT NULL DEFAULT 'FULL_ACCOUNT',
+          reason TEXT,
+          dairy_hint VARCHAR(180),
+          verification_method VARCHAR(30) NOT NULL,
+          verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          status VARCHAR(32) NOT NULL DEFAULT 'VERIFIED_PENDING_REVIEW',
+          global_customer_id UUID,
+          linked_tenants JSONB NOT NULL DEFAULT '[]'::jsonb,
+          sla_target_days INTEGER NOT NULL DEFAULT 30,
+          sla_due_at TIMESTAMPTZ NOT NULL,
+          overdue_escalated_at TIMESTAMPTZ,
+          escalation_notes TEXT,
+          completed_at TIMESTAMPTZ,
+          completed_by UUID,
+          completion_summary JSONB,
+          failure_reason TEXT,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+            db.public.none(`
+        CREATE TABLE IF NOT EXISTS account_deletion_audit_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          deletion_request_id UUID NOT NULL,
+          organization_id UUID,
+          actor_type VARCHAR(30) NOT NULL,
+          actor_id UUID,
+          event_type VARCHAR(50) NOT NULL,
+          details JSONB,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+        }
+        catch (err) {
+            logger.warn({ err: err.message }, 'Failed to create account deletion compliance tables in test double');
+        }
+        try {
+            db.public.none(`
         INSERT INTO organizations (id, name, code, status)
         VALUES ('${dairyAId}', 'DFarm Platform Federation', 'DF-PLATFORM', 'ACTIVE')
         ON CONFLICT DO NOTHING;

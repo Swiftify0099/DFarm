@@ -1267,6 +1267,63 @@ export class PersonalDeviceService {
       };
     });
   }
+
+  /**
+   * Revokes every active personal mobile device and active session token bound to an OTP/verified phone
+   * when full account deletion completes cleanly (keeping multi-device audit history intact).
+   */
+  public async revokeAllDevicesForAccountDeletion(params: {
+    phone: string;
+    reason: string;
+    ipAddress?: string;
+  }): Promise<{ revokedCount: number; personId: string | null }> {
+    const { e164, clean10 } = normalizeCanonicalPhone(params.phone);
+    const identRes = await db.query(
+      `SELECT id
+       FROM global_mobile_app_identities
+       WHERE normalized_mobile_number = $1 OR normalized_mobile_number = $2
+       LIMIT 1;`,
+      [e164, clean10]
+    );
+    if (identRes.rows.length === 0) {
+      return { revokedCount: 0, personId: null };
+    }
+    const personId = String(identRes.rows[0].id);
+
+    return withPersonDeviceLock(personId, async () => {
+      const revokedRows = await db.withTransaction(async (client) => {
+        const revRes = await client.query(
+          `UPDATE global_mobile_app_devices
+           SET status = 'REVOKED',
+               revoked_at = NOW(),
+               revocation_reason = $2,
+               updated_at = NOW()
+           WHERE person_id = $1 AND status = 'ACTIVE'
+           RETURNING id, slot, device_model, platform;`,
+          [personId, params.reason]
+        );
+        for (const row of revRes.rows) {
+          await this.invalidateDeviceTokens(client, String(row.id), params.reason);
+        }
+        return revRes.rows;
+      });
+
+      for (const row of revokedRows) {
+        const slot = (String(row.slot).toUpperCase() === 'SECONDARY' ? 'SECONDARY' : 'PRIMARY') as MobileDeviceSlot;
+        await this.logAuditEvent({
+          personId,
+          mobileDeviceId: String(row.id),
+          eventType: slot === 'SECONDARY' ? 'DEVICE_REVOKED_SECONDARY' : 'DEVICE_REVOKED_PRIMARY_RECOVERY',
+          slot,
+          reason: params.reason,
+          ipAddress: params.ipAddress,
+          metadata: { source: 'ACCOUNT_DELETION', deviceModel: row.device_model, platform: row.platform },
+        }).catch(() => {});
+      }
+
+      return { revokedCount: revokedRows.length, personId };
+    });
+  }
 }
 
 export const personalDeviceService = new PersonalDeviceService();

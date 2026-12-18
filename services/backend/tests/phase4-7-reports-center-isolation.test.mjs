@@ -1,7 +1,9 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
 
 const { tenantDbManager } = await import(
   '../dist/infrastructure/database/TenantDatabaseManager.js'
@@ -446,17 +448,20 @@ describe('Phase 4.7 Security Remediation: Direct Server-Side Center Isolation on
     });
     const opA = { token: dairyA.operatorToken };
 
-    const rfidSaleA = await api
-      .post('/api/v1/sales')
-      .set('Authorization', `Bearer ${opA.token}`)
-      .send({ idempotencyKey: 'rfid-sale-a-1', centerId: dairyA.centerAId, cardUid: 'AA:AA:00:01', milkCategory: 'COW', quantityLiters: 4 });
-    assert.equal(rfidSaleA.status, 201, JSON.stringify(rfidSaleA.body));
+    const [rfidSaleA, rfidSaleB] = await withTestClock(TEST_MORNING_CLOCK, async () => {
+      const resA = await api
+        .post('/api/v1/sales')
+        .set('Authorization', `Bearer ${opA.token}`)
+        .send({ idempotencyKey: 'rfid-sale-a-1', centerId: dairyA.centerAId, cardUid: 'AA:AA:00:01', milkCategory: 'COW', quantityLiters: 4 });
+      assert.equal(resA.status, 201, JSON.stringify(resA.body));
 
-    const rfidSaleB = await api
-      .post('/api/v1/sales')
-      .set('Authorization', `Bearer ${opB.token}`)
-      .send({ idempotencyKey: 'rfid-sale-b-1', centerId: dairyA.centerBId, cardUid: 'BB:BB:00:02', milkCategory: 'COW', quantityLiters: 9 });
-    assert.equal(rfidSaleB.status, 201, JSON.stringify(rfidSaleB.body));
+      const resB = await api
+        .post('/api/v1/sales')
+        .set('Authorization', `Bearer ${opB.token}`)
+        .send({ idempotencyKey: 'rfid-sale-b-1', centerId: dairyA.centerBId, cardUid: 'BB:BB:00:02', milkCategory: 'COW', quantityLiters: 9 });
+      assert.equal(resB.status, 201, JSON.stringify(resB.body));
+      return [resA, resB];
+    });
 
     // Retail sales in Center A, Center B, Center C
     const retA = await api

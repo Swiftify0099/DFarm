@@ -85,6 +85,8 @@ export class DoveOtpService implements IOtpService {
 
   // Tracks pending test-only async DB cleanup triggered by synchronous resetCooldown() calls
   private readonly pendingTestResets = new Map<string, Promise<void>>();
+  // In-memory test-only OTP observer so zero-leakage public routes need never return previewOtp over HTTP
+  private readonly capturedTestOtps = new Map<string, string>();
 
   constructor(
     private readonly smsService: Pick<DoveSmsService, 'sendLoginOtpSms'> = doveSmsService
@@ -134,6 +136,11 @@ export class DoveOtpService implements IOtpService {
     const cleanDigits = (phone || '').replace(/\D/g, '').slice(-10);
     if (cleanDigits.length < 10) return;
     const e164 = `+91${cleanDigits}`;
+    for (const key of Array.from(this.capturedTestOtps.keys())) {
+      if (key.startsWith(`${e164}:`)) {
+        this.capturedTestOtps.delete(key);
+      }
+    }
     const p = Promise.all([
       db.query(`DELETE FROM otp_rate_limits WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => {}),
       db.query(`DELETE FROM admin_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => {}),
@@ -419,10 +426,20 @@ export class DoveOtpService implements IOtpService {
     };
 
     if (isStrictTest) {
+      this.capturedTestOtps.set(`${canonicalPhone}:${purpose}`, rawOtp);
       response.previewOtp = rawOtp;
     }
 
     return response;
+  }
+
+  /** Test-only accessor for verifying zero-leakage OTP endpoints without exposing OTPs in HTTP responses. */
+  public getTestCapturedOtp(mobileNumber: string, purpose: OtpPurpose): string | null {
+    if (!DoveOtpService.isStrictTestMode()) {
+      return null;
+    }
+    const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
+    return this.capturedTestOtps.get(`${canonicalPhone}:${purpose}`) || null;
   }
 
   /**

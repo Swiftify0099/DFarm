@@ -42,6 +42,7 @@ import {
 } from '../features/i18n/useCustomerLanguage';
 import {
   canAccessRouteGroup,
+  evaluateRouteAccess,
   resolveInitialAuthDestination,
   resolvePostOtpRoute,
 } from '../features/auth/unified/routeGuard';
@@ -184,6 +185,15 @@ describe('DDFarm Expo App — Unified Auth, Trilingual EN/MR/KN & Personal Devic
     expect(resolvePostOtpRoute('CUSTOMER_SELECT_DAIRY')).toBe('/(auth)/account-context');
     expect(resolvePostOtpRoute('CUSTOMER_PENDING_APPROVAL')).toBe('/(onboarding)/pending-approval');
     expect(resolvePostOtpRoute('CUSTOMER_DAIRY_DISCOVERY')).toBe('/(onboarding)/dairy-discovery');
+
+    // Public legal routes must work without authentication while unknown routes stay denied
+    for (const legalPath of ['/privacy', '/privacy-policy', '/account-deletion', '/delete-account']) {
+      expect(evaluateRouteAccess(null, legalPath)).toMatchObject({ allowed: true, status: 'ALLOW' });
+    }
+    expect(evaluateRouteAccess(null, '/unknown-secret-route')).toMatchObject({
+      allowed: false,
+      status: 'UNAUTHENTICATED',
+    });
   });
 
   it('immediately clears session and notifies auth expiry when API returns 401 MOBILE_DEVICE_REVOKED', async () => {
@@ -229,11 +239,13 @@ describe('DDFarm Expo App — Unified Auth, Trilingual EN/MR/KN & Personal Devic
     const buildGradle = fs.readFileSync(path.join(appDir, 'android/app/build.gradle'), 'utf8');
     const releaseMatch = buildGradle.match(/buildTypes\s*\{[\s\S]*?\brelease\s*\{([\s\S]*?)\n\s{8}\}/);
     expect(releaseMatch).not.toBeNull();
-    const releaseBlock = releaseMatch![1]!;
-    expect(releaseBlock).toContain('signingConfig signingConfigs.release');
-    expect(releaseBlock).not.toContain('signingConfigs.debug');
+    const releaseBlockNoComments = releaseMatch![1]!.replace(/\/\/[^\n]*/g, '');
+    expect(releaseBlockNoComments).toContain('signingConfig signingConfigs.release');
+    expect(releaseBlockNoComments).not.toContain('signingConfigs.debug');
     expect(buildGradle).toContain("tasks.register('validateReleaseSigning')");
     expect(buildGradle).toContain('BLOCKED — OPERATOR UPLOAD KEY REQUIRED');
+    expect(buildGradle).toContain('BLOCKED — DEBUG KEYSTORE PROHIBITED FOR RELEASE');
+    expect(buildGradle).toContain('Release(Bundle|Apk|UniversalApk)?$');
 
     const rootGitignore = fs.readFileSync(path.resolve(appDir, '../../.gitignore'), 'utf8');
     const androidGitignore = fs.readFileSync(path.join(appDir, 'android/.gitignore'), 'utf8');

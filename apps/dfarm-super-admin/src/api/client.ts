@@ -37,15 +37,24 @@ export const getApiBaseUrl = (): string => {
     (import.meta as any).env?.VITE_API_URL ||
     ''
   ).trim()
+  const isStaging = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
 
   if (envUrl) {
     const sanitized = envUrl.replace(/\/+$/, '')
-    return sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    const resolved = sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    if (isStaging && /dfarm-backend\.onrender\.com/i.test(resolved)) {
+      throw new Error('STAGING_ISOLATION_VIOLATION: Staging build must not target production backend URL.')
+    }
+    return resolved
   }
 
   // Local development fallback to default port 4000
   if (import.meta.env.DEV) {
     return 'http://localhost:4000/api/v1'
+  }
+
+  if (isStaging) {
+    throw new Error('STAGING_ISOLATION_VIOLATION: Staging build requires explicit staging VITE_API_BASE_URL.')
   }
 
   // In production, fallback to production backend instead of relative URL on frontend host

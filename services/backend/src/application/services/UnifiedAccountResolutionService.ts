@@ -333,13 +333,13 @@ export class UnifiedAccountResolutionService {
       }
     }
 
-    // Resolve authoritative customer full_name from active mapped tenant DBs (migration 037 stores PII in tenant DB)
+    // Resolve authoritative customer full_name and deletion state from active mapped tenant DBs (migration 037 stores PII in tenant DB)
     const tenantCustomerNameMap = new Map<string, string>();
+    const deletedTenantCustomerKeys = new Set<string>();
     const byOrgCustomerIds = new Map<string, string[]>();
     for (const m of membershipRows) {
       if (m.customer_name) {
         tenantCustomerNameMap.set(`${m.organization_id}:${m.tenant_customer_id}`, String(m.customer_name));
-        continue;
       }
       if (!m.organization_id || !m.tenant_customer_id) continue;
       const orgIdKey = String(m.organization_id);
@@ -354,16 +354,24 @@ export class UnifiedAccountResolutionService {
         const tenantDb = await tenantDbManager.getStrictTenantDb(orgIdKey);
         const uniqueIds = [...new Set(custIds)];
         const placeholders = uniqueIds.map((_, idx) => `$${idx + 2}`).join(', ');
-        const custRes = await tenantDb.query<{ id: string; full_name: string | null }>(
-          `SELECT id, full_name
+        const custRes = await tenantDb.query<{
+          id: string;
+          full_name: string | null;
+          is_deleted: boolean | null;
+          status: string | null;
+        }>(
+          `SELECT id, full_name, is_deleted, status
            FROM customers
            WHERE organization_id = $1
-             AND id IN (${placeholders})
-             AND is_deleted = FALSE;`,
+             AND id IN (${placeholders});`,
           [orgIdKey, ...uniqueIds]
         );
         for (const cRow of custRes.rows) {
-          if (cRow.full_name) {
+          const isSoftDeleted =
+            Boolean(cRow.is_deleted) || String(cRow.status || '').toUpperCase() === 'SOFT_DELETED';
+          if (isSoftDeleted) {
+            deletedTenantCustomerKeys.add(`${orgIdKey}:${cRow.id}`);
+          } else if (cRow.full_name) {
             tenantCustomerNameMap.set(`${orgIdKey}:${cRow.id}`, cRow.full_name);
           }
         }
@@ -378,7 +386,11 @@ export class UnifiedAccountResolutionService {
     const serializedMemberships: any[] = [];
 
     for (const m of membershipRows) {
-      const memStatus = String(m.membership_status || 'PENDING_APPROVAL').toUpperCase();
+      const tenantCustKey = `${m.organization_id}:${m.tenant_customer_id}`;
+      const isTenantSoftDeleted = deletedTenantCustomerKeys.has(tenantCustKey);
+      const memStatus = isTenantSoftDeleted
+        ? 'SUSPENDED'
+        : String(m.membership_status || 'PENDING_APPROVAL').toUpperCase();
       const orgStatus = String(m.org_status || 'ACTIVE').toUpperCase();
       const orgActive = orgStatus === 'ACTIVE';
       if (!orgActive) {

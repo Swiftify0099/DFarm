@@ -50,7 +50,10 @@ export const PrivacyPolicyPage: React.FC = () => {
               Tenants use isolated databases with Row-Level Security, sensitive banking and biometric payloads are
               encrypted at rest with AES-256-GCM (or SQLCipher on mobile offline caches), and activation tokens are
               stored as SHA-256 hashes. To request account or biometric deletion or privacy support (see public{' '}
-              <code>/account-deletion</code> policy), email{' '}
+              <Link to="/account-deletion" className="font-semibold text-[#FF6A00] underline">
+                /account-deletion
+              </Link>{' '}
+              policy), email{' '}
               <a href="mailto:d.farm.expart@gmail.com" className="font-semibold text-[#FF6A00] underline">
                 d.farm.expart@gmail.com
               </a>

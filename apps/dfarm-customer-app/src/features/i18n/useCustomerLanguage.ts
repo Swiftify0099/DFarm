@@ -4340,6 +4340,116 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'बंद करा',
     kn: 'ಮುಚ್ಚಿ',
   },
+  farmerProfPrivacyPathsNote: {
+    en: 'Privacy Policy: {privacyPath} · Deletion Policy: {deletionPath} · Support: {supportEmail}',
+    mr: 'गोपनीयता धोरण: {privacyPath} · खाते हटवणे: {deletionPath} · मदत ईमेल: {supportEmail}',
+    kn: 'ಗೌಪ್ಯತಾ ನೀತಿ: {privacyPath} · ಖಾತೆ ಅಳಿಸುವಿಕೆ: {deletionPath} · ಬೆಂಬಲ: {supportEmail}',
+  },
+  legalPublicUnauthDeleteNote: {
+    en: 'Do not have the app installed or cannot sign in? Submit an OTP-verified request below at {deletionPath}, or email {supportEmail} with your registered mobile number and dairy name.',
+    mr: 'अ‍ॅप इंस्टॉल नसल्यास किंवा लॉगिन करता येत नसल्यास, खालील OTP पडताळणीद्वारे {deletionPath} येथे विनंती पाठवा किंवा {supportEmail} वर ईमेल करा.',
+    kn: 'ಅಪ್ಲಿಕೇಶನ್ ಇಲ್ಲದಿದ್ದರೆ ಅಥವಾ ಸೈನ್ ಇನ್ ಆಗಲು ಸಾಧ್ಯವಾಗದಿದ್ದರೆ, ಕೆಳಗಿನ OTP ಪರಿಶೀಲನೆಯೊಂದಿಗೆ {deletionPath} ನಲ್ಲಿ ವಿನಂತಿ ಸಲ್ಲಿಸಿ ಅಥವಾ {supportEmail} ಗೆ ಇಮೇಲ್ ಮಾಡಿ.',
+  },
+  legalViewPolicyScreenTitle: {
+    en: 'DDFarm Privacy Policy',
+    mr: 'DDFARM गोपनीयता धोरण',
+    kn: 'DDFARM ಗೌಪ್ಯತಾ ನೀತಿ',
+  },
+  legalAccountDeletionScreenTitle: {
+    en: 'Account & Data Deletion',
+    mr: 'खाते आणि डेटा हटवणे',
+    kn: 'ಖಾತೆ ಮತ್ತು ಡೇಟಾ ಅಳಿಸುವಿಕೆ',
+  },
+  legalDataDeletedHeading: {
+    en: 'Data Deleted Upon Verification (Reasonably Quick Period · Internal Target: 30 Days)',
+    mr: 'पडताळणीनंतर हटवला जाणारा डेटा (योग्य व जलद कालावधी · अंतर्गत लक्ष्य: ३० दिवस)',
+    kn: 'ಪರಿಶೀಲನೆಯ ನಂತರ ಅಳಿಸಲಾಗುವ ಡೇಟಾ (ಸೂಕ್ತ ತ್ವರಿತ ಅವಧಿ · ಆಂತರಿಕ ಗುರಿ: 30 ದಿನಗಳು)',
+  },
+  legalDataDeletedBody: {
+    en: 'App login access, personal device bindings, active sessions, notification preferences, optional facial recognition templates, and local cached profile drafts are permanently revoked and purged. Google Play requires completion within a reasonably quick period; DDFarm targets processing within 30 calendar days internally after verification.',
+    mr: 'अ‍ॅप लॉगिन प्रवेश, मोबाईल डिव्हाइस नोंदणी, सक्रिय सत्रे, सूचना सेटिंग्ज, चेहरा ओळख नमुने व स्थानिक मसुदे कायमचे हटवले जातात. गुगल प्ले धोरणानुसार विनंती योग्य वेळेत पूर्ण करणे आवश्यक आहे; पडताळणीनंतर DDFarm अंतर्गत ३० दिवसांत पूर्ण करण्याचे लक्ष्य ठेवते.',
+    kn: 'ಅಪ್ಲಿಕೇಶನ್ ಲಾಗಿನ್ ಪ್ರವೇಶ, ಸಾಧನ ಬಂಧನಗಳು, ಸಕ್ರಿಯ ಸೆಷನ್‌ಗಳು, ಸೂಚನೆ ಆದ್ಯತೆಗಳು, ಮುಖ ಗುರುತಿಸುವಿಕೆ ಮಾದರಿಗಳು ಮತ್ತು ಸ್ಥಳೀಯ ಡ್ರಾಫ್ಟ್‌ಗಳನ್ನು ಶಾಶ್ವತವಾಗಿ ಅಳಿಸಲಾಗುತ್ತದೆ. ಗೂಗಲ್ ಪ್ಲೇ ನಿಯಮದಂತೆ ವಿನಂತಿಯನ್ನು ಸೂಕ್ತ ತ್ವರಿತ ಅವಧಿಯಲ್ಲಿ ಪೂರ್ಣಗೊಳಿಸಲಾಗುತ್ತದೆ; ಪರಿಶೀಲನೆಯ ನಂತರ DDFarm ಆಂತರಿಕವಾಗಿ 30 ದಿನಗಳಲ್ಲಿ ಪೂರ್ಣಗೊಳಿಸುವ ಗುರಿ ಹೊಂದಿದೆ.',
+  },
+  legalWebRequestHeading: {
+    en: 'Submit Verified Deletion Request Without Reinstalling the App',
+    mr: 'अ‍ॅप पुन्हा इंस्टॉल न करता पडताळलेली खाते हटवण्याची विनंती पाठवा',
+    kn: 'ಅಪ್ಲಿಕೇಶನ್ ಮರುಸ್ಥಾಪಿಸದೆ ಪರಿಶೀಲಿಸಿದ ಖಾತೆ ಅಳಿಸುವಿಕೆ ವಿನಂತಿಯನ್ನು ಸಲ್ಲಿಸಿ',
+  },
+  legalMobileInputLabel: {
+    en: 'Registered Mobile Number',
+    mr: 'नोंदणीकृत मोबाईल क्रमांक',
+    kn: 'ನೋಂದಾಯಿತ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ',
+  },
+  legalSendOtpBtn: {
+    en: 'Send Verification OTP',
+    mr: 'पडताळणी OTP पाठवा',
+    kn: 'ಪರಿಶೀಲನೆ OTP ಕಳುಹಿಸಿ',
+  },
+  legalOtpInputLabel: {
+    en: '6-Digit Verification OTP',
+    mr: '६-अंकी पडताळणी OTP',
+    kn: '6-ಅಂಕಿಯ ಪರಿಶೀಲನೆ OTP',
+  },
+  legalReasonInputLabel: {
+    en: 'Reason or Dairy Name (Optional)',
+    mr: 'कारण किंवा डेअरीचे नाव (ऐच्छिक)',
+    kn: 'ಕಾರಣ ಅಥವಾ ಡೈರಿ ಹೆಸರು (ಐಚ್ಛಿಕ)',
+  },
+  legalScopeFullAccount: {
+    en: 'Delete Full App Account & Biometrics',
+    mr: 'संपूर्ण अ‍ॅप खाते व बायोमेट्रिक हटवा',
+    kn: 'ಸಂಪೂರ್ಣ ಖಾತೆ ಮತ್ತು ಬಯೋಮೆಟ್ರಿಕ್ ಅಳಿಸಿ',
+  },
+  legalScopeBiometricOnly: {
+    en: 'Erase Facial Biometrics Only',
+    mr: 'फक्त चेहरा ओळख बायोमेट्रिक हटवा',
+    kn: 'ಮುಖದ ಬಯೋಮೆಟ್ರಿಕ್ ಮಾತ್ರ ಅಳಿಸಿ',
+  },
+  legalSubmitDeletionBtn: {
+    en: 'Verify OTP & Submit Deletion Request',
+    mr: 'OTP तपासा आणि विनंती पाठवा',
+    kn: 'OTP ಪರಿಶೀಲಿಸಿ ವಿನಂತಿ ಸಲ್ಲಿಸಿ',
+  },
+  legalCheckStatusHeading: {
+    en: 'Check Existing Request Status',
+    mr: 'विद्यमान विनंतीची स्थिती तपासा',
+    kn: 'ಅಸ್ತಿತ್ವದಲ್ಲಿರುವ ವಿನಂತಿಯ ಸ್ಥಿತಿ ಪರಿಶೀಲಿಸಿ',
+  },
+  legalReferenceCodeLabel: {
+    en: 'Deletion Reference Code',
+    mr: 'विनंती संदर्भ क्रमांक',
+    kn: 'ವಿನಂತಿ ಉಲ್ಲೇಖ ಸಂಖ್ಯೆ',
+  },
+  legalCheckStatusBtn: {
+    en: 'Verify OTP & Check Status',
+    mr: 'OTP तपासून स्थिती पहा',
+    kn: 'OTP ಪರಿಶೀಲಿಸಿ ಸ್ಥಿತಿ ನೋಡಿ',
+  },
+  legalDataRetainedHeading: {
+    en: 'Statutorily Retained Records',
+    mr: 'कायद्यानुसार जतन केलेले अभिलेख',
+    kn: 'ಕಾನೂನುಬದ್ಧವಾಗಿ ಉಳಿಸಿಕೊಳ್ಳುವ ದಾಖಲೆಗಳು',
+  },
+  legalDataRetainedBody: {
+    en: 'Historical milk collection entries, settled payout receipts, advance/bonus postings, and immutable audit trails are retained only where required by cooperative accounting and tax law.',
+    mr: 'दूध संकलन नोंदी, जमा देयक पावत्या, उचल/बोनस व्यवहार व ऑडिट नोंदी केवळ सहकारी लेखा व कर कायद्यानुसार जतन केल्या जातात.',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ ದಾಖಲೆಗಳು, ಪಾವತಿ ರಶೀದಿಗಳು, ಮುಂಗಡ/ಬೋನಸ್ ವಹಿವಾಟುಗಳು ಮತ್ತು ಆಡಿಟ್ ದಾಖಲೆಗಳನ್ನು ಸಹಕಾರಿ ಲೆಕ್ಕಪತ್ರ ಮತ್ತು ತೆರಿಗೆ ಕಾನೂನಿನ ಪ್ರಕಾರ ಮಾತ್ರ ಉಳಿಸಿಕೊಳ್ಳಲಾಗುತ್ತದೆ.',
+  },
+  legalOpenPrivacyAction: {
+    en: 'Open Privacy Policy',
+    mr: 'गोपनीयता धोरण पहा',
+    kn: 'ಗೌಪ್ಯತಾ ನೀತಿ ತೆರೆಯಿರಿ',
+  },
+  legalOpenDeletionAction: {
+    en: 'Open Deletion Policy',
+    mr: 'खाते हटवण्याचे धोरण पहा',
+    kn: 'ಖಾತೆ ಅಳಿಸುವಿಕೆ ನೀತಿ ತೆರೆಯಿರಿ',
+  },
+  legalBackToLoginBtn: {
+    en: 'Back to Sign In',
+    mr: 'लॉगिनकडे परत जा',
+    kn: 'ಸೈನ್ ಇನ್‌ಗೆ ಹಿಂತಿರುಗಿ',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

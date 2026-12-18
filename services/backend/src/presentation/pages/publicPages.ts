@@ -172,38 +172,216 @@ export function renderAccountDeletionHtml(): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DFarm &mdash; Account &amp; Data Deletion</title>
+  <title>DDFarm &mdash; Account &amp; Data Deletion</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #1f2937; background: #fafaf9; }
+    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 780px; margin: 36px auto; padding: 0 20px; color: #1f2937; background: #fafaf9; }
     main { background: #ffffff; border: 1px solid #e7e5e4; border-radius: 12px; padding: 28px; }
     h1 { color: #064e3b; margin-top: 0; }
-    h2 { color: #065f46; font-size: 1.1rem; margin-top: 1.5rem; }
+    h2 { color: #065f46; font-size: 1.12rem; margin-top: 1.6rem; }
     a { color: #047857; }
+    .card { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 18px; margin-top: 14px; }
+    label { display: block; font-size: 0.9rem; font-weight: 600; margin-top: 10px; margin-bottom: 4px; color: #0f172a; }
+    input, select, textarea { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 7px; font-size: 0.95rem; background: #fff; }
+    button { margin-top: 12px; background: #065f46; color: #ffffff; border: none; border-radius: 7px; padding: 9px 14px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #0f766e; }
+    .status-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 0.92rem; display: none; }
+    .status-box.visible { display: block; }
+    .status-box.ok { background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; }
+    .status-box.err { background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; }
     .footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #e7e5e4; display: flex; justify-content: space-between; font-size: 0.9rem; color: #57534e; }
   </style>
 </head>
 <body>
   <main>
-    <h1>DFarm Account &amp; Data Deletion Request</h1>
-    <p>DFarm allows registered farmers and operators to request deletion of their app account and associated personal profile or face-recognition templates.</p>
+    <h1>DDFarm Account &amp; Data Deletion</h1>
+    <p><strong>DDFarm</strong> (DFarm Platform) allows farmers, cooperative members, and dairy staff to request deletion of their app account and optional facial recognition templates without reinstalling the DDFarm mobile app.</p>
 
-    <h2>1. Request Deletion Inside the DDFarm App</h2>
-    <p>Approved users can sign in to the DDFarm app, open the <strong>Profile</strong> screen, and tap <strong>Request Account &amp; Biometric Deletion</strong>. This opens a prefilled <code>ACCOUNT_ACCESS</code> request routed directly to your dairy&apos;s authorized helpdesk queue tied to your verified tenant and customer/user identity.</p>
+    <h2>1. Request Account &amp; Biometric Deletion Online (No App Reinstall Required)</h2>
+    <div class="card">
+      <p>Complete two-step OTP verification to your registered mobile number to initiate an audited deletion request right from the web:</p>
+      <form id="ddfarm-deletion-form">
+        <label for="del-mobile">Registered Mobile Number (10-digit or +91)</label>
+        <input id="del-mobile" name="mobileNumber" type="tel" autocomplete="tel" placeholder="+9198XXXXXXXX" required />
+        <button id="del-send-otp" type="button" class="secondary">Send Verification Code (OTP)</button>
 
-    <h2>2. Request Deletion Without Signing In (Pending or Uninstalled App)</h2>
-    <p>If your registration is still pending approval, your device was revoked, or you have uninstalled DDFarm, email <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a> from or referencing your registered mobile number, dairy center name, and Farmer ID with subject <code>Account Deletion Request</code>.</p>
+        <label for="del-otp">6-Digit Verification Code</label>
+        <input id="del-otp" name="otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
 
-    <h2>3. Data Deleted vs. Statutorily Retained Records</h2>
+        <label for="del-scope">Deletion Scope</label>
+        <select id="del-scope" name="scope">
+          <option value="FULL_ACCOUNT">Full App Account &amp; Biometric Templates</option>
+          <option value="BIOMETRIC_ONLY">Facial Biometric Templates Only (Keep Sign-In)</option>
+        </select>
+
+        <label for="del-dairy">Dairy Cooperative / Center Name (Optional)</label>
+        <input id="del-dairy" name="dairyHint" type="text" maxlength="160" placeholder="Optional dairy name or center code" />
+
+        <label for="del-reason">Additional Details (Optional)</label>
+        <textarea id="del-reason" name="reason" rows="2" maxlength="500" placeholder="Optional reason for request"></textarea>
+
+        <button id="del-submit" type="submit">Verify &amp; Submit Deletion Request</button>
+      </form>
+      <div id="del-feedback" class="status-box" role="status" aria-live="polite"></div>
+    </div>
+
+    <h2>2. Check Existing Deletion Request Status</h2>
+    <div class="card">
+      <form id="ddfarm-status-form">
+        <label for="stat-ref">Reference Code (e.g., DEL-20261218-AB12CD)</label>
+        <input id="stat-ref" name="referenceCode" type="text" placeholder="DEL-YYYYMMDD-XXXXXX" required />
+
+        <label for="stat-mobile">Registered Mobile Number</label>
+        <input id="stat-mobile" name="mobileNumber" type="tel" placeholder="+9198XXXXXXXX" required />
+        <button id="stat-send-otp" type="button" class="secondary">Send Status Verification OTP</button>
+
+        <label for="stat-otp">6-Digit Status OTP</label>
+        <input id="stat-otp" name="otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+
+        <button id="stat-submit" type="submit">Check Request Status</button>
+      </form>
+      <div id="stat-feedback" class="status-box" role="status" aria-live="polite"></div>
+    </div>
+
+    <h2>3. In-App Request &amp; Support Email Fallback</h2>
     <ul>
-      <li><strong>Deleted / Revoked:</strong> App sign-in access, registered personal mobile device bindings, active sessions, notification preferences, optional face-recognition biometric templates, and local cached profile drafts are revoked and purged upon verification within 30 days.</li>
-      <li><strong>Retained for Financial &amp; Co-operative Audit Compliance:</strong> Historical milk collection ledger entries, settled payout receipts, advance/bonus postings, and immutable audit logs are retained only in cooperative accounting/tax archive form where mandated by law.</li>
+      <li><strong>Inside DDFarm App:</strong> Approved farmers (open <strong>Profile</strong>) and dairy staff (open <strong>More</strong>) can tap <strong>Request Account &amp; Biometric Deletion</strong> to log an authenticated <code>ACCOUNT_ACCESS</code> request linked directly to their dairy&apos;s compliance queue.</li>
+      <li><strong>Support Email Fallback:</strong> If SMS verification is unavailable in your region, email <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a> from or referencing your registered mobile number, dairy center name, and Farmer ID with subject <code>Account Deletion Request</code>.</li>
+    </ul>
+
+    <h2>4. Data Deleted vs. Statutorily Retained Records &amp; Processing Timeline</h2>
+    <ul>
+      <li><strong>Deleted / Revoked Upon Completion:</strong> App login access, registered mobile device bindings, active sessions/tokens, notification preferences, optional facial recognition vector templates, biometric consent grants, and non-financial cached profile drafts are permanently revoked and purged.</li>
+      <li><strong>Retained for Financial, Tax &amp; Co-operative Audit Compliance:</strong> Historical milk collection entries, customer ledger transactions, advances, bonuses, monthly bills, settled payout receipts, and immutable compliance audit logs are retained solely where required by cooperative accounting and tax regulations.</li>
+      <li><strong>Verification &amp; SLA Expectations:</strong> Identity verification (via OTP or signed-in session) is mandatory before execution, and tenant isolation prevents cross-dairy modifications. Google Play requires deletion requests to be completed within a reasonably quick period (no universal day limit is imposed by Google Play); once verified, DDFarm adopts an internal operational target SLA of up to 30 calendar days with automated overdue escalation.</li>
     </ul>
 
     <div class="footer">
       <a href="/privacy">&larr; Privacy Policy</a>
-      <span>&copy; 2026 DFarm Platform</span>
+      <span>&copy; 2026 DDFarm Platform</span>
     </div>
   </main>
+  <script src="/account-deletion.js" defer></script>
 </body>
 </html>`;
+}
+
+export function renderAccountDeletionClientJs(): string {
+  return `(function () {
+  function showBox(el, ok, text) {
+    if (!el) return;
+    el.className = 'status-box visible ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+  }
+
+  var delForm = document.getElementById('ddfarm-deletion-form');
+  var delFeedback = document.getElementById('del-feedback');
+  var delOtpBtn = document.getElementById('del-send-otp');
+  if (delOtpBtn) {
+    delOtpBtn.addEventListener('click', function () {
+      var mobile = (document.getElementById('del-mobile') || {}).value || '';
+      fetch('/api/v1/public/account-deletion/otp/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: mobile, action: 'SUBMIT' })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          showBox(delFeedback, res.ok, (res.d && (res.d.message || (res.d.error && res.d.error.message) || res.d.error)) || 'Verification code status updated.');
+        })
+        .catch(function (err) {
+          showBox(delFeedback, false, 'Unable to reach verification service: ' + err.message);
+        });
+    });
+  }
+
+  if (delForm) {
+    delForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var payload = {
+        mobileNumber: (document.getElementById('del-mobile') || {}).value || '',
+        otp: (document.getElementById('del-otp') || {}).value || '',
+        scope: (document.getElementById('del-scope') || {}).value || 'FULL_ACCOUNT',
+        dairyHint: (document.getElementById('del-dairy') || {}).value || '',
+        reason: (document.getElementById('del-reason') || {}).value || ''
+      };
+      fetch('/api/v1/public/account-deletion/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (res.ok && res.d && res.d.data) {
+            var info = res.d.data;
+            showBox(
+              delFeedback,
+              true,
+              'Reference: ' + info.referenceCode + ' | Status: ' + info.status +
+                (info.isDuplicate ? ' (existing open request replayed)' : '') +
+                ' | Internal SLA Target: ' + info.slaDueAt
+            );
+          } else {
+            showBox(delFeedback, false, (res.d && ((res.d.error && res.d.error.message) || res.d.error || res.d.message)) || 'Submission failed.');
+          }
+        })
+        .catch(function (err) {
+          showBox(delFeedback, false, 'Request submission failed: ' + err.message);
+        });
+    });
+  }
+
+  var statForm = document.getElementById('ddfarm-status-form');
+  var statFeedback = document.getElementById('stat-feedback');
+  var statOtpBtn = document.getElementById('stat-send-otp');
+  if (statOtpBtn) {
+    statOtpBtn.addEventListener('click', function () {
+      var mobile = (document.getElementById('stat-mobile') || {}).value || '';
+      fetch('/api/v1/public/account-deletion/otp/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mobileNumber: mobile, action: 'STATUS' })
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          showBox(statFeedback, res.ok, (res.d && (res.d.message || (res.d.error && res.d.error.message) || res.d.error)) || 'Verification code status updated.');
+        })
+        .catch(function (err) {
+          showBox(statFeedback, false, 'Unable to reach status service: ' + err.message);
+        });
+    });
+  }
+
+  if (statForm) {
+    statForm.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var payload = {
+        referenceCode: (document.getElementById('stat-ref') || {}).value || '',
+        mobileNumber: (document.getElementById('stat-mobile') || {}).value || '',
+        otp: (document.getElementById('stat-otp') || {}).value || ''
+      };
+      fetch('/api/v1/public/account-deletion/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (res.ok && res.d && res.d.data) {
+            var info = res.d.data;
+            showBox(
+              statFeedback,
+              true,
+              'Reference: ' + info.referenceCode + ' | Status: ' + info.status + ' | Scope: ' + info.scope +
+                (info.completedAt ? (' | Completed: ' + info.completedAt) : (' | Internal SLA Target: ' + info.slaDueAt))
+            );
+          } else {
+            showBox(statFeedback, false, (res.d && ((res.d.error && res.d.error.message) || res.d.error || res.d.message)) || 'Status lookup failed.');
+          }
+        })
+        .catch(function (err) {
+          showBox(statFeedback, false, 'Status lookup failed: ' + err.message);
+        });
+    });
+  }
+})();`;
 }

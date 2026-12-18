@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -24,10 +24,12 @@ import {
   StatusRejectedIllustration,
 } from '../../assets/vectors/StatusAssets';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { PrivacyDeletionModal } from '../../components/LegalPrivacyDeletionViews';
 
 export default function PendingApprovalScreen() {
   const router = useRouter();
   const { t } = useCustomerTranslation();
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
   const params = useLocalSearchParams<{
     dairyName?: string;
     farmerName?: string;
@@ -285,10 +287,20 @@ export default function PendingApprovalScreen() {
                 variant="secondary"
                 style={[styles.actionBtn, { marginTop: 10 }]}
               />
+              <ClayButton
+                title={t('farmerProfPrivacyPolicyBtn')}
+                onPress={() => setPrivacyModalOpen(true)}
+                variant="outline"
+                style={[styles.actionBtn, { marginTop: 10 }]}
+              />
             </View>
           </>
         )}
       </ScrollView>
+      <PrivacyDeletionModal
+        visible={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+      />
     </SafeAreaView>
   );
 }

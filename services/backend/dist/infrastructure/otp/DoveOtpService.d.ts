@@ -31,6 +31,7 @@ export declare class DoveOtpService implements IOtpService {
     private static readonly RESEND_COOLDOWN_MS;
     private static readonly MAX_ATTEMPTS;
     private readonly pendingTestResets;
+    private readonly capturedTestOtps;
     constructor(smsService?: Pick<DoveSmsService, 'sendLoginOtpSms'>);
     static isProductionRuntime(): boolean;
     static isStrictTestMode(): boolean;
@@ -65,6 +66,8 @@ export declare class DoveOtpService implements IOtpService {
         expiresAt?: string;
         previewOtp?: string;
     }>;
+    /** Test-only accessor for verifying zero-leakage OTP endpoints without exposing OTPs in HTTP responses. */
+    getTestCapturedOtp(mobileNumber: string, purpose: OtpPurpose): string | null;
     /**
      * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes
      * against durable PostgreSQL challenge records (safe against cross-instance replay and race conditions).
