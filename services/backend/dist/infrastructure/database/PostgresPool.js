@@ -757,7 +757,10 @@ export class PostgresDatabase {
         const rawConnect = memPool.connect.bind(memPool);
         memPool.connect = async () => {
             const client = await rawConnect();
-            const rawClientQuery = client.query.bind(client);
+            if (!client.__origMemQuery) {
+                client.__origMemQuery = client.query.bind(client);
+            }
+            const rawClientQuery = client.__origMemQuery;
             client.query = (text, params) => {
                 if (typeof text === 'string') {
                     return rawClientQuery(this.normalizePgMemSql(text), params);

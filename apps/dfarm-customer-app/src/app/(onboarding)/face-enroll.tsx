@@ -31,6 +31,7 @@ import {
 } from '../../features/registration/faceEnrollmentService';
 import { FaceOvalGuide, CameraPermissionIllustration } from '../../assets/vectors/BiometricAssets';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 export default function FaceEnrollScreen() {
   const router = useRouter();
@@ -173,14 +174,7 @@ export default function FaceEnrollScreen() {
         setReadinessState('loading');
       }
 
-      const serverError =
-        err?.response?.data?.error?.message ||
-        err?.response?.data?.message ||
-        (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null);
-      const baseMsg =
-        (typeof serverError === 'string' && serverError.trim()) ||
-        err?.message ||
-        t('onbFaceFailFallback');
+      const baseMsg = extractApiErrorMessage(err, t('onbFaceFailFallback'));
       const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
       const msg = `${baseMsg}${refSuffix}`;
 

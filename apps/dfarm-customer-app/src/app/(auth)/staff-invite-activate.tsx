@@ -15,6 +15,7 @@ import {
 } from '../../design-system';
 import { useUnifiedAuth } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import type { StaffInvitationDetails } from '../../types/unifiedAuth';
 
 export default function StaffInviteActivateScreen() {
@@ -41,7 +42,7 @@ export default function StaffInviteActivateScreen() {
       const data = await validateStaffInvite(token.trim());
       setInviteInfo(data);
     } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || 'Invalid invitation token.');
+      setError(extractApiErrorMessage(err, 'Invalid invitation token.'));
     } finally {
       setBusy(false);
     }
@@ -55,7 +56,7 @@ export default function StaffInviteActivateScreen() {
       await requestStaffInviteOtp(token.trim());
       setOtpSent(true);
     } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || t('authInviteSendFailed'));
+      setError(extractApiErrorMessage(err, t('authInviteSendFailed')));
     } finally {
       setBusy(false);
     }
@@ -70,9 +71,13 @@ export default function StaffInviteActivateScreen() {
     setBusy(true);
     try {
       const res = await activateStaffInvite({ token: token.trim(), otp: otp.trim() });
-      setActivatedMessage(res.message);
+      setActivatedMessage(
+        typeof res?.message === 'string' && res.message.trim()
+          ? res.message
+          : t('authInviteActivatedBadge')
+      );
     } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || t('authInviteActivateFailed'));
+      setError(extractApiErrorMessage(err, t('authInviteActivateFailed')));
     } finally {
       setBusy(false);
     }

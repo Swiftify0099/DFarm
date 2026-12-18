@@ -2188,7 +2188,10 @@ export class TenantDatabaseManager {
 
         const client = await pool.connect();
         (client as any).__isPgMem = true;
-        const rawClientQuery = client.query.bind(client);
+        if (!(client as any).__origQuery) {
+          (client as any).__origQuery = client.query.bind(client);
+        }
+        const rawClientQuery = (client as any).__origQuery as (text: any, params?: any[]) => Promise<any>;
         (client as any).query = (text: any, params?: any[]) => {
           if (typeof text === 'string') {
             return runPgMemQuery((s, p) => rawClientQuery(s, p), text, params, savepoints);
@@ -2214,6 +2217,7 @@ export class TenantDatabaseManager {
           if (isConcreteTenant) {
             this.verifiedTenantTxClients.delete(client);
           }
+          (client as any).query = rawClientQuery;
           client.release();
           releaseMutex();
         }

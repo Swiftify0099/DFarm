@@ -22,6 +22,7 @@ import {
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import { CustomerMembership } from '../../types/auth';
 import {
   DairyCenterIcon,
@@ -76,12 +77,7 @@ export default function SelectDairyScreen() {
       await switchDairy({ dairyId: membership.organizationId });
       router.replace('/(main)');
     } catch (err: any) {
-      setErrorMessage(
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        t('dairySwitchFailedMsg')
-      );
+      setErrorMessage(extractApiErrorMessage(err, t('dairySwitchFailedMsg')));
     } finally {
       setSelectingDairyId(null);
     }
@@ -143,11 +139,7 @@ export default function SelectDairyScreen() {
         ) : isMembershipsError && memberships.length === 0 ? (
           <ClayEmptyState
             title={t('authSelectLoadErrTitle')}
-            description={
-              (membershipsError as any)?.response?.data?.message ||
-              (membershipsError as any)?.message ||
-              t('authSelectLoadErrDesc')
-            }
+            description={extractApiErrorMessage(membershipsError, t('authSelectLoadErrDesc'))}
             actionTitle={t('stateTryAgainBtn')}
             onAction={() => {
               refetchMemberships();

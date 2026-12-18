@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { pool } from '../../db.js';
+import { queryEmployeeTenant, withEmployeeTenantTransaction } from './employee-tenant-context.js';
 import {
   type EmployeeSalaryStructure,
   type EmployeeAdvance,
@@ -48,7 +48,8 @@ export class SalaryService {
       throw new ForbiddenError('Insufficient privileges to manage salary structures', 'INSUFFICIENT_PRIVILEGES');
     }
 
-    const empRes = await pool.query(
+    const empRes = await queryEmployeeTenant(
+      auth,
       'SELECT id FROM employees WHERE id = $1 AND organization_id = $2',
       [data.employeeId, auth.organizationId]
     );
@@ -65,14 +66,11 @@ export class SalaryService {
     const grossP = baseP + hraP + travelP + specialP + medicalP;
     const grossSalary = fromPaise(grossP);
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
       // Deactivate current active salary structure
       await client.query(
-        'UPDATE employee_salary_structures SET is_active = FALSE, effective_to = $1 WHERE employee_id = $2 AND is_active = TRUE',
-        [data.effectiveFrom, data.employeeId]
+        'UPDATE employee_salary_structures SET is_active = FALSE, effective_to = $1 WHERE employee_id = $2 AND organization_id = $3 AND is_active = TRUE',
+        [data.effectiveFrom, data.employeeId, organizationId]
       );
 
       const res = await client.query(
@@ -85,7 +83,7 @@ export class SalaryService {
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, TRUE, $17
         ) RETURNING *`,
         [
-          auth.organizationId,
+          organizationId,
           data.employeeId,
           data.calculationBasis || SalaryCalculationBasis.MONTHLY,
           data.baseSalary,
@@ -105,23 +103,18 @@ export class SalaryService {
         ]
       );
 
-      await client.query('COMMIT');
       return this.formatSalaryStructure(res.rows[0]);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
    * 2. Get active salary structure for employee
    */
   public static async getSalaryStructure(employeeId: string, auth: AuthContext): Promise<EmployeeSalaryStructure | null> {
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `SELECT ess.* FROM employee_salary_structures ess
-       JOIN employees e ON ess.employee_id = e.id
+       JOIN employees e ON ess.employee_id = e.id AND ess.organization_id = e.organization_id
        WHERE ess.employee_id = $1 AND ess.organization_id = $2 AND ess.is_active = TRUE
        LIMIT 1`,
       [employeeId, auth.organizationId]
@@ -139,7 +132,11 @@ export class SalaryService {
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.ACCOUNTANT
     ) {
-      const empRes = await pool.query('SELECT user_id FROM employees WHERE id = $1', [employeeId]);
+      const empRes = await queryEmployeeTenant(
+        auth,
+        'SELECT user_id FROM employees WHERE id = $1 AND organization_id = $2',
+        [employeeId, auth.organizationId]
+      );
       if (empRes.rows[0]?.user_id !== auth.userId) {
         throw new ForbiddenError('Restricted salary visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
       }
@@ -160,7 +157,8 @@ export class SalaryService {
     },
     auth: AuthContext
   ): Promise<EmployeeAdvance> {
-    const empRes = await pool.query(
+    const empRes = await queryEmployeeTenant(
+      auth,
       'SELECT id, employee_code FROM employees WHERE id = $1 AND organization_id = $2',
       [data.employeeId, auth.organizationId]
     );
@@ -168,14 +166,16 @@ export class SalaryService {
       throw new NotFoundError(`Employee '${data.employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
     }
 
-    const countRes = await pool.query(
+    const countRes = await queryEmployeeTenant(
+      auth,
       'SELECT COUNT(*)::int as count FROM employee_advances WHERE organization_id = $1',
       [auth.organizationId]
     );
     const uniqueSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
     const advanceNumber = `EADV-${new Date().getFullYear()}-${(countRes.rows[0].count + 1).toString().padStart(4, '0')}-${uniqueSuffix}`;
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `INSERT INTO employee_advances (
         organization_id, employee_id, advance_number, amount, disbursed_amount,
         recovered_amount, remaining_balance, monthly_installment, status, reason, created_by
@@ -213,7 +213,8 @@ export class SalaryService {
       throw new ForbiddenError('Only Dairy Owner or Admin can approve advances', 'INSUFFICIENT_PRIVILEGES');
     }
 
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM employee_advances WHERE id = $1 AND organization_id = $2',
       [advanceId, auth.organizationId]
     );
@@ -241,7 +242,8 @@ export class SalaryService {
 
     const newStatus = action.status === EmployeeAdvanceStatus.APPROVED ? EmployeeAdvanceStatus.ACTIVE : EmployeeAdvanceStatus.REJECTED;
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `UPDATE employee_advances SET
         status = $1,
         disbursed_amount = $2,
@@ -249,9 +251,9 @@ export class SalaryService {
         approved_by = $3,
         approved_at = NOW(),
         updated_at = NOW()
-      WHERE id = $4
+      WHERE id = $4 AND organization_id = $5
       RETURNING *`,
-      [newStatus, disbursed, auth.userId, advanceId]
+      [newStatus, disbursed, auth.userId, advanceId, auth.organizationId]
     );
 
     return this.formatAdvance(res.rows[0]);
@@ -283,7 +285,7 @@ export class SalaryService {
     }
 
     query += ' ORDER BY ea.created_at DESC';
-    const res = await pool.query(query, params);
+    const res = await queryEmployeeTenant(auth, query, params);
     return res.rows.map((r) => this.formatAdvance(r));
   }
 

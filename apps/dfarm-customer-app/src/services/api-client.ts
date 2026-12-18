@@ -264,7 +264,10 @@ function extractBackendErrorDetails(respData: any): {
 }
 
 export function normalizeApiClientError(error: any, defaultBaseUrl: string = API_BASE_URL): ApiClientError {
-  const customError: ApiClientError = error instanceof Error ? error : new Error(error?.message || 'API request failed');
+  const customError: ApiClientError =
+    error instanceof Error
+      ? error
+      : new Error(typeof error?.message === 'string' && error.message ? error.message : 'API request failed');
   const originalRequest = error?.config;
   customError.baseURL = originalRequest?.baseURL || defaultBaseUrl;
   customError.endpoint = originalRequest?.url;

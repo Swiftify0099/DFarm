@@ -19,6 +19,7 @@ import {
 } from '../design-system';
 import { useAuth } from '../features/auth/useAuth';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../utils/apiError';
 import { CustomerMembership } from '../types/auth';
 import {
   DairyCenterIcon,
@@ -76,12 +77,7 @@ export const DairySwitchModal: React.FC<DairySwitchModalProps> = ({
       await switchDairy({ dairyId: membership.organizationId });
       onClose();
     } catch (err: any) {
-      setErrorMsg(
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        t('dairySwitchFailedMsg')
-      );
+      setErrorMsg(extractApiErrorMessage(err, t('dairySwitchFailedMsg')));
     } finally {
       setSwitchingId(null);
     }

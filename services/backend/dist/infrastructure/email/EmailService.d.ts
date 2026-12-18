@@ -58,6 +58,28 @@ export declare class EmailService {
      * Dispatches an activation invitation email to the Primary Dairy Admin.
      */
     sendActivationInvitation(payload: ActivationEmailPayload): Promise<EmailDispatchResult>;
+    /**
+     * Checks whether a real HTTPS or SMTP mail transport is actually configured (never counts STANDBY_GATEWAY as live).
+     */
+    isLiveDeliveryConfigured(): boolean;
+    /**
+     * Attempts compliance/operational email notification without falsely marking unconfigured standby delivery as DELIVERED.
+     * Returns an explicit observable & retryable status when no live provider is configured or transport fails.
+     */
+    sendOperationalComplianceNotification(params: {
+        recipientEmail: string;
+        subject: string;
+        text: string;
+        html?: string;
+    }): Promise<{
+        delivered: boolean;
+        status: 'DELIVERED' | 'NOT_SENT_PROVIDER_UNCONFIGURED' | 'FAILED';
+        provider: string;
+        retryable: boolean;
+        timestamp: string;
+        messageId?: string;
+        error?: string;
+    }>;
 }
 export declare const emailService: EmailService;
 //# sourceMappingURL=EmailService.d.ts.map

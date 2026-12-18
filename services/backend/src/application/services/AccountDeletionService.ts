@@ -169,6 +169,37 @@ export function isAccountDeletionSupportTicketPayload(input: {
   return DELETION_TEXT_PATTERN.test(combined);
 }
 
+function isTargetCompletedForScope(
+  target: LinkedTenantDeletionTarget,
+  scope: DeletionRequestScope
+): boolean {
+  return scope === 'FULL_ACCOUNT' ? Boolean(target.softDeleted) : Boolean(target.biometricsErased);
+}
+
+// Keyed async mutex queue for deterministic concurrency serialization across
+// single-node Promise.all bursts (and pg-mem test pools) alongside Postgres row locks.
+const deletionLockQueues = new Map<string, Promise<void>>();
+
+async function withDeletionLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = deletionLockQueues.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.catch(() => {}).then(() => gate);
+  deletionLockQueues.set(lockKey, chained);
+
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (deletionLockQueues.get(lockKey) === chained) {
+      deletionLockQueues.delete(lockKey);
+    }
+  }
+}
+
 export class AccountDeletionService {
   private normalizeScope(raw?: string | null): DeletionRequestScope {
     const upper = String(raw || 'FULL_ACCOUNT').trim().toUpperCase();
@@ -250,15 +281,18 @@ export class AccountDeletionService {
     };
   }
 
-  private async appendAuditEvent(params: {
-    deletionRequestId: string;
-    organizationId?: string | null;
-    actorType: 'REQUESTER_OTP' | 'CUSTOMER_SESSION' | 'STAFF_SESSION' | 'DAIRY_ADMIN' | 'PLATFORM_ADMIN' | 'SYSTEM_ESCALATOR';
-    actorId?: string | null;
-    eventType: string;
-    details?: Record<string, unknown>;
-  }): Promise<void> {
-    await db.query(
+  private async appendAuditEvent(
+    params: {
+      deletionRequestId: string;
+      organizationId?: string | null;
+      actorType: 'REQUESTER_OTP' | 'CUSTOMER_SESSION' | 'STAFF_SESSION' | 'DAIRY_ADMIN' | 'PLATFORM_ADMIN' | 'SYSTEM_ESCALATOR';
+      actorId?: string | null;
+      eventType: string;
+      details?: Record<string, unknown>;
+    },
+    queryExec: { query: (sql: string, values?: any[]) => Promise<{ rows: any[] }> } = db
+  ): Promise<void> {
+    await queryExec.query(
       `INSERT INTO account_deletion_audit_events (
          id, deletion_request_id, organization_id, actor_type, actor_id, event_type, details, created_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::timestamptz);`,
@@ -651,200 +685,232 @@ export class AccountDeletionService {
     };
     ipAddress?: string;
   }): Promise<{ requestRow: any; isDuplicate: boolean }> {
-    const existingRes = await db.query(
-      `SELECT *
-       FROM account_deletion_requests
-       WHERE (normalized_mobile_number = $1 OR normalized_mobile_number = $2)
-         AND scope = $3
-         AND status IN ('VERIFIED_PENDING_REVIEW', 'IN_PROGRESS', 'FAILED')
-       ORDER BY created_at DESC
-       LIMIT 1;`,
-      [params.e164, params.clean10, params.scope]
-    );
-
-    if (existingRes.rows.length > 0) {
-      const existingRow = existingRes.rows[0];
-      if (params.preCreatedTicket?.ticketId) {
-        const targets = parseJsonField<LinkedTenantDeletionTarget[]>(existingRow.linked_tenants, []);
-        const alreadyHasOrg = targets.some(
-          (t) =>
-            t.organizationId === params.preCreatedTicket!.organizationId &&
-            t.customerId === params.preCreatedTicket!.customerId
-        );
-        if (!alreadyHasOrg && params.preCreatedTicket.customerId) {
-          targets.push({
-            organizationId: params.preCreatedTicket.organizationId,
-            customerId: params.preCreatedTicket.customerId,
-            centerId: params.preCreatedTicket.centerId,
-            ticketId: params.preCreatedTicket.ticketId,
-            ticketNumber: params.preCreatedTicket.ticketNumber,
-            softDeleted: false,
-            biometricsErased: false,
+    return withDeletionLock(`create:${params.e164}:${params.scope}`, async () => {
+      const replayExistingRow = async (initialRow: any): Promise<{ requestRow: any; isDuplicate: boolean }> => {
+        let finalRow = initialRow;
+        if (params.preCreatedTicket?.ticketId && params.preCreatedTicket.customerId) {
+          finalRow = await db.withTransaction(async (tx) => {
+            const lockedRes = await tx.query(
+              `SELECT * FROM account_deletion_requests WHERE id = $1 FOR UPDATE;`,
+              [initialRow.id]
+            );
+            const currentRow = lockedRes.rows[0] || initialRow;
+            const targets = parseJsonField<LinkedTenantDeletionTarget[]>(currentRow.linked_tenants, []);
+            const alreadyHasOrg = targets.some(
+              (t) =>
+                t.organizationId === params.preCreatedTicket!.organizationId &&
+                t.customerId === params.preCreatedTicket!.customerId
+            );
+            if (!alreadyHasOrg) {
+              targets.push({
+                organizationId: params.preCreatedTicket!.organizationId,
+                customerId: params.preCreatedTicket!.customerId,
+                centerId: params.preCreatedTicket!.centerId,
+                ticketId: params.preCreatedTicket!.ticketId,
+                ticketNumber: params.preCreatedTicket!.ticketNumber,
+                softDeleted: false,
+                biometricsErased: false,
+              });
+              const updRes = await tx.query(
+                `UPDATE account_deletion_requests
+                 SET linked_tenants = $1::jsonb, updated_at = $2::timestamptz
+                 WHERE id = $3
+                 RETURNING *;`,
+                [JSON.stringify(targets), getServerNow().toISOString(), currentRow.id]
+              );
+              return updRes.rows[0] || { ...currentRow, linked_tenants: targets };
+            }
+            return currentRow;
           });
-          await db.query(
-            `UPDATE account_deletion_requests SET linked_tenants = $1::jsonb, updated_at = $2::timestamptz WHERE id = $3;`,
-            [JSON.stringify(targets), getServerNow().toISOString(), existingRow.id]
-          );
-          existingRow.linked_tenants = targets;
         }
+
+        await this.appendAuditEvent({
+          deletionRequestId: String(finalRow.id),
+          organizationId: params.scopedOrganizationId || null,
+          actorType: params.actorType,
+          actorId: params.actorId || null,
+          eventType: 'DUPLICATE_REPLAYED',
+          details: {
+            channel: params.requesterChannel,
+            scope: params.scope,
+            ipAddress: params.ipAddress || null,
+          },
+        });
+        return { requestRow: finalRow, isDuplicate: true };
+      };
+
+      const findActiveRow = async () => {
+        const res = await db.query(
+          `SELECT *
+           FROM account_deletion_requests
+           WHERE (normalized_mobile_number = $1 OR normalized_mobile_number = $2)
+             AND scope = $3
+             AND status IN ('VERIFIED_PENDING_REVIEW', 'IN_PROGRESS', 'FAILED')
+           ORDER BY created_at DESC
+           LIMIT 1;`,
+          [params.e164, params.clean10, params.scope]
+        );
+        return res.rows[0] || null;
+      };
+
+      const existingRow = await findActiveRow();
+      if (existingRow) {
+        return replayExistingRow(existingRow);
       }
 
-      await this.appendAuditEvent({
-        deletionRequestId: String(existingRow.id),
-        organizationId: params.scopedOrganizationId || null,
-        actorType: params.actorType,
-        actorId: params.actorId || null,
-        eventType: 'DUPLICATE_REPLAYED',
-        details: {
-          channel: params.requesterChannel,
-          scope: params.scope,
-          ipAddress: params.ipAddress || null,
-        },
-      });
-      return { requestRow: existingRow, isDuplicate: true };
-    }
+      const now = getServerNow();
+      const ymd = formatDateInTimeZone(now, DEFAULT_DAIRY_TIMEZONE).replace(/-/g, '');
+      const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+      const referenceCode = `DEL-${ymd}-${suffix}`;
+      const slaDueAt = new Date(now.getTime() + INTERNAL_DELETION_SLA_DAYS * 86_400_000).toISOString();
 
-    const now = getServerNow();
-    const ymd = formatDateInTimeZone(now, DEFAULT_DAIRY_TIMEZONE).replace(/-/g, '');
-    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
-    const referenceCode = `DEL-${ymd}-${suffix}`;
-    const slaDueAt = new Date(now.getTime() + INTERNAL_DELETION_SLA_DAYS * 86_400_000).toISOString();
+      const discovery = await this.discoverLinkedCustomersByPhone(
+        params.e164,
+        params.clean10,
+        params.scopedOrganizationId
+      );
 
-    const discovery = await this.discoverLinkedCustomersByPhone(
-      params.e164,
-      params.clean10,
-      params.scopedOrganizationId
-    );
+      const linkedTargets: LinkedTenantDeletionTarget[] = [];
 
-    const linkedTargets: LinkedTenantDeletionTarget[] = [];
-
-    if (params.preCreatedTicket?.ticketId && params.preCreatedTicket.customerId) {
-      linkedTargets.push({
-        organizationId: params.preCreatedTicket.organizationId,
-        customerId: params.preCreatedTicket.customerId,
-        centerId: params.preCreatedTicket.centerId,
-        ticketId: params.preCreatedTicket.ticketId,
-        ticketNumber: params.preCreatedTicket.ticketNumber,
-        softDeleted: false,
-        biometricsErased: false,
-      });
-    } else {
-      for (const cust of discovery.targets) {
-        let ticketId: string | null = null;
-        let ticketNumber: string | null = null;
-        try {
-          const ticket = await supportHelpdeskService.createTicket(
-            cust.organizationId,
-            {
-              userId: cust.customerId,
-              customerId: cust.customerId,
-              centerId: cust.centerId || undefined,
-              role: 'FARMER_CUSTOMER',
-              actorType: 'CUSTOMER',
-              fullName: cust.fullName,
-            },
-            {
-              centerId: cust.centerId,
-              category: 'ACCOUNT_ACCESS',
-              subcategory: 'ACCOUNT_DELETION_WEB',
-              priority: 'HIGH',
-              subject:
-                params.scope === 'BIOMETRIC_ONLY'
-                  ? `External Biometric Erasure Request (${referenceCode})`
-                  : `External Account & Data Deletion Request (${referenceCode})`,
-              description: [
-                `Reference: ${referenceCode}`,
-                `Channel: ${params.requesterChannel} (${params.verificationMethod})`,
-                params.dairyHint ? `Submitted Dairy Hint: ${params.dairyHint.trim()}` : null,
-                params.reason ? `Reason: ${params.reason.trim()}` : null,
-              ]
-                .filter(Boolean)
-                .join(' | '),
-            }
-          );
-          ticketId = ticket.id;
-          ticketNumber = ticket.ticketNumber;
-        } catch (ticketErr) {
-          logger.warn(
-            {
-              err: ticketErr instanceof Error ? ticketErr.message : 'unknown',
-              organizationId: cust.organizationId,
-            },
-            '[AccountDeletionService] Could not create tenant helpdesk ticket for verified deletion request'
-          );
-        }
+      if (params.preCreatedTicket?.ticketId && params.preCreatedTicket.customerId) {
         linkedTargets.push({
-          organizationId: cust.organizationId,
-          customerId: cust.customerId,
-          centerId: cust.centerId,
-          ticketId,
-          ticketNumber,
+          organizationId: params.preCreatedTicket.organizationId,
+          customerId: params.preCreatedTicket.customerId,
+          centerId: params.preCreatedTicket.centerId,
+          ticketId: params.preCreatedTicket.ticketId,
+          ticketNumber: params.preCreatedTicket.ticketNumber,
           softDeleted: false,
           biometricsErased: false,
         });
+      } else {
+        for (const cust of discovery.targets) {
+          let ticketId: string | null = null;
+          let ticketNumber: string | null = null;
+          try {
+            const ticket = await supportHelpdeskService.createTicket(
+              cust.organizationId,
+              {
+                userId: cust.customerId,
+                customerId: cust.customerId,
+                centerId: cust.centerId || undefined,
+                role: 'FARMER_CUSTOMER',
+                actorType: 'CUSTOMER',
+                fullName: cust.fullName,
+              },
+              {
+                centerId: cust.centerId,
+                category: 'ACCOUNT_ACCESS',
+                subcategory: 'ACCOUNT_DELETION_WEB',
+                priority: 'HIGH',
+                subject:
+                  params.scope === 'BIOMETRIC_ONLY'
+                    ? `External Biometric Erasure Request (${referenceCode})`
+                    : `External Account & Data Deletion Request (${referenceCode})`,
+                description: [
+                  `Reference: ${referenceCode}`,
+                  `Channel: ${params.requesterChannel} (${params.verificationMethod})`,
+                  params.dairyHint ? `Submitted Dairy Hint: ${params.dairyHint.trim()}` : null,
+                  params.reason ? `Reason: ${params.reason.trim()}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' | '),
+              }
+            );
+            ticketId = ticket.id;
+            ticketNumber = ticket.ticketNumber;
+          } catch (ticketErr) {
+            logger.warn(
+              {
+                err: ticketErr instanceof Error ? ticketErr.message : 'unknown',
+                organizationId: cust.organizationId,
+              },
+              '[AccountDeletionService] Could not create tenant helpdesk ticket for verified deletion request'
+            );
+          }
+          linkedTargets.push({
+            organizationId: cust.organizationId,
+            customerId: cust.customerId,
+            centerId: cust.centerId,
+            ticketId,
+            ticketNumber,
+            softDeleted: false,
+            biometricsErased: false,
+          });
+        }
       }
-    }
 
-    const reqId = crypto.randomUUID();
-    const ins = await db.query(
-      `INSERT INTO account_deletion_requests (
-         id, reference_code, normalized_mobile_number, requester_channel, scope, reason, dairy_hint,
-         verification_method, verified_at, status, global_customer_id, linked_tenants,
-         sla_target_days, sla_due_at, created_at, updated_at
-       ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7,
-         $8, $9::timestamptz, 'VERIFIED_PENDING_REVIEW', $10, $11::jsonb,
-         $12, $13::timestamptz, $9::timestamptz, $9::timestamptz
-       )
-       RETURNING *;`,
-      [
-        reqId,
-        referenceCode,
-        params.e164,
-        params.requesterChannel,
-        params.scope,
-        params.reason?.trim() || null,
-        params.dairyHint?.trim() || null,
-        params.verificationMethod,
-        now.toISOString(),
-        discovery.globalCustomerId,
-        JSON.stringify(linkedTargets),
-        INTERNAL_DELETION_SLA_DAYS,
-        slaDueAt,
-      ]
-    );
-    const createdRow = ins.rows[0];
+      const reqId = crypto.randomUUID();
+      let createdRow: any;
+      try {
+        const ins = await db.query(
+          `INSERT INTO account_deletion_requests (
+             id, reference_code, normalized_mobile_number, requester_channel, scope, reason, dairy_hint,
+             verification_method, verified_at, status, global_customer_id, linked_tenants,
+             sla_target_days, sla_due_at, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7,
+             $8, $9::timestamptz, 'VERIFIED_PENDING_REVIEW', $10, $11::jsonb,
+             $12, $13::timestamptz, $9::timestamptz, $9::timestamptz
+           )
+           RETURNING *;`,
+          [
+            reqId,
+            referenceCode,
+            params.e164,
+            params.requesterChannel,
+            params.scope,
+            params.reason?.trim() || null,
+            params.dairyHint?.trim() || null,
+            params.verificationMethod,
+            now.toISOString(),
+            discovery.globalCustomerId,
+            JSON.stringify(linkedTargets),
+            INTERNAL_DELETION_SLA_DAYS,
+            slaDueAt,
+          ]
+        );
+        createdRow = ins.rows[0];
+      } catch (insertErr: any) {
+        if (insertErr?.code === '23505') {
+          const raceRow = await findActiveRow();
+          if (raceRow) {
+            return replayExistingRow(raceRow);
+          }
+        }
+        throw insertErr;
+      }
 
-    await this.appendAuditEvent({
-      deletionRequestId: reqId,
-      organizationId: params.scopedOrganizationId || null,
-      actorType: params.actorType,
-      actorId: params.actorId || null,
-      eventType: 'REQUEST_CREATED',
-      details: {
-        referenceCode,
-        channel: params.requesterChannel,
-        verificationMethod: params.verificationMethod,
-        scope: params.scope,
-        linkedTenantsCount: linkedTargets.length,
-        slaDueAt,
-      },
+      await this.appendAuditEvent({
+        deletionRequestId: reqId,
+        organizationId: params.scopedOrganizationId || null,
+        actorType: params.actorType,
+        actorId: params.actorId || null,
+        eventType: 'REQUEST_CREATED',
+        details: {
+          referenceCode,
+          channel: params.requesterChannel,
+          verificationMethod: params.verificationMethod,
+          scope: params.scope,
+          linkedTenantsCount: linkedTargets.length,
+          slaDueAt,
+        },
+      });
+
+      for (const t of linkedTargets) {
+        if (t.ticketId) {
+          await this.appendAuditEvent({
+            deletionRequestId: reqId,
+            organizationId: t.organizationId,
+            actorType: params.actorType,
+            actorId: params.actorId || null,
+            eventType: 'TICKET_DISPATCHED',
+            details: { ticketId: t.ticketId, ticketNumber: t.ticketNumber, centerId: t.centerId },
+          });
+        }
+      }
+
+      return { requestRow: createdRow, isDuplicate: false };
     });
-
-    for (const t of linkedTargets) {
-      if (t.ticketId) {
-        await this.appendAuditEvent({
-          deletionRequestId: reqId,
-          organizationId: t.organizationId,
-          actorType: params.actorType,
-          actorId: params.actorId || null,
-          eventType: 'TICKET_DISPATCHED',
-          details: { ticketId: t.ticketId, ticketNumber: t.ticketNumber, centerId: t.centerId },
-        });
-      }
-    }
-
-    return { requestRow: createdRow, isDuplicate: false };
   }
 
   /**
@@ -974,6 +1040,35 @@ export class AccountDeletionService {
     centerId: string | null;
     mobileNumber: string | null;
     softDeleted: boolean;
+    performedSoftDeleteNow: boolean;
+    revokedBiometricsCount: number;
+    revokedConsentsCount: number;
+    revokedRfidAssignmentsCount: number;
+    revokedDevicesCount: number;
+  }> {
+    return withDeletionLock(`target:${params.organizationId}:${params.customerId}`, () =>
+      this.executeCustomerSoftDeletionInTenantLocked(params)
+    );
+  }
+
+  private async executeCustomerSoftDeletionInTenantLocked(params: {
+    customerId: string;
+    organizationId: string;
+    actorUserId: string;
+    actorRole: string;
+    actorCenterIds: string[];
+    isOrgWideActor: boolean;
+    reason?: string;
+    scope?: DeletionRequestScope;
+    forceDeviceRevocationIfNoRemainingActiveContexts?: boolean;
+    ipAddress?: string;
+  }): Promise<{
+    organizationId: string;
+    customerId: string;
+    centerId: string | null;
+    mobileNumber: string | null;
+    softDeleted: boolean;
+    performedSoftDeleteNow: boolean;
     revokedBiometricsCount: number;
     revokedConsentsCount: number;
     revokedRfidAssignmentsCount: number;
@@ -988,7 +1083,7 @@ export class AccountDeletionService {
         `SELECT id, organization_id, primary_center_id, normalized_mobile_number, status, is_deleted
          FROM customers
          WHERE id = $1
-         LIMIT 1;`,
+         FOR UPDATE;`,
         [params.customerId]
       );
 
@@ -1014,6 +1109,8 @@ export class AccountDeletionService {
         );
       }
 
+      const alreadySoftDeleted =
+        Boolean(cust.is_deleted) || String(cust.status || '').toUpperCase() === 'SOFT_DELETED';
       const tenantActorId = await this.resolveTenantUserActorId(tx, params.actorUserId);
       const emptyBytes = Buffer.alloc(0);
 
@@ -1046,16 +1143,17 @@ export class AccountDeletionService {
       );
 
       // 3. Mark biometric retention records erased
-      await tx.query(
+      const retRes = await tx.query(
         `UPDATE biometric_retention_records
          SET retention_status = 'ERASED'
          WHERE customer_id = $1
-           AND retention_status <> 'ERASED';`,
+           AND retention_status <> 'ERASED'
+         RETURNING id;`,
         [params.customerId]
       );
 
       let revokedRfidCount = 0;
-      let softDeletedNow = false;
+      let performedSoftDeleteNow = false;
 
       if (scope === 'FULL_ACCOUNT') {
         const rfidRes = await tx.query(
@@ -1071,48 +1169,62 @@ export class AccountDeletionService {
         );
         revokedRfidCount = rfidRes.rows.length;
 
-        await tx.query(
-          `UPDATE customers
-           SET is_deleted = TRUE,
-               status = 'SOFT_DELETED',
-               deleted_at = COALESCE(deleted_at, NOW()),
-               deleted_by = COALESCE(deleted_by, $2),
-               deletion_reason = $3,
-               updated_at = NOW()
-           WHERE id = $1 AND organization_id = $4;`,
-          [params.customerId, tenantActorId, cleanReason, custOrgId]
-        );
-        softDeletedNow = true;
+        if (!alreadySoftDeleted) {
+          const custUpd = await tx.query(
+            `UPDATE customers
+             SET is_deleted = TRUE,
+                 status = 'SOFT_DELETED',
+                 deleted_at = COALESCE(deleted_at, NOW()),
+                 deleted_by = COALESCE(deleted_by, $2),
+                 deletion_reason = $3,
+                 updated_at = NOW()
+             WHERE id = $1
+               AND organization_id = $4
+               AND (is_deleted = FALSE OR COALESCE(status, '') <> 'SOFT_DELETED')
+             RETURNING id;`,
+            [params.customerId, tenantActorId, cleanReason, custOrgId]
+          );
+          performedSoftDeleteNow = custUpd.rows.length > 0;
+        }
       }
 
-      // 4. Immutable compliance audit log (financial ledgers/collections/bills remain untouched)
-      await tx.query(
-        `INSERT INTO audit_logs (
-           id, organization_id, center_id, user_id, action, entity_type, entity_id, old_values, new_values, ip_address, created_at
-         ) VALUES ($1, $2, $3, $4, $5, 'CUSTOMER', $6, $7::jsonb, $8::jsonb, $9, NOW());`,
-        [
-          crypto.randomUUID(),
-          custOrgId,
-          centerId,
-          tenantActorId,
-          scope === 'BIOMETRIC_ONLY' ? 'CUSTOMER_BIOMETRICS_PURGED' : 'CUSTOMER_SOFT_DELETED',
-          params.customerId,
-          JSON.stringify({ previousStatus: cust.status, wasDeleted: Boolean(cust.is_deleted) }),
-          JSON.stringify({
-            scope,
-            reason: cleanReason,
-            actorUserId: params.actorUserId,
-            actorRole: params.actorRole,
-            revokedBiometricsCount: erasedBioRes.rows.length,
-            revokedConsentsCount: revConsentRes.rows.length,
-            revokedRfidAssignmentsCount: revokedRfidCount,
-            financialLedgerRetained: true,
-          }),
-          params.ipAddress || null,
-        ]
-      );
+      const didMutate =
+        performedSoftDeleteNow ||
+        erasedBioRes.rows.length > 0 ||
+        revConsentRes.rows.length > 0 ||
+        retRes.rows.length > 0 ||
+        revokedRfidCount > 0;
 
-      if (scope === 'FULL_ACCOUNT') {
+      // 4. Immutable compliance audit log (written only when state actually changed; ledgers preserved untouched)
+      if (didMutate) {
+        await tx.query(
+          `INSERT INTO audit_logs (
+             id, organization_id, center_id, user_id, action, entity_type, entity_id, old_values, new_values, ip_address, created_at
+           ) VALUES ($1, $2, $3, $4, $5, 'CUSTOMER', $6, $7::jsonb, $8::jsonb, $9, NOW());`,
+          [
+            crypto.randomUUID(),
+            custOrgId,
+            centerId,
+            tenantActorId,
+            scope === 'BIOMETRIC_ONLY' ? 'CUSTOMER_BIOMETRICS_PURGED' : 'CUSTOMER_SOFT_DELETED',
+            params.customerId,
+            JSON.stringify({ previousStatus: cust.status, wasDeleted: Boolean(cust.is_deleted) }),
+            JSON.stringify({
+              scope,
+              reason: cleanReason,
+              actorUserId: params.actorUserId,
+              actorRole: params.actorRole,
+              revokedBiometricsCount: erasedBioRes.rows.length,
+              revokedConsentsCount: revConsentRes.rows.length,
+              revokedRfidAssignmentsCount: revokedRfidCount,
+              financialLedgerRetained: true,
+            }),
+            params.ipAddress || null,
+          ]
+        );
+      }
+
+      if (scope === 'FULL_ACCOUNT' && performedSoftDeleteNow) {
         try {
           await tx.query(
             `INSERT INTO customer_notifications (
@@ -1137,7 +1249,8 @@ export class AccountDeletionService {
         customerId: String(cust.id),
         centerId,
         mobileNumber: cust.normalized_mobile_number ? String(cust.normalized_mobile_number) : null,
-        softDeleted: softDeletedNow,
+        softDeleted: scope === 'FULL_ACCOUNT' ? performedSoftDeleteNow || alreadySoftDeleted : false,
+        performedSoftDeleteNow,
         revokedBiometricsCount: erasedBioRes.rows.length,
         revokedConsentsCount: revConsentRes.rows.length,
         revokedRfidAssignmentsCount: revokedRfidCount,
@@ -1150,37 +1263,19 @@ export class AccountDeletionService {
         `UPDATE customer_dairy_memberships
          SET membership_status = 'SUSPENDED',
              updated_at = NOW()
-         WHERE organization_id = $1 AND tenant_customer_id = $2;`,
+         WHERE organization_id = $1
+           AND tenant_customer_id = $2
+           AND membership_status <> 'SUSPENDED';`,
         [tenantResult.organizationId, tenantResult.customerId]
       );
 
       const shouldCheckDevices = params.forceDeviceRevocationIfNoRemainingActiveContexts !== false;
       if (shouldCheckDevices && tenantResult.mobileNumber) {
-        const { e164, clean10 } = normalizeCanonicalPhone(tenantResult.mobileNumber);
-        const remMem = await db.query(
-          `SELECT m.id
-           FROM customer_dairy_memberships m
-           JOIN global_customer_identities g ON g.id = m.global_customer_id
-           WHERE (g.normalized_mobile_number = $1 OR g.normalized_mobile_number = $2)
-             AND m.membership_status IN ('APPROVED', 'PENDING_APPROVAL');`,
-          [e164, clean10]
-        );
-        const remStaff = await db.query(
-          `SELECT id
-           FROM users
-           WHERE (normalized_mobile_number = $1 OR normalized_mobile_number = $2 OR phone_number = $1 OR phone_number = $2)
-             AND status = 'ACTIVE';`,
-          [e164, clean10]
-        );
-
-        if (remMem.rows.length === 0 && remStaff.rows.length === 0) {
-          const devRev = await personalDeviceService.revokeAllDevicesForAccountDeletion({
-            phone: e164,
-            reason: cleanReason,
-            ipAddress: params.ipAddress,
-          });
-          revokedDevicesCount = devRev.revokedCount;
-        }
+        revokedDevicesCount = await this.revokeDevicesIfNoRemainingActiveContexts({
+          mobileNumber: tenantResult.mobileNumber,
+          reason: cleanReason,
+          ipAddress: params.ipAddress,
+        });
       }
     }
 
@@ -1188,6 +1283,41 @@ export class AccountDeletionService {
       ...tenantResult,
       revokedDevicesCount,
     };
+  }
+
+  private async revokeDevicesIfNoRemainingActiveContexts(params: {
+    mobileNumber: string;
+    reason: string;
+    ipAddress?: string;
+  }): Promise<number> {
+    const { e164, clean10 } = normalizeCanonicalPhone(params.mobileNumber);
+    return withDeletionLock(`device:${e164}`, async () => {
+      const remMem = await db.query(
+        `SELECT m.id
+         FROM customer_dairy_memberships m
+         JOIN global_customer_identities g ON g.id = m.global_customer_id
+         WHERE (g.normalized_mobile_number = $1 OR g.normalized_mobile_number = $2)
+           AND m.membership_status IN ('APPROVED', 'PENDING_APPROVAL');`,
+        [e164, clean10]
+      );
+      const remStaff = await db.query(
+        `SELECT id
+         FROM users
+         WHERE (normalized_mobile_number = $1 OR normalized_mobile_number = $2 OR phone_number = $1 OR phone_number = $2)
+           AND status = 'ACTIVE';`,
+        [e164, clean10]
+      );
+
+      if (remMem.rows.length === 0 && remStaff.rows.length === 0) {
+        const devRev = await personalDeviceService.revokeAllDevicesForAccountDeletion({
+          phone: e164,
+          reason: params.reason,
+          ipAddress: params.ipAddress,
+        });
+        return devRev.revokedCount;
+      }
+      return 0;
+    });
   }
 
   public async listDeletionRequestsForActor(params: {
@@ -1340,280 +1470,495 @@ export class AccountDeletionService {
     summary: DeletionCompletionSummary;
     alreadyCompleted: boolean;
   }> {
-    const reqRes = await db.query(
-      `SELECT * FROM account_deletion_requests WHERE id = $1 LIMIT 1;`,
-      [params.requestId]
-    );
-    if (reqRes.rows.length === 0) {
-      throw new NotFoundError('Account deletion request not found.', 'DELETION_REQUEST_NOT_FOUND');
-    }
-    const row = reqRes.rows[0];
     const upperRole = String(params.actorRole || '').toUpperCase();
     const isPlatform = upperRole === 'SUPER_ADMIN' || upperRole === 'PLATFORM_OPERATOR';
-    const scope = String(row.scope || 'FULL_ACCOUNT') as DeletionRequestScope;
-    const targets = parseJsonField<LinkedTenantDeletionTarget[]>(row.linked_tenants, []);
+    const auditActorType = isPlatform ? 'PLATFORM_ADMIN' : 'DAIRY_ADMIN';
+    const emptySummary = (): DeletionCompletionSummary => ({
+      softDeletedCustomersCount: 0,
+      revokedBiometricsCount: 0,
+      revokedConsentsCount: 0,
+      revokedRfidAssignmentsCount: 0,
+      revokedDevicesCount: 0,
+      financialLedgerRetained: true,
+      auditHistoryRetained: true,
+    });
+    const toActorDto = (row: any) =>
+      isPlatform
+        ? this.buildAdminRequestDto(row)
+        : this.buildAdminRequestDto(row, {
+            restrictToOrganizationId: params.actorOrganizationId || undefined,
+            allowedCenterIds: params.actorCenterIds,
+            isOrgWideActor: params.isOrgWideActor,
+          });
 
-    if (String(row.status) === 'COMPLETED') {
-      const existingSummary = parseJsonField<DeletionCompletionSummary>(row.completion_summary, {
-        softDeletedCustomersCount: 0,
-        revokedBiometricsCount: 0,
-        revokedConsentsCount: 0,
-        revokedRfidAssignmentsCount: 0,
-        revokedDevicesCount: 0,
-        financialLedgerRetained: true,
-        auditHistoryRetained: true,
-      });
+    // Phase 1: Short row-locked claim on control-plane request (never holds TX open across tenant DBs)
+    const claim = await withDeletionLock(`req:${params.requestId}`, async () =>
+      db.withTransaction(async (tx) => {
+        const reqRes = await tx.query(
+          `SELECT * FROM account_deletion_requests WHERE id = $1 FOR UPDATE;`,
+          [params.requestId]
+        );
+        if (reqRes.rows.length === 0) {
+          throw new NotFoundError('Account deletion request not found.', 'DELETION_REQUEST_NOT_FOUND');
+        }
+        const row = reqRes.rows[0];
+        const scope = String(row.scope || 'FULL_ACCOUNT') as DeletionRequestScope;
+        const targets = parseJsonField<LinkedTenantDeletionTarget[]>(row.linked_tenants, []);
+
+        if (String(row.status) === 'COMPLETED') {
+          return {
+            alreadyCompleted: true as const,
+            row,
+            scope,
+            authorizedTargets: [] as LinkedTenantDeletionTarget[],
+            pendingTargets: [] as LinkedTenantDeletionTarget[],
+          };
+        }
+
+        const authorizedTargets = isPlatform
+          ? targets
+          : targets.filter((t) => t.organizationId === params.actorOrganizationId);
+
+        if (!isPlatform && authorizedTargets.length === 0) {
+          throw new ForbiddenError(
+            'Cross-dairy deletion execution blocked: request has no linked customer in your dairy.',
+            'CROSS_DAIRY_FORBIDDEN'
+          );
+        }
+
+        if (!isPlatform && !params.isOrgWideActor) {
+          const centerMatch = authorizedTargets.some(
+            (t) => t.centerId && params.actorCenterIds.includes(t.centerId)
+          );
+          if (!centerMatch) {
+            throw new ForbiddenError(
+              'Cross-center deletion execution blocked: customer belongs outside your assigned center(s).',
+              'CROSS_CENTER_FORBIDDEN'
+            );
+          }
+        }
+
+        if (process.env['NODE_ENV'] === 'test' && params.simulateTransientFailure) {
+          const failMessage = 'Simulated transient failure during deletion completion.';
+          await tx.query(
+            `UPDATE account_deletion_requests
+             SET status = 'FAILED',
+                 failure_reason = $1,
+                 retry_count = retry_count + 1,
+                 updated_at = $2::timestamptz
+             WHERE id = $3 AND status <> 'COMPLETED';`,
+            [failMessage, getServerNow().toISOString(), params.requestId]
+          );
+          await this.appendAuditEvent(
+            {
+              deletionRequestId: params.requestId,
+              organizationId: params.actorOrganizationId || null,
+              actorType: auditActorType,
+              actorId: params.actorUserId,
+              eventType: 'REQUEST_FAILED',
+              details: { error: failMessage },
+            },
+            tx
+          );
+          throw new DomainError(failMessage, 'DELETION_TRANSIENT_FAILURE', 503);
+        }
+
+        const pendingTargets = authorizedTargets.filter((t) => !isTargetCompletedForScope(t, scope));
+        if (pendingTargets.length > 0 && String(row.status) !== 'IN_PROGRESS') {
+          await tx.query(
+            `UPDATE account_deletion_requests
+             SET status = 'IN_PROGRESS',
+                 updated_at = $1::timestamptz
+             WHERE id = $2 AND status <> 'COMPLETED';`,
+            [getServerNow().toISOString(), params.requestId]
+          );
+        }
+
+        return {
+          alreadyCompleted: false as const,
+          row,
+          scope,
+          authorizedTargets,
+          pendingTargets,
+        };
+      })
+    );
+
+    if (claim.alreadyCompleted) {
       return {
-        request: isPlatform
-          ? this.buildAdminRequestDto(row)
-          : this.buildAdminRequestDto(row, {
-              restrictToOrganizationId: params.actorOrganizationId || undefined,
-              allowedCenterIds: params.actorCenterIds,
-              isOrgWideActor: params.isOrgWideActor,
-            }),
-        summary: existingSummary,
+        request: toActorDto(claim.row),
+        summary: parseJsonField<DeletionCompletionSummary>(claim.row.completion_summary, emptySummary()),
         alreadyCompleted: true,
       };
     }
 
-    const authorizedTargets = isPlatform
-      ? targets
-      : targets.filter((t) => t.organizationId === params.actorOrganizationId);
+    const { scope, pendingTargets } = claim;
+    const referenceCode = String(claim.row.reference_code);
+    const mobileNumber = String(claim.row.normalized_mobile_number);
+    const reasonText =
+      params.completionNotes?.trim() || `Compliance deletion request ${referenceCode} fulfilled`;
 
-    if (!isPlatform && authorizedTargets.length === 0) {
-      throw new ForbiddenError(
-        'Cross-dairy deletion execution blocked: request has no linked customer in your dairy.',
-        'CROSS_DAIRY_FORBIDDEN'
-      );
+    interface ExecutedTargetResult {
+      organizationId: string;
+      customerId: string;
+      performedSoftDeleteNow: boolean;
+      softDeleted: boolean;
+      revokedBiometricsCount: number;
+      revokedConsentsCount: number;
+      revokedRfidAssignmentsCount: number;
     }
 
-    if (!isPlatform && !params.isOrgWideActor) {
-      const centerMatch = authorizedTargets.some(
-        (t) => t.centerId && params.actorCenterIds.includes(t.centerId)
-      );
-      if (!centerMatch) {
-        throw new ForbiddenError(
-          'Cross-center deletion execution blocked: customer belongs outside your assigned center(s).',
-          'CROSS_CENTER_FORBIDDEN'
-        );
-      }
-    }
-
-    const auditActorType = isPlatform ? 'PLATFORM_ADMIN' : 'DAIRY_ADMIN';
-    const now = getServerNow();
-    const aggregateSummary: DeletionCompletionSummary = parseJsonField<DeletionCompletionSummary>(
-      row.completion_summary,
-      {
-        softDeletedCustomersCount: 0,
-        revokedBiometricsCount: 0,
-        revokedConsentsCount: 0,
-        revokedRfidAssignmentsCount: 0,
-        revokedDevicesCount: 0,
-        financialLedgerRetained: true,
-        auditHistoryRetained: true,
-      }
-    );
+    const executedResults = new Map<string, ExecutedTargetResult>();
 
     try {
-      if (process.env['NODE_ENV'] === 'test' && params.simulateTransientFailure) {
-        throw new DomainError(
-          'Simulated transient failure during deletion completion.',
-          'DELETION_TRANSIENT_FAILURE',
-          503
-        );
-      }
-
-      await db.query(
-        `UPDATE account_deletion_requests SET status = 'IN_PROGRESS', updated_at = $1::timestamptz WHERE id = $2;`,
-        [now.toISOString(), params.requestId]
-      );
-
-      for (const target of authorizedTargets) {
-        if (target.softDeleted && scope === 'FULL_ACCOUNT') {
-          continue;
-        }
-        const execRes = await this.executeCustomerSoftDeletionInTenant({
-          customerId: target.customerId,
-          organizationId: target.organizationId,
-          actorUserId: params.actorUserId,
-          actorRole: params.actorRole,
-          actorCenterIds: isPlatform ? [] : params.actorCenterIds,
-          isOrgWideActor: isPlatform || params.isOrgWideActor,
-          reason:
-            params.completionNotes?.trim() ||
-            `Compliance deletion request ${row.reference_code} fulfilled`,
-          scope,
-          ipAddress: params.ipAddress,
-        });
-
-        target.softDeleted = execRes.softDeleted;
-        target.biometricsErased = true;
-        target.devicesRevoked = execRes.revokedDevicesCount > 0;
-        target.completedAt = now.toISOString();
-
-        aggregateSummary.softDeletedCustomersCount += execRes.softDeleted ? 1 : 0;
-        aggregateSummary.revokedBiometricsCount += execRes.revokedBiometricsCount;
-        aggregateSummary.revokedConsentsCount += execRes.revokedConsentsCount;
-        aggregateSummary.revokedRfidAssignmentsCount += execRes.revokedRfidAssignmentsCount;
-        aggregateSummary.revokedDevicesCount += execRes.revokedDevicesCount;
-
-        if (execRes.revokedBiometricsCount > 0) {
-          await this.appendAuditEvent({
-            deletionRequestId: params.requestId,
-            organizationId: target.organizationId,
-            actorType: auditActorType,
-            actorId: params.actorUserId,
-            eventType: 'BIOMETRICS_REVOKED',
-            details: {
-              customerId: target.customerId,
-              revokedBiometricsCount: execRes.revokedBiometricsCount,
-              revokedConsentsCount: execRes.revokedConsentsCount,
-            },
-          });
-        }
-        if (execRes.softDeleted) {
-          await this.appendAuditEvent({
-            deletionRequestId: params.requestId,
-            organizationId: target.organizationId,
-            actorType: auditActorType,
-            actorId: params.actorUserId,
-            eventType: 'CUSTOMER_SOFT_DELETED',
-            details: {
-              customerId: target.customerId,
-              revokedRfidAssignmentsCount: execRes.revokedRfidAssignmentsCount,
-              financialLedgerRetained: true,
-            },
-          });
-        }
-        if (execRes.revokedDevicesCount > 0) {
-          await this.appendAuditEvent({
-            deletionRequestId: params.requestId,
-            organizationId: target.organizationId,
-            actorType: auditActorType,
-            actorId: params.actorUserId,
-            eventType: 'DEVICES_REVOKED',
-            details: { revokedDevicesCount: execRes.revokedDevicesCount },
-          });
-        }
-
-        if (target.ticketId) {
-          try {
-            const tenantDb = await tenantDbManager.getStrictTenantDb(target.organizationId);
-            await tenantDb.query(
-              `UPDATE dairy_support_tickets
-               SET status = 'RESOLVED',
-                   resolved_at = COALESCE(resolved_at, NOW()),
-                   resolution_summary = $1,
-                   updated_at = NOW()
-               WHERE id = $2 AND organization_id = $3 AND status <> 'CLOSED';`,
-              [
-                `Compliance request ${row.reference_code} executed: biometric templates wiped, sessions revoked, ledger preserved.`,
-                target.ticketId,
-                target.organizationId,
-              ]
+      // Phase 2: Per-target serialized execution across linked tenants (never blocks sibling dairies)
+      for (const target of pendingTargets) {
+        const targetKey = `${target.organizationId}:${target.customerId}`;
+        const execOutcome = await withDeletionLock(`target:${targetKey}`, async () => {
+          // Re-verify fresh control-plane state under target lock so concurrent same-org calls short-circuit
+          const freshCheck = await db.query(
+            `SELECT status, linked_tenants FROM account_deletion_requests WHERE id = $1 LIMIT 1;`,
+            [params.requestId]
+          );
+          if (freshCheck.rows.length > 0) {
+            const freshRow = freshCheck.rows[0];
+            if (String(freshRow.status) === 'COMPLETED') {
+              return null;
+            }
+            const freshTargets = parseJsonField<LinkedTenantDeletionTarget[]>(freshRow.linked_tenants, []);
+            const freshTarget = freshTargets.find(
+              (ft) => ft.organizationId === target.organizationId && ft.customerId === target.customerId
             );
-          } catch {
-            // Non-fatal if tenant ticket was closed manually
+            if (freshTarget && isTargetCompletedForScope(freshTarget, scope)) {
+              return null;
+            }
           }
+
+          const execRes = await this.executeCustomerSoftDeletionInTenantLocked({
+            customerId: target.customerId,
+            organizationId: target.organizationId,
+            actorUserId: params.actorUserId,
+            actorRole: params.actorRole,
+            actorCenterIds: isPlatform ? [] : params.actorCenterIds,
+            isOrgWideActor: isPlatform || params.isOrgWideActor,
+            reason: reasonText,
+            scope,
+            forceDeviceRevocationIfNoRemainingActiveContexts: false,
+            ipAddress: params.ipAddress,
+          });
+
+          if (target.ticketId) {
+            try {
+              const tenantDb = await tenantDbManager.getStrictTenantDb(target.organizationId);
+              await tenantDb.query(
+                `UPDATE dairy_support_tickets
+                 SET status = 'RESOLVED',
+                     resolved_at = COALESCE(resolved_at, NOW()),
+                     resolution_summary = $1,
+                     updated_at = NOW()
+                 WHERE id = $2
+                   AND organization_id = $3
+                   AND status NOT IN ('RESOLVED', 'CLOSED');`,
+                [
+                  `Compliance request ${referenceCode} executed: biometric templates wiped, sessions revoked, ledger preserved.`,
+                  target.ticketId,
+                  target.organizationId,
+                ]
+              );
+            } catch {
+              // Non-fatal if tenant ticket was closed manually
+            }
+          }
+
+          return {
+            organizationId: execRes.organizationId,
+            customerId: execRes.customerId,
+            performedSoftDeleteNow: execRes.performedSoftDeleteNow,
+            softDeleted: execRes.softDeleted,
+            revokedBiometricsCount: execRes.revokedBiometricsCount,
+            revokedConsentsCount: execRes.revokedConsentsCount,
+            revokedRfidAssignmentsCount: execRes.revokedRfidAssignmentsCount,
+          };
+        });
+
+        if (execOutcome) {
+          executedResults.set(targetKey, execOutcome);
         }
       }
 
-      // If no linked tenant targets exist (e.g., pending/unregistered phone deleting devices before approval), revoke devices cleanly
-      if (targets.length === 0 && scope === 'FULL_ACCOUNT') {
-        const devRev = await personalDeviceService.revokeAllDevicesForAccountDeletion({
-          phone: String(row.normalized_mobile_number),
-          reason: `Compliance deletion request ${row.reference_code} fulfilled`,
-          ipAddress: params.ipAddress,
+      // Phase 3: Atomic target merge + conditional global device revocation after final linked dairy completes
+      const phase3Result = await withDeletionLock(`req:${params.requestId}`, async () => {
+        const now = getServerNow();
+        const nowIso = now.toISOString();
+
+        // 3A. Merge executed targets onto authoritative DB row inside short row-locked transaction
+        const mergeState = await db.withTransaction(async (tx) => {
+          const freshRes = await tx.query(
+            `SELECT * FROM account_deletion_requests WHERE id = $1 FOR UPDATE;`,
+            [params.requestId]
+          );
+          const freshRow = freshRes.rows[0];
+          if (String(freshRow.status) === 'COMPLETED') {
+            return {
+              alreadyCompleted: true as const,
+              updatedRow: freshRow,
+              summary: parseJsonField<DeletionCompletionSummary>(freshRow.completion_summary, emptySummary()),
+              allTargetsDone: true,
+              mergedAnyTarget: false,
+            };
+          }
+
+          const currentTargets = parseJsonField<LinkedTenantDeletionTarget[]>(freshRow.linked_tenants, []);
+          const currentSummary = parseJsonField<DeletionCompletionSummary>(
+            freshRow.completion_summary,
+            emptySummary()
+          );
+          let mergedAnyTarget = false;
+
+          for (const currTarget of currentTargets) {
+            const key = `${currTarget.organizationId}:${currTarget.customerId}`;
+            const execRes = executedResults.get(key);
+            if (!execRes) continue;
+            if (isTargetCompletedForScope(currTarget, scope)) {
+              continue;
+            }
+
+            currTarget.softDeleted =
+              scope === 'FULL_ACCOUNT' ? execRes.softDeleted : currTarget.softDeleted;
+            currTarget.biometricsErased = true;
+            currTarget.completedAt = currTarget.completedAt || nowIso;
+            mergedAnyTarget = true;
+
+            currentSummary.softDeletedCustomersCount += execRes.performedSoftDeleteNow ? 1 : 0;
+            currentSummary.revokedBiometricsCount += execRes.revokedBiometricsCount;
+            currentSummary.revokedConsentsCount += execRes.revokedConsentsCount;
+            currentSummary.revokedRfidAssignmentsCount += execRes.revokedRfidAssignmentsCount;
+
+            if (execRes.revokedBiometricsCount > 0) {
+              await this.appendAuditEvent(
+                {
+                  deletionRequestId: params.requestId,
+                  organizationId: currTarget.organizationId,
+                  actorType: auditActorType,
+                  actorId: params.actorUserId,
+                  eventType: 'BIOMETRICS_REVOKED',
+                  details: {
+                    customerId: currTarget.customerId,
+                    revokedBiometricsCount: execRes.revokedBiometricsCount,
+                    revokedConsentsCount: execRes.revokedConsentsCount,
+                  },
+                },
+                tx
+              );
+            }
+            if (execRes.performedSoftDeleteNow) {
+              await this.appendAuditEvent(
+                {
+                  deletionRequestId: params.requestId,
+                  organizationId: currTarget.organizationId,
+                  actorType: auditActorType,
+                  actorId: params.actorUserId,
+                  eventType: 'CUSTOMER_SOFT_DELETED',
+                  details: {
+                    customerId: currTarget.customerId,
+                    revokedRfidAssignmentsCount: execRes.revokedRfidAssignmentsCount,
+                    financialLedgerRetained: true,
+                  },
+                },
+                tx
+              );
+            }
+          }
+
+          const allTargetsDone =
+            currentTargets.length === 0 ||
+            currentTargets.every((t) => isTargetCompletedForScope(t, scope));
+
+          const updMid = await tx.query(
+            `UPDATE account_deletion_requests
+             SET status = CASE WHEN status = 'COMPLETED' THEN status ELSE 'IN_PROGRESS' END,
+                 linked_tenants = $1::jsonb,
+                 completion_summary = $2::jsonb,
+                 updated_at = $3::timestamptz
+             WHERE id = $4
+             RETURNING *;`,
+            [JSON.stringify(currentTargets), JSON.stringify(currentSummary), nowIso, params.requestId]
+          );
+
+          return {
+            alreadyCompleted: false as const,
+            updatedRow: updMid.rows[0],
+            summary: currentSummary,
+            allTargetsDone,
+            mergedAnyTarget,
+          };
         });
-        aggregateSummary.revokedDevicesCount += devRev.revokedCount;
-        if (devRev.revokedCount > 0) {
-          await this.appendAuditEvent({
-            deletionRequestId: params.requestId,
-            actorType: auditActorType,
-            actorId: params.actorUserId,
-            eventType: 'DEVICES_REVOKED',
-            details: { revokedDevicesCount: devRev.revokedCount },
+
+        if (mergeState.alreadyCompleted) {
+          return {
+            row: mergeState.updatedRow,
+            summary: mergeState.summary,
+            alreadyCompleted: true,
+          };
+        }
+
+        if (!mergeState.allTargetsDone) {
+          return {
+            row: mergeState.updatedRow,
+            summary: mergeState.summary,
+            alreadyCompleted: pendingTargets.length > 0 && !mergeState.mergedAnyTarget,
+          };
+        }
+
+        // 3B. Finalize global device revocation ONCE outside the final DB commit transaction
+        let finalDevicesRevokedCount = 0;
+        if (scope === 'FULL_ACCOUNT') {
+          finalDevicesRevokedCount = await this.revokeDevicesIfNoRemainingActiveContexts({
+            mobileNumber,
+            reason: reasonText,
+            ipAddress: params.ipAddress,
           });
         }
-      }
 
-      const allTargetsDone =
-        targets.length === 0 ||
-        targets.every((t) => (scope === 'FULL_ACCOUNT' ? t.softDeleted : t.biometricsErased));
-      const nextStatus: DeletionRequestStatus = allTargetsDone ? 'COMPLETED' : 'IN_PROGRESS';
+        // 3C. Atomically transition to COMPLETED exactly once under FOR UPDATE lock
+        return db.withTransaction(async (tx) => {
+          const finalRes = await tx.query(
+            `SELECT * FROM account_deletion_requests WHERE id = $1 FOR UPDATE;`,
+            [params.requestId]
+          );
+          const finalRow = finalRes.rows[0];
+          if (String(finalRow.status) === 'COMPLETED') {
+            return {
+              row: finalRow,
+              summary: parseJsonField<DeletionCompletionSummary>(
+                finalRow.completion_summary,
+                emptySummary()
+              ),
+              alreadyCompleted: true,
+            };
+          }
 
-      const ctrlActorRes = await db.query(
-        `SELECT id FROM users WHERE id = $1 LIMIT 1;`,
-        [params.actorUserId]
-      );
-      const completedByVal =
-        allTargetsDone && ctrlActorRes.rows.length > 0 ? params.actorUserId : null;
+          const finalTargets = parseJsonField<LinkedTenantDeletionTarget[]>(finalRow.linked_tenants, []);
+          const finalSummary = parseJsonField<DeletionCompletionSummary>(
+            finalRow.completion_summary,
+            emptySummary()
+          );
 
-      const updRes = await db.query(
-        `UPDATE account_deletion_requests
-         SET status = $1,
-             linked_tenants = $2::jsonb,
-             completion_summary = $3::jsonb,
-             completed_at = CASE WHEN $1 = 'COMPLETED' THEN $4::timestamptz ELSE NULL END,
-             completed_by = $5,
-             failure_reason = NULL,
-             updated_at = $4::timestamptz
-         WHERE id = $6
-         RETURNING *;`,
-        [
-          nextStatus,
-          JSON.stringify(targets),
-          JSON.stringify(aggregateSummary),
-          now.toISOString(),
-          completedByVal,
-          params.requestId,
-        ]
-      );
+          if (finalDevicesRevokedCount > 0) {
+            finalSummary.revokedDevicesCount += finalDevicesRevokedCount;
+            for (const ft of finalTargets) {
+              ft.devicesRevoked = true;
+            }
+            const deviceAuditOrgId =
+              finalTargets.length === 1
+                ? finalTargets[0]!.organizationId
+                : params.actorOrganizationId || null;
+            await this.appendAuditEvent(
+              {
+                deletionRequestId: params.requestId,
+                organizationId: deviceAuditOrgId,
+                actorType: auditActorType,
+                actorId: params.actorUserId,
+                eventType: 'DEVICES_REVOKED',
+                details: { revokedDevicesCount: finalDevicesRevokedCount },
+              },
+              tx
+            );
+          }
 
-      if (allTargetsDone) {
-        await this.appendAuditEvent({
-          deletionRequestId: params.requestId,
-          actorType: auditActorType,
-          actorId: params.actorUserId,
-          eventType: 'REQUEST_COMPLETED',
-          details: { ...aggregateSummary },
+          const ctrlActorRes = await tx.query(
+            `SELECT id FROM users WHERE id = $1 LIMIT 1;`,
+            [params.actorUserId]
+          );
+          const completedByVal = ctrlActorRes.rows.length > 0 ? params.actorUserId : null;
+
+          const doneUpd = await tx.query(
+            `UPDATE account_deletion_requests
+             SET status = 'COMPLETED',
+                 linked_tenants = $1::jsonb,
+                 completion_summary = $2::jsonb,
+                 completed_at = COALESCE(completed_at, $3::timestamptz),
+                 completed_by = COALESCE(completed_by, $4),
+                 failure_reason = NULL,
+                 updated_at = $3::timestamptz
+             WHERE id = $5
+               AND status <> 'COMPLETED'
+             RETURNING *;`,
+            [
+              JSON.stringify(finalTargets),
+              JSON.stringify(finalSummary),
+              nowIso,
+              completedByVal,
+              params.requestId,
+            ]
+          );
+
+          if (doneUpd.rows.length === 0) {
+            const latest = await tx.query(
+              `SELECT * FROM account_deletion_requests WHERE id = $1 LIMIT 1;`,
+              [params.requestId]
+            );
+            return {
+              row: latest.rows[0],
+              summary: finalSummary,
+              alreadyCompleted: true,
+            };
+          }
+
+          await this.appendAuditEvent(
+            {
+              deletionRequestId: params.requestId,
+              actorType: auditActorType,
+              actorId: params.actorUserId,
+              eventType: 'REQUEST_COMPLETED',
+              details: { ...finalSummary },
+            },
+            tx
+          );
+
+          return {
+            row: doneUpd.rows[0],
+            summary: finalSummary,
+            alreadyCompleted: pendingTargets.length > 0 && !mergeState.mergedAnyTarget,
+          };
         });
-      }
+      });
 
-      const updatedRow = updRes.rows[0];
       return {
-        request: isPlatform
-          ? this.buildAdminRequestDto(updatedRow)
-          : this.buildAdminRequestDto(updatedRow, {
-              restrictToOrganizationId: params.actorOrganizationId || undefined,
-              allowedCenterIds: params.actorCenterIds,
-              isOrgWideActor: params.isOrgWideActor,
-            }),
-        summary: aggregateSummary,
-        alreadyCompleted: false,
+        request: toActorDto(phase3Result.row),
+        summary: phase3Result.summary,
+        alreadyCompleted: phase3Result.alreadyCompleted,
       };
     } catch (err: any) {
       const failMessage = err instanceof Error ? err.message : 'Unknown deletion execution error';
-      await db
-        .query(
-          `UPDATE account_deletion_requests
-           SET status = 'FAILED',
-               failure_reason = $1,
-               retry_count = retry_count + 1,
-               updated_at = $2::timestamptz
-           WHERE id = $3;`,
-          [failMessage.slice(0, 500), getServerNow().toISOString(), params.requestId]
-        )
-        .catch(() => {});
-
-      await this.appendAuditEvent({
-        deletionRequestId: params.requestId,
-        organizationId: params.actorOrganizationId || null,
-        actorType: auditActorType,
-        actorId: params.actorUserId,
-        eventType: 'REQUEST_FAILED',
-        details: { error: failMessage },
-      }).catch(() => {});
+      await withDeletionLock(`req:${params.requestId}`, async () =>
+        db.withTransaction(async (tx) => {
+          const upd = await tx.query(
+            `UPDATE account_deletion_requests
+             SET status = 'FAILED',
+                 failure_reason = $1,
+                 retry_count = retry_count + 1,
+                 updated_at = $2::timestamptz
+             WHERE id = $3
+               AND status <> 'COMPLETED'
+             RETURNING id;`,
+            [failMessage.slice(0, 500), getServerNow().toISOString(), params.requestId]
+          );
+          if (upd.rows.length > 0) {
+            await this.appendAuditEvent(
+              {
+                deletionRequestId: params.requestId,
+                organizationId: params.actorOrganizationId || null,
+                actorType: auditActorType,
+                actorId: params.actorUserId,
+                eventType: 'REQUEST_FAILED',
+                details: { error: failMessage },
+              },
+              tx
+            );
+          }
+        })
+      ).catch(() => {});
 
       throw err;
     }
@@ -1622,88 +1967,101 @@ export class AccountDeletionService {
   /**
    * Flags and escalates overdue open account deletion requests whose internal target SLA (`sla_due_at`) has elapsed.
    */
+  /**
+   * Flags and escalates overdue open account deletion requests whose internal target SLA (`sla_due_at`) has elapsed.
+   * Note: Currently invoked explicitly via authenticated POST /api/v1/customers/deletion-requests/evaluate-overdue;
+   * automated periodic execution requires wiring an external scheduler or leader-locked background worker.
+   */
   public async evaluateOverdueDeletionRequests(params: {
     actorRole: string;
     actorUserId: string;
     actorOrganizationId?: string | null;
     now?: Date;
   }): Promise<{ escalatedCount: number; escalatedReferenceCodes: string[] }> {
-    const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(
-      String(params.actorRole || '').toUpperCase()
-    );
-    const evalNow = getServerNow(params.now);
+    return withDeletionLock('overdue-escalation-sweep', async () => {
+      const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(
+        String(params.actorRole || '').toUpperCase()
+      );
+      const evalNow = getServerNow(params.now);
 
-    const openRes = await db.query(
-      `SELECT *
-       FROM account_deletion_requests
-       WHERE status IN ('VERIFIED_PENDING_REVIEW', 'IN_PROGRESS', 'FAILED')
-         AND overdue_escalated_at IS NULL
-         AND sla_due_at < $1::timestamptz;`,
-      [evalNow.toISOString()]
-    );
-
-    const escalatedReferenceCodes: string[] = [];
-
-    for (const row of openRes.rows as any[]) {
-      const targets = parseJsonField<LinkedTenantDeletionTarget[]>(row.linked_tenants, []);
-      if (
-        !isPlatform &&
-        params.actorOrganizationId &&
-        !targets.some((t) => t.organizationId === params.actorOrganizationId)
-      ) {
-        continue;
-      }
-
-      const escalationNote = `Escalated after exceeding internal ${row.sla_target_days || INTERNAL_DELETION_SLA_DAYS}-day SLA target (${toIso(row.sla_due_at)}).`;
-      await db.query(
-        `UPDATE account_deletion_requests
-         SET overdue_escalated_at = $1::timestamptz,
-             escalation_notes = $2,
-             updated_at = $1::timestamptz
-         WHERE id = $3;`,
-        [evalNow.toISOString(), escalationNote, row.id]
+      const openRes = await db.query(
+        `SELECT *
+         FROM account_deletion_requests
+         WHERE status IN ('VERIFIED_PENDING_REVIEW', 'IN_PROGRESS', 'FAILED')
+           AND overdue_escalated_at IS NULL
+           AND sla_due_at < $1::timestamptz;`,
+        [evalNow.toISOString()]
       );
 
-      for (const target of targets) {
-        if (!target.ticketId) continue;
-        try {
-          const tenantDb = await tenantDbManager.getStrictTenantDb(target.organizationId);
-          await tenantDb.query(
-            `UPDATE dairy_support_tickets
-             SET escalation_target = 'PLATFORM',
-                 escalation_level = CASE WHEN escalation_level < 1 THEN 1 ELSE escalation_level END,
-                 escalated_to_platform_at = COALESCE(escalated_to_platform_at, $1::timestamptz),
-                 escalation_reason = COALESCE(escalation_reason, $2),
-                 sla_breached_flag = TRUE,
-                 updated_at = $1::timestamptz
-             WHERE id = $3 AND organization_id = $4;`,
-            [evalNow.toISOString(), escalationNote, target.ticketId, target.organizationId]
-          );
-        } catch {
-          // Non-fatal
+      const escalatedReferenceCodes: string[] = [];
+
+      for (const row of openRes.rows as any[]) {
+        const targets = parseJsonField<LinkedTenantDeletionTarget[]>(row.linked_tenants, []);
+        if (
+          !isPlatform &&
+          params.actorOrganizationId &&
+          !targets.some((t) => t.organizationId === params.actorOrganizationId)
+        ) {
+          continue;
         }
+
+        const escalationNote = `Escalated after exceeding internal ${row.sla_target_days || INTERNAL_DELETION_SLA_DAYS}-day SLA target (${toIso(row.sla_due_at)}).`;
+        const claimRes = await db.query(
+          `UPDATE account_deletion_requests
+           SET overdue_escalated_at = $1::timestamptz,
+               escalation_notes = $2,
+               updated_at = $1::timestamptz
+           WHERE id = $3
+             AND overdue_escalated_at IS NULL
+             AND status IN ('VERIFIED_PENDING_REVIEW', 'IN_PROGRESS', 'FAILED')
+           RETURNING id;`,
+          [evalNow.toISOString(), escalationNote, row.id]
+        );
+        if (claimRes.rows.length === 0) {
+          continue;
+        }
+
+        for (const target of targets) {
+          if (!target.ticketId) continue;
+          try {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(target.organizationId);
+            await tenantDb.query(
+              `UPDATE dairy_support_tickets
+               SET escalation_target = 'PLATFORM',
+                   escalation_level = CASE WHEN escalation_level < 1 THEN 1 ELSE escalation_level END,
+                   escalated_to_platform_at = COALESCE(escalated_to_platform_at, $1::timestamptz),
+                   escalation_reason = COALESCE(escalation_reason, $2),
+                   sla_breached_flag = TRUE,
+                   updated_at = $1::timestamptz
+               WHERE id = $3 AND organization_id = $4;`,
+              [evalNow.toISOString(), escalationNote, target.ticketId, target.organizationId]
+            );
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        await this.appendAuditEvent({
+          deletionRequestId: String(row.id),
+          organizationId: isPlatform ? null : params.actorOrganizationId || null,
+          actorType: 'SYSTEM_ESCALATOR',
+          actorId: params.actorUserId,
+          eventType: 'OVERDUE_ESCALATED',
+          details: {
+            referenceCode: String(row.reference_code),
+            slaDueAt: toIso(row.sla_due_at),
+            evaluatedAt: evalNow.toISOString(),
+          },
+        });
+
+        escalatedReferenceCodes.push(String(row.reference_code));
       }
 
-      await this.appendAuditEvent({
-        deletionRequestId: String(row.id),
-        organizationId: isPlatform ? null : params.actorOrganizationId || null,
-        actorType: 'SYSTEM_ESCALATOR',
-        actorId: params.actorUserId,
-        eventType: 'OVERDUE_ESCALATED',
-        details: {
-          referenceCode: String(row.reference_code),
-          slaDueAt: toIso(row.sla_due_at),
-          evaluatedAt: evalNow.toISOString(),
-        },
-      });
-
-      escalatedReferenceCodes.push(String(row.reference_code));
-    }
-
-    return {
-      escalatedCount: escalatedReferenceCodes.length,
-      escalatedReferenceCodes,
-    };
+      return {
+        escalatedCount: escalatedReferenceCodes.length,
+        escalatedReferenceCodes,
+      };
+    });
   }
 }
 

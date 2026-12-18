@@ -87,7 +87,25 @@ export class EmployeeController {
   // Salary structures
   public static async createSalaryStructure(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const parsed = CreateSalaryStructureSchema.parse(req.body);
+      const pathEmployeeId = req.params['id'] as string;
+      const bodyEmployeeId =
+        typeof req.body?.employeeId === 'string' && req.body.employeeId.trim().length > 0
+          ? req.body.employeeId.trim()
+          : undefined;
+      if (bodyEmployeeId && bodyEmployeeId !== pathEmployeeId) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'EMPLOYEE_ID_MISMATCH',
+            message: 'Request body employeeId must match path employee id',
+          },
+        });
+        return;
+      }
+      const parsed = CreateSalaryStructureSchema.parse({
+        ...req.body,
+        employeeId: pathEmployeeId,
+      });
       const structure = await SalaryService.createSalaryStructure(parsed, req.auth!);
       ApiResponse.success(res, structure, 201);
     } catch (err) {
@@ -108,7 +126,25 @@ export class EmployeeController {
   // Employee advances
   public static async requestAdvance(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const parsed = CreateEmployeeAdvanceSchema.parse(req.body);
+      const pathEmployeeId = req.params['id'] as string;
+      const bodyEmployeeId =
+        typeof req.body?.employeeId === 'string' && req.body.employeeId.trim().length > 0
+          ? req.body.employeeId.trim()
+          : undefined;
+      if (bodyEmployeeId && bodyEmployeeId !== pathEmployeeId) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'EMPLOYEE_ID_MISMATCH',
+            message: 'Request body employeeId must match path employee id',
+          },
+        });
+        return;
+      }
+      const parsed = CreateEmployeeAdvanceSchema.parse({
+        ...req.body,
+        employeeId: pathEmployeeId,
+      });
       const advance = await SalaryService.requestAdvance(parsed, req.auth!);
       ApiResponse.success(res, advance, 201);
     } catch (err) {

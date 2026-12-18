@@ -199,11 +199,14 @@ export declare class AccountDeletionService {
         centerId: string | null;
         mobileNumber: string | null;
         softDeleted: boolean;
+        performedSoftDeleteNow: boolean;
         revokedBiometricsCount: number;
         revokedConsentsCount: number;
         revokedRfidAssignmentsCount: number;
         revokedDevicesCount: number;
     }>;
+    private executeCustomerSoftDeletionInTenantLocked;
+    private revokeDevicesIfNoRemainingActiveContexts;
     listDeletionRequestsForActor(params: {
         actorRole: string;
         actorOrganizationId?: string | null;
@@ -243,6 +246,11 @@ export declare class AccountDeletionService {
     }>;
     /**
      * Flags and escalates overdue open account deletion requests whose internal target SLA (`sla_due_at`) has elapsed.
+     */
+    /**
+     * Flags and escalates overdue open account deletion requests whose internal target SLA (`sla_due_at`) has elapsed.
+     * Note: Currently invoked explicitly via authenticated POST /api/v1/customers/deletion-requests/evaluate-overdue;
+     * automated periodic execution requires wiring an external scheduler or leader-locked background worker.
      */
     evaluateOverdueDeletionRequests(params: {
         actorRole: string;

@@ -24,6 +24,7 @@ import { useUnifiedAuth } from '../../features/auth/unified/useUnifiedAuth';
 import { hydrateCustomerLocale, useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
 import { PrivacyDeletionModal } from '../../components/LegalPrivacyDeletionViews';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 export default function UnifiedLoginScreen() {
   const router = useRouter();
@@ -53,12 +54,7 @@ export default function UnifiedLoginScreen() {
         params: { mobileNumber: cleaned },
       });
     } catch (err: any) {
-      setError(
-        err?.response?.data?.error?.message ||
-          err?.response?.data?.message ||
-          err?.message ||
-          t('authOtpRequestErr')
-      );
+      setError(extractApiErrorMessage(err, t('authOtpRequestErr')));
     }
   };
 

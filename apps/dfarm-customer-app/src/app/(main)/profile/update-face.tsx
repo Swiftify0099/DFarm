@@ -35,6 +35,7 @@ import {
   CameraPermissionIllustration,
 } from '../../../assets/vectors/BiometricAssets';
 import { useCustomerTranslation } from '../../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../../utils/apiError';
 
 export default function UpdateFaceScreen() {
   const router = useRouter();
@@ -121,14 +122,7 @@ export default function UpdateFaceScreen() {
         setReadinessState('loading');
       }
 
-      const backendMsg =
-        err?.response?.data?.error?.message ||
-        (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ||
-        err?.response?.data?.message;
-      const baseMsg =
-        (typeof backendMsg === 'string' && backendMsg.trim()) ||
-        err?.message ||
-        t('onbFaceFailFallback');
+      const baseMsg = extractApiErrorMessage(err, t('onbFaceFailFallback'));
       const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
       const msg = `${baseMsg}${refSuffix}`;
 

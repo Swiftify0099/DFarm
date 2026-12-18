@@ -22,6 +22,7 @@ import {
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 export default function VerifyOtpScreen() {
   const router = useRouter();
@@ -49,12 +50,7 @@ export default function VerifyOtpScreen() {
     try {
       await requestOtp({ mobileNumber });
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        t('authOtpRequestErr')
-      );
+      setError(extractApiErrorMessage(err, t('authOtpRequestErr')));
     }
   };
 
@@ -98,12 +94,7 @@ export default function VerifyOtpScreen() {
         });
       }
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        t('authVerifyOtpFallbackErr')
-      );
+      setError(extractApiErrorMessage(err, t('authVerifyOtpFallbackErr')));
     }
   };
 

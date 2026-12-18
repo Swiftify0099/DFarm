@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { pool } from '../../db.js';
+import { queryEmployeeTenant, withEmployeeTenantTransaction } from './employee-tenant-context.js';
 import {
   type PayrollRun,
   type EmployeePayslip,
@@ -55,7 +55,8 @@ export class PayrollService {
     const endDate = `${year}-${month.toString().padStart(2, '0')}-${lastDay.toString().padStart(2, '0')}`;
 
     // DUPLICATE PAYROLL RUN PREVENTION
-    const dupCheck = await pool.query(
+    const dupCheck = await queryEmployeeTenant(
+      auth,
       `SELECT id, status FROM payroll_runs
        WHERE organization_id = $1
          AND COALESCE(center_id, '00000000-0000-0000-0000-000000000000'::uuid) = COALESCE($2, '00000000-0000-0000-0000-000000000000'::uuid)
@@ -71,35 +72,37 @@ export class PayrollService {
       );
     }
 
-    const res = await pool.query(
-      `INSERT INTO payroll_runs (
-        organization_id, center_id, period_start, period_end, year, month,
-        status, initiated_by, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, 'DRAFT', $7, $8)
-      RETURNING *`,
-      [
-        auth.organizationId,
-        data.centerId || null,
-        startDate,
-        endDate,
-        year,
-        month,
-        auth.userId,
-        data.notes || null,
-      ]
-    );
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      const res = await client.query(
+        `INSERT INTO payroll_runs (
+          organization_id, center_id, period_start, period_end, year, month,
+          status, initiated_by, notes
+        ) VALUES ($1, $2, $3, $4, $5, $6, 'DRAFT', $7, $8)
+        RETURNING *`,
+        [
+          organizationId,
+          data.centerId || null,
+          startDate,
+          endDate,
+          year,
+          month,
+          auth.userId,
+          data.notes || null,
+        ]
+      );
 
-    const row = res.rows[0];
+      const row = res.rows[0];
 
-    // Audit log
-    await pool.query(
-      `INSERT INTO payroll_audit_logs (
-        organization_id, entity_type, entity_id, action, actor_id, new_state
-      ) VALUES ($1, 'PAYROLL_RUN', $2, 'INITIATE', $3, 'DRAFT')`,
-      [auth.organizationId, row.id, auth.userId]
-    );
+      // Audit log
+      await client.query(
+        `INSERT INTO payroll_audit_logs (
+          organization_id, entity_type, entity_id, action, actor_id, new_state
+        ) VALUES ($1, 'PAYROLL_RUN', $2, 'INITIATE', $3, 'DRAFT')`,
+        [organizationId, row.id, auth.userId]
+      );
 
-    return this.formatPayrollRun(row);
+      return this.formatPayrollRun(row);
+    });
   }
 
   /**
@@ -110,7 +113,8 @@ export class PayrollService {
     payrollRunId: string,
     auth: AuthContext
   ): Promise<PayrollRun> {
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM payroll_runs WHERE id = $1 AND organization_id = $2',
       [payrollRunId, auth.organizationId]
     );
@@ -126,14 +130,14 @@ export class PayrollService {
       );
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      await client.query("UPDATE payroll_runs SET status = 'CALCULATING' WHERE id = $1", [payrollRunId]);
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      await client.query(
+        "UPDATE payroll_runs SET status = 'CALCULATING' WHERE id = $1 AND organization_id = $2",
+        [payrollRunId, organizationId]
+      );
 
       // 1. Fetch eligible employees
-      const empParams: unknown[] = [auth.organizationId];
+      const empParams: unknown[] = [organizationId];
       let empQuery = `SELECT * FROM employees WHERE organization_id = $1 AND employment_status = 'ACTIVE'`;
       if (run.center_id) {
         empParams.push(run.center_id);
@@ -142,7 +146,10 @@ export class PayrollService {
       const employees = (await client.query(empQuery, empParams)).rows;
 
       // Clean existing payslips for recalculation
-      await client.query('DELETE FROM employee_payslips WHERE payroll_run_id = $1', [payrollRunId]);
+      await client.query(
+        'DELETE FROM employee_payslips WHERE payroll_run_id = $1',
+        [payrollRunId]
+      );
 
       const lastDayOfMonth = new Date(run.year, run.month, 0).getDate();
       const totalWorkingDays = lastDayOfMonth;
@@ -158,9 +165,9 @@ export class PayrollService {
         // Active salary structure
         const salRes = await client.query(
           `SELECT * FROM employee_salary_structures
-           WHERE employee_id = $1 AND is_active = TRUE
+           WHERE employee_id = $1 AND organization_id = $2 AND is_active = TRUE
            ORDER BY effective_from DESC LIMIT 1`,
-          [emp.id]
+          [emp.id, organizationId]
         );
 
         const sal = salRes.rows[0] || {
@@ -184,8 +191,8 @@ export class PayrollService {
              COUNT(CASE WHEN status = 'ABSENT' THEN 1 END)::int as absent,
              COALESCE(SUM(overtime_hours), 0.00)::numeric as ot_hours
            FROM employee_attendance
-           WHERE employee_id = $1 AND attendance_date >= $2 AND attendance_date <= $3`,
-          [emp.id, run.period_start, run.period_end]
+           WHERE employee_id = $1 AND organization_id = $4 AND attendance_date >= $2 AND attendance_date <= $3`,
+          [emp.id, run.period_start, run.period_end, organizationId]
         );
 
         const att = attRes.rows[0];
@@ -196,25 +203,25 @@ export class PayrollService {
         const leaveRes = await client.query(
           `SELECT COALESCE(SUM(days_count), 0.0)::numeric as paid_leaves
            FROM employee_leaves
-           WHERE employee_id = $1 AND status = 'APPROVED'
+           WHERE employee_id = $1 AND organization_id = $4 AND status = 'APPROVED'
              AND leave_type IN ('CASUAL', 'SICK', 'EARNED', 'MATERNITY')
              AND (start_date <= $3 AND end_date >= $2)`,
-          [emp.id, run.period_start, run.period_end]
+          [emp.id, run.period_start, run.period_end, organizationId]
         );
         const paidLeaveDays = parseFloat(leaveRes.rows[0]?.paid_leaves || '0');
 
         // Active advance
         const advRes = await client.query(
           `SELECT id, remaining_balance, monthly_installment FROM employee_advances
-           WHERE employee_id = $1 AND status = 'ACTIVE' AND remaining_balance > 0
+           WHERE employee_id = $1 AND organization_id = $2 AND status = 'ACTIVE' AND remaining_balance > 0
            ORDER BY created_at ASC LIMIT 1`,
-          [emp.id]
+          [emp.id, organizationId]
         );
         const adv = advRes.rows[0];
         const advanceBalance = adv ? parseFloat(adv.remaining_balance) : 0;
         const advanceInstallment = adv ? parseFloat(adv.monthly_installment) : 0;
 
-        // Perform calculation
+        // Perform calculation (exact paise BigInt arithmetic inside calculateEmployeeSalary)
         const breakdown = calculateEmployeeSalary({
           baseSalary: parseFloat(sal.base_salary),
           hra: parseFloat(sal.hra),
@@ -233,10 +240,14 @@ export class PayrollService {
           advanceMonthlyInstallment: advanceInstallment,
         });
 
-        const totalAllowances =
-          breakdown.earnedHra + breakdown.earnedTravel + breakdown.earnedSpecial + breakdown.earnedMedical;
+        const totalAllowances = fromPaise(
+          toPaise(breakdown.earnedHra) +
+            toPaise(breakdown.earnedTravel) +
+            toPaise(breakdown.earnedSpecial) +
+            toPaise(breakdown.earnedMedical)
+        );
 
-        const payslipNumber = `PAY-${run.year}${run.month.toString().padStart(2, '0')}-${emp.employee_code}`;
+        const payslipNumber = `PAY-${run.year}${run.month.toString().padStart(2, '0')}-${payrollRunId.slice(0, 4).toUpperCase()}-${emp.employee_code}`;
 
         await client.query(
           `INSERT INTO employee_payslips (
@@ -298,7 +309,7 @@ export class PayrollService {
           total_net_salary = $6,
           calculated_at = NOW(),
           updated_at = NOW()
-        WHERE id = $7
+        WHERE id = $7 AND organization_id = $8
         RETURNING *`,
         [
           processedCount,
@@ -308,6 +319,7 @@ export class PayrollService {
           fromPaise(totalAdvancesRecoveredP),
           fromPaise(totalNetSalaryP),
           payrollRunId,
+          organizationId,
         ]
       );
 
@@ -317,7 +329,7 @@ export class PayrollService {
           organization_id, entity_type, entity_id, action, actor_id, previous_state, new_state, metadata
         ) VALUES ($1, 'PAYROLL_RUN', $2, 'CALCULATE', $3, 'CALCULATING', 'UNDER_REVIEW', $4)`,
         [
-          auth.organizationId,
+          organizationId,
           payrollRunId,
           auth.userId,
           JSON.stringify({
@@ -327,14 +339,8 @@ export class PayrollService {
         ]
       );
 
-      await client.query('COMMIT');
       return this.formatPayrollRun(updRes.rows[0]);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -358,7 +364,8 @@ export class PayrollService {
       );
     }
 
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM payroll_runs WHERE id = $1 AND organization_id = $2',
       [payrollRunId, auth.organizationId]
     );
@@ -385,20 +392,22 @@ export class PayrollService {
 
     const newStatus = action.action === 'APPROVE' ? PayrollRunStatus.APPROVED : PayrollRunStatus.DRAFT;
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `UPDATE payroll_runs SET
         status = $1,
         approved_by = $2,
         approved_at = NOW(),
         notes = COALESCE($3, notes),
         updated_at = NOW()
-      WHERE id = $4
+      WHERE id = $4 AND organization_id = $5
       RETURNING *`,
-      [newStatus, auth.userId, action.notes || null, payrollRunId]
+      [newStatus, auth.userId, action.notes || null, payrollRunId, auth.organizationId]
     );
 
     // Audit log
-    await pool.query(
+    await queryEmployeeTenant(
+      auth,
       `INSERT INTO payroll_audit_logs (
         organization_id, entity_type, entity_id, action, actor_id, previous_state, new_state, metadata
       ) VALUES ($1, 'PAYROLL_RUN', $2, $3, $4, 'UNDER_REVIEW', $5, $6)`,
@@ -436,7 +445,8 @@ export class PayrollService {
       );
     }
 
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM payroll_runs WHERE id = $1 AND organization_id = $2',
       [payrollRunId, auth.organizationId]
     );
@@ -452,31 +462,34 @@ export class PayrollService {
       );
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      // Recover advances from employee_advances
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      // Recover advances from employee_advances using exact BigInt paise math
       const payslipsWithAdvance = await client.query(
-        `SELECT id, employee_id, advance_recovery FROM employee_payslips
-         WHERE payroll_run_id = $1 AND advance_recovery > 0`,
-        [payrollRunId]
+        `SELECT ps.id, ps.employee_id, ps.advance_recovery
+         FROM employee_payslips ps
+         JOIN payroll_runs pr ON ps.payroll_run_id = pr.id
+         WHERE ps.payroll_run_id = $1 AND pr.organization_id = $2 AND ps.advance_recovery > 0`,
+        [payrollRunId, organizationId]
       );
 
       for (const ps of payslipsWithAdvance.rows) {
-        const recoveryAmount = parseFloat(ps.advance_recovery);
+        const recoveryP = toPaise(ps.advance_recovery);
+        const recoveryAmount = fromPaise(recoveryP);
         const advRes = await client.query(
           `SELECT id, remaining_balance, recovered_amount FROM employee_advances
-           WHERE employee_id = $1 AND status = 'ACTIVE' AND remaining_balance > 0
+           WHERE employee_id = $1 AND organization_id = $2 AND status = 'ACTIVE' AND remaining_balance > 0
            ORDER BY created_at ASC LIMIT 1`,
-          [ps.employee_id]
+          [ps.employee_id, organizationId]
         );
 
         if (advRes.rows.length > 0) {
           const adv = advRes.rows[0];
-          const newBal = Math.max(0, parseFloat(adv.remaining_balance) - recoveryAmount);
-          const newRec = parseFloat(adv.recovered_amount) + recoveryAmount;
-          const newStatus = newBal === 0 ? EmployeeAdvanceStatus.FULLY_RECOVERED : EmployeeAdvanceStatus.ACTIVE;
+          const remainingP = toPaise(adv.remaining_balance);
+          const recoveredP = toPaise(adv.recovered_amount);
+          const appliedRecoveryP = remainingP >= recoveryP ? recoveryP : remainingP;
+          const newBalP = remainingP - appliedRecoveryP;
+          const newRecP = recoveredP + appliedRecoveryP;
+          const newStatus = newBalP === 0n ? EmployeeAdvanceStatus.FULLY_RECOVERED : EmployeeAdvanceStatus.ACTIVE;
 
           await client.query(
             `UPDATE employee_advances SET
@@ -484,8 +497,8 @@ export class PayrollService {
               recovered_amount = $2,
               status = $3,
               updated_at = NOW()
-            WHERE id = $4`,
-            [newBal, newRec, newStatus, adv.id]
+            WHERE id = $4 AND organization_id = $5`,
+            [fromPaise(newBalP), fromPaise(newRecP), newStatus, adv.id, organizationId]
           );
 
           await client.query(
@@ -504,9 +517,9 @@ export class PayrollService {
           finalized_at = NOW(),
           notes = COALESCE($2, notes),
           updated_at = NOW()
-        WHERE id = $3
+        WHERE id = $3 AND organization_id = $4
         RETURNING *`,
-        [auth.userId, notes || null, payrollRunId]
+        [auth.userId, notes || null, payrollRunId, organizationId]
       );
 
       // Audit log
@@ -514,17 +527,11 @@ export class PayrollService {
         `INSERT INTO payroll_audit_logs (
           organization_id, entity_type, entity_id, action, actor_id, previous_state, new_state
         ) VALUES ($1, 'PAYROLL_RUN', $2, 'FINALIZE', $3, 'APPROVED', 'FINALIZED')`,
-        [auth.organizationId, payrollRunId, auth.userId]
+        [organizationId, payrollRunId, auth.userId]
       );
 
-      await client.query('COMMIT');
       return this.formatPayrollRun(updRes.rows[0]);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -557,12 +564,13 @@ export class PayrollService {
       throw new ForbiddenError('Insufficient privileges to disburse salary payments', 'INSUFFICIENT_PRIVILEGES');
     }
 
-    const psRes = await pool.query(
+    const psRes = await queryEmployeeTenant(
+      auth,
       `SELECT ps.*, pr.status as run_status
        FROM employee_payslips ps
        JOIN payroll_runs pr ON ps.payroll_run_id = pr.id
-       WHERE ps.id = $1 AND ps.payroll_run_id = $2 AND ps.employee_id = $3`,
-      [data.payslipId, data.payrollRunId, data.employeeId]
+       WHERE ps.id = $1 AND ps.payroll_run_id = $2 AND ps.employee_id = $3 AND pr.organization_id = $4`,
+      [data.payslipId, data.payrollRunId, data.employeeId, auth.organizationId]
     );
 
     if (psRes.rows.length === 0) {
@@ -577,12 +585,16 @@ export class PayrollService {
       );
     }
 
+    if (payslip.payment_status === 'PAID') {
+      throw new ConflictError(
+        'Payslip has already been marked PAID; duplicate disbursement blocked',
+        'PAYSLIP_ALREADY_PAID'
+      );
+    }
+
     const paymentRef = `EPAY-${Date.now().toString().slice(-8)}-${crypto.randomInt(100, 1000)}`;
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
       const payRes = await client.query(
         `INSERT INTO employee_salary_payments (
           organization_id, payroll_run_id, payslip_id, employee_id, payment_reference,
@@ -591,7 +603,7 @@ export class PayrollService {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'COMPLETED', $12, $13)
         RETURNING *`,
         [
-          auth.organizationId,
+          organizationId,
           data.payrollRunId,
           data.payslipId,
           data.employeeId,
@@ -608,9 +620,10 @@ export class PayrollService {
       );
 
       // Update payslip status to PAID
-      await client.query("UPDATE employee_payslips SET payment_status = 'PAID', updated_at = NOW() WHERE id = $1", [
-        data.payslipId,
-      ]);
+      await client.query(
+        "UPDATE employee_payslips SET payment_status = 'PAID', updated_at = NOW() WHERE id = $1 AND payroll_run_id = $2",
+        [data.payslipId, data.payrollRunId]
+      );
 
       // Check if all payslips in run are PAID
       const pendingCount = await client.query(
@@ -620,12 +633,11 @@ export class PayrollService {
 
       if (pendingCount.rows[0].count === 0) {
         await client.query(
-          "UPDATE payroll_runs SET status = 'PAID', paid_at = NOW(), updated_at = NOW() WHERE id = $1",
-          [data.payrollRunId]
+          "UPDATE payroll_runs SET status = 'PAID', paid_at = NOW(), updated_at = NOW() WHERE id = $1 AND organization_id = $2",
+          [data.payrollRunId, organizationId]
         );
       }
 
-      await client.query('COMMIT');
       const row = payRes.rows[0];
       return {
         id: row.id,
@@ -646,12 +658,7 @@ export class PayrollService {
         notes: row.notes,
         createdAt: row.created_at.toISOString(),
       };
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -675,7 +682,7 @@ export class PayrollService {
     }
 
     query += ' ORDER BY year DESC, month DESC, created_at DESC';
-    const res = await pool.query(query, params);
+    const res = await queryEmployeeTenant(auth, query, params);
     return res.rows.map((r) => this.formatPayrollRun(r));
   }
 
@@ -686,7 +693,8 @@ export class PayrollService {
     payrollRunId: string,
     auth: AuthContext
   ): Promise<{ run: PayrollRun; payslips: EmployeePayslip[] }> {
-    const runRes = await pool.query(
+    const runRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM payroll_runs WHERE id = $1 AND organization_id = $2',
       [payrollRunId, auth.organizationId]
     );
@@ -694,14 +702,16 @@ export class PayrollService {
       throw new NotFoundError(`Payroll run '${payrollRunId}' not found`, 'PAYROLL_RUN_NOT_FOUND');
     }
 
-    const payslipsRes = await pool.query(
+    const payslipsRes = await queryEmployeeTenant(
+      auth,
       `SELECT ps.*, e.full_name as employee_name, e.employee_code,
               e.designation, e.department, e.bank_name, e.bank_account_number_mask, e.bank_ifsc
        FROM employee_payslips ps
        JOIN employees e ON ps.employee_id = e.id
-       WHERE ps.payroll_run_id = $1
+       JOIN payroll_runs pr ON ps.payroll_run_id = pr.id
+       WHERE ps.payroll_run_id = $1 AND pr.organization_id = $2 AND e.organization_id = $2
        ORDER BY e.full_name ASC`,
-      [payrollRunId]
+      [payrollRunId, auth.organizationId]
     );
 
     return {
@@ -717,7 +727,8 @@ export class PayrollService {
     payslipId: string,
     auth: AuthContext
   ): Promise<EmployeePayslip> {
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `SELECT ps.*, e.full_name as employee_name, e.employee_code,
               e.designation, e.department, e.bank_name, e.bank_account_number_mask, e.bank_ifsc,
               e.user_id as employee_user_id
