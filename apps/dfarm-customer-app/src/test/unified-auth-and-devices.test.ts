@@ -27,6 +27,8 @@ jest.mock('expo-secure-store', () => ({
   }),
 }));
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { apiClient, subscribeCustomerAuthExpired } from '../services/api-client';
 import { secureStorage } from '../services/secure-storage';
 import {
@@ -220,5 +222,24 @@ describe('DDFarm Expo App — Unified Auth, Trilingual EN/MR/KN & Personal Devic
     expect(expiredEvents).toBe(1);
     expect(await secureStorage.getAccessToken()).toBeNull();
     unsub();
+  });
+
+  it('prohibits debug signing fallback in release Gradle config and ignores local signing credentials', () => {
+    const appDir = path.resolve(__dirname, '../..');
+    const buildGradle = fs.readFileSync(path.join(appDir, 'android/app/build.gradle'), 'utf8');
+    const releaseMatch = buildGradle.match(/buildTypes\s*\{[\s\S]*?\brelease\s*\{([\s\S]*?)\n\s{8}\}/);
+    expect(releaseMatch).not.toBeNull();
+    const releaseBlock = releaseMatch![1]!;
+    expect(releaseBlock).toContain('signingConfig signingConfigs.release');
+    expect(releaseBlock).not.toContain('signingConfigs.debug');
+    expect(buildGradle).toContain("tasks.register('validateReleaseSigning')");
+    expect(buildGradle).toContain('BLOCKED — OPERATOR UPLOAD KEY REQUIRED');
+
+    const rootGitignore = fs.readFileSync(path.resolve(appDir, '../../.gitignore'), 'utf8');
+    const androidGitignore = fs.readFileSync(path.join(appDir, 'android/.gitignore'), 'utf8');
+    expect(rootGitignore).toContain('signing.properties');
+    expect(rootGitignore).toContain('*.keystore');
+    expect(androidGitignore).toContain('signing.properties');
+    expect(fs.existsSync(path.join(appDir, 'android/signing.properties.example'))).toBe(true);
   });
 });

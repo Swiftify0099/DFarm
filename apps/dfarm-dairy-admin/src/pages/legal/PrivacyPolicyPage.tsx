@@ -28,9 +28,10 @@ export const PrivacyPolicyPage: React.FC = () => {
           <section className="space-y-2 text-sm text-[#544E49]">
             <h2 className="text-base font-bold text-[#211B18]">1. Information We Collect</h2>
             <p>
-              DFarm processes operational data needed to run dairy collection centers and tenant portals, including
-              business details, administrator names, mobile numbers, email addresses, and procurement/ledger entries
-              submitted by authorized dairy personnel.
+              DFarm processes operational and onboarding data needed to run dairy collection centers, Farmer App
+              accounts, and tenant portals, including business details, user and farmer profile details, mobile numbers,
+              email addresses, bank beneficiary payout details, optional consent-based facial recognition templates
+              (YuNet/SFace embeddings), optional center-discovery location coordinates, and procurement/ledger entries.
             </p>
           </section>
 
@@ -44,10 +45,12 @@ export const PrivacyPolicyPage: React.FC = () => {
           </section>
 
           <section className="space-y-2 text-sm text-[#544E49]">
-            <h2 className="text-base font-bold text-[#211B18]">3. Security &amp; Contact</h2>
+            <h2 className="text-base font-bold text-[#211B18]">3. Security, Deletion &amp; Contact</h2>
             <p>
-              Tenants use isolated databases, sensitive credentials are encrypted at rest with AES-256-GCM, and
-              activation tokens are stored as SHA-256 hashes. For privacy inquiries, contact{' '}
+              Tenants use isolated databases with Row-Level Security, sensitive banking and biometric payloads are
+              encrypted at rest with AES-256-GCM (or SQLCipher on mobile offline caches), and activation tokens are
+              stored as SHA-256 hashes. To request account or biometric deletion or privacy support (see public{' '}
+              <code>/account-deletion</code> policy), email{' '}
               <a href="mailto:d.farm.expart@gmail.com" className="font-semibold text-[#FF6A00] underline">
                 d.farm.expart@gmail.com
               </a>

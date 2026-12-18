@@ -47,12 +47,14 @@ test('DFarm Global 401 Auth & Token Lifecycle Regression Suite', async (t) => {
     assert.equal(privacy.status, 200);
     assert.match(privacy.headers['content-type'] || '', /text\/html/i);
     assert.match(privacy.text, /Privacy Policy/i);
+    assert.match(privacy.text, /facial recognition templates/i);
     assert.match(privacy.text, /\/account-deletion/i);
 
     const deletion = await api.get('/account-deletion');
     assert.equal(deletion.status, 200);
     assert.match(deletion.headers['content-type'] || '', /text\/html/i);
     assert.match(deletion.text, /Account &amp; Data Deletion/i);
+    assert.match(deletion.text, /Request Account &amp; Biometric Deletion/i);
 
     const deletionAlias = await api.get('/delete-account');
     assert.equal(deletionAlias.status, 200);
@@ -227,6 +229,35 @@ test('DFarm Global 401 Auth & Token Lifecycle Regression Suite', async (t) => {
       .set('Authorization', `Bearer ${tenantA.adminToken}`)
       .set('X-Dairy-Id', tenantB.orgId);
     assert.equal(crossDairyHeaderDashboard.status, 403);
+
+    // Approved farmer can submit an in-app ACCOUNT_ACCESS deletion ticket strictly within own org
+    const deleteTicketRes = await api
+      .post('/api/v1/support/tickets')
+      .set('Authorization', `Bearer ${farmerA.customerToken}`)
+      .send({
+        category: 'ACCOUNT_ACCESS',
+        priority: 'HIGH',
+        subject: 'Account and biometric data deletion request',
+        description: 'Please revoke app access and purge stored facial templates per account deletion policy.',
+      });
+    assert.equal(deleteTicketRes.status, 201);
+    assert.equal(deleteTicketRes.body?.success, true);
+    assert.equal(deleteTicketRes.body?.data?.category, 'ACCOUNT_ACCESS');
+    assert.equal(deleteTicketRes.body?.data?.organizationId, tenantA.orgId);
+    assert.equal(deleteTicketRes.body?.data?.requesterCustomerId, farmerA.customerId);
+
+    // Cross-tenant deletion ticket spoof MUST fail with 403
+    const crossTenantTicketRes = await api
+      .post('/api/v1/support/tickets')
+      .set('Authorization', `Bearer ${farmerA.customerToken}`)
+      .set('X-Dairy-Tenant-Id', tenantB.orgId)
+      .send({
+        category: 'ACCOUNT_ACCESS',
+        priority: 'HIGH',
+        subject: 'Cross-tenant deletion spoof attempt',
+        description: 'Should be rejected before touching tenant B helpdesk queue.',
+      });
+    assert.equal(crossTenantTicketRes.status, 403);
   });
 
   await t.test('5. Concurrent refresh requests with same single-use refresh token allow strictly one winner', async () => {

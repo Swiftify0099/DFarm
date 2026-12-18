@@ -113,15 +113,19 @@ export function renderPrivacyPolicyHtml(): string {
 
     <h2>1. Information We Collect</h2>
     <p>
-      DFarm Platform processes operational information required to provision and manage dairy tenant workspaces,
-      including dairy business details, administrator contact names, registered mobile numbers, email addresses,
-      and milk procurement/settlement records entered by authorized dairy staff.
+      DFarm Platform processes operational and onboarding data needed for dairy collection centers, Farmer App accounts,
+      and Dairy Admin portals, including:
     </p>
+    <ul>
+      <li><strong>Account &amp; Profile Details:</strong> Dairy business details, administrator and farmer names, village/center affiliations, registered mobile numbers, milk category preferences, and email addresses.</li>
+      <li><strong>Financial &amp; Payout Details:</strong> Milk procurement quantities/quality records, advance/bonus ledgers, settlement bills, and farmer bank beneficiary details (account holder name, account number, IFSC, bank name).</li>
+      <li><strong>Optional Device Permissions &amp; Biometrics:</strong> Camera access and optional facial recognition templates (YuNet/SFace embeddings) captured only with explicit consent; approximate/precise location for nearby dairy discovery when enabled; and personal device installation identifiers for session/revocation security.</li>
+    </ul>
 
     <h2>2. How We Use Information &amp; Google API Services</h2>
     <p>
-      We use authorized contact details strictly to authenticate users, dispatch one-time passcodes (OTPs),
-      and deliver single-use Primary Dairy Admin account activation invitations and operational notices.
+      We use authorized contact and operational details strictly to authenticate users, dispatch one-time passcodes (OTPs),
+      process milk collections and settlements, prevent fraud/duplicate sessions, and deliver transactional activation invitations and operational notices.
     </p>
     <ul>
       <li>
@@ -137,17 +141,18 @@ export function renderPrivacyPolicyHtml(): string {
       </li>
     </ul>
 
-    <h2>3. Data Security &amp; Tenant Isolation</h2>
+    <h2>3. Data Security, Offline Storage &amp; Tenant Isolation</h2>
     <p>
-      Each dairy tenant operates with isolated PostgreSQL database boundaries. Sensitive credentials and
-      beneficiary banking metadata are encrypted at rest using AES-256-GCM, and activation tokens are stored as
-      cryptographic SHA-256 hashes.
+      Each dairy tenant operates with isolated PostgreSQL database boundaries and Row-Level Security (RLS). Sensitive credentials,
+      beneficiary bank account numbers, and biometric template payloads are encrypted at rest using AES-256-GCM, and activation tokens
+      are stored as cryptographic SHA-256 hashes. On Android, offline cache drafts use SQLCipher with keys guarded by Android Keystore;
+      on web browsers, WebCrypto AES-GCM encrypts stored records on disk (with non-sensitive allowlists and standard browser XSS origin boundaries).
     </p>
 
     <h2>4. Data Retention &amp; Contact</h2>
     <p>
-      Records are retained only as required for dairy operations, financial audit compliance, and active tenant accounts.
-      To request data corrections, deletion, or privacy support, review our
+      Records are retained only as required for active tenant accounts, milk settlement operations, and cooperative/statutory audit compliance.
+      To request data corrections, account deletion, biometric template purge, or privacy support, review our
       <a href="/account-deletion">Account &amp; Data Deletion instructions</a> or contact
       <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a>.
     </p>
@@ -183,15 +188,15 @@ export function renderAccountDeletionHtml(): string {
     <p>DFarm allows registered farmers and operators to request deletion of their app account and associated personal profile or face-recognition templates.</p>
 
     <h2>1. Request Deletion Inside the DDFarm App</h2>
-    <p>Sign in to the DDFarm app, open the <strong>Profile</strong> screen, and use <strong>Privacy &amp; Account Deletion Request</strong> to submit a verified deletion or de-enrollment request tied to your authenticated account.</p>
+    <p>Approved users can sign in to the DDFarm app, open the <strong>Profile</strong> screen, and tap <strong>Request Account &amp; Biometric Deletion</strong>. This opens a prefilled <code>ACCOUNT_ACCESS</code> request routed directly to your dairy&apos;s authorized helpdesk queue tied to your verified tenant and customer/user identity.</p>
 
-    <h2>2. Request Deletion via Support Email</h2>
-    <p>If you cannot sign in, email <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a> from or referencing your registered mobile number, dairy center name, and Farmer ID with subject <code>Account Deletion Request</code>.</p>
+    <h2>2. Request Deletion Without Signing In (Pending or Uninstalled App)</h2>
+    <p>If your registration is still pending approval, your device was revoked, or you have uninstalled DDFarm, email <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a> from or referencing your registered mobile number, dairy center name, and Farmer ID with subject <code>Account Deletion Request</code>.</p>
 
     <h2>3. Data Deleted vs. Statutorily Retained Records</h2>
     <ul>
-      <li><strong>Deleted / Revoked:</strong> App sign-in access, active device sessions, notification preferences, and stored facial recognition templates are revoked and purged upon verification within 30 days.</li>
-      <li><strong>Retained for Financial &amp; Co-operative Audit Compliance:</strong> Historical milk collection ledger entries, settled payout receipts, and billing audit logs may be retained in anonymized or statutorily required cooperative accounting form where mandated by law.</li>
+      <li><strong>Deleted / Revoked:</strong> App sign-in access, registered personal mobile device bindings, active sessions, notification preferences, optional face-recognition biometric templates, and local cached profile drafts are revoked and purged upon verification within 30 days.</li>
+      <li><strong>Retained for Financial &amp; Co-operative Audit Compliance:</strong> Historical milk collection ledger entries, settled payout receipts, advance/bonus postings, and immutable audit logs are retained only in cooperative accounting/tax archive form where mandated by law.</li>
     </ul>
 
     <div class="footer">
