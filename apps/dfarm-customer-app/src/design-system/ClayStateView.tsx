@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_TYPOGRAPHY } from './theme';
 import { ClayButton } from './ClayButton';
 import { ClayCard } from './ClayCard';
+import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 
 export interface EmptyStateProps {
   title: string;
@@ -44,17 +45,19 @@ export interface ErrorStateProps {
 }
 
 export const ClayErrorState: React.FC<ErrorStateProps> = ({
-  title = 'Something went wrong',
+  title,
   message,
   onRetry,
 }) => {
+  const { t } = useCustomerTranslation();
+  const resolvedTitle = title ?? t('stateErrorDefaultTitle');
   return (
     <ClayCard variant="inset" style={[styles.cardContainer, styles.errorContainer]}>
-      <Text style={styles.errorTitle}>{title}</Text>
+      <Text style={styles.errorTitle}>{resolvedTitle}</Text>
       <Text style={styles.errorMsg}>{message}</Text>
       {onRetry && (
         <ClayButton
-          title="Try Again"
+          title={t('stateTryAgainBtn')}
           onPress={onRetry}
           variant="secondary"
           size="md"
@@ -70,12 +73,14 @@ export interface LoadingStateProps {
 }
 
 export const ClayLoadingState: React.FC<LoadingStateProps> = ({
-  message = 'Loading data...',
+  message,
 }) => {
+  const { t } = useCustomerTranslation();
+  const resolvedMessage = message ?? t('stateLoadingDefault');
   return (
-    <View style={styles.loadingContainer}>
+    <View style={styles.loadingContainer} accessibilityLiveRegion="polite">
       <ActivityIndicator size="large" color={DFARM_COLORS.primaryOrange} />
-      <Text style={styles.loadingText}>{message}</Text>
+      <Text style={styles.loadingText}>{resolvedMessage}</Text>
     </View>
   );
 };
@@ -89,15 +94,17 @@ const styles = StyleSheet.create({
     marginVertical: 16,
   },
   errorContainer: {
-    backgroundColor: '#FFF8F8',
-    borderColor: '#FFCDD2',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderColor: DFARM_COLORS.errorBorder,
   },
   iconWrapper: {
     marginBottom: 14,
     width: 60,
     height: 60,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.peach,
+    backgroundColor: DFARM_COLORS.sageSoft,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.sage,
     alignItems: 'center',
     justifyContent: 'center',
   },

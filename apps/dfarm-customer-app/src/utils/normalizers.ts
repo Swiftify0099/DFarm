@@ -1,6 +1,8 @@
 import { MilkCollectionRecord } from '../types/collection';
 import { CustomerLedgerEntry } from '../types/ledger';
 import { BillStatement } from '../types/bills';
+import { formatLocalizedDate } from '../features/i18n/formatters';
+import { translateMessage, useCustomerLanguageStore } from '../features/i18n/useCustomerLanguage';
 
 export function normalizeMilkCollectionRecord(raw: any): MilkCollectionRecord {
   if (!raw) return raw;
@@ -134,12 +136,16 @@ export function normalizeLedgerEntry(raw: any): CustomerLedgerEntry {
     type = raw.type;
   }
 
+  const activeLocale = useCustomerLanguageStore.getState().locale;
   return {
     id: String(raw.id || ''),
     transactionDate: String(raw.transactionDate || raw.createdAt || new Date().toISOString()),
     type,
     description: String(
-      raw.description || (isCredit ? 'Milk Collection Credit' : 'Deduction / Payment')
+      raw.description ||
+        (isCredit
+          ? translateMessage('farmerLedgerMilkCreditItem', activeLocale)
+          : translateMessage('farmerLedgerDeductionPaymentDesc', activeLocale))
     ),
     creditAmount,
     debitAmount,
@@ -266,11 +272,7 @@ export function normalizeBillStatement(raw: any): BillStatement {
     disbursedDate:
       raw.disbursedDate ||
       (raw.paidAt
-        ? new Date(raw.paidAt).toLocaleDateString('en-IN', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-          })
+        ? formatLocalizedDate(raw.paidAt, useCustomerLanguageStore.getState().locale)
         : undefined),
     paymentMode: raw.paymentMode || 'Direct Bank Transfer',
     utrNumber: raw.utrNumber || raw.lastPaymentReference || undefined,

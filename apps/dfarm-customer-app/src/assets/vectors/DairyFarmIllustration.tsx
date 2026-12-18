@@ -34,9 +34,9 @@ export const DairyFarmIllustration: React.FC<DairyFarmIllustrationProps> = ({
       <Defs>
         {/* Sky Gradient */}
         <LinearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0%" stopColor="#FEECE0" />
-          <Stop offset="65%" stopColor="#FFF2EA" />
-          <Stop offset="100%" stopColor="#FDE4D2" />
+          <Stop offset="0%" stopColor="#EEF5E9" />
+          <Stop offset="65%" stopColor="#F7F5EB" />
+          <Stop offset="100%" stopColor="#DDE9DC" />
         </LinearGradient>
 
         {/* Soft Cloud Gradient */}
@@ -80,8 +80,8 @@ export const DairyFarmIllustration: React.FC<DairyFarmIllustrationProps> = ({
 
         {/* Farm Barn Roof */}
         <LinearGradient id="barnRoofGrad" x1="0" y1="0" x2="1" y2="1">
-          <Stop offset="0%" stopColor="#E65100" />
-          <Stop offset="100%" stopColor="#BF360C" />
+          <Stop offset="0%" stopColor="#245844" />
+          <Stop offset="100%" stopColor="#173F33" />
         </LinearGradient>
 
         {/* Milk Churn Metallic Gradient */}

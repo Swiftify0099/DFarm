@@ -95,7 +95,7 @@ export const NavProfileIcon: React.FC<VectorIconProps> = ({
 
 export const ShiftSunIcon: React.FC<VectorIconProps> = ({
   size = 20,
-  color = DFARM_COLORS.primaryOrange,
+  color = DFARM_COLORS.warning,
   ...props
 }) => {
   return (
@@ -108,7 +108,7 @@ export const ShiftSunIcon: React.FC<VectorIconProps> = ({
 
 export const ShiftMoonIcon: React.FC<VectorIconProps> = ({
   size = 20,
-  color = '#5C6BC0',
+  color = DFARM_COLORS.info,
   ...props
 }) => {
   return (
@@ -123,13 +123,13 @@ export const ShiftMoonIcon: React.FC<VectorIconProps> = ({
 
 export const ReceiptSealIcon: React.FC<VectorIconProps> = ({
   size = 32,
-  color = '#2E7D32',
+  color = DFARM_COLORS.success,
   ...props
 }) => {
   return (
     <Svg width={size} height={size} viewBox="0 0 32 32" fill="none" {...props}>
       <Circle cx="16" cy="16" r="14" stroke={color} strokeWidth="1.5" strokeDasharray="3 2" />
-      <Circle cx="16" cy="16" r="11" fill="#E8F5E9" stroke={color} strokeWidth="1" />
+      <Circle cx="16" cy="16" r="11" fill={DFARM_COLORS.successBg} stroke={color} strokeWidth="1" />
       <Path d="M11 16 L14.5 19.5 L21 13" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
     </Svg>
   );

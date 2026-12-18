@@ -150,6 +150,9 @@ export function evaluatePermissionSet(
       ) {
         merged.delete('rate_charts:manage');
       }
+      if (ov.permissionKey === 'dairy:manage_staff') {
+        merged.delete('MANAGE_STAFF');
+      }
       if (ov.permissionKey === 'MANAGE_RATE_CHART_PERMISSIONS') {
         merged.delete('MANAGE_RATE_CHART_PERMISSIONS');
       }
@@ -171,10 +174,9 @@ export function checkEffectivePermission(
     return true;
   }
 
-  const perms =
-    Array.isArray(effectivePermissions) && effectivePermissions.length > 0
-      ? effectivePermissions
-      : getCombinedRoleDefaults(normRole);
+  const perms = Array.isArray(effectivePermissions)
+    ? effectivePermissions
+    : getCombinedRoleDefaults(normRole);
 
   if (hasEffectivePermission(perms, requiredPermission)) {
     return true;

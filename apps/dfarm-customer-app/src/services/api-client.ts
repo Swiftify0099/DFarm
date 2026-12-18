@@ -72,14 +72,23 @@ const resolveDefaultBaseUrl = (): string => {
     envUrl = sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`;
   }
 
+  const appEnv = (process.env.EXPO_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  const isStaging = appEnv === 'staging';
+
   // 0. Explicit HTTPS remote URL: Always honor it across all platforms, emulators, and release builds
   if (envUrl && envUrl.startsWith('https://')) {
+    if (isStaging && /dfarm-backend\.onrender\.com/i.test(envUrl)) {
+      throw new Error('STAGING_ISOLATION_VIOLATION: Staging build must not target production backend URL.');
+    }
     return envUrl;
   }
 
   // 1. Web platform: use browser hostname or production HTTPS backend
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.protocol === 'https:') {
+      if (isStaging) {
+        throw new Error('STAGING_ISOLATION_VIOLATION: Staging web build requires explicit non-production EXPO_PUBLIC_API_URL.');
+      }
       // Explicit HTTPS overrides already returned in step 0; never downgrade HTTPS web origins to HTTP env URLs
       return 'https://dfarm-backend.onrender.com/api/v1';
     }
@@ -133,8 +142,11 @@ const resolveDefaultBaseUrl = (): string => {
     return `http://${metroHost}:4000/api/v1`;
   }
 
-  // 6. Default fallback: in production, always point to live production backend
+  // 6. Default fallback: in production, always point to live production backend (never silently in staging)
   if (!isDev) {
+    if (isStaging) {
+      throw new Error('STAGING_ISOLATION_VIOLATION: Staging build requires explicit staging EXPO_PUBLIC_API_URL.');
+    }
     return 'https://dfarm-backend.onrender.com/api/v1';
   }
   return 'http://localhost:4000/api/v1';
@@ -481,6 +493,13 @@ const PUBLIC_CUSTOMER_AUTH_ENDPOINTS = new Set([
   '/auth/logout',
   '/auth/otp/send',
   '/auth/otp/verify',
+  '/auth/unified/otp/request',
+  '/auth/unified/otp/verify',
+  '/auth/unified/devices/recovery/otp/request',
+  '/auth/unified/devices/recovery/complete',
+  '/staff/invitations/validate',
+  '/staff/invitations/otp/request',
+  '/staff/invitations/activate',
 ]);
 
 type AuthExpiredListener = () => void;
@@ -646,7 +665,11 @@ class ApiClientService {
         const requestUrl = String(originalRequest?.url || '').split('?')[0];
         const isPublicAuthRequest = PUBLIC_CUSTOMER_AUTH_ENDPOINTS.has(requestUrl);
 
-        if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isPublicAuthRequest) {
+        const errBackendCode = error.response?.data?.error?.code || error.response?.data?.code;
+        if (error.response?.status === 401 && errBackendCode === 'MOBILE_DEVICE_REVOKED') {
+          await secureStorage.clearSession();
+          notifyCustomerAuthExpired();
+        } else if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isPublicAuthRequest) {
           originalRequest._retry = true;
           const refreshResult = await this.refreshAccessTokenOnce();
 

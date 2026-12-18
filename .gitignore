@@ -15,6 +15,10 @@
 *.p12
 *.jks
 *.keystore
+*.jks
+*.pepk
+signing.properties
+apps/dfarm-customer-app/android/signing.properties
 id_rsa
 secrets/
 credentials/

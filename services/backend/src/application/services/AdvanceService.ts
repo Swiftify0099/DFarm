@@ -220,10 +220,21 @@ export class AdvanceService {
 
     if (targetCenterId && !DAIRY_WIDE_ROLES.has(effectiveRole)) {
       const ucaRes = await tx.query(
-        `SELECT center_id FROM user_center_assignments WHERE user_id = $1;`,
-        [actor.userId]
+        `SELECT uca.center_id
+         FROM user_center_assignments uca
+         JOIN dairy_centers dc ON dc.id = uca.center_id
+         WHERE uca.user_id = $1
+           AND dc.organization_id = $2
+           AND UPPER(COALESCE(dc.status, '')) = 'ACTIVE';`,
+        [actor.userId, organizationId]
       );
-      if (ucaRes.rows.length > 0 && !ucaRes.rows.some((r: any) => r.center_id === targetCenterId)) {
+      const assignedIds = ucaRes.rows.map((r: any) => String(r.center_id));
+      if (userRes.rows.length > 0 && !assignedIds.includes(targetCenterId)) {
+        throw new ForbiddenError(
+          `Center-scoped role ${effectiveRole} lacks an active assignment for center ${targetCenterId}.`
+        );
+      }
+      if (assignedIds.length > 0 && !assignedIds.includes(targetCenterId)) {
         throw new ForbiddenError(`Cross-center advance ${actionLabel} blocked by center assignment.`);
       }
     }
@@ -826,23 +837,48 @@ export class AdvanceService {
         adv.center_id
       );
 
-      // Idempotent replay if already disbursed with same transaction
+      const existingTxn = await tx.query(
+        `SELECT id, idempotency_key, reference_entity, reference_id
+         FROM ledger_transactions
+         WHERE idempotency_key = $1 AND organization_id = $2
+         LIMIT 1;`,
+        [idempotencyKey, organizationId]
+      );
+      if (existingTxn.rows.length > 0) {
+        if (
+          existingTxn.rows[0].reference_entity !== 'CUSTOMER_ADVANCE' ||
+          existingTxn.rows[0].reference_id !== advanceId
+        ) {
+          throw new ConflictError(
+            'Idempotency key is already bound to a different advance or transaction.',
+            'IDEMPOTENCY_CONFLICT'
+          );
+        }
+        return { replay: true };
+      }
+
+      // Idempotent replay if already disbursed under compatible key
       if ((adv.status === 'ACTIVE' || adv.status === 'FULLY_RECOVERED') && adv.ledger_transaction_id) {
+        if (input.idempotencyKey?.trim()) {
+          const origTxnRes = await tx.query(
+            `SELECT idempotency_key FROM ledger_transactions WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+            [adv.ledger_transaction_id, organizationId]
+          );
+          if (
+            origTxnRes.rows.length > 0 &&
+            origTxnRes.rows[0].idempotency_key &&
+            origTxnRes.rows[0].idempotency_key !== idempotencyKey
+          ) {
+            throw new ConflictError(
+              'Advance was already disbursed under a different idempotency key.',
+              'IDEMPOTENCY_CONFLICT'
+            );
+          }
+        }
         return { replay: true };
       }
       if (adv.status !== 'APPROVED') {
         throw new BadRequestError(`Only APPROVED advances can be disbursed (current: ${adv.status}).`);
-      }
-
-      const existingTxn = await tx.query(
-        `SELECT id, reference_id FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2 LIMIT 1;`,
-        [idempotencyKey, organizationId]
-      );
-      if (existingTxn.rows.length > 0) {
-        if (existingTxn.rows[0].reference_id !== advanceId) {
-          throw new ConflictError('Idempotency key is already bound to a different advance.', 'IDEMPOTENCY_CONFLICT');
-        }
-        return { replay: true };
       }
 
       await this.resolveCustomerInTenant(tx, organizationId, adv.customer_id);
@@ -1053,15 +1089,22 @@ export class AdvanceService {
       `SELECT * FROM customer_advance_recoveries WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`,
       [organizationId, input.idempotencyKey]
     );
+    const recoverAmount = roundHalfUp(Number(input.amount), 2);
     if (existingRec.rows.length > 0) {
-      if (existingRec.rows[0].advance_id !== advanceId) {
+      const prev = existingRec.rows[0];
+      if (
+        prev.advance_id !== advanceId ||
+        roundHalfUp(Number(prev.amount), 2) !== recoverAmount ||
+        prev.recovery_mode !== input.recoveryMode ||
+        (prev.reference_bill_id || null) !== (input.referenceBillId || null)
+      ) {
         throw new ConflictError(
-          'Idempotency key is already bound to a recovery on another advance.',
+          'Idempotency key is already bound to a different advance or mismatched recovery payload.',
           'IDEMPOTENCY_CONFLICT'
         );
       }
       return {
-        recovery: mapRecoveryRow(existingRec.rows[0]),
+        recovery: mapRecoveryRow(prev),
         advance: mapAdvanceRow(adv),
         isReplay: true,
       };
@@ -1088,7 +1131,6 @@ export class AdvanceService {
     }
 
     const outstanding = roundHalfUp(Number(adv.outstanding_amount || 0), 2);
-    const recoverAmount = roundHalfUp(Number(input.amount), 2);
     if (recoverAmount <= 0) {
       throw new BadRequestError('Recovery amount must be strictly positive.');
     }

@@ -47,11 +47,118 @@ export interface AlignmentQuality {
   reason?: string;
 }
 
+export type FaceSelectionMode = 'STRICT_SINGLE_TARGET' | 'NEAREST_FOREGROUND_ONLY';
+
+export interface NearestFaceEvaluation {
+  status:
+    | 'SINGLE_TARGET_OK'
+    | 'NEAREST_FOREGROUND_SELECTED'
+    | 'NO_FACE_DETECTED'
+    | 'MULTIPLE_FACES_DETECTED'
+    | 'BACKGROUND_OR_DISTANT_FACE_REJECTED';
+  selectedFace: DetectedFace | null;
+  rankedByArea: DetectedFace[];
+  backgroundFacesIgnored: number;
+  nearestFaceAreaPx: number;
+  nearestFaceWidthPx: number;
+  reason?: string;
+}
+
+export function evaluateNearestAndSingleFacePolicy(
+  faces: DetectedFace[],
+  options: {
+    selectionMode?: FaceSelectionMode;
+    minForegroundWidthPx?: number;
+    maxBackgroundAreaRatio?: number;
+    minDominantWidthPx?: number;
+  } = {}
+): NearestFaceEvaluation {
+  if (!faces || faces.length === 0) {
+    return {
+      status: 'NO_FACE_DETECTED',
+      selectedFace: null,
+      rankedByArea: [],
+      backgroundFacesIgnored: 0,
+      nearestFaceAreaPx: 0,
+      nearestFaceWidthPx: 0,
+      reason: 'No face detected in camera frame.',
+    };
+  }
+
+  const rankedByArea = [...faces].sort((a, b) => {
+    const areaA = a.boundingBox.width * a.boundingBox.height;
+    const areaB = b.boundingBox.width * b.boundingBox.height;
+    if (areaB !== areaA) return areaB - areaA;
+    return b.confidence - a.confidence;
+  });
+
+  const nearest = rankedByArea[0]!;
+  const nearestFaceAreaPx = Math.round(nearest.boundingBox.width * nearest.boundingBox.height);
+  const nearestFaceWidthPx = Math.round(nearest.boundingBox.width);
+  const minWidth = options.minForegroundWidthPx ?? 48;
+
+  if (nearest.boundingBox.width < minWidth) {
+    return {
+      status: 'BACKGROUND_OR_DISTANT_FACE_REJECTED',
+      selectedFace: null,
+      rankedByArea,
+      backgroundFacesIgnored: faces.length,
+      nearestFaceAreaPx,
+      nearestFaceWidthPx,
+      reason: `Nearest detected face (${nearestFaceWidthPx}px wide) is too small/distant (background face rejected; move closer to kiosk camera).`,
+    };
+  }
+
+  if (rankedByArea.length === 1) {
+    return {
+      status: 'SINGLE_TARGET_OK',
+      selectedFace: nearest,
+      rankedByArea,
+      backgroundFacesIgnored: 0,
+      nearestFaceAreaPx,
+      nearestFaceWidthPx,
+    };
+  }
+
+  const selectionMode = options.selectionMode ?? 'STRICT_SINGLE_TARGET';
+  if (selectionMode === 'NEAREST_FOREGROUND_ONLY') {
+    const maxBgRatio = options.maxBackgroundAreaRatio ?? 0.2;
+    const minDominantWidth = options.minDominantWidthPx ?? 72;
+    const competingForegroundFaces = rankedByArea.slice(1).filter((candidate) => {
+      const candidateArea = candidate.boundingBox.width * candidate.boundingBox.height;
+      return candidateArea > nearestFaceAreaPx * maxBgRatio;
+    });
+
+    if (nearest.boundingBox.width >= minDominantWidth && competingForegroundFaces.length === 0) {
+      return {
+        status: 'NEAREST_FOREGROUND_SELECTED',
+        selectedFace: nearest,
+        rankedByArea,
+        backgroundFacesIgnored: rankedByArea.length - 1,
+        nearestFaceAreaPx,
+        nearestFaceWidthPx,
+        reason: `Selected nearest foreground face (${nearestFaceWidthPx}px) and ignored ${rankedByArea.length - 1} distant background face(s).`,
+      };
+    }
+  }
+
+  return {
+    status: 'MULTIPLE_FACES_DETECTED',
+    selectedFace: null,
+    rankedByArea,
+    backgroundFacesIgnored: 0,
+    nearestFaceAreaPx,
+    nearestFaceWidthPx,
+    reason: `Multiple faces (${rankedByArea.length}) detected in foreground. Ask others to step back or use RFID/manual supervisor fallback.`,
+  };
+}
+
 export interface BiometricDetectionResult {
   faces: DetectedFace[];
   faceCount: number;
   topFace?: DetectedFace;
   alignment?: AlignmentQuality;
+  selectionEvaluation?: NearestFaceEvaluation;
   embedding?: number[];
   latencyMs: number;
   modelVersion: string;
@@ -640,37 +747,47 @@ export class BiometricInferenceService {
   }
 
   /**
-   * End-to-end detection, alignment verification, and 128-D embedding extraction
-   * using single-pass Jimp image decoding.
+   * End-to-end detection, nearest/single-target face selection, alignment verification,
+   * and 128-D embedding extraction using single-pass Jimp image decoding.
    */
-  async processImage(buffer: Buffer): Promise<BiometricDetectionResult> {
+  async processImage(
+    buffer: Buffer,
+    options: { selectionMode?: FaceSelectionMode } = {}
+  ): Promise<BiometricDetectionResult> {
     const startTime = Date.now();
     await this.ensureReady('Biometric ONNX face detection models are unavailable.');
     const img = await this.decodeAndNormalizeImage(buffer);
-    const faces = await this.detectFacesFromImage(img);
+    const detectedFaces = await this.detectFacesFromImage(img);
+    const selectionEvaluation = evaluateNearestAndSingleFacePolicy(detectedFaces, {
+      selectionMode: options.selectionMode ?? 'STRICT_SINGLE_TARGET',
+    });
 
-    if (faces.length === 0) {
+    if (!selectionEvaluation.selectedFace) {
       return {
-        faces: [],
-        faceCount: 0,
+        faces: selectionEvaluation.rankedByArea,
+        faceCount: detectedFaces.length,
+        topFace: selectionEvaluation.rankedByArea[0],
+        selectionEvaluation,
         latencyMs: Date.now() - startTime,
         modelVersion: 'YuNet-2023mar + SFace-2021dec-INT8',
       };
     }
 
-    const topFace = faces[0]!;
+    const topFace = selectionEvaluation.selectedFace;
     const alignment = checkAlignmentQuality(topFace.landmarks);
 
     let embedding: number[] | undefined;
-    if (alignment.isAligned && faces.length === 1) {
+    if (alignment.isAligned) {
       embedding = await this.extractEmbedding(buffer, topFace, img);
     }
 
     return {
-      faces,
-      faceCount: faces.length,
+      faces: selectionEvaluation.rankedByArea,
+      faceCount:
+        selectionEvaluation.status === 'NEAREST_FOREGROUND_SELECTED' ? 1 : detectedFaces.length,
       topFace,
       alignment,
+      selectionEvaluation,
       embedding,
       latencyMs: Date.now() - startTime,
       modelVersion: 'YuNet-2023mar + SFace-2021dec-INT8',

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
+import { resolveWebStaffDataScope } from '@/utils/permissions'
 import { useNavigate } from 'react-router-dom'
 import { useDairyAdminRealtimeEvents } from '@/hooks/useDairyAdminRealtimeEvents'
 import {
@@ -48,7 +49,8 @@ import type {
 
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate()
-  const { user, timezone, serverBusinessDate } = useAuth()
+  const { user, timezone, serverBusinessDate, isOnline = true, dataScope, hasPermission } = useAuth()
+  const scope = useMemo(() => dataScope ?? resolveWebStaffDataScope(user), [dataScope, user])
 
   const [selectedCenterId, setSelectedCenterId] = useState<string>('ALL')
   const [dateMode, setDateMode] = useState<'SINGLE' | 'RANGE'>('SINGLE')
@@ -61,9 +63,53 @@ export const Dashboard: React.FC = () => {
   const [participationTab, setParticipationTab] = useState<'ALL' | 'DELIVERED' | 'NOT_DELIVERED'>('ALL')
   const [showParticipationTable, setShowParticipationTable] = useState<boolean>(false)
 
+  const effectiveCenterId = useMemo(() => {
+    if (scope.isOrganizationWide) return selectedCenterId
+    if (selectedCenterId !== 'ALL' && scope.assignedCenterIds.includes(selectedCenterId)) {
+      return selectedCenterId
+    }
+    return scope.effectiveCenterId || scope.assignedCenterIds[0] || ''
+  }, [scope.assignedCenterIds, scope.effectiveCenterId, scope.isOrganizationWide, selectedCenterId])
+
+  const canReadMetrics =
+    Boolean(user?.dairyId) &&
+    isOnline !== false &&
+    (scope.isOrganizationWide || scope.assignedCenterIds.length > 0) &&
+    (hasPermission('VIEW_DASHBOARD' as any) ||
+      hasPermission('collections:read' as any) ||
+      hasPermission('collections:view_all' as any) ||
+      hasPermission('collections:view_session' as any) ||
+      hasPermission('reports:dairy_read' as any) ||
+      hasPermission('VIEW_REPORTS' as any))
+
+  const canReadCenters =
+    Boolean(user?.dairyId) &&
+    isOnline !== false &&
+    (hasPermission('dairy:read_staff' as any) ||
+      hasPermission('dairy:manage_staff' as any) ||
+      hasPermission('MANAGE_RATE_CHART_PERMISSIONS' as any) ||
+      hasPermission('sessions:open' as any) ||
+      hasPermission('collections:view_all' as any))
+
+  const canReadSummary =
+    Boolean(user?.dairyId) &&
+    isOnline !== false &&
+    (hasPermission('reports:dairy_read' as any) ||
+      hasPermission('dairy:read_staff' as any) ||
+      hasPermission('collections:view_all' as any) ||
+      hasPermission('billing:read' as any))
+
+  const canReadTrends =
+    Boolean(user?.dairyId) &&
+    isOnline !== false &&
+    (hasPermission('reports:dairy_read' as any) ||
+      hasPermission('reports:read' as any) ||
+      hasPermission('collections:view_all' as any) ||
+      hasPermission('billing:read' as any))
+
   const filterParams = useMemo(
     () => ({
-      centerId: selectedCenterId,
+      centerId: effectiveCenterId || 'ALL',
       businessDate: dateMode === 'SINGLE' ? selectedDate : undefined,
       fromDate: dateMode === 'RANGE' ? fromDate : undefined,
       toDate: dateMode === 'RANGE' ? toDate : undefined,
@@ -71,7 +117,7 @@ export const Dashboard: React.FC = () => {
       milkCategory: selectedMilkCategory,
       transactionStatus: selectedStatus,
     }),
-    [selectedCenterId, dateMode, selectedDate, fromDate, toDate, selectedShift, selectedMilkCategory, selectedStatus]
+    [effectiveCenterId, dateMode, selectedDate, fromDate, toDate, selectedShift, selectedMilkCategory, selectedStatus]
   )
 
   // Realtime SSE event subscription with automatic cache invalidation
@@ -79,15 +125,15 @@ export const Dashboard: React.FC = () => {
     connectionState,
     isLive,
   } = useDairyAdminRealtimeEvents({
-    centerId: selectedCenterId,
-    enabled: Boolean(user?.dairyId),
+    centerId: effectiveCenterId || 'ALL',
+    enabled: Boolean(user?.dairyId) && isOnline !== false,
   })
 
   // Centers list for filtering
   const { data: centers = [] } = useQuery({
     queryKey: ['dairyCenters', user?.dairyId],
     queryFn: () => api.staff.getCenters(),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadCenters,
     staleTime: 60000,
   })
 
@@ -101,7 +147,7 @@ export const Dashboard: React.FC = () => {
   } = useQuery({
     queryKey: ['dairyAdminMetrics', user?.dairyId, filterParams],
     queryFn: () => api.dairyAdmin.getMetrics(filterParams),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadMetrics,
     staleTime: 15000,
     refetchInterval: (query) => {
       if (isLive) return false
@@ -119,7 +165,7 @@ export const Dashboard: React.FC = () => {
   } = useQuery({
     queryKey: ['dairyAdminCentersMetrics', user?.dairyId, filterParams],
     queryFn: () => api.dairyAdmin.getCentersMetrics(filterParams),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadMetrics,
     staleTime: 15000,
     refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
@@ -135,7 +181,7 @@ export const Dashboard: React.FC = () => {
         ...filterParams,
         limit: 25,
       }),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadMetrics,
     staleTime: 15000,
     refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
@@ -145,14 +191,14 @@ export const Dashboard: React.FC = () => {
     data: sessions = [],
     isLoading: isSessionsLoading,
   } = useQuery({
-    queryKey: ['dairyAdminSessions', user?.dairyId, selectedCenterId, selectedDate, selectedShift],
+    queryKey: ['dairyAdminSessions', user?.dairyId, effectiveCenterId, selectedDate, selectedShift],
     queryFn: () =>
       api.dairyAdmin.getSessions({
-        centerId: selectedCenterId,
+        centerId: effectiveCenterId || 'ALL',
         businessDate: selectedDate,
         shift: selectedShift,
       }),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadMetrics,
     staleTime: 15000,
     refetchInterval: isLive || isRateLimited429 ? false : 30000,
   })
@@ -165,7 +211,7 @@ export const Dashboard: React.FC = () => {
         ...filterParams,
         includeCustomers: showParticipationTable,
       }),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadMetrics,
     staleTime: 30000,
     refetchInterval: isLive || isRateLimited429 ? false : 60000,
   })
@@ -174,33 +220,44 @@ export const Dashboard: React.FC = () => {
   const { data: generalSummary } = useQuery({
     queryKey: ['dashboardSummary', user?.dairyId],
     queryFn: () => api.dashboard.getSummary(),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadSummary,
     staleTime: 30000,
     refetchInterval: isRateLimited429 ? false : 60000,
   })
 
   // 6. Date-wise Milk Collection Trends Graph Data
   const { data: collectionTrendsRes } = useQuery({
-    queryKey: ['dairyCollectionTrends', user?.dairyId, selectedCenterId, dateMode, fromDate, toDate],
+    queryKey: ['dairyCollectionTrends', user?.dairyId, effectiveCenterId, dateMode, fromDate, toDate],
     queryFn: () =>
       api.reports.getCollectionTrends({
         days: 14,
         ...(dateMode === 'RANGE' ? { fromDate, toDate } : {}),
-        centerId: selectedCenterId,
+        centerId: effectiveCenterId || 'ALL',
       }),
-    enabled: Boolean(user?.dairyId),
+    enabled: canReadTrends,
     staleTime: 30000,
     refetchInterval: isLive || isRateLimited429 ? false : 60000,
   })
   const collectionTrends = collectionTrendsRes?.data || []
 
-  const centerOptions = useMemo(
-    () => [
+  const authorizedCenters = useMemo(() => {
+    if (scope.isOrganizationWide) return centers
+    if (scope.assignedCenterIds.length === 0) return []
+    return centers.filter((c) => scope.assignedCenterIds.includes(c.id))
+  }, [centers, scope.assignedCenterIds, scope.isOrganizationWide])
+
+  const centerOptions = useMemo(() => {
+    if (!scope.isOrganizationWide) {
+      if (authorizedCenters.length > 0) {
+        return authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
+      }
+      return effectiveCenterId ? [{ label: user?.centerName || `Assigned Center`, value: effectiveCenterId }] : []
+    }
+    return [
       { label: 'All Centers (Organization Wide)', value: 'ALL' },
       ...centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id })),
-    ],
-    [centers]
-  )
+    ]
+  }, [authorizedCenters, centers, effectiveCenterId, scope.isOrganizationWide, user?.centerName])
 
   const handleRefresh = useCallback(() => {
     refetchMetrics()
@@ -491,7 +548,8 @@ export const Dashboard: React.FC = () => {
           <div className="w-full sm:w-56">
             <ClaySelect
               options={centerOptions}
-              value={selectedCenterId}
+              value={effectiveCenterId}
+              disabled={!scope.isOrganizationWide && centerOptions.length <= 1}
               onChange={(e) => setSelectedCenterId(e.target.value)}
             />
           </div>
@@ -570,10 +628,10 @@ export const Dashboard: React.FC = () => {
             <option value="ALL">All Non-Reversed</option>
           </select>
 
-          {(selectedCenterId !== 'ALL' || selectedShift !== 'ALL' || selectedMilkCategory !== 'ALL' || selectedStatus !== 'COMPLETED' || dateMode === 'RANGE') && (
+          {((scope.isOrganizationWide && selectedCenterId !== 'ALL') || selectedShift !== 'ALL' || selectedMilkCategory !== 'ALL' || selectedStatus !== 'COMPLETED' || dateMode === 'RANGE') && (
             <button
               onClick={() => {
-                setSelectedCenterId('ALL')
+                setSelectedCenterId(scope.isOrganizationWide ? 'ALL' : (scope.effectiveCenterId || ''))
                 setDateMode('SINGLE')
                 setSelectedShift('ALL')
                 setSelectedMilkCategory('ALL')
@@ -860,7 +918,7 @@ export const Dashboard: React.FC = () => {
             <h2 className="text-base font-bold text-[#211B18]">Date-Wise Milk Collection Trends</h2>
           </div>
           <span className="text-[11px] text-[#817A75] font-medium">
-            Cow vs Buffalo Intake (Liters / KG)
+            Cow vs Buffalo Intake (Liters)
           </span>
         </div>
 

@@ -43,6 +43,29 @@ function tryNormalizeRfid(raw: string): string | null {
   }
 }
 
+function resolveActorCenterRestriction(req: Request): {
+  isCenterRestricted: boolean;
+  allowedCenterIds: string[];
+} {
+  const role = String(req.user?.role || '').trim().toUpperCase();
+  const explicitIds = Array.isArray(req.user?.centerIds)
+    ? req.user!.centerIds.map((c) => String(c || '').trim()).filter(Boolean)
+    : [];
+  const tokenCenter = typeof req.user?.centerId === 'string' ? req.user.centerId.trim() : '';
+  const merged = Array.from(new Set([...(tokenCenter ? [tokenCenter] : []), ...explicitIds]));
+
+  if (role === 'SUPER_ADMIN' || role === 'PRIMARY_DAIRY_ADMIN' || role === 'DAIRY_OWNER') {
+    return { isCenterRestricted: false, allowedCenterIds: [] };
+  }
+  if (role === 'DAIRY_ADMIN' && merged.length === 0) {
+    return { isCenterRestricted: false, allowedCenterIds: [] };
+  }
+  return {
+    isCenterRestricted: merged.length > 0,
+    allowedCenterIds: merged,
+  };
+}
+
 async function resolveValidTenantActorId(
   client: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
   organizationId: string,
@@ -464,16 +487,17 @@ router.post(
       }
       const prior = priorRes.rows[0];
 
+      const isReactivate = targetStatus === 'ACTIVE';
       const upd = await client.query(
         `UPDATE rfid_cards
          SET status = $1,
-             revoked_by = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE $2 END,
-             revoked_at = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE NOW() END,
-             revocation_reason = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE $3 END,
+             revoked_by = CASE WHEN $6 THEN NULL ELSE $2 END,
+             revoked_at = CASE WHEN $6 THEN NULL ELSE NOW() END,
+             revocation_reason = CASE WHEN $6 THEN NULL ELSE $3 END,
              updated_at = NOW()
          WHERE id = $4 AND organization_id = $5
          RETURNING *;`,
-        [targetStatus, actorId, reason, cardId, organizationId]
+        [targetStatus, actorId, reason, cardId, organizationId, isReactivate]
       );
 
       await client.query(
@@ -573,6 +597,20 @@ router.post(
       const customer = await customerRepo.findById(customerId, organizationId);
       if (!customer || customer.organizationId !== organizationId) {
         res.status(404).json({ success: false, error: 'Customer not found or belongs to another dairy' });
+        return;
+      }
+
+      const actorCenterScope = resolveActorCenterRestriction(req);
+      if (
+        actorCenterScope.isCenterRestricted &&
+        customer.centerId &&
+        !actorCenterScope.allowedCenterIds.includes(customer.centerId)
+      ) {
+        res.status(403).json({
+          success: false,
+          code: 'RFID_CENTER_MISMATCH',
+          error: 'Cross-center RFID card assignment blocked: farmer belongs to another collection center.',
+        });
         return;
       }
 
@@ -917,7 +955,23 @@ const handleRfidLookup = async (req: Request, res: Response, next: NextFunction)
     const client = await getStrictRfidTenantDb(organizationId, res);
     if (!client) return;
 
-    const requestedCenterId = (req.query['centerId'] as string) || req.user?.centerId || undefined;
+    const queryCenterId = typeof req.query['centerId'] === 'string' ? req.query['centerId'].trim() : '';
+    const actorCenterScope = resolveActorCenterRestriction(req);
+    if (
+      actorCenterScope.isCenterRestricted &&
+      queryCenterId &&
+      !actorCenterScope.allowedCenterIds.includes(queryCenterId)
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'RFID_CENTER_MISMATCH',
+        reason: 'CENTER_MISMATCH',
+        error: 'Requested collection center is outside staff center assignments.',
+      });
+      return;
+    }
+
+    const requestedCenterId = queryCenterId || req.user?.centerId || undefined;
 
     const cardRes = await client.query(
       `SELECT rc.id, rc.card_uid, rc.status, COALESCE(rc.card_purpose, 'FARMER_MILK_INTAKE') AS card_purpose,
@@ -1067,12 +1121,17 @@ const handleRfidLookup = async (req: Request, res: Response, next: NextFunction)
       });
       return;
     }
-    if (requestedCenterId && c.primary_center_id !== requestedCenterId) {
+    if (
+      (requestedCenterId && c.primary_center_id !== requestedCenterId) ||
+      (actorCenterScope.isCenterRestricted &&
+        c.primary_center_id &&
+        !actorCenterScope.allowedCenterIds.includes(c.primary_center_id))
+    ) {
       res.status(403).json({
         success: false,
         code: 'RFID_CENTER_MISMATCH',
         reason: 'CENTER_MISMATCH',
-        error: `Farmer ${c.full_name} (${c.farmer_code}) belongs to another collection center.`,
+        error: `Farmer record is outside your assigned collection center.`,
       });
       return;
     }

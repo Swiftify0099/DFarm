@@ -37,15 +37,24 @@ export const getApiBaseUrl = (): string => {
     (import.meta as any).env?.VITE_API_URL ||
     ''
   ).trim()
+  const isStaging = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
 
   if (envUrl) {
     const sanitized = envUrl.replace(/\/+$/, '')
-    return sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    const resolved = sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    if (isStaging && /dfarm-backend\.onrender\.com/i.test(resolved)) {
+      throw new Error('STAGING_ISOLATION_VIOLATION: Staging build must not target production backend URL.')
+    }
+    return resolved
   }
 
   // Local development fallback to default port 4000
   if (import.meta.env.DEV) {
     return 'http://localhost:4000/api/v1'
+  }
+
+  if (isStaging) {
+    throw new Error('STAGING_ISOLATION_VIOLATION: Staging build requires explicit staging VITE_API_BASE_URL.')
   }
 
   // In production, fallback to production backend instead of relative URL on frontend host
@@ -57,9 +66,71 @@ const getApiRoot = getApiBaseUrl
 const SUPER_ADMIN_SESSION_KEY = 'dfarm_super_admin_session'
 export const SUPER_ADMIN_AUTH_EXPIRED_EVENT = 'dfarm:super-admin-auth-expired'
 
-function clearSuperAdminSessionStorage(): void {
+let memorySuperAdminSession: SuperAdminSession | null = null
+
+function readStoredSuperAdminSession(): SuperAdminSession | null {
+  if (memorySuperAdminSession?.token) {
+    return memorySuperAdminSession
+  }
   try {
-    localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+    if (typeof sessionStorage !== 'undefined') {
+      const fromSession = sessionStorage.getItem(SUPER_ADMIN_SESSION_KEY)
+      if (fromSession) {
+        const parsed = JSON.parse(fromSession) as SuperAdminSession
+        if (parsed?.token) {
+          memorySuperAdminSession = parsed
+          return parsed
+        }
+      }
+    }
+  } catch {}
+  // One-time safe migration/scrub if a legacy session or test harness seeded localStorage
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const legacy = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
+      if (legacy) {
+        localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+        const parsed = JSON.parse(legacy) as SuperAdminSession
+        if (parsed?.token) {
+          memorySuperAdminSession = parsed
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(parsed))
+            }
+          } catch {}
+          return parsed
+        }
+      }
+    }
+  } catch {}
+  return null
+}
+
+function writeStoredSuperAdminSession(session: SuperAdminSession): void {
+  memorySuperAdminSession = session
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(session))
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+    }
+  } catch {}
+}
+
+function clearSuperAdminSessionStorage(): void {
+  memorySuperAdminSession = null
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+    }
+  } catch {}
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SUPER_ADMIN_SESSION_KEY)
+    }
   } catch {}
 }
 
@@ -73,15 +144,10 @@ function notifySuperAdminAuthExpired(): void {
 // Authenticated headers helper
 const getAuthHeaders = (): Record<string, string> => {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  try {
-    const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-    if (stored) {
-      const session = JSON.parse(stored)
-      if (session?.token) {
-        headers['Authorization'] = `Bearer ${session.token}`
-      }
-    }
-  } catch {}
+  const session = readStoredSuperAdminSession()
+  if (session?.token) {
+    headers['Authorization'] = `Bearer ${session.token}`
+  }
   return headers
 }
 
@@ -144,13 +210,7 @@ export async function refreshSuperAdminAccessToken(): Promise<{ token: string | 
   if (inFlightSuperAdminRefresh) return inFlightSuperAdminRefresh
 
   inFlightSuperAdminRefresh = (async () => {
-    let session: SuperAdminSession | null = null
-    try {
-      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-      session = stored ? (JSON.parse(stored) as SuperAdminSession) : null
-    } catch {
-      session = null
-    }
+    const session = readStoredSuperAdminSession()
 
     if (!session?.refreshToken) {
       return { token: null, rejected: true }
@@ -188,9 +248,7 @@ export async function refreshSuperAdminAccessToken(): Promise<{ token: string | 
         refreshToken: data?.refreshToken || session.refreshToken,
         expiresAt: nextExpiresAt,
       }
-      try {
-        localStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(updated))
-      } catch {}
+      writeStoredSuperAdminSession(updated)
       return { token: nextToken, rejected: false }
     } catch {
       return { token: null, rejected: false }
@@ -317,17 +375,14 @@ export const apiClient = {
         new Date(Date.now() + (typeof data.expiresIn === 'number' ? data.expiresIn : 24 * 3600) * 1000).toISOString(),
     }
 
-    try {
-      localStorage.setItem(SUPER_ADMIN_SESSION_KEY, JSON.stringify(session))
-    } catch {}
+    writeStoredSuperAdminSession(session)
     return session
   },
 
   async getActiveSession(): Promise<SuperAdminSession | null> {
     try {
-      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-      if (!stored) return null
-      const session = JSON.parse(stored) as SuperAdminSession
+      const session = readStoredSuperAdminSession()
+      if (!session) return null
       if (!session?.token || !session?.expiresAt || new Date(session.expiresAt) <= new Date()) {
         clearSuperAdminSessionStorage()
         return null
@@ -342,9 +397,7 @@ export const apiClient = {
           clearSuperAdminSessionStorage()
           return null
         }
-        const refreshedStored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-        if (!refreshedStored) return null
-        return JSON.parse(refreshedStored) as SuperAdminSession
+        return readStoredSuperAdminSession()
       } catch {
         // Network timeout or transient error: preserve unexpired local session
         return session
@@ -355,11 +408,7 @@ export const apiClient = {
 
   async logout(): Promise<void> {
     const authHeaders = getAuthHeaders()
-    let refreshToken: string | undefined
-    try {
-      const stored = localStorage.getItem(SUPER_ADMIN_SESSION_KEY)
-      refreshToken = stored ? (JSON.parse(stored) as SuperAdminSession)?.refreshToken : undefined
-    } catch {}
+    const refreshToken = readStoredSuperAdminSession()?.refreshToken
     clearSuperAdminSessionStorage()
     if (authHeaders['Authorization'] || refreshToken) {
       try {
@@ -883,6 +932,85 @@ export const apiClient = {
     if (!body?.success || !body.data) {
       throw new Error(body?.error || 'Backend did not confirm support session revocation')
     }
+    return body.data
+  },
+
+  // ============================================================================
+  // 9b. Platform Support Ticket Queue (Strictly Escalated Tickets Only)
+  // ============================================================================
+  async listEscalatedSupportTickets(params?: {
+    dairyId?: string
+    priority?: string
+    platformQueueStatus?: string
+  }) {
+    const q = new URLSearchParams()
+    if (params?.dairyId) q.set('dairyId', params.dairyId)
+    if (params?.priority && params.priority !== 'ALL') q.set('priority', params.priority)
+    if (params?.platformQueueStatus && params.platformQueueStatus !== 'ALL') {
+      q.set('platformQueueStatus', params.platformQueueStatus)
+    }
+    const qStr = q.toString() ? `?${q.toString()}` : ''
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets${qStr}`,
+      { headers: getAuthHeaders() },
+      'Failed to fetch platform escalated support tickets'
+    )
+    return Array.isArray(body?.data) ? body.data : []
+  },
+
+  async getEscalatedSupportTicketDetail(organizationId: string, ticketId: string) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}`,
+      { headers: getAuthHeaders() },
+      'Failed to load platform support ticket detail'
+    )
+    return body.data
+  },
+
+  async replyEscalatedSupportTicket(
+    organizationId: string,
+    ticketId: string,
+    payload: { message: string; shareWithDairyOnly?: boolean; requestAdditionalInfo?: boolean }
+  ) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/reply`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to post platform support reply'
+    )
+    return body.data
+  },
+
+  async escalatePlatformTicketTeam(
+    organizationId: string,
+    ticketId: string,
+    payload: { platformTeam: 'L1_SUPPORT' | 'L2_HARDWARE' | 'L2_BILLING_SYNC' | 'L3_ENGINEERING'; reason: string }
+  ) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/escalate`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      },
+      'Failed to escalate ticket to platform engineering team'
+    )
+    return body.data
+  },
+
+  async resolvePlatformSupportTicket(organizationId: string, ticketId: string, resolutionNote: string) {
+    const body = await fetchJsonOrThrow(
+      `${getApiRoot()}/super-admin/support-tickets/${encodeURIComponent(organizationId)}/${encodeURIComponent(ticketId)}/resolve`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ resolutionNote }),
+      },
+      'Failed to resolve platform support ticket'
+    )
     return body.data
   },
 

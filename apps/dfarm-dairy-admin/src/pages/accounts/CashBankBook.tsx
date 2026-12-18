@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
+import { useTranslation } from '@/i18n/I18nContext'
 import {
   ClayAlert,
   ClayBadge,
@@ -14,11 +15,12 @@ import {
   ClayTable,
   Column,
 } from '@/components/ui'
-import { Download, PlusCircle, Wallet } from 'lucide-react'
+import { Download, FileSpreadsheet, FileText, PlusCircle, Printer, Wallet } from 'lucide-react'
 
 export const CashBankBook: React.FC = () => {
   const queryClient = useQueryClient()
   const { hasPermission } = useAuth()
+  const { lang, t } = useTranslation()
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const monthStartIso = useMemo(() => `${new Date().toISOString().slice(0, 7)}-01`, [])
 
@@ -93,14 +95,38 @@ export const CashBankBook: React.FC = () => {
             Consolidated cash &amp; bank register across retail milk sales, bulk settlements, feed store, advances, expenses &amp; farmer payouts
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2 dfarm-no-print">
           <ClayButton
             size="sm"
             variant="secondary"
-            onClick={() => api.reports.downloadReportFile(`/reports/cash-bank-book?fromDate=${fromDate}&toDate=${toDate}&format=csv`, 'dfarm-cash-bank-book.csv')}
+            onClick={() => api.reports.downloadFormattedReport('/reports/cash-bank-book', 'pdf', { fromDate, toDate, locale: lang }, `dfarm-cash-bank-book-${fromDate}`)}
+            leftIcon={<FileText size={14} />}
+          >
+            PDF
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            onClick={() => api.reports.downloadFormattedReport('/reports/cash-bank-book', 'xlsx', { fromDate, toDate, locale: lang }, `dfarm-cash-bank-book-${fromDate}`)}
+            leftIcon={<FileSpreadsheet size={14} />}
+          >
+            {t('common.exportExcel')}
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            onClick={() => api.reports.downloadReportFile(`/reports/cash-bank-book?fromDate=${fromDate}&toDate=${toDate}&format=csv&locale=${lang}`, 'dfarm-cash-bank-book.csv')}
             leftIcon={<Download size={14} />}
           >
-            Export CSV
+            CSV
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            onClick={() => window.print()}
+            leftIcon={<Printer size={14} />}
+          >
+            {t('common.printA4')}
           </ClayButton>
           {canManage && (
             <ClayButton size="sm" variant="primary" onClick={() => setShowAddModal(true)} leftIcon={<PlusCircle size={14} />}>

@@ -32,6 +32,15 @@ import { CowIcon } from '../../assets/vectors/CowIcon';
 import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
 import { ShiftSunIcon, ShiftMoonIcon, ReceiptSealIcon } from '../../assets/vectors/NavAssets';
 import { DateRangePreset, exportMilkDiaryPdf } from '../../services/milk-diary-export';
+import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
+import {
+  formatLocalizedCurrency,
+  formatLocalizedMilkQuantity,
+  formatLocalizedPercent,
+  formatLocalizedRatePerUnit,
+  formatLocalizedUnitLabel,
+} from '../../features/i18n/formatters';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 interface DairyBookDayGroup {
   date: string;
@@ -76,6 +85,7 @@ function computeDateRange(
 }
 
 export default function CollectionHistoryScreen() {
+  const { locale, t } = useCustomerTranslation();
   const [datePreset, setDatePreset] = useState<DateRangePreset>('7d');
   const [customStartDate, setCustomStartDate] = useState<string>(() => {
     const d = new Date();
@@ -193,11 +203,11 @@ export default function CollectionHistoryScreen() {
   const handleApplyCustomRange = () => {
     const isoRe = /^\d{4}-\d{2}-\d{2}$/;
     if (!isoRe.test(customStartDate.trim()) || !isoRe.test(customEndDate.trim())) {
-      Alert.alert('Invalid Date Format', 'Please enter dates in YYYY-MM-DD format (e.g. 2026-12-04).');
+      Alert.alert(t('farmerColInvalidDateTitle'), t('farmerColInvalidDateMsg'));
       return;
     }
     if (customStartDate.trim() > customEndDate.trim()) {
-      Alert.alert('Invalid Date Range', 'From date cannot be after To date.');
+      Alert.alert(t('farmerColInvalidRangeTitle'), t('farmerColInvalidRangeMsg'));
       return;
     }
     setAppliedCustomStart(customStartDate.trim());
@@ -226,8 +236,8 @@ export default function CollectionHistoryScreen() {
       setStatusBanner(result.message);
     } catch (err: any) {
       Alert.alert(
-        mode === 'print' ? 'Print Failed' : 'PDF Export Failed',
-        err?.message || 'Unable to generate milk collection PDF right now. Please try again.'
+        mode === 'print' ? t('farmerColPrintFailedTitle') : t('farmerColPdfFailedTitle'),
+        err?.message || t('milkExportPdfFailedMsg')
       );
     } finally {
       setExportingMode(null);
@@ -236,12 +246,18 @@ export default function CollectionHistoryScreen() {
 
   const activeRangeText =
     datePreset === '7d'
-      ? 'Last 7 Days'
+      ? t('farmerColDate7d')
       : datePreset === '30d'
-      ? 'Last 30 Days'
+      ? t('farmerColDate30d')
       : datePreset === 'custom' && startDate && endDate
-      ? `${startDate} to ${endDate}`
-      : 'All Recorded Dates';
+      ? `${startDate} → ${endDate}`
+      : t('farmerColRangeSummaryLabel');
+
+  const formatAnimalLabel = (animal?: string) =>
+    animal === 'BUFFALO' ? t('animalBuffaloLabel') : t('animalCowLabel');
+
+  const formatShiftLabel = (shift?: string) =>
+    shift === 'EVENING' ? t('farmerHomeEveningLabel') : t('farmerHomeMorningLabel');
 
   const renderShiftSlot = (shiftType: 'MORNING' | 'EVENING', records: MilkCollectionRecord[]) => {
     const isEvening = shiftType === 'EVENING';
@@ -251,53 +267,60 @@ export default function CollectionHistoryScreen() {
           <View style={styles.shiftTitleGroup}>
             {isEvening ? <ShiftMoonIcon size={15} /> : <ShiftSunIcon size={15} />}
             <Text style={styles.shiftBlockTitle}>
-              {isEvening ? 'Evening / संध्याकाळ' : 'Morning / सकाळ'}
+              {isEvening ? t('farmerHomeEveningLabel') : t('farmerHomeMorningLabel')}
             </Text>
           </View>
           <Text style={styles.shiftEntryCount}>
-            {records.length === 0 ? 'No Entry' : `${records.length} ${records.length === 1 ? 'Pour' : 'Pours'}`}
+            {records.length === 0
+              ? t('farmerColNoEntryShort')
+              : `${records.length} ${records.length === 1 ? t('farmerColPourSingular') : t('farmerColPourPlural')}`}
           </Text>
         </View>
 
         {records.length === 0 ? (
           <Text style={styles.noShiftText}>—</Text>
         ) : (
-          records.map((rec) => (
-            <Pressable
-              key={rec.id}
-              onPress={() => setSelectedRecord(rec)}
-              style={({ pressed }) => [styles.shiftPourRow, pressed && styles.pressed]}
-            >
-              <View style={styles.shiftPourLeft}>
-                <ClayBadge
-                  label={rec.animalType}
-                  variant={rec.animalType === 'BUFFALO' ? 'buffalo' : 'cow'}
-                  icon={
-                    rec.animalType === 'BUFFALO' ? (
-                      <BuffaloIcon size={11} />
-                    ) : (
-                      <CowIcon size={11} />
-                    )
-                  }
-                />
-                <View>
-                  <Text style={styles.pourQtyText}>
-                    {Number(rec.quantityLiters ?? 0).toFixed(1)} L
-                  </Text>
-                  <Text style={styles.pourQualityText}>
-                    FAT {Number(rec.fatPercentage ?? 0).toFixed(1)}% • SNF {Number(rec.snfPercentage ?? 0).toFixed(1)}% • ₹{Number(rec.ratePerLiter ?? 0).toFixed(2)}/L
-                  </Text>
+          records.map((rec) => {
+            const unit = (rec as any).measurementUnit || 'LITERS';
+            return (
+              <Pressable
+                key={rec.id}
+                onPress={() => setSelectedRecord(rec)}
+                style={({ pressed }) => [styles.shiftPourRow, pressed && styles.pressed]}
+              >
+                <View style={styles.shiftPourLeft}>
+                  <ClayBadge
+                    label={formatAnimalLabel(rec.animalType)}
+                    variant={rec.animalType === 'BUFFALO' ? 'buffalo' : 'cow'}
+                    icon={
+                      rec.animalType === 'BUFFALO' ? (
+                        <BuffaloIcon size={11} />
+                      ) : (
+                        <CowIcon size={11} />
+                      )
+                    }
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.pourQtyText}>
+                      {formatLocalizedMilkQuantity(rec.quantityLiters ?? 0, unit, locale)}
+                    </Text>
+                    <Text style={styles.pourQualityText}>
+                      FAT {formatLocalizedPercent(rec.fatPercentage ?? 0, locale)} • SNF{' '}
+                      {formatLocalizedPercent(rec.snfPercentage ?? 0, locale)} •{' '}
+                      {formatLocalizedRatePerUnit(rec.ratePerLiter ?? 0, unit, locale)}
+                    </Text>
+                  </View>
                 </View>
-              </View>
 
-              <View style={styles.shiftPourRight}>
-                <Text style={styles.pourAmountText}>
-                  ₹{Number(rec.totalAmount ?? 0).toFixed(2)}
-                </Text>
-                <Text style={styles.pourReceiptText}>#{rec.receiptNumber}</Text>
-              </View>
-            </Pressable>
-          ))
+                <View style={styles.shiftPourRight}>
+                  <Text style={styles.pourAmountText}>
+                    {formatLocalizedCurrency(rec.totalAmount ?? 0, locale, { decimals: 2 })}
+                  </Text>
+                  <Text style={styles.pourReceiptText}>#{rec.receiptNumber}</Text>
+                </View>
+              </Pressable>
+            );
+          })
         )}
       </View>
     );
@@ -305,6 +328,7 @@ export default function CollectionHistoryScreen() {
 
   const renderDairyBookHeader = () => (
     <View style={styles.headerControls}>
+      <OfflineSensitiveNoticeBanner />
       {/* Action Bar: View Toggle + Export PDF / Print */}
       <View style={styles.actionRow}>
         <View style={styles.viewModeSwitch}>
@@ -318,7 +342,7 @@ export default function CollectionHistoryScreen() {
                 viewMode === 'DAIRY_BOOK' && styles.viewModeBtnTextActive,
               ]}
             >
-              Dairy Book
+              {t('farmerColModeBook')}
             </Text>
           </Pressable>
           <Pressable
@@ -328,7 +352,7 @@ export default function CollectionHistoryScreen() {
             <Text
               style={[styles.viewModeBtnText, viewMode === 'LIST' && styles.viewModeBtnTextActive]}
             >
-              List
+              {t('farmerColModeList')}
             </Text>
           </Pressable>
         </View>
@@ -340,9 +364,9 @@ export default function CollectionHistoryScreen() {
             style={({ pressed }) => [styles.printBtn, pressed && styles.pressed]}
           >
             {exportingMode === 'print' ? (
-              <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
+              <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
             ) : (
-              <Text style={styles.printBtnText}>Print</Text>
+              <Text style={styles.printBtnText}>{t('farmerColPrintBtn')}</Text>
             )}
           </Pressable>
           <Pressable
@@ -353,7 +377,7 @@ export default function CollectionHistoryScreen() {
             {exportingMode === 'download' ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
             ) : (
-              <Text style={styles.exportPdfBtnText}>Export PDF</Text>
+              <Text style={styles.exportPdfBtnText}>{t('farmerColExportPdfShort')}</Text>
             )}
           </Pressable>
         </View>
@@ -373,10 +397,10 @@ export default function CollectionHistoryScreen() {
       >
         {(
           [
-            { id: '7d', label: '7 Days' },
-            { id: '30d', label: '30 Days' },
-            { id: 'all', label: 'All Time' },
-            { id: 'custom', label: datePreset === 'custom' ? `${appliedCustomStart} → ${appliedCustomEnd}` : 'Custom Dates' },
+            { id: '7d', label: t('farmerColDate7d') },
+            { id: '30d', label: t('farmerColDate30d') },
+            { id: 'all', label: t('farmerColDateAll') },
+            { id: 'custom', label: datePreset === 'custom' ? `${appliedCustomStart} → ${appliedCustomEnd}` : t('farmerColDateCustom') },
           ] as const
         ).map((item) => {
           const isSelected = datePreset === item.id;
@@ -412,9 +436,9 @@ export default function CollectionHistoryScreen() {
       >
         {(
           [
-            { id: 'ALL', label: 'All Shifts' },
-            { id: 'MORNING', label: 'Morning' },
-            { id: 'EVENING', label: 'Evening' },
+            { id: 'ALL', label: t('farmerColAllShiftsOption') },
+            { id: 'MORNING', label: t('farmerHomeMorningLabel') },
+            { id: 'EVENING', label: t('farmerHomeEveningLabel') },
           ] as const
         ).map((item) => {
           const isSelected = shiftFilter === item.id;
@@ -441,9 +465,9 @@ export default function CollectionHistoryScreen() {
 
         {(
           [
-            { id: 'ALL', label: 'All Milk', icon: null },
-            { id: 'COW', label: 'Cow', icon: <CowIcon size={15} /> },
-            { id: 'BUFFALO', label: 'Buffalo', icon: <BuffaloIcon size={15} /> },
+            { id: 'ALL', label: t('farmerColAllMilkOption'), icon: null },
+            { id: 'COW', label: t('animalCowLabel'), icon: <CowIcon size={15} /> },
+            { id: 'BUFFALO', label: t('animalBuffaloLabel'), icon: <BuffaloIcon size={15} /> },
           ] as const
         ).map((item) => {
           const isSelected = animalFilter === item.id;
@@ -471,25 +495,32 @@ export default function CollectionHistoryScreen() {
         <View style={styles.summaryStripTop}>
           <Text style={styles.summaryPeriodTitle}>{activeRangeText}</Text>
           <ClayBadge
-            label={`${filteredSummary.count} Pours (M:${filteredSummary.morningCount} / E:${filteredSummary.eveningCount})`}
+            label={t('farmerColPoursSummary', {
+              count: filteredSummary.count,
+              morning: filteredSummary.morningCount,
+              evening: filteredSummary.eveningCount,
+            })}
             variant="neutral"
           />
         </View>
         <View style={styles.summaryStripGrid}>
           <View style={styles.summaryStripCell}>
-            <Text style={styles.summaryStripLabel}>Total Liters</Text>
-            <Text style={styles.summaryStripVal}>{filteredSummary.totalLiters.toFixed(1)} L</Text>
+            <Text style={styles.summaryStripLabel}>{t('farmerHomeTotalVolLabel')}</Text>
+            <Text style={styles.summaryStripVal}>
+              {formatLocalizedMilkQuantity(filteredSummary.totalLiters, 'LITERS', locale)}
+            </Text>
           </View>
           <View style={styles.summaryStripCell}>
-            <Text style={styles.summaryStripLabel}>Avg FAT / SNF</Text>
+            <Text style={styles.summaryStripLabel}>{t('farmerHomeAvgFatSnfLabel')}</Text>
             <Text style={styles.summaryStripVal}>
-              {filteredSummary.avgFat.toFixed(1)}% / {filteredSummary.avgSnf.toFixed(1)}%
+              {formatLocalizedPercent(filteredSummary.avgFat, locale)} /{' '}
+              {formatLocalizedPercent(filteredSummary.avgSnf, locale)}
             </Text>
           </View>
           <View style={[styles.summaryStripCell, styles.summaryAmountCell]}>
-            <Text style={styles.summaryStripLabel}>Filtered Total</Text>
+            <Text style={styles.summaryStripLabel}>{t('farmerColFilteredTotalLabel')}</Text>
             <Text style={styles.summaryStripAmount}>
-              ₹{filteredSummary.totalAmount.toFixed(2)}
+              {formatLocalizedCurrency(filteredSummary.totalAmount, locale, { decimals: 2 })}
             </Text>
           </View>
         </View>
@@ -500,11 +531,11 @@ export default function CollectionHistoryScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Milk Dairy Book"
-        subtitle="दैनिक सकाळ व संध्याकाळ दुग्ध नोंदवही"
+        title={t('farmerColHeaderTitle')}
+        subtitle={t('farmerColHeaderSubtitle')}
         rightElement={
           <ClayBadge
-            label={realtimeState === 'CONNECTED' ? 'Live Sync' : 'Auto Sync'}
+            label={realtimeState === 'CONNECTED' ? t('farmerHomeLiveTag') : t('farmerHomeAutoSyncTag')}
             variant={realtimeState === 'CONNECTED' ? 'success' : 'pending'}
           />
         }
@@ -518,8 +549,8 @@ export default function CollectionHistoryScreen() {
           ListEmptyComponent={
             isLoadingCollections ? undefined : (
               <ClayEmptyState
-                title="No Records Found"
-                description="No milk collection entries match the selected date, shift, or milk category filter."
+                title={t('farmerColNoEntriesTitle')}
+                description={t('farmerColNoEntriesSub')}
               />
             )
           }
@@ -529,8 +560,8 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
           renderItem={({ item }) => (
@@ -539,11 +570,14 @@ export default function CollectionHistoryScreen() {
                 <View>
                   <Text style={styles.dayDateTitle}>{item.date}</Text>
                   <Text style={styles.daySubMeta}>
-                    Daily Total: {item.totalLiters.toFixed(1)} L
+                    {t('farmerColDailyTotalLabel')}{' '}
+                    {formatLocalizedMilkQuantity(item.totalLiters, 'LITERS', locale)}
                   </Text>
                 </View>
                 <View style={styles.dayTotalBadge}>
-                  <Text style={styles.dayTotalAmount}>₹{item.totalAmount.toFixed(2)}</Text>
+                  <Text style={styles.dayTotalAmount}>
+                    {formatLocalizedCurrency(item.totalAmount, locale, { decimals: 2 })}
+                  </Text>
                 </View>
               </View>
 
@@ -562,8 +596,8 @@ export default function CollectionHistoryScreen() {
           ListEmptyComponent={
             isLoadingCollections ? undefined : (
               <ClayEmptyState
-                title="No Records Found"
-                description="No milk collection transactions match the selected filter."
+                title={t('farmerColNoEntriesTitle')}
+                description={t('farmerColNoMatchListSub')}
               />
             )
           }
@@ -573,77 +607,84 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
-          renderItem={({ item }) => (
-            <Pressable
-              onPress={() => setSelectedRecord(item)}
-              style={({ pressed }) => pressed && styles.pressed}
-            >
-              <ClayCard variant="raised" style={styles.recordCard}>
-                <View style={styles.cardTopRow}>
-                  <View style={styles.shiftBadgeRow}>
-                    {item.shift === 'EVENING' ? (
-                      <ShiftMoonIcon size={16} />
-                    ) : (
-                      <ShiftSunIcon size={16} />
-                    )}
-                    <Text style={styles.shiftText}>
-                      {item.shift} • {item.collectionTime}
-                    </Text>
-                    <Text style={styles.dateText}>({item.collectionDate})</Text>
-                  </View>
-
-                  <ClayBadge
-                    label={item.animalType}
-                    variant={item.animalType === 'BUFFALO' ? 'buffalo' : 'cow'}
-                    icon={
-                      item.animalType === 'BUFFALO' ? (
-                        <BuffaloIcon size={12} />
+          renderItem={({ item }) => {
+            const unit = (item as any).measurementUnit || 'LITERS';
+            return (
+              <Pressable
+                onPress={() => setSelectedRecord(item)}
+                style={({ pressed }) => pressed && styles.pressed}
+              >
+                <ClayCard variant="raised" style={styles.recordCard}>
+                  <View style={styles.cardTopRow}>
+                    <View style={styles.shiftBadgeRow}>
+                      {item.shift === 'EVENING' ? (
+                        <ShiftMoonIcon size={16} />
                       ) : (
-                        <CowIcon size={12} />
-                      )
-                    }
-                  />
-                </View>
+                        <ShiftSunIcon size={16} />
+                      )}
+                      <Text style={styles.shiftText}>
+                        {formatShiftLabel(item.shift)} • {item.collectionTime}
+                      </Text>
+                      <Text style={styles.dateText}>({item.collectionDate})</Text>
+                    </View>
 
-                <View style={styles.metricsGrid}>
-                  <View style={styles.metricCol}>
-                    <Text style={styles.metricLabel}>Quantity</Text>
-                    <Text style={styles.metricValBold}>
-                      {Number(item.quantityLiters ?? 0).toFixed(1)} L
-                    </Text>
+                    <ClayBadge
+                      label={formatAnimalLabel(item.animalType)}
+                      variant={item.animalType === 'BUFFALO' ? 'buffalo' : 'cow'}
+                      icon={
+                        item.animalType === 'BUFFALO' ? (
+                          <BuffaloIcon size={12} />
+                        ) : (
+                          <CowIcon size={12} />
+                        )
+                      }
+                    />
                   </View>
-                  <View style={styles.metricCol}>
-                    <Text style={styles.metricLabel}>FAT / SNF</Text>
-                    <Text style={styles.metricVal}>
-                      {Number(item.fatPercentage ?? 0).toFixed(1)}% /{' '}
-                      {Number(item.snfPercentage ?? 0).toFixed(1)}%
-                    </Text>
-                  </View>
-                  <View style={styles.metricCol}>
-                    <Text style={styles.metricLabel}>Rate</Text>
-                    <Text style={styles.metricVal}>
-                      ₹{Number(item.ratePerLiter ?? 0).toFixed(2)}/L
-                    </Text>
-                  </View>
-                  <View style={[styles.metricCol, styles.amountCol]}>
-                    <Text style={styles.metricLabel}>Total Amount</Text>
-                    <Text style={styles.amountBold}>
-                      ₹{Number(item.totalAmount ?? 0).toFixed(2)}
-                    </Text>
-                  </View>
-                </View>
 
-                <View style={styles.cardFooter}>
-                  <Text style={styles.receiptNo}>Receipt #{item.receiptNumber}</Text>
-                  <Text style={styles.operatorText}>Officer: {item.operatorName}</Text>
-                </View>
-              </ClayCard>
-            </Pressable>
-          )}
+                  <View style={styles.metricsGrid}>
+                    <View style={styles.metricCol}>
+                      <Text style={styles.metricLabel}>{t('farmerColQuantityCol')}</Text>
+                      <Text style={styles.metricValBold}>
+                        {formatLocalizedMilkQuantity(item.quantityLiters ?? 0, unit, locale)}
+                      </Text>
+                    </View>
+                    <View style={styles.metricCol}>
+                      <Text style={styles.metricLabel}>{t('farmerColFatSnfCol')}</Text>
+                      <Text style={styles.metricVal}>
+                        {formatLocalizedPercent(item.fatPercentage ?? 0, locale)} /{' '}
+                        {formatLocalizedPercent(item.snfPercentage ?? 0, locale)}
+                      </Text>
+                    </View>
+                    <View style={styles.metricCol}>
+                      <Text style={styles.metricLabel}>{t('farmerHomeRatePerUnitLabel')}</Text>
+                      <Text style={styles.metricVal}>
+                        {formatLocalizedRatePerUnit(item.ratePerLiter ?? 0, unit, locale)}
+                      </Text>
+                    </View>
+                    <View style={[styles.metricCol, styles.amountCol]}>
+                      <Text style={styles.metricLabel}>{t('farmerColTotalAmtCol')}</Text>
+                      <Text style={styles.amountBold}>
+                        {formatLocalizedCurrency(item.totalAmount ?? 0, locale, { decimals: 2 })}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.cardFooter}>
+                    <Text style={styles.receiptNo}>
+                      {t('farmerColReceiptSubtitle', { num: item.receiptNumber })}
+                    </Text>
+                    <Text style={styles.operatorText}>
+                      {t('farmerColOfficerPrefix')} {item.operatorName}
+                    </Text>
+                  </View>
+                </ClayCard>
+              </Pressable>
+            );
+          }}
         />
       )}
 
@@ -651,25 +692,24 @@ export default function CollectionHistoryScreen() {
       <ClayModal
         visible={customModalVisible}
         onClose={() => setCustomModalVisible(false)}
-        title="Custom Date Filter"
-        subtitle="Select date range to filter and export PDF"
+        title={t('farmerColCustomDateModalTitle')}
       >
         <View style={styles.customModalBody}>
           <ClayInput
-            label="From Date (YYYY-MM-DD)"
+            label={t('farmerColStartDateLabel')}
             value={customStartDate}
             onChangeText={setCustomStartDate}
             placeholder="2026-11-01"
           />
           <ClayInput
-            label="To Date (YYYY-MM-DD)"
+            label={t('farmerColEndDateLabel')}
             value={customEndDate}
             onChangeText={setCustomEndDate}
             placeholder="2026-12-04"
           />
           <View style={styles.customModalActions}>
             <ClayButton
-              title="Apply Filter"
+              title={t('farmerColApplyFilterBtn')}
               onPress={handleApplyCustomRange}
               variant="primary"
               size="md"
@@ -683,13 +723,13 @@ export default function CollectionHistoryScreen() {
         <ClayModal
           visible={!!selectedRecord}
           onClose={() => setSelectedRecord(null)}
-          title="Digital Collection Receipt"
-          subtitle={`Receipt #${selectedRecord.receiptNumber}`}
+          title={t('farmerColReceiptModalTitle')}
+          subtitle={t('farmerColReceiptSubtitle', { num: selectedRecord.receiptNumber })}
         >
           <View style={styles.modalContent}>
             <View style={styles.sealRow}>
               <ReceiptSealIcon size={28} />
-              <ClayBadge label="Biometrically Authenticated" variant="success" />
+              <ClayBadge label={t('farmerColBioAuthBadge')} variant="success" />
               <Text style={styles.timestampModal}>
                 {selectedRecord.collectionDate} • {selectedRecord.collectionTime}
               </Text>
@@ -697,55 +737,65 @@ export default function CollectionHistoryScreen() {
 
             <View style={styles.receiptTable}>
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Animal Milk Category</Text>
-                <Text style={styles.tableVal}>{selectedRecord.animalType}</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptAnimal')}</Text>
+                <Text style={styles.tableVal}>{formatAnimalLabel(selectedRecord.animalType)}</Text>
               </View>
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Collection Shift</Text>
-                <Text style={styles.tableVal}>{selectedRecord.shift}</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptShift')}</Text>
+                <Text style={styles.tableVal}>{formatShiftLabel(selectedRecord.shift)}</Text>
               </View>
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Net Measured Quantity</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptNetQty')}</Text>
                 <Text style={styles.tableValBold}>
-                  {Number(selectedRecord.quantityLiters ?? 0).toFixed(1)} Liters
+                  {formatLocalizedMilkQuantity(
+                    selectedRecord.quantityLiters ?? 0,
+                    (selectedRecord as any).measurementUnit || 'LITERS',
+                    locale,
+                    { style: 'long' }
+                  )}
                 </Text>
               </View>
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Fat Percentage (FAT)</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptFatFull')}</Text>
                 <Text style={styles.tableVal}>
-                  {Number(selectedRecord.fatPercentage ?? 0).toFixed(1)}%
+                  {formatLocalizedPercent(selectedRecord.fatPercentage ?? 0, locale)}
                 </Text>
               </View>
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Solids-Not-Fat (SNF)</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptSnfFull')}</Text>
                 <Text style={styles.tableVal}>
-                  {Number(selectedRecord.snfPercentage ?? 0).toFixed(1)}%
+                  {formatLocalizedPercent(selectedRecord.snfPercentage ?? 0, locale)}
                 </Text>
               </View>
               {selectedRecord.lactometerReading != null && (
                 <View style={styles.tableRow}>
-                  <Text style={styles.tableLabel}>Lactometer Degree</Text>
+                  <Text style={styles.tableLabel}>{t('farmerColReceiptLactoFull')}</Text>
                   <Text style={styles.tableVal}>
                     {selectedRecord.lactometerReading} CLR
                   </Text>
                 </View>
               )}
               <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>Official Applied Rate</Text>
+                <Text style={styles.tableLabel}>{t('farmerColReceiptOfficialRate')}</Text>
                 <Text style={styles.tableVal}>
-                  ₹{Number(selectedRecord.ratePerLiter ?? 0).toFixed(2)} / Liter
+                  {formatLocalizedCurrency(selectedRecord.ratePerLiter ?? 0, locale, { decimals: 2 })} /{' '}
+                  {formatLocalizedUnitLabel(
+                    (selectedRecord as any).measurementUnit === 'KG' ? 'KG' : 'LITERS',
+                    locale,
+                    'long'
+                  )}
                 </Text>
               </View>
               <View style={[styles.tableRow, styles.totalRow]}>
-                <Text style={styles.totalLabel}>Gross Shift Credit</Text>
+                <Text style={styles.totalLabel}>{t('farmerColReceiptGrossCredit')}</Text>
                 <Text style={styles.totalVal}>
-                  ₹{Number(selectedRecord.totalAmount ?? 0).toFixed(2)}
+                  {formatLocalizedCurrency(selectedRecord.totalAmount ?? 0, locale, { decimals: 2 })}
                 </Text>
               </View>
             </View>
 
             <View style={styles.operatorSignatureBox}>
-              <Text style={styles.opLabel}>Certified Collection Officer:</Text>
+              <Text style={styles.opLabel}>{t('farmerColReceiptCertifiedBy')}</Text>
               <Text style={styles.opName}>
                 {selectedRecord.operatorName} ({selectedRecord.operatorId})
               </Text>
@@ -760,7 +810,7 @@ export default function CollectionHistoryScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   listContent: {
     paddingHorizontal: 16,
@@ -774,16 +824,17 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
   },
   viewModeSwitch: {
     flexDirection: 'row',
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderRadius: DFARM_RADIUS.pill,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     padding: 3,
   },
   viewModeBtn: {
@@ -792,12 +843,12 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.pill,
   },
   viewModeBtnActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
   },
   viewModeBtnText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   viewModeBtnTextActive: {
     color: '#FFFFFF',
@@ -811,9 +862,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.forest,
     minWidth: 64,
     alignItems: 'center',
     justifyContent: 'center',
@@ -821,13 +872,13 @@ const styles = StyleSheet.create({
   printBtnText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   exportPdfBtn: {
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     minWidth: 96,
     alignItems: 'center',
     justifyContent: 'center',
@@ -838,8 +889,8 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   statusBanner: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
     borderWidth: 1,
     borderRadius: DFARM_RADIUS.sm,
     paddingVertical: 8,
@@ -847,7 +898,7 @@ const styles = StyleSheet.create({
   },
   statusBannerText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#065F46',
+    color: DFARM_COLORS.success,
     fontWeight: '600',
   },
   filterScrollRow: {
@@ -860,18 +911,18 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 14,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   filterPillActive: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
+    borderColor: DFARM_COLORS.forest,
   },
   filterPillText: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   filterPillTextActive: {
     color: '#FFFFFF',
@@ -882,13 +933,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 12,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.surfaceWhite,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   filterPillSubActive: {
-    backgroundColor: '#1E293B',
-    borderColor: '#1E293B',
+    backgroundColor: DFARM_COLORS.evergreen,
+    borderColor: DFARM_COLORS.evergreen,
   },
   filterPillSubText: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -927,10 +978,10 @@ const styles = StyleSheet.create({
   summaryStripGrid: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.ivory,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: '#F7D6C1',
+    borderColor: DFARM_COLORS.line,
     padding: 10,
   },
   summaryStripCell: {
@@ -941,18 +992,18 @@ const styles = StyleSheet.create({
   },
   summaryStripLabel: {
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   summaryStripVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   summaryStripAmount: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   dayCard: {
     padding: 14,
@@ -977,9 +1028,9 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   dayTotalBadge: {
-    backgroundColor: '#FFF7ED',
+    backgroundColor: DFARM_COLORS.brassPale,
     borderWidth: 1,
-    borderColor: '#FED7AA',
+    borderColor: DFARM_COLORS.brassBorder,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: DFARM_RADIUS.sm,
@@ -987,7 +1038,7 @@ const styles = StyleSheet.create({
   dayTotalAmount: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   shiftBlock: {
     borderRadius: DFARM_RADIUS.sm,
@@ -996,12 +1047,12 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   morningBlock: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#FDE68A',
+    backgroundColor: DFARM_COLORS.warningBg,
+    borderColor: DFARM_COLORS.warningBorder,
   },
   eveningBlock: {
-    backgroundColor: '#EEF2FF',
-    borderColor: '#C7D2FE',
+    backgroundColor: DFARM_COLORS.infoBg,
+    borderColor: DFARM_COLORS.infoBorder,
   },
   shiftBlockHeader: {
     flexDirection: 'row',
@@ -1016,52 +1067,54 @@ const styles = StyleSheet.create({
   shiftBlockTitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   shiftEntryCount: {
     fontSize: 11,
     fontWeight: '700',
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   noShiftText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     paddingLeft: 4,
   },
   shiftPourRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     padding: 8,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   shiftPourLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     flex: 1,
+    minWidth: 0,
   },
   pourQtyText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   pourQualityText: {
     fontSize: 11,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginTop: 1,
   },
   shiftPourRight: {
     alignItems: 'flex-end',
     marginLeft: 8,
+    flexShrink: 0,
   },
   pourAmountText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   pourReceiptText: {
     fontSize: 10,
@@ -1126,7 +1179,7 @@ const styles = StyleSheet.create({
   amountBold: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   cardFooter: {
     flexDirection: 'row',
@@ -1208,14 +1261,14 @@ const styles = StyleSheet.create({
   totalVal: {
     ...DFARM_TYPOGRAPHY.h3,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   operatorSignatureBox: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     padding: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
   },
   opLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,

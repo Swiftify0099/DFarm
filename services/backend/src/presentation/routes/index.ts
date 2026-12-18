@@ -30,6 +30,7 @@ import { dairyAdminRoutes } from './dairy-admin.routes.js';
 import { dairySalesRoutes, snfFormulaRoutes } from './dairy-sales.routes.js';
 import { bonusRoutes } from './bonus.routes.js';
 import { supportRoutes } from './support.routes.js';
+import { publicDeletionRoutes } from './publicDeletion.routes.js';
 import { whatsappWebhookRouter } from '../../modules/notifications/routes/whatsapp-webhook.routes.js';
 import {
   customerBiometricRouter,
@@ -74,6 +75,7 @@ cleanApiRouter.use('/super-admin', superAdminRoutes);
 cleanApiRouter.use('/reports', reportsRoutes);
 cleanApiRouter.use('/bonus', bonusRoutes);
 cleanApiRouter.use('/support', supportRoutes);
+cleanApiRouter.use('/public/account-deletion', publicDeletionRoutes);
 cleanApiRouter.use('/webhooks/whatsapp', whatsappWebhookRouter);
 
 export * from './auth.routes.js';
@@ -98,3 +100,4 @@ export * from './reports.routes.js';
 export * from './dairy-admin.routes.js';
 export * from './bonus.routes.js';
 export * from './support.routes.js';
+export * from './publicDeletion.routes.js';

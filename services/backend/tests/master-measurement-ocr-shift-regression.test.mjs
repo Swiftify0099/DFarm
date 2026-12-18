@@ -1,7 +1,9 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
 
 const sharedTypes = await import('@dfarm/shared-types');
 const {
@@ -49,7 +51,7 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
   let buffaloFarmer;
   let centerBFarmer;
   let authService;
-  const today = sharedTypes.formatDateInTimeZone(new Date(), 'Asia/Kolkata');
+  const today = sharedTypes.formatDateInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
 
   before(async () => {
     tenant = await seedIsolatedDairyTenant({
@@ -177,9 +179,9 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
     assert.equal(syncCenterAStill.body.data.measurementConfig.pricingAxesMode, 'FAT_SNF');
   });
 
-  it('2. Uploaded Viraj Dairy Buffalo 5-cell Matrix, COW vs BUFFALO isolation, CLR internal derivation contract & RATE_AXES_CONFIG_MISMATCH', async () => {
+  it('2. Uploaded Viraj Dairy Buffalo 5-cell Matrix, COW vs BUFFALO isolation, CLR internal derivation contract & RATE_AXES_CONFIG_MISMATCH', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     const activeWindow =
-      sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata') || 'MORNING';
+      sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata') || 'MORNING';
     const sessionA = await seedOpenShiftSession(tenant, {
       businessDate: today,
       shift: activeWindow,
@@ -322,34 +324,32 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
       });
     assert.equal(explicitDegReject.status, 400);
 
-    // If internal CLR derivation (clrDensity + provenance.snfSource='DERIVED' without degreeValue) is sent in FAT_SNF -> ACCEPTED, stores clr_density=NULL, preserves SNF provenance!
-    if (sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata')) {
-      const derivedIntakeOk = await api
-        .post('/api/v1/collections/intake')
-        .set('Authorization', `Bearer ${tenant.operatorToken}`)
-        .send({
-          customerId: buffaloFarmer.customerId,
-          sessionId: sessionA.sessionId,
-          milkCategory: 'BUFFALO',
-          weightLiters: 10,
-          fatPercentage: 7.0,
-          snfPercentage: 9.0,
-          clrDensity: 28.6,
-          provenance: {
-            weightSource: 'MANUAL',
-            fatSource: 'MANUAL',
-            snfSource: 'DERIVED',
-            clrSource: 'MANUAL',
-            snfFormulaVersion: 1,
-          },
-          deviceId: 'KIOSK-TEST-01',
-          idempotencyKey: `derived-ok-${Date.now()}`,
-        });
-      assert.equal(derivedIntakeOk.status, 201, JSON.stringify(derivedIntakeOk.body));
-      assert.equal(derivedIntakeOk.body.data.appliedRatePerLiter, 60.5);
-      assert.equal(derivedIntakeOk.body.data.totalAmount, 605.0);
-      assert.equal(derivedIntakeOk.body.data.clrDensity ?? null, null);
-    }
+    // Internal CLR derivation (clrDensity + provenance.snfSource='DERIVED' without degreeValue) in FAT_SNF -> ACCEPTED, stores clr_density=NULL, preserves SNF provenance!
+    const derivedIntakeOk = await api
+      .post('/api/v1/collections/intake')
+      .set('Authorization', `Bearer ${tenant.operatorToken}`)
+      .send({
+        customerId: buffaloFarmer.customerId,
+        sessionId: sessionA.sessionId,
+        milkCategory: 'BUFFALO',
+        weightLiters: 10,
+        fatPercentage: 7.0,
+        snfPercentage: 9.0,
+        clrDensity: 28.6,
+        provenance: {
+          weightSource: 'MANUAL',
+          fatSource: 'MANUAL',
+          snfSource: 'DERIVED',
+          clrSource: 'MANUAL',
+          snfFormulaVersion: 1,
+        },
+        deviceId: 'KIOSK-TEST-01',
+        idempotencyKey: `derived-ok-${Date.now()}`,
+      });
+    assert.equal(derivedIntakeOk.status, 201, JSON.stringify(derivedIntakeOk.body));
+    assert.equal(derivedIntakeOk.body.data.appliedRatePerLiter, 60.5);
+    assert.equal(derivedIntakeOk.body.data.totalAmount, 605.0);
+    assert.equal(derivedIntakeOk.body.data.clrDensity ?? null, null);
 
     // Bulk sync item with internal CLR derivation (without explicit degreeValue) -> ACCEPTED!
     const lease = authService.generateAuthorization({
@@ -427,7 +427,7 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
       });
     assert.equal(mismatchRes.status, 400);
     assert.equal(mismatchRes.body.error?.code || mismatchRes.body.code, 'RATE_AXES_CONFIG_MISMATCH');
-  });
+  }));
 
   it('3. Hardened Vision OCR handles BOM, Markdown fences, single prose-wrapped JSON, Viraj Buffalo rows, truncated JSON, split SSE, 1-retry recovery, 401/402/429 & timeout', async () => {
     const sampleImg = Buffer.from('fake-buffalo-chart-png').toString('base64');

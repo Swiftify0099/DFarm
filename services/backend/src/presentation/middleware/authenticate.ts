@@ -5,6 +5,7 @@ import { sseTicketService, type SseTicketAudience } from '../../infrastructure/s
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../infrastructure/security/AccountAuthorityService.js';
 import { permissionService } from '../../application/services/PermissionService.js';
+import { personalDeviceService, type MobileDeviceSlot } from '../../application/services/PersonalDeviceService.js';
 
 const tokenService = new HmacJwtTokenService();
 
@@ -17,7 +18,11 @@ export interface AuthenticatedUser {
   actorType: 'STAFF' | 'CUSTOMER';
   fullName?: string;
   phoneNumber?: string;
+  personId?: string;
   deviceId?: string;
+  mobileDeviceId?: string;
+  mobileDeviceSlot?: MobileDeviceSlot;
+  mobileSessionVersion?: number;
   tokenType?: 'access' | 'refresh';
   jti?: string;
   exp?: number;
@@ -34,15 +39,32 @@ declare global {
   }
 }
 
-async function resolveVerifiedPresentationUser(
+export async function resolveVerifiedPresentationUser(
   token: string
 ): Promise<AuthenticatedUser> {
   const claims = tokenService.verifyToken(token);
   if (claims.tokenType === 'refresh') {
     throw new UnauthorizedError('Refresh tokens cannot be used as access tokens', 'INVALID_TOKEN_TYPE');
   }
+  if (
+    claims.tokenType === 'unified_proof' ||
+    claims.tokenType === 'device_recovery' ||
+    claims.role === 'UNIFIED_AUTH_PROOF' ||
+    claims.role === 'DEVICE_RECOVERY_ONLY'
+  ) {
+    throw new UnauthorizedError('Verification proof tokens cannot access operational endpoints', 'INVALID_TOKEN_TYPE');
+  }
   if (await tokenRevocationService.isRevoked(token, claims.jti)) {
     throw new UnauthorizedError('Authentication token has been revoked', 'TOKEN_REVOKED');
+  }
+  if (claims.mobileDeviceId) {
+    await personalDeviceService.verifyActiveMobileDeviceSession({
+      mobileDeviceId: claims.mobileDeviceId,
+      personId: claims.personId,
+      mobileSessionVersion: claims.mobileSessionVersion,
+      jti: claims.jti,
+      tokenType: 'access',
+    });
   }
 
   if (claims.actorType === 'STAFF') {
@@ -55,16 +77,22 @@ async function resolveVerifiedPresentationUser(
       throw new UnauthorizedError('Staff account no longer exists', 'USER_NOT_FOUND');
     }
     const isPlatformStaff = staff.role === 'SUPER_ADMIN' || staff.role === 'PLATFORM_OPERATOR';
-    const isDairyWideRole =
+    const isOwnerOrgWideRole =
       isPlatformStaff ||
       staff.role === 'PRIMARY_DAIRY_ADMIN' ||
-      staff.role === 'DAIRY_OWNER' ||
-      staff.role === 'DAIRY_ADMIN';
+      staff.role === 'DAIRY_OWNER';
+    const isConditionalOrgRole =
+      staff.role === 'DAIRY_ADMIN' ||
+      staff.role === 'ACCOUNTANT' ||
+      staff.role === 'INVENTORY_MANAGER';
+    // Reject immediately if a center-bound session claims a centerId whose DB assignment was
+    // revoked or deleted, OR if any non-owner staff claims a centerId not in active assignments.
     if (
-      !isDairyWideRole &&
+      !isOwnerOrgWideRole &&
       claims.centerId &&
-      staff.centerIds.length > 0 &&
-      !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId!.toLowerCase())
+      ((staff.centerIds.length > 0 &&
+        !staff.centerIds.some((id) => id.toLowerCase() === claims.centerId!.toLowerCase())) ||
+        (staff.centerIds.length === 0 && (isConditionalOrgRole || !isPlatformStaff)))
     ) {
       throw new ForbiddenError(
         'Staff collection-center assignment is no longer valid for this session.',
@@ -87,6 +115,11 @@ async function resolveVerifiedPresentationUser(
       actorType: 'STAFF',
       fullName: staff.fullName || claims.fullName,
       phoneNumber: staff.phoneNumber || claims.phoneNumber,
+      personId: claims.personId,
+      mobileDeviceId: claims.mobileDeviceId,
+      mobileDeviceSlot: claims.mobileDeviceSlot,
+      mobileSessionVersion: claims.mobileSessionVersion,
+      tokenType: 'access',
       permissions: permSummary.effectivePermissions,
     };
   }
@@ -114,6 +147,11 @@ async function resolveVerifiedPresentationUser(
     actorType: 'CUSTOMER',
     fullName: customer.fullName || claims.fullName,
     phoneNumber: customer.phoneNumber || claims.phoneNumber,
+    personId: claims.personId,
+    mobileDeviceId: claims.mobileDeviceId,
+    mobileDeviceSlot: claims.mobileDeviceSlot,
+    mobileSessionVersion: claims.mobileSessionVersion,
+    tokenType: 'access',
     registrationStatus: customer.registrationStatus,
   };
 }

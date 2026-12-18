@@ -123,7 +123,9 @@ export declare enum LedgerTransactionType {
     ANNUAL_BONUS_REVERSAL_DEBIT = "ANNUAL_BONUS_REVERSAL_DEBIT",
     ADVANCE_RECOVERY_REVERSAL_DEBIT = "ADVANCE_RECOVERY_REVERSAL_DEBIT",
     RETAIL_MILK_SALE_DEBIT = "RETAIL_MILK_SALE_DEBIT",
+    RETAIL_MILK_PAYMENT_CREDIT = "RETAIL_MILK_PAYMENT_CREDIT",
     RETAIL_MILK_RETURN_CREDIT = "RETAIL_MILK_RETURN_CREDIT",
+    RETAIL_MILK_SALE_REVERSAL_CREDIT = "RETAIL_MILK_SALE_REVERSAL_CREDIT",
     BILL_REVERSAL_CREDIT = "BILL_REVERSAL_CREDIT",
     BILL_REVERSAL_DEBIT = "BILL_REVERSAL_DEBIT"
 }
@@ -414,8 +416,16 @@ export declare enum AdvanceRecoveryType {
 export declare enum RetailMilkPaymentMode {
     CASH = "CASH",
     ONLINE = "ONLINE",
+    UPI = "UPI",
     BANK_TRANSFER = "BANK_TRANSFER",
-    CREDIT_LEDGER = "CREDIT_LEDGER"
+    CHEQUE = "CHEQUE",
+    CREDIT_LEDGER = "CREDIT_LEDGER",
+    MIXED = "MIXED"
+}
+export declare enum RetailMilkCategory {
+    COW = "COW",
+    BUFFALO = "BUFFALO",
+    MIXED = "MIXED"
 }
 export declare enum BulkBuyerType {
     MILK_PLANT = "MILK_PLANT",
@@ -424,6 +434,7 @@ export declare enum BulkBuyerType {
     INSTITUTIONAL = "INSTITUTIONAL"
 }
 export declare enum BulkDispatchStatus {
+    DRAFT = "DRAFT",
     DISPATCHED = "DISPATCHED",
     PARTIALLY_ACCEPTED = "PARTIALLY_ACCEPTED",
     ACCEPTED = "ACCEPTED",
@@ -439,11 +450,48 @@ export declare enum BonusCalculationModel {
 }
 export declare enum BonusSchemeStatus {
     DRAFT = "DRAFT",
+    CALCULATED = "CALCULATED",
     PENDING_APPROVAL = "PENDING_APPROVAL",
+    REVIEWED = "REVIEWED",
     APPROVED = "APPROVED",
     POSTED = "POSTED",
+    REJECTED = "REJECTED",
     REVERSED = "REVERSED",
     CANCELLED = "CANCELLED"
+}
+export declare enum BonusPeriodType {
+    ANNUAL = "ANNUAL",
+    HALF_YEARLY = "HALF_YEARLY",
+    QUARTERLY = "QUARTERLY",
+    CUSTOM = "CUSTOM"
+}
+export declare enum BonusPeriodStatus {
+    OPEN = "OPEN",
+    CLOSED = "CLOSED"
+}
+export declare enum BonusSchemeType {
+    ANNUAL_BONUS = "ANNUAL_BONUS",
+    INCENTIVE = "INCENTIVE",
+    FESTIVAL_BONUS = "FESTIVAL_BONUS",
+    QUALITY_INCENTIVE = "QUALITY_INCENTIVE"
+}
+export declare enum BonusAllocationStatus {
+    PREVIEW = "PREVIEW",
+    CALCULATED = "CALCULATED",
+    REVIEWED = "REVIEWED",
+    APPROVED = "APPROVED",
+    POSTED = "POSTED",
+    FAILED = "FAILED",
+    REVERSED = "REVERSED",
+    INELIGIBLE = "INELIGIBLE"
+}
+export declare enum BonusQualityGateMode {
+    COMPONENT_ONLY = "COMPONENT_ONLY",
+    FULL_SCHEME_GATE = "FULL_SCHEME_GATE"
+}
+export declare enum BonusMissingMeasurementPolicy {
+    REJECT_IF_REQUIRED = "REJECT_IF_REQUIRED",
+    REQUIRE_ALL_MEASUREMENTS = "REQUIRE_ALL_MEASUREMENTS"
 }
 export declare enum SupportTicketCategory {
     COLLECTION_HARDWARE = "COLLECTION_HARDWARE",
@@ -452,6 +500,9 @@ export declare enum SupportTicketCategory {
     FEED_INVENTORY = "FEED_INVENTORY",
     ACCOUNT_ACCESS = "ACCOUNT_ACCESS",
     SYNC_OFFLINE = "SYNC_OFFLINE",
+    QUALITY_TESTING = "QUALITY_TESTING",
+    BONUS_INCENTIVES = "BONUS_INCENTIVES",
+    MOBILE_APP = "MOBILE_APP",
     GENERAL = "GENERAL"
 }
 export declare enum SupportTicketPriority {
@@ -464,9 +515,11 @@ export declare enum SupportTicketStatus {
     OPEN = "OPEN",
     ASSIGNED = "ASSIGNED",
     IN_PROGRESS = "IN_PROGRESS",
+    WAITING_FOR_CUSTOMER = "WAITING_FOR_CUSTOMER",
     AWAITING_CUSTOMER = "AWAITING_CUSTOMER",
     ESCALATED = "ESCALATED",
     RESOLVED = "RESOLVED",
+    REJECTED = "REJECTED",
     CLOSED = "CLOSED"
 }
 //# sourceMappingURL=enums.d.ts.map

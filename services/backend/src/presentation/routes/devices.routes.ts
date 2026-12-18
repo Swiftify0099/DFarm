@@ -3,12 +3,84 @@ import { GetDeviceTelemetryUseCase } from '../../application/use-cases/index.js'
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission, authorizeRoles } from '../middleware/authorize.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { DeviceRegistryService } from '../../modules/sync/device-registry.service.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
 
 const router = Router();
 const getTelemetryUseCase = new GetDeviceTelemetryUseCase();
+
+const ALLOWED_PERIPHERAL_KEYS = [
+  'esp32Bridge',
+  'milkAnalyzer',
+  'weighingScale',
+  'rfidReader',
+  'thermalPrinter',
+] as const;
+
+function sanitizePeripheralSnapshot(raw: unknown): Record<string, any> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const input = raw as Record<string, unknown>;
+  const out: Record<string, any> = {};
+  for (const key of ALLOWED_PERIPHERAL_KEYS) {
+    const val = input[key];
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const safeStatus = typeof rec.status === 'string'
+      ? rec.status.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40).toUpperCase() || 'UNKNOWN'
+      : 'UNKNOWN';
+    out[key] = {
+      connected: Boolean(rec.connected),
+      status: safeStatus,
+      protocolProfile: typeof rec.protocolProfile === 'string' ? rec.protocolProfile.slice(0, 60) : null,
+      firmwareVersion: typeof rec.firmwareVersion === 'string' ? rec.firmwareVersion.slice(0, 40) : null,
+      paperWidthMm: rec.paperWidthMm === 58 || rec.paperWidthMm === 80 ? rec.paperWidthMm : null,
+      lastReadingAt: typeof rec.lastReadingAt === 'string' && !Number.isNaN(Date.parse(rec.lastReadingAt))
+        ? new Date(rec.lastReadingAt).toISOString()
+        : null,
+      lastErrorCode: typeof rec.lastErrorCode === 'string' ? rec.lastErrorCode.slice(0, 60) : null,
+      verifiedOnPhysicalHardware: false,
+    };
+  }
+  return out;
+}
+
+function sanitizeHardwareDiagnosticsPayload(body: any): {
+  hasHardwarePayload: boolean;
+  firmwareVersion: string | null;
+  signalStrengthRssi: number | null;
+  lastSuccessfulReadingAt: string | null;
+  peripherals: Record<string, any>;
+} {
+  const firmwareVersion = typeof body?.firmwareVersion === 'string' && body.firmwareVersion.trim()
+    ? body.firmwareVersion.trim().slice(0, 48)
+    : null;
+  const rawRssi = body?.signalStrengthRssi ?? body?.rssiDbm;
+  const parsedRssi = Number(rawRssi);
+  const signalStrengthRssi =
+    rawRssi !== undefined && rawRssi !== null && Number.isFinite(parsedRssi)
+      ? Math.max(-120, Math.min(0, Math.round(parsedRssi)))
+      : null;
+  const rawLastRead = body?.lastSuccessfulReadingAt;
+  const lastSuccessfulReadingAt =
+    typeof rawLastRead === 'string' && rawLastRead.trim() && !Number.isNaN(Date.parse(rawLastRead))
+      ? new Date(rawLastRead).toISOString()
+      : null;
+  const peripherals = sanitizePeripheralSnapshot(body?.peripherals);
+  const hasHardwarePayload =
+    firmwareVersion !== null ||
+    signalStrengthRssi !== null ||
+    lastSuccessfulReadingAt !== null ||
+    Object.keys(peripherals).length > 0;
+  return {
+    hasHardwarePayload,
+    firmwareVersion,
+    signalStrengthRssi,
+    lastSuccessfulReadingAt,
+    peripherals,
+  };
+}
 
 // ============================================================================
 // 0A. HARDENED DEVICE REGISTRATION & REVOCATION
@@ -78,6 +150,14 @@ router.post(
 // ============================================================================
 router.post('/heartbeat', authenticate, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    if (req.user?.role === 'FARMER_CUSTOMER') {
+      res.status(403).json({
+        success: false,
+        errorCode: 'FORBIDDEN_CUSTOMER_ROLE',
+        error: 'Farmers cannot submit station hardware heartbeats.',
+      });
+      return;
+    }
     const tokenOrgId = req.user?.organizationId;
     const headerOrgId = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.headers['x-organization-id'] as string);
     const bodyOrgId = req.body?.organizationId || req.body?.dairyId;
@@ -204,6 +284,8 @@ router.post('/heartbeat', authenticate, async (req: Request, res: Response, next
       ? Math.max(0, Number(req.body.pendingQueueCount))
       : 0;
 
+    const hwDiag = sanitizeHardwareDiagnosticsPayload(req.body);
+
     const lastSyncError = typeof req.body?.lastSyncError === 'string'
       ? req.body.lastSyncError.slice(0, 500)
       : null;
@@ -253,6 +335,32 @@ router.post('/heartbeat', authenticate, async (req: Request, res: Response, next
       ]
     );
 
+    if (hwDiag.hasHardwarePayload) {
+      try {
+        await tenantDb.query(
+          `INSERT INTO audit_logs (
+             organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+           ) VALUES ($1, $2, $3, 'DEVICE_HARDWARE_DIAGNOSTICS', 'DEVICE_HARDWARE', $4, $5);`,
+          [
+            organizationId,
+            dev.center_id || null,
+            req.user?.userId || null,
+            dev.id,
+            JSON.stringify({
+              firmwareVersion: hwDiag.firmwareVersion,
+              signalStrengthRssi: hwDiag.signalStrengthRssi,
+              batteryLevel,
+              lastSuccessfulReadingAt: hwDiag.lastSuccessfulReadingAt,
+              peripherals: hwDiag.peripherals,
+            }),
+          ]
+        );
+      } catch {
+        // Non-fatal if audit_logs insert cannot match optional FK in lightweight unit doubles
+      }
+    }
+
+    // Never trust client-supplied operationalStatus; always derive strictly from server DB state.
     const operationalStatus = pendingQueueCount > 10 || syncFailureCategory ? 'DEGRADED' : 'ONLINE';
 
     // 6. Emit Realtime STATION_HEARTBEAT event to Dairy Admin subscribers
@@ -306,7 +414,7 @@ router.post('/heartbeat', authenticate, async (req: Request, res: Response, next
 router.get(
   '/',
   authenticate,
-  authorizePermission('devices:manage', 'hardware:read', 'hardware:kiosk_read'),
+  authorizePermission('devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const requestedOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string);
@@ -338,15 +446,70 @@ router.get(
     }
 
     let tenantDevices: any[] = [];
+    const latestHardwareDiagByDevice = new Map<string, any>();
+    let centerScope: Awaited<ReturnType<typeof resolveStaffCenterScope>> | null = null;
     if (!tenantDbManager.isPlatformFederationDairy(organizationId)) {
       const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: tenantDb,
+        requestedCenterId: req.query['centerId'],
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['devices:read', 'devices:manage', 'hardware:read'],
+        requiredCenterPermissions: ['devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read'],
+      });
       const devRes = await tenantDb.query(
-        `SELECT id, center_id, device_identifier, name, device_type, status, is_blocked, revoked_at, last_seen_at
-         FROM devices
-         WHERE organization_id = $1;`,
+        `SELECT
+           d.id,
+           d.center_id,
+           d.device_identifier,
+           d.name,
+           d.device_type,
+           d.status,
+           d.is_blocked,
+           d.revoked_at,
+           d.last_seen_at,
+           dss.client_app_version,
+           dss.pending_queue_count,
+           dss.battery_level,
+           dss.network_mode,
+           dss.last_heartbeat_at,
+           dss.last_downstream_sync_at,
+           dss.last_upstream_sync_at,
+           dss.sync_failure_category
+         FROM devices d
+         LEFT JOIN device_sync_state dss ON dss.device_id = d.id
+         WHERE d.organization_id = $1;`,
         [organizationId]
       );
-      tenantDevices = devRes.rows;
+      tenantDevices = devRes.rows.filter((td: any) => {
+        if (!centerScope || centerScope.isOrganizationWide) {
+          if (centerScope?.effectiveCenterId) {
+            return td.center_id === centerScope.effectiveCenterId;
+          }
+          return true;
+        }
+        return td.center_id && centerScope.allowedCenterIds.includes(td.center_id);
+      });
+
+      try {
+        const diagRes = await tenantDb.query(
+          `SELECT entity_id, new_values, created_at
+           FROM audit_logs
+           WHERE organization_id = $1
+             AND entity_type = 'DEVICE_HARDWARE'
+             AND action = 'DEVICE_HARDWARE_DIAGNOSTICS'
+           ORDER BY created_at DESC;`,
+          [organizationId]
+        );
+        for (const r of diagRes.rows) {
+          if (r.entity_id && !latestHardwareDiagByDevice.has(r.entity_id)) {
+            latestHardwareDiagByDevice.set(r.entity_id, r.new_values || {});
+          }
+        }
+      } catch {
+        // Ignore if audit logs empty
+      }
     }
 
     const devices: any[] = [];
@@ -364,15 +527,21 @@ router.get(
         ipAddress: null,
         macAddress: null,
         firmwareVersion: null,
+        signalStrengthRssi: null,
+        batteryLevel: null,
+        lastSuccessfulReadingAt: null,
         faceModelCacheVersion: null,
         status: hw.status === 'ACTIVE' ? 'REGISTERED' : (hw.status || 'UNKNOWN'),
+        serverDerivedStatus: true,
         lastHeartbeatAt: null,
         lastSyncAt: null,
         pendingOfflineSyncEvents: 0,
         peripherals: {
+          esp32Bridge: { connected: false, status: 'UNKNOWN' },
           rfidReader: { connected: false, status: 'UNKNOWN' },
           weightScale: { connected: false, status: 'UNKNOWN' },
           analyzer: { connected: false, status: 'UNKNOWN' },
+          thermalPrinter: { connected: false, status: 'UNKNOWN' },
         },
       });
     }
@@ -381,6 +550,12 @@ router.get(
     for (const td of tenantDevices) {
       if (!devices.some((d) => d.deviceId === td.device_identifier)) {
         const lastSeenIso = td.last_seen_at ? new Date(td.last_seen_at).toISOString() : null;
+        const lastHeartbeatIso = td.last_heartbeat_at
+          ? new Date(td.last_heartbeat_at).toISOString()
+          : lastSeenIso;
+        const lastSyncIso = td.last_upstream_sync_at
+          ? new Date(td.last_upstream_sync_at).toISOString()
+          : (td.last_downstream_sync_at ? new Date(td.last_downstream_sync_at).toISOString() : null);
         const isOnline =
           td.status === 'ACTIVE' &&
           td.is_blocked !== true &&
@@ -392,7 +567,11 @@ router.get(
             ? 'REVOKED'
             : (td.is_blocked === true || td.status === 'BLOCKED'
                 ? 'BLOCKED'
-                : (isOnline ? 'ONLINE' : (td.status === 'ACTIVE' ? 'OFFLINE' : td.status)));
+                : (isOnline
+                    ? (td.sync_failure_category || Number(td.pending_queue_count || 0) > 10 ? 'DEGRADED' : 'ONLINE')
+                    : (td.status === 'ACTIVE' ? 'OFFLINE' : td.status)));
+        const hwDiag = latestHardwareDiagByDevice.get(td.id) || {};
+        const peripherals = hwDiag.peripherals && typeof hwDiag.peripherals === 'object' ? hwDiag.peripherals : {};
 
         devices.push({
           id: td.id,
@@ -401,19 +580,26 @@ router.get(
           deviceType: td.device_type,
           dairyId: organizationId,
           centerId: td.center_id || null,
-          locationAssigned: null,
+          locationAssigned: td.center_id || null,
           ipAddress: null,
           macAddress: null,
-          firmwareVersion: null,
+          firmwareVersion: hwDiag.firmwareVersion ?? td.client_app_version ?? null,
+          signalStrengthRssi: typeof hwDiag.signalStrengthRssi === 'number' ? hwDiag.signalStrengthRssi : null,
+          batteryLevel: td.battery_level !== null && td.battery_level !== undefined ? Number(td.battery_level) : null,
+          networkMode: td.network_mode || null,
+          lastSuccessfulReadingAt: hwDiag.lastSuccessfulReadingAt ?? null,
           faceModelCacheVersion: null,
           status: resolvedStatus,
-          lastHeartbeatAt: lastSeenIso,
-          lastSyncAt: null,
-          pendingOfflineSyncEvents: 0,
+          serverDerivedStatus: true,
+          lastHeartbeatAt: lastHeartbeatIso,
+          lastSyncAt: lastSyncIso,
+          pendingOfflineSyncEvents: Number(td.pending_queue_count || 0),
           peripherals: {
-            rfidReader: { connected: false, status: 'UNKNOWN' },
-            weightScale: { connected: false, status: 'UNKNOWN' },
-            analyzer: { connected: false, status: 'UNKNOWN' },
+            esp32Bridge: peripherals.esp32Bridge || { connected: false, status: 'UNKNOWN' },
+            rfidReader: peripherals.rfidReader || { connected: false, status: 'UNKNOWN' },
+            weightScale: peripherals.weighingScale || peripherals.weightScale || { connected: false, status: 'UNKNOWN' },
+            analyzer: peripherals.milkAnalyzer || peripherals.analyzer || { connected: false, status: 'UNKNOWN' },
+            thermalPrinter: peripherals.thermalPrinter || { connected: false, status: 'UNKNOWN' },
           },
         });
       }
@@ -758,10 +944,159 @@ router.get(
   }
 });
 
+router.post(
+  '/:id/diagnostics',
+  authenticate,
+  authorizePermission('devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read', 'collections:intake'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const requestedOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.body?.organizationId as string);
+      if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy device diagnostic update blocked.' });
+        return;
+      }
+      const organizationId = req.user?.role === 'SUPER_ADMIN'
+        ? (requestedOrg || req.user?.organizationId)
+        : req.user?.organizationId;
+      if (!organizationId) {
+        res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+        return;
+      }
+
+      const verifiedDev = await verifyDeviceAccess({
+        deviceId: String(req.params.id || ''),
+        organizationId,
+        tokenDeviceId: req.user?.deviceId,
+      });
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: tenantDb,
+        requestedCenterId: verifiedDev.center_id,
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['devices:read', 'devices:manage', 'hardware:read'],
+        requiredCenterPermissions: ['devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read', 'collections:intake'],
+      });
+      if (!centerScope.isOrganizationWide && !centerScope.allowedCenterIds.includes(verifiedDev.center_id)) {
+        res.status(403).json({ success: false, errorCode: 'CENTER_ACCESS_DENIED', error: 'Device belongs to another collection center.' });
+        return;
+      }
+
+      const hwDiag = sanitizeHardwareDiagnosticsPayload(req.body);
+      const recordedAt = new Date().toISOString();
+      await tenantDb.query(
+        `INSERT INTO audit_logs (
+           organization_id, center_id, user_id, action, entity_type, entity_id, new_values
+         ) VALUES ($1, $2, $3, 'DEVICE_HARDWARE_DIAGNOSTICS', 'DEVICE_HARDWARE', $4, $5);`,
+        [
+          organizationId,
+          verifiedDev.center_id || null,
+          req.user?.userId || null,
+          verifiedDev.id,
+          JSON.stringify({
+            firmwareVersion: hwDiag.firmwareVersion,
+            signalStrengthRssi: hwDiag.signalStrengthRssi,
+            lastSuccessfulReadingAt: hwDiag.lastSuccessfulReadingAt,
+            peripherals: hwDiag.peripherals,
+            recordedAt,
+          }),
+        ]
+      );
+
+      res.json({
+        success: true,
+        data: {
+          deviceId: verifiedDev.device_identifier,
+          centerId: verifiedDev.center_id,
+          serverDerivedStatus: verifiedDev.status,
+          ...hwDiag,
+          recordedAt,
+        },
+      });
+    } catch (err: any) {
+      if (err.statusCode) {
+        res.status(err.statusCode).json({ success: false, errorCode: err.errorCode, error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/assign-center',
+  authenticate,
+  authorizeRoles('SUPER_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const requestedOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.body?.organizationId as string);
+      if (requestedOrg && req.user?.organizationId && requestedOrg !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy device reassignment blocked.' });
+        return;
+      }
+      const organizationId = req.user?.role === 'SUPER_ADMIN'
+        ? (requestedOrg || req.user?.organizationId)
+        : req.user?.organizationId;
+      const targetCenterId = typeof req.body?.centerId === 'string' ? req.body.centerId.trim() : '';
+      if (!organizationId || !targetCenterId) {
+        res.status(400).json({ success: false, error: 'organizationId and target centerId are required' });
+        return;
+      }
+
+      const verifiedDev = await verifyDeviceAccess({
+        deviceId: String(req.params.id || ''),
+        organizationId,
+      });
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const centerRes = await tenantDb.query(
+        `SELECT id, status FROM dairy_centers WHERE id = $1 AND organization_id = $2 LIMIT 1;`,
+        [targetCenterId, organizationId]
+      );
+      if (centerRes.rows.length === 0 || String(centerRes.rows[0].status || '').toUpperCase() !== 'ACTIVE') {
+        res.status(404).json({ success: false, error: 'Active target collection center not found in this organization.' });
+        return;
+      }
+
+      await tenantDb.query(
+        `UPDATE devices SET center_id = $1 WHERE id = $2 AND organization_id = $3;`,
+        [targetCenterId, verifiedDev.id, organizationId]
+      );
+      await tenantDb.query(
+        `INSERT INTO audit_logs (
+           organization_id, center_id, user_id, action, entity_type, entity_id, old_values, new_values
+         ) VALUES ($1, $2, $3, 'DEVICE_CENTER_REASSIGNED', 'DEVICE', $4, $5, $6);`,
+        [
+          organizationId,
+          targetCenterId,
+          req.user?.userId || null,
+          verifiedDev.id,
+          JSON.stringify({ centerId: verifiedDev.center_id }),
+          JSON.stringify({ centerId: targetCenterId }),
+        ]
+      );
+
+      res.json({
+        success: true,
+        data: {
+          deviceId: verifiedDev.device_identifier,
+          previousCenterId: verifiedDev.center_id,
+          centerId: targetCenterId,
+        },
+      });
+    } catch (err: any) {
+      if (err.statusCode) {
+        res.status(err.statusCode).json({ success: false, errorCode: err.errorCode, error: err.message });
+        return;
+      }
+      next(err);
+    }
+  }
+);
+
 router.get(
   '/telemetry',
   authenticate,
-  authorizePermission('devices:manage', 'hardware:read', 'hardware:kiosk_read'),
+  authorizePermission('devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read'),
   async (req: Request, res: Response, next: NextFunction) => {
   try {
     const requestedOrg = (req.headers['x-dairy-tenant-id'] as string) || (req.headers['x-dairy-id'] as string) || (req.query['organizationId'] as string);
@@ -782,6 +1117,21 @@ router.get(
       return;
     }
     const data = await getTelemetryUseCase.execute(deviceId, organizationId);
+    if ((data as any).centerId && req.user) {
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const centerScope = await resolveStaffCenterScope(req, {
+        organizationId,
+        db: tenantDb,
+        requestedCenterId: (data as any).centerId,
+        allowSuperAdmin: true,
+        requiredOrgPermissions: ['devices:read', 'devices:manage', 'hardware:read'],
+        requiredCenterPermissions: ['devices:read', 'devices:manage', 'hardware:read', 'hardware:kiosk_read'],
+      });
+      if (!centerScope.isOrganizationWide && !centerScope.allowedCenterIds.includes((data as any).centerId)) {
+        res.status(403).json({ success: false, error: 'Cross-center device telemetry access blocked.' });
+        return;
+      }
+    }
     res.json({ success: true, data });
   } catch (err) {
     next(err);

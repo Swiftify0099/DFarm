@@ -34,9 +34,11 @@ import {
   BiometricSuccessBadge,
   CameraPermissionIllustration,
 } from '../../../assets/vectors/BiometricAssets';
+import { useCustomerTranslation } from '../../../features/i18n/useCustomerLanguage';
 
 export default function UpdateFaceScreen() {
   const router = useRouter();
+  const { t } = useCustomerTranslation();
   const [permission, requestPermission] = useCameraPermissions();
   const { profile, updateFace, isUpdatingFace } = useProfile();
   const [readinessState, setReadinessState] = useState<'checking' | 'ready' | 'loading' | 'unavailable'>('checking');
@@ -45,7 +47,7 @@ export default function UpdateFaceScreen() {
   const [progress, setProgress] = useState(0);
   const [success, setSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState('Center your face inside the oval reticle');
+  const [statusMessage, setStatusMessage] = useState(() => t('onbFaceDefaultPrompt'));
   const cameraRef = useRef<any>(null);
   const updateSessionRef = useRef(createFaceUpdateSessionState());
   const isMountedRef = useRef(true);
@@ -88,7 +90,7 @@ export default function UpdateFaceScreen() {
     setErrorMessage(null);
     setIsCapturing(true);
     setProgress(Math.max(5, Math.round((updateSessionRef.current.verifiedSamples.length / REQUIRED_FACE_SAMPLES) * 80)));
-    setStatusMessage('Verifying YuNet & SFace neural engines...');
+    setStatusMessage(t('onbFaceEngineChecking'));
 
     try {
       await executeFaceBiometricUpdate({
@@ -123,19 +125,25 @@ export default function UpdateFaceScreen() {
         err?.response?.data?.error?.message ||
         (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null) ||
         err?.response?.data?.message;
-      const baseMsg = (typeof backendMsg === 'string' && backendMsg.trim()) || err?.message || 'Failed to update face biometrics. Please retry.';
+      const baseMsg =
+        (typeof backendMsg === 'string' && backendMsg.trim()) ||
+        err?.message ||
+        t('onbFaceFailFallback');
       const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
       const msg = `${baseMsg}${refSuffix}`;
 
       setErrorMessage(msg);
       setStatusMessage(
         updateSessionRef.current.verifiedSamples.length > 0
-          ? `${updateSessionRef.current.verifiedSamples.length}/${REQUIRED_FACE_SAMPLES} samples saved. Tap Retry to resume.`
-          : 'Update failed: ' + msg
+          ? t('onbFaceResumeStatusMsg', {
+              count: updateSessionRef.current.verifiedSamples.length,
+              total: REQUIRED_FACE_SAMPLES,
+            })
+          : msg
       );
-      Alert.alert('Update Failed', msg, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Retry', onPress: () => handleUpdate() },
+      Alert.alert(t('farmerFaceUpdateAlertTitle'), msg, [
+        { text: t('commonCancel'), style: 'cancel' },
+        { text: t('dashboardRetryBtn'), onPress: () => handleUpdate() },
       ]);
     } finally {
       setIsCapturing(false);
@@ -145,8 +153,8 @@ export default function UpdateFaceScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Update Face Biometrics"
-        subtitle="बायोमेट्रिक फोटो अपडेट"
+        title={t('farmerFaceUpdateHeader')}
+        subtitle={t('farmerFaceUpdateSubHeader')}
         onBack={() => router.back()}
       />
 
@@ -157,16 +165,14 @@ export default function UpdateFaceScreen() {
         {/* Version Notice Card */}
         <ClayCard variant="highlight" style={styles.versionCard}>
           <View style={styles.versionHeader}>
-            <Text style={styles.versionTitle}>Active Biometric Profile</Text>
+            <Text style={styles.versionTitle}>{t('farmerFaceVersionTitle')}</Text>
             <ClayBadge
               label={profile?.biometricStatus?.version || 'v1.0 (YuNet + SFace INT8)'}
-              variant="orange"
+              variant="sage"
             />
           </View>
           <Text style={styles.versionDesc}>
-            DFarm maintains an encrypted biometric audit trail. Capturing an updated photo
-            generates an active version template. Previous templates are superseded securely with
-            AES-256-GCM encryption.
+            {t('farmerFaceVersionDesc')}
           </Text>
         </ClayCard>
 
@@ -182,12 +188,12 @@ export default function UpdateFaceScreen() {
             ) : (
               <View style={styles.permissionBox}>
                 <CameraPermissionIllustration size={72} />
-                <Text style={styles.permissionTitle}>Camera Access Required</Text>
+                <Text style={styles.permissionTitle}>{t('onbFaceCamAccessTitle')}</Text>
                 <Text style={styles.permissionSubtitle}>
-                  Enable camera to record updated face biometric enrollment.
+                  {t('farmerFaceCamSubUpdate')}
                 </Text>
                 <ClayButton
-                  title="Enable Camera"
+                  title={t('farmerFaceEnableCamBtn')}
                   onPress={requestPermission}
                   variant="primary"
                   size="sm"
@@ -217,48 +223,50 @@ export default function UpdateFaceScreen() {
 
         {/* Action Section */}
         <ClayCard variant="raised" style={styles.actionCard}>
-          {success ? (
-            <View style={styles.successBox}>
-              <BiometricSuccessBadge size={54} />
-              <Text style={styles.successTitle}>Biometric Template Updated!</Text>
-              <Text style={styles.successDesc}>
-                Your facial vector has been encrypted and synchronized with your dairy society
-                records.
-              </Text>
-              <ClayButton
-                title="Return to Profile"
-                onPress={() => router.back()}
-                variant="primary"
-                style={styles.returnBtn}
-              />
-            </View>
-          ) : (
-            <>
-              {isCapturing && (
-                <View style={styles.progressContainer}>
-                  <View style={styles.progressBarBg}>
-                    <View style={[styles.progressBarFill, { width: `${progress}%` }]} />
+            {success ? (
+              <View style={styles.successBox}>
+                <BiometricSuccessBadge size={54} />
+                <Text style={styles.successTitle}>{t('farmerFaceUpdateSuccessTitle')}</Text>
+                <Text style={styles.successDesc}>
+                  {t('farmerFaceUpdateSuccessDesc')}
+                </Text>
+                <ClayButton
+                  title={t('farmerFaceReturnProfBtn')}
+                  onPress={() => router.back()}
+                  variant="primary"
+                  style={styles.returnBtn}
+                />
+              </View>
+            ) : (
+              <>
+                {isCapturing && (
+                  <View style={styles.progressContainer}>
+                    <View style={styles.progressBarBg}>
+                      <View style={[styles.progressBarFill, { width: `${progress}%` }]} />
+                    </View>
+                    <View style={styles.loadingRow}>
+                      <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
+                      <Text style={styles.loadingText}>
+                        {statusMessage} ({progress}%)
+                      </Text>
+                    </View>
                   </View>
-                  <View style={styles.loadingRow}>
-                    <ActivityIndicator size="small" color={DFARM_COLORS.primaryOrange} />
-                    <Text style={styles.loadingText}>
-                      {statusMessage} ({progress}%)
-                    </Text>
-                  </View>
-                </View>
-              )}
-              <ClayButton
-                title={
-                  isCapturing
-                    ? 'Processing Biometrics...'
-                    : !permission?.granted
-                    ? 'Grant Camera Access'
-                    : verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
-                    ? `Resume Update (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
-                    : readinessState === 'checking' || readinessState === 'loading'
-                    ? 'Capture & Update (Wait for Engine)'
-                    : 'Capture & Update Template'
-                }
+                )}
+                <ClayButton
+                  title={
+                    isCapturing
+                      ? t('onbFaceProcessingBtn')
+                      : !permission?.granted
+                      ? t('onbFaceGrantPermBtn')
+                      : verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
+                      ? t('farmerFaceResumeUpdateBtn', {
+                          count: verifiedSampleCount,
+                          total: REQUIRED_FACE_SAMPLES,
+                        })
+                      : readinessState === 'checking' || readinessState === 'loading'
+                      ? t('farmerFaceWaitEngineUpdateBtn')
+                      : t('farmerFaceCaptureUpdateBtn')
+                  }
                 onPress={handleUpdate}
                 loading={isCapturing || isUpdatingFace}
                 disabled={isCapturing || isUpdatingFace}
@@ -275,7 +283,7 @@ export default function UpdateFaceScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -304,9 +312,9 @@ const styles = StyleSheet.create({
   cameraFrameBezel: {
     borderRadius: DFARM_RADIUS.xl,
     padding: 6,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 2,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.clayCard,
   },
   cameraBox: {
@@ -314,7 +322,7 @@ const styles = StyleSheet.create({
     height: 300,
     borderRadius: DFARM_RADIUS.lg,
     overflow: 'hidden',
-    backgroundColor: '#1E1A17',
+    backgroundColor: DFARM_COLORS.ink,
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
@@ -344,7 +352,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.evergreenBright,
   },
   instruction: {
     ...DFARM_TYPOGRAPHY.bodySm,
@@ -373,8 +381,8 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   errorBox: {
-    backgroundColor: '#FFF8F8',
-    borderColor: '#FFCDD2',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderColor: DFARM_COLORS.errorBorder,
     borderWidth: 1,
     borderRadius: DFARM_RADIUS.sm,
     padding: 12,
@@ -400,7 +408,7 @@ const styles = StyleSheet.create({
   },
   progressBarFill: {
     height: '100%',
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     borderRadius: 4,
   },
   loadingRow: {

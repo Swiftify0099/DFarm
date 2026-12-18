@@ -58,21 +58,22 @@ export const ClayModal: React.FC<ClayModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-[#211B18]/40 backdrop-blur-sm transition-opacity"
+        className="fixed inset-0 bg-[#1C2C25]/45 backdrop-blur-sm transition-opacity"
         onClick={onClose}
       />
 
       {/* Modal Dialog */}
       <div className={`relative w-full ${maxWidthClasses[maxWidth]} my-8 z-10 animate-in fade-in zoom-in-95 duration-150`}>
-        <ClayCard className="shadow-2xl border-[#F1E7E0] !p-6 sm:!p-8">
-          <div className="flex items-start justify-between pb-4 border-b border-[#F1E7E0] mb-5">
+        <ClayCard className="shadow-2xl border-[#DDE9DC] !p-6 sm:!p-8">
+          <div className="flex items-start justify-between pb-4 border-b border-[#DDE9DC] mb-5">
             <div>
-              <h3 className="text-xl font-bold text-[#211B18]">{title}</h3>
-              {subtitle && <p className="text-xs text-[#817A75] mt-1">{subtitle}</p>}
+              <h3 className="text-xl font-bold text-[#173F33]">{title}</h3>
+              {subtitle && <p className="text-xs text-[#4B6358] mt-1">{subtitle}</p>}
             </div>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-[#817A75] hover:text-[#211B18] hover:bg-[#FFE9DC]/50 transition-colors cursor-pointer"
+              aria-label="Close modal"
+              className="p-1.5 rounded-lg text-[#4B6358] hover:text-[#1C2C25] hover:bg-[#DDE9DC]/50 transition-colors cursor-pointer"
             >
               <X size={18} />
             </button>

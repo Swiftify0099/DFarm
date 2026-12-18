@@ -14,7 +14,10 @@ describe('Feed Financial Accounting Lifecycle (Part 9 & Part 10 Integration on p
   let cashSaleId;
 
   before(async () => {
-    tenant = await seedIsolatedDairyTenant({ dairyName: 'Feed Accounting Co-op' });
+    tenant = await seedIsolatedDairyTenant({
+      dairyName: 'Feed Accounting Co-op',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
     farmer = await seedApprovedFarmer(tenant, { fullName: 'Suresh Farmer', farmerCode: 'F-9001' });
   });
 

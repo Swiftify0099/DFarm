@@ -28,17 +28,17 @@ export const ClayBadge: React.FC<ClayBadgeProps> = ({
   children,
 }) => {
   const variantStyles: Record<BadgeVariant, string> = {
-    approved: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
-    active: 'bg-emerald-50 text-emerald-800 border border-emerald-200',
-    pending: 'bg-amber-50 text-amber-800 border border-amber-200',
-    warning: 'bg-amber-50 text-amber-800 border border-amber-200',
+    approved: 'bg-[#E6F2EC] text-[#173F33] border border-[#DDE9DC]',
+    active: 'bg-[#E6F2EC] text-[#173F33] border border-[#DDE9DC]',
+    pending: 'bg-[#FBF6E8] text-[#8A6B2F] border border-[#C6A66A]/45',
+    warning: 'bg-[#FBF6E8] text-[#8A6B2F] border border-[#C6A66A]/45',
     rejected: 'bg-red-50 text-red-800 border border-red-200',
-    inactive: 'bg-stone-100 text-stone-700 border border-stone-200',
-    cow: 'bg-[#FFF5EE] text-[#FF6A00] border border-[#FFE9DC]',
-    buffalo: 'bg-[#FCF8F5] text-[#4A413D] border border-[#F1E7E0]',
-    online: 'bg-emerald-100 text-emerald-900 border border-emerald-300',
-    offline: 'bg-stone-200 text-stone-800 border border-stone-300',
-    neutral: 'bg-[#FCF8F5] text-[#817A75] border border-[#F1E7E0]',
+    inactive: 'bg-[#F7F5EB] text-[#4B6358] border border-[#DDE9DC]',
+    cow: 'bg-[#E6F2EC] text-[#173F33] border border-[#DDE9DC]',
+    buffalo: 'bg-[#FBF6E8] text-[#1C2C25] border border-[#C6A66A]/45',
+    online: 'bg-[#E6F2EC] text-[#173F33] border border-[#245844]/35',
+    offline: 'bg-[#F7F5EB] text-[#4B6358] border border-[#DDE9DC]',
+    neutral: 'bg-[#F7F5EB] text-[#4B6358] border border-[#DDE9DC]',
   }
 
   return (

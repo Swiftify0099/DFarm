@@ -21,14 +21,51 @@ import {
   ClayButton,
   ClayEmptyState,
 } from '../../design-system';
+import {
+  OfflineSensitiveNoticeBanner,
+  useBusinessOnlineStatus,
+} from '../../components/BusinessOperationFeedback';
+import { exportBillPdfFile } from '../../services/report-export.service';
 import { useBills } from '../../features/bills/useBills';
 import { BillStatement } from '../../types/bills';
 import { NavBillsIcon } from '../../assets/vectors/NavAssets';
+import {
+  formatLocalizedCurrency,
+  formatLocalizedMilkQuantity,
+  formatLocalizedRatePerUnit,
+} from '../../features/i18n/formatters';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function BillsScreen() {
+  const { locale, t } = useCustomerTranslation();
+  const { isOffline } = useBusinessOnlineStatus();
   const { bills, refetch } = useBills();
   const [selectedBill, setSelectedBill] = useState<BillStatement | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [billExportBusy, setBillExportBusy] = useState(false);
+  const [billExportMsg, setBillExportMsg] = useState<string | null>(null);
+
+  const handleBillPdfExport = useCallback(
+    async (mode: 'download' | 'print') => {
+      if (!selectedBill || isOffline) return;
+      setBillExportBusy(true);
+      setBillExportMsg(null);
+      try {
+        const res = await exportBillPdfFile(
+          selectedBill.billId,
+          selectedBill.billNumber,
+          mode,
+          locale
+        );
+        setBillExportMsg(res.message);
+      } catch (err: any) {
+        setBillExportMsg(err?.message || t('modShellErrorTitle'));
+      } finally {
+        setBillExportBusy(false);
+      }
+    },
+    [selectedBill, isOffline, locale, t]
+  );
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -45,17 +82,46 @@ export default function BillsScreen() {
     }, [refetch])
   );
 
+  const resolvePaymentLabel = (status?: string) => {
+    switch (status) {
+      case 'PAID':
+        return t('commonPaidBadge');
+      case 'PARTIALLY_PAID':
+        return t('commonPartialBadge');
+      case 'UNPAID':
+        return t('commonUnpaidBadge');
+      default:
+        return status || t('commonUnpaidBadge');
+    }
+  };
+
+  const resolveBillStatusLabel = (status?: string) => {
+    switch (status) {
+      case 'DRAFT':
+        return t('commonDraftBadge');
+      case 'PAID':
+        return t('commonPaidBadge');
+      case 'APPROVED':
+        return t('commonApprovedBadge');
+      default:
+        return status || t('commonPendingBadge');
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Bills & Statements"
-        subtitle="१०-दिवसीय देयक चक्र व बँक जमा"
+        title={t('farmerBillsTitle')}
+        subtitle={t('farmerBillsSubtitle')}
       />
+      <View style={{ paddingHorizontal: 16 }}>
+        <OfflineSensitiveNoticeBanner />
+      </View>
 
       {bills.length === 0 ? (
         <ClayEmptyState
-          title="No Bills Generated"
-          description="Billing statements are generated at the end of every 10-day cycle by your dairy administration."
+          title={t('farmerBillsEmptyTitle')}
+          description={t('farmerBillsEmptySub')}
         />
       ) : (
         <FlatList
@@ -67,8 +133,8 @@ export default function BillsScreen() {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={handleRefresh}
-              tintColor={DFARM_COLORS.primaryOrange}
-              colors={[DFARM_COLORS.primaryOrange]}
+              tintColor={DFARM_COLORS.forest}
+              colors={[DFARM_COLORS.forest]}
             />
           }
           renderItem={({ item }) => (
@@ -79,19 +145,21 @@ export default function BillsScreen() {
               <ClayCard variant="raised" style={styles.billCard}>
                 <View style={styles.billHeader}>
                   <View style={styles.billHeaderLeft}>
-                    <NavBillsIcon size={20} color={DFARM_COLORS.primaryOrange} />
-                    <View>
+                    <NavBillsIcon size={20} color={DFARM_COLORS.forest} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.cycleLabel}>{item.cycleLabel}</Text>
-                      <Text style={styles.billNo}>Bill #{item.billNumber}</Text>
+                      <Text style={styles.billNo}>
+                        {t('farmerBillsBillNoPrefix', { number: item.billNumber })}
+                      </Text>
                     </View>
                   </View>
                   <View style={styles.badgeCol}>
                     <ClayBadge
-                      label={item.billStatus || item.status}
+                      label={resolveBillStatusLabel(item.billStatus || item.status)}
                       variant="neutral"
                     />
                     <ClayBadge
-                      label={item.paymentStatus}
+                      label={resolvePaymentLabel(item.paymentStatus)}
                       variant={
                         item.paymentStatus === 'PAID'
                           ? 'success'
@@ -105,35 +173,48 @@ export default function BillsScreen() {
 
                 <View style={styles.billGrid}>
                   <View style={styles.gridItem}>
-                    <Text style={styles.gridLabel}>Total Milk</Text>
-                    <Text style={styles.gridVal}>{item.totalLiters} L</Text>
-                  </View>
-                  <View style={styles.gridItem}>
-                    <Text style={styles.gridLabel}>Gross Earnings</Text>
+                    <Text style={styles.gridLabel}>{t('farmerBillsTotalMilk')}</Text>
                     <Text style={styles.gridVal}>
-                      ₹{((item.grossMilkAmount ?? 0)).toFixed(2)}
+                      {formatLocalizedMilkQuantity(item.totalLiters ?? 0, 'LITERS', locale)}
                     </Text>
                   </View>
                   <View style={styles.gridItem}>
-                    <Text style={styles.gridLabel}>Deductions</Text>
+                    <Text style={styles.gridLabel}>{t('farmerBillsGrossEarnings')}</Text>
+                    <Text style={styles.gridVal}>
+                      {formatLocalizedCurrency(item.grossMilkAmount ?? 0, locale, { decimals: 2 })}
+                    </Text>
+                  </View>
+                  <View style={styles.gridItem}>
+                    <Text style={styles.gridLabel}>{t('farmerBillsDeductions')}</Text>
                     <Text style={styles.gridValDeduct}>
-                      -₹{(((item.feedDeductions ?? 0) + (item.otherDeductions ?? 0))).toFixed(2)}
+                      -{formatLocalizedCurrency(
+                        Math.abs((item.feedDeductions ?? 0) + (item.otherDeductions ?? 0)),
+                        locale,
+                        { decimals: 2 }
+                      )}
                     </Text>
                   </View>
                 </View>
 
                 <View style={styles.billFooter}>
-                  <View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.netLabel}>
-                      Net Payable (Paid ₹{(item.amountPaid ?? 0).toFixed(2)} • Due ₹{(item.remainingPayable ?? item.netPayableAmount ?? 0).toFixed(2)})
+                      {t('farmerBillsNetSummary', {
+                        paid: formatLocalizedCurrency(item.amountPaid ?? 0, locale, { decimals: 2 }),
+                        due: formatLocalizedCurrency(
+                          item.remainingPayable ?? item.netPayableAmount ?? 0,
+                          locale,
+                          { decimals: 2 }
+                        ),
+                      })}
                     </Text>
                     <Text style={styles.netAmount}>
-                      ₹{((item.netPayableAmount ?? 0)).toFixed(2)}
+                      {formatLocalizedCurrency(item.netPayableAmount ?? 0, locale, { decimals: 2 })}
                     </Text>
                   </View>
                   {item.disbursedDate && (
                     <Text style={styles.disbursedText}>
-                      ✓ Paid on {item.disbursedDate}
+                      ✓ {t('farmerBillsPaidOnPrefix', { date: item.disbursedDate })}
                     </Text>
                   )}
                 </View>
@@ -148,15 +229,18 @@ export default function BillsScreen() {
         <ClayModal
           visible={!!selectedBill}
           onClose={() => setSelectedBill(null)}
-          title="Billing Statement"
+          title={t('farmerBillsModalTitle')}
           subtitle={selectedBill.cycleLabel}
         >
           <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalContent}>
             <View style={styles.modalStatusRow}>
               <View style={styles.badgeRow}>
-                <ClayBadge label={selectedBill.billStatus || selectedBill.status} variant="neutral" />
                 <ClayBadge
-                  label={selectedBill.paymentStatus}
+                  label={resolveBillStatusLabel(selectedBill.billStatus || selectedBill.status)}
+                  variant="neutral"
+                />
+                <ClayBadge
+                  label={resolvePaymentLabel(selectedBill.paymentStatus)}
                   variant={
                     selectedBill.paymentStatus === 'PAID'
                       ? 'success'
@@ -166,50 +250,61 @@ export default function BillsScreen() {
                   }
                 />
               </View>
-              <Text style={styles.billIdText}>Invoice #{selectedBill.billNumber}</Text>
+              <Text style={styles.billIdText}>
+                {t('farmerBillsInvoicePrefix', { number: selectedBill.billNumber })}
+              </Text>
             </View>
 
             <View style={styles.breakdownTable}>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Cycle Duration</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsCycleDuration')}</Text>
                 <Text style={styles.rowVal}>
-                  {selectedBill.cycleStartDate} to {selectedBill.cycleEndDate}
+                  {t('farmerBillsCycleDatesFmt', {
+                    start: selectedBill.cycleStartDate,
+                    end: selectedBill.cycleEndDate,
+                  })}
                 </Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Total Milk Supplied</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsTotalSupplied')}</Text>
                 <Text style={styles.rowValBold}>
-                  {selectedBill.totalLiters} Liters
+                  {formatLocalizedMilkQuantity(selectedBill.totalLiters ?? 0, 'LITERS', locale, {
+                    style: 'long',
+                  })}
                 </Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Gross Milk Value</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsGrossValue')}</Text>
                 <Text style={styles.rowVal}>
-                  ₹{((selectedBill.grossMilkAmount ?? 0)).toFixed(2)}
+                  {formatLocalizedCurrency(selectedBill.grossMilkAmount ?? 0, locale, { decimals: 2 })}
                 </Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Cattle Feed Deductions</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsFeedDed')}</Text>
                 <Text style={styles.deductVal}>
-                  -₹{((selectedBill.feedDeductions ?? 0)).toFixed(2)}
+                  -{formatLocalizedCurrency(Math.abs(selectedBill.feedDeductions ?? 0), locale, { decimals: 2 })}
                 </Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Other Deductions / Advances</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsOtherDed')}</Text>
                 <Text style={styles.deductVal}>
-                  -₹{((selectedBill.otherDeductions ?? 0)).toFixed(2)}
+                  -{formatLocalizedCurrency(Math.abs(selectedBill.otherDeductions ?? 0), locale, { decimals: 2 })}
                 </Text>
               </View>
               <View style={styles.row}>
-                <Text style={styles.rowLabel}>Amount Paid to Date</Text>
+                <Text style={styles.rowLabel}>{t('farmerBillsPaidToDate')}</Text>
                 <Text style={styles.paidVal}>
-                  ₹{((selectedBill.amountPaid ?? 0)).toFixed(2)}
+                  {formatLocalizedCurrency(selectedBill.amountPaid ?? 0, locale, { decimals: 2 })}
                 </Text>
               </View>
               <View style={[styles.row, styles.netRow]}>
-                <Text style={styles.netRowLabel}>Remaining Payable Balance</Text>
+                <Text style={styles.netRowLabel}>{t('farmerBillsRemainingDue')}</Text>
                 <Text style={styles.netRowVal}>
-                  ₹{((selectedBill.remainingPayable ?? selectedBill.netPayableAmount ?? 0)).toFixed(2)}
+                  {formatLocalizedCurrency(
+                    selectedBill.remainingPayable ?? selectedBill.netPayableAmount ?? 0,
+                    locale,
+                    { decimals: 2 }
+                  )}
                 </Text>
               </View>
             </View>
@@ -217,22 +312,48 @@ export default function BillsScreen() {
             {Array.isArray(selectedBill.items) && selectedBill.items.length > 0 && (
               <View style={styles.itemsSection}>
                 <Text style={styles.itemsTitle}>
-                  Date-Wise Statement ({selectedBill.items.length} entries)
+                  {t('farmerBillsDateWiseHeading', { count: selectedBill.items.length })}
                 </Text>
                 {selectedBill.items.map((line) => (
                   <View key={line.id} style={styles.lineItemRow}>
                     <View style={styles.lineItemLeft}>
                       <Text style={styles.lineItemDate}>
-                        {line.itemDate}{line.shiftType ? ` (${line.shiftType.slice(0, 1)})` : ''}
+                        {line.itemDate}
+                        {line.shiftType
+                          ? ` (${line.shiftType === 'EVENING' ? t('farmerHomeEveningLabel') : t('farmerHomeMorningLabel')})`
+                          : ''}
                       </Text>
                       <Text style={styles.lineItemMeta}>
                         {line.itemType === 'MILK_COLLECTION'
-                          ? `${line.milkCategory || 'MILK'} • ${line.quantity.toFixed(1)} ${line.measurementUnit} • Fat ${line.fatPercentage ?? '—'}% / SNF ${line.snfPercentage ?? '—'}% @ ₹${(line.ratePerUnit ?? 0).toFixed(2)}`
+                          ? t('farmerBillsStatementLineMeta', {
+                              cat:
+                                line.milkCategory === 'BUFFALO'
+                                  ? t('animalBuffaloLabel')
+                                  : line.milkCategory === 'COW'
+                                  ? t('animalCowLabel')
+                                  : line.milkCategory || 'MILK',
+                              qty: formatLocalizedMilkQuantity(
+                                line.quantity,
+                                line.measurementUnit,
+                                locale
+                              ),
+                              fat: line.fatPercentage ?? '—',
+                              snf: line.snfPercentage ?? '—',
+                              rate: formatLocalizedRatePerUnit(
+                                line.ratePerUnit ?? 0,
+                                line.measurementUnit,
+                                locale
+                              ),
+                            })
                           : line.description || line.itemType.replace(/_/g, ' ')}
                       </Text>
                     </View>
                     <Text style={line.direction === 'DEBIT' ? styles.lineAmtDebit : styles.lineAmtCredit}>
-                      {line.direction === 'DEBIT' ? '-' : '+'}₹{line.amount.toFixed(2)}
+                      {formatLocalizedCurrency(
+                        line.direction === 'DEBIT' ? -Math.abs(line.amount) : line.amount,
+                        locale,
+                        { decimals: 2, showPlusSign: line.direction !== 'DEBIT' }
+                      )}
                     </Text>
                   </View>
                 ))}
@@ -241,17 +362,49 @@ export default function BillsScreen() {
 
             {selectedBill.disbursedDate && (
               <View style={styles.disbursalBox}>
-                <Text style={styles.disbursalTitle}>Bank Settlement Details:</Text>
+                <Text style={styles.disbursalTitle}>{t('farmerBillsSettlementHeading')}</Text>
                 <Text style={styles.disbursalDate}>
-                  Paid via {selectedBill.paymentMode || 'NEFT/UPI'} on {selectedBill.disbursedDate}
+                  {t('farmerBillsSettledViaText', {
+                    mode: selectedBill.paymentMode || t('farmerBillsDirectTransferFallback'),
+                    date: selectedBill.disbursedDate,
+                  })}
                   {selectedBill.lastPaymentReference ? ` (Ref: ${selectedBill.lastPaymentReference})` : ''}
                 </Text>
               </View>
             )}
 
+            {billExportMsg ? (
+              <Text style={styles.lineItemMeta}>{billExportMsg}</Text>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <ClayButton
+                  title={billExportBusy ? t('opsProcessingLabel') : t('repExportPdfBtn')}
+                  onPress={() => handleBillPdfExport('download')}
+                  variant="primary"
+                  size="sm"
+                  loading={billExportBusy}
+                  disabled={billExportBusy || isOffline}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <ClayButton
+                  title={t('repPrintBtn')}
+                  onPress={() => handleBillPdfExport('print')}
+                  variant="outline"
+                  size="sm"
+                  disabled={billExportBusy || isOffline}
+                />
+              </View>
+            </View>
+
             <ClayButton
-              title="Close Statement"
-              onPress={() => setSelectedBill(null)}
+              title={t('farmerBillsCloseBtn')}
+              onPress={() => {
+                setBillExportMsg(null);
+                setSelectedBill(null);
+              }}
               variant="secondary"
               size="md"
               style={styles.closeBtn}
@@ -266,7 +419,7 @@ export default function BillsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   listContent: {
     padding: 16,
@@ -290,11 +443,11 @@ const styles = StyleSheet.create({
   cycleLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   billNo: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   billGrid: {
     flexDirection: 'row',
@@ -302,7 +455,7 @@ const styles = StyleSheet.create({
     padding: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     marginBottom: 12,
   },
   gridItem: {
@@ -311,40 +464,40 @@ const styles = StyleSheet.create({
   gridLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     marginBottom: 2,
   },
   gridVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   gridValDeduct: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   billFooter: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-end',
     borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: DFARM_COLORS.rowDivider,
     paddingTop: 8,
   },
   netLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
   },
   netAmount: {
     ...DFARM_TYPOGRAPHY.h2,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     marginTop: 2,
   },
   disbursedText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     fontWeight: '700',
   },
   modalScroll: {
@@ -365,13 +518,13 @@ const styles = StyleSheet.create({
   paidVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   itemsSection: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderRadius: DFARM_RADIUS.md,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     padding: 12,
     gap: 8,
   },
@@ -405,12 +558,12 @@ const styles = StyleSheet.create({
   lineAmtCredit: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   lineAmtDebit: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   modalStatusRow: {
     flexDirection: 'row',
@@ -453,27 +606,27 @@ const styles = StyleSheet.create({
   deductVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: '#D32F2F',
+    color: DFARM_COLORS.error,
   },
   netRow: {
     borderTopWidth: 1.5,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: DFARM_COLORS.line,
     paddingTop: 10,
     marginTop: 4,
   },
   netRowLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
   },
   netRowVal: {
     ...DFARM_TYPOGRAPHY.h2,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
   },
   disbursalBox: {
-    backgroundColor: '#E8F5E9',
-    borderColor: '#C8E6C9',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
     borderWidth: 1,
     padding: 12,
     borderRadius: DFARM_RADIUS.sm,
@@ -481,12 +634,12 @@ const styles = StyleSheet.create({
   disbursalTitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     marginBottom: 2,
   },
   disbursalDate: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
   },
   closeBtn: {
     marginTop: 6,

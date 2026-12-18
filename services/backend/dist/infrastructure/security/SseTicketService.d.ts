@@ -5,6 +5,7 @@ export interface SseTicketClaims {
     userId: string;
     organizationId?: string;
     centerId?: string;
+    centerIds?: string[];
     globalCustomerId?: string;
     role: string;
     actorType: 'STAFF' | 'CUSTOMER';

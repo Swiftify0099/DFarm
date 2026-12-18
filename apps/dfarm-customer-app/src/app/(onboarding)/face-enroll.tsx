@@ -30,9 +30,11 @@ import {
   waitForBackendFaceReadiness,
 } from '../../features/registration/faceEnrollmentService';
 import { FaceOvalGuide, CameraPermissionIllustration } from '../../assets/vectors/BiometricAssets';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function FaceEnrollScreen() {
   const router = useRouter();
+  const { t } = useCustomerTranslation();
   const params = useLocalSearchParams<{
     dairyId?: string;
     dairyName?: string;
@@ -55,7 +57,7 @@ export default function FaceEnrollScreen() {
   const [verifiedSampleCount, setVerifiedSampleCount] = useState(0);
   const [isCapturing, setIsCapturing] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [statusMessage, setStatusMessage] = useState('Center your face inside the oval reticle');
+  const [statusMessage, setStatusMessage] = useState(() => t('onbFaceDefaultPrompt'));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [faceDetected, setFaceDetected] = useState(true);
 
@@ -178,19 +180,22 @@ export default function FaceEnrollScreen() {
       const baseMsg =
         (typeof serverError === 'string' && serverError.trim()) ||
         err?.message ||
-        'Face enrollment failed. Please ensure your face is well-lit and retry.';
+        t('onbFaceFailFallback');
       const refSuffix = err?.correlationId ? ` [Ref: ${err.correlationId}]` : '';
       const msg = `${baseMsg}${refSuffix}`;
 
       setErrorMessage(msg);
       setStatusMessage(
         enrollmentSessionRef.current.verifiedSamples.length > 0
-          ? `${enrollmentSessionRef.current.verifiedSamples.length}/${REQUIRED_FACE_SAMPLES} samples saved. Tap Retry to resume.`
-          : 'Face capture failed. Please retry.'
+          ? t('onbFaceResumeStatusMsg', {
+              count: enrollmentSessionRef.current.verifiedSamples.length,
+              total: REQUIRED_FACE_SAMPLES,
+            })
+          : t('onbFaceCaptureFailShort')
       );
-      Alert.alert('Registration Error', msg, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Retry', onPress: () => handleCaptureAndEnroll() },
+      Alert.alert(t('onbFaceRegErrorAlertTitle'), msg, [
+        { text: t('commonCancel'), style: 'cancel' },
+        { text: t('dashboardRetryBtn'), onPress: () => handleCaptureAndEnroll() },
       ]);
     } finally {
       setIsCapturing(false);
@@ -200,8 +205,8 @@ export default function FaceEnrollScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Face Biometric Enrollment"
-        subtitle="बायोमेट्रिक चेहरा नोंदणी (Step 2 of 2)"
+        title={t('onbFaceHeaderTitle')}
+        subtitle={t('onbFaceNavSub')}
         onBack={() => router.back()}
       />
 
@@ -211,8 +216,8 @@ export default function FaceEnrollScreen() {
           <View style={styles.stepActiveBar} />
         </View>
         <View style={styles.stepLabelsRow}>
-          <Text style={styles.stepCompletedLabel}>✓ 1. Personal & Animals</Text>
-          <Text style={styles.stepActiveLabel}>2. Live Face Biometrics</Text>
+          <Text style={styles.stepCompletedLabel}>✓ {t('onbRegStep1Personal')}</Text>
+          <Text style={styles.stepActiveLabel}>{t('onbRegStep2Biometric')}</Text>
         </View>
       </View>
 
@@ -225,12 +230,15 @@ export default function FaceEnrollScreen() {
           <ClayBadge
             label={
               readinessState === 'ready'
-                ? `YuNet + SFace Active (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} verified)`
+                ? t('onbFaceEngineActive', {
+                    count: verifiedSampleCount,
+                    total: REQUIRED_FACE_SAMPLES,
+                  })
                 : readinessState === 'checking'
-                ? 'Checking Face Engine Readiness...'
+                ? t('onbFaceEngineChecking')
                 : readinessState === 'loading'
-                ? 'Warming Up Face Models...'
-                : 'Face Engine Unavailable'
+                ? t('onbFaceEngineLoading')
+                : t('onbFaceEngineUnavailable')
             }
             variant={
               readinessState === 'ready'
@@ -242,7 +250,7 @@ export default function FaceEnrollScreen() {
           />
           {readinessState !== 'ready' && readinessState !== 'checking' && !isCapturing && (
             <ClayButton
-              title="Retry Face Engine Check"
+              title={t('onbFaceRetryEngineBtn')}
               onPress={() => void checkBackendModelReadiness()}
               variant="outline"
               size="sm"
@@ -263,13 +271,12 @@ export default function FaceEnrollScreen() {
             ) : (
               <View style={styles.permissionContainer}>
                 <CameraPermissionIllustration size={80} />
-                <Text style={styles.permissionTitle}>Camera Access Required</Text>
+                <Text style={styles.permissionTitle}>{t('onbFaceCamAccessTitle')}</Text>
                 <Text style={styles.permissionSubtitle}>
-                  DFarm requires front camera access to capture your facial biometric
-                  template for contactless dairy intake authentication.
+                  {t('onbFaceCamAccessDesc')}
                 </Text>
                 <ClayButton
-                  title="Grant Camera Access"
+                  title={t('onbFaceGrantPermBtn')}
                   onPress={requestPermission}
                   variant="primary"
                   size="md"
@@ -302,8 +309,11 @@ export default function FaceEnrollScreen() {
             <ClayButton
               title={
                 verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
-                  ? `Resume Face Capture (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
-                  : 'Retry Face Capture'
+                  ? t('onbFaceResumeBtn', {
+                      count: verifiedSampleCount,
+                      total: REQUIRED_FACE_SAMPLES,
+                    })
+                  : t('onbFaceRetryCaptureBtn')
               }
               onPress={handleCaptureAndEnroll}
               variant="outline"
@@ -319,19 +329,19 @@ export default function FaceEnrollScreen() {
             <View style={styles.tipItem}>
               <Text style={styles.tipBullet}>•</Text>
               <Text style={styles.tipText}>
-                Ensure adequate daylight and face the camera directly without head tilt.
+                {t('onbFaceTipDaylight')}
               </Text>
             </View>
             <View style={styles.tipItem}>
               <Text style={styles.tipBullet}>•</Text>
               <Text style={styles.tipText}>
-                Remove sunglasses, cap, or face covering before capturing.
+                {t('onbFaceTipNoMask')}
               </Text>
             </View>
             <View style={styles.tipItem}>
               <Text style={styles.tipBullet}>•</Text>
               <Text style={styles.tipText}>
-                Only 1 person must be visible in the camera frame.
+                {t('onbFaceTipSinglePerson')}
               </Text>
             </View>
           </View>
@@ -354,14 +364,17 @@ export default function FaceEnrollScreen() {
           <ClayButton
             title={
               isCapturing
-                ? 'Processing Biometrics...'
+                ? t('onbFaceProcessingBtn')
                 : !permission?.granted
-                ? 'Grant Camera Access'
+                ? t('onbFaceGrantPermBtn')
                 : verifiedSampleCount > 0 && verifiedSampleCount < REQUIRED_FACE_SAMPLES
-                ? `Resume Capture (${verifiedSampleCount}/${REQUIRED_FACE_SAMPLES} Saved)`
+                ? t('onbFaceResumeBtn', {
+                    count: verifiedSampleCount,
+                    total: REQUIRED_FACE_SAMPLES,
+                  })
                 : readinessState === 'checking' || readinessState === 'loading'
-                ? 'Capture & Submit (Wait for Engine)'
-                : 'Capture & Submit Registration'
+                ? t('onbFaceWaitEngineBtn')
+                : t('onbFaceCaptureSubmitBtn')
             }
             onPress={
               !permission?.granted

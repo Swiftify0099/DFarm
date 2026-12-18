@@ -9,12 +9,21 @@ import {
   StyleProp,
   View,
 } from 'react-native';
-import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from './theme';
+import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS } from './theme';
+
+export type ClayButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'outline'
+  | 'ghost'
+  | 'danger'
+  | 'brass'
+  | 'sage';
 
 export interface ClayButtonProps {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
+  variant?: ClayButtonVariant;
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   disabled?: boolean;
@@ -48,6 +57,10 @@ export const ClayButton: React.FC<ClayButtonProps> = ({
         return styles.ghostContainer;
       case 'danger':
         return styles.dangerContainer;
+      case 'brass':
+        return styles.brassContainer;
+      case 'sage':
+        return styles.sageContainer;
       case 'primary':
       default:
         return styles.primaryContainer;
@@ -64,6 +77,10 @@ export const ClayButton: React.FC<ClayButtonProps> = ({
         return styles.ghostText;
       case 'danger':
         return styles.dangerText;
+      case 'brass':
+        return styles.brassText;
+      case 'sage':
+        return styles.sageText;
       case 'primary':
       default:
         return styles.primaryText;
@@ -86,6 +103,8 @@ export const ClayButton: React.FC<ClayButtonProps> = ({
     <Pressable
       onPress={onPress}
       disabled={!isInteractive}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !isInteractive, busy: loading }}
       style={({ pressed }) => [
         styles.base,
         getContainerStyle(),
@@ -99,7 +118,7 @@ export const ClayButton: React.FC<ClayButtonProps> = ({
       {loading ? (
         <ActivityIndicator
           size="small"
-          color={variant === 'primary' || variant === 'danger' ? '#FFFFFF' : DFARM_COLORS.primaryOrange}
+          color={variant === 'primary' || variant === 'danger' ? '#FFFFFF' : DFARM_COLORS.forest}
         />
       ) : (
         <View style={styles.contentRow}>
@@ -132,7 +151,7 @@ const styles = StyleSheet.create({
   sizeSm: {
     paddingVertical: 8,
     paddingHorizontal: 16,
-    minHeight: 36,
+    minHeight: 38,
   },
   sizeMd: {
     paddingVertical: 12,
@@ -145,21 +164,21 @@ const styles = StyleSheet.create({
     minHeight: 54,
   },
   primaryContainer: {
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
     borderWidth: 1,
-    borderColor: '#F05F00',
+    borderColor: DFARM_COLORS.evergreen,
     ...DFARM_SHADOWS.clayButton,
   },
   secondaryContainer: {
-    backgroundColor: DFARM_COLORS.surfaceWhite,
-    borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    backgroundColor: DFARM_COLORS.paper,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.claySecondaryButton,
   },
   outlineContainer: {
     backgroundColor: 'transparent',
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.forest,
   },
   ghostContainer: {
     backgroundColor: 'transparent',
@@ -167,12 +186,24 @@ const styles = StyleSheet.create({
   dangerContainer: {
     backgroundColor: DFARM_COLORS.error,
     borderWidth: 1,
-    borderColor: '#B71C1C',
+    borderColor: '#8B332A',
     ...DFARM_SHADOWS.clayButton,
   },
+  brassContainer: {
+    backgroundColor: DFARM_COLORS.brassPale,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.brassBorder,
+    ...DFARM_SHADOWS.claySecondaryButton,
+  },
+  sageContainer: {
+    backgroundColor: DFARM_COLORS.sageSoft,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.sage,
+    ...DFARM_SHADOWS.claySecondaryButton,
+  },
   disabledContainer: {
-    backgroundColor: '#EBE6E1',
-    borderColor: '#DDD6D0',
+    backgroundColor: '#E8ECE4',
+    borderColor: '#D8DFD4',
     shadowOpacity: 0,
     elevation: 0,
   },
@@ -180,36 +211,48 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    maxWidth: '100%',
   },
   iconMargin: {
     marginHorizontal: 6,
+    flexShrink: 0,
   },
   baseText: {
     fontWeight: '700',
-    letterSpacing: 0.3,
+    letterSpacing: 0.2,
+    flexShrink: 1,
+    textAlign: 'center',
   },
   primaryText: {
     color: '#FFFFFF',
     fontSize: 16,
   },
   secondaryText: {
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     fontSize: 15,
   },
   outlineText: {
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.forest,
     fontSize: 15,
   },
   ghostText: {
-    color: DFARM_COLORS.primaryOrange,
+    color: DFARM_COLORS.evergreen,
     fontSize: 14,
   },
   dangerText: {
     color: '#FFFFFF',
     fontSize: 15,
   },
+  brassText: {
+    color: DFARM_COLORS.brassInk,
+    fontSize: 15,
+  },
+  sageText: {
+    color: DFARM_COLORS.forest,
+    fontSize: 15,
+  },
   disabledText: {
-    color: '#9C958F',
+    color: '#8B968D',
   },
   topSpecular: {
     position: 'absolute',
@@ -217,7 +260,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 1.5,
-    backgroundColor: 'rgba(255, 255, 255, 0.45)',
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
   },
   pressed: {
     transform: [{ scale: 0.975 }],

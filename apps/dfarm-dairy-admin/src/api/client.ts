@@ -62,46 +62,441 @@ const STORAGE_KEYS = {
   REFRESH_TOKEN: 'dfarm_admin_refresh_token',
   DAIRY_ID: 'dfarm_admin_tenant_id',
   USER: 'dfarm_admin_user_data',
-}
+  LEGACY_OFFLINE_QUEUE: 'dfarm_unified_collection_offline_queue_v1',
+} as const
+
+const SECURE_SESSION_STORAGE_KEY = 'dfarm_admin_sec_session_v1'
+const WEB_KEYSTORE_DB = 'dfarm_admin_web_keystore_v1'
+const LEGACY_ADMIN_IDB = 'dfarm_dairy_admin_db'
+const DEVICE_INSTALLATION_ID_KEY = 'dfarm_admin_sec_device_id_v1'
+const DEVICE_CREDENTIAL_KEY = 'dfarm_admin_sec_device_cred_v1'
 
 export const DAIRY_ADMIN_AUTH_EXPIRED_EVENT = 'dfarm:dairy-admin-auth-expired'
 
-export const getStoredAuth = () => {
+export interface StoredAuthState {
+  token: string | null
+  refreshToken: string | null
+  dairyId: string | null
+  user: any
+}
+
+let memoryAuth: StoredAuthState = {
+  token: null,
+  refreshToken: null,
+  dairyId: null,
+  user: null,
+}
+
+let cachedAesKey: CryptoKey | null = null
+let cachedKeystorePromise: Promise<IDBDatabase | null> | null = null
+let pendingHydrationPromise: Promise<StoredAuthState> | null = null
+
+function getSafeWebCrypto(): Crypto | null {
+  if (typeof globalThis === 'undefined') return null
+  const c = (globalThis as any).crypto as Crypto | undefined
+  if (!c || !c.subtle || typeof c.getRandomValues !== 'function') return null
+  return c
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!)
+  if (typeof btoa === 'function') return btoa(bin)
+  const bufCtor = (globalThis as any).Buffer
+  return bufCtor ? bufCtor.from(bytes).toString('base64') : bin
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const bin = atob(encoded)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
+    return out
+  }
+  const bufCtor = (globalThis as any).Buffer
+  return bufCtor ? new Uint8Array(bufCtor.from(encoded, 'base64')) : new Uint8Array(0)
+}
+
+export function scrubLegacyLocalStorageAuth(): void {
   try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(STORAGE_KEYS.TOKEN)
+      localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
+      localStorage.removeItem(STORAGE_KEYS.DAIRY_ID)
+      localStorage.removeItem(STORAGE_KEYS.USER)
+      localStorage.removeItem(STORAGE_KEYS.LEGACY_OFFLINE_QUEUE)
+    }
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function purgeLegacyDairyAdminIndexedDb(): void {
+  try {
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.deleteDatabase === 'function') {
+      indexedDB.deleteDatabase(LEGACY_ADMIN_IDB)
+    }
+  } catch {
+    // ignore restricted IndexedDB errors
+  }
+}
+
+function readLegacyLocalStorageOnce(): StoredAuthState | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
     const token = localStorage.getItem(STORAGE_KEYS.TOKEN)
     const refreshToken = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN)
     const dairyId = localStorage.getItem(STORAGE_KEYS.DAIRY_ID)
     const userStr = localStorage.getItem(STORAGE_KEYS.USER)
-    const user = userStr ? JSON.parse(userStr) : null
+    if (!token && !refreshToken && !dairyId && !userStr) {
+      return null
+    }
+    let user = null
+    try {
+      user = userStr ? JSON.parse(userStr) : null
+    } catch {
+      user = null
+    }
+    scrubLegacyLocalStorageAuth()
     return { token, refreshToken, dairyId, user }
   } catch {
-    return { token: null, refreshToken: null, dairyId: null, user: null }
+    return null
   }
+}
+
+function openWebKeystore(): Promise<IDBDatabase | null> {
+  if (cachedKeystorePromise) return cachedKeystorePromise
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
+  cachedKeystorePromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(WEB_KEYSTORE_DB, 1)
+      req.onupgradeneeded = () => {
+        const db = req.result
+        if (!db.objectStoreNames.contains('keys')) {
+          db.createObjectStore('keys')
+        }
+        if (!db.objectStoreNames.contains('credentials')) {
+          db.createObjectStore('credentials')
+        }
+      }
+      req.onsuccess = () => {
+        const db = req.result
+        db.onclose = () => {
+          cachedKeystorePromise = null
+          cachedAesKey = null
+        }
+        resolve(db)
+      }
+      req.onerror = () => {
+        cachedKeystorePromise = null
+        resolve(null)
+      }
+    } catch {
+      cachedKeystorePromise = null
+      resolve(null)
+    }
+  })
+  return cachedKeystorePromise
+}
+
+async function getSessionAesKey(): Promise<CryptoKey | null> {
+  if (cachedAesKey) return cachedAesKey
+  const webCrypto = getSafeWebCrypto()
+  if (!webCrypto) return null
+
+  const db = await openWebKeystore()
+  if (db) {
+    const existing = await new Promise<CryptoKey | null>((resolve) => {
+      try {
+        const tx = db.transaction('keys', 'readonly')
+        const req = tx.objectStore('keys').get('session_aes_key')
+        req.onsuccess = () => resolve((req.result as CryptoKey) ?? null)
+        req.onerror = () => resolve(null)
+      } catch {
+        resolve(null)
+      }
+    })
+    if (existing) {
+      cachedAesKey = existing
+      return existing
+    }
+  }
+
+  try {
+    const generated = await webCrypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    )
+    cachedAesKey = generated
+    if (db) {
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction('keys', 'readwrite')
+          tx.objectStore('keys').put(generated, 'session_aes_key')
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+        } catch {
+          resolve()
+        }
+      })
+    }
+    return generated
+  } catch {
+    return null
+  }
+}
+
+async function persistEncryptedSessionState(state: StoredAuthState): Promise<void> {
+  if (typeof sessionStorage === 'undefined') return
+  const webCrypto = getSafeWebCrypto()
+  const key = webCrypto ? await getSessionAesKey() : null
+  if (!webCrypto || !key) {
+    try {
+      sessionStorage.removeItem(SECURE_SESSION_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+    return
+  }
+  try {
+    const iv = webCrypto.getRandomValues(new Uint8Array(12))
+    const encoded = new TextEncoder().encode(JSON.stringify(state))
+    const cipherBuf = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded)
+    sessionStorage.setItem(
+      SECURE_SESSION_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        iv: bytesToBase64(iv),
+        ct: bytesToBase64(new Uint8Array(cipherBuf)),
+      })
+    )
+  } catch {
+    // Fail safely to JS memory only
+  }
+}
+
+async function hydrateEncryptedSessionState(): Promise<StoredAuthState> {
+  if (memoryAuth.token || memoryAuth.refreshToken || memoryAuth.user) {
+    scrubLegacyLocalStorageAuth()
+    return memoryAuth
+  }
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const raw = sessionStorage.getItem(SECURE_SESSION_STORAGE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as { v?: number; iv?: string; ct?: string }
+        const webCrypto = getSafeWebCrypto()
+        const key = webCrypto ? await getSessionAesKey() : null
+        if (parsed?.v === 1 && parsed.iv && parsed.ct && webCrypto && key) {
+          const ivBytes = base64ToBytes(parsed.iv)
+          const ctBytes = base64ToBytes(parsed.ct)
+          const ivBuf = new Uint8Array(ivBytes.byteLength)
+          ivBuf.set(ivBytes)
+          const ctBuf = new Uint8Array(ctBytes.byteLength)
+          ctBuf.set(ctBytes)
+          const plainBuf = await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: ivBuf }, key, ctBuf)
+          const restored = JSON.parse(new TextDecoder().decode(plainBuf)) as StoredAuthState
+          if (restored && typeof restored === 'object' && !memoryAuth.token) {
+            memoryAuth = {
+              token: restored.token ?? null,
+              refreshToken: restored.refreshToken ?? null,
+              dairyId: restored.dairyId ?? null,
+              user: restored.user ?? null,
+            }
+          }
+        } else {
+          sessionStorage.removeItem(SECURE_SESSION_STORAGE_KEY)
+        }
+      }
+    }
+  } catch {
+    try {
+      sessionStorage.removeItem(SECURE_SESSION_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!memoryAuth.token && !memoryAuth.user) {
+    const legacy = readLegacyLocalStorageOnce()
+    if (legacy) {
+      memoryAuth = legacy
+    }
+  } else {
+    scrubLegacyLocalStorageAuth()
+  }
+
+  return memoryAuth
+}
+
+export async function ensureAuthHydrated(): Promise<StoredAuthState> {
+  if (memoryAuth.token || memoryAuth.refreshToken || memoryAuth.user) {
+    scrubLegacyLocalStorageAuth()
+    return memoryAuth
+  }
+  if (!pendingHydrationPromise) {
+    pendingHydrationPromise = hydrateEncryptedSessionState().finally(() => {
+      pendingHydrationPromise = null
+    })
+  }
+  return pendingHydrationPromise
+}
+
+export async function getOrCreateWebDeviceInstallation(): Promise<{
+  installationId: string
+  deviceCredential: string
+  deviceName: string
+  deviceModel: string
+  platform: string
+  osVersion: string
+}> {
+  const randomHex = (byteCount: number) => {
+    const c = getSafeWebCrypto()
+    if (c) {
+      const buf = c.getRandomValues(new Uint8Array(byteCount))
+      return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('')
+    }
+    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(byteCount * 2, '0').slice(0, byteCount * 2)
+  }
+
+  const webCrypto = getSafeWebCrypto()
+  const key = webCrypto ? await getSessionAesKey() : null
+  const db = await openWebKeystore()
+
+  let installationId: string | null = null
+  let deviceCredential: string | null = null
+
+  if (db && webCrypto && key && db.objectStoreNames.contains('credentials')) {
+    try {
+      const record = await new Promise<{ iv?: string; ct?: string } | null>((resolve) => {
+        const tx = db.transaction('credentials', 'readonly')
+        const req = tx.objectStore('credentials').get(DEVICE_INSTALLATION_ID_KEY)
+        req.onsuccess = () => resolve(req.result ?? null)
+        req.onerror = () => resolve(null)
+      })
+      if (record?.iv && record?.ct) {
+        const ivB = base64ToBytes(record.iv)
+        const ctB = base64ToBytes(record.ct)
+        const ivBuf = new Uint8Array(ivB.byteLength)
+        ivBuf.set(ivB)
+        const ctBuf = new Uint8Array(ctB.byteLength)
+        ctBuf.set(ctB)
+        const plain = await webCrypto.subtle.decrypt({ name: 'AES-GCM', iv: ivBuf }, key, ctBuf)
+        const parsed = JSON.parse(new TextDecoder().decode(plain))
+        installationId = parsed?.[DEVICE_INSTALLATION_ID_KEY] || null
+        deviceCredential = parsed?.[DEVICE_CREDENTIAL_KEY] || null
+      }
+    } catch {
+      installationId = null
+      deviceCredential = null
+    }
+  }
+
+  if (!installationId || !deviceCredential) {
+    installationId = `web-${randomHex(16)}`
+    deviceCredential = `cred-${randomHex(24)}`
+    if (db && webCrypto && key && db.objectStoreNames.contains('credentials')) {
+      try {
+        const iv = webCrypto.getRandomValues(new Uint8Array(12))
+        const payload = new TextEncoder().encode(
+          JSON.stringify({
+            [DEVICE_INSTALLATION_ID_KEY]: installationId,
+            [DEVICE_CREDENTIAL_KEY]: deviceCredential,
+          })
+        )
+        const ct = await webCrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, payload)
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction('credentials', 'readwrite')
+          tx.objectStore('credentials').put(
+            { iv: bytesToBase64(iv), ct: bytesToBase64(new Uint8Array(ct)) },
+            DEVICE_INSTALLATION_ID_KEY
+          )
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => resolve()
+        })
+      } catch {
+        // fallback to session memory
+      }
+    }
+  }
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'WebBrowser'
+  return {
+    installationId,
+    deviceCredential,
+    deviceName: ua.includes('Chrome') ? 'Chrome Web Browser' : ua.includes('Firefox') ? 'Firefox Web Browser' : 'Web Browser',
+    deviceModel: 'DDFarm Web Portal',
+    platform: 'web',
+    osVersion: typeof navigator !== 'undefined' ? (navigator.platform || 'browser').slice(0, 48) : 'browser',
+  }
+}
+
+export const getStoredAuth = (): StoredAuthState => {
+  if (!memoryAuth.token && !memoryAuth.user) {
+    const legacy = readLegacyLocalStorageOnce()
+    if (legacy) {
+      memoryAuth = legacy
+    }
+  } else {
+    scrubLegacyLocalStorageAuth()
+  }
+  return { ...memoryAuth }
 }
 
 export const setStoredAuth = (token: string, dairyId: string, user: any, refreshToken?: string | null) => {
-  localStorage.setItem(STORAGE_KEYS.TOKEN, token)
-  if (typeof refreshToken === 'string' && refreshToken.trim()) {
-    localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, refreshToken.trim())
-  } else if (refreshToken === null) {
-    localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
+  const nextRefresh =
+    typeof refreshToken === 'string' && refreshToken.trim()
+      ? refreshToken.trim()
+      : refreshToken === null
+        ? null
+        : memoryAuth.refreshToken
+
+  memoryAuth = {
+    token,
+    refreshToken: nextRefresh,
+    dairyId,
+    user,
   }
-  localStorage.setItem(STORAGE_KEYS.DAIRY_ID, dairyId)
-  localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user))
+
+  scrubLegacyLocalStorageAuth()
+  void persistEncryptedSessionState(memoryAuth)
 }
 
 export const clearStoredAuth = () => {
-  localStorage.removeItem(STORAGE_KEYS.TOKEN)
-  localStorage.removeItem(STORAGE_KEYS.REFRESH_TOKEN)
-  localStorage.removeItem(STORAGE_KEYS.DAIRY_ID)
-  localStorage.removeItem(STORAGE_KEYS.USER)
+  memoryAuth = {
+    token: null,
+    refreshToken: null,
+    dairyId: null,
+    user: null,
+  }
+  pendingHydrationPromise = null
+  inFlightGetRequests.clear()
+  scrubLegacyLocalStorageAuth()
+  purgeLegacyDairyAdminIndexedDb()
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(SECURE_SESSION_STORAGE_KEY)
+    }
+  } catch {
+    // ignore
+  }
 }
 
-function notifyAuthExpired() {
+export function notifyAuthExpired() {
   clearStoredAuth()
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(DAIRY_ADMIN_AUTH_EXPIRED_EVENT))
   }
+}
+
+function generateRequestId(): string {
+  const c = getSafeWebCrypto()
+  if (c && typeof c.randomUUID === 'function') {
+    return c.randomUUID()
+  }
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
 // Request interceptor adding Tenant Scoping and Authorization
@@ -110,15 +505,19 @@ export const createHeaders = (customHeaders?: HeadersInit): HeadersInit => {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
+    'X-Client-App': 'dfarm-dairy-admin',
+    'X-Request-Id': generateRequestId(),
   }
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`
   }
 
-  // Tenant Isolation: Canonical tenant scoping header
+  // Tenant Isolation: Canonical tenant scoping headers
   if (dairyId) {
     headers['X-Dairy-Id'] = dairyId
+    headers['X-Dairy-Tenant-Id'] = dairyId
+    headers['X-Organization-Id'] = dairyId
   }
 
   if (customHeaders) {
@@ -134,15 +533,24 @@ export const createHeaders = (customHeaders?: HeadersInit): HeadersInit => {
  */
 export const getApiBaseUrl = (): string => {
   const envUrl = ((import.meta as any).env?.VITE_API_BASE_URL || '').trim()
+  const isStaging = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
 
   if (envUrl) {
     const sanitized = envUrl.replace(/\/+$/, '')
-    return sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    const resolved = sanitized.endsWith('/api/v1') ? sanitized : `${sanitized}/api/v1`
+    if (isStaging && /dfarm-backend\.onrender\.com/i.test(resolved)) {
+      throw new Error('STAGING_ISOLATION_VIOLATION: Staging build must not target production backend URL.')
+    }
+    return resolved
   }
 
   // Local development fallback to default port 4000
   if (import.meta.env.DEV) {
     return 'http://localhost:4000/api/v1'
+  }
+
+  if (isStaging) {
+    throw new Error('STAGING_ISOLATION_VIOLATION: Staging build requires explicit staging VITE_API_BASE_URL.')
   }
 
   // In production, fallback to production backend instead of relative URL on frontend host
@@ -152,6 +560,15 @@ export const getApiBaseUrl = (): string => {
 const PUBLIC_AUTH_ENDPOINTS = new Set([
   '/auth/admin/otp/request',
   '/auth/admin/otp/verify',
+  '/auth/dairy-admin/otp/request',
+  '/auth/dairy-admin/otp/verify',
+  '/auth/customer/request-otp',
+  '/auth/customer/verify-otp',
+  '/auth/unified/otp/request',
+  '/auth/unified/otp/verify',
+  '/auth/unified/context/select',
+  '/auth/unified/devices/recovery/otp/request',
+  '/auth/unified/devices/recovery/complete',
   '/auth/refresh-token',
   '/auth/logout',
 ])
@@ -162,6 +579,7 @@ export async function refreshDairyAdminAccessToken(): Promise<{ token: string | 
   if (inFlightRefreshPromise) return inFlightRefreshPromise
 
   inFlightRefreshPromise = (async () => {
+    await ensureAuthHydrated()
     const { refreshToken, dairyId, user } = getStoredAuth()
     if (!refreshToken) {
       return { token: null, rejected: true }
@@ -171,7 +589,11 @@ export async function refreshDairyAdminAccessToken(): Promise<{ token: string | 
       const baseUrl = getApiBaseUrl()
       const res = await fetch(`${baseUrl}/auth/refresh-token`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
         body: JSON.stringify({ refreshToken }),
       })
 
@@ -210,9 +632,21 @@ export const authorizedFetch = async (
   endpoint: string,
   options: RequestInit & { _retriedAfterRefresh?: boolean } = {}
 ): Promise<Response> => {
+  await ensureAuthHydrated()
   const baseUrl = getApiBaseUrl()
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
   const endpointPath = cleanEndpoint.split('?')[0]
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.onLine === false &&
+    !PUBLIC_AUTH_ENDPOINTS.has(endpointPath)
+  ) {
+    throw new ApiError(
+      'Network offline: sensitive dairy operations require an active backend connection.',
+      'OFFLINE_ACTION_BLOCKED',
+      503
+    )
+  }
   const url = `${baseUrl}${cleanEndpoint}`
   const { _retriedAfterRefresh = false, ...fetchOptions } = options
   const headers = createHeaders(fetchOptions.headers)
@@ -244,6 +678,7 @@ export const apiRequest = async <T = any>(
   endpoint: string,
   options: RequestInit & { _retriedAfterRefresh?: boolean } = {}
 ): Promise<T> => {
+  await ensureAuthHydrated()
   const method = String(options.method || 'GET').toUpperCase()
   const { token, dairyId } = getStoredAuth()
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`

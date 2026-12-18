@@ -10,6 +10,7 @@ import {
   RefreshTokenUseCase,
   SelectDairyMembershipUseCase,
 } from '../../application/use-cases/index.js';
+import { loadActiveStaffCenters } from '../../application/use-cases/auth/AdminAuthUseCases.js';
 import {
   DoveOtpService,
   doveOtpService,
@@ -28,6 +29,7 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { deviceChallengeService } from '../../infrastructure/security/DeviceChallengeService.js';
 import { tokenRevocationService } from '../../infrastructure/security/TokenRevocationService.js';
+import unifiedAuthRoutes from './unified-auth.routes.js';
 
 export function serializeOtpResponse(result: {
   success: boolean;
@@ -335,12 +337,20 @@ router.post('/customer/select-dairy', authenticate, async (req: Request, res: Re
       globalCustomerId: req.user?.globalCustomerId,
       dairyId,
       tenantCustomerId: req.user?.userId,
+      phone: req.user?.phoneNumber,
+      personId: req.user?.personId,
+      mobileDeviceId: req.user?.mobileDeviceId,
+      mobileDeviceSlot: req.user?.mobileDeviceSlot,
+      mobileSessionVersion: req.user?.mobileSessionVersion,
     });
     res.json({ success: true, ...result });
   } catch (err) {
     next(err);
   }
 });
+
+// Unified Identity & Personal Device Security Routes (DDFarm Phase 0A)
+router.use('/unified', unifiedAuthRoutes);
 
 // ============================================================================
 // 3. Admin OTP (Dairy Staff Portal & Platform Super Admin Portal Separation)
@@ -534,9 +544,22 @@ function createAdminMeHandler(explicitScope?: AdminAuthScope) {
       const amcEntitlement = !isPlatformStaff && resolvedDairyId
         ? await amcEntitlementService.getDairyEntitlement(resolvedDairyId)
         : undefined;
+      const activeCenters = !isPlatformStaff && resolvedDairyId
+        ? await loadActiveStaffCenters(row.id, resolvedDairyId)
+        : { centerIds: [], primaryCenterId: null, primaryCenterName: null, primaryCenterCode: null };
+      const effectiveCenterId = row.assigned_center_id || activeCenters.primaryCenterId || null;
+      const effectiveCenterName = row.center_name || activeCenters.primaryCenterName || null;
+      const effectiveCenterCode = row.center_code || activeCenters.primaryCenterCode || null;
+      const centerIds =
+        activeCenters.centerIds.length > 0
+          ? activeCenters.centerIds
+          : effectiveCenterId
+            ? [String(effectiveCenterId)]
+            : [];
+
       const timeCtx = await getAuthoritativeServerTimeContext({
         organizationId: !isPlatformStaff ? resolvedDairyId : undefined,
-        centerId: row.assigned_center_id || undefined,
+        centerId: effectiveCenterId || undefined,
       });
 
       res.json({
@@ -550,17 +573,19 @@ function createAdminMeHandler(explicitScope?: AdminAuthScope) {
           id: row.id,
           fullName: row.full_name,
           mobileNumber: row.mobile_number,
+          actorType: 'STAFF',
           role: resolvedRole,
           isPrimaryAdmin: resolvedRole === 'PRIMARY_DAIRY_ADMIN' || resolvedRole === 'DAIRY_OWNER',
           permissions: permSummary.effectivePermissions,
           dairyId: resolvedDairyId,
           dairyName: row.org_name || (isPlatformStaff ? 'DFarm Platform Federation' : undefined),
           dairyCode: row.org_code || (isPlatformStaff ? 'DF-PLATFORM' : undefined),
-          ...(row.assigned_center_id
+          centerIds,
+          ...(effectiveCenterId
             ? {
-                centerId: row.assigned_center_id,
-                centerName: row.center_name || undefined,
-                centerCode: row.center_code || undefined,
+                centerId: effectiveCenterId,
+                centerName: effectiveCenterName || undefined,
+                centerCode: effectiveCenterCode || undefined,
               }
             : {}),
         },

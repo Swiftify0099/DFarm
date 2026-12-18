@@ -11,6 +11,7 @@ export interface SseTicketClaims {
   userId: string;
   organizationId?: string;
   centerId?: string;
+  centerIds?: string[];
   globalCustomerId?: string;
   role: string;
   actorType: 'STAFF' | 'CUSTOMER';
@@ -135,11 +136,18 @@ export class SseTicketService {
     const jti = crypto.randomUUID();
     const header = { alg: 'HS256', typ: 'SSE-TICKET' };
 
+    const normalizedCenterIds = Array.isArray(user.centerIds)
+      ? user.centerIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : user.centerId
+        ? [user.centerId]
+        : undefined;
+
     const claims: SseTicketClaims = {
       jti,
       userId: user.userId,
       organizationId: user.organizationId,
       centerId: user.centerId,
+      ...(normalizedCenterIds && normalizedCenterIds.length > 0 ? { centerIds: normalizedCenterIds } : {}),
       globalCustomerId: user.globalCustomerId,
       role: user.role,
       actorType: user.actorType || 'STAFF',
@@ -230,15 +238,16 @@ export class SseTicketService {
 
     // 2. Distributed Atomic Redemption in PostgreSQL
     // Unique primary key constraint on jti guarantees single redemption across entire deployment
+    const expiresAtIso = new Date(payload.exp * 1000).toISOString();
     try {
       await db.query(
         `INSERT INTO sse_ticket_redemptions (jti, user_id, organization_id, expires_at, redeemed_at)
-         VALUES ($1, $2, $3, to_timestamp($4), NOW());`,
+         VALUES ($1, $2, $3, $4::timestamptz, NOW());`,
         [
           payload.jti,
           payload.userId || null,
           payload.organizationId || null,
-          payload.exp,
+          expiresAtIso,
         ]
       );
     } catch (err: any) {
@@ -261,8 +270,8 @@ export class SseTicketService {
         try {
           await db.query(
             `INSERT INTO sse_ticket_redemptions (jti, user_id, organization_id, expires_at, redeemed_at)
-             VALUES ($1, $2, $3, to_timestamp($4), NOW());`,
-            [payload.jti, payload.userId || null, payload.organizationId || null, payload.exp]
+             VALUES ($1, $2, $3, $4::timestamptz, NOW());`,
+            [payload.jti, payload.userId || null, payload.organizationId || null, expiresAtIso]
           );
         } catch (retryErr: any) {
           if (
@@ -283,10 +292,17 @@ export class SseTicketService {
     // Mark as consumed in local fast cache
     this.consumedTickets.set(payload.jti, payload.exp);
 
+    const resolvedCenterIds = Array.isArray(payload.centerIds)
+      ? payload.centerIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : payload.centerId
+        ? [payload.centerId]
+        : undefined;
+
     return {
       userId: payload.userId,
       organizationId: payload.organizationId,
       centerId: payload.centerId,
+      ...(resolvedCenterIds && resolvedCenterIds.length > 0 ? { centerIds: resolvedCenterIds } : {}),
       globalCustomerId: payload.globalCustomerId,
       role: payload.role,
       actorType: payload.actorType,

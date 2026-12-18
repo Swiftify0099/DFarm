@@ -66,21 +66,21 @@ export const BiometricSuccessBadge: React.FC<VectorIconProps> = ({
     <Svg width={size} height={size} viewBox="0 0 64 64" fill="none" {...props}>
       <Defs>
         <LinearGradient id="shieldGrad" x1="0" y1="0" x2="1" y2="1">
-          <Stop offset="0%" stopColor="#E8F5E9" />
-          <Stop offset="100%" stopColor="#C8E6C9" />
+          <Stop offset="0%" stopColor={DFARM_COLORS.successBg} />
+          <Stop offset="100%" stopColor={DFARM_COLORS.successBorder} />
         </LinearGradient>
       </Defs>
       {/* Shield Silhouette */}
       <Path
         d="M32 4 L56 14 V32 C56 46 46 56 32 60 C18 56 8 46 8 32 V14 L32 4 Z"
         fill="url(#shieldGrad)"
-        stroke="#2E7D32"
+        stroke={DFARM_COLORS.success}
         strokeWidth="2"
       />
       {/* Verified Checkmark */}
       <Path
         d="M20 32 L28 40 L44 24"
-        stroke="#2E7D32"
+        stroke={DFARM_COLORS.success}
         strokeWidth="4"
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -101,16 +101,16 @@ export const CameraPermissionIllustration: React.FC<{ size?: number }> = ({
 }) => {
   return (
     <Svg width={size} height={size} viewBox="0 0 96 96" fill="none">
-      <Circle cx="48" cy="48" r="44" fill="#FFE9DC" stroke={DFARM_COLORS.border} strokeWidth="2" />
+      <Circle cx="48" cy="48" r="44" fill={DFARM_COLORS.sageSoft} stroke={DFARM_COLORS.sage} strokeWidth="2" />
       {/* Camera Body */}
-      <Rect x="22" y="32" width="52" height="38" rx="8" fill="#FFFFFF" stroke={DFARM_COLORS.primaryOrange} strokeWidth="2.5" />
-      <Path d="M38 32 L42 24 H54 L58 32 Z" fill={DFARM_COLORS.primaryOrange} />
+      <Rect x="22" y="32" width="52" height="38" rx="8" fill={DFARM_COLORS.paper} stroke={DFARM_COLORS.forest} strokeWidth="2.5" />
+      <Path d="M38 32 L42 24 H54 L58 32 Z" fill={DFARM_COLORS.forest} />
       {/* Lens Circle */}
-      <Circle cx="48" cy="51" r="14" fill="#FFF5EE" stroke={DFARM_COLORS.primaryOrange} strokeWidth="2.5" />
-      <Circle cx="48" cy="51" r="8" fill="#FF6A00" />
+      <Circle cx="48" cy="51" r="14" fill={DFARM_COLORS.ivory} stroke={DFARM_COLORS.forest} strokeWidth="2.5" />
+      <Circle cx="48" cy="51" r="8" fill={DFARM_COLORS.evergreen} />
       <Circle cx="45" cy="48" r="2.5" fill="#FFFFFF" />
       {/* Flash */}
-      <Circle cx="64" cy="40" r="3" fill="#F58A38" />
+      <Circle cx="64" cy="40" r="3" fill={DFARM_COLORS.brass} />
     </Svg>
   );
 };

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ITokenService } from '../../application/ports/index.js';
+import { ITokenService, JwtTokenType, TokenPayloadInput, VerifiedTokenClaims } from '../../application/ports/index.js';
 import { UnauthorizedError } from '../../domain/errors/index.js';
 import { config, validateKeyEntropyAndByteLength } from '../../config/env.js';
 
@@ -8,12 +8,17 @@ export interface TokenClaims {
   organizationId?: string;
   centerId?: string;
   globalCustomerId?: string;
+  personId?: string;
+  mobileDeviceId?: string;
+  mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
+  mobileSessionVersion?: number;
+  purpose?: string;
   role: string;
   actorType: 'STAFF' | 'CUSTOMER';
   fullName?: string;
   phoneNumber?: string;
   deviceId?: string;
-  tokenType?: 'access' | 'refresh';
+  tokenType?: JwtTokenType;
   jti?: string;
   iss?: string;
   aud?: string;
@@ -49,19 +54,7 @@ export class HmacJwtTokenService implements ITokenService {
   }
 
   public signToken(
-    payload: {
-      userId: string;
-      organizationId?: string;
-      centerId?: string;
-      globalCustomerId?: string;
-      role: string;
-      actorType: 'STAFF' | 'CUSTOMER';
-      fullName?: string;
-      phoneNumber?: string;
-      deviceId?: string;
-      tokenType?: 'access' | 'refresh';
-      jti?: string;
-    },
+    payload: TokenPayloadInput,
     expiresInSeconds = 86400
   ): string {
     const now = Math.floor(Date.now() / 1000);
@@ -88,20 +81,7 @@ export class HmacJwtTokenService implements ITokenService {
     return `${headerB64}.${payloadB64}.${signature}`;
   }
 
-  public verifyToken(token: string): {
-    userId: string;
-    organizationId?: string;
-    centerId?: string;
-    globalCustomerId?: string;
-    role: string;
-    actorType: 'STAFF' | 'CUSTOMER';
-    fullName?: string;
-    phoneNumber?: string;
-    deviceId?: string;
-    tokenType?: 'access' | 'refresh';
-    jti?: string;
-    exp?: number;
-  } {
+  public verifyToken(token: string): VerifiedTokenClaims {
     if (!token) {
       throw new UnauthorizedError('Authentication token missing');
     }
@@ -178,6 +158,11 @@ export class HmacJwtTokenService implements ITokenService {
       organizationId: payload.organizationId,
       centerId: payload.centerId,
       globalCustomerId: payload.globalCustomerId,
+      personId: payload.personId,
+      mobileDeviceId: payload.mobileDeviceId,
+      mobileDeviceSlot: payload.mobileDeviceSlot,
+      mobileSessionVersion: payload.mobileSessionVersion,
+      purpose: payload.purpose,
       role: payload.role,
       actorType: payload.actorType,
       fullName: payload.fullName,

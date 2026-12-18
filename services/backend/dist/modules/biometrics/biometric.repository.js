@@ -190,6 +190,17 @@ export class BiometricRepository {
             await tx.query(`UPDATE face_enrollments
          SET status = 'SUPERSEDED'
          WHERE customer_id = $1 AND model_version_id = $2 AND status = 'ACTIVE';`, [params.customerId, params.modelVersionId]);
+            // Enforce business invariant: maximum 3 ACTIVE templates per customer ID across model versions
+            const MAX_ACTIVE_TEMPLATES_PER_CUSTOMER = 3;
+            const otherActiveRes = await tx.query(`SELECT id FROM face_enrollments
+         WHERE customer_id = $1 AND status = 'ACTIVE'
+         ORDER BY enrolled_at DESC;`, [params.customerId]);
+            if (otherActiveRes.rows.length >= MAX_ACTIVE_TEMPLATES_PER_CUSTOMER) {
+                const excessRows = otherActiveRes.rows.slice(MAX_ACTIVE_TEMPLATES_PER_CUSTOMER - 1);
+                for (const oldRow of excessRows) {
+                    await tx.query(`UPDATE face_enrollments SET status = 'SUPERSEDED' WHERE id = $1;`, [oldRow.id]);
+                }
+            }
             const insRes = await tx.query(`INSERT INTO face_enrollments (
            customer_id, model_version_id, embedding_encrypted, embedding_iv,
            embedding_auth_tag, encryption_key_reference, quality_score, liveness_score,

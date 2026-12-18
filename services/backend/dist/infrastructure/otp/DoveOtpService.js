@@ -55,6 +55,8 @@ export class DoveOtpService {
     static MAX_ATTEMPTS = 5; // Max 5 wrong attempts before invalidation
     // Tracks pending test-only async DB cleanup triggered by synchronous resetCooldown() calls
     pendingTestResets = new Map();
+    // In-memory test-only OTP observer so zero-leakage public routes need never return previewOtp over HTTP
+    capturedTestOtps = new Map();
     constructor(smsService = doveSmsService) {
         this.smsService = smsService;
     }
@@ -73,6 +75,12 @@ export class DoveOtpService {
             return `+91${cleanDigits.slice(-10)}`;
         }
         return `+${cleanDigits}`;
+    }
+    maskPhone(phone) {
+        const clean = String(phone || '');
+        if (clean.length <= 4)
+            return '******';
+        return `${clean.slice(0, 3)}******${clean.slice(-4)}`;
     }
     registerAuthorizedAdminPhone(_phone) {
         // Deprecated no-op: Administrator authorization is strictly resolved via persisted database records.
@@ -93,18 +101,27 @@ export class DoveOtpService {
         if (cleanDigits.length < 10)
             return;
         const e164 = `+91${cleanDigits}`;
+        for (const key of Array.from(this.capturedTestOtps.keys())) {
+            if (key.startsWith(`${e164}:`)) {
+                this.capturedTestOtps.delete(key);
+            }
+        }
         const p = Promise.all([
             db.query(`DELETE FROM otp_rate_limits WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
             db.query(`DELETE FROM admin_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
             db.query(`DELETE FROM customer_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
+            db.query(`DELETE FROM unified_otp_challenges WHERE phone IN ($1, $2, $3);`, [phone, e164, cleanDigits]).catch(() => { }),
         ]).then(() => { });
         this.pendingTestResets.set(e164, p);
     }
-    maskPhone(phone) {
-        const digits = phone.replace(/\D/g, '');
-        if (digits.length < 4)
-            return '****';
-        return digits.slice(-4).padStart(digits.length, '*');
+    resolveChallengeTable(purpose) {
+        if (purpose === 'ADMIN_LOGIN') {
+            return 'admin_otp_challenges';
+        }
+        if (purpose === 'UNIFIED_AUTH' || purpose === 'DEVICE_RECOVERY' || purpose === 'STAFF_INVITATION') {
+            return 'unified_otp_challenges';
+        }
+        return 'customer_otp_challenges';
     }
     getHmacSecret(purpose) {
         const isProduction = DoveOtpService.isProductionRuntime();
@@ -117,6 +134,13 @@ export class DoveOtpService {
                 throw new Error('CRITICAL: ADMIN_OTP_SECRET is missing.');
             }
             return secret;
+        }
+        if (purpose === 'UNIFIED_AUTH' || purpose === 'DEVICE_RECOVERY' || purpose === 'STAFF_INVITATION') {
+            const secret = process.env['UNIFIED_OTP_SECRET'] || process.env['JWT_SECRET'] || config.JWT_SECRET;
+            if (isProduction && (!secret || secret === 'super-secret-jwt-token-with-at-least-32-characters-long')) {
+                throw new Error('CRITICAL: Production UNIFIED_OTP_SECRET or JWT_SECRET is missing or insecure.');
+            }
+            return `${secret}:${purpose}`;
         }
         const secret = process.env['JWT_SECRET'] || config.JWT_SECRET;
         if (isProduction && (!secret || secret === 'super-secret-jwt-token-with-at-least-32-characters-long')) {
@@ -202,7 +226,7 @@ export class DoveOtpService {
                 await pending;
             }
         }
-        // 1. Admin authorization check strictly against persisted records
+        // 1. Admin authorization check strictly against persisted records (ADMIN_LOGIN only; UNIFIED_AUTH never enumerates accounts pre-OTP)
         if (purpose === 'ADMIN_LOGIN' && !options?.verifiedInvitationId) {
             const isAllowed = await this.ensureAdminWhitelisted(canonicalPhone, options?.authScope ?? 'ANY_ADMIN');
             if (!isAllowed) {
@@ -216,7 +240,7 @@ export class DoveOtpService {
         const otpHash = hashOtp(rawOtp, secret);
         const expiresAt = new Date(Date.now() + DoveOtpService.OTP_TTL_MS).toISOString();
         const challengeId = crypto.randomUUID();
-        const tableName = purpose === 'ADMIN_LOGIN' ? 'admin_otp_challenges' : 'customer_otp_challenges';
+        const tableName = this.resolveChallengeTable(purpose);
         // 3. Atomic Distributed Cooldown Reservation & Durable Challenge Persistence BEFORE SMS Dispatch
         try {
             await db.withTransaction(async (client) => {
@@ -298,9 +322,18 @@ export class DoveOtpService {
             expiresAt,
         };
         if (isStrictTest) {
+            this.capturedTestOtps.set(`${canonicalPhone}:${purpose}`, rawOtp);
             response.previewOtp = rawOtp;
         }
         return response;
+    }
+    /** Test-only accessor for verifying zero-leakage OTP endpoints without exposing OTPs in HTTP responses. */
+    getTestCapturedOtp(mobileNumber, purpose) {
+        if (!DoveOtpService.isStrictTestMode()) {
+            return null;
+        }
+        const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
+        return this.capturedTestOtps.get(`${canonicalPhone}:${purpose}`) || null;
     }
     /**
      * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes
@@ -311,7 +344,7 @@ export class DoveOtpService {
             return false;
         }
         const canonicalPhone = this.normalizeCanonicalPhone(mobileNumber);
-        const tableName = purpose === 'ADMIN_LOGIN' ? 'admin_otp_challenges' : 'customer_otp_challenges';
+        const tableName = this.resolveChallengeTable(purpose);
         const secret = this.getHmacSecret(purpose);
         try {
             return await db.withTransaction(async (client) => {

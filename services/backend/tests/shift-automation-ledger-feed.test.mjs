@@ -70,7 +70,10 @@ describe('Phase 3 & 4 Integration: Automatic Shift Windows, Rollover, Ledger & F
   let productId;
 
   before(async () => {
-    tenant = await seedIsolatedDairyTenant({ dairyName: 'Sahyadri Auto-Shift Dairy' });
+    tenant = await seedIsolatedDairyTenant({
+      dairyName: 'Sahyadri Auto-Shift Dairy',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
     otherTenant = await seedIsolatedDairyTenant({ dairyName: 'External Neighbor Dairy' });
 
     farmerA = await seedApprovedFarmer(tenant, {

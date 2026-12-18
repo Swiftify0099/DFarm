@@ -8,6 +8,8 @@ import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseMan
 import { biometricInferenceService } from '../../infrastructure/services/BiometricInferenceService.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { logger } from '../../shared/logger/index.js';
+import { accountDeletionService } from '../../application/services/AccountDeletionService.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 const router = Router();
 const getFaceTemplates = new GetFaceTemplatesUseCase();
 const encryptor = new Aes256GcmBiometricEncryptor();
@@ -156,11 +158,27 @@ router.post('/face/detect-and-embed', authenticate, async (req, res, _next) => {
                 discreteStatus: 'NO_FACE_DETECTED',
                 isAligned: false,
                 message: 'No face detected in camera viewport.',
+                fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
                 latencyMs: result.latencyMs,
             });
             return;
         }
-        if (result.faceCount > 1) {
+        if (result.selectionEvaluation?.status === 'BACKGROUND_OR_DISTANT_FACE_REJECTED') {
+            res.json({
+                success: true,
+                faceCount: result.faceCount,
+                status: 'BACKGROUND_FACE_REJECTED',
+                discreteStatus: 'BACKGROUND_FACE_REJECTED',
+                rejectionReason: 'BACKGROUND_FACE_TOO_SMALL',
+                isAligned: false,
+                message: result.selectionEvaluation.reason ||
+                    'Detected face is too small/distant (background face rejected).',
+                fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
+                latencyMs: result.latencyMs,
+            });
+            return;
+        }
+        if (result.faceCount > 1 || result.selectionEvaluation?.status === 'MULTIPLE_FACES_DETECTED') {
             res.json({
                 success: true,
                 faceCount: result.faceCount,
@@ -168,6 +186,7 @@ router.post('/face/detect-and-embed', authenticate, async (req, res, _next) => {
                 discreteStatus: 'MULTIPLE_FACES',
                 isAligned: false,
                 message: `Multiple faces (${result.faceCount}) detected. Only 1 person permitted.`,
+                fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
                 latencyMs: result.latencyMs,
             });
             return;
@@ -224,7 +243,10 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
         if ((!embedding || !Array.isArray(embedding)) && imageBase64) {
             const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
             const buffer = Buffer.from(cleanBase64, 'base64');
-            const infRes = await biometricInferenceService.processImage(buffer);
+            const selectionMode = req.body?.selectionMode === 'NEAREST_FOREGROUND_ONLY'
+                ? 'NEAREST_FOREGROUND_ONLY'
+                : 'STRICT_SINGLE_TARGET';
+            const infRes = await biometricInferenceService.processImage(buffer, { selectionMode });
             if (infRes.faceCount === 0) {
                 res.json({
                     success: true,
@@ -234,10 +256,26 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
                     matchStatus: 'NO_FACE_DETECTED',
                     rejectionReason: 'NO_FACE_IN_FRAME',
                     message: 'No face detected in submitted image.',
+                    fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
                 });
                 return;
             }
-            if (infRes.faceCount > 1) {
+            if (infRes.selectionEvaluation?.status === 'BACKGROUND_OR_DISTANT_FACE_REJECTED') {
+                res.json({
+                    success: true,
+                    isMatch: false,
+                    matched: false,
+                    status: 'BACKGROUND_FACE_REJECTED',
+                    matchStatus: 'BACKGROUND_FACE_REJECTED',
+                    rejectionReason: 'BACKGROUND_FACE_TOO_SMALL',
+                    message: infRes.selectionEvaluation.reason ||
+                        'Detected face is too small/distant (background face rejected).',
+                    fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
+                });
+                return;
+            }
+            if (infRes.selectionEvaluation?.status === 'MULTIPLE_FACES_DETECTED' ||
+                (infRes.faceCount > 1 && infRes.selectionEvaluation?.status !== 'NEAREST_FOREGROUND_SELECTED')) {
                 res.json({
                     success: true,
                     isMatch: false,
@@ -245,7 +283,9 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
                     status: 'MULTIPLE_FACES_DETECTED',
                     matchStatus: 'MULTIPLE_FACES_DETECTED',
                     rejectionReason: 'MULTIPLE_FACES_IN_FRAME',
-                    message: 'Multiple faces detected.',
+                    message: infRes.selectionEvaluation?.reason ||
+                        'Multiple foreground faces detected.',
+                    fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
                 });
                 return;
             }
@@ -257,6 +297,7 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
                     status: 'FACE_MISALIGNED',
                     matchStatus: 'FACE_MISALIGNED',
                     rejectionReason: infRes.alignment?.reason || 'FACE_MISALIGNED',
+                    fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
                 });
                 return;
             }
@@ -486,6 +527,7 @@ router.post('/face/match', authenticate, authorizePermission('customers:identify
             confidenceScore: Math.max(0, Number((bestScore * 50).toFixed(1))),
             threshold,
             rejectionReason: templates.length === 0 ? 'NO_TEMPLATES' : 'NO_MATCH_BELOW_THRESHOLD',
+            fallbackMethods: ['RFID_CARD', 'MANUAL_SUPERVISOR_LOOKUP'],
         });
     }
     catch (err) {
@@ -648,24 +690,31 @@ router.post('/face/enrollments/:id/re-enroll', authenticate, authorizePermission
 router.post('/face/enrollments/:id/revoke', authenticate, authorizePermission('biometrics:manage', 'customers:update'), async (req, res, next) => {
     try {
         const { id } = req.params;
+        const enrollmentId = Array.isArray(id) ? id[0] : id;
         const { reason } = req.body;
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'])
             : req.user?.organizationId;
-        if (!organizationId) {
+        if (!enrollmentId || !organizationId) {
             res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
             return;
         }
-        const client = await tenantDbManager.getStrictTenantDb(organizationId);
-        const revRes = await client.query(`UPDATE face_enrollments
-         SET status = 'REVOKED', erased_at = NOW(), erasure_reason = $2
-         WHERE id = $1
-           AND customer_id IN (SELECT id FROM customers WHERE organization_id = $3)
-         RETURNING id;`, [id, reason || 'Revoked by authorized Dairy Admin', organizationId]);
-        if (revRes.rows.length === 0) {
-            res.status(404).json({ success: false, error: 'Face enrollment not found in authorized dairy' });
-            return;
-        }
+        const centerScope = req.user?.actorType === 'STAFF'
+            ? await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+            })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        await accountDeletionService.revokeFaceEnrollmentHardened({
+            enrollmentId,
+            organizationId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            reason,
+            ipAddress: req.ip,
+        });
         res.json({ success: true, message: 'Face enrollment revoked and biometric templates purged from active terminals' });
     }
     catch (err) {

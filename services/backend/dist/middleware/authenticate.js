@@ -8,6 +8,7 @@ import { tokenRevocationService } from '../infrastructure/security/TokenRevocati
 import { accountAuthorityService } from '../infrastructure/security/AccountAuthorityService.js';
 import { tenantDbManager, TenantDatabaseUnavailableError } from '../infrastructure/database/TenantDatabaseManager.js';
 import { permissionService } from '../application/services/PermissionService.js';
+import { personalDeviceService } from '../application/services/PersonalDeviceService.js';
 export async function authenticate(req, _res, next) {
     try {
         // 1. Read the Authorization header
@@ -47,8 +48,25 @@ export async function authenticate(req, _res, next) {
             if (decodedToken['tokenType'] === 'refresh') {
                 throw new UnauthorizedError('Refresh tokens cannot be used as access tokens', 'INVALID_TOKEN_TYPE');
             }
+            if (decodedToken['tokenType'] === 'unified_proof' ||
+                decodedToken['tokenType'] === 'device_recovery' ||
+                decodedToken['role'] === 'UNIFIED_AUTH_PROOF' ||
+                decodedToken['role'] === 'DEVICE_RECOVERY_ONLY') {
+                throw new UnauthorizedError('Verification proof tokens cannot access operational endpoints', 'INVALID_TOKEN_TYPE');
+            }
             if (await tokenRevocationService.isRevoked(token, decodedToken['jti'])) {
                 throw new UnauthorizedError('Authentication token has been revoked', 'TOKEN_REVOKED');
+            }
+            if (typeof decodedToken['mobileDeviceId'] === 'string' && decodedToken['mobileDeviceId']) {
+                await personalDeviceService.verifyActiveMobileDeviceSession({
+                    mobileDeviceId: decodedToken['mobileDeviceId'],
+                    personId: typeof decodedToken['personId'] === 'string' ? decodedToken['personId'] : undefined,
+                    mobileSessionVersion: typeof decodedToken['mobileSessionVersion'] === 'number'
+                        ? decodedToken['mobileSessionVersion']
+                        : undefined,
+                    jti: typeof decodedToken['jti'] === 'string' ? decodedToken['jti'] : undefined,
+                    tokenType: 'access',
+                });
             }
         }
         else if (await tokenRevocationService.isRevoked(token)) {
@@ -104,6 +122,16 @@ export async function authenticate(req, _res, next) {
                 primaryCenterId: staffAuthority.primaryCenterId,
                 centerId: staffAuthority.primaryCenterId || staffAuthority.centerIds[0],
                 permissions: permSummary.effectivePermissions,
+                personId: typeof decodedToken?.['personId'] === 'string' ? decodedToken['personId'] : undefined,
+                mobileDeviceId: typeof decodedToken?.['mobileDeviceId'] === 'string' ? decodedToken['mobileDeviceId'] : undefined,
+                mobileDeviceSlot: decodedToken?.['mobileDeviceSlot'] === 'SECONDARY'
+                    ? 'SECONDARY'
+                    : decodedToken?.['mobileDeviceSlot'] === 'PRIMARY'
+                        ? 'PRIMARY'
+                        : undefined,
+                mobileSessionVersion: typeof decodedToken?.['mobileSessionVersion'] === 'number'
+                    ? decodedToken['mobileSessionVersion']
+                    : undefined,
                 token,
                 userSupabaseClient: createUserSupabaseClient(token),
             };
@@ -137,6 +165,16 @@ export async function authenticate(req, _res, next) {
                     customerId: customerAuthority.userId,
                     farmerCode: customerAuthority.farmerCode || '',
                 },
+                personId: typeof decodedToken?.['personId'] === 'string' ? decodedToken['personId'] : undefined,
+                mobileDeviceId: typeof decodedToken?.['mobileDeviceId'] === 'string' ? decodedToken['mobileDeviceId'] : undefined,
+                mobileDeviceSlot: decodedToken?.['mobileDeviceSlot'] === 'SECONDARY'
+                    ? 'SECONDARY'
+                    : decodedToken?.['mobileDeviceSlot'] === 'PRIMARY'
+                        ? 'PRIMARY'
+                        : undefined,
+                mobileSessionVersion: typeof decodedToken?.['mobileSessionVersion'] === 'number'
+                    ? decodedToken['mobileSessionVersion']
+                    : undefined,
                 token,
                 userSupabaseClient: createUserSupabaseClient(token),
             };

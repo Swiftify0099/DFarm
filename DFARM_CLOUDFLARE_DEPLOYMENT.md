@@ -84,17 +84,18 @@ dfarm-monorepo/
 
 ## C. DAIRY ADMIN DEPLOYMENT SETTINGS (`dfarm-dairy-admin`)
 
-| Parameter | Cloudflare Pages Setting |
+| Parameter | Cloudflare Workers Builds Setting |
 | :--- | :--- |
-| **Project Name** | `dfarm-dairy-admin` |
-| **Framework Preset** | `Vite` |
-| **Root Directory** | `apps/dfarm-dairy-admin` |
-| **Build Command** | `npm run build` |
-| **Build Output Directory** | `dist` |
+| **Worker / Script Name** | `dfarm-dairy-admin` (`apps/dfarm-dairy-admin/wrangler.json`) |
+| **Production URL** | `https://dfarm.pankajye5656.workers.dev` |
+| **Root Directory (Monorepo)** | `/` (or `apps/dfarm-dairy-admin`; root `package-lock.json` resolves `@dfarm/shared-types` cleanly with no sub-app lockfile) |
+| **Build Command** | `npm run build:dairy-admin` (or leave unset so `wrangler.json` invokes `scripts/build-dairy-admin.mjs` for `@dfarm/shared-types` + `dfarm-dairy-admin`) |
+| **Deploy Command** | `npx wrangler deploy --config apps/dfarm-dairy-admin/wrangler.json` (or `npx wrangler deploy` when Root Directory is `apps/dfarm-dairy-admin`) |
+| **Static Assets Directory** | `./dist` (`apps/dfarm-dairy-admin/dist`, `"not_found_handling": "single-page-application"`) |
 | **Node.js Version** | `22.x` (Set `NODE_VERSION=22` in Environment Variables) |
 | **Production Branch** | `main` |
-| **Custom Domain** | `dairy.dfarm.in` |
-| **SPA Deep Routing** | Enabled via `public/_redirects` (`/* /index.html 200`) |
+| **Custom Domain (Optional)** | `dairy.dfarm.in` (add only after DNS zone provisioning) |
+| **SPA Deep Routing** | Enabled via `wrangler.json` (`"not_found_handling": "single-page-application"`) and `dist/200.html` |
 
 ---
 

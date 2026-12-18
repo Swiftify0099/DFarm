@@ -42,6 +42,8 @@ import {
   ChevronDownIcon,
 } from '../../assets/vectors';
 import { useAuth } from '../../features/auth/useAuth';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
 
 // ─── Reference proportions ───────────────────────────────────────────────────
 // Reference: 341×722px. We scale proportionally to device screen height.
@@ -72,6 +74,7 @@ const BUTTON_RADIUS = Math.round(BUTTON_HEIGHT / 2);
 export default function LoginScreen() {
   const router = useRouter();
   const { requestOtp, isRequestingOtp } = useAuth();
+  const { t } = useCustomerTranslation();
   const [mobileNumber, setMobileNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -82,12 +85,12 @@ export default function LoginScreen() {
     const cleaned = mobileNumber.replace(/\D/g, '');
 
     if (cleaned.length !== 10) {
-      setError('Please enter a valid 10-digit mobile number');
+      setError(t('invalidMobileError'));
       return;
     }
 
     if (!/^[6-9]\d{9}$/.test(cleaned)) {
-      setError('Mobile number must begin with digits 6, 7, 8, or 9');
+      setError(t('authLegacyPrefixErr'));
       return;
     }
 
@@ -102,7 +105,7 @@ export default function LoginScreen() {
         err?.response?.data?.message ||
         err?.response?.data?.error ||
         err?.message ||
-        'Failed to dispatch SMS verification. Please check network connection.'
+        t('authOtpRequestErr')
       );
     }
   };
@@ -131,6 +134,9 @@ export default function LoginScreen() {
             paddingBottom: BRAND_PADDING_BOT,
           }]}>
             <DFarmSproutBrandMark size={40} />
+            <View style={{ width: '100%', paddingHorizontal: 20, marginTop: 10 }}>
+              <LanguageSelectorBar compact />
+            </View>
           </View>
 
           {/* ── 2. Hero Illustration ──────────────────────────────────────── */}
@@ -154,16 +160,16 @@ export default function LoginScreen() {
             {/* Customer & Farmer Portal badge */}
             <View style={styles.badgeWrapper}>
               <View style={styles.badge}>
-                <Text style={styles.badgeText}>Customer &amp; Farmer Portal</Text>
+                <Text style={styles.badgeText}>{t('authLegacyPortalBadge')}</Text>
               </View>
             </View>
 
             {/* Heading */}
-            <Text style={styles.heading}>Enter Mobile Number</Text>
+            <Text style={styles.heading}>{t('authLegacyHeading')}</Text>
 
             {/* Subtitle — 2 lines */}
             <Text style={styles.subtitle}>
-              We will send an instant SMS verification code{'\n'}to connect with your dairy.
+              {t('authLegacySub')}
             </Text>
 
             {/* Mobile number input */}
@@ -188,7 +194,7 @@ export default function LoginScreen() {
               <TextInput
                 ref={inputRef}
                 style={styles.textInput}
-                placeholder="Mobile Number"
+                placeholder={t('authLegacyPhonePlaceholder')}
                 placeholderTextColor="#B0A498"
                 keyboardType="phone-pad"
                 autoComplete="tel"
@@ -227,7 +233,7 @@ export default function LoginScreen() {
                 {isRequestingOtp ? (
                   <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
-                  <Text style={styles.buttonText}>Get OTP Verification Code</Text>
+                  <Text style={styles.buttonText}>{t('authLegacyGetOtpBtn')}</Text>
                 )}
               </LinearGradient>
             </Pressable>
@@ -236,8 +242,8 @@ export default function LoginScreen() {
             <View style={styles.termsRow}>
               <ShieldCheckIcon size={13} style={styles.shieldIcon} />
               <Text style={styles.termsText}>
-                By proceeding, you agree to DFarm's{' '}
-                <Text style={styles.termsPolicy}>Milk Producer Service Terms &amp; Biometric Policy.</Text>
+                {t('authLegacyTermsPrefix')}{' '}
+                <Text style={styles.termsPolicy}>{t('authLegacyTermsLink')}</Text>
               </Text>
             </View>
 

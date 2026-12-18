@@ -20,11 +20,12 @@ import {
   ClayInput,
   ClaySelect,
 } from '@/components/ui'
-import { AlertTriangle, Bluetooth, Cpu, Droplet, RefreshCw, ShieldCheck, Usb, WifiOff } from 'lucide-react'
+import { AlertTriangle, Bluetooth, Cpu, Droplet, ShieldCheck, Usb, WifiOff } from 'lucide-react'
+import { createStableIdempotencyKey } from '@/utils/permissions'
 
-const OFFLINE_QUEUE_KEY = 'dfarm_unified_collection_offline_queue_v1'
+const LEGACY_OFFLINE_QUEUE_KEY = 'dfarm_unified_collection_offline_queue_v1'
 
-interface QueuedCollectionEntry {
+interface CollectionSubmitPayload {
   idempotencyKey: string
   customerId: string
   customerLabel: string
@@ -34,30 +35,11 @@ interface QueuedCollectionEntry {
   snfPercentage?: number | null
   clrDensity?: number | null
   identificationMethod: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH'
-  queuedAt: string
-  status: 'PENDING_SYNC' | 'FAILED'
-  lastError?: string
-}
-
-function loadOfflineQueue(): QueuedCollectionEntry[] {
-  try {
-    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY)
-    const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function saveOfflineQueue(items: QueuedCollectionEntry[]) {
-  try {
-    localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items))
-  } catch {}
 }
 
 export const LiveCollectionCounter: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, isOnline } = useAuth()
   const [tab, setTab] = useState<'COUNTER' | 'HARDWARE' | 'CALIBRATION'>('COUNTER')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger' | 'warning'; message: string } | null>(null)
 
@@ -72,7 +54,13 @@ export const LiveCollectionCounter: React.FC = () => {
   const [idMethod, setIdMethod] = useState<'MANUAL_SEARCH' | 'RFID_TAG' | 'FACE_YUNET_SFACE'>('MANUAL_SEARCH')
   const [fatOffset, setFatOffset] = useState('0')
   const [snfOffset, setSnfOffset] = useState('0')
-  const [offlineQueue, setOfflineQueue] = useState<QueuedCollectionEntry[]>(loadOfflineQueue)
+  const [ratePreview, setRatePreview] = useState<{
+    ratePerLiter: number
+    totalAmount: number
+    axesMode?: string
+    loading?: boolean
+    error?: string
+  } | null>(null)
 
   // Hardware & Raw Capture Diagnostics State
   const [analyzerModel, setAnalyzerModel] = useState<AnalyzerModelTarget>('EKOMILK_ULTRA')
@@ -93,8 +81,59 @@ export const LiveCollectionCounter: React.FC = () => {
   })
 
   useEffect(() => {
-    saveOfflineQueue(offlineQueue)
-  }, [offlineQueue])
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(LEGACY_OFFLINE_QUEUE_KEY)
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [])
+
+  useEffect(() => {
+    const qty = Number(weight)
+    const fatVal = Number(fat)
+    if (!isOnline || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(fatVal) || fatVal < 1.0 || fatVal > 15.0) {
+      setRatePreview(null)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setRatePreview((prev) => ({ ...(prev || { ratePerLiter: 0, totalAmount: 0 }), loading: true, error: undefined }))
+      api.rateCharts
+        .previewRate({
+          milkCategory,
+          fat: fatVal,
+          snf: snf ? Number(snf) : null,
+          degreeValue: clr ? Number(clr) : null,
+          volume: qty,
+          centerId: user?.centerId || undefined,
+        })
+        .then((res: any) => {
+          if (cancelled) return
+          const d = res?.data || res
+          setRatePreview({
+            ratePerLiter: Number(d?.ratePerLiter || 0),
+            totalAmount: Number(d?.totalAmount || d?.totalPayable || 0),
+            axesMode: d?.axesMode,
+            loading: false,
+          })
+        })
+        .catch((err: any) => {
+          if (cancelled) return
+          setRatePreview({
+            ratePerLiter: 0,
+            totalAmount: 0,
+            loading: false,
+            error: err?.message || 'Rate preview unavailable',
+          })
+        })
+    }, 300)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [clr, fat, isOnline, milkCategory, snf, user?.centerId, weight])
 
   const filteredCustomers = useMemo(() => {
     const q = searchCode.trim().toLowerCase()
@@ -111,7 +150,7 @@ export const LiveCollectionCounter: React.FC = () => {
   const calibrationCaps = useMemo(() => getAnalyzerCalibrationCapabilities(analyzerModel), [analyzerModel])
 
   const intakeMutation = useMutation({
-    mutationFn: async (entry: Omit<QueuedCollectionEntry, 'queuedAt' | 'status'>) => {
+    mutationFn: async (entry: CollectionSubmitPayload) => {
       const effectiveFat = Number((entry.fatPercentage + Number(fatOffset || 0)).toFixed(2))
       const effectiveSnf = entry.snfPercentage != null ? Number((entry.snfPercentage + Number(snfOffset || 0)).toFixed(2)) : null
       return api.collections.recordIntake({
@@ -139,57 +178,25 @@ export const LiveCollectionCounter: React.FC = () => {
       setFat('')
       setSnf('')
       setClr('')
+      setRatePreview(null)
       setNotice({
         type: 'success',
         message: `Collection saved (${res?.receiptNumber || res?.data?.transactionCode || 'OK'}). Ledger balance ₹${Number(res?.customerBalanceAfter ?? 0).toFixed(2)}.`,
       })
     },
-    onError: (err: any, variables) => {
+    onError: (err: any) => {
       const msg = String(err?.message || '')
-      if (!navigator.onLine || /failed to fetch|network/i.test(msg)) {
-        const nextItem: QueuedCollectionEntry = {
-          ...variables,
-          queuedAt: new Date().toISOString(),
-          status: 'PENDING_SYNC',
-          lastError: 'Network offline — saved safely in durable local queue',
-        }
-        setOfflineQueue((prev) => [nextItem, ...prev])
-        setWeight('')
-        setNotice({ type: 'warning', message: 'Network unavailable: collection stored safely in durable offline queue.' })
+      if (!navigator.onLine || err?.code === 'OFFLINE_ACTION_BLOCKED' || /failed to fetch|network/i.test(msg)) {
+        setNotice({
+          type: 'danger',
+          message:
+            'Network offline: live Web counter fails closed to prevent duplicate or unverified financial entries. Reconnect to save, or use the dedicated Collection Kiosk PWA for queued capture.',
+        })
       } else {
         setNotice({ type: 'danger', message: msg || 'Collection intake failed.' })
       }
     },
   })
-
-  const syncOfflineQueue = async () => {
-    const remaining: QueuedCollectionEntry[] = []
-    let syncedCount = 0
-    for (const item of offlineQueue) {
-      try {
-        await api.collections.recordIntake({
-          customerId: item.customerId,
-          milkCategory: item.milkCategory,
-          weightLiters: item.weightLiters,
-          fatPercentage: item.fatPercentage,
-          snfPercentage: item.snfPercentage ?? null,
-          clrDensity: item.clrDensity ?? null,
-          identificationMethod: item.identificationMethod,
-          deviceId: 'UNIFIED_OFFLINE_SYNC',
-          idempotencyKey: item.idempotencyKey,
-        })
-        syncedCount += 1
-      } catch (err: any) {
-        remaining.push({ ...item, status: 'FAILED', lastError: err?.message || 'Retry pending' })
-      }
-    }
-    setOfflineQueue(remaining)
-    queryClient.invalidateQueries({ queryKey: ['collectionTransactions'] })
-    setNotice({
-      type: remaining.length === 0 ? 'success' : 'warning',
-      message: `Synced ${syncedCount} queued entries. ${remaining.length} still pending.`,
-    })
-  }
 
   const handleCaptureAnalyzerFrame = (rawFrame: string, sourceType: 'ANALYZER' | 'ESP32_BLE' = 'ANALYZER') => {
     const cap = createRawCaptureRecord({
@@ -280,11 +287,6 @@ export const LiveCollectionCounter: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {offlineQueue.length > 0 && (
-            <ClayButton size="sm" variant="primary" onClick={syncOfflineQueue} leftIcon={<RefreshCw size={14} />}>
-              Sync Offline ({offlineQueue.length})
-            </ClayButton>
-          )}
           <ClayButton size="sm" variant={tab === 'COUNTER' ? 'primary' : 'ghost'} onClick={() => setTab('COUNTER')}>
             Collection Desk
           </ClayButton>
@@ -355,7 +357,13 @@ export const LiveCollectionCounter: React.FC = () => {
                 e.preventDefault()
                 const cust = customers.find((c) => c.id === customerId)
                 intakeMutation.mutate({
-                  idempotencyKey: `UCOLL-${user?.dairyId}-${customerId}-${Date.now()}`,
+                  idempotencyKey: createStableIdempotencyKey('UCOLL', [
+                    user?.dairyId,
+                    customerId,
+                    milkCategory,
+                    weight,
+                    fat,
+                  ]),
                   customerId,
                   customerLabel: cust ? `${cust.customerCode} (${cust.fullName})` : customerId,
                   milkCategory,
@@ -382,33 +390,49 @@ export const LiveCollectionCounter: React.FC = () => {
                 />
               )}
 
-              <ClayButton type="submit" variant="primary" size="lg" className="w-full" isLoading={intakeMutation.isPending}>
-                Save Milk Collection &amp; Post to Ledger
+              {ratePreview && (
+                <div className="p-3 rounded-xl border border-[#DDE9DC] bg-[#F7F5EB] text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[#173F33]">
+                    Server Rate Preview {ratePreview.axesMode ? `(${ratePreview.axesMode})` : ''}:
+                  </span>
+                  {ratePreview.loading ? (
+                    <span className="text-[#4B6358]">Calculating from backend rate chart...</span>
+                  ) : ratePreview.error ? (
+                    <span className="text-amber-700 font-medium">{ratePreview.error}</span>
+                  ) : (
+                    <span className="font-black text-[#173F33]">
+                      ₹{ratePreview.ratePerLiter.toFixed(2)}/L • Payable ₹{ratePreview.totalAmount.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <ClayButton
+                type="submit"
+                variant="primary"
+                size="lg"
+                className="w-full"
+                isLoading={intakeMutation.isPending}
+                disabled={!isOnline || !customerId}
+              >
+                {isOnline ? 'Save Milk Collection & Post to Ledger' : 'Offline — Reconnect to Save Collection'}
               </ClayButton>
             </form>
           </ClayCard>
 
           <ClayCard className="p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm">Offline Sync Queue ({offlineQueue.length})</h3>
-              <WifiOff size={16} className="text-[#817A75]" />
+              <h3 className="font-bold text-sm">Server-Authoritative Sync Policy</h3>
+              <WifiOff size={16} className="text-[#4B6358]" />
             </div>
-            {offlineQueue.length === 0 ? (
-              <p className="text-xs text-[#817A75]">All counter entries are synced with server.</p>
-            ) : (
-              <div className="space-y-2 max-h-64 overflow-y-auto">
-                {offlineQueue.map((item) => (
-                  <div key={item.idempotencyKey} className="p-2.5 rounded-xl border border-[#F1E7E0] bg-[#FCF8F5] text-xs">
-                    <div className="flex justify-between">
-                      <span className="font-bold">{item.customerLabel}</span>
-                      <ClayBadge variant="warning">{item.status}</ClayBadge>
-                    </div>
-                    <p className="text-[11px] text-[#817A75] mt-0.5">
-                      {item.milkCategory} • {item.weightLiters}L • FAT {item.fatPercentage}%
-                    </p>
-                  </div>
-                ))}
-              </div>
+            <p className="text-xs text-[#4B6358] leading-relaxed">
+              Web portal collection submissions post directly to the backend ledger with idempotency protection and never persist unencrypted financial records to browser localStorage. For disconnected village kiosks, use the dedicated Collection PWA (`dfarm_collection_local_db` v4).
+            </p>
+            {!isOnline && (
+              <ClayAlert
+                type="warning"
+                message="You are currently offline. Live counter submissions and rate previews fail closed until connectivity returns."
+              />
             )}
           </ClayCard>
         </div>

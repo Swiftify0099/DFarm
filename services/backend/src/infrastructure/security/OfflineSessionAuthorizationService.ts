@@ -4,6 +4,7 @@ import type {
   OfflineSessionAuthorizationPayload,
   OfflineSessionAuthorizationDTO,
 } from '@dfarm/shared-types';
+import { getServerNow } from '../../shared/time/serverClock.js';
 
 export interface VerifyAuthorizationResult {
   isValid: boolean;
@@ -132,7 +133,7 @@ export class OfflineSessionAuthorizationService {
     validUntil?: string;
     maxReconciliationDays?: number;
   }): OfflineSessionAuthorizationDTO {
-    const now = new Date();
+    const now = getServerNow();
     const validFrom = params.validFrom || now.toISOString();
 
     // Default shift lease: valid for 14 hours from session start (covers full shift + shift wrap-up)
@@ -409,7 +410,7 @@ export class OfflineSessionAuthorizationService {
     // 6. Max reconciliation retention check (e.g. 30 days)
     const maxDays = auth.maxReconciliationDays || 30;
     const validUntilTime = new Date(auth.validUntil).getTime();
-    const ageDays = (Date.now() - validUntilTime) / (1000 * 60 * 60 * 24);
+    const ageDays = (getServerNow().getTime() - validUntilTime) / (1000 * 60 * 60 * 24);
     if (ageDays > maxDays) {
       return {
         isValid: false,
@@ -426,7 +427,7 @@ export class OfflineSessionAuthorizationService {
       const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000; // Max 5 mins allowable client forward skew relative to server
 
       // Reject impossible collection timestamps in the future relative to server time
-      if (collectionTime > Date.now() + MAX_FUTURE_SKEW_MS) {
+      if (collectionTime > getServerNow().getTime() + MAX_FUTURE_SKEW_MS) {
         return {
           isValid: false,
           errorCode: 'OFFLINE_AUTHORIZATION_EXPIRED',

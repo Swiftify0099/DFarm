@@ -22,9 +22,12 @@ import { runFaceDiagnostics } from '../../../face-ai/diagnostics';
 import { useProfile } from '../../../features/profile/useProfile';
 import { FaceDiagnosticsReport } from '../../../types/face';
 import { FaceOvalGuide, CameraPermissionIllustration } from '../../../assets/vectors/BiometricAssets';
+import { formatLocalizedNumber } from '../../../features/i18n/formatters';
+import { useCustomerTranslation } from '../../../features/i18n/useCustomerLanguage';
 
 export default function FaceDiagnosticsScreen() {
   const router = useRouter();
+  const { locale, t } = useCustomerTranslation();
   const [permission, requestPermission] = useCameraPermissions();
   const [isRunning, setIsRunning] = useState(false);
   const [report, setReport] = useState<FaceDiagnosticsReport | null>(null);
@@ -69,8 +72,8 @@ export default function FaceDiagnosticsScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Test My Face"
-        subtitle="बायोमेट्रिक सेन्सर व मॉडेल चाचणी"
+        title={t('farmerDiagNavTitle')}
+        subtitle={t('farmerDiagNavSub')}
         onBack={() => router.back()}
       />
 
@@ -80,11 +83,9 @@ export default function FaceDiagnosticsScreen() {
       >
         {/* Warning Card about Identity vs Detection */}
         <ClayCard variant="highlight" style={styles.disclaimerCard}>
-          <Text style={styles.disclaimerTitle}>Diagnostics & Verification Mode</Text>
+          <Text style={styles.disclaimerTitle}>{t('farmerDiagDisclaimerTitle')}</Text>
           <Text style={styles.disclaimerText}>
-            This test verifies live front-camera sensor telemetry, OpenCV YuNet
-            face detection, and OpenCV SFace INT8 128-D embedding extraction.
-            It performs a read-only match against your enrolled profile template.
+            {t('farmerDiagDisclaimerText')}
           </Text>
         </ClayCard>
 
@@ -100,12 +101,12 @@ export default function FaceDiagnosticsScreen() {
             ) : (
               <View style={styles.permissionBox}>
                 <CameraPermissionIllustration size={72} />
-                <Text style={styles.permissionTitle}>Camera Permission Required</Text>
+                <Text style={styles.permissionTitle}>{t('onbFaceCamAccessTitle')}</Text>
                 <Text style={styles.permissionSubtitle}>
-                  Allow camera access to test face sensor and real-time inference.
+                  {t('farmerDiagCamReqDesc')}
                 </Text>
                 <ClayButton
-                  title="Enable Camera"
+                  title={t('farmerFaceEnableCamBtn')}
                   onPress={requestPermission}
                   variant="primary"
                   size="sm"
@@ -126,7 +127,7 @@ export default function FaceDiagnosticsScreen() {
         {report ? (
           <ClayCard variant="raised" style={styles.reportCard}>
             <View style={styles.reportHeader}>
-              <Text style={styles.reportTitle}>Diagnostic Telemetry</Text>
+              <Text style={styles.reportTitle}>{t('farmerDiagTelemetryTitle')}</Text>
               <ClayBadge
                 label={report.discreteStatus || report.status}
                 variant={
@@ -157,32 +158,41 @@ export default function FaceDiagnosticsScreen() {
               >
                 <Text style={styles.statusHeroTitle}>
                   {report.discreteStatus === 'FACE_MATCHED'
-                    ? '✅ FACE MATCHED (चेहरा ओळखला)'
+                    ? t('farmerDiagMatchedTitle')
                     : report.discreteStatus === 'FACE_NOT_MATCHED'
-                    ? '❌ FACE NOT MATCHED (चेहरा जुळला नाही)'
+                    ? t('farmerDiagNotMatchedTitle')
                     : report.discreteStatus === 'ENROLLMENT_NOT_FOUND'
-                    ? '⚠️ ENROLLMENT NOT FOUND (बायोमेट्रिक नोंदणी आढळली नाही)'
+                    ? t('farmerDiagNotEnrolledTitle')
                     : report.discreteStatus === 'NO_FACE_DETECTED'
-                    ? '👤 NO FACE DETECTED (चेहरा आढळला नाही)'
+                    ? t('farmerDiagNoFaceTitle')
                     : report.discreteStatus === 'MULTIPLE_FACES_DETECTED'
-                    ? '👥 MULTIPLE FACES DETECTED (एकाधिक चेहरे आढळले)'
+                    ? t('farmerDiagMultiFaceTitle')
                     : report.discreteStatus === 'MODEL_LOAD_FAILED'
-                    ? '⚠️ MODEL LOAD FAILED (मॉडेल लोड अयशस्वी)'
+                    ? t('farmerDiagModelFailTitle')
                     : report.discreteStatus === 'NETWORK_ERROR'
-                    ? '📡 NETWORK ERROR (नेटवर्क त्रुटी)'
-                    : 'FACE DETECTED'}
+                    ? t('farmerDiagNetErrTitle')
+                    : t('farmerDiagDetectedFallback')}
                 </Text>
 
                 {report.matchedFarmerName ? (
                   <Text style={styles.statusHeroFarmer}>
-                    Farmer: {report.matchedFarmerName}{' '}
+                    {t('staffModFarmerFallback')}: {report.matchedFarmerName}{' '}
                     {report.farmerCode ? `(${report.farmerCode})` : ''}
                   </Text>
                 ) : null}
 
                 {typeof report.matchScore === 'number' ? (
                   <Text style={styles.statusHeroScore}>
-                    Cosine Similarity: {(report.matchScore * 100).toFixed(1)}% (Threshold: 36.3%)
+                    {t('farmerFaceDiagCosineText', {
+                      score: formatLocalizedNumber(report.matchScore * 100, locale, {
+                        minimumFractionDigits: 1,
+                        maximumFractionDigits: 1,
+                      }),
+                      threshold: formatLocalizedNumber(36.3, locale, {
+                        minimumFractionDigits: 1,
+                        maximumFractionDigits: 1,
+                      }),
+                    })}
                   </Text>
                 ) : null}
               </View>
@@ -190,67 +200,69 @@ export default function FaceDiagnosticsScreen() {
 
             <View style={styles.telemetryGrid}>
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>Camera Sensor</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagCamSensorLabel')}</Text>
                 <ClayBadge
-                  label={permission?.granted ? 'Granted (30 FPS)' : 'Denied'}
+                  label={permission?.granted ? t('farmerDiagCamGrantedBadge') : t('farmerDiagCamDeniedBadge')}
                   variant={permission?.granted ? 'success' : 'error'}
                 />
               </View>
 
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>YuNet Face Detector</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagYunetLabel')}</Text>
                 <ClayBadge
-                  label={`Loaded (${report.yuNetLatencyMs}ms)`}
+                  label={t('farmerDiagLoadedMsBadge', { ms: report.yuNetLatencyMs })}
                   variant="success"
                 />
               </View>
 
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>SFace INT8 Embedder</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagSfaceLabel')}</Text>
                 <ClayBadge
-                  label={`Loaded (${report.sFaceLatencyMs}ms)`}
+                  label={t('farmerDiagLoadedMsBadge', { ms: report.sFaceLatencyMs })}
                   variant="success"
                 />
               </View>
 
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>Face Detection</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagFacesCountLabel')}</Text>
                 <ClayBadge
-                  label={`${report.facesDetectedCount} Face Detected`}
+                  label={t('farmerDiagFacesCountVal', { count: report.facesDetectedCount })}
                   variant={report.facesDetectedCount === 1 ? 'success' : 'warning'}
                 />
               </View>
 
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>Landmark Alignment</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagAlignLabel')}</Text>
                 <ClayBadge
-                  label={report.primaryFaceAligned ? 'Optimal' : 'Tilted'}
+                  label={report.primaryFaceAligned ? t('farmerDiagAlignOptimal') : t('farmerDiagAlignTilted')}
                   variant={report.primaryFaceAligned ? 'success' : 'warning'}
                 />
               </View>
 
               <View style={styles.telemetryItem}>
-                <Text style={styles.telemetryLabel}>128-D Vector Integrity</Text>
+                <Text style={styles.telemetryLabel}>{t('farmerDiagVectorLabel')}</Text>
                 <ClayBadge
-                  label={report.embeddingValid128D ? 'Unit L2 Valid' : 'Invalid'}
+                  label={report.embeddingValid128D ? t('farmerDiagVectorValid') : t('farmerDiagVectorInvalid')}
                   variant={report.embeddingValid128D ? 'success' : 'error'}
                 />
               </View>
 
               {report.matchStatus && (
                 <View style={styles.telemetryItem}>
-                  <Text style={styles.telemetryLabel}>Template Match Verification</Text>
+                  <Text style={styles.telemetryLabel}>{t('farmerDiagMatchVerifyLabel')}</Text>
                   <ClayBadge
                     label={
                       report.matchStatus === 'MATCH_VERIFIED'
-                        ? `Verified (${report.matchedFarmerName || 'Farmer Match'})`
+                        ? t('farmerDiagMatchVerified', {
+                            name: report.matchedFarmerName || t('staffModFarmerFallback'),
+                          })
                         : report.matchStatus === 'NOT_ENROLLED'
-                        ? 'Not Enrolled'
+                        ? t('farmerDiagMatchNotEnrolled')
                         : report.matchStatus === 'MATCH_FAILED'
-                        ? 'Template Mismatch'
+                        ? t('farmerDiagMatchMismatch')
                         : report.matchStatus === 'BACKEND_ERROR'
-                        ? 'Server Offline'
-                        : 'Skipped'
+                        ? t('farmerDiagMatchBackendErr')
+                        : t('farmerDiagMatchSkipped')
                     }
                     variant={
                       report.matchStatus === 'MATCH_VERIFIED'
@@ -275,7 +287,7 @@ export default function FaceDiagnosticsScreen() {
         {/* Action Button */}
         <ClayCard variant="raised" style={styles.actionCard}>
           <ClayButton
-            title={isRunning ? 'Evaluating Sensors...' : 'Run Diagnostics Test'}
+            title={isRunning ? t('farmerDiagEvalBtn') : t('farmerDiagRunBtn')}
             onPress={handleRunDiagnostics}
             loading={isRunning}
             disabled={!permission?.granted || isRunning}
@@ -290,7 +302,7 @@ export default function FaceDiagnosticsScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.primaryCream,
+    backgroundColor: DFARM_COLORS.ivory,
   },
   scrollContent: {
     paddingHorizontal: 16,
@@ -314,9 +326,9 @@ const styles = StyleSheet.create({
   cameraFrameBezel: {
     borderRadius: DFARM_RADIUS.xl,
     padding: 6,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 2,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     ...DFARM_SHADOWS.clayCard,
   },
   cameraViewport: {
@@ -324,7 +336,7 @@ const styles = StyleSheet.create({
     height: 300,
     borderRadius: DFARM_RADIUS.lg,
     overflow: 'hidden',
-    backgroundColor: '#1E1A17',
+    backgroundColor: DFARM_COLORS.ink,
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
@@ -399,11 +411,11 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.sm,
     backgroundColor: DFARM_COLORS.surfaceInset,
     borderLeftWidth: 4,
-    borderLeftColor: DFARM_COLORS.primaryOrange,
+    borderLeftColor: DFARM_COLORS.forest,
   },
   statusMessageText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     fontWeight: '500',
   },
   statusHeroBanner: {
@@ -413,27 +425,27 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   statusHeroSuccess: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#10B981',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.successBorder,
   },
   statusHeroWarning: {
-    backgroundColor: '#FFFBEB',
-    borderColor: '#F59E0B',
+    backgroundColor: DFARM_COLORS.warningBg,
+    borderColor: DFARM_COLORS.warningBorder,
   },
   statusHeroError: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#EF4444',
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderColor: DFARM_COLORS.errorBorder,
   },
   statusHeroTitle: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: DFARM_COLORS.ink,
     marginBottom: 4,
   },
   statusHeroFarmer: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '600',
-    color: '#065F46',
+    color: DFARM_COLORS.success,
     marginBottom: 2,
   },
   statusHeroScore: {

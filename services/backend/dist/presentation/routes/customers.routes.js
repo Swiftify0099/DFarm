@@ -6,16 +6,20 @@ import { tenantDbManager, TenantDatabaseUnavailableError } from '../../infrastru
 import { repairTenantCentersForRegistration, syncTenantFoundationData, TenantFoundationSyncError, } from '../../application/services/TenantFoundationSyncService.js';
 import { authenticate, authenticateCustomerSseStream, optionalAuthenticate } from '../middleware/authenticate.js';
 import { authorizePermission, hasPermission, requirePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, hasEffectiveStaffPermission, resolveStaffCenterScope, } from '../middleware/centerScope.js';
 import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { isOriginAllowed } from '../../config/cors.js';
 import { ProvisionalCustomerReconcileSchema } from '@dfarm/shared-validation';
+import { personalDeviceService } from '../../application/services/PersonalDeviceService.js';
 import { getAuthoritativeServerTimeContext } from '../../application/services/DairyTimeService.js';
 import { CustomerNotFoundError } from '../../domain/errors/index.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 import { logger } from '../../shared/logger/index.js';
 import { encryptBeneficiaryBankAccount, resolveBeneficiaryBankMask } from '../../modules/payments/beneficiary-bank-account.js';
+import { accountDeletionService } from '../../application/services/AccountDeletionService.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const registrationLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -127,7 +131,27 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
             });
             return;
         }
-        const centerId = req.query['centerId'] || req.user?.centerId;
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const centerScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+            requiredOrgPermissions: [
+                'customers:read',
+                'customers:identify_face',
+                'customers:identify_rfid',
+                'customers:identify_manual',
+            ],
+            requiredCenterPermissions: [
+                'customers:read',
+                'customers:identify_face',
+                'customers:identify_rfid',
+                'customers:identify_manual',
+            ],
+        });
+        const centerId = centerScope.effectiveCenterId || undefined;
         const search = req.query['search'];
         const category = req.query['category'];
         const limit = req.query['limit'] ? Number(req.query['limit']) : 100;
@@ -136,6 +160,7 @@ router.get('/', authenticate, authorizePermission('customers:read', 'customers:i
         const paged = await customerRepo.listPaginatedCustomers({
             organizationId,
             centerId,
+            centerIds: centerScope.isOrganizationWide ? undefined : centerScope.allowedCenterIds,
             search,
             category,
             limit,
@@ -202,7 +227,128 @@ router.get('/me', authenticate, async (req, res, next) => {
         maskedData.dairyName = maskedData.dairyName || null;
         maskedData.dairyCode = maskedData.dairyCode || null;
         maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
+        maskedData.actorType = 'CUSTOMER';
+        maskedData.role = 'FARMER_CUSTOMER';
+        maskedData.permissions =
+            maskedData.membershipStatus === 'APPROVED' && String(maskedData.status || '').toUpperCase() === 'ACTIVE'
+                ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
+                : [];
         res.json({ success: true, data: maskedData, ...maskedData });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2.0 Verified Account & Biometric Deletion Queue / Execution / SLA Escalation (mounted strictly before /:id)
+router.post('/deletion-requests/self', authenticate, async (req, res, next) => {
+    try {
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authentication required' });
+            return;
+        }
+        const actorType = req.user.actorType === 'CUSTOMER' ? 'CUSTOMER' : 'STAFF';
+        const data = await accountDeletionService.submitAuthenticatedDeletionRequest({
+            userId: req.user.userId,
+            actorType,
+            organizationId: req.user.organizationId || null,
+            phoneNumber: req.user.phoneNumber || null,
+            scope: typeof req.body?.scope === 'string' ? req.body.scope : 'FULL_ACCOUNT',
+            reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+            ipAddress: req.ip,
+        });
+        res.status(data.publicSummary.isDuplicate ? 200 : 201).json({
+            success: true,
+            data: data.publicSummary,
+            referenceCode: data.referenceCode,
+            linkedTenantsCount: data.linkedTenantsCount,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const items = await accountDeletionService.listDeletionRequestsForActor({
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            statusFilter: typeof req.query['status'] === 'string' ? req.query['status'] : undefined,
+        });
+        res.json({ success: true, data: items });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/evaluate-overdue', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const result = await accountDeletionService.evaluateOverdueDeletionRequests({
+            actorRole: req.user.role,
+            actorUserId: req.user.userId,
+            actorOrganizationId: req.user?.organizationId || null,
+        });
+        res.json({ success: true, data: result });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests/:requestId', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const detail = await accountDeletionService.getDeletionRequestDetailForActor({
+            requestId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+        });
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/:requestId/complete', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.completeDeletionRequest({
+            requestId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            completionNotes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+            ipAddress: req.ip,
+            simulateTransientFailure: Boolean(req.body?.simulateTransientFailure),
+        });
+        res.json({ success: true, data: result });
     }
     catch (err) {
         next(err);
@@ -399,6 +545,10 @@ router.post('/switch-dairy', authenticate, async (req, res, next) => {
             dairyId,
             tenantCustomerId: isCustomer ? req.user?.userId : (req.user?.userId || req.body.tenantCustomerId),
             phone: isCustomer ? req.user?.phoneNumber : (req.user?.phoneNumber || req.body.phone),
+            personId: req.user?.personId,
+            mobileDeviceId: req.user?.mobileDeviceId,
+            mobileDeviceSlot: req.user?.mobileDeviceSlot,
+            mobileSessionVersion: req.user?.mobileSessionVersion,
         });
         res.json({
             success: true,
@@ -906,6 +1056,16 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
             }
             let issuedTokens;
             if (req.user?.actorType !== 'STAFF' && data.id) {
+                const deviceClaims = req.user?.personId && req.user?.mobileDeviceId
+                    ? {
+                        personId: req.user.personId,
+                        phoneNumber: data.mobileNumber || req.user.phoneNumber,
+                        fullName: data.fullName,
+                        mobileDeviceId: req.user.mobileDeviceId,
+                        mobileDeviceSlot: req.user.mobileDeviceSlot,
+                        mobileSessionVersion: req.user.mobileSessionVersion,
+                    }
+                    : {};
                 const accessToken = tokenService.signToken({
                     userId: data.id,
                     organizationId: targetOrgId,
@@ -914,6 +1074,7 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     role: 'FARMER_CUSTOMER',
                     actorType: 'CUSTOMER',
                     tokenType: 'access',
+                    ...deviceClaims,
                 });
                 const refreshToken = tokenService.signToken({
                     userId: data.id,
@@ -923,8 +1084,24 @@ router.post('/register', registrationLimiter, optionalAuthenticate, async (req, 
                     role: 'FARMER_CUSTOMER',
                     actorType: 'CUSTOMER',
                     tokenType: 'refresh',
+                    ...deviceClaims,
                 }, 30 * 86400);
                 issuedTokens = { accessToken, refreshToken, expiresIn: 86400 };
+                if (req.user?.personId && req.user?.mobileDeviceId) {
+                    const accClaims = tokenService.verifyToken(accessToken);
+                    const refClaims = tokenService.verifyToken(refreshToken);
+                    await personalDeviceService.recordIssuedMobileSessionTokens({
+                        personId: req.user.personId,
+                        mobileDeviceId: req.user.mobileDeviceId,
+                        actorType: 'CUSTOMER',
+                        organizationId: targetOrgId,
+                        role: 'FARMER_CUSTOMER',
+                        tokens: [
+                            { jti: accClaims.jti, tokenType: 'access', exp: accClaims.exp },
+                            { jti: refClaims.jti, tokenType: 'refresh', exp: refClaims.exp },
+                        ],
+                    });
+                }
             }
             return {
                 status: 201,
@@ -996,7 +1173,21 @@ router.get('/pending', authenticate, authorizePermission('customers:read', 'cust
         else {
             orgId = queryOrgId || headerOrgId || orgId;
         }
-        const data = await getPendingRegistrationsUseCase.execute(orgId);
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const centerScope = await resolveStaffCenterScope(req, {
+            organizationId: orgId,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+            requiredOrgPermissions: ['customers:read', 'customers:approve'],
+            requiredCenterPermissions: ['customers:read', 'customers:approve'],
+        });
+        const data = await getPendingRegistrationsUseCase.execute(orgId, centerScope.isOrganizationWide
+            ? centerScope.effectiveCenterId
+                ? { centerId: centerScope.effectiveCenterId }
+                : undefined
+            : { centerIds: centerScope.allowedCenterIds });
         res.json({ success: true, count: data.length, data });
     }
     catch (err) {
@@ -1020,10 +1211,12 @@ router.get('/:id/status', authenticate, async (req, res, next) => {
             return;
         }
         if (req.user?.actorType === 'STAFF' &&
-            !hasPermission(req.user.role, 'customers:read') &&
-            !hasPermission(req.user.role, 'customers:identify_manual') &&
-            !hasPermission(req.user.role, 'customers:identify_face') &&
-            !hasPermission(req.user.role, 'customers:identify_rfid')) {
+            !hasEffectiveStaffPermission(req.user, [
+                'customers:read',
+                'customers:identify_manual',
+                'customers:identify_face',
+                'customers:identify_rfid',
+            ])) {
             res.status(403).json({ success: false, error: 'Forbidden: Missing customer read permission.' });
             return;
         }
@@ -1067,6 +1260,26 @@ const handleApprove = async (req, res, next) => {
         const operatorName = req.body?.operatorName || req.user?.fullName || 'Dairy Administrator';
         const customCode = req.body?.customerCode || req.body?.farmerCode;
         const organizationId = req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'];
+        if (req.user?.actorType === 'STAFF' && organizationId) {
+            const approveScope = await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+                requiredOrgPermissions: ['customers:approve'],
+                requiredCenterPermissions: ['customers:approve'],
+            });
+            if (!approveScope.isOrganizationWide) {
+                const target = await customerRepo.findById(customerId, organizationId);
+                if (target &&
+                    (!target.centerId ||
+                        !approveScope.allowedCenterIds.some((id) => id.toLowerCase() === target.centerId.toLowerCase()))) {
+                    res.status(403).json({
+                        success: false,
+                        error: 'Cross-center approval blocked: Customer does not belong to your assigned center.',
+                    });
+                    return;
+                }
+            }
+        }
         const data = await approveRegistrationUseCase.execute(customerId, operatorName, customCode, organizationId, req.user?.userId);
         if (organizationId) {
             try {
@@ -1118,6 +1331,26 @@ const handleReject = async (req, res, next) => {
         const organizationId = req.user?.role === 'SUPER_ADMIN'
             ? (req.user?.organizationId || req.headers['x-dairy-id'] || req.query['organizationId'])
             : req.user?.organizationId;
+        if (req.user?.actorType === 'STAFF' && organizationId) {
+            const rejectScope = await resolveStaffCenterScope(req, {
+                organizationId,
+                allowSuperAdmin: true,
+                requiredOrgPermissions: ['customers:approve', 'customers:reject'],
+                requiredCenterPermissions: ['customers:approve', 'customers:reject'],
+            });
+            if (!rejectScope.isOrganizationWide) {
+                const target = await customerRepo.findById(customerId, organizationId);
+                if (target &&
+                    (!target.centerId ||
+                        !rejectScope.allowedCenterIds.some((id) => id.toLowerCase() === target.centerId.toLowerCase()))) {
+                    res.status(403).json({
+                        success: false,
+                        error: 'Cross-center rejection blocked: Customer does not belong to your assigned center.',
+                    });
+                    return;
+                }
+            }
+        }
         const data = await rejectRegistrationUseCase.execute(customerId, reason, operatorName, organizationId, req.user?.userId);
         if (organizationId) {
             try {
@@ -1279,7 +1512,7 @@ router.patch('/:id', authenticate, authorizePermission('customers:update'), asyn
         next(err);
     }
 });
-// 11. Soft Delete Customer
+// 11. Soft Delete Customer (with biometric erasure, consent/RFID revocation, device revocation & ledger preservation)
 const handleSoftDeleteCustomer = async (req, res, next) => {
     try {
         const id = req.params.id;
@@ -1294,9 +1527,28 @@ const handleSoftDeleteCustomer = async (req, res, next) => {
             res.status(403).json({ success: false, error: 'Cross-dairy modification blocked' });
             return;
         }
-        const tenantDb = await tenantDbManager.getStrictTenantDb(customer.organizationId);
-        await tenantDb.query(`UPDATE customers SET is_deleted = TRUE, deletion_reason = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3;`, [reason, customerId, customer.organizationId]);
-        res.json({ success: true, message: 'Customer account marked as soft-deleted in audit records.' });
+        const centerScope = req.user?.actorType === 'STAFF'
+            ? await resolveStaffCenterScope(req, {
+                organizationId: customer.organizationId,
+                allowSuperAdmin: true,
+            })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.executeCustomerSoftDeletionInTenant({
+            customerId,
+            organizationId: customer.organizationId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            reason,
+            scope: 'FULL_ACCOUNT',
+            ipAddress: req.ip,
+        });
+        res.json({
+            success: true,
+            message: 'Customer account marked as soft-deleted in audit records.',
+            data: result,
+        });
     }
     catch (err) {
         next(err);
@@ -1592,31 +1844,29 @@ router.get('/directory-sync', authenticate, authorizePermission('customers:read'
             res.status(400).json({ success: false, error: 'organizationId is required.' });
             return;
         }
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const requestedCenterId = req.query['centerId'];
-        if (req.user?.centerId &&
-            requestedCenterId &&
-            requestedCenterId !== req.user.centerId &&
-            req.user.role !== 'SUPER_ADMIN' &&
-            req.user.role !== 'PRIMARY_DAIRY_ADMIN' &&
-            req.user.role !== 'DAIRY_ADMIN') {
-            res.status(403).json({
-                success: false,
-                error: 'Cross-center customer directory sync blocked for center-scoped user.',
-            });
-            return;
-        }
-        const effectiveCenterId = requestedCenterId || req.user?.centerId || undefined;
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const syncScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: tenantDb,
+            requestedCenterId,
+            requestedAll,
+            allowSuperAdmin: true,
+        });
+        const effectiveCenterId = syncScope.effectiveCenterId || undefined;
         const limit = Math.min(500, Math.max(1, Number(req.query['limit'] || 250)));
         const offset = Math.max(0, Number(req.query['offset'] || 0));
         const sinceRaw = typeof req.query['since'] === 'string' ? req.query['since'].trim() : '';
         const paged = await customerRepo.listPaginatedCustomers({
             organizationId,
             centerId: effectiveCenterId,
+            centerIds: syncScope.isOrganizationWide ? undefined : syncScope.allowedCenterIds,
             limit,
             offset,
             includeSoftDeleted: false,
         });
-        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const tombstoneParams = [organizationId];
         let tombstoneWhere = `
         organization_id = $1
@@ -1624,12 +1874,15 @@ router.get('/directory-sync', authenticate, authorizePermission('customers:read'
           is_deleted = TRUE
           OR status IN ('SUSPENDED', 'SOFT_DELETED', 'INACTIVE')
           OR registration_status IN ('REJECTED')
+        )
       `;
-        if (effectiveCenterId) {
-            tombstoneWhere += ` OR primary_center_id <> $${tombstoneParams.length + 1}`;
-            tombstoneParams.push(effectiveCenterId);
+        if (!syncScope.isOrganizationWide) {
+            tombstoneWhere += ` AND ${buildSqlInClause('primary_center_id', syncScope.allowedCenterIds, tombstoneParams)}`;
         }
-        tombstoneWhere += `)`;
+        else if (effectiveCenterId) {
+            tombstoneParams.push(effectiveCenterId);
+            tombstoneWhere += ` AND primary_center_id = $${tombstoneParams.length}`;
+        }
         if (sinceRaw && !Number.isNaN(Date.parse(sinceRaw))) {
             tombstoneWhere += ` AND updated_at >= $${tombstoneParams.length + 1}::timestamptz`;
             tombstoneParams.push(sinceRaw);
@@ -1738,9 +1991,17 @@ router.get('/reconciliations/conflicts', authenticate, requirePermission('custom
             res.status(400).json({ success: false, error: 'organizationId is required.' });
             return;
         }
-        const centerId = req.query['centerId'] || req.user?.centerId;
-        const statusFilter = req.query['status'] || 'CONFLICT_REVIEW_REQUIRED';
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const requestedAll = String(req.query['allCenters'] || '').toLowerCase() === 'true' ||
+            String(req.query['scope'] || '').toUpperCase() === 'ALL';
+        const conflictScope = await resolveStaffCenterScope(req, {
+            organizationId,
+            db: tenantDb,
+            requestedCenterId: req.query['centerId'],
+            requestedAll,
+            allowSuperAdmin: true,
+        });
+        const statusFilter = req.query['status'] || 'CONFLICT_REVIEW_REQUIRED';
         const params = [organizationId, statusFilter];
         let sql = `
         SELECT id, center_id, provisional_client_uuid, resolved_customer_id, reconciliation_status,
@@ -1749,9 +2010,12 @@ router.get('/reconciliations/conflicts', authenticate, requirePermission('custom
         FROM customer_offline_reconciliations
         WHERE organization_id = $1 AND reconciliation_status = $2
       `;
-        if (centerId) {
-            sql += ` AND center_id = $3`;
-            params.push(centerId);
+        if (!conflictScope.isOrganizationWide) {
+            sql += ` AND ${buildSqlInClause('center_id', conflictScope.allowedCenterIds, params)}`;
+        }
+        else if (conflictScope.effectiveCenterId) {
+            sql += ` AND center_id = $${params.length + 1}`;
+            params.push(conflictScope.effectiveCenterId);
         }
         sql += ` ORDER BY created_at DESC LIMIT 200;`;
         const result = await tenantDb.query(sql, params);
@@ -1833,10 +2097,12 @@ router.get('/:id', authenticate, async (req, res, next) => {
             return;
         }
         if (req.user?.actorType === 'STAFF' &&
-            !hasPermission(req.user.role, 'customers:read') &&
-            !hasPermission(req.user.role, 'customers:identify_manual') &&
-            !hasPermission(req.user.role, 'customers:identify_face') &&
-            !hasPermission(req.user.role, 'customers:identify_rfid')) {
+            !hasEffectiveStaffPermission(req.user, [
+                'customers:read',
+                'customers:identify_manual',
+                'customers:identify_face',
+                'customers:identify_rfid',
+            ])) {
             res.status(403).json({ success: false, error: 'Forbidden: Role lacks customer read permission.' });
             return;
         }
@@ -1848,6 +2114,22 @@ router.get('/:id', authenticate, async (req, res, next) => {
                 error: 'Cross-dairy access blocked: Customer does not belong to authorized dairy.',
             });
             return;
+        }
+        // Center-level isolation check for staff callers
+        if (req.user?.actorType === 'STAFF') {
+            const detailScope = await resolveStaffCenterScope(req, {
+                organizationId: req.user.organizationId || data.organizationId,
+                allowSuperAdmin: true,
+            });
+            if (!detailScope.isOrganizationWide &&
+                (!data.centerId ||
+                    !detailScope.allowedCenterIds.some((id) => id.toLowerCase() === String(data.centerId).toLowerCase()))) {
+                res.status(403).json({
+                    success: false,
+                    error: 'Cross-center access blocked: Customer does not belong to your assigned center.',
+                });
+                return;
+            }
         }
         // Safely mask bank account number in general response without slicing encrypted ciphertext
         const maskedData = { ...data };
@@ -1885,7 +2167,128 @@ router.get('/:id', authenticate, async (req, res, next) => {
         maskedData.dairyName = maskedData.dairyName || null;
         maskedData.dairyCode = maskedData.dairyCode || null;
         maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
+        maskedData.actorType = 'CUSTOMER';
+        maskedData.role = 'FARMER_CUSTOMER';
+        maskedData.permissions =
+            maskedData.membershipStatus === 'APPROVED' && String(maskedData.status || '').toUpperCase() === 'ACTIVE'
+                ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
+                : [];
         res.json({ success: true, data: maskedData, ...maskedData });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+// 2.0 Verified Account & Biometric Deletion Queue / Execution / SLA Escalation (mounted strictly before /:id)
+router.post('/deletion-requests/self', authenticate, async (req, res, next) => {
+    try {
+        if (!req.user?.userId) {
+            res.status(401).json({ success: false, error: 'Authentication required' });
+            return;
+        }
+        const actorType = req.user.actorType === 'CUSTOMER' ? 'CUSTOMER' : 'STAFF';
+        const data = await accountDeletionService.submitAuthenticatedDeletionRequest({
+            userId: req.user.userId,
+            actorType,
+            organizationId: req.user.organizationId || null,
+            phoneNumber: req.user.phoneNumber || null,
+            scope: typeof req.body?.scope === 'string' ? req.body.scope : 'FULL_ACCOUNT',
+            reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+            ipAddress: req.ip,
+        });
+        res.status(data.publicSummary.isDuplicate ? 200 : 201).json({
+            success: true,
+            data: data.publicSummary,
+            referenceCode: data.referenceCode,
+            linkedTenantsCount: data.linkedTenantsCount,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const items = await accountDeletionService.listDeletionRequestsForActor({
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            statusFilter: typeof req.query['status'] === 'string' ? req.query['status'] : undefined,
+        });
+        res.json({ success: true, data: items });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/evaluate-overdue', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const result = await accountDeletionService.evaluateOverdueDeletionRequests({
+            actorRole: req.user.role,
+            actorUserId: req.user.userId,
+            actorOrganizationId: req.user?.organizationId || null,
+        });
+        res.json({ success: true, data: result });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/deletion-requests/:requestId', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const detail = await accountDeletionService.getDeletionRequestDetailForActor({
+            requestId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+        });
+        res.json({ success: true, data: detail });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/deletion-requests/:requestId/complete', authenticate, authorizePermission('customers:delete'), async (req, res, next) => {
+    try {
+        const requestId = (Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId) || '';
+        if (!UUID_REGEX.test(requestId)) {
+            res.status(400).json({ success: false, error: 'Valid deletion request UUID is required.' });
+            return;
+        }
+        const organizationId = req.user?.organizationId || null;
+        const isPlatform = ['SUPER_ADMIN', 'PLATFORM_OPERATOR'].includes(String(req.user?.role || '').toUpperCase());
+        const centerScope = !isPlatform && organizationId
+            ? await resolveStaffCenterScope(req, { organizationId, allowSuperAdmin: true })
+            : { isOrganizationWide: true, allowedCenterIds: [] };
+        const result = await accountDeletionService.completeDeletionRequest({
+            requestId,
+            actorUserId: req.user.userId,
+            actorRole: req.user.role,
+            actorOrganizationId: organizationId,
+            actorCenterIds: centerScope.allowedCenterIds,
+            isOrgWideActor: centerScope.isOrganizationWide,
+            completionNotes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+            ipAddress: req.ip,
+            simulateTransientFailure: Boolean(req.body?.simulateTransientFailure),
+        });
+        res.json({ success: true, data: result });
     }
     catch (err) {
         next(err);

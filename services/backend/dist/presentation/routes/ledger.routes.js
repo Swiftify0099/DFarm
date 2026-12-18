@@ -186,6 +186,21 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
             res.status(400).json({ success: false, error: 'customerId, type, and amount are required' });
             return;
         }
+        const rawType = String(type || '').trim().toUpperCase();
+        let normalizedEntryType = null;
+        if (rawType === 'CREDIT' || rawType === 'CREDIT_ADJUSTMENT') {
+            normalizedEntryType = 'CREDIT';
+        }
+        else if (rawType === 'DEBIT' || rawType === 'DEBIT_ADJUSTMENT') {
+            normalizedEntryType = 'DEBIT';
+        }
+        if (!normalizedEntryType) {
+            res.status(400).json({
+                success: false,
+                error: 'type must be CREDIT, DEBIT, CREDIT_ADJUSTMENT, or DEBIT_ADJUSTMENT',
+            });
+            return;
+        }
         const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
             req.headers['x-dairy-id'] ||
             req.headers['x-organization-id'] ||
@@ -207,15 +222,19 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
             res.status(404).json({ success: false, error: 'Customer not found in authorized dairy.' });
             return;
         }
+        const idempotencyKey = (typeof req.body?.idempotencyKey === 'string' && req.body.idempotencyKey.trim()) ||
+            (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+            undefined;
         const ledgerOutcome = await ledgerRepo.appendEntry({
             organizationId,
             customerId: custRes.rows[0].id,
             operatorId: req.user.userId,
-            entryType: type,
+            entryType: normalizedEntryType,
             amount: Number(amount),
             balanceAfter: 0,
             sourceModule: 'MANUAL_ADJUSTMENT',
             description: `${description || reason || 'Manual adjustment'} by ${operatorName || req.user?.fullName || 'Admin'}`,
+            idempotencyKey,
         });
         if (!ledgerOutcome.isIdempotentReplay) {
             try {
@@ -231,7 +250,7 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
                     payload: {
                         customerId: custRes.rows[0].id,
                         ledgerTransactionId: ledgerOutcome.ledgerTransactionId,
-                        entryType: type,
+                        entryType: normalizedEntryType,
                         amount: Number(amount),
                         balanceAfter: ledgerOutcome.balanceAfter,
                         sourceModule: 'MANUAL_ADJUSTMENT',
@@ -242,6 +261,7 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
         }
         res.json({
             success: true,
+            isIdempotentReplay: ledgerOutcome.isIdempotentReplay,
             message: 'Ledger adjustment posted successfully',
             data: {
                 ledgerTransactionId: ledgerOutcome.ledgerTransactionId,

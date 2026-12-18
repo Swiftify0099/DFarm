@@ -81,6 +81,40 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def signingPropsFile = rootProject.file('signing.properties')
+def signingProps = new Properties()
+if (signingPropsFile.exists()) {
+    signingPropsFile.withInputStream { stream -> signingProps.load(stream) }
+}
+
+def resolveReleaseSigningValue = { String envPrimary, String envSecondary, String propName ->
+    def val = System.getenv(envPrimary)
+    if (!val?.trim()) val = System.getenv(envSecondary)
+    if (!val?.trim()) val = signingProps.getProperty(propName)
+    if (!val?.trim()) val = project.findProperty(propName)?.toString()
+    return val?.trim() ?: ''
+}
+
+def isPlaceholderSigningValue = { String v ->
+    def trimmed = (v ?: '').trim()
+    def upper = trimmed.toUpperCase()
+    return upper.isEmpty() ||
+        upper.contains('REPLACE_') ||
+        upper.contains('PLACEHOLDER') ||
+        upper.contains('YOUR_') ||
+        upper.contains('CHANGE_ME') ||
+        upper.contains('CHANGEME') ||
+        upper.contains('EXAMPLE') ||
+        trimmed.startsWith('<') ||
+        trimmed.endsWith('>')
+}
+
+def uploadStoreFilePath = resolveReleaseSigningValue('DFARM_UPLOAD_STORE_FILE', 'MYAPP_UPLOAD_STORE_FILE', 'MYAPP_UPLOAD_STORE_FILE')
+def uploadStorePassword = resolveReleaseSigningValue('DFARM_UPLOAD_STORE_PASSWORD', 'MYAPP_UPLOAD_STORE_PASSWORD', 'MYAPP_UPLOAD_STORE_PASSWORD')
+def uploadKeyAlias = resolveReleaseSigningValue('DFARM_UPLOAD_KEY_ALIAS', 'MYAPP_UPLOAD_KEY_ALIAS', 'MYAPP_UPLOAD_KEY_ALIAS')
+def uploadKeyPassword = resolveReleaseSigningValue('DFARM_UPLOAD_KEY_PASSWORD', 'MYAPP_UPLOAD_KEY_PASSWORD', 'MYAPP_UPLOAD_KEY_PASSWORD')
+def uploadStoreFileResolved = uploadStoreFilePath ? (new File(uploadStoreFilePath).isAbsolute() ? file(uploadStoreFilePath) : rootProject.file(uploadStoreFilePath)) : null
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -104,15 +138,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            if (uploadStoreFileResolved != null && uploadStoreFileResolved.exists() && !isPlaceholderSigningValue(uploadStorePassword) && !isPlaceholderSigningValue(uploadKeyAlias) && !isPlaceholderSigningValue(uploadKeyPassword)) {
+                storeFile uploadStoreFileResolved
+                storePassword uploadStorePassword
+                keyAlias uploadKeyAlias
+                keyPassword uploadKeyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Production release signing requires operator-supplied upload keystore credentials.
+            // Never fall back to signingConfigs.debug.
+            signingConfig signingConfigs.release
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds
@@ -178,5 +220,42 @@ dependencies {
         implementation("com.facebook.react:hermes-android")
     } else {
         implementation jscFlavor
+    }
+}
+
+tasks.register('validateReleaseSigning') {
+    doFirst {
+        def missing = []
+        if (isPlaceholderSigningValue(uploadStoreFilePath)) missing << 'DFARM_UPLOAD_STORE_FILE / MYAPP_UPLOAD_STORE_FILE'
+        if (isPlaceholderSigningValue(uploadStorePassword)) missing << 'DFARM_UPLOAD_STORE_PASSWORD / MYAPP_UPLOAD_STORE_PASSWORD'
+        if (isPlaceholderSigningValue(uploadKeyAlias)) missing << 'DFARM_UPLOAD_KEY_ALIAS / MYAPP_UPLOAD_KEY_ALIAS'
+        if (isPlaceholderSigningValue(uploadKeyPassword)) missing << 'DFARM_UPLOAD_KEY_PASSWORD / MYAPP_UPLOAD_KEY_PASSWORD'
+        if (!missing.isEmpty()) {
+            throw new GradleException(
+                "BLOCKED — OPERATOR UPLOAD KEY REQUIRED: Missing or placeholder release signing configuration (${missing.join(', ')}). " +
+                "Provide environment variables or git-ignored apps/dfarm-customer-app/android/signing.properties (see signing.properties.example). " +
+                "Fallback to debug signing is disabled for release builds."
+            )
+        }
+        if (uploadStoreFileResolved == null || !uploadStoreFileResolved.exists()) {
+            throw new GradleException(
+                "BLOCKED — OPERATOR UPLOAD KEY REQUIRED: Release keystore file does not exist at '${uploadStoreFilePath}'. " +
+                "Fallback to debug signing is disabled."
+            )
+        }
+        def debugKeystoreFile = file('debug.keystore')
+        def isDebugStore = uploadStoreFileResolved.name.equalsIgnoreCase('debug.keystore') ||
+            (debugKeystoreFile.exists() && uploadStoreFileResolved.canonicalPath.equalsIgnoreCase(debugKeystoreFile.canonicalPath))
+        if (isDebugStore || uploadKeyAlias.equalsIgnoreCase('androiddebugkey')) {
+            throw new GradleException(
+                "BLOCKED — DEBUG KEYSTORE PROHIBITED FOR RELEASE: Refusing to sign release build with debug.keystore / androiddebugkey."
+            )
+        }
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name != 'validateReleaseSigning' && task.name ==~ /^(assemble|bundle|package|validateSigning|sign).*Release(Bundle|Apk|UniversalApk)?$/) {
+        task.dependsOn('validateReleaseSigning')
     }
 }

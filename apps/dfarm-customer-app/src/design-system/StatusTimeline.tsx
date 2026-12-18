@@ -89,37 +89,37 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   circleCompleted: {
-    backgroundColor: '#E8F5E9',
-    borderColor: '#2E7D32',
+    backgroundColor: DFARM_COLORS.successBg,
+    borderColor: DFARM_COLORS.success,
   },
   circleCurrent: {
-    backgroundColor: '#FFF3E0',
-    borderColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.sageSoft,
+    borderColor: DFARM_COLORS.forest,
   },
   innerDot: {
     width: 10,
     height: 10,
     borderRadius: 5,
-    backgroundColor: DFARM_COLORS.primaryOrange,
+    backgroundColor: DFARM_COLORS.forest,
   },
   check: {
-    color: '#2E7D32',
+    color: DFARM_COLORS.success,
     fontSize: 13,
     fontWeight: '800',
   },
   stepNum: {
-    color: DFARM_COLORS.secondaryText,
+    color: DFARM_COLORS.muted,
     fontSize: 12,
     fontWeight: '700',
   },
   connector: {
     width: 2,
     height: 34,
-    backgroundColor: DFARM_COLORS.border,
+    backgroundColor: DFARM_COLORS.line,
     marginVertical: 2,
   },
   connectorCompleted: {
-    backgroundColor: '#2E7D32',
+    backgroundColor: DFARM_COLORS.success,
   },
   contentCol: {
     flex: 1,

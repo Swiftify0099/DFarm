@@ -41,7 +41,9 @@ export type DashboardEventType =
   | 'STATION_HEARTBEAT'
   | 'STATION_STATUS_CHANGED'
   | 'DEVICE_BLOCKED'
-  | 'DEVICE_REVOKED';
+  | 'DEVICE_REVOKED'
+  | 'SUPPORT_TICKET_CREATED'
+  | 'SUPPORT_TICKET_UPDATED';
 
 export interface DashboardEvent {
   eventId: string;

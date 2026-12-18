@@ -1,0 +1,19 @@
+# ==============================================================================
+# DDFarm Customer App — Local Android Production Upload Keystore Template
+# ==============================================================================
+# Copy this file to: apps/dfarm-customer-app/android/signing.properties
+# NEVER commit signing.properties or any *.keystore / *.jks / *.p12 / *.pepk file.
+# Alternatively, supply DFARM_UPLOAD_* or MYAPP_UPLOAD_* environment variables in CI.
+#
+# Generate locally on Windows with keytool (Java JDK):
+#   keytool -genkeypair -v -storetype PKCS12 -keystore C:\Users\<you>\ddfarm-keys\ddfarm-upload.keystore -alias ddfarm-upload -keyalg RSA -keysize 2048 -validity 10000
+#
+# Export public upload certificate PEM for Play Console (safe to inspect/upload):
+#   keytool -export -rfc -keystore C:\Users\<you>\ddfarm-keys\ddfarm-upload.keystore -alias ddfarm-upload -file upload_certificate.pem
+#
+# Store an encrypted offline backup of the keystore + password in an org password manager / hardware vault.
+
+MYAPP_UPLOAD_STORE_FILE=REPLACE_WITH_LOCAL_UPLOAD_KEYSTORE_PATH
+MYAPP_UPLOAD_KEY_ALIAS=ddfarm-upload
+MYAPP_UPLOAD_STORE_PASSWORD=REPLACE_WITH_STORE_PASSWORD
+MYAPP_UPLOAD_KEY_PASSWORD=REPLACE_WITH_KEY_PASSWORD

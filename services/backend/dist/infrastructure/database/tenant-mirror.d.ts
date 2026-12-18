@@ -17,7 +17,9 @@ export declare function ensureOrganizationInTenantDb(tenantDb: QueryCapable, org
  * Resolves an authoritative active centerId in the tenant database, ignoring stale/synthetic IDs
  * and mirroring an existing control-plane center into the tenant DB when missing.
  */
-export declare function resolveAuthoritativeTenantCenterId(tenantDb: QueryCapable, organizationId: string, preferredCenterId?: string | null): Promise<string | null>;
+export declare function resolveAuthoritativeTenantCenterId(tenantDb: QueryCapable, organizationId: string, preferredCenterId?: string | null, options?: {
+    allowOrgFirstFallback?: boolean;
+}): Promise<string | null>;
 /**
  * Ensures a verified control-plane staff user exists inside the tenant operational `users`
  * table before writing FK-constrained columns (`opening_operator_id`, `submitted_by`,

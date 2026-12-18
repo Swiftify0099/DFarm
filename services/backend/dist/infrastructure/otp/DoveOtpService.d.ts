@@ -1,4 +1,4 @@
-import { IOtpService } from '../../application/ports/index.js';
+import { IOtpService, type OtpPurpose } from '../../application/ports/index.js';
 import { DoveSmsService } from '../sms/DoveSmsService.js';
 export type AdminAuthScope = 'DAIRY_ADMIN' | 'PLATFORM_ADMIN' | 'ANY_ADMIN';
 export declare const DAIRY_ADMIN_STAFF_ROLES: Set<string>;
@@ -17,7 +17,7 @@ export interface OtpChallengeRecord {
     expiresAt: number;
     attempts: number;
     isUsed: boolean;
-    purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN';
+    purpose: OtpPurpose;
     lastRequestedAt: number;
     ipAddress?: string;
 }
@@ -31,17 +31,19 @@ export declare class DoveOtpService implements IOtpService {
     private static readonly RESEND_COOLDOWN_MS;
     private static readonly MAX_ATTEMPTS;
     private readonly pendingTestResets;
+    private readonly capturedTestOtps;
     constructor(smsService?: Pick<DoveSmsService, 'sendLoginOtpSms'>);
     static isProductionRuntime(): boolean;
     static isStrictTestMode(): boolean;
     private normalizeCanonicalPhone;
+    private maskPhone;
     registerAuthorizedAdminPhone(_phone: string): void;
     unregisterAuthorizedAdminPhone(phone: string): void;
     /**
      * Test-only helper to clear durable PostgreSQL cooldown state between automated test cases.
      */
     resetCooldown(phone: string): void;
-    private maskPhone;
+    private resolveChallengeTable;
     private getHmacSecret;
     /**
      * Deprecated synchronous check: always returns false so callers must use DB-backed async verification.
@@ -57,18 +59,20 @@ export declare class DoveOtpService implements IOtpService {
      * atomic durable PostgreSQL cooldown + challenge storage prior to dispatch,
      * and zero in-memory fallback.
      */
-    sendOtp(mobileNumber: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN', ipAddress?: string, options?: SendOtpOptions): Promise<{
+    sendOtp(mobileNumber: string, purpose: OtpPurpose, ipAddress?: string, options?: SendOtpOptions): Promise<{
         success: boolean;
         message: string;
         cooldownSeconds?: number;
         expiresAt?: string;
         previewOtp?: string;
     }>;
+    /** Test-only accessor for verifying zero-leakage OTP endpoints without exposing OTPs in HTTP responses. */
+    getTestCapturedOtp(mobileNumber: string, purpose: OtpPurpose): string | null;
     /**
      * Atomically verifies an OTP using timing-safe comparison of HMAC-SHA256 hashes
      * against durable PostgreSQL challenge records (safe against cross-instance replay and race conditions).
      */
-    verifyOtp(mobileNumber: string, otp: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN'): Promise<boolean>;
+    verifyOtp(mobileNumber: string, otp: string, purpose: OtpPurpose): Promise<boolean>;
 }
 export declare const doveOtpService: DoveOtpService;
 //# sourceMappingURL=DoveOtpService.d.ts.map

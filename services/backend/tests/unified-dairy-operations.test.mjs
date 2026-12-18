@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
 
-async function seedStaffUser(tenant, role, fullName) {
+async function seedStaffUser(tenant, role, fullName, { assignCenter = true } = {}) {
   const userId = crypto.randomUUID();
   const uname = `${role.toLowerCase()}-${crypto.randomBytes(2).toString('hex')}`;
   const phone = `+9195${Math.floor(10000000 + Math.random() * 89999999)}`;
@@ -13,11 +13,13 @@ async function seedStaffUser(tenant, role, fullName) {
      VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'ACTIVE', NOW(), NOW());`,
     [userId, tenant.orgId, uname, fullName, `${uname}@test.local`, phone, role]
   );
-  await tenant.controlDb.query(
-    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
-     VALUES ($1, $2, $3, TRUE, NOW());`,
-    [crypto.randomUUID(), userId, tenant.centerAId]
-  );
+  if (assignCenter) {
+    await tenant.controlDb.query(
+      `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+       VALUES ($1, $2, $3, TRUE, NOW());`,
+      [crypto.randomUUID(), userId, tenant.centerAId]
+    );
+  }
 
   await tenant.tenantDb.query(
     `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, role, status, created_at, updated_at)
@@ -25,17 +27,19 @@ async function seedStaffUser(tenant, role, fullName) {
      ON CONFLICT (id) DO NOTHING;`,
     [userId, tenant.orgId, uname, fullName, `${uname}@test.local`, phone, role]
   );
-  await tenant.tenantDb.query(
-    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
-     VALUES ($1, $2, $3, TRUE, NOW())
-     ON CONFLICT (user_id, center_id) DO NOTHING;`,
-    [crypto.randomUUID(), userId, tenant.centerAId]
-  );
+  if (assignCenter) {
+    await tenant.tenantDb.query(
+      `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+       VALUES ($1, $2, $3, TRUE, NOW())
+       ON CONFLICT (user_id, center_id) DO NOTHING;`,
+      [crypto.randomUUID(), userId, tenant.centerAId]
+    );
+  }
 
   const token = tokenService.signToken({
     userId,
     organizationId: tenant.orgId,
-    centerId: tenant.centerAId,
+    ...(assignCenter ? { centerId: tenant.centerAId } : {}),
     role,
     actorType: 'STAFF',
     fullName,
@@ -179,7 +183,7 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
     farmer2 = await seedApprovedFarmer(tenant, { farmerCode: 'U-102', fullName: 'Anita Jadhav', milkCategory: 'COW' });
 
     supervisor = await seedStaffUser(tenant, 'SUPERVISOR', 'Rohan Supervisor');
-    accountant = await seedStaffUser(tenant, 'ACCOUNTANT', 'Meena Accountant');
+    accountant = await seedStaffUser(tenant, 'ACCOUNTANT', 'Meena Accountant', { assignCenter: false });
     storekeeper = await seedStaffUser(tenant, 'INVENTORY_MANAGER', 'Kishor Storekeeper');
 
     await seedCowCollectionAndLedger(tenant, farmer1, { liters: 100, fat: 4.5, snf: 8.6, rate: 50.0, businessDate: '2026-12-05' });
@@ -493,6 +497,8 @@ describe('Unified Dairy Operations Platform End-to-End Integration', () => {
       });
     assert.equal(revCreate.status, 201, JSON.stringify(revCreate.body));
     const revSchemeId = revCreate.body.data.scheme.id;
+    const revRev = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/review`).set('Authorization', `Bearer ${accountant.token}`);
+    assert.equal(revRev.status, 200, JSON.stringify(revRev.body));
     const revApp = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/approve`).set('Authorization', `Bearer ${tenant.adminToken}`);
     assert.equal(revApp.status, 200, JSON.stringify(revApp.body));
     const revPost = await api.post(`/api/v1/bonus/schemes/${revSchemeId}/post`).set('Authorization', `Bearer ${accountant.token}`);

@@ -69,6 +69,10 @@ export const ActivationPage: React.FC = () => {
     if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
       return `http://localhost:${window.location.port === '5174' ? '5173' : '5174'}/login`
     }
+    const isStaging = ((import.meta as any).env?.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
+    if (isStaging) {
+      return typeof window !== 'undefined' ? `${window.location.origin}/login` : '/login'
+    }
     return 'https://dfarm.pankajye5656.workers.dev/login'
   }
   const dairyAdminPortalUrl = resolveDairyAdminLoginUrl()

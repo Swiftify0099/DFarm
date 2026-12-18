@@ -28,16 +28,23 @@ export default defineConfig(({ mode }) => {
   const localEnv = loadEnv(mode, __dirname, '')
   const env = { ...rootEnv, ...localEnv }
 
+  const isStaging = mode === 'staging' || (env.VITE_APP_ENV || '').trim().toLowerCase() === 'staging'
+  const resolvedApiUrl = (env.VITE_API_BASE_URL || env.VITE_API_URL || '').trim()
+  if (isStaging && (!resolvedApiUrl || /dfarm-backend\.onrender\.com/i.test(resolvedApiUrl))) {
+    throw new Error('STAGING_ISOLATION_VIOLATION: Staging super-admin build requires a non-production VITE_API_BASE_URL.')
+  }
+
   return {
     define: {
+      'import.meta.env.VITE_APP_ENV': JSON.stringify(env.VITE_APP_ENV || mode),
       'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
         env.VITE_GOOGLE_MAPS_API_KEY || ''
       ),
       'import.meta.env.VITE_API_BASE_URL': JSON.stringify(
-        env.VITE_API_BASE_URL || env.VITE_API_URL || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
+        resolvedApiUrl || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
       ),
       'import.meta.env.VITE_API_URL': JSON.stringify(
-        env.VITE_API_BASE_URL || env.VITE_API_URL || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
+        resolvedApiUrl || (mode === 'production' ? 'https://dfarm-backend.onrender.com/api/v1' : 'http://localhost:4000/api/v1')
       ),
     },
     plugins: [

@@ -24,9 +24,11 @@ import {
   AnimalType,
 } from '../../design-system';
 import { DairyCenterIcon } from '../../assets/vectors/LocationAssets';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function RegisterScreen() {
   const router = useRouter();
+  const { t } = useCustomerTranslation();
   const params = useLocalSearchParams<{
     dairyId?: string;
     dairyName?: string;
@@ -35,7 +37,7 @@ export default function RegisterScreen() {
   }>();
 
   const dairyId = params.dairyId || '';
-  const dairyName = params.dairyName || 'DFarm Cooperative Society';
+  const dairyName = params.dairyName || t('onbPendingDefaultDairy');
   const mobileNumber = params.mobileNumber || '';
 
   const [fullName, setFullName] = useState('');
@@ -60,13 +62,13 @@ export default function RegisterScreen() {
   const validate = (): boolean => {
     const newErrors: { [key: string]: string } = {};
     if (fullName.trim().length < 3) {
-      newErrors.fullName = 'Full name must be at least 3 characters';
+      newErrors.fullName = t('onbRegNameErr');
     }
     if (village.trim().length < 2) {
-      newErrors.village = 'Please enter your village or gram panchayat name';
+      newErrors.village = t('onbRegVillageErr');
     }
     if (!consentChecked) {
-      newErrors.consent = 'Biometric consent is mandatory to proceed with contactless collection';
+      newErrors.consent = t('onbRegConsentErr');
     }
 
     // Bank account validation
@@ -75,14 +77,14 @@ export default function RegisterScreen() {
     const cleanIfsc = ifscCode.trim().toUpperCase();
 
     if (!cleanAccount || cleanAccount.length < 9 || cleanAccount.length > 18) {
-      newErrors.accountNumber = 'Bank account number must be between 9 and 18 digits';
+      newErrors.accountNumber = t('onbRegAccDigitsErr');
     } else if (cleanAccount !== cleanConfirm) {
-      newErrors.confirmAccountNumber = 'Account numbers do not match';
+      newErrors.confirmAccountNumber = t('onbRegAccMismatchErr');
     }
 
     const ifscRegex = /^[A-Z]{4}0[A-Z0-9]{6}$/;
     if (!cleanIfsc || !ifscRegex.test(cleanIfsc)) {
-      newErrors.ifscCode = 'Valid 11-character IFSC code is required (e.g. SBIN0001234)';
+      newErrors.ifscCode = t('onbRegIfscErr');
     }
 
     setErrors(newErrors);
@@ -116,8 +118,8 @@ export default function RegisterScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Producer Registration"
-        subtitle="नोंदणी: वैयक्तिक व दुग्ध तपशील"
+        title={t('onbRegHeaderTitle')}
+        subtitle={t('onbRegNavSub')}
         onBack={() => router.back()}
       />
 
@@ -127,8 +129,8 @@ export default function RegisterScreen() {
           <View style={styles.stepActiveBar} />
         </View>
         <View style={styles.stepLabelsRow}>
-          <Text style={styles.stepActiveLabel}>1. Personal & Animals</Text>
-          <Text style={styles.stepInactiveLabel}>2. Live Face Biometrics</Text>
+          <Text style={styles.stepActiveLabel}>{t('onbRegStep1Personal')}</Text>
+          <Text style={styles.stepInactiveLabel}>{t('onbRegStep2Biometric')}</Text>
         </View>
       </View>
 
@@ -147,19 +149,19 @@ export default function RegisterScreen() {
             <View style={styles.dairyHeaderRow}>
               <View style={styles.dairyBadgeWrapper}>
                 <DairyCenterIcon size={28} />
-                <ClayBadge label="Affiliated Dairy Center" variant="orange" />
+                <ClayBadge label={t('onbRegAffiliatedBadge')} variant="orange" />
               </View>
               <Pressable
                 onPress={() => router.back()}
                 style={({ pressed }) => pressed && styles.pressed}
               >
-                <Text style={styles.changeDairyText}>Change</Text>
+                <Text style={styles.changeDairyText}>{t('onbRegChangeBtn')}</Text>
               </Pressable>
             </View>
             <Text style={styles.affiliatedDairyName}>{dairyName}</Text>
             {params.village && (
               <Text style={styles.affiliatedVillage}>
-                📍 Center Location: {params.village}
+                📍 {t('onbRegCenterLocPrefix')} {params.village}
               </Text>
             )}
           </ClayCard>
@@ -167,8 +169,8 @@ export default function RegisterScreen() {
           {/* Registration Details Form Card */}
           <ClayCard variant="raised" style={styles.formCard}>
             <ClayInput
-              label="Full Name (as per Bank / Aadhaar) / पूर्ण नाव"
-              placeholder="e.g. Vitthal Dnyandeo Patil"
+              label={t('onbRegFullNameLabelEx')}
+              placeholder={t('onbRegFullNamePlaceholderEx')}
               value={fullName}
               onChangeText={(text) => {
                 setFullName(text);
@@ -180,8 +182,8 @@ export default function RegisterScreen() {
             />
 
             <ClayInput
-              label="Village / Gram Panchayat / गाव किंवा ग्रामपंचायत"
-              placeholder="e.g. Manchar"
+              label={t('onbRegVillageLabelEx')}
+              placeholder={t('onbRegVillagePlaceholderEx')}
               value={village}
               onChangeText={(text) => {
                 setVillage(text);
@@ -194,19 +196,19 @@ export default function RegisterScreen() {
 
             {/* Milk Supply Animals Segmented Selector */}
             <View style={styles.fieldSection}>
-              <Text style={styles.fieldLabel}>Milk Supply Animals / दूध देणारे जनावर</Text>
+              <Text style={styles.fieldLabel}>{t('onbRegAnimalsLabel')}</Text>
               <AnimalSelector value={milkType} onChange={setMilkType} />
             </View>
 
             {/* Bank Beneficiary Details Section */}
             <View style={styles.bankHeaderRow}>
-              <Text style={styles.sectionHeaderTitle}>Bank Settlement Details / बँक तपशील</Text>
-              <ClayBadge label="For Direct Payouts" variant="success" />
+              <Text style={styles.sectionHeaderTitle}>{t('onbRegBankHeader')}</Text>
+              <ClayBadge label={t('onbRegDirectPayoutBadge')} variant="success" />
             </View>
 
             <ClayInput
-              label="Account Holder Name / खातेदाराचे नाव"
-              placeholder="As per bank passbook"
+              label={t('onbRegHolderLabel')}
+              placeholder={t('onbRegHolderPlaceholder')}
               value={accountHolderName}
               onChangeText={(val) => {
                 setAccountHolderName(val);
@@ -216,8 +218,8 @@ export default function RegisterScreen() {
             />
 
             <ClayInput
-              label="Bank Account Number / बँक खाते क्रमांक"
-              placeholder="e.g. 10293847561"
+              label={t('onbRegBankAccLabel')}
+              placeholder={t('onbRegAccountPlaceholder')}
               value={accountNumber}
               keyboardType="number-pad"
               secureTextEntry
@@ -229,8 +231,8 @@ export default function RegisterScreen() {
             />
 
             <ClayInput
-              label="Confirm Account Number / खाते क्रमांक पुन्हा टाका"
-              placeholder="Re-enter bank account number"
+              label={t('onbRegConfirmAccountLabel')}
+              placeholder={t('onbRegConfirmAccountPlaceholder')}
               value={confirmAccountNumber}
               keyboardType="number-pad"
               onChangeText={(val) => {
@@ -243,8 +245,8 @@ export default function RegisterScreen() {
             <View style={styles.twoColumnRow}>
               <View style={styles.columnHalf}>
                 <ClayInput
-                  label="IFSC Code / आय.एफ.एस.सी."
-                  placeholder="e.g. SBIN0001234"
+                  label={t('onbRegIfscLabel')}
+                  placeholder={t('onbRegIfscPlaceholder')}
                   value={ifscCode}
                   autoCapitalize="characters"
                   maxLength={11}
@@ -257,8 +259,8 @@ export default function RegisterScreen() {
               </View>
               <View style={styles.columnHalf}>
                 <ClayInput
-                  label="Bank Name / बँकेचे नाव"
-                  placeholder="e.g. SBI"
+                  label={t('onbRegBankNameLabel')}
+                  placeholder={t('onbRegBankNamePlaceholder')}
                   value={bankName}
                   onChangeText={setBankName}
                 />
@@ -290,12 +292,10 @@ export default function RegisterScreen() {
               </View>
               <View style={styles.consentTextCol}>
                 <Text style={styles.consentTitle}>
-                  Biometric Data Privacy Consent / बायोमेट्रिक संमती
+                  {t('onbRegConsentTitle')}
                 </Text>
                 <Text style={styles.consentText}>
-                  I grant explicit consent to DFarm and my affiliated dairy society to enroll and
-                  store my facial biometric vector using OpenCV YuNet + SFace INT8 for contactless milk
-                  pour authentication and automatic ledger crediting.
+                  {t('onbRegConsentText')}
                 </Text>
               </View>
             </Pressable>
@@ -304,7 +304,7 @@ export default function RegisterScreen() {
             )}
 
             <ClayButton
-              title="Next: Live Face Biometric"
+              title={t('onbRegNextBiometricBtn')}
               onPress={handleNext}
               variant="primary"
               style={styles.nextBtn}

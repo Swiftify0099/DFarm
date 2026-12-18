@@ -351,7 +351,7 @@ export const FeedInventory: React.FC = () => {
       setSaleProdId(createdProd.id)
       setNotice({
         type: 'success',
-        message: `Added feed product "${createdProd.name}" (${createdProd.sku}) to ${user?.dairyName || 'your dairy'} inventory & IndexedDB (${createdProd.availableStock} ${createdProd.unit} in stock).`,
+        message: `Added feed product "${createdProd.name}" (${createdProd.sku}) to ${user?.dairyName || 'your dairy'} inventory (${createdProd.availableStock} ${createdProd.unit} in stock).`,
       })
       if (reopenSaleAfterAdd) {
         setReopenSaleAfterAdd(false)
@@ -1023,21 +1023,20 @@ export const FeedInventory: React.FC = () => {
         />
       )}
 
-      {/* Synchronized Tenant DB + IndexedDB Rule */}
+      {/* Synchronized Tenant PostgreSQL Authoritative Catalog Rule */}
       <div className="p-4 bg-white rounded-xl border border-[#F1E7E0] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs text-xs text-[#817A75] leading-relaxed">
         <div className="flex items-start gap-3">
           <Shield size={18} className="text-[#FF6A00] shrink-0 mt-0.5" />
           <div>
             <span className="font-bold text-[#211B18]">Inventory & Ledger Synchronization ({user?.dairyCode || 'DAIRY'}): </span>
-            Feed products and stock are strictly isolated to your dairy&apos;s tenant database and mirrored to local
-            IndexedDB. Recording a sale with &quot;LEDGER_DEBIT&quot; atomically reduces physical stock and debits the
+            Feed products and stock are strictly isolated to your dairy&apos;s server-authoritative tenant database and fail closed when offline. Recording a sale with &quot;LEDGER_DEBIT&quot; atomically reduces physical stock and debits the
             farmer&apos;s account ledger.
           </div>
         </div>
         <div className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF5EE] border border-[#F1E7E0] text-[11px] font-bold text-[#211B18]">
           <Database size={12} className="text-[#FF6A00]" />
           <span>
-            IndexedDB: {products.length} items
+            Server Catalog: {products.length} items
             {syncMeta?.lastProductsSyncAt
               ? ` • ${new Date(syncMeta.lastProductsSyncAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
               : ''}
@@ -1152,7 +1151,7 @@ export const FeedInventory: React.FC = () => {
           setReopenSaleAfterAdd(false)
         }}
         title="Add Feed Product"
-        subtitle={`Create product in ${user?.dairyName || 'associated dairy'} catalog & sync to IndexedDB`}
+        subtitle={`Create product in ${user?.dairyName || 'associated dairy'} authoritative catalog`}
       >
         <form
           onSubmit={(e) => {

@@ -4,6 +4,17 @@ import * as LegacyFileSystem from 'expo-file-system/legacy';
 import { apiClient, API_BASE_URL } from './api-client';
 import { secureStorage } from './secure-storage';
 import { MilkCollectionRecord } from '../types/collection';
+import {
+  formatLocalizedCurrency,
+  formatLocalizedMilkQuantity,
+  formatLocalizedNumber,
+  formatLocalizedPercent,
+} from '../features/i18n/formatters';
+import {
+  translateMessage,
+  useCustomerLanguageStore,
+  type CustomerLocale,
+} from '../features/i18n/useCustomerLanguage';
 
 export type DateRangePreset = '7d' | '30d' | 'all' | 'custom';
 
@@ -18,6 +29,7 @@ export interface MilkDiaryExportOptions {
   dairyName?: string;
   customerName?: string;
   farmerCode?: string;
+  locale?: CustomerLocale;
 }
 
 export interface MilkDiaryExportResult {
@@ -68,7 +80,10 @@ function escapeHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function buildPrintableHtmlFallback(options: MilkDiaryExportOptions): string {
+export function buildPrintableHtmlFallback(
+  options: MilkDiaryExportOptions,
+  locale: CustomerLocale
+): string {
   const records = [...(options.records || [])].sort((a, b) => {
     const dc = String(a.collectionDate || '').localeCompare(String(b.collectionDate || ''));
     if (dc !== 0) return dc;
@@ -80,61 +95,96 @@ function buildPrintableHtmlFallback(options: MilkDiaryExportOptions): string {
   const totalAmount = records.reduce((s, r) => s + Number(r.totalAmount || 0), 0);
 
   const rowsHtml = records
-    .map(
-      (r) => `
+    .map((r) => {
+      const shiftDisplay =
+        r.shift === 'EVENING'
+          ? translateMessage('farmerHomeEveningLabel', locale)
+          : translateMessage('farmerHomeMorningLabel', locale);
+      const milkDisplay =
+        r.animalType === 'BUFFALO'
+          ? translateMessage('animalBuffaloLabel', locale)
+          : translateMessage('animalCowLabel', locale);
+      return `
       <tr>
         <td>${escapeHtml(r.collectionDate)}</td>
-        <td>${escapeHtml(r.shift)}</td>
-        <td>${escapeHtml(r.animalType)}</td>
-        <td style="text-align:right">${Number(r.quantityLiters || 0).toFixed(2)}</td>
-        <td style="text-align:right">${Number(r.fatPercentage || 0).toFixed(1)}</td>
-        <td style="text-align:right">${Number(r.snfPercentage || 0).toFixed(1)}</td>
-        <td style="text-align:right">₹${Number(r.ratePerLiter || 0).toFixed(2)}</td>
-        <td style="text-align:right;font-weight:700">₹${Number(r.totalAmount || 0).toFixed(2)}</td>
-      </tr>`
-    )
+        <td>${escapeHtml(shiftDisplay)}</td>
+        <td>${escapeHtml(milkDisplay)}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedNumber(r.quantityLiters || 0, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }))}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedPercent(r.fatPercentage || 0, locale))}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedPercent(r.snfPercentage || 0, locale))}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedCurrency(r.ratePerLiter || 0, locale, { decimals: 2 }))}</td>
+        <td style="text-align:right;font-weight:700">${escapeHtml(formatLocalizedCurrency(r.totalAmount || 0, locale, { decimals: 2 }))}</td>
+      </tr>`;
+    })
     .join('');
+
+  const periodText =
+    options.startDate && options.endDate
+      ? translateMessage('farmerBillsCycleDatesFmt', locale, {
+          start: options.startDate,
+          end: options.endDate,
+        })
+      : options.preset.toUpperCase();
+  const shiftMeta =
+    options.shift === 'ALL'
+      ? translateMessage('commonAll', locale)
+      : options.shift === 'EVENING'
+      ? translateMessage('farmerHomeEveningLabel', locale)
+      : translateMessage('farmerHomeMorningLabel', locale);
+  const animalMeta =
+    options.animalType === 'ALL'
+      ? translateMessage('commonAll', locale)
+      : options.animalType === 'BUFFALO'
+      ? translateMessage('animalBuffaloLabel', locale)
+      : translateMessage('animalCowLabel', locale);
 
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>DFarm Milk Collection Dairy Book</title>
+  <title>${escapeHtml(translateMessage('milkExportTitle', locale))}</title>
   <style>
-    body { font-family: Arial, sans-serif; color: #0f172a; margin: 24px; }
-    h1 { margin: 0 0 4px; font-size: 18px; color: #9a3412; }
+    body { font-family: "Noto Sans Devanagari", "Noto Sans Kannada", "Nirmala UI", Arial, sans-serif; color: #1C2C25; margin: 24px; }
+    h1 { margin: 0 0 4px; font-size: 18px; color: #173F33; }
     .meta { font-size: 12px; color: #475569; margin-bottom: 14px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th { background: #1e293b; color: #fff; padding: 7px 6px; text-align: left; }
+    th { background: #173F33; color: #fff; padding: 7px 6px; text-align: left; }
     td { border-bottom: 1px solid #e2e8f0; padding: 6px; }
-    tfoot td { background: #ffedd5; font-weight: 700; }
+    tfoot td { background: #DDE9DC; font-weight: 700; }
   </style>
 </head>
 <body>
-  <h1>${escapeHtml(options.dairyName || 'DFarm Dairy')} - Milk Collection Dairy Book</h1>
+  <h1>${escapeHtml(translateMessage('milkExportHeaderLine', locale, { dairyName: options.dairyName || 'DDFarm' }))}</h1>
   <div class="meta">
-    Producer: ${escapeHtml(options.customerName || 'DFarm Producer')} |
-    Period: ${escapeHtml(options.startDate && options.endDate ? `${options.startDate} to ${options.endDate}` : options.preset.toUpperCase())} |
-    Shift: ${escapeHtml(options.shift)} | Type: ${escapeHtml(options.animalType)}
+    ${escapeHtml(
+      translateMessage('milkExportMetaLine', locale, {
+        producer: options.customerName || translateMessage('farmerHomeDefaultUser', locale),
+        period: periodText,
+        shift: shiftMeta,
+        animal: animalMeta,
+      })
+    )}
   </div>
   <table>
     <thead>
       <tr>
-        <th>Date</th><th>Shift</th><th>Milk</th>
-        <th style="text-align:right">Qty (L)</th>
-        <th style="text-align:right">FAT %</th>
-        <th style="text-align:right">SNF %</th>
-        <th style="text-align:right">Rate</th>
-        <th style="text-align:right">Amount</th>
+        <th>${escapeHtml(translateMessage('milkExportColDate', locale))}</th>
+        <th>${escapeHtml(translateMessage('milkExportColShift', locale))}</th>
+        <th>${escapeHtml(translateMessage('milkExportColMilk', locale))}</th>
+        <th style="text-align:right">${escapeHtml(translateMessage('milkExportColQty', locale))}</th>
+        <th style="text-align:right">${escapeHtml(translateMessage('farmerHomeFatLabel', locale))} %</th>
+        <th style="text-align:right">${escapeHtml(translateMessage('farmerHomeSnfLabel', locale))} %</th>
+        <th style="text-align:right">${escapeHtml(translateMessage('milkExportColRate', locale))}</th>
+        <th style="text-align:right">${escapeHtml(translateMessage('milkExportColAmount', locale))}</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
     <tfoot>
       <tr>
-        <td colspan="3">Grand Total (${records.length} Pours)</td>
-        <td style="text-align:right">${totalLiters.toFixed(2)} L</td>
+        <td colspan="3">${escapeHtml(translateMessage('milkExportGrandTotal', locale, { count: records.length }))}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedMilkQuantity(totalLiters, 'LITERS', locale, { decimals: 2 }))}</td>
         <td colspan="3"></td>
-        <td style="text-align:right">₹${totalAmount.toFixed(2)}</td>
+        <td style="text-align:right">${escapeHtml(formatLocalizedCurrency(totalAmount, locale, { decimals: 2 }))}</td>
       </tr>
     </tfoot>
   </table>
@@ -145,7 +195,8 @@ function buildPrintableHtmlFallback(options: MilkDiaryExportOptions): string {
 export async function exportMilkDiaryPdf(
   options: MilkDiaryExportOptions
 ): Promise<MilkDiaryExportResult> {
-  const params = buildExportQueryParams(options);
+  const activeLocale = options.locale ?? useCustomerLanguageStore.getState().locale;
+  const params = { ...buildExportQueryParams(options), locale: activeLocale };
   const filename = buildExportFilename(options);
 
   if (Platform.OS === 'web') {
@@ -174,7 +225,7 @@ export async function exportMilkDiaryPdf(
         setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
         return {
           success: true,
-          message: 'Print preview opened for your filtered milk collection dairy book.',
+          message: translateMessage('milkExportPrintPreviewMsg', activeLocale),
         };
       }
 
@@ -187,7 +238,7 @@ export async function exportMilkDiaryPdf(
         iframe.style.width = '0';
         iframe.style.height = '0';
         iframe.style.border = '0';
-        iframe.srcdoc = buildPrintableHtmlFallback(options);
+        iframe.srcdoc = buildPrintableHtmlFallback(options, activeLocale);
         document.body.appendChild(iframe);
         iframe.onload = () => {
           try {
@@ -203,7 +254,7 @@ export async function exportMilkDiaryPdf(
         URL.revokeObjectURL(blobUrl);
         return {
           success: true,
-          message: 'Print dialog opened for your filtered milk collection dairy book.',
+          message: translateMessage('milkExportPrintDialogMsg', activeLocale),
         };
       }
     }
@@ -220,7 +271,7 @@ export async function exportMilkDiaryPdf(
 
     return {
       success: true,
-      message: `Downloaded ${filename}`,
+      message: translateMessage('milkExportDownloadedMsg', activeLocale, { filename }),
     };
   }
 
@@ -228,7 +279,7 @@ export async function exportMilkDiaryPdf(
   const token = await secureStorage.getAccessToken();
   const dairyId = await secureStorage.getDairyId();
   if (!token) {
-    throw new Error('Authentication session expired. Please sign in again to export PDF.');
+    throw new Error(translateMessage('milkExportSessionExpiredErr', activeLocale));
   }
 
   const query = new URLSearchParams(params).toString();
@@ -274,7 +325,7 @@ export async function exportMilkDiaryPdf(
         return {
           success: true,
           fileUri: destUri,
-          message: `Saved ${filename} to your selected folder.`,
+          message: translateMessage('milkExportSavedFolderMsg', activeLocale, { filename }),
         };
       }
     } catch {
@@ -284,7 +335,7 @@ export async function exportMilkDiaryPdf(
 
   if (await downloadedFile.canPreview({ mimeType: 'application/pdf' })) {
     await downloadedFile.preview({
-      title: 'DFarm Milk Collection Dairy Book',
+      title: translateMessage('milkExportTitle', activeLocale),
       mimeType: 'application/pdf',
     });
     return {
@@ -292,14 +343,14 @@ export async function exportMilkDiaryPdf(
       fileUri: downloadedFile.uri,
       message:
         options.mode === 'print'
-          ? 'Opened PDF viewer. Tap Print or Share in the viewer.'
-          : 'Opened PDF diary book. You can save, print, or share it.',
+          ? translateMessage('milkExportViewerPrintMsg', activeLocale)
+          : translateMessage('milkExportViewerSaveMsg', activeLocale),
     };
   }
 
   return {
     success: true,
     fileUri: downloadedFile.uri,
-    message: `PDF saved at ${downloadedFile.uri}`,
+    message: translateMessage('milkExportPdfSavedMsg', activeLocale, { uri: downloadedFile.uri }),
   };
 }

@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { type MobileDeviceSlot } from '../../application/services/PersonalDeviceService.js';
 export interface AuthenticatedUser {
     userId: string;
     organizationId?: string;
@@ -8,7 +9,11 @@ export interface AuthenticatedUser {
     actorType: 'STAFF' | 'CUSTOMER';
     fullName?: string;
     phoneNumber?: string;
+    personId?: string;
     deviceId?: string;
+    mobileDeviceId?: string;
+    mobileDeviceSlot?: MobileDeviceSlot;
+    mobileSessionVersion?: number;
     tokenType?: 'access' | 'refresh';
     jti?: string;
     exp?: number;
@@ -23,6 +28,7 @@ declare global {
         }
     }
 }
+export declare function resolveVerifiedPresentationUser(token: string): Promise<AuthenticatedUser>;
 export declare function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void>;
 export declare function optionalAuthenticate(req: Request, _res: Response, next: NextFunction): Promise<void>;
 /**

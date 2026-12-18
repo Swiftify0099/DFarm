@@ -14,6 +14,7 @@ import { financialPolicyResolutionService } from '../../domain/services/Financia
 import { DomainError } from '../../domain/errors/index.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import {
   formatDateInTimeZone,
   roundHalfUp,
@@ -233,6 +234,51 @@ router.get(
 
       const tz = await resolveDairyTimezone(organizationId);
       const client = await getStrictRateTenantDb(organizationId);
+
+      const rateReadPermissions = [
+        'VIEW_RATE_CHARTS',
+        'rate_charts:read',
+        'policies:rate_read',
+        'collections:view_all',
+        'collections:intake',
+      ] as const;
+
+      const rawRequestedCenterId =
+        (req.query['centerId'] as string | undefined) ||
+        (req.headers['x-center-id'] as string | undefined);
+      const requestedAll =
+        String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+
+      const centerScope = await resolveStaffCenterScope(req, {
+        requestedCenterId: rawRequestedCenterId,
+        requestedAll,
+        organizationId,
+        db: client,
+        requiredOrgPermissions: rateReadPermissions,
+        requiredCenterPermissions: rateReadPermissions,
+        allowSuperAdmin: true,
+      });
+
+      const queryParams: unknown[] = [organizationId];
+      let centerWhereClause = '';
+      if (!centerScope.isOrganizationWide) {
+        if (!centerScope.allowedCenterIds || centerScope.allowedCenterIds.length === 0) {
+          res.status(403).json({
+            success: false,
+            code: 'CENTER_ASSIGNMENT_REQUIRED',
+            error: 'No verified collection-center assignment found for rate chart access.',
+          });
+          return;
+        }
+        const centerInClause = buildSqlInClause(
+          'rc.center_id::text',
+          centerScope.allowedCenterIds,
+          queryParams
+        );
+        centerWhereClause = ` AND (rc.center_id IS NULL OR ${centerInClause})`;
+      }
+
       const richQuery = `
         SELECT 
           rc.id AS chart_id,
@@ -271,7 +317,7 @@ router.get(
           COALESCE((SELECT COUNT(*)::int FROM rate_chart_cells rcc WHERE rcc.rate_chart_version_id = rcv.id), 0) AS cell_count
         FROM rate_charts rc
         LEFT JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
-        WHERE rc.organization_id = $1
+        WHERE rc.organization_id = $1${centerWhereClause}
         ORDER BY rc.milk_category ASC, rcv.version_number DESC;
       `;
       const baseQuery = `
@@ -295,16 +341,16 @@ router.get(
           0 AS cell_count
         FROM rate_charts rc
         LEFT JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
-        WHERE rc.organization_id = $1
+        WHERE rc.organization_id = $1${centerWhereClause}
         ORDER BY rc.milk_category ASC, rcv.version_number DESC;
       `;
 
       let result;
       try {
-        result = await client.query(richQuery, [organizationId]);
+        result = await client.query(richQuery, queryParams);
       } catch (err: any) {
         if (isMissingSchemaError(err)) {
-          result = await client.query(baseQuery, [organizationId]);
+          result = await client.query(baseQuery, queryParams);
         } else {
           throw err;
         }
@@ -455,10 +501,33 @@ router.get(
       const versionId = String(req.params.versionId || '').trim();
       const client = await getStrictRateTenantDb(organizationId);
 
+      const cellReadPermissions = [
+        'VIEW_RATE_CHARTS',
+        'rate_charts:read',
+        'policies:rate_read',
+      ] as const;
+
+      const rawRequestedCenterId =
+        (req.query['centerId'] as string | undefined) ||
+        (req.headers['x-center-id'] as string | undefined);
+      const requestedAll =
+        String(req.query['allCenters'] || '').trim().toLowerCase() === 'true' ||
+        String(req.query['scope'] || '').trim().toUpperCase() === 'ALL';
+
+      const centerScope = await resolveStaffCenterScope(req, {
+        requestedCenterId: rawRequestedCenterId,
+        requestedAll,
+        organizationId,
+        db: client,
+        requiredOrgPermissions: cellReadPermissions,
+        requiredCenterPermissions: cellReadPermissions,
+        allowSuperAdmin: true,
+      });
+
       let verRes;
       try {
         verRes = await client.query(
-          `SELECT rcv.id, COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
+          `SELECT rcv.id, rc.center_id, COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
            FROM rate_chart_versions rcv
            JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
            WHERE rcv.id = $1 AND rc.organization_id = $2
@@ -468,7 +537,7 @@ router.get(
       } catch (err: any) {
         if (!isMissingSchemaError(err)) throw err;
         verRes = await client.query(
-          `SELECT rcv.id, COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
+          `SELECT rcv.id, rc.center_id, COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS axes_mode, rc.milk_category
            FROM rate_chart_versions rcv
            JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
            WHERE rcv.id = $1 AND rc.organization_id = $2
@@ -478,6 +547,20 @@ router.get(
       }
       if (verRes.rows.length === 0) {
         res.status(404).json({ success: false, error: 'Rate chart version not found.' });
+        return;
+      }
+
+      const chartCenterId = verRes.rows[0].center_id ? String(verRes.rows[0].center_id) : null;
+      if (
+        !centerScope.isOrganizationWide &&
+        chartCenterId !== null &&
+        !centerScope.allowedCenterIds.some((c) => c.toLowerCase() === chartCenterId.toLowerCase())
+      ) {
+        res.status(403).json({
+          success: false,
+          code: 'CROSS_CENTER_ACCESS_DENIED',
+          error: 'Access denied: rate chart version belongs to another collection center.',
+        });
         return;
       }
 
@@ -1243,10 +1326,10 @@ router.put(
                  notes = COALESCE($7, notes),
                  fat_min = COALESCE($8, fat_min),
                  fat_max = COALESCE($9, fat_max),
-                 snf_min = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($10, snf_min) END,
-                 snf_max = CASE WHEN $5 = 'FAT_ONLY' THEN NULL ELSE COALESCE($11, snf_max) END,
-                 degree_min = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($12, degree_min) ELSE NULL END,
-                 degree_max = CASE WHEN $5 = 'FAT_SNF_DEGREE' THEN COALESCE($13, degree_max) ELSE NULL END,
+                 snf_min = CASE WHEN $15 THEN NULL ELSE COALESCE($10, snf_min) END,
+                 snf_max = CASE WHEN $15 THEN NULL ELSE COALESCE($11, snf_max) END,
+                 degree_min = CASE WHEN $16 THEN COALESCE($12, degree_min) ELSE NULL END,
+                 degree_max = CASE WHEN $16 THEN COALESCE($13, degree_max) ELSE NULL END,
                  effective_from = COALESCE($14::timestamptz, effective_from),
                  updated_at = NOW()
              WHERE id = $1;`,
@@ -1265,6 +1348,8 @@ router.put(
               body.minDegree !== undefined && body.minDegree !== null ? Number(body.minDegree) : null,
               body.maxDegree !== undefined && body.maxDegree !== null ? Number(body.maxDegree) : null,
               nextEffectiveFrom,
+              nextAxesMode === 'FAT_ONLY',
+              nextAxesMode === 'FAT_SNF_DEGREE',
             ]
           );
         } else {

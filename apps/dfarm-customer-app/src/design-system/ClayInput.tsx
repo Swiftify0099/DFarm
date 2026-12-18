@@ -104,20 +104,21 @@ const styles = StyleSheet.create({
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: DFARM_COLORS.surfaceInset,
+    backgroundColor: DFARM_COLORS.paper,
     borderRadius: DFARM_RADIUS.md,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: DFARM_COLORS.line,
     paddingHorizontal: 14,
     minHeight: 52,
   },
   inputFocused: {
-    borderColor: DFARM_COLORS.primaryOrange,
+    borderColor: DFARM_COLORS.forest,
+    backgroundColor: DFARM_COLORS.paper,
     borderWidth: 1.5,
   },
   inputError: {
     borderColor: DFARM_COLORS.error,
-    backgroundColor: '#FFF8F8',
+    backgroundColor: DFARM_COLORS.errorBg,
   },
   leftContainer: {
     marginRight: 10,

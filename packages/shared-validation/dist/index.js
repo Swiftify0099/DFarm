@@ -945,7 +945,7 @@ export const DairyDebitCardCreateSchema = z.object({
 });
 export const DairySalesRateConfigSchema = z.object({
     centerId: z.string().uuid().optional().nullable(),
-    milkCategory: z.enum(['COW', 'BUFFALO']),
+    milkCategory: z.enum(['COW', 'BUFFALO', 'MIXED']),
     ratePerLiter: z.number().positive('Sale rate per liter must be positive').max(500),
     pricingMode: z.enum(['FLAT_PER_LITER', 'QUALITY_FORMULA']).default('FLAT_PER_LITER'),
     fatFactor: z.number().min(0).max(50).optional().default(0),
@@ -1051,29 +1051,133 @@ export const AdvanceRecoveryReverseSchema = z.object({
     reversalReason: z.string().trim().min(3, 'Reversal reason must be at least 3 characters').max(500),
     idempotencyKey: z.string().trim().min(4).max(128).optional(),
 });
-export const RetailMilkSaleCreateSchema = z.object({
+const isThreeDecimalQuantity = (val) => Number.isFinite(val) && Math.abs(val * 1000 - Math.round(val * 1000)) < 1e-4;
+const isTwoDecimalMoney = (val) => Number.isFinite(val) && Math.abs(val * 100 - Math.round(val * 100)) < 1e-4;
+export const RetailMilkSaleItemSchema = z.object({
+    milkCategory: z.enum(['COW', 'BUFFALO', 'MIXED']),
+    quantityLiters: z
+        .number()
+        .positive()
+        .max(10000)
+        .refine(isThreeDecimalQuantity, 'Quantity supports at most 3 decimal places'),
+    fatPercentage: z.number().min(0).max(18).optional().nullable(),
+    snfPercentage: z.number().min(0).max(15).optional().nullable(),
+    clrDensity: z.number().min(10).max(50).optional().nullable(),
+    ratePerLiter: z.number().positive().max(500).optional(),
+    discountAmount: z
+        .number()
+        .min(0)
+        .max(10000000)
+        .refine(isTwoDecimalMoney, 'Discount amount supports at most 2 decimal places')
+        .default(0),
+    notes: z.string().trim().max(300).optional().nullable(),
+});
+export const RetailMilkPaymentAllocationSchema = z.object({
+    paymentMode: z.enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE']),
+    amount: z
+        .number()
+        .positive()
+        .max(100000000)
+        .refine(isTwoDecimalMoney, 'Payment amount supports at most 2 decimal places'),
+    paymentReference: z.string().trim().max(120).optional().nullable(),
+});
+export const RetailMilkSaleCreateSchema = z
+    .object({
     idempotencyKey: z.string().trim().min(4).max(128),
     centerId: z.string().uuid().optional(),
     customerId: z.string().uuid().optional().nullable(),
     buyerName: z.string().trim().min(1).max(150).optional(),
     buyerPhone: z.string().trim().max(25).optional().nullable(),
-    milkCategory: z.enum(['COW', 'BUFFALO']),
-    quantityLiters: z.number().positive().max(10000),
+    milkCategory: z.enum(['COW', 'BUFFALO', 'MIXED']).optional(),
+    quantityLiters: z
+        .number()
+        .positive()
+        .max(10000)
+        .refine(isThreeDecimalQuantity, 'Quantity supports at most 3 decimal places')
+        .optional(),
     fatPercentage: z.number().min(0).max(18).optional().nullable(),
     snfPercentage: z.number().min(0).max(15).optional().nullable(),
     clrDensity: z.number().min(10).max(50).optional().nullable(),
     ratePerLiter: z.number().positive().max(500).optional(),
-    paymentMode: z.enum(['CASH', 'ONLINE', 'BANK_TRANSFER', 'CREDIT_LEDGER']).default('CASH'),
+    items: z.array(RetailMilkSaleItemSchema).min(1).max(25).optional(),
+    discountAmount: z
+        .number()
+        .min(0)
+        .max(10000000)
+        .refine(isTwoDecimalMoney, 'Discount amount supports at most 2 decimal places')
+        .default(0),
+    paymentMode: z
+        .enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'CREDIT_LEDGER', 'MIXED'])
+        .default('CASH'),
+    paidAmount: z
+        .number()
+        .min(0)
+        .max(100000000)
+        .refine(isTwoDecimalMoney, 'Paid amount supports at most 2 decimal places')
+        .optional(),
+    paymentAllocations: z.array(RetailMilkPaymentAllocationSchema).min(1).max(10).optional(),
     paymentReference: z.string().trim().max(120).optional().nullable(),
     businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     shift: z.enum(['MORNING', 'EVENING']).optional(),
     notes: z.string().trim().max(500).optional().nullable(),
+})
+    .superRefine((val, ctx) => {
+    const hasItems = Array.isArray(val.items) && val.items.length > 0;
+    const hasLegacySingle = Boolean(val.milkCategory && val.quantityLiters !== undefined);
+    if (!hasItems && !hasLegacySingle) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Provide either items or milkCategory and quantityLiters',
+        });
+    }
+    if (val.paymentMode === 'MIXED' && (!val.paymentAllocations || val.paymentAllocations.length === 0)) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'paymentAllocations are required when paymentMode is MIXED',
+            path: ['paymentAllocations'],
+        });
+    }
+    if (val.paymentMode === 'CREDIT_LEDGER' && !val.customerId) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Credit retail sales require a registered customerId',
+            path: ['customerId'],
+        });
+    }
+});
+export const RetailMilkSalePaymentSchema = z.object({
+    amount: z
+        .number()
+        .positive()
+        .max(100000000)
+        .refine(isTwoDecimalMoney, 'Payment amount supports at most 2 decimal places'),
+    paymentMode: z.enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE']).default('CASH'),
+    paymentReference: z.string().trim().max(120).optional().nullable(),
+    paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    notes: z.string().trim().max(500).optional().nullable(),
+    idempotencyKey: z.string().trim().min(4).max(128),
 });
 export const RetailMilkSaleReturnSchema = z.object({
-    returnQuantityLiters: z.number().positive().max(10000),
+    returnQuantityLiters: z
+        .number()
+        .positive()
+        .max(10000)
+        .refine(isThreeDecimalQuantity, 'Return quantity supports at most 3 decimal places'),
+    saleItemId: z.string().uuid().optional().nullable(),
     reason: z.string().trim().min(3).max(500),
-    refundMode: z.enum(['CASH', 'ONLINE', 'BANK_TRANSFER', 'LEDGER_CREDIT']).default('CASH'),
+    refundMode: z.enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'LEDGER_CREDIT']).default('CASH'),
     idempotencyKey: z.string().trim().min(4).max(128),
+});
+export const RetailMilkSaleCancelSchema = z.object({
+    reason: z.string().trim().min(3).max(500),
+    refundMode: z.enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'LEDGER_CREDIT']).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128),
+});
+export const RetailMilkSaleCorrectSchema = z.object({
+    reason: z.string().trim().min(3).max(500),
+    refundMode: z.enum(['CASH', 'ONLINE', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'LEDGER_CREDIT']).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128),
+    replacementSale: RetailMilkSaleCreateSchema,
 });
 export const BulkMilkBuyerSchema = z.object({
     buyerCode: z.string().trim().min(2).max(40).optional(),
@@ -1086,6 +1190,38 @@ export const BulkMilkBuyerSchema = z.object({
     gstNumber: z.string().trim().max(30).optional().nullable(),
     defaultCowRate: z.number().positive().max(500).optional().nullable(),
     defaultBuffaloRate: z.number().positive().max(500).optional().nullable(),
+    defaultMixedRate: z.number().positive().max(500).optional().nullable(),
+    creditLimitAmount: z.number().min(0).max(100000000).optional().nullable(),
+    paymentTermsDays: z.number().int().min(0).max(365).optional().nullable(),
+});
+export const BulkMilkBuyerUpdateSchema = z
+    .object({
+    name: z.string().trim().min(2).max(150).optional(),
+    buyerType: z.enum(['MILK_PLANT', 'MILK_UNION', 'BULK_BUYER', 'INSTITUTIONAL']).optional(),
+    contactPerson: z.string().trim().max(120).optional().nullable(),
+    phoneNumber: z.string().trim().max(25).optional().nullable(),
+    email: z.string().email().optional().nullable(),
+    address: z.string().trim().max(500).optional().nullable(),
+    gstNumber: z.string().trim().max(30).optional().nullable(),
+    defaultCowRate: z.number().positive().max(500).optional().nullable(),
+    defaultBuffaloRate: z.number().positive().max(500).optional().nullable(),
+    defaultMixedRate: z.number().positive().max(500).optional().nullable(),
+    creditLimitAmount: z.number().min(0).max(100000000).optional().nullable(),
+    paymentTermsDays: z.number().int().min(0).max(365).optional().nullable(),
+})
+    .refine((v) => Object.keys(v).length > 0, 'At least one field must be provided for update');
+export const BulkBuyerDeactivateSchema = z.object({
+    isActive: z.boolean().default(false),
+    reason: z.string().trim().min(3).max(500),
+});
+export const BulkBuyerRateAgreementSchema = z.object({
+    milkCategory: z.enum(['COW', 'BUFFALO', 'MIXED']),
+    agreedRatePerLiter: z.number().positive().max(500),
+    effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+    agreementReference: z.string().trim().max(120).optional().nullable(),
+    notes: z.string().trim().max(500).optional().nullable(),
+    isActive: z.boolean().default(true),
 });
 export const BulkDispatchCreateSchema = z.object({
     idempotencyKey: z.string().trim().min(4).max(128),
@@ -1095,11 +1231,18 @@ export const BulkDispatchCreateSchema = z.object({
     dispatchTime: z.string().trim().max(20).optional(),
     shift: z.enum(['MORNING', 'EVENING']).optional().nullable(),
     milkCategory: z.enum(['COW', 'BUFFALO', 'MIXED']).default('MIXED'),
-    dispatchedQuantityLiters: z.number().positive().max(100000),
+    dispatchedQuantityLiters: z
+        .number()
+        .positive()
+        .max(100000)
+        .refine(isThreeDecimalQuantity, 'Dispatched quantity supports at most 3 decimal places'),
     fatPercentage: z.number().min(0).max(18).optional().nullable(),
     snfPercentage: z.number().min(0).max(15).optional().nullable(),
     clrDensity: z.number().min(10).max(50).optional().nullable(),
-    ratePerLiter: z.number().positive().max(500),
+    ratePerLiter: z.number().positive().max(500).optional(),
+    dispatchRateMode: z.enum(['BUYER_AGREEMENT', 'BUYER_DEFAULT', 'MANUAL']).optional(),
+    agreementId: z.string().uuid().optional().nullable(),
+    status: z.enum(['DRAFT', 'DISPATCHED']).optional(),
     tankerNumber: z.string().trim().max(60).optional().nullable(),
     driverName: z.string().trim().max(120).optional().nullable(),
     driverPhone: z.string().trim().max(25).optional().nullable(),
@@ -1107,51 +1250,287 @@ export const BulkDispatchCreateSchema = z.object({
     notes: z.string().trim().max(500).optional().nullable(),
 });
 export const BulkDispatchReceiveSchema = z.object({
-    acceptedQuantityLiters: z.number().min(0).max(100000),
-    rejectedQuantityLiters: z.number().min(0).max(100000).default(0),
-    deductionAdjustmentAmount: z.number().min(0).max(10000000).default(0),
+    acceptedQuantityLiters: z
+        .number()
+        .min(0)
+        .max(100000)
+        .refine(isThreeDecimalQuantity, 'Accepted quantity supports at most 3 decimal places'),
+    rejectedQuantityLiters: z
+        .number()
+        .min(0)
+        .max(100000)
+        .refine(isThreeDecimalQuantity, 'Rejected quantity supports at most 3 decimal places')
+        .default(0),
+    shortageLiters: z
+        .number()
+        .min(0)
+        .max(100000)
+        .refine(isThreeDecimalQuantity, 'Shortage quantity supports at most 3 decimal places')
+        .optional(),
+    deductionAdjustmentAmount: z
+        .number()
+        .min(0)
+        .max(10000000)
+        .refine(isTwoDecimalMoney, 'Deduction adjustment supports at most 2 decimal places')
+        .default(0),
     acceptedFatPercentage: z.number().min(0).max(18).optional().nullable(),
     acceptedSnfPercentage: z.number().min(0).max(15).optional().nullable(),
+    acceptedClrDensity: z.number().min(10).max(50).optional().nullable(),
     rejectionNotes: z.string().trim().max(500).optional().nullable(),
 });
 export const BulkDispatchSettlementSchema = z.object({
-    amount: z.number().positive().max(100000000),
+    amount: z
+        .number()
+        .positive()
+        .max(100000000)
+        .refine(isTwoDecimalMoney, 'Settlement amount supports at most 2 decimal places'),
     paymentChannel: z.enum(['CASH', 'ONLINE', 'BANK_TRANSFER', 'CHEQUE', 'UPI']).default('BANK_TRANSFER'),
     paymentReference: z.string().trim().min(2).max(120),
     settlementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     notes: z.string().trim().max(500).optional().nullable(),
     idempotencyKey: z.string().trim().min(4).max(128),
 });
-export const BonusSchemeCreateSchema = z.object({
+export const BulkDispatchCancelSchema = z.object({
+    reason: z.string().trim().min(3).max(500),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+});
+export const BulkDispatchSettlementReverseSchema = z.object({
+    reason: z.string().trim().min(3).max(500),
+    idempotencyKey: z.string().trim().min(4).max(128),
+});
+export const BonusPeriodCreateSchema = z
+    .object({
+    periodCode: z.string().trim().min(2).max(60).optional(),
+    name: z.string().trim().min(3).max(150),
+    periodType: z.enum(['ANNUAL', 'HALF_YEARLY', 'QUARTERLY', 'CUSTOM']).default('ANNUAL'),
+    financialYear: z.string().trim().min(4).max(20),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+})
+    .refine((v) => v.startDate <= v.endDate, {
+    message: 'startDate must be on or before endDate',
+    path: ['endDate'],
+});
+export const BonusPeriodCloseSchema = z.object({
+    closureNotes: z.string().trim().max(500).optional().nullable(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+});
+export const BonusPeriodReopenSchema = z.object({
+    reason: z.string().trim().min(5, 'Reopen reason (minimum 5 characters) is required').max(500),
+});
+export const BonusEligibilityRuleSchema = z.object({
+    centerId: z.string().uuid().optional().nullable(),
+    milkCategory: z.enum(['ALL', 'COW', 'BUFFALO']).default('ALL'),
+    minCollectionLiters: z.number().min(0).max(1000000).default(0),
+    minActiveDays: z.number().int().min(0).max(366).default(0),
+    minCollectionCount: z.number().int().min(0).max(5000).default(0),
+    minAvgFat: z.number().min(0).max(18).optional().nullable(),
+    minAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    fixedAmount: z.number().min(0).max(1000000).default(0),
+    ratePerLiter: z.number().min(0).max(500).default(0),
+    qualityBonusPerLiter: z.number().min(0).max(500).default(0),
+    bonusPercentage: z.number().min(0).max(500).default(0),
+    isActive: z.boolean().default(true),
+});
+export const BonusSchemeCreateSchema = z
+    .object({
+    periodId: z.string().uuid().optional().nullable(),
     centerId: z.string().uuid().optional().nullable(),
     name: z.string().trim().min(3).max(150),
+    schemeType: z.enum(['ANNUAL_BONUS', 'INCENTIVE', 'FESTIVAL_BONUS', 'QUALITY_INCENTIVE']).default('ANNUAL_BONUS'),
+    periodType: z.enum(['ANNUAL', 'HALF_YEARLY', 'QUARTERLY', 'CUSTOM']).default('ANNUAL'),
+    description: z.string().trim().max(1000).optional().nullable(),
     financialYear: z.string().trim().min(4).max(20),
     startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     milkCategoryFilter: z.enum(['ALL', 'COW', 'BUFFALO']).default('ALL'),
     calculationModel: z.enum(['FIXED_AMOUNT', 'PER_LITER', 'QUALITY_BASED', 'HYBRID']),
+    ledgerTransactionType: z.enum(['CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT']).default('CUSTOMER_INCENTIVE_CREDIT'),
     fixedAmountPerFarmer: z.number().min(0).max(1000000).default(0),
     ratePerLiter: z.number().min(0).max(500).default(0),
     minAvgFat: z.number().min(0).max(18).optional().nullable(),
-    minAvgSnf: z.number().min(0).max(15).optional().nullable(),
+    minAvgSnf: z.number().min(0).max(16).optional().nullable(),
     qualityBonusPerLiter: z.number().min(0).max(500).default(0),
+    bonusPercentage: z.number().min(0).max(500).default(0),
+    maxBonusPerFarmer: z.number().min(0).max(10000000).optional().nullable(),
     minCollectionLiters: z.number().min(0).max(1000000).default(0),
     minActiveDays: z.number().int().min(0).max(366).default(0),
+    minCollectionCount: z.number().int().min(0).max(5000).default(0),
+    qualityGateMode: z.enum(['COMPONENT_ONLY', 'FULL_SCHEME_GATE']).optional(),
+    missingMeasurementPolicy: z.enum(['REJECT_IF_REQUIRED', 'REQUIRE_ALL_MEASUREMENTS']).default('REJECT_IF_REQUIRED'),
+    cowRatePerLiter: z.number().min(0).max(500).optional().nullable(),
+    buffaloRatePerLiter: z.number().min(0).max(500).optional().nullable(),
+    cowQualityBonusPerLiter: z.number().min(0).max(500).optional().nullable(),
+    buffaloQualityBonusPerLiter: z.number().min(0).max(500).optional().nullable(),
+    cowMinAvgFat: z.number().min(0).max(18).optional().nullable(),
+    buffaloMinAvgFat: z.number().min(0).max(18).optional().nullable(),
+    cowMinAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    buffaloMinAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    eligibilityRules: z.array(BonusEligibilityRuleSchema).max(50).optional(),
+    autoCalculate: z.boolean().default(true),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+})
+    .refine((v) => v.startDate <= v.endDate, {
+    message: 'startDate must be on or before endDate',
+    path: ['endDate'],
 });
+export const BonusSchemeUpdateSchema = z
+    .object({
+    periodId: z.string().uuid().optional().nullable(),
+    centerId: z.string().uuid().optional().nullable(),
+    name: z.string().trim().min(3).max(150).optional(),
+    schemeType: z.enum(['ANNUAL_BONUS', 'INCENTIVE', 'FESTIVAL_BONUS', 'QUALITY_INCENTIVE']).optional(),
+    periodType: z.enum(['ANNUAL', 'HALF_YEARLY', 'QUARTERLY', 'CUSTOM']).optional(),
+    description: z.string().trim().max(1000).optional().nullable(),
+    financialYear: z.string().trim().min(4).max(20).optional(),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    milkCategoryFilter: z.enum(['ALL', 'COW', 'BUFFALO']).optional(),
+    calculationModel: z.enum(['FIXED_AMOUNT', 'PER_LITER', 'QUALITY_BASED', 'HYBRID']).optional(),
+    ledgerTransactionType: z.enum(['CUSTOMER_INCENTIVE_CREDIT', 'ANNUAL_BONUS_CREDIT']).optional(),
+    fixedAmountPerFarmer: z.number().min(0).max(1000000).optional(),
+    ratePerLiter: z.number().min(0).max(500).optional(),
+    minAvgFat: z.number().min(0).max(18).optional().nullable(),
+    minAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    qualityBonusPerLiter: z.number().min(0).max(500).optional(),
+    bonusPercentage: z.number().min(0).max(500).optional(),
+    maxBonusPerFarmer: z.number().min(0).max(10000000).optional().nullable(),
+    minCollectionLiters: z.number().min(0).max(1000000).optional(),
+    minActiveDays: z.number().int().min(0).max(366).optional(),
+    minCollectionCount: z.number().int().min(0).max(5000).optional(),
+    qualityGateMode: z.enum(['COMPONENT_ONLY', 'FULL_SCHEME_GATE']).optional(),
+    missingMeasurementPolicy: z.enum(['REJECT_IF_REQUIRED', 'REQUIRE_ALL_MEASUREMENTS']).optional(),
+    cowRatePerLiter: z.number().min(0).max(500).optional().nullable(),
+    buffaloRatePerLiter: z.number().min(0).max(500).optional().nullable(),
+    cowQualityBonusPerLiter: z.number().min(0).max(500).optional().nullable(),
+    buffaloQualityBonusPerLiter: z.number().min(0).max(500).optional().nullable(),
+    cowMinAvgFat: z.number().min(0).max(18).optional().nullable(),
+    buffaloMinAvgFat: z.number().min(0).max(18).optional().nullable(),
+    cowMinAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    buffaloMinAvgSnf: z.number().min(0).max(16).optional().nullable(),
+    eligibilityRules: z.array(BonusEligibilityRuleSchema).max(50).optional(),
+    recalculate: z.boolean().default(true),
+})
+    .refine((v) => Object.keys(v).length > 0, 'At least one field is required for update')
+    .refine((v) => !v.startDate || !v.endDate || v.startDate <= v.endDate, { message: 'startDate must be on or before endDate', path: ['endDate'] });
+export const BonusAllocationAdjustSchema = z.object({
+    adjustedAmount: z.number().min(-1000000).max(1000000),
+    reason: z.string().trim().min(5, 'Explicit override reason (minimum 5 characters) is mandatory').max(500),
+});
+export const BonusReviewSchema = z.object({
+    reviewNotes: z.string().trim().max(500).optional().nullable(),
+});
+export const BonusApproveSchema = z.object({
+    approvalNotes: z.string().trim().max(500).optional().nullable(),
+    makerCheckerOverrideReason: z.string().trim().max(500).optional().nullable(),
+});
+export const BonusRejectSchema = z.object({
+    reason: z.string().trim().min(3, 'Rejection reason (minimum 3 characters) is required').max(500),
+});
+export const BonusCancelSchema = z.object({
+    reason: z.string().trim().min(3, 'Cancellation reason (minimum 3 characters) is required').max(500),
+});
+export const BonusPostSchema = z.object({
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+    retryFailedOnly: z.boolean().default(false),
+});
+export const BonusReverseSchema = z.object({
+    reason: z.string().trim().min(3, 'Reversal reason (minimum 3 characters) is mandatory').max(500),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+});
+export const SupportCategoryEnum = z.enum([
+    'COLLECTION_HARDWARE',
+    'BILLING_PAYMENTS',
+    'ADVANCES_LEDGER',
+    'FEED_INVENTORY',
+    'ACCOUNT_ACCESS',
+    'SYNC_OFFLINE',
+    'QUALITY_TESTING',
+    'BONUS_INCENTIVES',
+    'MOBILE_APP',
+    'GENERAL',
+]);
+export const SupportPriorityEnum = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+export const SupportStatusEnum = z.enum([
+    'OPEN',
+    'ASSIGNED',
+    'IN_PROGRESS',
+    'WAITING_FOR_CUSTOMER',
+    'AWAITING_CUSTOMER',
+    'ESCALATED',
+    'RESOLVED',
+    'REJECTED',
+    'CLOSED',
+]);
 export const SupportTicketCreateSchema = z.object({
     centerId: z.string().uuid().optional().nullable(),
-    category: z.enum([
-        'COLLECTION_HARDWARE',
-        'BILLING_PAYMENTS',
-        'ADVANCES_LEDGER',
-        'FEED_INVENTORY',
-        'ACCOUNT_ACCESS',
-        'SYNC_OFFLINE',
-        'GENERAL',
-    ]),
-    priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).default('MEDIUM'),
+    category: SupportCategoryEnum,
+    subcategory: z.string().trim().max(80).optional().nullable(),
+    priority: SupportPriorityEnum.default('MEDIUM'),
     subject: z.string().trim().min(3).max(200),
     description: z.string().trim().min(5).max(3000),
     attachmentNames: z.array(z.string().trim().max(255)).max(10).optional().default([]),
+});
+export const SupportTicketReplySchema = z.object({
+    message: z.string().trim().min(1, 'Reply message cannot be empty').max(4000),
+    isInternalNote: z.boolean().optional(),
+    isInternal: z.boolean().optional(),
+    visibilityScope: z.enum(['PUBLIC', 'INTERNAL_DAIRY', 'PLATFORM_SHARED']).optional(),
+    attachmentNames: z.array(z.string().trim().max(255)).max(10).optional().default([]),
+});
+export const SupportTicketWorkflowSchema = z.object({
+    status: SupportStatusEnum.optional(),
+    priority: SupportPriorityEnum.optional(),
+    assignedToUserId: z.string().uuid().optional().nullable(),
+    assignedToName: z.string().trim().max(150).optional().nullable(),
+    escalate: z.boolean().optional(),
+    escalationTarget: z.enum(['NONE', 'INTERNAL', 'PLATFORM']).optional(),
+    escalationReason: z.string().trim().max(1000).optional(),
+    resolutionSummary: z.string().trim().max(1000).optional(),
+    reason: z.string().trim().max(1000).optional(),
+    duplicateOfTicketId: z.string().uuid().optional().nullable(),
+});
+export const SupportTicketReopenSchema = z.object({
+    reason: z.string().trim().min(3, 'Reopen reason (minimum 3 characters) is required').max(1000),
+});
+export const SupportTicketCloseSchema = z.object({
+    reason: z.string().trim().max(1000).optional(),
+});
+export const SupportTicketAttachmentUploadSchema = z.object({
+    commentId: z.string().uuid().optional().nullable(),
+    filename: z.string().trim().min(1).max(255),
+    mimeType: z.string().trim().min(3).max(120),
+    contentBase64: z.string().min(4).max(14500000),
+    isInternalOnly: z.boolean().default(false),
+});
+export const SupportSlaUpdateSchema = z.object({
+    priority: SupportPriorityEnum,
+    firstResponseMinutes: z.number().int().min(1).max(43200),
+    resolutionMinutes: z.number().int().min(5).max(86400),
+    escalationMinutes: z.number().int().min(5).max(86400),
+    autoEscalateEnabled: z.boolean().optional(),
+    warningThresholdPercent: z.number().int().min(10).max(99).optional(),
+    pauseOnWaitingCustomer: z.boolean().optional(),
+});
+export const SupportKbCreateSchema = z.object({
+    category: z.string().trim().min(2).max(40).default('GENERAL'),
+    subcategory: z.string().trim().max(80).optional().nullable(),
+    title: z.string().trim().min(3).max(200),
+    titleMr: z.string().trim().max(200).optional().nullable(),
+    body: z.string().trim().min(5).max(10000),
+    bodyMr: z.string().trim().max(10000).optional().nullable(),
+    tags: z.array(z.string().trim().max(50)).max(20).optional().default([]),
+});
+export const PlatformSupportReplySchema = z.object({
+    message: z.string().trim().min(1).max(4000),
+    shareWithDairyOnly: z.boolean().default(false),
+    requestAdditionalInfo: z.boolean().default(false),
+});
+export const PlatformSupportEscalateSchema = z.object({
+    platformTeam: z.enum(['L1_SUPPORT', 'L2_HARDWARE', 'L2_BILLING_SYNC', 'L3_ENGINEERING']),
+    reason: z.string().trim().min(5).max(1000),
+});
+export const PlatformSupportResolveSchema = z.object({
+    resolutionNote: z.string().trim().min(5).max(2000),
 });
 //# sourceMappingURL=index.js.map

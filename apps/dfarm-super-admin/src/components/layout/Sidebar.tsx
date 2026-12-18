@@ -9,6 +9,7 @@ import {
   Activity,
   BellRing,
   FileText,
+  LifeBuoy,
   ShieldAlert,
   BarChart3,
   KeyRound,
@@ -93,8 +94,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeColor: 'bg-rose-100 text-rose-800 border-rose-200',
     },
     {
+      to: '/support-queue',
+      label: 'Support Helpdesk Queue',
+      icon: <LifeBuoy className="w-4 h-4" />,
+    },
+    {
       to: '/support-access',
-      label: 'Support Management',
+      label: 'Diagnostic Support Access',
       icon: <ShieldAlert className="w-4 h-4" />,
     },
     {

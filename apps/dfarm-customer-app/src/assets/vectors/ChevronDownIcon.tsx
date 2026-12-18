@@ -8,7 +8,7 @@ export interface ChevronDownIconProps extends SvgProps {
 
 export const ChevronDownIcon: React.FC<ChevronDownIconProps> = ({
   size = 10,
-  color = '#1E1611',
+  color = '#1C2C25',
   ...props
 }) => {
   return (

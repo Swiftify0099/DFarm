@@ -10,6 +10,64 @@ import { permissionService } from '../../application/services/PermissionService.
 import { formatDateInTimeZone, normalizeRoleKey } from '@dfarm/shared-types';
 import { StaffPermissionGrantSchema } from '@dfarm/shared-validation';
 import { resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
+import { DoveOtpService, doveOtpService, PLATFORM_ADMIN_ROLES } from '../../infrastructure/otp/DoveOtpService.js';
+import { personalDeviceService } from '../../application/services/PersonalDeviceService.js';
+import {
+  unifiedAccountResolutionService,
+  verifyDeviceInstallationPayload,
+} from '../../application/services/UnifiedAccountResolutionService.js';
+
+const STAFF_INVITATION_ALLOWED_ROLES = [
+  'COLLECTION_OPERATOR',
+  'SUPERVISOR',
+  'ACCOUNTANT',
+  'CENTER_MANAGER',
+  'REGISTRATION_OFFICER',
+  'INVENTORY_MANAGER',
+  'DAIRY_ADMIN',
+] as const;
+
+function hashInvitationToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
+
+function maskMobileNumber(phone: string): string {
+  const digits = String(phone || '').replace(/\D/g, '').slice(-10);
+  if (digits.length < 4) return '******';
+  return `******${digits.slice(-4)}`;
+}
+
+async function findStaffInvitationByToken(rawToken: string): Promise<any | null> {
+  const tokenHash = hashInvitationToken(rawToken);
+  const res = await db.query(
+    `SELECT si.*, o.name AS org_name, o.code AS org_code, o.status AS org_status,
+            dc.name AS center_name, dc.code AS center_code
+     FROM staff_invitations si
+     JOIN organizations o ON o.id = si.organization_id
+     LEFT JOIN dairy_centers dc ON dc.id = si.center_id
+     WHERE si.token_hash = $1
+     LIMIT 1;`,
+    [tokenHash]
+  );
+  return res.rows[0] || null;
+}
+
+function getStaffInvitationFailure(inv: any): { statusCode: number; code: string; error: string } | null {
+  const status = String(inv.status || '').toUpperCase();
+  if (status === 'CONSUMED') {
+    return { statusCode: 400, code: 'INVITATION_ALREADY_USED', error: 'This staff invitation has already been activated.' };
+  }
+  if (status === 'REVOKED') {
+    return { statusCode: 400, code: 'INVITATION_REVOKED', error: 'This staff invitation was revoked by an administrator.' };
+  }
+  if (status === 'EXPIRED' || (inv.expires_at && new Date(inv.expires_at).getTime() <= Date.now())) {
+    return { statusCode: 400, code: 'INVITATION_EXPIRED', error: 'This staff invitation has expired. Ask your Dairy Admin to issue a new invite.' };
+  }
+  if (String(inv.org_status || '').toUpperCase() !== 'ACTIVE') {
+    return { statusCode: 403, code: 'ORG_SUSPENDED', error: 'This dairy organization is currently inactive or suspended.' };
+  }
+  return null;
+}
 
 const router = Router();
 
@@ -581,6 +639,503 @@ router.post(
     }
   }
 );
+
+// ============================================================================
+// 3B. Authorized Staff Invitations & OTP Activation
+// ============================================================================
+router.post(
+  '/invitations',
+  authenticate,
+  authorizePermission('dairy:manage_staff', 'MANAGE_STAFF'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const targetOrgId = resolveScopedOrganizationId(req, res);
+      if (!targetOrgId) return;
+
+      const { fullName, mobileNumber, role, centerId, counterName, email, expiresInHours } = req.body || {};
+      if (!fullName || typeof fullName !== 'string' || fullName.trim().length < 2) {
+        res.status(400).json({ success: false, code: 'INVALID_FULL_NAME', error: 'Full name is required (min 2 characters).' });
+        return;
+      }
+      if (!mobileNumber || typeof mobileNumber !== 'string') {
+        res.status(400).json({ success: false, code: 'INVALID_PHONE', error: 'Mobile number is required.' });
+        return;
+      }
+
+      let phone: PhoneNumber;
+      try {
+        phone = new PhoneNumber(mobileNumber);
+      } catch {
+        res.status(400).json({ success: false, code: 'INVALID_PHONE', error: 'Valid 10-digit Indian mobile number is required.' });
+        return;
+      }
+
+      const normalizedRole = normalizeRoleKey(role || 'COLLECTION_OPERATOR');
+      if (!STAFF_INVITATION_ALLOWED_ROLES.includes(normalizedRole as any) || PLATFORM_ADMIN_ROLES.has(normalizedRole)) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_STAFF_ROLE',
+          error: `Role '${normalizedRole}' is not permitted for staff invitations.`,
+        });
+        return;
+      }
+
+      const orgRes = await db.query(
+        `SELECT id, name, code, status FROM organizations WHERE id = $1 LIMIT 1;`,
+        [targetOrgId]
+      );
+      if (orgRes.rows.length === 0 || String(orgRes.rows[0].status || '').toUpperCase() !== 'ACTIVE') {
+        res.status(403).json({ success: false, code: 'ORG_SUSPENDED', error: 'Dairy cooperative is inactive or not found.' });
+        return;
+      }
+
+      let resolvedCenterId: string | null = centerId ? String(centerId).trim() : null;
+      let resolvedCenterName: string | null = null;
+      if (resolvedCenterId) {
+        const cRes = await db.query(
+          `SELECT id, name FROM dairy_centers WHERE id = $1 AND organization_id = $2 AND status = 'ACTIVE' LIMIT 1;`,
+          [resolvedCenterId, targetOrgId]
+        );
+        if (cRes.rows.length === 0) {
+          res.status(400).json({ success: false, code: 'INVALID_CENTER', error: 'Selected collection center does not belong to this Dairy.' });
+          return;
+        }
+        resolvedCenterName = String(cRes.rows[0].name);
+      } else {
+        const defaultCenterRes = await db.query(
+          `SELECT id, name FROM dairy_centers WHERE organization_id = $1 AND status = 'ACTIVE' LIMIT 1;`,
+          [targetOrgId]
+        );
+        if (defaultCenterRes.rows.length > 0) {
+          resolvedCenterId = String(defaultCenterRes.rows[0].id);
+          resolvedCenterName = String(defaultCenterRes.rows[0].name);
+        }
+      }
+
+      const rawToken = crypto.randomBytes(24).toString('base64url');
+      const tokenHash = hashInvitationToken(rawToken);
+      const ttlHours = Number.isFinite(Number(expiresInHours))
+        ? Math.min(168, Math.max(1, Number(expiresInHours)))
+        : 48;
+      const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
+      const invitationId = crypto.randomUUID();
+
+      // Revoke older unused pending invitations for the same org + phone
+      await db.query(
+        `UPDATE staff_invitations
+         SET status = 'REVOKED', revoked_at = NOW(), revoked_reason = 'Superseded by new staff invitation', updated_at = NOW()
+         WHERE organization_id = $1 AND normalized_mobile_number = $2 AND status = 'PENDING';`,
+        [targetOrgId, phone.e164]
+      );
+
+      await db.query(
+        `INSERT INTO staff_invitations (
+           id, organization_id, center_id, invited_by_user_id,
+           full_name, normalized_mobile_number, role, counter_name, email,
+           token_hash, status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', $11::timestamptz);`,
+        [
+          invitationId,
+          targetOrgId,
+          resolvedCenterId,
+          req.user?.userId || null,
+          fullName.trim(),
+          phone.e164,
+          normalizedRole,
+          typeof counterName === 'string' && counterName.trim() ? counterName.trim() : null,
+          typeof email === 'string' && email.trim() ? email.trim() : null,
+          tokenHash,
+          expiresAt,
+        ]
+      );
+
+      res.status(201).json({
+        success: true,
+        message: 'Staff invitation created successfully.',
+        data: {
+          invitationId,
+          organizationId: targetOrgId,
+          dairyName: String(orgRes.rows[0].name),
+          dairyCode: String(orgRes.rows[0].code || ''),
+          centerId: resolvedCenterId,
+          centerName: resolvedCenterName,
+          fullName: fullName.trim(),
+          maskedMobile: maskMobileNumber(phone.e164),
+          role: normalizedRole,
+          expiresAt,
+          activationToken: rawToken,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get('/invitations/validate', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const rawToken = String(req.query['token'] || '').trim();
+    if (!rawToken) {
+      res.status(400).json({ success: false, code: 'MISSING_TOKEN', error: 'Staff activation token is required.' });
+      return;
+    }
+
+    const invitation = await findStaffInvitationByToken(rawToken);
+    if (!invitation) {
+      res.status(404).json({ success: false, code: 'INVALID_TOKEN', error: 'Staff invitation link is invalid or unavailable.' });
+      return;
+    }
+
+    const failure = getStaffInvitationFailure(invitation);
+    if (failure) {
+      res.status(failure.statusCode).json({ success: false, code: failure.code, error: failure.error });
+      return;
+    }
+
+    res.json({
+      success: true,
+      code: 'VALID',
+      data: {
+        invitationId: String(invitation.id),
+        organizationId: String(invitation.organization_id),
+        dairyName: String(invitation.org_name),
+        dairyCode: String(invitation.org_code || ''),
+        centerId: invitation.center_id ? String(invitation.center_id) : null,
+        centerName: invitation.center_name ? String(invitation.center_name) : null,
+        fullName: String(invitation.full_name),
+        role: String(invitation.role),
+        maskedMobile: maskMobileNumber(invitation.normalized_mobile_number),
+        expiresAt: invitation.expires_at?.toISOString?.() || String(invitation.expires_at),
+        status: String(invitation.status),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/invitations/otp/request', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const rawToken = String(req.body?.token || '').trim();
+    if (!rawToken) {
+      res.status(400).json({ success: false, code: 'MISSING_TOKEN', error: 'Staff activation token is required.' });
+      return;
+    }
+
+    const invitation = await findStaffInvitationByToken(rawToken);
+    if (!invitation) {
+      res.status(404).json({ success: false, code: 'INVALID_TOKEN', error: 'Invalid or unknown staff invitation.' });
+      return;
+    }
+
+    const failure = getStaffInvitationFailure(invitation);
+    if (failure) {
+      res.status(failure.statusCode).json({ success: false, code: failure.code, error: failure.error });
+      return;
+    }
+
+    const otpResult = await doveOtpService.sendOtp(
+      String(invitation.normalized_mobile_number),
+      'STAFF_INVITATION',
+      req.ip || req.socket.remoteAddress,
+      { verifiedInvitationId: String(invitation.id) }
+    );
+
+    const payload: Record<string, unknown> = {
+      success: Boolean(otpResult.success),
+      message: otpResult.message,
+      ...(otpResult.cooldownSeconds !== undefined ? { cooldownSeconds: otpResult.cooldownSeconds } : {}),
+      ...(otpResult.expiresAt !== undefined ? { expiresAt: otpResult.expiresAt } : {}),
+      ...(DoveOtpService.isStrictTestMode() && typeof otpResult.previewOtp === 'string'
+        ? { previewOtp: otpResult.previewOtp }
+        : {}),
+    };
+    res.json(payload);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/invitations/activate', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const rawToken = String(req.body?.token || '').trim();
+    const otp = String(req.body?.otp || '').trim();
+    if (!rawToken) {
+      res.status(400).json({ success: false, code: 'MISSING_TOKEN', error: 'Staff activation token is required.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      res.status(400).json({ success: false, code: 'INVALID_OTP_FORMAT', error: 'A valid 6-digit OTP is required.' });
+      return;
+    }
+
+    const invitation = await findStaffInvitationByToken(rawToken);
+    if (!invitation) {
+      res.status(404).json({ success: false, code: 'INVALID_TOKEN', error: 'Staff invitation link is invalid or unavailable.' });
+      return;
+    }
+
+    const failure = getStaffInvitationFailure(invitation);
+    if (failure) {
+      res.status(failure.statusCode).json({ success: false, code: failure.code, error: failure.error });
+      return;
+    }
+
+    // Strictly reject any client attempt to override invitation-bound org, role, center, or mobile
+    if (
+      req.body?.role &&
+      normalizeRoleKey(String(req.body.role)) !== normalizeRoleKey(String(invitation.role))
+    ) {
+      res.status(403).json({
+        success: false,
+        code: 'INVITATION_OVERRIDE_FORBIDDEN',
+        error: 'Client-supplied role cannot override the invited staff role.',
+      });
+      return;
+    }
+    const clientOrg = req.body?.organizationId || req.body?.dairyId;
+    if (clientOrg && String(clientOrg).trim().toLowerCase() !== String(invitation.organization_id).toLowerCase()) {
+      res.status(403).json({
+        success: false,
+        code: 'INVITATION_OVERRIDE_FORBIDDEN',
+        error: 'Client-supplied organization cannot override the invited dairy.',
+      });
+      return;
+    }
+    if (req.body?.mobileNumber || req.body?.phone) {
+      try {
+        const claimedPhone = new PhoneNumber(String(req.body.mobileNumber || req.body.phone)).e164;
+        if (claimedPhone !== String(invitation.normalized_mobile_number)) {
+          res.status(403).json({
+            success: false,
+            code: 'INVITATION_OVERRIDE_FORBIDDEN',
+            error: 'Client-supplied phone number does not match the invited mobile number.',
+          });
+          return;
+        }
+      } catch {
+        res.status(400).json({ success: false, code: 'INVALID_PHONE', error: 'Invalid mobile number format.' });
+        return;
+      }
+    }
+
+    const isOtpValid = await doveOtpService.verifyOtp(
+      String(invitation.normalized_mobile_number),
+      otp,
+      'STAFF_INVITATION'
+    );
+    if (!isOtpValid) {
+      res.status(400).json({ success: false, code: 'INVALID_OR_EXPIRED_OTP', error: 'Invalid or expired OTP.' });
+      return;
+    }
+
+    const clean10 = String(invitation.normalized_mobile_number).replace(/\D/g, '').slice(-10);
+    const invOrgId = String(invitation.organization_id);
+    const invRole = String(invitation.role);
+    const invFullName = String(invitation.full_name);
+
+    let activatedUserId = '';
+    let generatedUsername = `op_${clean10}`;
+    let atomicConflict: { statusCode: number; code: string; error: string } | null = null;
+
+    await db.withTransaction(async (client) => {
+      const consumeRes = await client.query(
+        `UPDATE staff_invitations
+         SET status = 'CONSUMED', consumed_at = NOW(), updated_at = NOW()
+         WHERE id = $1
+           AND token_hash = $2
+           AND status = 'PENDING'
+           AND expires_at > NOW()
+         RETURNING id;`,
+        [invitation.id, invitation.token_hash]
+      );
+      if (consumeRes.rows.length === 0) {
+        atomicConflict = {
+          statusCode: 409,
+          code: 'INVITATION_ALREADY_USED',
+          error: 'This staff invitation has already been used or has expired.',
+        };
+        return;
+      }
+
+      const existingSameOrg = await client.query(
+        `SELECT id, username, COALESCE(user_role, role) AS effective_role
+         FROM users
+         WHERE organization_id = $1
+           AND (normalized_mobile_number = $2 OR phone_number = $2 OR mobile_number = $3)
+         LIMIT 1;`,
+        [invOrgId, invitation.normalized_mobile_number, clean10]
+      );
+
+      if (existingSameOrg.rows.length > 0) {
+        const ex = existingSameOrg.rows[0];
+        const exRole = normalizeRoleKey(ex.effective_role);
+        if (exRole === 'PRIMARY_DAIRY_ADMIN' || exRole === 'DAIRY_OWNER' || PLATFORM_ADMIN_ROLES.has(exRole)) {
+          atomicConflict = {
+            statusCode: 409,
+            code: 'PRIVILEGED_ROLE_PROTECTED',
+            error: `Cannot overwrite privileged role '${exRole}' via staff invitation.`,
+          };
+          return;
+        }
+        activatedUserId = String(ex.id);
+        generatedUsername = String(ex.username || generatedUsername);
+        await client.query(
+          `UPDATE users
+           SET full_name = $1, role = $2, user_role = $2, status = 'ACTIVE',
+               counter_name = COALESCE($3, counter_name), activated_at = NOW(), updated_at = NOW()
+           WHERE id = $4;`,
+          [invFullName, invRole, invitation.counter_name || null, activatedUserId]
+        );
+      } else {
+        // Check if op_<clean10> username is taken by another dairy (supports authorized multi-dairy staff)
+        const unameRes = await client.query(
+          `SELECT id FROM users WHERE username = $1 LIMIT 1;`,
+          [generatedUsername]
+        );
+        if (unameRes.rows.length > 0) {
+          generatedUsername = `staff_${clean10}_${invOrgId.replace(/-/g, '').slice(0, 8)}`;
+          const unameCheck2 = await client.query(
+            `SELECT id FROM users WHERE username = $1 LIMIT 1;`,
+            [generatedUsername]
+          );
+          if (unameCheck2.rows.length > 0) {
+            generatedUsername = `staff_${clean10}_${crypto.randomBytes(3).toString('hex')}`;
+          }
+        }
+
+        activatedUserId = crypto.randomUUID();
+        const staffEmail = invitation.email || `${generatedUsername}@dfarm.local`;
+        await client.query(
+          `INSERT INTO users (
+             id, organization_id, username, full_name, email,
+             phone_number, mobile_number, normalized_mobile_number,
+             role, user_role, status, counter_name, activated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', $10, NOW());`,
+          [
+            activatedUserId,
+            invOrgId,
+            generatedUsername,
+            invFullName,
+            staffEmail,
+            invitation.normalized_mobile_number,
+            clean10,
+            invitation.normalized_mobile_number,
+            invRole,
+            invitation.counter_name || null,
+          ]
+        );
+      }
+
+      if (invitation.center_id) {
+        await client.query(
+          `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+           VALUES ($1, $2, $3, TRUE)
+           ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+          [crypto.randomUUID(), activatedUserId, invitation.center_id]
+        );
+      }
+
+      await client.query(
+        `UPDATE staff_invitations SET consumed_user_id = $1, updated_at = NOW() WHERE id = $2;`,
+        [activatedUserId, invitation.id]
+      );
+    });
+
+    if (atomicConflict) {
+      res.status((atomicConflict as any).statusCode).json({
+        success: false,
+        code: (atomicConflict as any).code,
+        error: (atomicConflict as any).error,
+      });
+      return;
+    }
+
+    // Sync into Tenant DB when provisioned
+    try {
+      const tenantClient = await tenantDbManager.getStrictTenantDb(invOrgId);
+      await tenantClient.query(
+        `INSERT INTO users (
+           id, organization_id, username, full_name, email,
+           phone_number, mobile_number, normalized_mobile_number,
+           role, user_role, status, activated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 'ACTIVE', NOW())
+         ON CONFLICT (id) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           role = EXCLUDED.role,
+           user_role = EXCLUDED.user_role,
+           status = 'ACTIVE';`,
+        [
+          activatedUserId,
+          invOrgId,
+          generatedUsername,
+          invFullName,
+          invitation.email || `${generatedUsername}@dfarm.local`,
+          invitation.normalized_mobile_number,
+          clean10,
+          invitation.normalized_mobile_number,
+          invRole,
+        ]
+      );
+      if (invitation.center_id) {
+        await tenantClient.query(
+          `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary)
+           VALUES ($1, $2, $3, TRUE)
+           ON CONFLICT (user_id, center_id) DO UPDATE SET is_primary = TRUE;`,
+          [crypto.randomUUID(), activatedUserId, invitation.center_id]
+        );
+      }
+    } catch (tErr: any) {
+      logger.warn({ error: tErr?.message, orgId: invOrgId }, 'Tenant DB sync skipped during staff invitation activation');
+    }
+
+    const personIdentity = await personalDeviceService.ensurePersonIdentity({
+      phone: String(invitation.normalized_mobile_number),
+      markAuthenticated: true,
+    });
+
+    const installationInput = verifyDeviceInstallationPayload(req.body?.deviceInstallation);
+    let deviceRegistration: any = null;
+    if (installationInput) {
+      deviceRegistration = await personalDeviceService.registerOrVerifyPersonalDevice({
+        phone: personIdentity.phoneE164,
+        globalCustomerId: personIdentity.globalCustomerId,
+        installation: installationInput,
+        ipAddress: req.ip || req.socket.remoteAddress,
+      });
+    }
+
+    const proofToken = unifiedAccountResolutionService.signUnifiedProofToken({
+      personId: personIdentity.personId,
+      phoneE164: personIdentity.phoneE164,
+      globalCustomerId: personIdentity.globalCustomerId,
+      mobileDeviceId: deviceRegistration?.device?.id,
+      mobileDeviceSlot: deviceRegistration?.slot,
+      mobileSessionVersion: deviceRegistration?.sessionVersion,
+    });
+
+    res.json({
+      success: true,
+      message: 'Staff account activated cleanly. Sign in with DDFarm using your verified mobile number.',
+      data: {
+        userId: activatedUserId,
+        organizationId: invOrgId,
+        dairyName: String(invitation.org_name),
+        dairyCode: String(invitation.org_code || ''),
+        centerId: invitation.center_id ? String(invitation.center_id) : null,
+        centerName: invitation.center_name ? String(invitation.center_name) : null,
+        fullName: invFullName,
+        role: invRole,
+        mobileNumber: personIdentity.phoneE164,
+        personId: personIdentity.personId,
+        proofToken,
+        ...(deviceRegistration ? { device: deviceRegistration.device, activeDevices: deviceRegistration.activeDevices } : {}),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 // ============================================================================
 // 4. PATCH /api/v1/staff/:id/status - Toggle staff member status (ACTIVE/SUSPENDED)

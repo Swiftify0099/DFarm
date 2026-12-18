@@ -384,6 +384,7 @@ export class PostgresDatabase {
       '014_feed_inventory_procurement_and_sales.sql',
       '020_automated_monthly_billing_and_settlements.sql',
       '021_customer_payouts_batches_and_reconciliation.sql',
+      '022_customer_notifications.sql',
       '027_kiosk_shift_sessions_and_sface128_seed.sql',
       '028_dairy_location_coordinates_and_address.sql',
       '029_dairy_admin_activation_tokens.sql',
@@ -416,6 +417,11 @@ export class PostgresDatabase {
       '064_annual_bonus_and_incentives.sql',
       '065_dairy_support_helpdesk_and_bill_reversals.sql',
       '066_advances_sp_sync_and_bill_reversal_hardening.sql',
+      '067_advances_security_rpc_lockdown.sql',
+      '068_retail_milk_sales_and_bulk_dispatch.sql',
+      '069_unified_identity_and_personal_devices.sql',
+      '070_annual_bonus_and_incentives.sql',
+      '071_dairy_support_helpdesk.sql',
     ];
 
     const possibleDirs = [
@@ -441,6 +447,35 @@ export class PostgresDatabase {
         let clean = raw.replace(/--.*$/gm, '');
         if (file === '004_customer_identity.sql') {
           clean = clean.replace(/bank_account_number\s+VARCHAR\s*\(\s*50\s*\)/gi, 'bank_account_number TEXT');
+        }
+        if (file === '069_unified_identity_and_personal_devices.sql') {
+          // pg-mem's query planner mistakenly picks partial unique indexes on `(person_id)` for queries
+          // without `slot = 'PRIMARY'`, hiding SECONDARY rows; omit them in pg-mem while real PostgreSQL keeps 069 intact.
+          clean = clean.replace(/CREATE\s+UNIQUE\s+INDEX[\s\S]*?;/gi, '');
+        }
+        if (file === '070_annual_bonus_and_incentives.sql') {
+          for (const ddl of [
+            'ALTER TABLE dairy_centers ADD CONSTRAINT uq_dairy_centers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE customers ADD CONSTRAINT uq_customers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE ledger_transactions ADD CONSTRAINT uq_ledger_transactions_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE annual_bonus_schemes ADD CONSTRAINT uq_bonus_schemes_org_id UNIQUE (organization_id, id);',
+          ]) {
+            try {
+              db.public.none(ddl);
+            } catch {}
+          }
+        }
+        if (file === '071_dairy_support_helpdesk.sql') {
+          for (const ddl of [
+            'ALTER TABLE dairy_centers ADD CONSTRAINT uq_dairy_centers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE customers ADD CONSTRAINT uq_customers_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE dairy_support_tickets ADD CONSTRAINT uq_support_ticket_org_id UNIQUE (organization_id, id);',
+            'ALTER TABLE dairy_support_ticket_comments ADD CONSTRAINT uq_support_comment_org_id UNIQUE (organization_id, id);',
+          ]) {
+            try {
+              db.public.none(ddl);
+            } catch {}
+          }
         }
         clean = clean.replace(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION[\s\S]*?\$\$(?:[\s\S]*?LANGUAGE\s+[a-zA-Z0-9_]+)?\s*;/gi, '');
         clean = clean.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');
@@ -640,6 +675,50 @@ export class PostgresDatabase {
       db.public.none('CREATE UNIQUE INDEX IF NOT EXISTS idx_cdm_org_cust ON customer_dairy_memberships (organization_id, global_customer_id);');
     } catch (err: any) {
       logger.warn({ err: err.message }, 'Failed to create customer_dairy_memberships in test double');
+    }
+
+    try {
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS account_deletion_requests (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          reference_code VARCHAR(32) NOT NULL UNIQUE,
+          normalized_mobile_number VARCHAR(20) NOT NULL,
+          requester_channel VARCHAR(30) NOT NULL,
+          scope VARCHAR(30) NOT NULL DEFAULT 'FULL_ACCOUNT',
+          reason TEXT,
+          dairy_hint VARCHAR(180),
+          verification_method VARCHAR(30) NOT NULL,
+          verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          status VARCHAR(32) NOT NULL DEFAULT 'VERIFIED_PENDING_REVIEW',
+          global_customer_id UUID,
+          linked_tenants JSONB NOT NULL DEFAULT '[]'::jsonb,
+          sla_target_days INTEGER NOT NULL DEFAULT 30,
+          sla_due_at TIMESTAMPTZ NOT NULL,
+          overdue_escalated_at TIMESTAMPTZ,
+          escalation_notes TEXT,
+          completed_at TIMESTAMPTZ,
+          completed_by UUID,
+          completion_summary JSONB,
+          failure_reason TEXT,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+      db.public.none(`
+        CREATE TABLE IF NOT EXISTS account_deletion_audit_events (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          deletion_request_id UUID NOT NULL,
+          organization_id UUID,
+          actor_type VARCHAR(30) NOT NULL,
+          actor_id UUID,
+          event_type VARCHAR(50) NOT NULL,
+          details JSONB,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+    } catch (err: any) {
+      logger.warn({ err: err.message }, 'Failed to create account deletion compliance tables in test double');
     }
 
     try {

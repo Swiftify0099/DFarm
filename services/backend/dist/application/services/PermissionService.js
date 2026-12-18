@@ -131,6 +131,9 @@ export function evaluatePermissionSet(role, overrides = []) {
                 ov.permissionKey === 'PUBLISH_RATE_CHART') {
                 merged.delete('rate_charts:manage');
             }
+            if (ov.permissionKey === 'dairy:manage_staff') {
+                merged.delete('MANAGE_STAFF');
+            }
             if (ov.permissionKey === 'MANAGE_RATE_CHART_PERMISSIONS') {
                 merged.delete('MANAGE_RATE_CHART_PERMISSIONS');
             }
@@ -146,7 +149,7 @@ export function checkEffectivePermission(role, effectivePermissions, requiredPer
     if (normRole === 'SUPER_ADMIN') {
         return true;
     }
-    const perms = Array.isArray(effectivePermissions) && effectivePermissions.length > 0
+    const perms = Array.isArray(effectivePermissions)
         ? effectivePermissions
         : getCombinedRoleDefaults(normRole);
     if (hasEffectivePermission(perms, requiredPermission)) {

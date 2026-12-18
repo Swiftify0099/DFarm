@@ -22,6 +22,7 @@ export declare class PostgresCustomerRepository implements ICustomerRepository {
     listCustomers(params: {
         organizationId: string;
         centerId?: string;
+        centerIds?: string[];
         search?: string;
         category?: MilkCategory;
         limit?: number;
@@ -31,6 +32,7 @@ export declare class PostgresCustomerRepository implements ICustomerRepository {
     listPaginatedCustomers(params: {
         organizationId: string;
         centerId?: string;
+        centerIds?: string[];
         search?: string;
         category?: MilkCategory;
         limit?: number;
@@ -47,7 +49,10 @@ export declare class PostgresCustomerRepository implements ICustomerRepository {
     save(customer: Customer, options?: {
         authorizedBy?: string;
     }): Promise<void>;
-    listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
+    listPendingRegistrations(organizationId?: string, options?: {
+        centerId?: string;
+        centerIds?: string[];
+    }): Promise<Customer[]>;
     assignRfidCard(customerId: string, cardUid: string, organizationId?: string): Promise<void>;
     updateFaceEnrollment(customerId: string, modelVersion: string, encryptedPayload: string, organizationId?: string, options?: {
         qualityScore?: number;

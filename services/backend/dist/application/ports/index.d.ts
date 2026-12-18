@@ -13,6 +13,7 @@ export interface ICustomerRepository {
     listCustomers(params: {
         organizationId: string;
         centerId?: string;
+        centerIds?: string[];
         search?: string;
         category?: MilkCategory;
         limit?: number;
@@ -22,7 +23,10 @@ export interface ICustomerRepository {
     save(customer: Customer, options?: {
         authorizedBy?: string;
     }): Promise<void>;
-    listPendingRegistrations(organizationId?: string): Promise<Customer[]>;
+    listPendingRegistrations(organizationId?: string, options?: {
+        centerId?: string;
+        centerIds?: string[];
+    }): Promise<Customer[]>;
     updateFaceEnrollment(customerId: string, modelVersion: string, encryptedPayload: string, organizationId?: string, options?: {
         qualityScore?: number;
         deviceId?: string;
@@ -103,44 +107,58 @@ export interface ILedgerRepository {
     save(account: CustomerLedgerAccount, newEntry: LedgerEntry, options: LedgerSaveActorOptions): Promise<void>;
     listEntries(customerId: string, limit: number, offset: number, organizationId: string): Promise<LedgerEntry[]>;
 }
+export type OtpPurpose = 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN' | 'UNIFIED_AUTH' | 'DEVICE_RECOVERY' | 'STAFF_INVITATION' | 'ACCOUNT_DELETION' | 'ACCOUNT_DELETION_STATUS';
+export type JwtTokenType = 'access' | 'refresh' | 'unified_proof' | 'device_recovery';
+export interface TokenPayloadInput {
+    userId: string;
+    organizationId?: string;
+    centerId?: string;
+    globalCustomerId?: string;
+    personId?: string;
+    mobileDeviceId?: string;
+    mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
+    mobileSessionVersion?: number;
+    purpose?: string;
+    role: string;
+    actorType: 'STAFF' | 'CUSTOMER';
+    fullName?: string;
+    phoneNumber?: string;
+    deviceId?: string;
+    tokenType?: JwtTokenType;
+    jti?: string;
+}
+export interface VerifiedTokenClaims {
+    userId: string;
+    organizationId?: string;
+    centerId?: string;
+    globalCustomerId?: string;
+    personId?: string;
+    mobileDeviceId?: string;
+    mobileDeviceSlot?: 'PRIMARY' | 'SECONDARY';
+    mobileSessionVersion?: number;
+    purpose?: string;
+    role: string;
+    actorType: 'STAFF' | 'CUSTOMER';
+    fullName?: string;
+    phoneNumber?: string;
+    deviceId?: string;
+    tokenType?: JwtTokenType;
+    jti?: string;
+    exp?: number;
+}
 export interface ITokenService {
-    signToken(payload: {
-        userId: string;
-        organizationId?: string;
-        centerId?: string;
-        globalCustomerId?: string;
-        role: string;
-        actorType: 'STAFF' | 'CUSTOMER';
-        fullName?: string;
-        phoneNumber?: string;
-        deviceId?: string;
-        tokenType?: 'access' | 'refresh';
-        jti?: string;
-    }, expiresInSeconds?: number): string;
-    verifyToken(token: string): {
-        userId: string;
-        organizationId?: string;
-        centerId?: string;
-        globalCustomerId?: string;
-        role: string;
-        actorType: 'STAFF' | 'CUSTOMER';
-        fullName?: string;
-        phoneNumber?: string;
-        deviceId?: string;
-        tokenType?: 'access' | 'refresh';
-        jti?: string;
-        exp?: number;
-    };
+    signToken(payload: TokenPayloadInput, expiresInSeconds?: number): string;
+    verifyToken(token: string): VerifiedTokenClaims;
 }
 export interface IOtpService {
-    sendOtp(mobileNumber: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN', ipAddress?: string): Promise<{
+    sendOtp(mobileNumber: string, purpose: OtpPurpose, ipAddress?: string): Promise<{
         success: boolean;
         message: string;
         cooldownSeconds?: number;
         expiresAt?: string;
         previewOtp?: string;
     }>;
-    verifyOtp(mobileNumber: string, otp: string, purpose: 'OPERATOR_LOGIN' | 'CUSTOMER_AUTH' | 'ADMIN_LOGIN'): Promise<boolean>;
+    verifyOtp(mobileNumber: string, otp: string, purpose: OtpPurpose): Promise<boolean>;
 }
 export interface IBiometricEncryptor {
     encrypt128DimEmbedding(embedding: number[], customerId: string, modelVersionId: string): {

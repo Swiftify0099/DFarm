@@ -1,6 +1,8 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
 
 let phoneSeq = 700000;
@@ -623,5 +625,168 @@ describe('Phase 1C: Customer Advances Migration 066 Lifecycle, Reversals & Role 
     ]);
     const statuses = [p1.status, p2.status].sort();
     assert.deepEqual(statuses, [200, 409], `Expected one 200 and one 409, got ${JSON.stringify([p1.body, p2.body])}`);
+  });
+
+  it('6. Phase 1C.2 Security Lockdown: fail-closed center assignments, ACCOUNTANT request denial, idempotency conflicts, and 067 SQL lockdown', async () => {
+    // 6A. Static contract check on Migration 067 & real-PG harness GUC
+    const repoRoot = path.resolve(process.cwd(), '..', '..');
+    const candidate067 = fs.existsSync(path.resolve('supabase/migrations/067_advances_security_rpc_lockdown.sql'))
+      ? path.resolve('supabase/migrations/067_advances_security_rpc_lockdown.sql')
+      : path.join(repoRoot, 'supabase/migrations/067_advances_security_rpc_lockdown.sql');
+    const candidatePgScript = fs.existsSync(path.resolve('scripts/test-migration-066-pg.mjs'))
+      ? path.resolve('scripts/test-migration-066-pg.mjs')
+      : path.join(repoRoot, 'scripts/test-migration-066-pg.mjs');
+
+    const sql067 = fs.readFileSync(candidate067, 'utf8');
+    const sql067Code = sql067.replace(/--.*$/gm, '');
+    const pgScript = fs.readFileSync(candidatePgScript, 'utf8');
+
+    // Exact PUBLIC + external role revokes for all 12 SECURITY DEFINER functions; zero GRANT EXECUTE
+    assert.equal(/\bGRANT\s+EXECUTE\b/i.test(sql067Code), false, 'Migration 067 must not grant EXECUTE to external roles');
+    for (const sig of [
+      'public._resolve_dairy_advance_actor(UUID, UUID, UUID, TEXT[], TEXT)',
+      'public.request_customer_advance(UUID, UUID, UUID, NUMERIC, TEXT, VARCHAR, DATE, VARCHAR, INT)',
+      'public.approve_customer_advance(UUID, UUID, NUMERIC, TEXT)',
+      'public.reject_customer_advance(UUID, UUID, TEXT)',
+      'public.disburse_customer_advance(UUID, UUID, VARCHAR, VARCHAR, DATE, VARCHAR)',
+      'public.post_customer_advance(UUID, UUID, UUID, NUMERIC, TEXT, VARCHAR, VARCHAR, DATE, VARCHAR, VARCHAR, TEXT)',
+      'public.recover_customer_advance(UUID, UUID, NUMERIC, VARCHAR, TEXT, VARCHAR, UUID, VARCHAR)',
+      'public.reverse_bill_advance_recoveries(UUID, UUID, TEXT, VARCHAR)',
+      'public.reverse_manual_advance_recovery(UUID, UUID, TEXT, VARCHAR)',
+      'public.post_customer_deduction(UUID, UUID, UUID, VARCHAR, NUMERIC, TEXT, VARCHAR, VARCHAR)',
+      'public.post_customer_opening_balance(UUID, UUID, UUID, NUMERIC, VARCHAR, DATE, VARCHAR, VARCHAR)',
+      'public.post_customer_adjustment(UUID, UUID, UUID, VARCHAR, NUMERIC, TEXT, UUID, VARCHAR)',
+    ]) {
+      assert.ok(sql067Code.includes(`REVOKE ALL ON FUNCTION ${sig} FROM PUBLIC;`), `Missing PUBLIC revoke for ${sig}`);
+      assert.ok(sql067Code.includes(sig), `Missing role loop signature ${sig}`);
+    }
+    assert.ok(sql067Code.includes("ARRAY['anon', 'authenticated', 'service_role']"));
+    assert.equal(/\bCURRENT_USER\b/i.test(sql067Code), false, 'Do not use CURRENT_USER inside SECURITY DEFINER');
+    assert.ok(sql067.includes('FORBIDDEN_POSTGREST_RPC_DISABLED'));
+    assert.ok(sql067.includes('FORBIDDEN_MISSING_TENANT_CONTEXT'));
+    assert.ok(sql067.includes("ARRAY['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER']"));
+    assert.ok(sql067.includes('MAKER_CHECKER_OVERRIDE_REASON_REQUIRED'));
+
+    // PG harness uses canonical app.current_organization_id and zero typo app.current_org_id
+    assert.equal(pgScript.includes('app.current_org_id'), false, 'PG harness must not reference app.current_org_id');
+    assert.ok(pgScript.includes('app.current_organization_id'));
+
+    // 6B. Runtime API parity: ACCOUNTANT cannot request advances (aligns with permissions.ts & 067)
+    const accReq = await api
+      .post('/api/v1/ledger/advances/request')
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({
+        customerId: farmer1.customerId,
+        requestedAmount: 500,
+        reason: 'Accountant request should fail',
+        recoveryType: 'MANUAL',
+        idempotencyKey: `p1c2-acc-req-${Date.now()}`,
+      });
+    assert.equal(accReq.status, 403);
+
+    // 6C. Runtime fail-closed center check: unassigned SUPERVISOR (0 rows in user_center_assignments) MUST fail closed
+    const unassignedSup = await seedStaffActor(tenantA, {
+      role: 'SUPERVISOR',
+      centerId: null,
+      assignCenter: false,
+    });
+    const req1 = await api
+      .post('/api/v1/ledger/advances/request')
+      .set('Authorization', `Bearer ${farmer1.customerToken}`)
+      .send({
+        customerId: farmer1.customerId,
+        requestedAmount: 500,
+        reason: 'First advance for conflict check',
+        recoveryType: 'MANUAL',
+        idempotencyKey: `p1c2-req1-${Date.now()}`,
+      });
+    assert.equal(req1.status, 201);
+    const advAId = req1.body.data.id;
+
+    const unassignedApprove = await api
+      .post(`/api/v1/ledger/advances/${advAId}/approve`)
+      .set('Authorization', `Bearer ${unassignedSup.token}`)
+      .send({ approvedAmount: 500 });
+    assert.equal(unassignedApprove.status, 403);
+
+    // 6D. Idempotency conflict: same key across different advances / payloads rejects with 409 (never returns wrong advance!)
+    const req2 = await api
+      .post('/api/v1/ledger/advances/request')
+      .set('Authorization', `Bearer ${farmer2.customerToken}`)
+      .send({
+        customerId: farmer2.customerId,
+        requestedAmount: 600,
+        reason: 'Second advance for conflict check',
+        recoveryType: 'MANUAL',
+        idempotencyKey: `p1c2-req2-${Date.now()}`,
+      });
+    assert.equal(req2.status, 201);
+    const advBId = req2.body.data.id;
+
+    await api
+      .post(`/api/v1/ledger/advances/${advAId}/approve`)
+      .set('Authorization', `Bearer ${supervisorA.token}`)
+      .send({ approvedAmount: 500 });
+    await api
+      .post(`/api/v1/ledger/advances/${advBId}/approve`)
+      .set('Authorization', `Bearer ${supervisorA.token}`)
+      .send({ approvedAmount: 600 });
+
+    const sharedDisbKey = `p1c2-disb-shared-${Date.now()}`;
+    const disbA = await api
+      .post(`/api/v1/ledger/advances/${advAId}/disburse`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ disbursementChannel: 'CASH', idempotencyKey: sharedDisbKey });
+    assert.equal(disbA.status, 200);
+
+    // Reusing Adv A's disbursement key on Adv B MUST return 409 (never Adv A's txn)
+    const disbBConflict = await api
+      .post(`/api/v1/ledger/advances/${advBId}/disburse`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ disbursementChannel: 'CASH', idempotencyKey: sharedDisbKey });
+    assert.equal(disbBConflict.status, 409);
+
+    // Re-disbursing Adv A with a different explicit key MUST reject with 409
+    const disbAMismatch = await api
+      .post(`/api/v1/ledger/advances/${advAId}/disburse`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ disbursementChannel: 'CASH', idempotencyKey: `${sharedDisbKey}-other` });
+    assert.equal(disbAMismatch.status, 409);
+
+    // Disburse Adv B validly, then test recover idempotency conflicts (same key + different amount / different advance)
+    const disbB = await api
+      .post(`/api/v1/ledger/advances/${advBId}/disburse`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ disbursementChannel: 'CASH', idempotencyKey: `p1c2-disb-b-${Date.now()}` });
+    assert.equal(disbB.status, 200);
+
+    const sharedRecKey = `p1c2-rec-shared-${Date.now()}`;
+    const recA = await api
+      .post(`/api/v1/ledger/advances/${advAId}/recover`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ amount: 200, recoveryMode: 'MANUAL_CASH', idempotencyKey: sharedRecKey });
+    assert.equal(recA.status, 200);
+
+    // Same key + same advance + same payload -> valid idempotent replay
+    const recAReplay = await api
+      .post(`/api/v1/ledger/advances/${advAId}/recover`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ amount: 200, recoveryMode: 'MANUAL_CASH', idempotencyKey: sharedRecKey });
+    assert.equal(recAReplay.status, 200);
+    assert.equal(recAReplay.body.isIdempotentReplay, true);
+
+    // Same key + same advance + DIFFERENT amount -> 409
+    const recADiffAmount = await api
+      .post(`/api/v1/ledger/advances/${advAId}/recover`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ amount: 250, recoveryMode: 'MANUAL_CASH', idempotencyKey: sharedRecKey });
+    assert.equal(recADiffAmount.status, 409);
+
+    // Same key + DIFFERENT advance -> 409
+    const recBConflict = await api
+      .post(`/api/v1/ledger/advances/${advBId}/recover`)
+      .set('Authorization', `Bearer ${accountant.token}`)
+      .send({ amount: 200, recoveryMode: 'MANUAL_CASH', idempotencyKey: sharedRecKey });
+    assert.equal(recBConflict.status, 409);
   });
 });

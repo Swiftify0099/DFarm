@@ -6,6 +6,7 @@ import {
   AuthoritativeServerTimeContext,
   getAuthoritativeServerTimeContext,
 } from '../../services/DairyTimeService.js';
+import { getServerNow } from '../../../shared/time/serverClock.js';
 
 function assertRequiredContext(params: {
   organizationId?: string;
@@ -132,7 +133,7 @@ export async function reconcileScheduledShiftSession(
   }
 
   const targetShift: ShiftType = schedule.shift;
-  const openedAt = (params.now && !Number.isNaN(params.now.getTime()) ? params.now : new Date()).toISOString();
+  const openedAt = getServerNow(params.now).toISOString();
   const sessionCode = await allocateUniqueSessionCode(
     sessionRepo,
     ctx.organizationId,

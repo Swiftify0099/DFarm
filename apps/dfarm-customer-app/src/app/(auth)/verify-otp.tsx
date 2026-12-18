@@ -21,12 +21,14 @@ import {
   ClayBadge,
 } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
 export default function VerifyOtpScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ mobileNumber?: string }>();
   const mobileNumber = params.mobileNumber || '';
   const { verifyOtp, isVerifyingOtp, requestOtp } = useAuth();
+  const { t } = useCustomerTranslation();
 
   const [otp, setOtp] = useState('');
   const [timer, setTimer] = useState(60);
@@ -51,14 +53,14 @@ export default function VerifyOtpScreen() {
         err?.response?.data?.message ||
         err?.response?.data?.error ||
         err?.message ||
-        'Failed to resend OTP. Please retry.'
+        t('authOtpRequestErr')
       );
     }
   };
 
   const handleVerify = async () => {
     if (otp.length !== 6) {
-      setError('Please enter all 6 digits of your verification code');
+      setError(t('invalidOtpLengthError'));
       return;
     }
 
@@ -100,7 +102,7 @@ export default function VerifyOtpScreen() {
         err?.response?.data?.message ||
         err?.response?.data?.error ||
         err?.message ||
-        'Invalid or expired verification code'
+        t('authVerifyOtpFallbackErr')
       );
     }
   };
@@ -113,8 +115,8 @@ export default function VerifyOtpScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <ClayHeader
-        title="Security Verification"
-        subtitle="ओटीपी पडताळणी"
+        title={t('verifyTitle')}
+        subtitle={t('authVerifyHeaderSub')}
         onBack={() => router.back()}
       />
 
@@ -129,19 +131,19 @@ export default function VerifyOtpScreen() {
         >
           <ClayCard variant="raised" style={styles.card}>
             <View style={styles.badgeRow}>
-              <ClayBadge label="Step 2 of 2: OTP Security" variant="orange" />
+              <ClayBadge label={t('authVerifyStepBadge')} variant="orange" />
             </View>
 
-            <Text style={styles.heading}>Enter 6-Digit Code</Text>
+            <Text style={styles.heading}>{t('authVerifyEnterCode')}</Text>
             <Text style={styles.subtitle}>
-              Code dispatched via SMS to <Text style={styles.boldText}>{maskedNumber}</Text>
+              {t('authVerifyDispatched')} <Text style={styles.boldText}>{maskedNumber}</Text>
             </Text>
 
             <Pressable
               onPress={() => router.back()}
               style={({ pressed }) => [styles.changeNumberBtn, pressed && styles.pressed]}
             >
-              <Text style={styles.changeNumberText}>Edit Phone Number / नंबर बदला</Text>
+              <Text style={styles.changeNumberText}>{t('authVerifyEditPhone')}</Text>
             </Pressable>
 
             <ClayOTPInput
@@ -160,7 +162,7 @@ export default function VerifyOtpScreen() {
             )}
 
             <ClayButton
-              title="Verify & Continue"
+              title={t('verifyAndContinueBtn')}
               onPress={handleVerify}
               loading={isVerifyingOtp}
               disabled={otp.length !== 6}
@@ -168,14 +170,16 @@ export default function VerifyOtpScreen() {
             />
 
             <View style={styles.resendRow}>
-              <Text style={styles.resendLabel}>Didn't receive code? </Text>
+              <Text style={styles.resendLabel}>{t('authVerifyDidntReceive')} </Text>
               {timer > 0 ? (
                 <View style={styles.timerPill}>
-                  <Text style={styles.timerText}>Resend in {timer}s</Text>
+                  <Text style={styles.timerText}>
+                    {t('authOtpResendWaitFormatted', { seconds: timer })}
+                  </Text>
                 </View>
               ) : (
                 <Pressable onPress={handleResend} style={({ pressed }) => pressed && styles.pressed}>
-                  <Text style={styles.resendAction}>Resend OTP Now</Text>
+                  <Text style={styles.resendAction}>{t('resendOtpBtn')}</Text>
                 </Pressable>
               )}
             </View>

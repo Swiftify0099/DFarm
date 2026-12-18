@@ -1,7 +1,10 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
+const TEST_MIDDAY_CLOSED_CLOCK = '2026-12-18T14:24:00+05:30';
 
 const { OfflineSessionAuthorizationService } = await import(
   '../dist/infrastructure/security/OfflineSessionAuthorizationService.js'
@@ -45,7 +48,7 @@ async function seedKioskSession(tenant, { businessDate, shift, status = 'OPEN', 
       businessDate,
       shift,
       status,
-      status === 'CLOSED' ? new Date().toISOString() : null,
+      status === 'CLOSED' ? new Date(TEST_MORNING_CLOCK).toISOString() : null,
       tenant.operatorId,
     ]
   );
@@ -62,13 +65,16 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
   let cowChart;
   let bufChart;
   let authService;
-  const businessDate = new Date().toISOString().split('T')[0];
+  const businessDate = '2026-12-18';
   let openMorningSession;
   let closedEveningSession;
   let closedEveningLease;
 
-  before(async () => {
-    tenant = await seedIsolatedDairyTenant({ dairyName: 'Sahyadri Cooperative Union' });
+  before(async () => withTestClock(TEST_MORNING_CLOCK, async () => {
+    tenant = await seedIsolatedDairyTenant({
+      dairyName: 'Sahyadri Cooperative Union',
+      adminRole: 'PRIMARY_DAIRY_ADMIN',
+    });
     authService = new OfflineSessionAuthorizationService();
 
     farmerA = await seedApprovedFarmer(tenant, { fullName: 'Anil Farmer', farmerCode: 'F-1001', milkCategory: 'COW' });
@@ -113,9 +119,9 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
       deviceIdentifier: 'KIOSK-TEST-01',
       operatorId: tenant.operatorId,
     }).token;
-  });
+  }));
 
-  it('11.1 & 11.2: Bulk sync rejects missing lease on closed session as MANUAL_REVIEW, blocks batch token substitution, enforces idempotency, and returns RETRYABLE for PENDING_APPROVAL', async () => {
+  it('11.1 & 11.2: Bulk sync rejects missing lease on closed session as MANUAL_REVIEW, blocks batch token substitution, enforces idempotency, and returns RETRYABLE for PENDING_APPROVAL', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     const missingLeaseUuid = crypto.randomUUID();
     const validClosedUuid = crypto.randomUUID();
     const validIdemp = `sync-valid-${Date.now()}`;
@@ -277,7 +283,7 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
       .set('Authorization', `Bearer ${tenant.adminToken}`);
     assert.equal(ledgerRes.status, 200);
     assert.equal(ledgerRes.body.data.currentBalance, 450);
-  });
+  }));
 
   it('11.4: Provisional reconciliation preserves PENDING_APPROVAL, handles 409 conflicts, replays idempotently, and honors admin reject vs approve', async () => {
     const provUuid = crypto.randomUUID();
@@ -372,7 +378,7 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
     assert.equal(rejRes.body.data.registrationStatus, 'REJECTED');
   });
 
-  it('11.3 & 11.5: Dairy Milk Debit RFID enforces purpose/revocation/cap and Customer Ledger separates Feed vs Dairy Milk vs Advance vs Payout', async () => {
+  it('11.3 & 11.5: Dairy Milk Debit RFID enforces purpose/revocation/cap, blocks closed-shift sales with 409 SHIFT_CLOSED, and Customer Ledger separates categories', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     // 1. Issue active DAIRY_MILK_DEBIT card (cap 10 L/day) linked to farmerA & a second revoked card
     const cardRes = await api
       .post('/api/v1/rfid/dairy-debit')
@@ -463,6 +469,22 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
     assert.equal(validSale.status, 201, JSON.stringify(validSale.body));
     assert.equal(Number(validSale.body.data.totalAmount), 200);
 
+    // Explicit closed-shift verification (mid-day gap 14:24 IST): RFID sale must return 409 SHIFT_CLOSED
+    const closedGapSale = await withTestClock(TEST_MIDDAY_CLOSED_CLOCK, () =>
+      api
+        .post('/api/v1/sales')
+        .set('Authorization', `Bearer ${tenant.operatorToken}`)
+        .send({
+          idempotencyKey: `sale-closed-${Date.now()}`,
+          centerId: tenant.centerAId,
+          cardUid: 'AA:BB:CC:01',
+          milkCategory: 'COW',
+          quantityLiters: 1,
+        })
+    );
+    assert.equal(closedGapSale.status, 409, JSON.stringify(closedGapSale.body));
+    assert.equal(closedGapSale.body.error?.code, 'SHIFT_CLOSED');
+
     // Seed explicit Advance (500) + Payout (100) + Feed Credit Sale (300) for farmerA
     const prod = await api
       .post('/api/v1/feed/products')
@@ -522,9 +544,9 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
     assert.equal(s.totalDairyMilkDebits, 200);
     assert.equal(s.totalAdvances, 500);
     assert.equal(s.totalPayouts, 100);
-  });
+  }));
 
-  it('11.6 & 11.7: Participation computes distinct customers/masked mobiles, and /dairy-admin/metrics matches /dashboard/metrics with filters', async () => {
+  it('11.6 & 11.7: Participation computes distinct customers/masked mobiles, and /dairy-admin/metrics matches /dashboard/metrics with filters', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     // Seed 1 additional morning intake for farmerA (second delivery today) + 1 evening intake for farmerB
     await api
       .post('/api/v1/sync/bulk')
@@ -598,5 +620,5 @@ describe('Offline Sync, Provisional Lifecycle, RFID Dairy Debit, Ledger Separati
     assert.equal(daRes.body.data.totalMilkLiters, dbRes.body.data.todayCollection.totalLiters);
     assert.equal(daRes.body.data.transactionCount, dbRes.body.data.todayCollection.transactionCount);
     assert.equal(daRes.body.data.deliveredCount, dbRes.body.data.customers.deliveredCount);
-  });
+  }));
 });

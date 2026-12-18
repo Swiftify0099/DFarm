@@ -1,9 +1,22 @@
 // DFarm Dairy Admin Web — API Bridge
 // Provides typed asynchronous API services backed strictly by backend contracts.
 
-import { getStoredAuth, setStoredAuth, clearStoredAuth, createHeaders, apiRequest, authorizedFetch, getApiBaseUrl, ApiError, downloadAuthenticatedBlob } from './client'
+import {
+  getStoredAuth,
+  setStoredAuth,
+  clearStoredAuth,
+  ensureAuthHydrated,
+  getOrCreateWebDeviceInstallation,
+  notifyAuthExpired,
+  purgeLegacyDairyAdminIndexedDb,
+  createHeaders,
+  apiRequest,
+  authorizedFetch,
+  getApiBaseUrl,
+  ApiError,
+  downloadAuthenticatedBlob,
+} from './client'
 import { normalizeDairyBill } from '@/utils/billing'
-import { dairyIndexedDb } from '@/services/dairy-indexeddb'
 import type {
   Customer,
   CustomerRegistrationRequest,
@@ -185,42 +198,219 @@ const normalizeFeedSale = (raw: any, fallbackDairyId: string): CustomerFeedSale 
   }
 }
 
+const DEFAULT_APPROVED_FARMER_PERMISSIONS = [
+  'collections:read',
+  'ledger:read',
+  'billing:read',
+  'advances:read',
+  'advances:request',
+  'bonus:read',
+  'helpdesk:read',
+  'helpdesk:create',
+]
+
+export interface UnifiedContextOption {
+  contextId: string
+  contextType: 'FARMER' | 'STAFF'
+  actorType: 'CUSTOMER' | 'STAFF'
+  role: string
+  displayName: string
+  organizationId: string | null
+  dairyName: string | null
+  dairyCode: string | null
+  dairyAddress?: string | null
+  centerId: string | null
+  centerName: string | null
+  centerCode?: string | null
+  centerIds?: string[]
+  tenantCustomerId?: string
+  globalCustomerId?: string
+  farmerCode?: string | null
+  staffUserId?: string
+  membershipStatus?: string
+  isSelectable: boolean
+  permissions?: string[]
+}
+
+export type UnifiedLoginStepResult =
+  | {
+      kind: 'AUTHENTICATED'
+      user: DairyAdminUser
+      routingDecision?: string
+    }
+  | {
+      kind: 'SELECT_CONTEXT'
+      routingDecision: string
+      proofToken: string
+      contexts: UnifiedContextOption[]
+      memberships: any[]
+      message?: string
+    }
+
+function mapUnifiedSessionToUser(data: any, fallbackMobile: string): DairyAdminUser {
+  const actorType: 'STAFF' | 'CUSTOMER' =
+    data?.actorType === 'CUSTOMER' || data?.user?.actorType === 'CUSTOMER' || data?.user?.role === 'FARMER_CUSTOMER'
+      ? 'CUSTOMER'
+      : 'STAFF'
+  const role = (data?.role || data?.user?.role || (actorType === 'CUSTOMER' ? 'FARMER_CUSTOMER' : 'COLLECTION_OPERATOR')) as DairyAdminUser['role']
+  if (role === ('SUPER_ADMIN' as any) || role === ('PLATFORM_OPERATOR' as any)) {
+    throw new ApiError(
+      'Super Admin and Platform Operator accounts must sign in using the dedicated DFarm Super Admin Portal.',
+      'PORTAL_ROLE_FORBIDDEN',
+      403
+    )
+  }
+  const selectedCtx = data?.selectedContext
+  const u = data?.user || {}
+  const dairyId = u.dairyId || u.selectedDairyId || selectedCtx?.organizationId || ''
+  if (!dairyId && actorType === 'STAFF') {
+    throw new Error('This staff account has no active authorized Dairy cooperative assignment.')
+  }
+
+  if (actorType === 'CUSTOMER') {
+    const memberships = Array.isArray(data?.memberships) ? data.memberships : []
+    const activeMem = memberships.find((m: any) => m.organizationId === dairyId) || memberships[0]
+    const rawStatus = String(
+      data?.customer?.registrationStatus ||
+        u.status ||
+        selectedCtx?.membershipStatus ||
+        activeMem?.membershipStatus ||
+        'PENDING_APPROVAL'
+    ).toUpperCase()
+    const isApproved = rawStatus === 'APPROVED' || rawStatus === 'ACTIVE'
+    const normalizedStatus = isApproved ? 'APPROVED' : (rawStatus as DairyAdminUser['status'])
+    const serverPerms = Array.isArray(data?.permissions)
+      ? data.permissions
+      : Array.isArray(u.permissions)
+        ? u.permissions
+        : Array.isArray(selectedCtx?.permissions)
+          ? selectedCtx.permissions
+          : null
+
+    return {
+      id: data?.customer?.id || u.id || selectedCtx?.tenantCustomerId || '',
+      mobileNumber: u.mobileNumber || data?.customer?.mobileNumber || fallbackMobile,
+      fullName: data?.customer?.fullName || u.fullName || u.customerProfile?.name || selectedCtx?.displayName || 'Farmer Member',
+      customerCode: data?.customer?.farmerCode || u.farmerCode || activeMem?.farmerCode || selectedCtx?.farmerCode || '',
+      globalCustomerId: data?.globalCustomerId || u.globalCustomerId || null,
+      personId: data?.personId || u.personId || null,
+      dairyId,
+      dairyName: data?.customer?.dairyName || activeMem?.dairyName || u.selectedDairyName || u.customerProfile?.dairyName || selectedCtx?.dairyName || 'Dairy Cooperative',
+      dairyCode: activeMem?.dairyCode || selectedCtx?.dairyCode || 'DAIRY',
+      centerId: data?.customer?.centerId || u.centerId || activeMem?.centerId || selectedCtx?.centerId || null,
+      centerName: data?.customer?.centerName || u.centerName || activeMem?.centerName || selectedCtx?.centerName || null,
+      centerIds: [],
+      status: normalizedStatus,
+      membershipStatus: rawStatus,
+      actorType: 'CUSTOMER',
+      memberships,
+      isPrimaryAdmin: false,
+      role: role === ('GUEST_FARMER' as any) ? 'GUEST_FARMER' : 'FARMER_CUSTOMER',
+      sessionToken: data?.token || data?.accessToken || '',
+      timezone: data?.timezone || u.timezone || 'Asia/Kolkata',
+      lastLoginAt: new Date().toISOString(),
+      permissions: isApproved
+        ? (serverPerms && serverPerms.length > 0 ? serverPerms : DEFAULT_APPROVED_FARMER_PERMISSIONS)
+        : [],
+    }
+  }
+
+  const centerIds = Array.isArray(u.centerIds)
+    ? u.centerIds.map(String)
+    : Array.isArray(data?.staff?.centerIds)
+      ? data.staff.centerIds.map(String)
+      : Array.isArray(selectedCtx?.centerIds)
+        ? selectedCtx.centerIds.map(String)
+        : u.centerId
+          ? [String(u.centerId)]
+          : []
+
+  return {
+    id: u.id || data?.staff?.id || '',
+    mobileNumber: u.mobileNumber || u.phone || fallbackMobile,
+    fullName: u.name || u.fullName || data?.staff?.fullName || selectedCtx?.displayName || 'Dairy Staff',
+    dairyId,
+    dairyName: u.dairyName || data?.staff?.dairyName || selectedCtx?.dairyName || 'Dairy Cooperative',
+    dairyCode: u.dairyCode || data?.staff?.dairyCode || selectedCtx?.dairyCode || 'DAIRY',
+    centerId: u.centerId || data?.staff?.centerId || selectedCtx?.centerId || (centerIds.length === 1 ? centerIds[0] : null),
+    centerName: u.centerName || data?.staff?.centerName || selectedCtx?.centerName || null,
+    centerCode: u.centerCode || selectedCtx?.centerCode || null,
+    centerIds,
+    personId: data?.personId || u.personId || null,
+    globalCustomerId: data?.globalCustomerId || u.globalCustomerId || null,
+    actorType: 'STAFF',
+    isPrimaryAdmin:
+      typeof u.isPrimaryAdmin === 'boolean'
+        ? u.isPrimaryAdmin
+        : role === 'PRIMARY_DAIRY_ADMIN' || role === 'DAIRY_OWNER',
+    role,
+    sessionToken: data?.token || data?.accessToken || '',
+    timezone: data?.timezone || u.timezone || 'Asia/Kolkata',
+    amcEntitlement: data?.amcEntitlement || undefined,
+    lastLoginAt: new Date().toISOString(),
+    permissions: Array.isArray(u.permissions)
+      ? u.permissions
+      : Array.isArray(data?.staff?.permissions)
+        ? data.staff.permissions
+        : Array.isArray(selectedCtx?.permissions)
+          ? selectedCtx.permissions
+          : [],
+  }
+}
+
 export const api = {
   // Auth
   auth: {
     sendOtp: async (mobile: string) => {
       const baseUrl = getApiBaseUrl()
-      const res = await fetch(`${baseUrl}/auth/admin/otp/request`, {
+      const res = await fetch(`${baseUrl}/auth/dairy-admin/otp/request`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
         body: JSON.stringify({ mobileNumber: mobile }),
       })
       const data = await res.json()
       if (!res.ok) {
         const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Failed to dispatch Admin OTP via ExpertSkill'
-        throw new Error(errorMsg)
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'OTP_REQUEST_FAILED', res.status, data.details)
       }
       return data
     },
     verifyOtp: async (mobile: string, otp: string) => {
       const baseUrl = getApiBaseUrl()
-      const res = await fetch(`${baseUrl}/auth/admin/otp/verify`, {
+      const res = await fetch(`${baseUrl}/auth/dairy-admin/otp/verify`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
         body: JSON.stringify({ mobileNumber: mobile, otp }),
       })
       const data = await res.json()
       if (!res.ok) {
         const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Verification failed'
-        throw new Error(errorMsg)
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'OTP_VERIFY_FAILED', res.status, data.details)
       }
       if (!data.user?.dairyId) {
         throw new Error('This administrator account has no active authorized Dairy membership.')
       }
       const role = (data.user?.role as any) || 'COLLECTION_OPERATOR'
       if (role === 'SUPER_ADMIN' || role === 'PLATFORM_OPERATOR') {
-        throw new Error('Super Admin and Platform Operator accounts must sign in using the dedicated DFarm Super Admin Portal.')
+        throw new ApiError(
+          'Super Admin and Platform Operator accounts must sign in using the dedicated DFarm Super Admin Portal.',
+          'PORTAL_ROLE_FORBIDDEN',
+          403
+        )
       }
+      const centerIds = Array.isArray(data.user?.centerIds)
+        ? data.user.centerIds.map(String)
+        : data.user?.centerId
+          ? [String(data.user.centerId)]
+          : []
       const user: DairyAdminUser = {
         id: data.user.id || '',
         mobileNumber: mobile,
@@ -228,14 +418,17 @@ export const api = {
         dairyId: data.user.dairyId,
         dairyName: data.user.dairyName || 'Dairy Cooperative',
         dairyCode: data.user.dairyCode || 'DAIRY',
-        centerId: data.user.centerId || null,
+        centerId: data.user.centerId || (centerIds.length === 1 ? centerIds[0] : null),
+        centerName: data.user.centerName || null,
+        centerCode: data.user.centerCode || null,
+        centerIds,
         actorType: 'STAFF',
         isPrimaryAdmin:
           typeof data.user?.isPrimaryAdmin === 'boolean'
             ? data.user.isPrimaryAdmin
-            : role === 'PRIMARY_DAIRY_ADMIN',
+            : role === 'PRIMARY_DAIRY_ADMIN' || role === 'DAIRY_OWNER',
         role,
-        sessionToken: data.token,
+        sessionToken: data.token || data.accessToken,
         timezone: data.timezone || data.user?.timezone || 'Asia/Kolkata',
         amcEntitlement: data.amcEntitlement || undefined,
         lastLoginAt: new Date().toISOString(),
@@ -244,17 +437,103 @@ export const api = {
       setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
       return user
     },
+    sendUnifiedOtp: async (mobile: string) => {
+      const baseUrl = getApiBaseUrl()
+      const res = await fetch(`${baseUrl}/auth/unified/otp/request`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
+        body: JSON.stringify({ mobileNumber: mobile }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Failed to dispatch verification OTP'
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'OTP_REQUEST_FAILED', res.status, data.details)
+      }
+      return data
+    },
+    verifyUnifiedOtp: async (mobile: string, otp: string): Promise<UnifiedLoginStepResult> => {
+      const baseUrl = getApiBaseUrl()
+      const deviceInstallation = await getOrCreateWebDeviceInstallation()
+      const res = await fetch(`${baseUrl}/auth/unified/otp/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
+        body: JSON.stringify({
+          mobileNumber: mobile,
+          otp,
+          deviceInstallation,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Unified OTP verification failed'
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'UNIFIED_OTP_VERIFY_FAILED', res.status, data.details)
+      }
+      if (data.requiresContextSelection) {
+        return {
+          kind: 'SELECT_CONTEXT',
+          routingDecision: data.routingDecision,
+          proofToken: data.proofToken,
+          contexts: Array.isArray(data.contexts) ? data.contexts : [],
+          memberships: Array.isArray(data.memberships) ? data.memberships : [],
+          message: data.message,
+        }
+      }
+      const user = mapUnifiedSessionToUser(data, mobile)
+      if (!user.sessionToken) {
+        throw new ApiError('No authorized dairy context session returned.', data.code || 'SESSION_UNAVAILABLE', 403)
+      }
+      setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
+      return { kind: 'AUTHENTICATED', user, routingDecision: data.routingDecision }
+    },
+    selectUnifiedContext: async (
+      proofToken: string,
+      contextId: string,
+      fallbackMobile = ''
+    ): Promise<DairyAdminUser> => {
+      const baseUrl = getApiBaseUrl()
+      const deviceInstallation = await getOrCreateWebDeviceInstallation()
+      const res = await fetch(`${baseUrl}/auth/unified/context/select`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${proofToken}`,
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
+        body: JSON.stringify({ proofToken, contextId, deviceInstallation }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Unable to select dairy workspace'
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'CONTEXT_SELECT_FAILED', res.status, data.details)
+      }
+      const user = mapUnifiedSessionToUser(data, fallbackMobile)
+      setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
+      return user
+    },
     sendFarmerOtp: async (mobile: string) => {
       const baseUrl = getApiBaseUrl()
       const res = await fetch(`${baseUrl}/auth/customer/request-otp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
         body: JSON.stringify({ mobileNumber: mobile }),
       })
       const data = await res.json()
       if (!res.ok) {
         const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Failed to dispatch Farmer OTP'
-        throw new Error(errorMsg)
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'OTP_REQUEST_FAILED', res.status, data.details)
       }
       return data
     },
@@ -262,28 +541,61 @@ export const api = {
       const baseUrl = getApiBaseUrl()
       const res = await fetch(`${baseUrl}/auth/customer/verify-otp`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'X-Client-App': 'dfarm-dairy-admin',
+        },
         body: JSON.stringify({ mobileNumber: mobile, otp }),
       })
       const data = await res.json()
       if (!res.ok) {
         const errorMsg = data.message || (typeof data.error === 'string' ? data.error : data.error?.message) || 'Farmer verification failed'
-        throw new Error(errorMsg)
+        throw new ApiError(errorMsg, data.code || data.error?.code || 'FARMER_VERIFY_FAILED', res.status, data.details)
       }
       if (!data.isRegistered || !data.customer?.organizationId) {
-        throw new Error('No active registered Dairy membership was found for this mobile number.')
+        throw new ApiError(
+          'No registered Dairy membership was found for this mobile number.',
+          'UNREGISTERED_FARMER',
+          403
+        )
       }
       const memberships = Array.isArray(data.memberships) ? data.memberships : []
       const activeMem = memberships.find((m: any) => m.organizationId === data.customer.organizationId) || memberships[0]
+      const rawStatus = String(
+        data.customer?.registrationStatus ||
+          data.user?.status ||
+          activeMem?.membershipStatus ||
+          'PENDING_APPROVAL'
+      ).toUpperCase()
+      if (rawStatus === 'REJECTED' || rawStatus === 'SUSPENDED') {
+        throw new ApiError(
+          `Your dairy membership status is ${rawStatus}. Contact your dairy cooperative administrator.`,
+          'CUSTOMER_MEMBERSHIP_BLOCKED',
+          403
+        )
+      }
+      const isApproved = rawStatus === 'APPROVED' || rawStatus === 'ACTIVE'
+      const serverPermissions = Array.isArray(data.permissions)
+        ? data.permissions
+        : Array.isArray(data.user?.permissions)
+          ? data.user.permissions
+          : null
+
       const user: DairyAdminUser = {
         id: data.customer.id || data.user?.id || '',
         mobileNumber: mobile,
         fullName: data.customer.fullName || data.user?.customerProfile?.name || 'Farmer Member',
         customerCode: data.customer.farmerCode || activeMem?.farmerCode || '',
+        globalCustomerId: data.globalCustomerId || data.user?.globalCustomerId || null,
         dairyId: data.customer.organizationId,
         dairyName: activeMem?.dairyName || data.user?.customerProfile?.dairyName || 'Dairy Cooperative',
         dairyCode: activeMem?.dairyCode || 'DAIRY',
         centerId: data.customer.centerId || activeMem?.centerId || null,
+        centerName: activeMem?.centerName || null,
+        centerIds: [],
+        status: isApproved ? 'APPROVED' : 'PENDING_APPROVAL',
+        membershipStatus: rawStatus,
         actorType: 'CUSTOMER',
         memberships,
         isPrimaryAdmin: false,
@@ -291,7 +603,9 @@ export const api = {
         sessionToken: data.token || data.accessToken,
         timezone: 'Asia/Kolkata',
         lastLoginAt: new Date().toISOString(),
-        permissions: ['collections:read', 'ledger:read', 'billing:read', 'advances:read', 'advances:request', 'bonus:read', 'helpdesk:read', 'helpdesk:create'],
+        permissions: isApproved
+          ? (serverPermissions && serverPermissions.length > 0 ? serverPermissions : DEFAULT_APPROVED_FARMER_PERMISSIONS)
+          : [],
       }
       setStoredAuth(user.sessionToken, user.dairyId, user, data.refreshToken || null)
       return user
@@ -304,22 +618,41 @@ export const api = {
       const { user: prev } = getStoredAuth()
       const memberships = Array.isArray(res?.memberships) ? res.memberships : (prev?.memberships || [])
       const mem = memberships.find((m: any) => m.organizationId === dairyId)
+      const rawStatus = String(
+        res?.selectedDairy?.membershipStatus ||
+          res?.user?.status ||
+          mem?.membershipStatus ||
+          'APPROVED'
+      ).toUpperCase()
+      const isApproved = rawStatus === 'APPROVED' || rawStatus === 'ACTIVE'
+      const serverPermissions = Array.isArray(res?.permissions)
+        ? res.permissions
+        : Array.isArray(res?.user?.permissions)
+          ? res.user.permissions
+          : null
+
       const updated: DairyAdminUser = {
         ...(prev || {}),
-        id: res?.customer?.id || mem?.tenantCustomerId || prev?.id || '',
-        fullName: res?.customer?.fullName || prev?.fullName || 'Farmer Member',
-        customerCode: res?.customer?.farmerCode || mem?.farmerCode || prev?.customerCode || '',
+        id: res?.selectedDairy?.tenantCustomerId || res?.customer?.id || res?.user?.id || mem?.tenantCustomerId || prev?.id || '',
+        fullName: res?.user?.customerProfile?.name || res?.customer?.fullName || prev?.fullName || 'Farmer Member',
+        customerCode: res?.selectedDairy?.farmerCode || res?.customer?.farmerCode || mem?.farmerCode || prev?.customerCode || '',
         dairyId,
-        dairyName: mem?.dairyName || prev?.dairyName || 'Dairy Cooperative',
-        dairyCode: mem?.dairyCode || prev?.dairyCode || 'DAIRY',
-        centerId: res?.customer?.centerId || mem?.centerId || null,
+        dairyName: res?.selectedDairy?.dairyName || mem?.dairyName || prev?.dairyName || 'Dairy Cooperative',
+        dairyCode: res?.selectedDairy?.dairyCode || mem?.dairyCode || prev?.dairyCode || 'DAIRY',
+        centerId: res?.selectedDairy?.centerId || res?.customer?.centerId || mem?.centerId || null,
+        centerName: res?.selectedDairy?.centerName || mem?.centerName || null,
+        centerIds: [],
+        status: isApproved ? 'APPROVED' : (rawStatus as DairyAdminUser['status']),
+        membershipStatus: rawStatus,
         actorType: 'CUSTOMER',
         role: 'FARMER_CUSTOMER',
         memberships,
         isPrimaryAdmin: false,
         sessionToken: res?.token || res?.accessToken || prev?.sessionToken || '',
         lastLoginAt: new Date().toISOString(),
-        permissions: prev?.permissions || ['collections:read', 'ledger:read', 'billing:read', 'advances:read', 'advances:request', 'bonus:read', 'helpdesk:read', 'helpdesk:create'],
+        permissions: isApproved
+          ? (serverPermissions && serverPermissions.length > 0 ? serverPermissions : DEFAULT_APPROVED_FARMER_PERMISSIONS)
+          : [],
       }
       setStoredAuth(updated.sessionToken, updated.dairyId, updated, res?.refreshToken || undefined)
       return updated
@@ -329,10 +662,83 @@ export const api = {
       return user
     },
     getMe: async (): Promise<(DairyAdminUser & { serverTime?: string; businessDate?: string; shift?: string }) | null> => {
-      const { user: storedUser } = getStoredAuth()
-      if (storedUser?.role === 'FARMER_CUSTOMER' || storedUser?.actorType === 'CUSTOMER') {
-        return storedUser
+      const hydrated = await ensureAuthHydrated()
+      const storedUser = hydrated?.user as DairyAdminUser | null
+      if (!hydrated?.token && !storedUser) {
+        return null
       }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return null
+      }
+
+      if (storedUser?.role === 'FARMER_CUSTOMER' || storedUser?.actorType === 'CUSTOMER') {
+        try {
+          const [meRes, memRes] = await Promise.all([
+            apiRequest<any>('/customers/me'),
+            apiRequest<any>('/customers/memberships').catch(() => null),
+          ])
+          const profile = meRes?.data || meRes
+          if (!profile || !profile.id) {
+            return null
+          }
+          const rawStatus = String(
+            profile.membershipStatus ||
+              profile.registrationStatus ||
+              (String(profile.status || '').toUpperCase() === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL')
+          ).toUpperCase()
+          const acctStatus = String(profile.status || '').toUpperCase()
+          if (rawStatus === 'REJECTED' || rawStatus === 'SUSPENDED' || acctStatus === 'SUSPENDED' || acctStatus === 'SOFT_DELETED') {
+            notifyAuthExpired()
+            return null
+          }
+          const isApproved = rawStatus === 'APPROVED' && (acctStatus === '' || acctStatus === 'ACTIVE')
+          const serverPerms = Array.isArray(profile.permissions) ? profile.permissions : null
+          const memberships = Array.isArray(memRes?.memberships)
+            ? memRes.memberships
+            : Array.isArray(storedUser?.memberships)
+              ? storedUser.memberships
+              : []
+
+          const updatedFarmer: DairyAdminUser = {
+            ...storedUser,
+            id: profile.id,
+            mobileNumber: profile.mobileNumber || storedUser?.mobileNumber || '',
+            fullName: profile.fullName || storedUser?.fullName || 'Farmer Member',
+            customerCode: profile.farmerCode || storedUser?.customerCode || '',
+            globalCustomerId: profile.globalCustomerId || storedUser?.globalCustomerId || null,
+            dairyId: profile.dairyId || profile.organizationId || storedUser?.dairyId || '',
+            dairyName: profile.dairyName || storedUser?.dairyName || 'Dairy Cooperative',
+            dairyCode: profile.dairyCode || storedUser?.dairyCode || 'DAIRY',
+            centerId: profile.centerId ?? storedUser?.centerId ?? null,
+            centerIds: [],
+            status: isApproved ? 'APPROVED' : 'PENDING_APPROVAL',
+            membershipStatus: rawStatus,
+            actorType: 'CUSTOMER',
+            role: 'FARMER_CUSTOMER',
+            memberships,
+            isPrimaryAdmin: false,
+            timezone: storedUser?.timezone || 'Asia/Kolkata',
+            sessionToken: hydrated.token || storedUser?.sessionToken || '',
+            lastLoginAt: storedUser?.lastLoginAt || new Date().toISOString(),
+            permissions: isApproved
+              ? (serverPerms && serverPerms.length > 0 ? serverPerms : DEFAULT_APPROVED_FARMER_PERMISSIONS)
+              : [],
+          }
+          setStoredAuth(updatedFarmer.sessionToken, updatedFarmer.dairyId, updatedFarmer)
+          return updatedFarmer
+        } catch (err) {
+          if (
+            err instanceof ApiError &&
+            (err.status === 401 ||
+              (err.status === 403 &&
+                ['ACCOUNT_SUSPENDED', 'ACCOUNT_DELETED', 'MOBILE_DEVICE_REVOKED', 'TENANT_CONTEXT_MISMATCH'].includes(err.code)))
+          ) {
+            notifyAuthExpired()
+          }
+          return null
+        }
+      }
+
       try {
         const res = await apiRequest<{
           success: boolean
@@ -342,30 +748,40 @@ export const api = {
           serverTime?: string
           businessDate?: string
           shift?: string
-        }>('/auth/admin/me')
+        }>('/auth/dairy-admin/me')
         if (res?.user && res.user.dairyId) {
-          const { user: storedUser } = getStoredAuth()
-          const role = res.user.role || storedUser?.role || 'COLLECTION_OPERATOR'
+          const { token, user: latestStored } = getStoredAuth()
+          const role = res.user.role || latestStored?.role || 'COLLECTION_OPERATOR'
+          const centerIds = Array.isArray(res.user.centerIds)
+            ? res.user.centerIds.map(String)
+            : res.user.centerId
+              ? [String(res.user.centerId)]
+              : Array.isArray(latestStored?.centerIds)
+                ? latestStored.centerIds
+                : []
           const updatedUser: DairyAdminUser = {
-            ...storedUser,
+            ...latestStored,
             id: res.user.id,
             mobileNumber: res.user.mobileNumber,
             fullName: res.user.fullName,
             dairyId: res.user.dairyId,
             dairyName: res.user.dairyName,
             dairyCode: res.user.dairyCode,
+            centerId: res.user.centerId ?? (centerIds.length === 1 ? centerIds[0] : null),
+            centerName: res.user.centerName ?? latestStored?.centerName ?? null,
+            centerCode: res.user.centerCode ?? latestStored?.centerCode ?? null,
+            centerIds,
+            actorType: 'STAFF',
             role,
             isPrimaryAdmin:
               typeof res.user.isPrimaryAdmin === 'boolean'
                 ? res.user.isPrimaryAdmin
-                : role === 'PRIMARY_DAIRY_ADMIN',
-            timezone: res.timezone || res.user.timezone || storedUser?.timezone || 'Asia/Kolkata',
-            amcEntitlement: res.amcEntitlement || storedUser?.amcEntitlement,
-            sessionToken: storedUser?.sessionToken || '',
-            lastLoginAt: storedUser?.lastLoginAt || new Date().toISOString(),
-            permissions: Array.isArray(res.user.permissions)
-              ? res.user.permissions
-              : storedUser?.permissions || [],
+                : role === 'PRIMARY_DAIRY_ADMIN' || role === 'DAIRY_OWNER',
+            timezone: res.timezone || res.user.timezone || latestStored?.timezone || 'Asia/Kolkata',
+            amcEntitlement: res.amcEntitlement || latestStored?.amcEntitlement,
+            sessionToken: token || latestStored?.sessionToken || '',
+            lastLoginAt: latestStored?.lastLoginAt || new Date().toISOString(),
+            permissions: Array.isArray(res.user.permissions) ? res.user.permissions : [],
           }
           setStoredAuth(updatedUser.sessionToken, updatedUser.dairyId, updatedUser)
           return {
@@ -375,8 +791,21 @@ export const api = {
             shift: res.shift,
           }
         }
-      } catch {
-        // Not authenticated or network error
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 ||
+            (err.status === 403 &&
+              [
+                'PORTAL_ROLE_FORBIDDEN',
+                'CENTER_ACCESS_REVOKED',
+                'ACCOUNT_SUSPENDED',
+                'ORG_SUSPENDED',
+                'MOBILE_DEVICE_REVOKED',
+              ].includes(err.code)))
+        ) {
+          notifyAuthExpired()
+        }
       }
       return null
     },
@@ -1133,23 +1562,11 @@ export const api = {
     },
   },
 
-  // Feed & Inventory (Strictly tenant-scoped + synchronized with associated dairy IndexedDB)
+  // Feed & Inventory (Strictly online server-authoritative; zero plaintext persistent IndexedDB cache)
   feed: {
     getCategories: async (): Promise<FeedCategory[]> => {
-      const { dairyId } = getStoredAuth()
-      try {
-        const res = await apiRequest<{ success: boolean; data: FeedCategory[] }>('/feed/categories')
-        const cats = Array.isArray(res.data) ? res.data : []
-        if (dairyId) {
-          await dairyIndexedDb.replaceFeedCategories(dairyId, cats)
-        }
-        return cats
-      } catch (err) {
-        if (dairyId && isNetworkError(err)) {
-          return dairyIndexedDb.getFeedCategories(dairyId)
-        }
-        throw err
-      }
+      const res = await apiRequest<{ success: boolean; data: FeedCategory[] }>('/feed/categories')
+      return Array.isArray(res.data) ? res.data : []
     },
     createCategory: async (payload: { name: string; code?: string; description?: string }): Promise<FeedCategory> => {
       const res = await apiRequest<{ success: boolean; data: FeedCategory }>('/feed/categories', {
@@ -1164,20 +1581,9 @@ export const api = {
     getProducts: async (centerId?: string): Promise<FeedProduct[]> => {
       const { dairyId } = getStoredAuth()
       const qStr = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
-      try {
-        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/products${qStr}`)
-        const rawList = Array.isArray(res.data) ? res.data : []
-        const products = rawList.map((p) => normalizeFeedProduct(p, dairyId || ''))
-        if (dairyId && !centerId) {
-          await dairyIndexedDb.replaceFeedProducts(dairyId, products)
-        }
-        return products
-      } catch (err) {
-        if (dairyId && isNetworkError(err)) {
-          return dairyIndexedDb.getFeedProducts(dairyId)
-        }
-        throw err
-      }
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/products${qStr}`)
+      const rawList = Array.isArray(res.data) ? res.data : []
+      return rawList.map((p) => normalizeFeedProduct(p, dairyId || ''))
     },
     createProduct: async (payload: {
       name: string
@@ -1204,11 +1610,7 @@ export const api = {
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return created feed product.')
       }
-      const created = normalizeFeedProduct(res.data, dairyId || '')
-      if (dairyId) {
-        await dairyIndexedDb.upsertFeedProduct(dairyId, created)
-      }
-      return created
+      return normalizeFeedProduct(res.data, dairyId || '')
     },
     updateProduct: async (
       productId: string,
@@ -1230,11 +1632,7 @@ export const api = {
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return updated feed product.')
       }
-      const updated = normalizeFeedProduct(res.data, dairyId || '')
-      if (dairyId) {
-        await dairyIndexedDb.upsertFeedProduct(dairyId, updated)
-      }
-      return updated
+      return normalizeFeedProduct(res.data, dairyId || '')
     },
     getMovements: async (params?: {
       centerId?: string
@@ -1255,20 +1653,9 @@ export const api = {
       if (params?.search) q.set('search', params.search)
       if (params?.limit) q.set('limit', String(params.limit))
       const qStr = q.toString() ? `?${q.toString()}` : ''
-      try {
-        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/movements${qStr}`)
-        const rawList = Array.isArray(res.data) ? res.data : []
-        const movements = rawList.map((m) => normalizeFeedMovement(m, dairyId || ''))
-        if (dairyId && !qStr) {
-          await dairyIndexedDb.replaceFeedMovements(dairyId, movements)
-        }
-        return movements
-      } catch (err) {
-        if (dairyId && isNetworkError(err)) {
-          return dairyIndexedDb.getFeedMovements(dairyId)
-        }
-        throw err
-      }
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/movements${qStr}`)
+      const rawList = Array.isArray(res.data) ? res.data : []
+      return rawList.map((m) => normalizeFeedMovement(m, dairyId || ''))
     },
     getSales: async (params?: {
       customerId?: string
@@ -1291,21 +1678,9 @@ export const api = {
       if (params?.search) q.set('search', params.search)
       if (params?.limit) q.set('limit', String(params.limit))
       const qStr = q.toString() ? `?${q.toString()}` : ''
-      try {
-        const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/sales${qStr}`)
-        const rawList = Array.isArray(res.data) ? res.data : []
-        const sales = rawList.map((s) => normalizeFeedSale(s, dairyId || ''))
-        if (dairyId && !qStr) {
-          await dairyIndexedDb.replaceFeedSales(dairyId, sales)
-        }
-        return sales
-      } catch (err) {
-        if (dairyId && isNetworkError(err)) {
-          const cached = await dairyIndexedDb.getFeedSales(dairyId)
-          return params?.customerId ? cached.filter((s) => s.customerId === params.customerId) : cached
-        }
-        throw err
-      }
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/feed/sales${qStr}`)
+      const rawList = Array.isArray(res.data) ? res.data : []
+      return rawList.map((s) => normalizeFeedSale(s, dairyId || ''))
     },
     addStock: async (
       productId: string,
@@ -1338,11 +1713,7 @@ export const api = {
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return updated feed product after restock.')
       }
-      const updated = normalizeFeedProduct(res.data, dairyId || '')
-      if (dairyId) {
-        await dairyIndexedDb.upsertFeedProduct(dairyId, updated)
-      }
-      return updated
+      return normalizeFeedProduct(res.data, dairyId || '')
     },
     recordSale: async (
       params: {
@@ -1371,11 +1742,7 @@ export const api = {
       if (!res?.data) {
         throw new Error(res?.error || 'Backend did not return recorded feed sale.')
       }
-      const sale = normalizeFeedSale(res.data, dairyId || '')
-      if (dairyId) {
-        await dairyIndexedDb.recordSaleAtomically(dairyId, sale, sale.remainingStock)
-      }
-      return sale
+      return normalizeFeedSale(res.data, dairyId || '')
     },
     getSuppliers: async (): Promise<import('@/types').FeedSupplier[]> => {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/feed/suppliers')
@@ -1546,10 +1913,9 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any }>(`/feed/financial-summary${qStr}`)
       return res.data
     },
-    getLocalSyncMeta: async () => {
-      const { dairyId } = getStoredAuth()
-      if (!dairyId) return null
-      return dairyIndexedDb.getSyncMeta(dairyId)
+    getLocalSyncMeta: async (): Promise<{ lastProductsSyncAt?: string | null } | null> => {
+      purgeLegacyDairyAdminIndexedDb()
+      return null
     },
   },
 
@@ -2094,8 +2460,8 @@ export const api = {
       })
     },
     downloadCsvExport: async (
-      type: 'collections' | 'profit-loss',
-      params?: { fromDate?: string; toDate?: string; shift?: string; milkCategory?: string; centerId?: string },
+      type: string,
+      params?: { fromDate?: string; toDate?: string; shift?: string; milkCategory?: string; centerId?: string; locale?: string; granularity?: string },
     ): Promise<void> => {
       const q = new URLSearchParams({ type, format: 'csv' })
       if (params?.fromDate) q.set('fromDate', params.fromDate)
@@ -2103,45 +2469,170 @@ export const api = {
       if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
       if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
       if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
-      const { dairyId } = getStoredAuth()
-      const res = await authorizedFetch(`/reports/export?${q.toString()}`, {
-        headers: {
-          ...(dairyId ? { 'x-dairy-tenant-id': dairyId } : {}),
-        },
-      })
-      if (!res.ok) {
-        const err = await res.json().catch(() => null)
-        throw new Error(err?.error || `Export failed with status ${res.status}`)
-      }
-      const csvText = await res.text()
-      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `dfarm-${type}-${new Date().toISOString().slice(0, 10)}.csv`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      if (params?.locale) q.set('locale', params.locale)
+      if (params?.granularity) q.set('granularity', params.granularity)
+      await downloadAuthenticatedBlob(
+        `/reports/export?${q.toString()}`,
+        `dfarm-${type}-${new Date().toISOString().slice(0, 10)}.csv`,
+        'download'
+      )
+    },
+    downloadFormattedReport: async (
+      endpointOrType: string,
+      format: 'pdf' | 'xlsx' | 'csv',
+      params?: { fromDate?: string; toDate?: string; shift?: string; milkCategory?: string; centerId?: string; locale?: string; granularity?: string; financialYear?: string; customerId?: string; recordId?: string },
+      filenameBase?: string
+    ): Promise<void> => {
+      const q = new URLSearchParams({ format })
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.milkCategory && params.milkCategory !== 'ALL') q.set('milkCategory', params.milkCategory)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      if (params?.granularity) q.set('granularity', params.granularity)
+      if (params?.financialYear) q.set('financialYear', params.financialYear)
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.recordId) q.set('recordId', params.recordId)
+
+      const urlPath = endpointOrType.startsWith('/')
+        ? `${endpointOrType}${endpointOrType.includes('?') ? '&' : '?'}${q.toString()}`
+        : `/reports/export?type=${encodeURIComponent(endpointOrType)}&${q.toString()}`
+      const ext = format
+      const safeName = `${filenameBase || `dfarm-${endpointOrType.replace(/[^a-zA-Z0-9_-]/g, '-')}-${new Date().toISOString().slice(0, 10)}`}.${ext}`
+      await downloadAuthenticatedBlob(urlPath, safeName, format === 'pdf' ? 'open' : 'download')
+    },
+    getShiftSummary: async (params?: { fromDate?: string; toDate?: string; centerId?: string; shift?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.shift && params.shift !== 'ALL') q.set('shift', params.shift)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/shift-summary${qStr}`)
+    },
+    getPeriodCollection: async (params?: { granularity?: 'daily' | 'monthly' | 'yearly'; fromDate?: string; toDate?: string; centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.granularity) q.set('granularity', params.granularity)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/period-collection${qStr}`)
+    },
+    getCenterPerformance: async (params?: { fromDate?: string; toDate?: string; centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/center-performance${qStr}`)
+    },
+    getFarmerCollection: async (params?: { fromDate?: string; toDate?: string; centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/farmer-collection${qStr}`)
+    },
+    getBillingObligations: async (params?: { fromDate?: string; toDate?: string; centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/billing-obligations${qStr}`)
+    },
+    getPendingApprovals: async (params?: { centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/pending-approvals${qStr}`)
+    },
+    getRateChartsReport: async (params?: { centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/rate-charts${qStr}`)
+    },
+    getRegistrationDirectory: async (params?: { centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/registration-directory${qStr}`)
+    },
+    getAuditHistory: async (params?: { fromDate?: string; toDate?: string; centerId?: string; locale?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/audit-history${qStr}`)
+    },
+    getFarmerDocument: async (
+      docType: string,
+      params?: { customerId?: string; fromDate?: string; toDate?: string; recordId?: string; locale?: string }
+    ) => {
+      const q = new URLSearchParams()
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.recordId) q.set('recordId', params.recordId)
+      if (params?.locale) q.set('locale', params.locale)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      return apiRequest<any>(`/reports/farmer-documents/${encodeURIComponent(docType)}${qStr}`)
+    },
+    downloadFarmerDocument: async (
+      docType: string,
+      format: 'pdf' | 'xlsx' | 'csv',
+      params?: { customerId?: string; fromDate?: string; toDate?: string; recordId?: string; locale?: string }
+    ) => {
+      const q = new URLSearchParams({ format })
+      if (params?.customerId) q.set('customerId', params.customerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.recordId) q.set('recordId', params.recordId)
+      if (params?.locale) q.set('locale', params.locale)
+      await downloadAuthenticatedBlob(
+        `/reports/farmer-documents/${encodeURIComponent(docType)}?${q.toString()}`,
+        `dfarm-${docType.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.${format}`,
+        format === 'pdf' ? 'open' : 'download'
+      )
     },
     getExportUrl: (type: string, format: string = 'csv') => {
       const baseUrl = getApiBaseUrl()
       return `${baseUrl}/reports/export?type=${encodeURIComponent(type)}&format=${encodeURIComponent(format)}`
     },
     getAdvances: async (centerId?: string) => {
-      const q = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const q = centerId && centerId !== 'ALL' ? `?centerId=${encodeURIComponent(centerId)}` : ''
       const res = await apiRequest<{ success: boolean; data: any }>(`/reports/advances${q}`)
       return res.data
     },
-    getBonus: async (financialYear?: string) => {
-      const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
-      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/bonus${q}`)
+    getBonus: async (params?: string | { financialYear?: string; periodId?: string; centerId?: string }) => {
+      const filters = typeof params === 'string' ? { financialYear: params } : params
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.centerId && filters.centerId !== 'ALL') q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/bonus${qStr}`)
       return res.data
     },
-    getMilkSales: async (params?: { fromDate?: string; toDate?: string }) => {
+    getMilkSales: async (params?: { fromDate?: string; toDate?: string; centerId?: string }) => {
       const q = new URLSearchParams()
       if (params?.fromDate) q.set('fromDate', params.fromDate)
       if (params?.toDate) q.set('toDate', params.toDate)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: any }>(`/reports/milk-sales${qStr}`)
       return res.data
@@ -2171,16 +2662,19 @@ export const api = {
       })
       return res.data
     },
-    getFarmerOutstanding: async () => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/reports/farmer-outstanding')
+    getFarmerOutstanding: async (centerId?: string) => {
+      const q = centerId && centerId !== 'ALL' ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/farmer-outstanding${q}`)
       return res.data
     },
-    getStaffActivity: async () => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/reports/staff-activity')
+    getStaffActivity: async (centerId?: string) => {
+      const q = centerId && centerId !== 'ALL' ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/staff-activity${q}`)
       return res.data
     },
-    getDeviceHealth: async () => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/reports/device-health')
+    getDeviceHealth: async (centerId?: string) => {
+      const q = centerId && centerId !== 'ALL' ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/reports/device-health${q}`)
       return res.data
     },
     downloadReportFile: async (endpoint: string, filename: string) => {
@@ -2612,29 +3106,118 @@ export const api = {
   },
 
   bonus: {
-    listMyStatements: async () => {
-      const res = await apiRequest<{ success: boolean; data: any[] }>('/bonus/my')
+    listMyStatements: async (customerId?: string) => {
+      const q = customerId ? `?customerId=${encodeURIComponent(customerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/my${q}`)
       return Array.isArray(res.data) ? res.data : []
     },
-    listSchemes: async (financialYear?: string) => {
+    getMyStatementDetail: async (allocationId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/my/${encodeURIComponent(allocationId)}`)
+      return res.data
+    },
+    downloadStatementPdf: async (allocationId: string, schemeCode?: string) => {
+      await downloadAuthenticatedBlob(
+        `/bonus/my/${encodeURIComponent(allocationId)}/pdf`,
+        `DFarm-Bonus-Statement-${schemeCode || allocationId}.pdf`,
+        'download'
+      )
+    },
+    listPeriods: async (financialYear?: string) => {
       const q = financialYear ? `?financialYear=${encodeURIComponent(financialYear)}` : ''
-      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/schemes${q}`)
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/periods${q}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createPeriod: async (payload: {
+      periodCode?: string
+      name: string
+      periodType: 'ANNUAL' | 'HALF_YEARLY' | 'QUARTERLY' | 'CUSTOM'
+      financialYear: string
+      startDate: string
+      endDate: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/bonus/periods', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    closePeriod: async (periodId: string, closureNotes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/periods/${encodeURIComponent(periodId)}/close`,
+        { method: 'POST', body: JSON.stringify({ closureNotes: closureNotes || undefined }) }
+      )
+      return res.data
+    },
+    reopenPeriod: async (periodId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/periods/${encodeURIComponent(periodId)}/reopen`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    getSummary: async (filters?: { financialYear?: string; periodId?: string; centerId?: string }) => {
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.centerId) q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/reports/summary${qStr}`)
+      return res.data
+    },
+    listFailures: async (schemeId?: string) => {
+      const endpoint = schemeId
+        ? `/bonus/schemes/${encodeURIComponent(schemeId)}/failures`
+        : '/bonus/failures'
+      const res = await apiRequest<{ success: boolean; data: any[] }>(endpoint)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listSchemes: async (params?: string | { financialYear?: string; periodId?: string; status?: string; centerId?: string }) => {
+      const filters = typeof params === 'string' ? { financialYear: params } : params
+      const q = new URLSearchParams()
+      if (filters?.financialYear) q.set('financialYear', filters.financialYear)
+      if (filters?.periodId) q.set('periodId', filters.periodId)
+      if (filters?.status && filters.status !== 'ALL') q.set('status', filters.status)
+      if (filters?.centerId) q.set('centerId', filters.centerId)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/bonus/schemes${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
     createScheme: async (payload: {
+      periodId?: string | null
+      centerId?: string | null
       name: string
+      schemeType?: 'ANNUAL_BONUS' | 'INCENTIVE' | 'FESTIVAL_BONUS' | 'QUALITY_INCENTIVE'
+      periodType?: 'ANNUAL' | 'HALF_YEARLY' | 'QUARTERLY' | 'CUSTOM'
+      description?: string | null
       financialYear: string
       startDate: string
       endDate: string
       milkCategoryFilter: 'ALL' | 'COW' | 'BUFFALO'
       calculationModel: 'FIXED_AMOUNT' | 'PER_LITER' | 'QUALITY_BASED' | 'HYBRID'
-      fixedAmountPerFarmer: number
-      ratePerLiter: number
-      minAvgFat?: number
-      minAvgSnf?: number
-      qualityBonusPerLiter: number
-      minCollectionLiters: number
-      minActiveDays: number
+      ledgerTransactionType?: 'CUSTOMER_INCENTIVE_CREDIT' | 'ANNUAL_BONUS_CREDIT'
+      fixedAmountPerFarmer?: number
+      ratePerLiter?: number
+      minAvgFat?: number | null
+      minAvgSnf?: number | null
+      qualityBonusPerLiter?: number
+      bonusPercentage?: number
+      maxBonusPerFarmer?: number | null
+      minCollectionLiters?: number
+      minActiveDays?: number
+      minCollectionCount?: number
+      qualityGateMode?: 'COMPONENT_ONLY' | 'FULL_SCHEME_GATE'
+      missingMeasurementPolicy?: 'REJECT_IF_REQUIRED' | 'REQUIRE_ALL_MEASUREMENTS'
+      cowRatePerLiter?: number | null
+      buffaloRatePerLiter?: number | null
+      cowQualityBonusPerLiter?: number | null
+      buffaloQualityBonusPerLiter?: number | null
+      cowMinAvgFat?: number | null
+      buffaloMinAvgFat?: number | null
+      cowMinAvgSnf?: number | null
+      buffaloMinAvgSnf?: number | null
+      eligibilityRules?: any[]
+      autoCalculate?: boolean
+      idempotencyKey?: string
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/bonus/schemes', {
         method: 'POST',
@@ -2642,8 +3225,29 @@ export const api = {
       })
       return res.data
     },
+    updateScheme: async (schemeId: string, payload: Record<string, any>) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}`,
+        { method: 'PUT', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    createNewVersion: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/version`,
+        { method: 'POST' }
+      )
+      return res.data
+    },
     getDetail: async (schemeId: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(`/bonus/schemes/${encodeURIComponent(schemeId)}`)
+      return res.data
+    },
+    calculate: async (schemeId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/calculate`,
+        { method: 'POST' }
+      )
       return res.data
     },
     recalculate: async (schemeId: string) => {
@@ -2653,31 +3257,64 @@ export const api = {
       )
       return res.data
     },
-    adjustAllocation: async (schemeId: string, allocationId: string, adjustedAmount: number, reason?: string) => {
+    verifyAllocationSnapshot: async (schemeId: string, allocationId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}/reproduce`
+      )
+      return res.data
+    },
+    adjustAllocation: async (schemeId: string, allocationId: string, adjustedAmount: number, reason: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}`,
         { method: 'PUT', body: JSON.stringify({ adjustedAmount, reason }) }
       )
       return res.data
     },
-    submit: async (schemeId: string) => {
+    submit: async (schemeId: string, reviewNotes?: string) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
-        `/bonus/schemes/${encodeURIComponent(schemeId)}/submit`,
-        { method: 'POST' }
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/review`,
+        { method: 'POST', body: JSON.stringify({ reviewNotes }) }
       )
       return res.data
     },
-    approve: async (schemeId: string) => {
+    review: async (schemeId: string, reviewNotes?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/review`,
+        { method: 'POST', body: JSON.stringify({ reviewNotes }) }
+      )
+      return res.data
+    },
+    approve: async (
+      schemeId: string,
+      payload?: { approvalNotes?: string; makerCheckerOverrideReason?: string }
+    ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/approve`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify(payload || {}) }
       )
       return res.data
     },
-    post: async (schemeId: string) => {
+    reject: async (schemeId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/reject`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    cancel: async (schemeId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/cancel`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    post: async (
+      schemeId: string,
+      payload?: { idempotencyKey?: string; retryFailedOnly?: boolean }
+    ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/bonus/schemes/${encodeURIComponent(schemeId)}/post`,
-        { method: 'POST' }
+        { method: 'POST', body: JSON.stringify(payload || {}) }
       )
       return res.data
     },
@@ -2688,14 +3325,33 @@ export const api = {
       )
       return res.data
     },
+    reverseAllocation: async (schemeId: string, allocationId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/bonus/schemes/${encodeURIComponent(schemeId)}/allocations/${encodeURIComponent(allocationId)}/reverse`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
   },
 
   support: {
-    listKb: async () => {
-      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/kb')
+    listKb: async (params?: { category?: string; search?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.category && params.category !== 'ALL') q.set('category', params.category)
+      if (params?.search) q.set('search', params.search)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/support/kb${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
-    createKb: async (payload: { category: string; title: string; titleMr?: string; body: string; bodyMr?: string }) => {
+    createKb: async (payload: {
+      category: string
+      subcategory?: string
+      title: string
+      titleMr?: string
+      body: string
+      bodyMr?: string
+      tags?: string[]
+    }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/support/kb', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -2711,6 +3367,9 @@ export const api = {
       firstResponseMinutes: number
       resolutionMinutes: number
       escalationMinutes: number
+      autoEscalateEnabled?: boolean
+      warningThresholdPercent?: number
+      pauseOnWaitingCustomer?: boolean
     }) => {
       const res = await apiRequest<{ success: boolean; data: any[] }>('/support/sla', {
         method: 'PUT',
@@ -2718,21 +3377,55 @@ export const api = {
       })
       return res.data
     },
-    getAnalytics: async () => {
-      const res = await apiRequest<{ success: boolean; data: any }>('/support/analytics')
+    evaluateSla: async () => {
+      const res = await apiRequest<{ success: boolean; data: { warningsRecorded: number; breachesRecorded: number } }>(
+        '/support/sla/evaluate',
+        { method: 'POST', body: JSON.stringify({}) }
+      )
       return res.data
     },
-    listTickets: async (params?: { status?: string; category?: string; priority?: string }) => {
+    getAnalytics: async (params?: { centerId?: string; fromDate?: string; toDate?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.fromDate) q.set('fromDate', params.fromDate)
+      if (params?.toDate) q.set('toDate', params.toDate)
+      const qStr = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: any }>(`/support/reports/sla${qStr}`)
+      return res.data
+    },
+    listNotifications: async () => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>('/support/notifications')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listTickets: async (params?: {
+      status?: string
+      category?: string
+      priority?: string
+      centerId?: string
+      assignedToMe?: boolean
+      unassigned?: boolean
+      escalated?: boolean
+      slaBreached?: boolean
+      search?: string
+    }) => {
       const q = new URLSearchParams()
       if (params?.status && params.status !== 'ALL') q.set('status', params.status)
       if (params?.category && params.category !== 'ALL') q.set('category', params.category)
       if (params?.priority && params.priority !== 'ALL') q.set('priority', params.priority)
+      if (params?.centerId && params.centerId !== 'ALL') q.set('centerId', params.centerId)
+      if (params?.assignedToMe) q.set('assignedToMe', 'true')
+      if (params?.unassigned) q.set('unassigned', 'true')
+      if (params?.escalated) q.set('escalated', 'true')
+      if (params?.slaBreached) q.set('slaBreached', 'true')
+      if (params?.search) q.set('search', params.search)
       const qStr = q.toString() ? `?${q.toString()}` : ''
       const res = await apiRequest<{ success: boolean; data: any[] }>(`/support/tickets${qStr}`)
       return Array.isArray(res.data) ? res.data : []
     },
     createTicket: async (payload: {
+      centerId?: string
       category: string
+      subcategory?: string
       priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
       subject: string
       description: string
@@ -2745,14 +3438,20 @@ export const api = {
       return res.data
     },
     getTicketDetail: async (ticketId: string) => {
-      const res = await apiRequest<{ success: boolean; data: { ticket: any; comments: any[] } }>(
-        `/support/tickets/${encodeURIComponent(ticketId)}`
-      )
+      const res = await apiRequest<{
+        success: boolean
+        data: { ticket: any; comments: any[]; messages: any[]; attachments: any[]; history: any[] }
+      }>(`/support/tickets/${encodeURIComponent(ticketId)}`)
       return res.data
     },
     addComment: async (
       ticketId: string,
-      payload: { message: string; isInternalNote?: boolean; attachmentNames?: string[] }
+      payload: {
+        message: string
+        isInternalNote?: boolean
+        visibilityScope?: 'PUBLIC' | 'INTERNAL_DAIRY' | 'PLATFORM_SHARED'
+        attachmentNames?: string[]
+      }
     ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/support/tickets/${encodeURIComponent(ticketId)}/comments`,
@@ -2760,13 +3459,60 @@ export const api = {
       )
       return res.data
     },
+    uploadAttachment: async (
+      ticketId: string,
+      payload: {
+        commentId?: string
+        filename: string
+        mimeType: string
+        contentBase64: string
+        isInternalOnly?: boolean
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/attachments`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    downloadAttachment: async (ticketId: string, attachmentId: string, filename: string) => {
+      await downloadAuthenticatedBlob(
+        `/support/tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}/download`,
+        filename,
+        'download'
+      )
+    },
     updateWorkflow: async (
       ticketId: string,
-      payload: { status?: string; assignedToUserId?: string; assignedToName?: string; escalate?: boolean; escalationReason?: string }
+      payload: {
+        status?: string
+        priority?: string
+        assignedToUserId?: string | null
+        assignedToName?: string | null
+        escalate?: boolean
+        escalationTarget?: 'NONE' | 'INTERNAL' | 'PLATFORM'
+        escalationReason?: string
+        resolutionSummary?: string
+        reason?: string
+      }
     ) => {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/support/tickets/${encodeURIComponent(ticketId)}`,
         { method: 'PATCH', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    reopenTicket: async (ticketId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/reopen`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    closeTicket: async (ticketId: string, reason?: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/support/tickets/${encodeURIComponent(ticketId)}/close`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
       )
       return res.data
     },

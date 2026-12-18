@@ -20,9 +20,68 @@ export interface ResolvedAdminRecord {
   centerId: string | null;
   centerName: string | null;
   centerCode: string | null;
+  centerIds: string[];
   role: string;
   orgName: string | null;
   orgCode: string | null;
+}
+
+export async function loadActiveStaffCenters(
+  userId: string,
+  organizationId?: string | null
+): Promise<{
+  centerIds: string[];
+  primaryCenterId: string | null;
+  primaryCenterName: string | null;
+  primaryCenterCode: string | null;
+}> {
+  try {
+    const res = await db.query(
+      `SELECT uca.center_id, uca.is_primary, dc.name AS center_name, dc.code AS center_code,
+              dc.organization_id, dc.status AS center_status
+       FROM user_center_assignments uca
+       LEFT JOIN dairy_centers dc ON dc.id = uca.center_id
+       WHERE uca.user_id = $1;`,
+      [userId]
+    );
+    const activeRows = (res.rows || []).filter((r: any) => {
+      if (!r?.center_id) return false;
+      const status = String(r.center_status || 'ACTIVE').toUpperCase();
+      if (status !== 'ACTIVE') return false;
+      if (organizationId && r.organization_id && String(r.organization_id).toLowerCase() !== String(organizationId).toLowerCase()) {
+        return false;
+      }
+      return true;
+    });
+
+    const seen = new Set<string>();
+    const centerIds: string[] = [];
+    for (const r of activeRows) {
+      const cid = String(r.center_id);
+      if (!seen.has(cid)) {
+        seen.add(cid);
+        centerIds.push(cid);
+      }
+    }
+
+    const primaryRow =
+      activeRows.find((r: any) => Boolean(r.is_primary)) ||
+      (activeRows.length === 1 ? activeRows[0] : null);
+
+    return {
+      centerIds,
+      primaryCenterId: primaryRow ? String(primaryRow.center_id) : null,
+      primaryCenterName: primaryRow?.center_name ? String(primaryRow.center_name) : null,
+      primaryCenterCode: primaryRow?.center_code ? String(primaryRow.center_code) : null,
+    };
+  } catch {
+    return {
+      centerIds: [],
+      primaryCenterId: null,
+      primaryCenterName: null,
+      primaryCenterCode: null,
+    };
+  }
 }
 
 export async function resolveActiveAdminByPhone(
@@ -118,13 +177,28 @@ export async function resolveActiveAdminByPhone(
     }
   }
 
+  const assignedCenters = !isPlatformStaff && row.organization_id
+    ? await loadActiveStaffCenters(String(row.id), String(row.organization_id))
+    : { centerIds: [], primaryCenterId: null, primaryCenterName: null, primaryCenterCode: null };
+
+  const effectiveCenterId = row.assigned_center_id || assignedCenters.primaryCenterId || null;
+  const effectiveCenterName = row.center_name || assignedCenters.primaryCenterName || null;
+  const effectiveCenterCode = row.center_code || assignedCenters.primaryCenterCode || null;
+  const centerIds =
+    assignedCenters.centerIds.length > 0
+      ? assignedCenters.centerIds
+      : effectiveCenterId
+        ? [String(effectiveCenterId)]
+        : [];
+
   return {
     id: row.id,
     fullName: row.full_name || 'Staff Member',
     organizationId: row.organization_id || null,
-    centerId: row.assigned_center_id || null,
-    centerName: row.center_name || null,
-    centerCode: row.center_code || null,
+    centerId: effectiveCenterId,
+    centerName: effectiveCenterName,
+    centerCode: effectiveCenterCode,
+    centerIds,
     role: resolvedRole,
     orgName: row.org_name || null,
     orgCode: row.org_code || null,
@@ -182,6 +256,10 @@ export class VerifyAdminOtpUseCase {
       dairyId?: string;
       dairyName?: string;
       dairyCode?: string;
+      centerId?: string;
+      centerName?: string;
+      centerCode?: string;
+      centerIds?: string[];
     };
   }> {
     const phone = new PhoneNumber(rawPhone);
@@ -265,6 +343,7 @@ export class VerifyAdminOtpUseCase {
         dairyId,
         dairyName,
         dairyCode,
+        centerIds: admin.centerIds,
         ...(admin.centerId ? { centerId: admin.centerId, centerName: admin.centerName || undefined, centerCode: admin.centerCode || undefined } : {}),
       },
     };

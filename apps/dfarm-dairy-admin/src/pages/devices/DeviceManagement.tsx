@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
+import { resolveWebStaffDataScope } from '@/utils/permissions'
 import type { StationMonitoringItem, StationStatusClassification } from '@/types'
 import { useDairyAdminRealtimeEvents } from '@/hooks/useDairyAdminRealtimeEvents'
 import {
@@ -39,11 +40,20 @@ import {
 
 export const DeviceManagement: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user } = useAuth()
+  const { user, dataScope, isOnline = true } = useAuth()
+  const scope = React.useMemo(() => dataScope ?? resolveWebStaffDataScope(user), [dataScope, user])
 
   const [selectedCenterId, setSelectedCenterId] = useState<string>('ALL')
   const [statusFilter, setStatusFilter] = useState<string>('ALL')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+
+  const effectiveCenterId = React.useMemo(() => {
+    if (scope.isOrganizationWide) return selectedCenterId
+    if (selectedCenterId !== 'ALL' && scope.assignedCenterIds.includes(selectedCenterId)) {
+      return selectedCenterId
+    }
+    return scope.effectiveCenterId || scope.assignedCenterIds[0] || ''
+  }, [scope.assignedCenterIds, scope.effectiveCenterId, scope.isOrganizationWide, selectedCenterId])
 
   // Modal state for blocking/unblocking station
   const [blockingStation, setBlockingStation] = useState<StationMonitoringItem | null>(null)
@@ -63,14 +73,15 @@ export const DeviceManagement: React.FC = () => {
 
   // Realtime SSE event subscription for instant device health reflection
   const { isLive } = useDairyAdminRealtimeEvents({
-    centerId: selectedCenterId,
-    enabled: Boolean(user?.dairyId),
+    centerId: effectiveCenterId || 'ALL',
+    enabled: Boolean(user?.dairyId) && isOnline !== false,
   })
 
   // Center list for scoping
   const { data: centers = [] } = useQuery({
     queryKey: ['dairyCenters', user?.dairyId],
     queryFn: () => api.staff.getCenters(),
+    enabled: Boolean(user?.dairyId) && isOnline !== false,
     staleTime: 60000,
   })
 
@@ -81,8 +92,9 @@ export const DeviceManagement: React.FC = () => {
     refetch,
     dataUpdatedAt,
   } = useQuery({
-    queryKey: ['dairyAdminStations', user?.dairyId, selectedCenterId],
-    queryFn: () => api.dairyAdmin.getStations(selectedCenterId),
+    queryKey: ['dairyAdminStations', user?.dairyId, effectiveCenterId],
+    queryFn: () => api.dairyAdmin.getStations(effectiveCenterId || 'ALL'),
+    enabled: Boolean(user?.dairyId) && isOnline !== false,
     refetchInterval: isLive ? false : 15000,
   })
 
@@ -172,10 +184,13 @@ export const DeviceManagement: React.FC = () => {
     } catch {}
   }
 
-  const centerOptions = [
-    { label: 'All Centers', value: 'ALL' },
-    ...centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id })),
-  ]
+  const authorizedCenters = scope.isOrganizationWide
+    ? centers
+    : centers.filter((c) => scope.assignedCenterIds.includes(c.id))
+
+  const centerOptions = scope.isOrganizationWide
+    ? [{ label: 'All Centers', value: 'ALL' }, ...authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))]
+    : authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
 
   // Filter stations by status tab
   const filteredStations = stations.filter((s) => {
@@ -514,8 +529,9 @@ export const DeviceManagement: React.FC = () => {
 
         <div className="w-full sm:w-64">
           <ClaySelect
-            options={centerOptions}
-            value={selectedCenterId}
+            options={centerOptions.length > 0 ? centerOptions : [{ label: 'Assigned Center', value: effectiveCenterId }]}
+            value={effectiveCenterId}
+            disabled={!scope.isOrganizationWide && centerOptions.length <= 1}
             onChange={(e) => setSelectedCenterId(e.target.value)}
           />
         </div>

@@ -17,6 +17,7 @@ import { Image } from 'expo-image';
 import * as SplashScreen from 'expo-splash-screen';
 
 import { DFARM_COLORS } from '../../design-system/theme';
+import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import {
   DFarmSplashLogo,
   TopLeftLeaves,
@@ -123,6 +124,7 @@ export const DFarmSplashScreen: React.FC<DFarmSplashScreenProps> = ({
   autoNavigate = true,
   style,
 }) => {
+  const { t } = useCustomerTranslation();
   const insets = useSafeAreaInsets();
 
   // Animation values for staggered choreography
@@ -316,7 +318,7 @@ export const DFarmSplashScreen: React.FC<DFarmSplashScreenProps> = ({
               contentPosition="center"
               transition={200}
               accessible
-              accessibilityLabel="DFarm Dairy Farm: Holstein cow and calf, farm barn, silos and fresh milk can in morning sunshine"
+              accessibilityLabel={t('splashLogoA11y')}
             />
             {/* Smooth organic bottom pasture curve */}
             <View style={styles.curvedDividerWrapper}>
@@ -336,11 +338,11 @@ export const DFarmSplashScreen: React.FC<DFarmSplashScreenProps> = ({
           ]}
         >
           <Text style={[styles.messageLine1, isCompact && styles.messageLineCompact]}>
-            Building a Smarter
+            {t('splashLine1')}
           </Text>
           <Text style={[styles.messageLine2, isCompact && styles.messageLineCompact]}>
-            <Text style={styles.messageHighlight}>Dairy Ecosystem</Text>
-            <Text> Together</Text>
+            <Text style={styles.messageHighlight}>{t('splashLine2')}</Text>
+            <Text> {t('splashLine3')}</Text>
           </Text>
 
           {/* Elegant curved orange accent arc underneath */}
@@ -352,7 +354,7 @@ export const DFarmSplashScreen: React.FC<DFarmSplashScreenProps> = ({
         {/* 4. Loading Indicator Section (Bottom-Center) */}
         <Animated.View style={[styles.loadingSection, { opacity: footerOpacity }]}>
           <DFarmCircularSpinner size={isCompact ? 36 : 42} />
-          <Text style={styles.loadingText}>Loading...</Text>
+          <Text style={styles.loadingText}>{t('splashLoadingText')}</Text>
         </Animated.View>
       </View>
     </Animated.View>

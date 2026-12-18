@@ -2672,14 +2672,14 @@ export declare const DairyDebitCardCreateSchema: z.ZodObject<{
 }>;
 export declare const DairySalesRateConfigSchema: z.ZodObject<{
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
-    milkCategory: z.ZodEnum<["COW", "BUFFALO"]>;
+    milkCategory: z.ZodEnum<["COW", "BUFFALO", "MIXED"]>;
     ratePerLiter: z.ZodNumber;
     pricingMode: z.ZodDefault<z.ZodEnum<["FLAT_PER_LITER", "QUALITY_FORMULA"]>>;
     fatFactor: z.ZodDefault<z.ZodOptional<z.ZodNumber>>;
     snfFactor: z.ZodDefault<z.ZodOptional<z.ZodNumber>>;
     effectiveFrom: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
-    milkCategory: "COW" | "BUFFALO";
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
     ratePerLiter: number;
     pricingMode: "FLAT_PER_LITER" | "QUALITY_FORMULA";
     fatFactor: number;
@@ -2687,7 +2687,7 @@ export declare const DairySalesRateConfigSchema: z.ZodObject<{
     centerId?: string | null | undefined;
     effectiveFrom?: string | undefined;
 }, {
-    milkCategory: "COW" | "BUFFALO";
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
     ratePerLiter: number;
     centerId?: string | null | undefined;
     effectiveFrom?: string | undefined;
@@ -2939,73 +2939,577 @@ export declare const AdvanceRecoveryReverseSchema: z.ZodObject<{
     reversalReason: string;
     idempotencyKey?: string | undefined;
 }>;
-export declare const RetailMilkSaleCreateSchema: z.ZodObject<{
+export declare const RetailMilkSaleItemSchema: z.ZodObject<{
+    milkCategory: z.ZodEnum<["COW", "BUFFALO", "MIXED"]>;
+    quantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
+    fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    ratePerLiter: z.ZodOptional<z.ZodNumber>;
+    discountAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
+    discountAmount: number;
+    quantityLiters: number;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
+    clrDensity?: number | null | undefined;
+}, {
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
+    quantityLiters: number;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    discountAmount?: number | undefined;
+    notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
+    clrDensity?: number | null | undefined;
+}>;
+export declare const RetailMilkPaymentAllocationSchema: z.ZodObject<{
+    paymentMode: z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE"]>;
+    amount: z.ZodEffects<z.ZodNumber, number, number>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+    amount: number;
+    paymentReference?: string | null | undefined;
+}, {
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+    amount: number;
+    paymentReference?: string | null | undefined;
+}>;
+export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     idempotencyKey: z.ZodString;
     centerId: z.ZodOptional<z.ZodString>;
     customerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     buyerName: z.ZodOptional<z.ZodString>;
     buyerPhone: z.ZodNullable<z.ZodOptional<z.ZodString>>;
-    milkCategory: z.ZodEnum<["COW", "BUFFALO"]>;
-    quantityLiters: z.ZodNumber;
+    milkCategory: z.ZodOptional<z.ZodEnum<["COW", "BUFFALO", "MIXED"]>>;
+    quantityLiters: z.ZodOptional<z.ZodEffects<z.ZodNumber, number, number>>;
     fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     ratePerLiter: z.ZodOptional<z.ZodNumber>;
-    paymentMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "BANK_TRANSFER", "CREDIT_LEDGER"]>>;
+    items: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        milkCategory: z.ZodEnum<["COW", "BUFFALO", "MIXED"]>;
+        quantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
+        fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        ratePerLiter: z.ZodOptional<z.ZodNumber>;
+        discountAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+        notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    }, "strip", z.ZodTypeAny, {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        discountAmount: number;
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }, {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        discountAmount?: number | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }>, "many">>;
+    discountAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+    paymentMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE", "CREDIT_LEDGER", "MIXED"]>>;
+    paidAmount: z.ZodOptional<z.ZodEffects<z.ZodNumber, number, number>>;
+    paymentAllocations: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        paymentMode: z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE"]>;
+        amount: z.ZodEffects<z.ZodNumber, number, number>;
+        paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    }, "strip", z.ZodTypeAny, {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }, {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }>, "many">>;
     paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     businessDate: z.ZodOptional<z.ZodString>;
     shift: z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>;
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
-    milkCategory: "COW" | "BUFFALO";
     idempotencyKey: string;
-    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "CREDIT_LEDGER";
-    quantityLiters: number;
+    discountAmount: number;
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER";
     shift?: "MORNING" | "EVENING" | undefined;
     centerId?: string | undefined;
+    milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
     fatPercentage?: number | null | undefined;
     snfPercentage?: number | null | undefined;
     customerId?: string | null | undefined;
     businessDate?: string | undefined;
+    paidAmount?: number | undefined;
     paymentReference?: string | null | undefined;
+    items?: {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        discountAmount: number;
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }[] | undefined;
     notes?: string | null | undefined;
     ratePerLiter?: number | undefined;
+    quantityLiters?: number | undefined;
     clrDensity?: number | null | undefined;
     buyerName?: string | undefined;
     buyerPhone?: string | null | undefined;
+    paymentAllocations?: {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }[] | undefined;
 }, {
-    milkCategory: "COW" | "BUFFALO";
     idempotencyKey: string;
-    quantityLiters: number;
     shift?: "MORNING" | "EVENING" | undefined;
     centerId?: string | undefined;
+    milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
     fatPercentage?: number | null | undefined;
     snfPercentage?: number | null | undefined;
     customerId?: string | null | undefined;
     businessDate?: string | undefined;
-    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "CREDIT_LEDGER" | undefined;
+    discountAmount?: number | undefined;
+    paidAmount?: number | undefined;
+    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER" | undefined;
     paymentReference?: string | null | undefined;
+    items?: {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        discountAmount?: number | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }[] | undefined;
     notes?: string | null | undefined;
     ratePerLiter?: number | undefined;
+    quantityLiters?: number | undefined;
     clrDensity?: number | null | undefined;
     buyerName?: string | undefined;
     buyerPhone?: string | null | undefined;
+    paymentAllocations?: {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }[] | undefined;
+}>, {
+    idempotencyKey: string;
+    discountAmount: number;
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER";
+    shift?: "MORNING" | "EVENING" | undefined;
+    centerId?: string | undefined;
+    milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    customerId?: string | null | undefined;
+    businessDate?: string | undefined;
+    paidAmount?: number | undefined;
+    paymentReference?: string | null | undefined;
+    items?: {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        discountAmount: number;
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }[] | undefined;
+    notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
+    quantityLiters?: number | undefined;
+    clrDensity?: number | null | undefined;
+    buyerName?: string | undefined;
+    buyerPhone?: string | null | undefined;
+    paymentAllocations?: {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }[] | undefined;
+}, {
+    idempotencyKey: string;
+    shift?: "MORNING" | "EVENING" | undefined;
+    centerId?: string | undefined;
+    milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+    fatPercentage?: number | null | undefined;
+    snfPercentage?: number | null | undefined;
+    customerId?: string | null | undefined;
+    businessDate?: string | undefined;
+    discountAmount?: number | undefined;
+    paidAmount?: number | undefined;
+    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER" | undefined;
+    paymentReference?: string | null | undefined;
+    items?: {
+        milkCategory: "COW" | "BUFFALO" | "MIXED";
+        quantityLiters: number;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        discountAmount?: number | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        clrDensity?: number | null | undefined;
+    }[] | undefined;
+    notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
+    quantityLiters?: number | undefined;
+    clrDensity?: number | null | undefined;
+    buyerName?: string | undefined;
+    buyerPhone?: string | null | undefined;
+    paymentAllocations?: {
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+        amount: number;
+        paymentReference?: string | null | undefined;
+    }[] | undefined;
+}>;
+export declare const RetailMilkSalePaymentSchema: z.ZodObject<{
+    amount: z.ZodEffects<z.ZodNumber, number, number>;
+    paymentMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE"]>>;
+    paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    paymentDate: z.ZodOptional<z.ZodString>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    idempotencyKey: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    idempotencyKey: string;
+    paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+    amount: number;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    paymentDate?: string | undefined;
+}, {
+    idempotencyKey: string;
+    amount: number;
+    paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | undefined;
+    paymentReference?: string | null | undefined;
+    notes?: string | null | undefined;
+    paymentDate?: string | undefined;
 }>;
 export declare const RetailMilkSaleReturnSchema: z.ZodObject<{
-    returnQuantityLiters: z.ZodNumber;
+    returnQuantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
+    saleItemId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     reason: z.ZodString;
-    refundMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "BANK_TRANSFER", "LEDGER_CREDIT"]>>;
+    refundMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE", "LEDGER_CREDIT"]>>;
     idempotencyKey: z.ZodString;
 }, "strip", z.ZodTypeAny, {
     reason: string;
     idempotencyKey: string;
-    refundMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "LEDGER_CREDIT";
+    refundMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT";
     returnQuantityLiters: number;
+    saleItemId?: string | null | undefined;
 }, {
     reason: string;
     idempotencyKey: string;
     returnQuantityLiters: number;
-    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "LEDGER_CREDIT" | undefined;
+    saleItemId?: string | null | undefined;
+    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
+}>;
+export declare const RetailMilkSaleCancelSchema: z.ZodObject<{
+    reason: z.ZodString;
+    refundMode: z.ZodOptional<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE", "LEDGER_CREDIT"]>>;
+    idempotencyKey: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    idempotencyKey: string;
+    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
+}, {
+    reason: string;
+    idempotencyKey: string;
+    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
+}>;
+export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
+    reason: z.ZodString;
+    refundMode: z.ZodOptional<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE", "LEDGER_CREDIT"]>>;
+    idempotencyKey: z.ZodString;
+    replacementSale: z.ZodEffects<z.ZodObject<{
+        idempotencyKey: z.ZodString;
+        centerId: z.ZodOptional<z.ZodString>;
+        customerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        buyerName: z.ZodOptional<z.ZodString>;
+        buyerPhone: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        milkCategory: z.ZodOptional<z.ZodEnum<["COW", "BUFFALO", "MIXED"]>>;
+        quantityLiters: z.ZodOptional<z.ZodEffects<z.ZodNumber, number, number>>;
+        fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        ratePerLiter: z.ZodOptional<z.ZodNumber>;
+        items: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            milkCategory: z.ZodEnum<["COW", "BUFFALO", "MIXED"]>;
+            quantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
+            fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+            snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+            clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+            ratePerLiter: z.ZodOptional<z.ZodNumber>;
+            discountAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+            notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        }, "strip", z.ZodTypeAny, {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            discountAmount: number;
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }, {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            discountAmount?: number | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }>, "many">>;
+        discountAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+        paymentMode: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE", "CREDIT_LEDGER", "MIXED"]>>;
+        paidAmount: z.ZodOptional<z.ZodEffects<z.ZodNumber, number, number>>;
+        paymentAllocations: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            paymentMode: z.ZodEnum<["CASH", "ONLINE", "UPI", "BANK_TRANSFER", "CHEQUE"]>;
+            amount: z.ZodEffects<z.ZodNumber, number, number>;
+            paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        }, "strip", z.ZodTypeAny, {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }, {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }>, "many">>;
+        paymentReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        businessDate: z.ZodOptional<z.ZodString>;
+        shift: z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>;
+        notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    }, "strip", z.ZodTypeAny, {
+        idempotencyKey: string;
+        discountAmount: number;
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER";
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        paidAmount?: number | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            discountAmount: number;
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    }, {
+        idempotencyKey: string;
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        discountAmount?: number | undefined;
+        paidAmount?: number | undefined;
+        paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER" | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            discountAmount?: number | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    }>, {
+        idempotencyKey: string;
+        discountAmount: number;
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER";
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        paidAmount?: number | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            discountAmount: number;
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    }, {
+        idempotencyKey: string;
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        discountAmount?: number | undefined;
+        paidAmount?: number | undefined;
+        paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER" | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            discountAmount?: number | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    }>;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    idempotencyKey: string;
+    replacementSale: {
+        idempotencyKey: string;
+        discountAmount: number;
+        paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER";
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        paidAmount?: number | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            discountAmount: number;
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    };
+    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
+}, {
+    reason: string;
+    idempotencyKey: string;
+    replacementSale: {
+        idempotencyKey: string;
+        shift?: "MORNING" | "EVENING" | undefined;
+        centerId?: string | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
+        fatPercentage?: number | null | undefined;
+        snfPercentage?: number | null | undefined;
+        customerId?: string | null | undefined;
+        businessDate?: string | undefined;
+        discountAmount?: number | undefined;
+        paidAmount?: number | undefined;
+        paymentMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "MIXED" | "CREDIT_LEDGER" | undefined;
+        paymentReference?: string | null | undefined;
+        items?: {
+            milkCategory: "COW" | "BUFFALO" | "MIXED";
+            quantityLiters: number;
+            fatPercentage?: number | null | undefined;
+            snfPercentage?: number | null | undefined;
+            discountAmount?: number | undefined;
+            notes?: string | null | undefined;
+            ratePerLiter?: number | undefined;
+            clrDensity?: number | null | undefined;
+        }[] | undefined;
+        notes?: string | null | undefined;
+        ratePerLiter?: number | undefined;
+        quantityLiters?: number | undefined;
+        clrDensity?: number | null | undefined;
+        buyerName?: string | undefined;
+        buyerPhone?: string | null | undefined;
+        paymentAllocations?: {
+            paymentMode: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE";
+            amount: number;
+            paymentReference?: string | null | undefined;
+        }[] | undefined;
+    };
+    refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
 }>;
 export declare const BulkMilkBuyerSchema: z.ZodObject<{
     buyerCode: z.ZodOptional<z.ZodString>;
@@ -3018,6 +3522,9 @@ export declare const BulkMilkBuyerSchema: z.ZodObject<{
     gstNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     defaultCowRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     defaultBuffaloRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    defaultMixedRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    creditLimitAmount: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    paymentTermsDays: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
 }, "strip", z.ZodTypeAny, {
     name: string;
     buyerType: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL";
@@ -3029,6 +3536,9 @@ export declare const BulkMilkBuyerSchema: z.ZodObject<{
     buyerCode?: string | undefined;
     defaultCowRate?: number | null | undefined;
     defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
 }, {
     name: string;
     buyerType: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL";
@@ -3040,6 +3550,110 @@ export declare const BulkMilkBuyerSchema: z.ZodObject<{
     buyerCode?: string | undefined;
     defaultCowRate?: number | null | undefined;
     defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
+}>;
+export declare const BulkMilkBuyerUpdateSchema: z.ZodEffects<z.ZodObject<{
+    name: z.ZodOptional<z.ZodString>;
+    buyerType: z.ZodOptional<z.ZodEnum<["MILK_PLANT", "MILK_UNION", "BULK_BUYER", "INSTITUTIONAL"]>>;
+    contactPerson: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    phoneNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    email: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    address: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    gstNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    defaultCowRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    defaultBuffaloRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    defaultMixedRate: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    creditLimitAmount: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    paymentTermsDays: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+}, "strip", z.ZodTypeAny, {
+    address?: string | null | undefined;
+    name?: string | undefined;
+    contactPerson?: string | null | undefined;
+    phoneNumber?: string | null | undefined;
+    email?: string | null | undefined;
+    gstNumber?: string | null | undefined;
+    buyerType?: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL" | undefined;
+    defaultCowRate?: number | null | undefined;
+    defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
+}, {
+    address?: string | null | undefined;
+    name?: string | undefined;
+    contactPerson?: string | null | undefined;
+    phoneNumber?: string | null | undefined;
+    email?: string | null | undefined;
+    gstNumber?: string | null | undefined;
+    buyerType?: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL" | undefined;
+    defaultCowRate?: number | null | undefined;
+    defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
+}>, {
+    address?: string | null | undefined;
+    name?: string | undefined;
+    contactPerson?: string | null | undefined;
+    phoneNumber?: string | null | undefined;
+    email?: string | null | undefined;
+    gstNumber?: string | null | undefined;
+    buyerType?: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL" | undefined;
+    defaultCowRate?: number | null | undefined;
+    defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
+}, {
+    address?: string | null | undefined;
+    name?: string | undefined;
+    contactPerson?: string | null | undefined;
+    phoneNumber?: string | null | undefined;
+    email?: string | null | undefined;
+    gstNumber?: string | null | undefined;
+    buyerType?: "MILK_PLANT" | "MILK_UNION" | "BULK_BUYER" | "INSTITUTIONAL" | undefined;
+    defaultCowRate?: number | null | undefined;
+    defaultBuffaloRate?: number | null | undefined;
+    defaultMixedRate?: number | null | undefined;
+    creditLimitAmount?: number | null | undefined;
+    paymentTermsDays?: number | null | undefined;
+}>;
+export declare const BulkBuyerDeactivateSchema: z.ZodObject<{
+    isActive: z.ZodDefault<z.ZodBoolean>;
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    isActive: boolean;
+}, {
+    reason: string;
+    isActive?: boolean | undefined;
+}>;
+export declare const BulkBuyerRateAgreementSchema: z.ZodObject<{
+    milkCategory: z.ZodEnum<["COW", "BUFFALO", "MIXED"]>;
+    agreedRatePerLiter: z.ZodNumber;
+    effectiveFrom: z.ZodString;
+    effectiveTo: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    agreementReference: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    isActive: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
+    effectiveFrom: string;
+    isActive: boolean;
+    agreedRatePerLiter: number;
+    notes?: string | null | undefined;
+    effectiveTo?: string | null | undefined;
+    agreementReference?: string | null | undefined;
+}, {
+    milkCategory: "COW" | "BUFFALO" | "MIXED";
+    effectiveFrom: string;
+    agreedRatePerLiter: number;
+    notes?: string | null | undefined;
+    effectiveTo?: string | null | undefined;
+    isActive?: boolean | undefined;
+    agreementReference?: string | null | undefined;
 }>;
 export declare const BulkDispatchCreateSchema: z.ZodObject<{
     idempotencyKey: z.ZodString;
@@ -3049,11 +3663,14 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     dispatchTime: z.ZodOptional<z.ZodString>;
     shift: z.ZodNullable<z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>>;
     milkCategory: z.ZodDefault<z.ZodEnum<["COW", "BUFFALO", "MIXED"]>>;
-    dispatchedQuantityLiters: z.ZodNumber;
+    dispatchedQuantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
     fatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     snfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     clrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
-    ratePerLiter: z.ZodNumber;
+    ratePerLiter: z.ZodOptional<z.ZodNumber>;
+    dispatchRateMode: z.ZodOptional<z.ZodEnum<["BUYER_AGREEMENT", "BUYER_DEFAULT", "MANUAL"]>>;
+    agreementId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    status: z.ZodOptional<z.ZodEnum<["DRAFT", "DISPATCHED"]>>;
     tankerNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     driverName: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     driverPhone: z.ZodNullable<z.ZodOptional<z.ZodString>>;
@@ -3062,64 +3679,76 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
 }, "strip", z.ZodTypeAny, {
     milkCategory: "COW" | "BUFFALO" | "MIXED";
     idempotencyKey: string;
-    ratePerLiter: number;
     buyerId: string;
     dispatchedQuantityLiters: number;
     shift?: "MORNING" | "EVENING" | null | undefined;
+    status?: "DRAFT" | "DISPATCHED" | undefined;
     centerId?: string | undefined;
     fatPercentage?: number | null | undefined;
     snfPercentage?: number | null | undefined;
     notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
     clrDensity?: number | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
+    dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;
+    agreementId?: string | null | undefined;
     tankerNumber?: string | null | undefined;
     driverName?: string | null | undefined;
     driverPhone?: string | null | undefined;
     sealNumber?: string | null | undefined;
 }, {
     idempotencyKey: string;
-    ratePerLiter: number;
     buyerId: string;
     dispatchedQuantityLiters: number;
     shift?: "MORNING" | "EVENING" | null | undefined;
+    status?: "DRAFT" | "DISPATCHED" | undefined;
     centerId?: string | undefined;
     milkCategory?: "COW" | "BUFFALO" | "MIXED" | undefined;
     fatPercentage?: number | null | undefined;
     snfPercentage?: number | null | undefined;
     notes?: string | null | undefined;
+    ratePerLiter?: number | undefined;
     clrDensity?: number | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
+    dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;
+    agreementId?: string | null | undefined;
     tankerNumber?: string | null | undefined;
     driverName?: string | null | undefined;
     driverPhone?: string | null | undefined;
     sealNumber?: string | null | undefined;
 }>;
 export declare const BulkDispatchReceiveSchema: z.ZodObject<{
-    acceptedQuantityLiters: z.ZodNumber;
-    rejectedQuantityLiters: z.ZodDefault<z.ZodNumber>;
-    deductionAdjustmentAmount: z.ZodDefault<z.ZodNumber>;
+    acceptedQuantityLiters: z.ZodEffects<z.ZodNumber, number, number>;
+    rejectedQuantityLiters: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
+    shortageLiters: z.ZodOptional<z.ZodEffects<z.ZodNumber, number, number>>;
+    deductionAdjustmentAmount: z.ZodDefault<z.ZodEffects<z.ZodNumber, number, number>>;
     acceptedFatPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     acceptedSnfPercentage: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    acceptedClrDensity: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     rejectionNotes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     acceptedQuantityLiters: number;
     rejectedQuantityLiters: number;
     deductionAdjustmentAmount: number;
+    shortageLiters?: number | undefined;
     acceptedFatPercentage?: number | null | undefined;
     acceptedSnfPercentage?: number | null | undefined;
+    acceptedClrDensity?: number | null | undefined;
     rejectionNotes?: string | null | undefined;
 }, {
     acceptedQuantityLiters: number;
     rejectedQuantityLiters?: number | undefined;
+    shortageLiters?: number | undefined;
     deductionAdjustmentAmount?: number | undefined;
     acceptedFatPercentage?: number | null | undefined;
     acceptedSnfPercentage?: number | null | undefined;
+    acceptedClrDensity?: number | null | undefined;
     rejectionNotes?: string | null | undefined;
 }>;
 export declare const BulkDispatchSettlementSchema: z.ZodObject<{
-    amount: z.ZodNumber;
+    amount: z.ZodEffects<z.ZodNumber, number, number>;
     paymentChannel: z.ZodDefault<z.ZodEnum<["CASH", "ONLINE", "BANK_TRANSFER", "CHEQUE", "UPI"]>>;
     paymentReference: z.ZodString;
     settlementDate: z.ZodOptional<z.ZodString>;
@@ -3140,36 +3769,243 @@ export declare const BulkDispatchSettlementSchema: z.ZodObject<{
     paymentChannel?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | undefined;
     settlementDate?: string | undefined;
 }>;
-export declare const BonusSchemeCreateSchema: z.ZodObject<{
+export declare const BulkDispatchCancelSchema: z.ZodObject<{
+    reason: z.ZodString;
+    idempotencyKey: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    idempotencyKey?: string | undefined;
+}, {
+    reason: string;
+    idempotencyKey?: string | undefined;
+}>;
+export declare const BulkDispatchSettlementReverseSchema: z.ZodObject<{
+    reason: z.ZodString;
+    idempotencyKey: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    idempotencyKey: string;
+}, {
+    reason: string;
+    idempotencyKey: string;
+}>;
+export declare const BonusPeriodCreateSchema: z.ZodEffects<z.ZodObject<{
+    periodCode: z.ZodOptional<z.ZodString>;
+    name: z.ZodString;
+    periodType: z.ZodDefault<z.ZodEnum<["ANNUAL", "HALF_YEARLY", "QUARTERLY", "CUSTOM"]>>;
+    financialYear: z.ZodString;
+    startDate: z.ZodString;
+    endDate: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    periodType: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM";
+    financialYear: string;
+    periodCode?: string | undefined;
+}, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    financialYear: string;
+    periodCode?: string | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+}>, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    periodType: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM";
+    financialYear: string;
+    periodCode?: string | undefined;
+}, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    financialYear: string;
+    periodCode?: string | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+}>;
+export declare const BonusPeriodCloseSchema: z.ZodObject<{
+    closureNotes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    idempotencyKey: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    idempotencyKey?: string | undefined;
+    closureNotes?: string | null | undefined;
+}, {
+    idempotencyKey?: string | undefined;
+    closureNotes?: string | null | undefined;
+}>;
+export declare const BonusPeriodReopenSchema: z.ZodObject<{
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+}, {
+    reason: string;
+}>;
+export declare const BonusEligibilityRuleSchema: z.ZodObject<{
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    milkCategory: z.ZodDefault<z.ZodEnum<["ALL", "COW", "BUFFALO"]>>;
+    minCollectionLiters: z.ZodDefault<z.ZodNumber>;
+    minActiveDays: z.ZodDefault<z.ZodNumber>;
+    minCollectionCount: z.ZodDefault<z.ZodNumber>;
+    minAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    minAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    fixedAmount: z.ZodDefault<z.ZodNumber>;
+    ratePerLiter: z.ZodDefault<z.ZodNumber>;
+    qualityBonusPerLiter: z.ZodDefault<z.ZodNumber>;
+    bonusPercentage: z.ZodDefault<z.ZodNumber>;
+    isActive: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    milkCategory: "COW" | "BUFFALO" | "ALL";
+    ratePerLiter: number;
+    isActive: boolean;
+    minCollectionLiters: number;
+    minActiveDays: number;
+    minCollectionCount: number;
+    fixedAmount: number;
+    qualityBonusPerLiter: number;
+    bonusPercentage: number;
+    centerId?: string | null | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+}, {
+    centerId?: string | null | undefined;
+    milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+    ratePerLiter?: number | undefined;
+    isActive?: boolean | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    fixedAmount?: number | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+}>;
+export declare const BonusSchemeCreateSchema: z.ZodEffects<z.ZodObject<{
+    periodId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     name: z.ZodString;
+    schemeType: z.ZodDefault<z.ZodEnum<["ANNUAL_BONUS", "INCENTIVE", "FESTIVAL_BONUS", "QUALITY_INCENTIVE"]>>;
+    periodType: z.ZodDefault<z.ZodEnum<["ANNUAL", "HALF_YEARLY", "QUARTERLY", "CUSTOM"]>>;
+    description: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     financialYear: z.ZodString;
     startDate: z.ZodString;
     endDate: z.ZodString;
     milkCategoryFilter: z.ZodDefault<z.ZodEnum<["ALL", "COW", "BUFFALO"]>>;
     calculationModel: z.ZodEnum<["FIXED_AMOUNT", "PER_LITER", "QUALITY_BASED", "HYBRID"]>;
+    ledgerTransactionType: z.ZodDefault<z.ZodEnum<["CUSTOMER_INCENTIVE_CREDIT", "ANNUAL_BONUS_CREDIT"]>>;
     fixedAmountPerFarmer: z.ZodDefault<z.ZodNumber>;
     ratePerLiter: z.ZodDefault<z.ZodNumber>;
     minAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     minAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     qualityBonusPerLiter: z.ZodDefault<z.ZodNumber>;
+    bonusPercentage: z.ZodDefault<z.ZodNumber>;
+    maxBonusPerFarmer: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     minCollectionLiters: z.ZodDefault<z.ZodNumber>;
     minActiveDays: z.ZodDefault<z.ZodNumber>;
+    minCollectionCount: z.ZodDefault<z.ZodNumber>;
+    qualityGateMode: z.ZodOptional<z.ZodEnum<["COMPONENT_ONLY", "FULL_SCHEME_GATE"]>>;
+    missingMeasurementPolicy: z.ZodDefault<z.ZodEnum<["REJECT_IF_REQUIRED", "REQUIRE_ALL_MEASUREMENTS"]>>;
+    cowRatePerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloRatePerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowQualityBonusPerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloQualityBonusPerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowMinAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloMinAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowMinAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloMinAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    eligibilityRules: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        milkCategory: z.ZodDefault<z.ZodEnum<["ALL", "COW", "BUFFALO"]>>;
+        minCollectionLiters: z.ZodDefault<z.ZodNumber>;
+        minActiveDays: z.ZodDefault<z.ZodNumber>;
+        minCollectionCount: z.ZodDefault<z.ZodNumber>;
+        minAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        minAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        fixedAmount: z.ZodDefault<z.ZodNumber>;
+        ratePerLiter: z.ZodDefault<z.ZodNumber>;
+        qualityBonusPerLiter: z.ZodDefault<z.ZodNumber>;
+        bonusPercentage: z.ZodDefault<z.ZodNumber>;
+        isActive: z.ZodDefault<z.ZodBoolean>;
+    }, "strip", z.ZodTypeAny, {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }, {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }>, "many">>;
+    autoCalculate: z.ZodDefault<z.ZodBoolean>;
+    idempotencyKey: z.ZodOptional<z.ZodString>;
 }, "strip", z.ZodTypeAny, {
     name: string;
     startDate: string;
     endDate: string;
     ratePerLiter: number;
+    periodType: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM";
     financialYear: string;
-    milkCategoryFilter: "COW" | "BUFFALO" | "ALL";
-    calculationModel: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID";
-    fixedAmountPerFarmer: number;
-    qualityBonusPerLiter: number;
     minCollectionLiters: number;
     minActiveDays: number;
+    minCollectionCount: number;
+    qualityBonusPerLiter: number;
+    bonusPercentage: number;
+    schemeType: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE";
+    milkCategoryFilter: "COW" | "BUFFALO" | "ALL";
+    calculationModel: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID";
+    ledgerTransactionType: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT";
+    fixedAmountPerFarmer: number;
+    missingMeasurementPolicy: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS";
+    autoCalculate: boolean;
     centerId?: string | null | undefined;
+    idempotencyKey?: string | undefined;
+    description?: string | null | undefined;
     minAvgFat?: number | null | undefined;
     minAvgSnf?: number | null | undefined;
+    periodId?: string | null | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }[] | undefined;
 }, {
     name: string;
     startDate: string;
@@ -3177,35 +4013,763 @@ export declare const BonusSchemeCreateSchema: z.ZodObject<{
     financialYear: string;
     calculationModel: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID";
     centerId?: string | null | undefined;
+    idempotencyKey?: string | undefined;
+    description?: string | null | undefined;
     ratePerLiter?: number | undefined;
-    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
-    fixedAmountPerFarmer?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
     minAvgFat?: number | null | undefined;
     minAvgSnf?: number | null | undefined;
     qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }[] | undefined;
+    autoCalculate?: boolean | undefined;
+}>, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    ratePerLiter: number;
+    periodType: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM";
+    financialYear: string;
+    minCollectionLiters: number;
+    minActiveDays: number;
+    minCollectionCount: number;
+    qualityBonusPerLiter: number;
+    bonusPercentage: number;
+    schemeType: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE";
+    milkCategoryFilter: "COW" | "BUFFALO" | "ALL";
+    calculationModel: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID";
+    ledgerTransactionType: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT";
+    fixedAmountPerFarmer: number;
+    missingMeasurementPolicy: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS";
+    autoCalculate: boolean;
+    centerId?: string | null | undefined;
+    idempotencyKey?: string | undefined;
+    description?: string | null | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    periodId?: string | null | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }[] | undefined;
+}, {
+    name: string;
+    startDate: string;
+    endDate: string;
+    financialYear: string;
+    calculationModel: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID";
+    centerId?: string | null | undefined;
+    idempotencyKey?: string | undefined;
+    description?: string | null | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
     minCollectionLiters?: number | undefined;
     minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }[] | undefined;
+    autoCalculate?: boolean | undefined;
 }>;
+export declare const BonusSchemeUpdateSchema: z.ZodEffects<z.ZodEffects<z.ZodObject<{
+    periodId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    name: z.ZodOptional<z.ZodString>;
+    schemeType: z.ZodOptional<z.ZodEnum<["ANNUAL_BONUS", "INCENTIVE", "FESTIVAL_BONUS", "QUALITY_INCENTIVE"]>>;
+    periodType: z.ZodOptional<z.ZodEnum<["ANNUAL", "HALF_YEARLY", "QUARTERLY", "CUSTOM"]>>;
+    description: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    financialYear: z.ZodOptional<z.ZodString>;
+    startDate: z.ZodOptional<z.ZodString>;
+    endDate: z.ZodOptional<z.ZodString>;
+    milkCategoryFilter: z.ZodOptional<z.ZodEnum<["ALL", "COW", "BUFFALO"]>>;
+    calculationModel: z.ZodOptional<z.ZodEnum<["FIXED_AMOUNT", "PER_LITER", "QUALITY_BASED", "HYBRID"]>>;
+    ledgerTransactionType: z.ZodOptional<z.ZodEnum<["CUSTOMER_INCENTIVE_CREDIT", "ANNUAL_BONUS_CREDIT"]>>;
+    fixedAmountPerFarmer: z.ZodOptional<z.ZodNumber>;
+    ratePerLiter: z.ZodOptional<z.ZodNumber>;
+    minAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    minAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    qualityBonusPerLiter: z.ZodOptional<z.ZodNumber>;
+    bonusPercentage: z.ZodOptional<z.ZodNumber>;
+    maxBonusPerFarmer: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    minCollectionLiters: z.ZodOptional<z.ZodNumber>;
+    minActiveDays: z.ZodOptional<z.ZodNumber>;
+    minCollectionCount: z.ZodOptional<z.ZodNumber>;
+    qualityGateMode: z.ZodOptional<z.ZodEnum<["COMPONENT_ONLY", "FULL_SCHEME_GATE"]>>;
+    missingMeasurementPolicy: z.ZodOptional<z.ZodEnum<["REJECT_IF_REQUIRED", "REQUIRE_ALL_MEASUREMENTS"]>>;
+    cowRatePerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloRatePerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowQualityBonusPerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloQualityBonusPerLiter: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowMinAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloMinAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    cowMinAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    buffaloMinAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+    eligibilityRules: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        milkCategory: z.ZodDefault<z.ZodEnum<["ALL", "COW", "BUFFALO"]>>;
+        minCollectionLiters: z.ZodDefault<z.ZodNumber>;
+        minActiveDays: z.ZodDefault<z.ZodNumber>;
+        minCollectionCount: z.ZodDefault<z.ZodNumber>;
+        minAvgFat: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        minAvgSnf: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
+        fixedAmount: z.ZodDefault<z.ZodNumber>;
+        ratePerLiter: z.ZodDefault<z.ZodNumber>;
+        qualityBonusPerLiter: z.ZodDefault<z.ZodNumber>;
+        bonusPercentage: z.ZodDefault<z.ZodNumber>;
+        isActive: z.ZodDefault<z.ZodBoolean>;
+    }, "strip", z.ZodTypeAny, {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }, {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }>, "many">>;
+    recalculate: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    recalculate: boolean;
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }[] | undefined;
+}, {
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }[] | undefined;
+    recalculate?: boolean | undefined;
+}>, {
+    recalculate: boolean;
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }[] | undefined;
+}, {
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }[] | undefined;
+    recalculate?: boolean | undefined;
+}>, {
+    recalculate: boolean;
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        milkCategory: "COW" | "BUFFALO" | "ALL";
+        ratePerLiter: number;
+        isActive: boolean;
+        minCollectionLiters: number;
+        minActiveDays: number;
+        minCollectionCount: number;
+        fixedAmount: number;
+        qualityBonusPerLiter: number;
+        bonusPercentage: number;
+        centerId?: string | null | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+    }[] | undefined;
+}, {
+    centerId?: string | null | undefined;
+    name?: string | undefined;
+    description?: string | null | undefined;
+    startDate?: string | undefined;
+    endDate?: string | undefined;
+    ratePerLiter?: number | undefined;
+    periodType?: "ANNUAL" | "HALF_YEARLY" | "QUARTERLY" | "CUSTOM" | undefined;
+    financialYear?: string | undefined;
+    minCollectionLiters?: number | undefined;
+    minActiveDays?: number | undefined;
+    minCollectionCount?: number | undefined;
+    minAvgFat?: number | null | undefined;
+    minAvgSnf?: number | null | undefined;
+    qualityBonusPerLiter?: number | undefined;
+    bonusPercentage?: number | undefined;
+    periodId?: string | null | undefined;
+    schemeType?: "ANNUAL_BONUS" | "INCENTIVE" | "FESTIVAL_BONUS" | "QUALITY_INCENTIVE" | undefined;
+    milkCategoryFilter?: "COW" | "BUFFALO" | "ALL" | undefined;
+    calculationModel?: "PER_LITER" | "FIXED_AMOUNT" | "QUALITY_BASED" | "HYBRID" | undefined;
+    ledgerTransactionType?: "CUSTOMER_INCENTIVE_CREDIT" | "ANNUAL_BONUS_CREDIT" | undefined;
+    fixedAmountPerFarmer?: number | undefined;
+    maxBonusPerFarmer?: number | null | undefined;
+    qualityGateMode?: "COMPONENT_ONLY" | "FULL_SCHEME_GATE" | undefined;
+    missingMeasurementPolicy?: "REJECT_IF_REQUIRED" | "REQUIRE_ALL_MEASUREMENTS" | undefined;
+    cowRatePerLiter?: number | null | undefined;
+    buffaloRatePerLiter?: number | null | undefined;
+    cowQualityBonusPerLiter?: number | null | undefined;
+    buffaloQualityBonusPerLiter?: number | null | undefined;
+    cowMinAvgFat?: number | null | undefined;
+    buffaloMinAvgFat?: number | null | undefined;
+    cowMinAvgSnf?: number | null | undefined;
+    buffaloMinAvgSnf?: number | null | undefined;
+    eligibilityRules?: {
+        centerId?: string | null | undefined;
+        milkCategory?: "COW" | "BUFFALO" | "ALL" | undefined;
+        ratePerLiter?: number | undefined;
+        isActive?: boolean | undefined;
+        minCollectionLiters?: number | undefined;
+        minActiveDays?: number | undefined;
+        minCollectionCount?: number | undefined;
+        minAvgFat?: number | null | undefined;
+        minAvgSnf?: number | null | undefined;
+        fixedAmount?: number | undefined;
+        qualityBonusPerLiter?: number | undefined;
+        bonusPercentage?: number | undefined;
+    }[] | undefined;
+    recalculate?: boolean | undefined;
+}>;
+export declare const BonusAllocationAdjustSchema: z.ZodObject<{
+    adjustedAmount: z.ZodNumber;
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    adjustedAmount: number;
+}, {
+    reason: string;
+    adjustedAmount: number;
+}>;
+export declare const BonusReviewSchema: z.ZodObject<{
+    reviewNotes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    reviewNotes?: string | null | undefined;
+}, {
+    reviewNotes?: string | null | undefined;
+}>;
+export declare const BonusApproveSchema: z.ZodObject<{
+    approvalNotes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    makerCheckerOverrideReason: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    approvalNotes?: string | null | undefined;
+    makerCheckerOverrideReason?: string | null | undefined;
+}, {
+    approvalNotes?: string | null | undefined;
+    makerCheckerOverrideReason?: string | null | undefined;
+}>;
+export declare const BonusRejectSchema: z.ZodObject<{
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+}, {
+    reason: string;
+}>;
+export declare const BonusCancelSchema: z.ZodObject<{
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+}, {
+    reason: string;
+}>;
+export declare const BonusPostSchema: z.ZodObject<{
+    idempotencyKey: z.ZodOptional<z.ZodString>;
+    retryFailedOnly: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    retryFailedOnly: boolean;
+    idempotencyKey?: string | undefined;
+}, {
+    idempotencyKey?: string | undefined;
+    retryFailedOnly?: boolean | undefined;
+}>;
+export declare const BonusReverseSchema: z.ZodObject<{
+    reason: z.ZodString;
+    idempotencyKey: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    idempotencyKey?: string | undefined;
+}, {
+    reason: string;
+    idempotencyKey?: string | undefined;
+}>;
+export declare const SupportCategoryEnum: z.ZodEnum<["COLLECTION_HARDWARE", "BILLING_PAYMENTS", "ADVANCES_LEDGER", "FEED_INVENTORY", "ACCOUNT_ACCESS", "SYNC_OFFLINE", "QUALITY_TESTING", "BONUS_INCENTIVES", "MOBILE_APP", "GENERAL"]>;
+export declare const SupportPriorityEnum: z.ZodEnum<["LOW", "MEDIUM", "HIGH", "CRITICAL"]>;
+export declare const SupportStatusEnum: z.ZodEnum<["OPEN", "ASSIGNED", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "AWAITING_CUSTOMER", "ESCALATED", "RESOLVED", "REJECTED", "CLOSED"]>;
 export declare const SupportTicketCreateSchema: z.ZodObject<{
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
-    category: z.ZodEnum<["COLLECTION_HARDWARE", "BILLING_PAYMENTS", "ADVANCES_LEDGER", "FEED_INVENTORY", "ACCOUNT_ACCESS", "SYNC_OFFLINE", "GENERAL"]>;
+    category: z.ZodEnum<["COLLECTION_HARDWARE", "BILLING_PAYMENTS", "ADVANCES_LEDGER", "FEED_INVENTORY", "ACCOUNT_ACCESS", "SYNC_OFFLINE", "QUALITY_TESTING", "BONUS_INCENTIVES", "MOBILE_APP", "GENERAL"]>;
+    subcategory: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     priority: z.ZodDefault<z.ZodEnum<["LOW", "MEDIUM", "HIGH", "CRITICAL"]>>;
     subject: z.ZodString;
     description: z.ZodString;
     attachmentNames: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString, "many">>>;
 }, "strip", z.ZodTypeAny, {
     description: string;
-    category: "GENERAL" | "COLLECTION_HARDWARE" | "BILLING_PAYMENTS" | "ADVANCES_LEDGER" | "FEED_INVENTORY" | "ACCOUNT_ACCESS" | "SYNC_OFFLINE";
+    category: "GENERAL" | "COLLECTION_HARDWARE" | "BILLING_PAYMENTS" | "ADVANCES_LEDGER" | "FEED_INVENTORY" | "ACCOUNT_ACCESS" | "SYNC_OFFLINE" | "QUALITY_TESTING" | "BONUS_INCENTIVES" | "MOBILE_APP";
     priority: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
     subject: string;
     attachmentNames: string[];
     centerId?: string | null | undefined;
+    subcategory?: string | null | undefined;
 }, {
     description: string;
-    category: "GENERAL" | "COLLECTION_HARDWARE" | "BILLING_PAYMENTS" | "ADVANCES_LEDGER" | "FEED_INVENTORY" | "ACCOUNT_ACCESS" | "SYNC_OFFLINE";
+    category: "GENERAL" | "COLLECTION_HARDWARE" | "BILLING_PAYMENTS" | "ADVANCES_LEDGER" | "FEED_INVENTORY" | "ACCOUNT_ACCESS" | "SYNC_OFFLINE" | "QUALITY_TESTING" | "BONUS_INCENTIVES" | "MOBILE_APP";
     subject: string;
     centerId?: string | null | undefined;
+    subcategory?: string | null | undefined;
     priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | undefined;
     attachmentNames?: string[] | undefined;
+}>;
+export declare const SupportTicketReplySchema: z.ZodObject<{
+    message: z.ZodString;
+    isInternalNote: z.ZodOptional<z.ZodBoolean>;
+    isInternal: z.ZodOptional<z.ZodBoolean>;
+    visibilityScope: z.ZodOptional<z.ZodEnum<["PUBLIC", "INTERNAL_DAIRY", "PLATFORM_SHARED"]>>;
+    attachmentNames: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString, "many">>>;
+}, "strip", z.ZodTypeAny, {
+    message: string;
+    attachmentNames: string[];
+    isInternalNote?: boolean | undefined;
+    isInternal?: boolean | undefined;
+    visibilityScope?: "PUBLIC" | "INTERNAL_DAIRY" | "PLATFORM_SHARED" | undefined;
+}, {
+    message: string;
+    attachmentNames?: string[] | undefined;
+    isInternalNote?: boolean | undefined;
+    isInternal?: boolean | undefined;
+    visibilityScope?: "PUBLIC" | "INTERNAL_DAIRY" | "PLATFORM_SHARED" | undefined;
+}>;
+export declare const SupportTicketWorkflowSchema: z.ZodObject<{
+    status: z.ZodOptional<z.ZodEnum<["OPEN", "ASSIGNED", "IN_PROGRESS", "WAITING_FOR_CUSTOMER", "AWAITING_CUSTOMER", "ESCALATED", "RESOLVED", "REJECTED", "CLOSED"]>>;
+    priority: z.ZodOptional<z.ZodEnum<["LOW", "MEDIUM", "HIGH", "CRITICAL"]>>;
+    assignedToUserId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    assignedToName: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    escalate: z.ZodOptional<z.ZodBoolean>;
+    escalationTarget: z.ZodOptional<z.ZodEnum<["NONE", "INTERNAL", "PLATFORM"]>>;
+    escalationReason: z.ZodOptional<z.ZodString>;
+    resolutionSummary: z.ZodOptional<z.ZodString>;
+    reason: z.ZodOptional<z.ZodString>;
+    duplicateOfTicketId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+}, "strip", z.ZodTypeAny, {
+    status?: "REJECTED" | "OPEN" | "ASSIGNED" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "AWAITING_CUSTOMER" | "ESCALATED" | "RESOLVED" | "CLOSED" | undefined;
+    reason?: string | undefined;
+    priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | undefined;
+    assignedToUserId?: string | null | undefined;
+    assignedToName?: string | null | undefined;
+    escalate?: boolean | undefined;
+    escalationTarget?: "NONE" | "INTERNAL" | "PLATFORM" | undefined;
+    escalationReason?: string | undefined;
+    resolutionSummary?: string | undefined;
+    duplicateOfTicketId?: string | null | undefined;
+}, {
+    status?: "REJECTED" | "OPEN" | "ASSIGNED" | "IN_PROGRESS" | "WAITING_FOR_CUSTOMER" | "AWAITING_CUSTOMER" | "ESCALATED" | "RESOLVED" | "CLOSED" | undefined;
+    reason?: string | undefined;
+    priority?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | undefined;
+    assignedToUserId?: string | null | undefined;
+    assignedToName?: string | null | undefined;
+    escalate?: boolean | undefined;
+    escalationTarget?: "NONE" | "INTERNAL" | "PLATFORM" | undefined;
+    escalationReason?: string | undefined;
+    resolutionSummary?: string | undefined;
+    duplicateOfTicketId?: string | null | undefined;
+}>;
+export declare const SupportTicketReopenSchema: z.ZodObject<{
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+}, {
+    reason: string;
+}>;
+export declare const SupportTicketCloseSchema: z.ZodObject<{
+    reason: z.ZodOptional<z.ZodString>;
+}, "strip", z.ZodTypeAny, {
+    reason?: string | undefined;
+}, {
+    reason?: string | undefined;
+}>;
+export declare const SupportTicketAttachmentUploadSchema: z.ZodObject<{
+    commentId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    filename: z.ZodString;
+    mimeType: z.ZodString;
+    contentBase64: z.ZodString;
+    isInternalOnly: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    filename: string;
+    mimeType: string;
+    contentBase64: string;
+    isInternalOnly: boolean;
+    commentId?: string | null | undefined;
+}, {
+    filename: string;
+    mimeType: string;
+    contentBase64: string;
+    commentId?: string | null | undefined;
+    isInternalOnly?: boolean | undefined;
+}>;
+export declare const SupportSlaUpdateSchema: z.ZodObject<{
+    priority: z.ZodEnum<["LOW", "MEDIUM", "HIGH", "CRITICAL"]>;
+    firstResponseMinutes: z.ZodNumber;
+    resolutionMinutes: z.ZodNumber;
+    escalationMinutes: z.ZodNumber;
+    autoEscalateEnabled: z.ZodOptional<z.ZodBoolean>;
+    warningThresholdPercent: z.ZodOptional<z.ZodNumber>;
+    pauseOnWaitingCustomer: z.ZodOptional<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    priority: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+    firstResponseMinutes: number;
+    resolutionMinutes: number;
+    escalationMinutes: number;
+    autoEscalateEnabled?: boolean | undefined;
+    warningThresholdPercent?: number | undefined;
+    pauseOnWaitingCustomer?: boolean | undefined;
+}, {
+    priority: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+    firstResponseMinutes: number;
+    resolutionMinutes: number;
+    escalationMinutes: number;
+    autoEscalateEnabled?: boolean | undefined;
+    warningThresholdPercent?: number | undefined;
+    pauseOnWaitingCustomer?: boolean | undefined;
+}>;
+export declare const SupportKbCreateSchema: z.ZodObject<{
+    category: z.ZodDefault<z.ZodString>;
+    subcategory: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    title: z.ZodString;
+    titleMr: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    body: z.ZodString;
+    bodyMr: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    tags: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString, "many">>>;
+}, "strip", z.ZodTypeAny, {
+    category: string;
+    title: string;
+    body: string;
+    tags: string[];
+    subcategory?: string | null | undefined;
+    titleMr?: string | null | undefined;
+    bodyMr?: string | null | undefined;
+}, {
+    title: string;
+    body: string;
+    category?: string | undefined;
+    subcategory?: string | null | undefined;
+    titleMr?: string | null | undefined;
+    bodyMr?: string | null | undefined;
+    tags?: string[] | undefined;
+}>;
+export declare const PlatformSupportReplySchema: z.ZodObject<{
+    message: z.ZodString;
+    shareWithDairyOnly: z.ZodDefault<z.ZodBoolean>;
+    requestAdditionalInfo: z.ZodDefault<z.ZodBoolean>;
+}, "strip", z.ZodTypeAny, {
+    message: string;
+    shareWithDairyOnly: boolean;
+    requestAdditionalInfo: boolean;
+}, {
+    message: string;
+    shareWithDairyOnly?: boolean | undefined;
+    requestAdditionalInfo?: boolean | undefined;
+}>;
+export declare const PlatformSupportEscalateSchema: z.ZodObject<{
+    platformTeam: z.ZodEnum<["L1_SUPPORT", "L2_HARDWARE", "L2_BILLING_SYNC", "L3_ENGINEERING"]>;
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+    platformTeam: "L1_SUPPORT" | "L2_HARDWARE" | "L2_BILLING_SYNC" | "L3_ENGINEERING";
+}, {
+    reason: string;
+    platformTeam: "L1_SUPPORT" | "L2_HARDWARE" | "L2_BILLING_SYNC" | "L3_ENGINEERING";
+}>;
+export declare const PlatformSupportResolveSchema: z.ZodObject<{
+    resolutionNote: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    resolutionNote: string;
+}, {
+    resolutionNote: string;
 }>;
 //# sourceMappingURL=index.d.ts.map

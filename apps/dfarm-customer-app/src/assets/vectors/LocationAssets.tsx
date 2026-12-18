@@ -17,7 +17,7 @@ export const LocationPinIcon: React.FC<VectorIconProps> = ({
         </LinearGradient>
       </Defs>
       {/* Soft Ground Shadow */}
-      <Circle cx="14" cy="24" r="5" fill="rgba(245, 138, 56, 0.25)" />
+      <Circle cx="14" cy="24" r="5" fill="rgba(23, 63, 51, 0.18)" />
       {/* Tactile Pin Body */}
       <Path
         d="M14 2 C8.48 2 4 6.48 4 12 C4 18.5 13 24.5 14 25 C15 24.5 24 18.5 24 12 C24 6.48 19.52 2 14 2 Z"
@@ -57,16 +57,16 @@ export const DairyCenterIcon: React.FC<VectorIconProps> = ({
 }) => {
   return (
     <Svg width={size} height={size} viewBox="0 0 40 40" fill="none" {...props}>
-      <Circle cx="20" cy="20" r="19" fill="#FFF9F5" stroke={DFARM_COLORS.border} strokeWidth="1.5" />
+      <Circle cx="20" cy="20" r="19" fill={DFARM_COLORS.sageSoft} stroke={DFARM_COLORS.line} strokeWidth="1.5" />
       {/* Silo Milk Tank */}
-      <Path d="M10 18 C10 14, 16 14, 16 18 V28 H10 V18 Z" fill="#FFE9DC" stroke={color} strokeWidth="1.2" />
+      <Path d="M10 18 C10 14, 16 14, 16 18 V28 H10 V18 Z" fill={DFARM_COLORS.sage} stroke={color} strokeWidth="1.2" />
       <Path d="M10 18 C10 16, 16 16, 16 18" stroke={color} strokeWidth="1.2" />
       {/* Center Building */}
-      <Path d="M15 15 L26 8 L32 12 V28 H15 V15 Z" fill="#FFFFFF" stroke={DFARM_COLORS.primaryText} strokeWidth="1.5" />
+      <Path d="M15 15 L26 8 L32 12 V28 H15 V15 Z" fill={DFARM_COLORS.paper} stroke={DFARM_COLORS.ink} strokeWidth="1.5" />
       {/* Door */}
       <Path d="M21 21 H26 V28 H21 V21 Z" fill={color} />
       {/* Droplet Insignia above building */}
-      <Circle cx="25" cy="16" r="2" fill={DFARM_COLORS.secondaryOrange} />
+      <Circle cx="25" cy="16" r="2" fill={DFARM_COLORS.brass} />
     </Svg>
   );
 };

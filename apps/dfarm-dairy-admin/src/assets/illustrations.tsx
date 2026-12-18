@@ -16,24 +16,24 @@ export const DfarmLogo: React.FC<IconProps> = ({ size = 36, className = '', ...p
     className={className}
     {...props}
   >
-    <rect width="48" height="48" rx="14" fill="#FFE9DC" />
+    <rect width="48" height="48" rx="14" fill="#DDE9DC" />
     <path
       d="M24 8C24 8 13 22 13 29C13 35.0751 17.9249 40 24 40C30.0751 40 35 35.0751 35 29C35 22 24 8 24 8Z"
       fill="url(#dfarm-logo-grad)"
     />
     <path
       d="M24 16C24 16 17 25 17 30C17 33.866 20.134 37 24 37C27.866 37 31 33.866 31 30C31 25 24 16 24 16Z"
-      fill="#FFFFFF"
-      fillOpacity="0.88"
+      fill="#FFFEFA"
+      fillOpacity="0.92"
     />
     <path
       d="M24 22C24 22 20 27 20 30.5C20 32.7091 21.7909 34.5 24 34.5C26.2091 34.5 28 32.7091 28 30.5C28 27 24 22 24 22Z"
-      fill="#FF6A00"
+      fill="#C6A66A"
     />
     <defs>
       <linearGradient id="dfarm-logo-grad" x1="13" y1="8" x2="35" y2="40" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#FF6A00" />
-        <stop offset="1" stopColor="#F58A38" />
+        <stop stopColor="#173F33" />
+        <stop offset="1" stopColor="#245844" />
       </linearGradient>
     </defs>
   </svg>
@@ -50,20 +50,20 @@ export const CowVisual: React.FC<IconProps> = ({ size = 24, className = '', ...p
     className={className}
     {...props}
   >
-    <rect width="32" height="32" rx="8" fill="#FFF5EE" />
+    <rect width="32" height="32" rx="8" fill="#E6F2EC" />
     <path
       d="M7 11C7 9.89543 7.89543 9 9 9H13L15 6L17 9H21C22.1046 9 23 9.89543 23 11V14C23 17.3137 20.3137 20 17 20H13C9.68629 20 7 17.3137 7 14V11Z"
-      fill="#F58A38"
+      fill="#245844"
     />
-    <circle cx="11.5" cy="13.5" r="1.5" fill="#211B18" />
-    <circle cx="18.5" cy="13.5" r="1.5" fill="#211B18" />
+    <circle cx="11.5" cy="13.5" r="1.5" fill="#FFFEFA" />
+    <circle cx="18.5" cy="13.5" r="1.5" fill="#FFFEFA" />
     <path
       d="M10 20C10 20 11 23 15 23C19 23 20 20 20 20"
-      stroke="#FF6A00"
+      stroke="#173F33"
       strokeWidth="1.5"
       strokeLinecap="round"
     />
-    <path d="M5 10L8 12M25 10L22 12" stroke="#817A75" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M5 10L8 12M25 10L22 12" stroke="#C6A66A" strokeWidth="1.5" strokeLinecap="round" />
   </svg>
 )
 
@@ -110,8 +110,8 @@ export const MilkCanVisual: React.FC<IconProps> = ({ size = 24, className = '', 
   >
     <rect x="10" y="4" width="12" height="3" rx="1.5" fill="#817A75" />
     <path d="M12 7L9 11H23L20 7H12Z" fill="#D4C3B7" />
-    <rect x="8" y="11" width="16" height="16" rx="3" fill="#FFE9DC" stroke="#F58A38" strokeWidth="1.5" />
-    <rect x="11" y="14" width="10" height="2" rx="1" fill="#FF6A00" />
+    <rect x="8" y="11" width="16" height="16" rx="3" fill="#DDE9DC" stroke="#245844" strokeWidth="1.5" />
+    <rect x="11" y="14" width="10" height="2" rx="1" fill="#173F33" />
     <path d="M6 13C6 11 8 11 8 11M26 13C26 11 24 11 24 11" stroke="#817A75" strokeWidth="1.5" strokeLinecap="round" />
   </svg>
 )
@@ -255,9 +255,9 @@ export const EmptyStateVisual: React.FC<IconProps> = ({ size = 96, className = '
     className={className}
     {...props}
   >
-    <circle cx="48" cy="48" r="42" fill="#FCF8F5" stroke="#F1E7E0" strokeWidth="2" strokeDasharray="6 6" />
-    <rect x="28" y="32" width="40" height="32" rx="8" fill="#FFFFFF" stroke="#FFE9DC" strokeWidth="2" />
-    <circle cx="48" cy="48" r="9" fill="#FFF5EE" />
-    <path d="M43 48H53M48 43V53" stroke="#FF6A00" strokeWidth="2" strokeLinecap="round" />
+    <circle cx="48" cy="48" r="42" fill="#F7F5EB" stroke="#DDE9DC" strokeWidth="2" strokeDasharray="6 6" />
+    <rect x="28" y="32" width="40" height="32" rx="8" fill="#FFFEFA" stroke="#C6A66A" strokeWidth="2" />
+    <circle cx="48" cy="48" r="9" fill="#DDE9DC" />
+    <path d="M43 48H53M48 43V53" stroke="#173F33" strokeWidth="2" strokeLinecap="round" />
   </svg>
 )

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
-import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService } from './test-harness.mjs';
+import { api, seedIsolatedDairyTenant, seedApprovedFarmer, tokenService, withTestClock } from './test-harness.mjs';
+
+const TEST_MORNING_CLOCK = '2026-12-18T08:30:00+05:30';
+const TEST_MIDDAY_CLOSED_CLOCK = '2026-12-18T14:24:00+05:30';
 
 const sharedTypes = await import('@dfarm/shared-types');
 const { dairyMeasurementConfigService } = await import(
@@ -25,11 +28,23 @@ async function createStaffUser(tenant, { role = 'DAIRY_ADMIN', fullName = 'Secon
      VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 'ACTIVE', NOW(), NOW());`,
     [userId, tenant.orgId, username, fullName, email, phone, role]
   );
+  await tenant.controlDb.query(
+    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (user_id, center_id) DO NOTHING;`,
+    [crypto.randomUUID(), userId, tenant.centerAId]
+  );
   await tenant.tenantDb.query(
     `INSERT INTO users (id, organization_id, username, full_name, email, phone_number, role, status, created_at, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE', NOW(), NOW())
      ON CONFLICT (id) DO NOTHING;`,
     [userId, tenant.orgId, username, fullName, email, phone, role]
+  );
+  await tenant.tenantDb.query(
+    `INSERT INTO user_center_assignments (id, user_id, center_id, is_primary, assigned_at)
+     VALUES ($1, $2, $3, TRUE, NOW())
+     ON CONFLICT (user_id, center_id) DO NOTHING;`,
+    [crypto.randomUUID(), userId, tenant.centerAId]
   );
 
   const token = tokenService.signToken({
@@ -61,7 +76,7 @@ async function seedKioskSession(tenant, { businessDate, shift, status = 'OPEN', 
       businessDate,
       shift,
       status,
-      status === 'CLOSED' ? new Date().toISOString() : null,
+      status === 'CLOSED' ? new Date(TEST_MORNING_CLOCK).toISOString() : null,
       tenant.operatorId,
     ]
   );
@@ -89,8 +104,8 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
       farmerCode: 'VP-101',
       milkCategory: 'COW',
     });
-    today = sharedTypes.formatDateInTimeZone(new Date(), 'Asia/Kolkata');
-    activeShift = sharedTypes.resolveShiftInTimeZone(new Date(), 'Asia/Kolkata');
+    today = sharedTypes.formatDateInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
+    activeShift = sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata');
     otherShift = activeShift === 'MORNING' ? 'EVENING' : 'MORNING';
   });
 
@@ -254,7 +269,7 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
     assert.equal(cfgRow.versionNumber, 1);
   });
 
-  it('P3: Degree formula rejects missing baseDegree/degreeFactor, and same-day shift mismatch blocks wrong shift intake & exposes close path', async () => {
+  it('P3: Degree formula rejects missing baseDegree/degreeFactor, and same-day shift mismatch blocks wrong shift intake & exposes close path', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     // 1. P3B Critical Degree Formula Validation
     const missingDegParamRes = sharedTypes.calculateAuthoritativeMilkPrice({
       chart: {
@@ -420,7 +435,26 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
         idempotencyKey: `ok-intake-p4-${Date.now()}`,
       });
     assert.equal(okIntakeRes.status, 201, JSON.stringify(okIntakeRes.body));
-  });
+
+    // Explicit closed-shift verification during IST mid-day gap (14:24 IST) -> 409 SHIFT_CLOSED
+    const closedGapRes = await withTestClock(TEST_MIDDAY_CLOSED_CLOCK, () =>
+      api
+        .post('/api/v1/collections/intake')
+        .set('Authorization', `Bearer ${tenant.operatorToken}`)
+        .send({
+          customerId: farmer.customerId,
+          sessionId: validSession.sessionId,
+          milkCategory: 'COW',
+          weightLiters: 5,
+          fatPercentage: 4.0,
+          snfPercentage: 8.5,
+          deviceId: 'KIOSK-TEST-01',
+          idempotencyKey: `closed-gap-p3-${Date.now()}`,
+        })
+    );
+    assert.equal(closedGapRes.status, 409, JSON.stringify(closedGapRes.body));
+    assert.equal(closedGapRes.body.error?.code, 'SHIFT_CLOSED');
+  }));
 
   it('P4D/4E/4F: enforces single-payment idempotency & payload mismatch, multi-bill allocations, and multi-checker segregation', async () => {
     // Seed a second collection & generate TWO separate open bills (Bill A: 500, Bill B: 400 -> Total 900)
@@ -558,7 +592,7 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
     assert.equal(Number(ledgerBal.rows[0].current_balance), 150);
   });
 
-  it('P4G: Union Bank bulk file export produces FILE_READY / FILE_EXPORTED (not SUBMITTED_TO_BANK) until explicit mark-submitted', async () => {
+  it('P4G: Union Bank bulk file export produces FILE_READY / FILE_EXPORTED (not SUBMITTED_TO_BANK) until explicit mark-submitted', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     const farmerBatch = await seedApprovedFarmer(tenant, {
       fullName: 'Ganesh Kulkarni',
       farmerCode: 'GK-202',
@@ -638,9 +672,9 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
       .send({ bankAcknowledgementRef: 'UBI-PORTAL-ACK-01' });
     assert.equal(markRes.status, 200);
     assert.equal(markRes.body.data.status, 'SUBMITTED_TO_BANK');
-  });
+  }));
 
-  it('Metrics HTTP 429: metrics endpoint works cleanly across tenants, enforces Retry-After on burst limit, and blocks unauthenticated callers', async () => {
+  it('Metrics HTTP 429: metrics endpoint works cleanly across tenants, enforces Retry-After on burst limit, and blocks unauthenticated callers', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     const metricsRes = await api
       .get(`/api/v1/dairy-admin/metrics?businessDate=${today}`)
       .set('Authorization', `Bearer ${tenant.adminToken}`);
@@ -670,5 +704,5 @@ describe('Root-Cause Regression Suite: Problems 1-4 & Metrics HTTP 429', () => {
     assert.equal(limited.headers['retry-after'], '60');
     assert.equal(limited.body.error.code, 'RATE_LIMIT_EXCEEDED');
     assert.equal(limited.body.error.details.retryAfterSeconds, 60);
-  });
+  }));
 });

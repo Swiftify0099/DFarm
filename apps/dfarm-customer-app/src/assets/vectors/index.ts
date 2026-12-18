@@ -16,3 +16,4 @@ export * from './BottomRightLeaves';
 export * from './TopLeftLeaves';
 export * from './CurvedAccentLine';
 export * from './CurvedPastureDivider';
+export * from './DashboardIcons';

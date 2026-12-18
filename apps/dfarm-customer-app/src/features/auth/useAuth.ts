@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiClient, subscribeCustomerAuthExpired } from '../../services/api-client';
+import { apiClient, clearApiDiagnostics, subscribeCustomerAuthExpired } from '../../services/api-client';
 import { secureStorage } from '../../services/secure-storage';
+import { clearSensitiveBusinessQueries } from '../business/queryLifecycle';
 import {
   RequestOtpRequest,
   RequestOtpResponse,
@@ -12,6 +13,11 @@ import {
   SwitchDairyResponse,
   MembershipsResponse,
 } from '../../types/auth';
+import {
+  decodeJwtIdentityClaimsUnsafe,
+  resolveHydratedSessionIdentity,
+} from './unified/routeGuard';
+import { isFarmerRole, normalizeRoleKey } from './unified/permissions';
 
 export function useAuth() {
   const queryClient = useQueryClient();
@@ -19,7 +25,7 @@ export function useAuth() {
   useEffect(() => {
     return subscribeCustomerAuthExpired(() => {
       queryClient.setQueryData(['auth', 'session'], null);
-      queryClient.removeQueries({ queryKey: ['customers', 'memberships'] });
+      clearSensitiveBusinessQueries(queryClient);
     });
   }, [queryClient]);
 
@@ -33,7 +39,47 @@ export function useAuth() {
       const globalCustomerId = await secureStorage.getGlobalCustomerId();
       const dairyId = await secureStorage.getDairyId();
       const dairyName = await secureStorage.getDairyName();
-      return { token, status, customerId, globalCustomerId, dairyId, dairyName };
+      const dairyCode = await secureStorage.getDairyCode();
+      const actorType =
+        typeof (secureStorage as any).getRawActorType === 'function'
+          ? await (secureStorage as any).getRawActorType()
+          : await secureStorage.getActorType();
+      const role = await secureStorage.getUserRole();
+      const personId = await secureStorage.getPersonId();
+      const centerId = await secureStorage.getCenterId();
+      const centerName = await secureStorage.getCenterName();
+      const fullName = await secureStorage.getFullName();
+      const permissions = await secureStorage.getPermissions();
+      const centerIds = await secureStorage.getCenterIds();
+      const mobileDeviceId = await secureStorage.getMobileDeviceId();
+      const mobileDeviceSlot = await secureStorage.getMobileDeviceSlot();
+      const phoneNumber = await secureStorage.getPhoneNumber();
+      const identity = resolveHydratedSessionIdentity({
+        token,
+        storedActorType: actorType,
+        storedRole: role,
+      });
+      return {
+        token,
+        status,
+        customerId,
+        globalCustomerId,
+        dairyId,
+        dairyName,
+        dairyCode,
+        actorType: identity.actorType,
+        role: identity.role,
+        identityEstablished: identity.identityEstablished,
+        personId,
+        centerId,
+        centerName,
+        fullName,
+        permissions,
+        centerIds,
+        mobileDeviceId,
+        mobileDeviceSlot,
+        phoneNumber,
+      };
     },
     staleTime: Infinity,
   });
@@ -46,7 +92,7 @@ export function useAuth() {
       const res = await apiClient.get<MembershipsResponse>('/customers/memberships');
       return res.data.memberships || res.data.data || [];
     },
-    enabled: Boolean(sessionQuery.data?.token),
+    enabled: Boolean(sessionQuery.data?.token && sessionQuery.data?.actorType === 'CUSTOMER'),
   });
 
   const requestOtpMutation = useMutation({
@@ -70,6 +116,17 @@ export function useAuth() {
       const session = response.data;
       const globalCustId = session.globalCustomerId || session.user.globalCustomerId || session.user.id;
       const dairyName = session.user.customerProfile?.dairyName;
+      const jwtClaims = decodeJwtIdentityClaimsUnsafe(session.accessToken);
+      if (
+        (jwtClaims?.actorType && jwtClaims.actorType !== 'CUSTOMER') ||
+        (jwtClaims?.role && !isFarmerRole(jwtClaims.role))
+      ) {
+        await secureStorage.clearSession();
+        throw new Error('Rejected non-customer session identity from farmer login endpoint.');
+      }
+      const customerRole =
+        (jwtClaims?.actorType === 'CUSTOMER' && isFarmerRole(jwtClaims.role) ? jwtClaims.role : null) ||
+        (session.user.status === 'UNREGISTERED' ? 'GUEST_FARMER' : 'FARMER_CUSTOMER');
 
       await secureStorage.saveSession({
         accessToken: session.accessToken,
@@ -79,6 +136,8 @@ export function useAuth() {
         dairyId: session.user.selectedDairyId || undefined,
         dairyName,
         status: session.user.status,
+        actorType: 'CUSTOMER',
+        role: customerRole,
       });
 
       queryClient.setQueryData(['auth', 'session'], {
@@ -88,6 +147,9 @@ export function useAuth() {
         globalCustomerId: globalCustId,
         dairyId: session.user.selectedDairyId,
         dairyName,
+        actorType: 'CUSTOMER',
+        role: customerRole,
+        identityEstablished: true,
       });
 
       if (session.memberships && session.memberships.length > 0) {
@@ -108,6 +170,14 @@ export function useAuth() {
 
       const resolvedGlobalId =
         res.user.globalCustomerId || (await secureStorage.getGlobalCustomerId()) || '';
+      const jwtClaims = decodeJwtIdentityClaimsUnsafe(res.accessToken);
+      if (
+        (jwtClaims?.actorType && jwtClaims.actorType !== 'CUSTOMER') ||
+        (jwtClaims?.role && normalizeRoleKey(jwtClaims.role) !== 'FARMER_CUSTOMER')
+      ) {
+        await secureStorage.clearSession();
+        throw new Error('Rejected inconsistent identity from dairy switch endpoint.');
+      }
 
       await secureStorage.saveSession({
         accessToken: res.accessToken,
@@ -116,7 +186,12 @@ export function useAuth() {
         globalCustomerId: resolvedGlobalId,
         dairyId: res.selectedDairy.dairyId,
         dairyName: res.selectedDairy.dairyName,
+        dairyCode: res.selectedDairy.dairyCode,
+        centerId: res.selectedDairy.centerId,
+        centerName: res.selectedDairy.centerName,
         status: res.selectedDairy.membershipStatus,
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
       });
 
       queryClient.setQueryData(['auth', 'session'], {
@@ -126,14 +201,16 @@ export function useAuth() {
         globalCustomerId: resolvedGlobalId,
         dairyId: res.selectedDairy.dairyId,
         dairyName: res.selectedDairy.dairyName,
+        dairyCode: res.selectedDairy.dairyCode,
+        centerId: res.selectedDairy.centerId,
+        centerName: res.selectedDairy.centerName,
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
+        identityEstablished: true,
       });
 
-      // Clear all tenant-scoped operational query caches
-      queryClient.removeQueries({ queryKey: ['customers'] });
-      queryClient.removeQueries({ queryKey: ['collection'] });
-      queryClient.removeQueries({ queryKey: ['ledger'] });
-      queryClient.removeQueries({ queryKey: ['bills'] });
-      queryClient.removeQueries({ queryKey: ['profile'] });
+      // Clear all memory-only sensitive tenant/actor operational query caches
+      clearSensitiveBusinessQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: ['customers', 'memberships'] });
 
       return res;
@@ -149,6 +226,7 @@ export function useAuth() {
         // Continue clearing client session even if network fails
       }
       await secureStorage.clearSession();
+      clearApiDiagnostics();
       queryClient.clear();
     },
   });

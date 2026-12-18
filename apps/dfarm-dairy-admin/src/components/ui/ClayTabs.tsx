@@ -24,7 +24,7 @@ export const ClayTabs: React.FC<ClayTabsProps> = ({
   return (
     <div
       className={clsx(
-        'inline-flex flex-wrap p-1.5 bg-[#FFF5EE] border border-[#F1E7E0] rounded-xl shadow-inner gap-1',
+        'inline-flex flex-wrap p-1.5 bg-[#F7F5EB] border border-[#DDE9DC] rounded-xl shadow-inner gap-1',
         className
       )}
     >
@@ -37,8 +37,8 @@ export const ClayTabs: React.FC<ClayTabsProps> = ({
             className={clsx(
               'flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all duration-150 cursor-pointer select-none',
               isActive
-                ? 'bg-white text-[#FF6A00] shadow-sm border border-[#FFE9DC]'
-                : 'text-[#817A75] hover:text-[#211B18] hover:bg-white/40'
+                ? 'bg-[#FFFEFA] text-[#173F33] shadow-sm border border-[#DDE9DC]'
+                : 'text-[#4B6358] hover:text-[#1C2C25] hover:bg-[#FFFEFA]/60'
             )}
           >
             {tab.icon}
@@ -47,7 +47,7 @@ export const ClayTabs: React.FC<ClayTabsProps> = ({
               <span
                 className={clsx(
                   'px-1.5 py-0.2 rounded-full text-[10px] font-bold',
-                  isActive ? 'bg-[#FFE9DC] text-[#FF6A00]' : 'bg-[#E5D8CF] text-[#211B18]'
+                  isActive ? 'bg-[#DDE9DC] text-[#173F33]' : 'bg-[#DDE9DC]/70 text-[#1C2C25]'
                 )}
               >
                 {tab.badge}

@@ -322,7 +322,19 @@ export class PostgresCustomerRepository {
         }
         const filterParams = [params.organizationId];
         let idx = 2;
-        if (params.centerId) {
+        if (params.centerIds) {
+            if (params.centerIds.length === 0) {
+                conditions.push('1 = 0');
+            }
+            else {
+                const centerPlaceholders = params.centerIds.map((cid) => {
+                    filterParams.push(cid);
+                    return `$${idx++}`;
+                });
+                conditions.push(`c.primary_center_id IN (${centerPlaceholders.join(', ')})`);
+            }
+        }
+        else if (params.centerId) {
             conditions.push(`c.primary_center_id = $${idx++}`);
             filterParams.push(params.centerId);
         }
@@ -519,17 +531,39 @@ export class PostgresCustomerRepository {
             // Best-effort index in control plane
         }
     }
-    async listPendingRegistrations(organizationId) {
+    async listPendingRegistrations(organizationId, options) {
         if (!organizationId) {
             throw new Error('Tenant context (organizationId) is required to view pending customer approvals.');
         }
         const client = await tenantDbManager.getStrictTenantDb(organizationId);
+        const conditions = [
+            `c.registration_status = 'PENDING_APPROVAL'`,
+            `c.organization_id = $1`,
+            `c.is_deleted = FALSE`,
+        ];
+        const params = [organizationId];
+        if (options?.centerIds) {
+            if (options.centerIds.length === 0) {
+                conditions.push('1 = 0');
+            }
+            else {
+                const placeholders = options.centerIds.map((cid) => {
+                    params.push(cid);
+                    return `$${params.length}`;
+                });
+                conditions.push(`c.primary_center_id IN (${placeholders.join(', ')})`);
+            }
+        }
+        else if (options?.centerId) {
+            params.push(options.centerId);
+            conditions.push(`c.primary_center_id = $${params.length}`);
+        }
         const sql = `
       ${this.getBaseSelectQuery()}
-      WHERE c.registration_status = 'PENDING_APPROVAL' AND c.organization_id = $1 AND c.is_deleted = FALSE
+      WHERE ${conditions.join(' AND ')}
       ORDER BY c.created_at DESC;
     `;
-        const res = await client.query(sql, [organizationId]);
+        const res = await client.query(sql, params);
         return await this.hydrateDetails(client, res.rows);
     }
     async assignRfidCard(customerId, cardUid, organizationId) {

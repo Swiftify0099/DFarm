@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
+import { useAuth } from '@/context/AuthContext'
+import { useTranslation } from '@/i18n/I18nContext'
+import { DocumentPrintModal, type CanonicalReportDocumentView } from '@/components/common/DocumentPrintModal'
 import {
   ClayAlert,
   ClayBadge,
@@ -17,9 +20,12 @@ import { Building2, PlusCircle, Printer, RotateCcw, ShoppingBag, Truck } from 'l
 
 export const MilkSalesAndDispatch: React.FC = () => {
   const queryClient = useQueryClient()
+  const { user } = useAuth()
+  const { lang, t } = useTranslation()
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const [activeTab, setActiveTab] = useState<'RETAIL' | 'BULK' | 'BUYERS'>('RETAIL')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [printDoc, setPrintDoc] = useState<CanonicalReportDocumentView | null>(null)
 
   // Retail form
   const [showRetailModal, setShowRetailModal] = useState(false)
@@ -199,22 +205,49 @@ export const MilkSalesAndDispatch: React.FC = () => {
   })
 
   const printChallan = (d: any) => {
-    const win = window.open('', '_blank', 'width=760,height=640')
-    if (!win) return
-    win.document.write(`
-      <html><head><title>Challan ${d.challanNumber}</title>
-      <style>body{font-family:Arial,sans-serif;padding:24px}table{width:100%;border-collapse:collapse;margin-top:14px}td,th{border:1px solid #ccc;padding:8px}</style></head>
-      <body>
-      <h2>DFarm Bulk Milk Dispatch Challan</h2>
-      <p><strong>Challan:</strong> ${d.challanNumber} | <strong>Invoice:</strong> ${d.invoiceNumber || '-'} | <strong>Date:</strong> ${d.dispatchDate}</p>
-      <p><strong>Buyer:</strong> ${d.buyerName} (${d.buyerType || ''}) | <strong>Tanker:</strong> ${d.tankerNumber || '-'} | <strong>Driver:</strong> ${d.driverName || '-'}</p>
-      <table>
-        <tr><th>Category</th><th>Dispatched (L)</th><th>Accepted (L)</th><th>Rejected (L)</th><th>Shortage (L)</th><th>Rate</th><th>Net Receivable</th></tr>
-        <tr><td>${d.milkCategory}</td><td>${d.dispatchedQuantityLiters}</td><td>${d.acceptedQuantityLiters ?? '-'}</td><td>${d.rejectedQuantityLiters}</td><td>${d.shortageLiters}</td><td>INR ${Number(d.ratePerLiter).toFixed(2)}</td><td><strong>INR ${Number(d.netReceivableAmount).toFixed(2)}</strong></td></tr>
-      </table>
-      <script>window.print()</script></body></html>
-    `)
-    win.document.close()
+    setPrintDoc({
+      documentType: 'BULK_DISPATCH_CHALLAN',
+      title: `${t('reports.r.milkSalesDispatch')} — ${d.challanNumber}`,
+      subtitle: `${d.buyerName || ''} • ${d.status}`,
+      referenceNumber: String(d.challanNumber || 'CHALLAN'),
+      dairyName: user?.dairyName || 'DFarm Cooperative Dairy',
+      centerLabel: user?.centerName || t('reports.allAuthorized'),
+      periodLabel: String(d.dispatchDate || todayIso),
+      generatedAtIso: new Date().toISOString(),
+      orientation: 'landscape',
+      partyInfo: [
+        { label: 'Challan / Invoice', value: `${d.challanNumber} / ${d.invoiceNumber || '—'}` },
+        { label: 'Buyer', value: `${d.buyerName || '—'} (${d.buyerType || 'Plant'})` },
+        { label: 'Tanker / Driver', value: `${d.tankerNumber || '—'} / ${d.driverName || '—'}` },
+        { label: 'Status', value: String(d.status || 'DISPATCHED') },
+      ],
+      sheets: [
+        {
+          name: 'Dispatch Challan',
+          title: `Challan ${d.challanNumber}`,
+          columns: [
+            { key: 'category', header: 'Category', type: 'string' },
+            { key: 'dispatched', header: 'Dispatched (L)', type: 'quantity', decimals: 2 },
+            { key: 'accepted', header: 'Accepted (L)', type: 'quantity', decimals: 2 },
+            { key: 'rejected', header: 'Rejected (L)', type: 'quantity', decimals: 2 },
+            { key: 'shortage', header: 'Shortage (L)', type: 'quantity', decimals: 2 },
+            { key: 'rate', header: 'Rate (₹/L)', type: 'currency' },
+            { key: 'netReceivable', header: 'Net Receivable (₹)', type: 'currency' },
+          ],
+          rows: [
+            {
+              category: d.milkCategory,
+              dispatched: Number(d.dispatchedQuantityLiters || 0),
+              accepted: d.acceptedQuantityLiters != null ? Number(d.acceptedQuantityLiters) : null,
+              rejected: Number(d.rejectedQuantityLiters || 0),
+              shortage: Number(d.shortageLiters || 0),
+              rate: Number(d.ratePerLiter || 0),
+              netReceivable: Number(d.netReceivableAmount || 0),
+            },
+          ],
+        },
+      ],
+    })
   }
 
   const retailTotal = useMemo(() => retailSales.reduce((s, r) => s + Number(r.netAmount || 0), 0), [retailSales])
@@ -521,6 +554,17 @@ export const MilkSalesAndDispatch: React.FC = () => {
           </form>
         </ClayModal>
       )}
+
+      <DocumentPrintModal
+        document={printDoc}
+        onClose={() => setPrintDoc(null)}
+        onDownloadPdf={() =>
+          void api.reports.downloadFormattedReport('/reports/milk-sales', 'pdf', { locale: lang })
+        }
+        onDownloadExcel={() =>
+          void api.reports.downloadFormattedReport('/reports/milk-sales', 'xlsx', { locale: lang })
+        }
+      />
     </div>
   )
 }
