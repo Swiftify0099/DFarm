@@ -2,7 +2,9 @@ import React, { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/api'
 import type { AuditLogEntry } from '@/types'
+import { useTranslation } from '@/i18n/I18nContext'
 import {
+  ClayButton,
   ClayCard,
   ClayBadge,
   ClayInput,
@@ -10,9 +12,10 @@ import {
   ClayTable,
   Column,
 } from '@/components/ui'
-import { History, Shield, Search, User, Clock, FileText } from 'lucide-react'
+import { History, Shield, Search, User, Clock, FileText, FileSpreadsheet, Download, Printer } from 'lucide-react'
 
 export const AuditLogViewer: React.FC = () => {
+  const { lang, t } = useTranslation()
   const [searchTerm, setSearchTerm] = useState('')
   const [actionFilter, setActionFilter] = useState('ALL')
 
@@ -93,14 +96,50 @@ export const AuditLogViewer: React.FC = () => {
   return (
     <div className="space-y-6 text-left">
       {/* Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <History size={28} className="text-[#FF6A00]" />
-          <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Audit Trail & Governance Log</h1>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <History size={28} className="text-[#173F33]" />
+            <h1 className="text-2xl font-black text-[#1C2C25] tracking-tight">Audit Trail &amp; Governance Log</h1>
+          </div>
+          <p className="text-xs text-[#4B6358] mt-1 font-medium">
+            Immutable audit record of administrative approvals, biometric template revocations, ledger corrections, and financial settlements.
+          </p>
         </div>
-        <p className="text-xs text-[#817A75] mt-1 font-medium">
-          Immutable audit record of administrative approvals, biometric template revocations, ledger corrections, and financial settlements.
-        </p>
+        <div className="flex flex-wrap gap-2 dfarm-no-print">
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            leftIcon={<FileText size={14} />}
+            onClick={() => void api.reports.downloadFormattedReport('/reports/audit-history', 'pdf', { locale: lang }, 'dfarm-audit-history')}
+          >
+            PDF
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            leftIcon={<FileSpreadsheet size={14} />}
+            onClick={() => void api.reports.downloadFormattedReport('/reports/audit-history', 'xlsx', { locale: lang }, 'dfarm-audit-history')}
+          >
+            {t('common.exportExcel')}
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            leftIcon={<Download size={14} />}
+            onClick={() => void api.reports.downloadFormattedReport('/reports/audit-history', 'csv', { locale: lang }, 'dfarm-audit-history')}
+          >
+            CSV
+          </ClayButton>
+          <ClayButton
+            size="sm"
+            variant="secondary"
+            leftIcon={<Printer size={14} />}
+            onClick={() => window.print()}
+          >
+            {t('common.printA4')}
+          </ClayButton>
+        </div>
       </div>
 
       {/* Security notice */}

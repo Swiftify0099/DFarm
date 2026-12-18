@@ -3,7 +3,11 @@ export declare class GetDeviceTelemetryUseCase {
     execute(deviceId: string, organizationId?: string): Promise<{
         deviceId: string;
         status: string;
+        firmwareVersion: null;
+        signalStrengthRssi: null;
+        batteryLevel: null;
         lastHeartbeat: null;
+        lastSuccessfulReadingAt: null;
         weighingScale: {
             connected: boolean;
             status: string;
@@ -16,24 +20,37 @@ export declare class GetDeviceTelemetryUseCase {
             connected: boolean;
             status: string;
         };
+        rfidReader: {
+            connected: boolean;
+            status: string;
+        };
+        esp32Bridge: {
+            connected: boolean;
+            status: string;
+        };
+        centerId?: undefined;
         deviceType?: undefined;
+        deviceName?: undefined;
+        networkMode?: undefined;
+        pendingQueueCount?: undefined;
     } | {
         deviceId: any;
+        centerId: any;
         deviceType: any;
+        deviceName: any;
         status: any;
+        firmwareVersion: any;
+        signalStrengthRssi: number | null;
+        batteryLevel: number | null;
+        networkMode: any;
+        pendingQueueCount: number;
         lastHeartbeat: any;
-        weighingScale: {
-            connected: boolean;
-            status: string;
-        };
-        milkAnalyzer: {
-            connected: boolean;
-            status: string;
-        };
-        thermalPrinter: {
-            connected: boolean;
-            status: string;
-        };
+        lastSuccessfulReadingAt: any;
+        weighingScale: any;
+        milkAnalyzer: any;
+        thermalPrinter: any;
+        rfidReader: any;
+        esp32Bridge: any;
     }>;
 }
 export declare class ProcessOfflineSyncBatchUseCase {

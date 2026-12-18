@@ -4075,6 +4075,271 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'स्थानिक सुरक्षा स्थिती',
     kn: 'ಸ್ಥಳೀಯ ಸಂಗ್ರಹ ಭದ್ರತಾ ಸ್ಥಿತಿ',
   },
+  repExportPdfBtn: {
+    en: 'PDF',
+    mr: 'PDF डाउनलोड',
+    kn: 'PDF ಡೌನ್‌ಲೋಡ್',
+  },
+  repExportExcelBtn: {
+    en: 'Excel',
+    mr: 'एक्सेल डाउनलोड',
+    kn: 'ಎಕ್ಸೆಲ್ ಡೌನ್‌ಲೋಡ್',
+  },
+  repExportCsvBtn: {
+    en: 'CSV',
+    mr: 'CSV डाउनलोड',
+    kn: 'CSV ಡೌನ್‌ಲೋಡ್',
+  },
+  repPrintBtn: {
+    en: 'Print',
+    mr: 'प्रिंट काढा',
+    kn: 'ಮುದ್ರಿಸಿ',
+  },
+  repStatementsTitle: {
+    en: 'Official Farmer Statements',
+    mr: 'अधिकृत शेतकरी विवरणपत्रे',
+    kn: 'ಅಧಿಕೃತ ರೈತ ವಿವರಣೆ ಪತ್ರಗಳು',
+  },
+  repStaffReportsTitle: {
+    en: 'Authorized Center & Staff Reports',
+    mr: 'अधिकृत केंद्र व कर्मचारी अहवाल',
+    kn: 'ಅಧಿಕೃತ ಕೇಂದ್ರ ಮತ್ತು ಸಿಬ್ಬಂದಿ ವರದಿಗಳು',
+  },
+  repDocAccount: {
+    en: 'Account Statement',
+    mr: 'खाते विवरणपत्र',
+    kn: 'ಖಾತೆ ವಿವರಣೆ',
+  },
+  repDocCollections: {
+    en: 'Milk Statement',
+    mr: 'दूध संकलन विवरणपत्र',
+    kn: 'ಹಾಲು ಸಂಗ್ರಹಣೆ ವಿವರಣೆ',
+  },
+  repDocBills: {
+    en: 'Monthly Bill',
+    mr: 'मासिक दूध बिल',
+    kn: 'ಮಾಸಿಕ ಹಾಲಿನ ಬಿಲ್',
+  },
+  repDocReceipts: {
+    en: 'Payment Receipt',
+    mr: 'देयक पावती',
+    kn: 'ಪಾವತಿ ರಸೀದಿ',
+  },
+  repDocAdvances: {
+    en: 'Advance Statement',
+    mr: 'उचल विवरणपत्र',
+    kn: 'ಮುಂಗಡ ವಿವರಣೆ',
+  },
+  repDocAdvRecovery: {
+    en: 'Recovery Statement',
+    mr: 'उचल वसुली विवरणपत्र',
+    kn: 'ವಸೂಲಾತಿ ವಿವರಣೆ',
+  },
+  repDocBonus: {
+    en: 'Bonus Statement',
+    mr: 'बोनस विवरणपत्र',
+    kn: 'ಬೋನಸ್ ವಿವರಣೆ',
+  },
+  repDocOutstanding: {
+    en: 'Balance Statement',
+    mr: 'बाकी शिल्लक विवरणपत्र',
+    kn: 'ಬಾಕಿ ಉಳಿಕೆ ವಿವರಣೆ',
+  },
+  repShiftSummaryName: {
+    en: 'Shift Summary',
+    mr: 'पाळी सारांश अहवाल',
+    kn: 'ಪಾಳಿ ಸಾರಾಂಶ ವರದಿ',
+  },
+  repPeriodSummaryName: {
+    en: 'Monthly Collection',
+    mr: 'मासिक संकलन अहवाल',
+    kn: 'ಮಾಸಿಕ ಸಂಗ್ರಹಣೆ ವರದಿ',
+  },
+  repCenterPerfName: {
+    en: 'Center Performance',
+    mr: 'केंद्र कामगिरी अहवाल',
+    kn: 'ಕೇಂದ್ರ ಕಾರ್ಯಕ್ಷಮತೆ ವರದಿ',
+  },
+  repFarmerCollName: {
+    en: 'Farmer Collections',
+    mr: 'शेतकरीनिहाय संकलन',
+    kn: 'ರೈತವಾರು ಸಂಗ್ರಹಣೆ',
+  },
+  repRateChartsName: {
+    en: 'Rate Charts Report',
+    mr: 'दरपत्रक अहवाल',
+    kn: 'ದರ ಪಟ್ಟಿ ವರದಿ',
+  },
+  repPendingApprName: {
+    en: 'Pending Approvals',
+    mr: 'प्रलंबित मंजुरी अहवाल',
+    kn: 'ಬಾಕಿ ಅನುಮೋದನೆ ವರದಿ',
+  },
+  repRegDirName: {
+    en: 'Farmer Directory',
+    mr: 'शेतकरी नोंदणी यादी',
+    kn: 'ರೈತ ನೋಂದಣಿ ಪಟ್ಟಿ',
+  },
+  repExportSuccessFmt: {
+    en: 'Prepared {filename}',
+    mr: 'दस्तऐवज तयार: {filename}',
+    kn: 'ದಾಖಲೆ ಸಿದ್ಧವಾಗಿದೆ: {filename}',
+  },
+  repPrintDoneMsg: {
+    en: 'Opened print layout.',
+    mr: 'प्रिंट पृष्ठ उघडले आहे.',
+    kn: 'ಮುದ್ರಣ ಪುಟ ತೆರೆಯಲಾಗಿದೆ.',
+  },
+  modHwTitle: {
+    en: 'Hardware Devices & Diagnostics',
+    mr: 'हार्डवेअर उपकरणे आणि निदान',
+    kn: 'ಹಾರ್ಡ್‌ವೇರ್ ಸಾಧನಗಳು ಮತ್ತು ರೋಗನಿರ್ಣಯ',
+  },
+  modHwNoNativeHardwareNote: {
+    en: 'Physical hardware adapters (BLE, USB serial, thermal printer) require native drivers on physical devices; protocol verification stays pending until connected.',
+    mr: 'प्रत्यक्ष हार्डवेअर उपकरणे (BLE, USB, थर्मल प्रिंटर) प्रत्यक्ष उपकरणावर जोडल्यानंतरच सत्यापित मानली जातात; सद्यस्थितीत तपासणी प्रलंबित आहे.',
+    kn: 'ನೇರ ಹಾರ್ಡ್‌ವೇರ್ ಸಾಧನಗಳು (BLE, USB, ಥರ್ಮಲ್ ಪ್ರಿಂಟರ್) ಭೌತಿಕ ಸಾಧನವನ್ನು ಸಂಪರ್ಕಿಸಿದ ನಂತರವೇ ದೃಢೀಕರಿಸಲ್ಪಡುತ್ತವೆ; ಪ್ರಸ್ತುತ ಪರಿಶೀಲನೆ ಬಾಕಿ ಇದೆ.',
+  },
+  modHwRegisteredDevicesHeading: {
+    en: 'Registered Center Devices',
+    mr: 'नोंदणीकृत केंद्र उपकरणे',
+    kn: 'ನೋಂದಾಯಿತ ಕೇಂದ್ರ ಸಾಧನಗಳು',
+  },
+  modHwNoDevicesFound: {
+    en: 'No center hardware stations registered yet.',
+    mr: 'या केंद्रावर अद्याप कोणतीही हार्डवेअर उपकरणे नोंदवलेली नाहीत.',
+    kn: 'ಈ ಕೇಂದ್ರದಲ್ಲಿ ಇನ್ನೂ ಯಾವುದೇ ಹಾರ್ಡ್‌ವೇರ್ ಸಾಧನಗಳು ನೋಂದಾಯಿಸಲಾಗಿಲ್ಲ.',
+  },
+  modHwFirmwareLabel: {
+    en: 'Firmware',
+    mr: 'फर्मवेअर',
+    kn: 'ಫರ್ಮ್‌ವೇರ್',
+  },
+  modHwSignalLabel: {
+    en: 'Signal',
+    mr: 'सिग्नल',
+    kn: 'ಸಿಗ್ನಲ್',
+  },
+  modHwBatteryLabel: {
+    en: 'Battery',
+    mr: 'बॅटरी',
+    kn: 'ಬ್ಯಾಟರಿ',
+  },
+  modHwLastReadingLabel: {
+    en: 'Last Reading',
+    mr: 'शेवटचे वाचन',
+    kn: 'ಕೊನೆಯ ಓದುವಿಕೆ',
+  },
+  modHwRevokeBtn: {
+    en: 'Revoke Device',
+    mr: 'उपकरण रद्द करा',
+    kn: 'ಸಾಧನ ರದ್ದುಗೊಳಿಸಿ',
+  },
+  modHwRevokeReasonLabel: {
+    en: 'Revocation Reason',
+    mr: 'रद्द करण्याचे कारण',
+    kn: 'ರದ್ದತಿ ಕಾರಣ',
+  },
+  modHwRefreshDiagnosticsBtn: {
+    en: 'Refresh Diagnostics',
+    mr: 'निदान अद्ययावत करा',
+    kn: 'ರೋಗನಿರ್ಣಯ ನವೀಕರಿಸಿ',
+  },
+  modHwDiagnosticsSubmittedMsg: {
+    en: 'Device diagnostics recorded safely (no PII).',
+    mr: 'उपकरण निदान सुरक्षितपणे नोंदवले आहे.',
+    kn: 'ಸಾಧನ ರೋಗನಿರ್ಣಯವನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ದಾಖಲಿಸಲಾಗಿದೆ.',
+  },
+  modHwPrintReceiptBtn: {
+    en: 'Print Committed Receipt',
+    mr: 'नोंदवलेली पावती प्रिंट करा',
+    kn: 'ದಾಖಲಾದ ರಶೀದಿ ಮುದ್ರಿಸಿ',
+  },
+  modHwReprintReceiptBtn: {
+    en: 'Reprint Receipt Copy',
+    mr: 'पावतीची दुय्यम प्रत प्रिंट करा',
+    kn: 'ರಶೀದಿಯ ಮರುಮುದ್ರಣ ತೆಗೆದುಕೊಳ್ಳಿ',
+  },
+  modHwUnitMismatchBlocked: {
+    en: 'Unit mismatch: scale reading cannot be auto-converted between KG and L.',
+    mr: 'एकक विसंगती: वजन आणि लिटर (KG / L) आपोआप रूपांतरित केले जात नाहीत.',
+    kn: 'ಘಟಕ ವ್ಯತ್ಯಾಸ: ತೂಕ ಮತ್ತು ಲೀಟರ್ (KG / L) ಸ್ವಯಂಚಾಲಿತವಾಗಿ ಪರಿವರ್ತನೆಯಾಗುವುದಿಲ್ಲ.',
+  },
+  modHwDuplicatePacketBlocked: {
+    en: 'Duplicate hardware packet ignored to prevent double collection.',
+    mr: 'दुहेरी संकलन टाळण्यासाठी पुनरावृत्त हार्डवेअर पॅकेट दुर्लक्षित केले.',
+    kn: 'ಎರಡು ಬಾರಿ ಸಂಗ್ರಹಣೆಯನ್ನು ತಡೆಯಲು ಪುನರಾವರ್ತಿತ ಹಾರ್ಡ್‌ವೇರ್ ಪ್ಯಾಕೆಟ್ ನಿರ್ಲಕ್ಷಿಸಲಾಗಿದೆ.',
+  },
+  modHwReceiptPrintedFallback: {
+    en: 'Prepared text/PDF receipt fallback because no thermal printer is paired.',
+    mr: 'थर्मल प्रिंटर जोडलेला नसल्याने PDF पावती तयार केली आहे.',
+    kn: 'ಥರ್ಮಲ್ ಪ್ರಿಂಟರ್ ಜೋಡಿಯಾಗದ ಕಾರಣ PDF ರಶೀದಿ ಸಿದ್ಧಪಡಿಸಲಾಗಿದೆ.',
+  },
+  modHwAnalyzerUnavailableValue: {
+    en: 'Unavailable',
+    mr: 'अनुपलब्ध',
+    kn: 'ಲಭ್ಯವಿಲ್ಲ',
+  },
+  modHwReprintSafeNote: {
+    en: 'Printing uses saved receipt {receipt} and never creates a duplicate collection.',
+    mr: 'प्रिंटिंगसाठी जतन केलेली पावती {receipt} वापरली जाते; नवीन नोंद तयार होत नाही.',
+    kn: 'ಮುದ್ರಣಕ್ಕಾಗಿ ಉಳಿಸಲಾದ ರಶೀದಿ {receipt} ಅನ್ನು ಬಳಸಲಾಗುತ್ತದೆ; ಹೊಸ ಸಂಗ್ರಹಣೆ ರಚನೆಯಾಗುವುದಿಲ್ಲ.',
+  },
+  modHwBridgeTrustUnverified: {
+    en: 'Bridge: Disconnected / Unverified',
+    mr: 'ब्रिज: असत्यापित / जोडलेला नाही',
+    kn: 'ಬ್ರಿಡ್ಜ್: ಪರಿಶೀಲಿಸದ / ಸಂಪರ್ಕವಿಲ್ಲ',
+  },
+  modHwAnalyzerChannelsLabel: {
+    en: 'Analyzer Channels (Missing fields remain N/A, never zero)',
+    mr: 'विश्लेषक घटक (गहाळ मूल्ये शून्य नव्हे तर अनुपलब्ध राहतात)',
+    kn: 'ವಿಶ್ಲೇಷಕ ಅಂಶಗಳು (ಲಭ್ಯವಿಲ್ಲದ ಮೌಲ್ಯಗಳು ಶೂನ್ಯವಲ್ಲದೆ ಅನುಪಲಬ್ಧವಾಗಿರುತ್ತವೆ)',
+  },
+  opsSettingsWebXssDisclaimer: {
+    en: 'Browser storage note: WebCrypto AES-GCM encrypts stored records on disk, but cannot protect tokens or unlocked keys from active XSS script execution in the same origin.',
+    mr: 'ब्राउझर टीप: ब्राउझरमधील कूटबद्ध साठवण डिस्कवरील डेटा सुरक्षित ठेवते, परंतु सक्रिय स्क्रिप्ट हल्ल्यांपासून संपूर्ण संरक्षण देऊ शकत नाही.',
+    kn: 'ಬ್ರೌಸರ್ ಸೂಚನೆ: ಬ್ರೌಸರ್‌ನಲ್ಲಿನ ಗೂಢಲಿಪಿ ಸಂಗ್ರಹಣೆಯು ಡಿಸ್ಕ್‌ನಲ್ಲಿರುವ ಡೇಟಾವನ್ನು ರಕ್ಷಿಸುತ್ತದೆ, ಆದರೆ ಸಕ್ರಿಯ ಸ್ಕ್ರಿಪ್ಟ್ ದಾಳಿಗಳಿಂದ ಸಂಪೂರ್ಣ ರಕ್ಷಣೆ ನೀಡುವುದಿಲ್ಲ.',
+  },
+  farmerProfPrivacySectionTitle: {
+    en: 'Privacy & Account Deletion',
+    mr: 'गोपनीयता व खाते हटवणे',
+    kn: 'ಗೌಪ್ಯತೆ ಮತ್ತು ಖಾತೆ ಅಳಿಸುವಿಕೆ',
+  },
+  farmerProfPrivacyPolicyBtn: {
+    en: 'Privacy Policy & Data Safety',
+    mr: 'गोपनीयता धोरण आणि डेटा सुरक्षा',
+    kn: 'ಗೌಪ್ಯತಾ ನೀತಿ ಮತ್ತು ಡೇಟಾ ಸುರಕ್ಷತೆ',
+  },
+  farmerProfDeleteAccountBtn: {
+    en: 'Request Account & Biometric Deletion',
+    mr: 'खाते व चेहरा नोंदणी हटवण्याची विनंती',
+    kn: 'ಖಾತೆ ಮತ್ತು ಮುಖ ನೋಂದಣಿ ಅಳಿಸುವಿಕೆ ವಿನಂತಿ',
+  },
+  farmerProfPrivacyModalSub: {
+    en: 'How DDFarm collects, secures, and deletes your operational and biometric data',
+    mr: 'DDFARM तुमचा डेटा आणि चेहरा नोंदणी कशी सुरक्षित ठेवते व हटवते',
+    kn: 'DDFARM ನಿಮ್ಮ ಡೇಟಾ ಮತ್ತು ಮುಖ ನೋಂದಣಿಯನ್ನು ಹೇಗೆ ಸುರಕ್ಷಿತವಾಗಿರಿಸುತ್ತದೆ ಮತ್ತು ಅಳಿಸುತ್ತದೆ',
+  },
+  farmerProfPrivacySummaryBody: {
+    en: 'Your collection ledger, billing, and biometric profile remain isolated to your dairy tenant. Face recognition templates are never written to unencrypted plaintext local storage and can be revoked anytime via support or account deletion.',
+    mr: 'तुमचे संकलन, बिले आणि चेहरा नोंदणी केवळ तुमच्या डेअरीपुरती मर्यादित असते. चेहऱ्याची माहिती कधीही साध्या स्थानिक साठवणुकीत ठेवली जात नाही आणि विनंतीवरून कायमची हटवता येते.',
+    kn: 'ನಿಮ್ಮ ಹಾಲು ಸಂಗ್ರಹಣೆ, ಬಿಲ್ ಮತ್ತು ಮುಖ ನೋಂದಣಿ ನಿಮ್ಮ ಡೈರಿಗೆ ಮಾತ್ರ ಸೀಮಿತವಾಗಿರುತ್ತದೆ. ಮುಖದ ಮಾಹಿತಿಯನ್ನು ಎಂದಿಗೂ ಸರಳ ಸ್ಥಳೀಯ ಸಂಗ್ರಹಣೆಯಲ್ಲಿ ಉಳಿಸುವುದಿಲ್ಲ ಮತ್ತು ವಿನಂತಿಯ ಮೇರೆಗೆ ಶಾಶ್ವತವಾಗಿ ಅಳಿಸಬಹುದು.',
+  },
+  farmerProfDeletePrefillSubject: {
+    en: 'Account and biometric data deletion request',
+    mr: 'खाते आणि चेहरा डेटा हटवण्याची विनंती',
+    kn: 'ಖಾತೆ ಮತ್ತು ಮುಖದ ಡೇಟಾ ಅಳಿಸುವಿಕೆ ವಿನಂತಿ',
+  },
+  farmerProfDeletePrefillDesc: {
+    en: 'Please revoke my DDFarm app access and permanently purge my stored facial recognition templates in accordance with the account deletion policy.',
+    mr: 'कृपया माझा DDFARM अ‍ॅप प्रवेश बंद करावा आणि गोपनीयता धोरणानुसार माझी चेहरा ओळख नोंदणी कायमची हटवावी.',
+    kn: 'ದಯವಿಟ್ಟು ನನ್ನ DDFARM ಅಪ್ಲಿಕೇಶನ್ ಪ್ರವೇಶವನ್ನು ರದ್ದುಗೊಳಿಸಿ ಮತ್ತು ಗೌಪ್ಯತಾ ನೀತಿಯ ಪ್ರಕಾರ ನನ್ನ ಮುಖ ಗುರುತಿಸುವಿಕೆ ಮಾಹಿತಿಯನ್ನು ಶಾಶ್ವತವಾಗಿ ಅಳಿಸಿ.',
+  },
+  farmerProfCloseBtn: {
+    en: 'Close',
+    mr: 'बंद करा',
+    kn: 'ಮುಚ್ಚಿ',
+  },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

@@ -212,6 +212,13 @@ export class DeviceRegistryService {
             if (deviceId && deviceIdentifier && dev.device_identifier !== deviceIdentifier.trim()) {
                 throw new ValidationError('Provided deviceId and deviceIdentifier do not refer to the same device');
             }
+            const actorRole = String(params.actor.role || '').trim().toUpperCase();
+            if (actorRole === 'CENTER_MANAGER' &&
+                (!Array.isArray(params.actor.centerIds) ||
+                    params.actor.centerIds.length === 0 ||
+                    !params.actor.centerIds.includes(dev.center_id))) {
+                throw new ForbiddenError(`Center manager does not have assigned authority to revoke device on center '${dev.center_id}'`, 'CENTER_ACCESS_DENIED');
+            }
             const updateRes = await client.query(`UPDATE devices
          SET status = 'BLOCKED',
              is_blocked = TRUE,

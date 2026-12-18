@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
+import { HardwareDiagnosticsPanel } from './HardwareDiagnosticsPanel';
 import {
   OfflineSensitiveNoticeBanner,
   OperationFeedbackBanner,
@@ -513,8 +514,16 @@ export const SettingsModuleView: React.FC<SettingsModuleViewProps> = ({
             }
             variant="brass"
           />
+          {!encryptionStatus.isHardwareBackedEncryption ? (
+            <Text style={s.hintBody}>{t('opsSettingsWebXssDisclaimer')}</Text>
+          ) : null}
         </ClayCard>
       ) : null}
+
+      <HardwareDiagnosticsPanel
+        session={session}
+        verifiedCenterId={gates.dataScope.verifiedCenterId}
+      />
 
       <ClayCard variant="raised" style={s.sectionCard}>
         <Text style={s.sectionTitle}>{t('modSettingsPermissionsTitle')}</Text>

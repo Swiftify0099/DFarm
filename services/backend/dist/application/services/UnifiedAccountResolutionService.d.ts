@@ -52,6 +52,7 @@ export interface UnifiedIssuedSessionDTO {
     globalCustomerId: string | null;
     mobileDeviceId: string;
     mobileDeviceSlot: 'PRIMARY' | 'SECONDARY';
+    permissions?: string[];
     selectedContext: UnifiedAccountContextDTO;
     memberships: any[];
     user: Record<string, any>;

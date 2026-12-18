@@ -43,6 +43,7 @@ import { getAuthoritativeServerTimeContext } from '../../application/services/Da
 import { CustomerNotFoundError } from '../../domain/errors/index.js';
 import { PhoneNumber } from '../../domain/value-objects/index.js';
 import { doveOtpService } from '../../infrastructure/otp/DoveOtpService.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 import { logger } from '../../shared/logger/index.js';
 import { encryptBeneficiaryBankAccount, resolveBeneficiaryBankMask } from '../../modules/payments/beneficiary-bank-account.js';
 
@@ -287,6 +288,12 @@ router.get('/me', authenticate, async (req: Request, res: Response, next: NextFu
     maskedData.dairyName = maskedData.dairyName || null;
     maskedData.dairyCode = maskedData.dairyCode || null;
     maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
+    maskedData.actorType = 'CUSTOMER';
+    maskedData.role = 'FARMER_CUSTOMER';
+    maskedData.permissions =
+      maskedData.membershipStatus === 'APPROVED' && String(maskedData.status || '').toUpperCase() === 'ACTIVE'
+        ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
+        : [];
 
     res.json({ success: true, data: maskedData, ...maskedData });
   } catch (err) {
@@ -2334,6 +2341,12 @@ router.get('/:id', authenticate, async (req: Request, res: Response, next: NextF
     maskedData.dairyName = maskedData.dairyName || null;
     maskedData.dairyCode = maskedData.dairyCode || null;
     maskedData.membershipStatus = maskedData.registrationStatus || (maskedData.status === 'ACTIVE' ? 'APPROVED' : 'PENDING_APPROVAL');
+    maskedData.actorType = 'CUSTOMER';
+    maskedData.role = 'FARMER_CUSTOMER';
+    maskedData.permissions =
+      maskedData.membershipStatus === 'APPROVED' && String(maskedData.status || '').toUpperCase() === 'ACTIVE'
+        ? getDefaultPermissionsForRole('FARMER_CUSTOMER')
+        : [];
 
     res.json({ success: true, data: maskedData, ...maskedData });
   } catch (err) {

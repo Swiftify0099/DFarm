@@ -35,6 +35,9 @@ export interface CustomerAuthSessionResult {
         id: string;
         globalCustomerId?: string;
         mobileNumber: string;
+        actorType?: 'CUSTOMER';
+        role?: 'FARMER_CUSTOMER' | 'GUEST_FARMER';
+        permissions?: string[];
         status: 'UNREGISTERED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
         selectedDairyId: string | null;
         customerProfile: {
@@ -43,6 +46,7 @@ export interface CustomerAuthSessionResult {
             village?: string;
         } | null;
     };
+    permissions?: string[];
     token: string;
     customer: {
         id?: string;

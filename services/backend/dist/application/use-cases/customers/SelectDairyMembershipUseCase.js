@@ -1,5 +1,6 @@
 import { DomainValidationError, CustomerNotFoundError } from '../../../domain/errors/index.js';
 import { personalDeviceService } from '../../services/PersonalDeviceService.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 export class SelectDairyMembershipUseCase {
     membershipRepo;
     tokenService;
@@ -91,10 +92,12 @@ export class SelectDairyMembershipUseCase {
             }
         }
         const finalCustomerName = resolvedCustomerName || membership.farmerCode || '';
+        const farmerPermissions = membership.membershipStatus === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [];
         return {
             accessToken,
             refreshToken,
             expiresIn: 86400,
+            permissions: farmerPermissions,
             selectedDairy: {
                 dairyId: membership.organizationId,
                 dairyName: membership.dairyName,
@@ -104,12 +107,16 @@ export class SelectDairyMembershipUseCase {
                 membershipStatus: membership.membershipStatus,
                 centerId: membership.centerId,
                 centerName: membership.centerName,
+                permissions: farmerPermissions,
             },
             user: {
                 id: membership.tenantCustomerId,
                 globalCustomerId: membership.globalCustomerId,
                 selectedDairyId: membership.organizationId,
                 status: membership.membershipStatus,
+                actorType: 'CUSTOMER',
+                role: 'FARMER_CUSTOMER',
+                permissions: farmerPermissions,
                 farmerCode: membership.farmerCode,
                 customerProfile: {
                     name: finalCustomerName,

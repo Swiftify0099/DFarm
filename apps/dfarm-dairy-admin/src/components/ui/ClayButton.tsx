@@ -33,16 +33,16 @@ export const ClayButton: React.FC<ClayButtonProps> = ({
     danger:
       'bg-red-500 hover:bg-red-600 text-white shadow-md active:translate-y-0.5 border border-red-400 cursor-pointer rounded-xl',
     success:
-      'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md active:translate-y-0.5 border border-emerald-500 cursor-pointer rounded-xl',
+      'bg-[#245844] hover:bg-[#173F33] text-[#FFFEFA] shadow-md active:translate-y-0.5 border border-[#DDE9DC] cursor-pointer rounded-xl',
     ghost:
-      'bg-transparent hover:bg-[#FFE9DC]/50 text-[#211B18] active:translate-y-0.5 cursor-pointer rounded-xl',
+      'bg-transparent hover:bg-[#DDE9DC]/50 text-[#1C2C25] active:translate-y-0.5 cursor-pointer rounded-xl',
   }
 
   return (
     <button
       disabled={disabled || isLoading}
       className={clsx(
-        'inline-flex items-center justify-center transition-all duration-150 select-none outline-none focus:ring-2 focus:ring-[#FF6A00]/30',
+        'inline-flex items-center justify-center transition-all duration-150 select-none outline-none focus:ring-2 focus:ring-[#173F33]/30',
         sizeClasses[size],
         variantClasses[variant],
         (disabled || isLoading) && 'opacity-55 cursor-not-allowed hover:transform-none active:transform-none shadow-none',

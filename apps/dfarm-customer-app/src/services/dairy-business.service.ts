@@ -61,6 +61,7 @@ export interface MilkRatePreviewResult {
 }
 
 export interface MilkIntakeCommitResult {
+  collectionId: string;
   receiptNumber: string;
   customerId: string;
   farmerCode: string;
@@ -458,6 +459,7 @@ export const dairyBusinessService = {
     );
     const txn = res.data?.data ?? {};
     return {
+      collectionId: String(txn.id || res.data?.collectionId || ''),
       receiptNumber: String(res.data?.receiptNumber || txn.receiptNumber || txn.transactionCode || ''),
       customerId: String(res.data?.customerId || payload.customerId),
       farmerCode: String(res.data?.farmerCode || ''),
@@ -1223,6 +1225,105 @@ export const dairyBusinessService = {
     const res = await apiClient.get<any>(`/reports/${reportId}`, {
       params: centerId ? { centerId } : undefined,
     });
+    return res.data?.data ?? res.data;
+  },
+
+  async listRegisteredKioskDevices(centerId?: string | null): Promise<
+    Array<{
+      id: string;
+      deviceId: string;
+      deviceName: string;
+      deviceType: string;
+      centerId: string | null;
+      status: string;
+      firmwareVersion: string | null;
+      signalStrengthRssi: number | null;
+      batteryLevel: number | null;
+      lastHeartbeatAt: string | null;
+      lastSuccessfulReadingAt: string | null;
+      pendingOfflineSyncEvents: number;
+      peripherals: Record<string, any>;
+    }>
+  > {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/devices', {
+      params: centerId ? { centerId } : undefined,
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((d: any) => ({
+      id: String(d.id || d.deviceId),
+      deviceId: String(d.deviceId || ''),
+      deviceName: String(d.deviceName || d.deviceId || 'Device'),
+      deviceType: String(d.deviceType || 'COUNTER_TERMINAL'),
+      centerId: d.centerId ? String(d.centerId) : null,
+      status: String(d.status || 'UNKNOWN'),
+      firmwareVersion: d.firmwareVersion ? String(d.firmwareVersion) : null,
+      signalStrengthRssi:
+        typeof d.signalStrengthRssi === 'number' ? d.signalStrengthRssi : null,
+      batteryLevel: typeof d.batteryLevel === 'number' ? d.batteryLevel : null,
+      lastHeartbeatAt: d.lastHeartbeatAt ? String(d.lastHeartbeatAt) : null,
+      lastSuccessfulReadingAt: d.lastSuccessfulReadingAt
+        ? String(d.lastSuccessfulReadingAt)
+        : null,
+      pendingOfflineSyncEvents: Number(d.pendingOfflineSyncEvents ?? 0),
+      peripherals: d.peripherals && typeof d.peripherals === 'object' ? d.peripherals : {},
+    }));
+  },
+
+  async revokeKioskDevice(payload: {
+    deviceId?: string;
+    deviceIdentifier?: string;
+    reason: string;
+  }): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>('/devices/revoke', {
+      ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+      ...(payload.deviceIdentifier ? { deviceIdentifier: payload.deviceIdentifier } : {}),
+      reason: payload.reason.trim(),
+    });
+    return res.data?.data ?? res.data;
+  },
+
+  async reportDeviceHardwareDiagnostics(
+    deviceId: string,
+    payload: {
+      firmwareVersion?: string | null;
+      signalStrengthRssi?: number | null;
+      batteryLevel?: number | null;
+      lastSuccessfulReadingAt?: string | null;
+      peripherals?: Record<string, any>;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(`/devices/${encodeURIComponent(deviceId)}/diagnostics`, payload);
+    return res.data?.data ?? res.data;
+  },
+
+  async getCollectionReceiptSnapshot(collectionId: string): Promise<{
+    collectionId: string;
+    receiptNumber: string;
+    transactionCode?: string | null;
+    dairyName: string;
+    centerName: string;
+    farmerName: string;
+    farmerCode: string;
+    milkType: string;
+    shift: string;
+    quantity: number;
+    measurementUnit: 'KG' | 'LITERS';
+    fatPercentage: number;
+    snfPercentage: number | null;
+    degreeClr: number | null;
+    ratePerUnit: number;
+    totalAmount: number;
+    identificationMethod?: string | null;
+    collectedAtIso: string;
+    serverRecorded: boolean;
+  }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(
+      `/collections/transactions/${encodeURIComponent(collectionId)}/receipt`
+    );
     return res.data?.data ?? res.data;
   },
 };

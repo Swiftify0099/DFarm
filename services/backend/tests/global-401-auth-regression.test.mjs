@@ -42,6 +42,20 @@ test('DFarm Global 401 Auth & Token Lifecycle Regression Suite', async (t) => {
 
     const nearby = await api.get('/api/v1/dairies/nearby');
     assert.equal(nearby.status, 200);
+
+    const privacy = await api.get('/privacy');
+    assert.equal(privacy.status, 200);
+    assert.match(privacy.headers['content-type'] || '', /text\/html/i);
+    assert.match(privacy.text, /Privacy Policy/i);
+    assert.match(privacy.text, /\/account-deletion/i);
+
+    const deletion = await api.get('/account-deletion');
+    assert.equal(deletion.status, 200);
+    assert.match(deletion.headers['content-type'] || '', /text\/html/i);
+    assert.match(deletion.text, /Account &amp; Data Deletion/i);
+
+    const deletionAlias = await api.get('/delete-account');
+    assert.equal(deletionAlias.status, 200);
   });
 
   await t.test('2. Valid login via Admin OTP produces working access + refresh tokens and passes all app endpoints', async () => {

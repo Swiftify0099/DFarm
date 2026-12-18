@@ -33,9 +33,9 @@ export function ClayTable<T>({
 }: ClayTableProps<T>) {
   if (isLoading) {
     return (
-      <div className="w-full p-12 flex flex-col items-center justify-center text-[#817A75] gap-3">
+      <div className="w-full p-12 flex flex-col items-center justify-center text-[#4B6358] gap-3">
         <svg
-          className="animate-spin h-7 w-7 text-[#FF6A00]"
+          className="animate-spin h-7 w-7 text-[#173F33]"
           xmlns="http://www.w3.org/2000/svg"
           fill="none"
           viewBox="0 0 24 24"
@@ -52,16 +52,16 @@ export function ClayTable<T>({
     return (
       <div className="w-full py-12 px-4 flex flex-col items-center justify-center text-center">
         <EmptyStateVisual size={80} />
-        <h4 className="text-base font-bold text-[#211B18] mt-4">{emptyMessage}</h4>
-        <p className="text-xs text-[#817A75] max-w-sm mt-1">{emptySubtext}</p>
+        <h4 className="text-base font-bold text-[#1C2C25] mt-4">{emptyMessage}</h4>
+        <p className="text-xs text-[#4B6358] max-w-sm mt-1">{emptySubtext}</p>
       </div>
     )
   }
 
   return (
-    <div className={clsx('w-full overflow-x-auto rounded-xl border border-[#F1E7E0] bg-white shadow-xs', className)}>
-      <table className="w-full text-left text-sm text-[#211B18] border-collapse">
-        <thead className="bg-[#FFF5EE] border-b border-[#F1E7E0] text-xs uppercase tracking-wider text-[#817A75] font-bold">
+    <div className={clsx('w-full overflow-x-auto rounded-xl border border-[#DDE9DC] bg-[#FFFEFA] shadow-xs', className)}>
+      <table className="w-full text-left text-sm text-[#1C2C25] border-collapse">
+        <thead className="bg-[#F7F5EB] border-b border-[#DDE9DC] text-xs uppercase tracking-wider text-[#4B6358] font-bold">
           <tr>
             {columns.map((col) => (
               <th
@@ -78,13 +78,13 @@ export function ClayTable<T>({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#F1E7E0]/70">
+        <tbody className="divide-y divide-[#DDE9DC]/70">
           {data.map((row, idx) => (
             <tr
               key={keyExtractor(row)}
               onClick={() => onRowClick?.(row)}
               className={clsx(
-                'transition-colors duration-100 hover:bg-[#FFF5EE]/60',
+                'transition-colors duration-100 hover:bg-[#F7F5EB]/70',
                 onRowClick && 'cursor-pointer'
               )}
             >

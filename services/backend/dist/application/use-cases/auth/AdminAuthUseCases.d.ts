@@ -7,10 +7,17 @@ export interface ResolvedAdminRecord {
     centerId: string | null;
     centerName: string | null;
     centerCode: string | null;
+    centerIds: string[];
     role: string;
     orgName: string | null;
     orgCode: string | null;
 }
+export declare function loadActiveStaffCenters(userId: string, organizationId?: string | null): Promise<{
+    centerIds: string[];
+    primaryCenterId: string | null;
+    primaryCenterName: string | null;
+    primaryCenterCode: string | null;
+}>;
 export declare function resolveActiveAdminByPhone(e164Phone: string, authScope?: AdminAuthScope): Promise<ResolvedAdminRecord>;
 export declare class RequestAdminOtpUseCase {
     private readonly otpService;
@@ -50,6 +57,10 @@ export declare class VerifyAdminOtpUseCase {
             dairyId?: string;
             dairyName?: string;
             dairyCode?: string;
+            centerId?: string;
+            centerName?: string;
+            centerCode?: string;
+            centerIds?: string[];
         };
     }>;
 }

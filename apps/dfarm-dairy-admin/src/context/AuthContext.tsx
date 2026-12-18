@@ -4,8 +4,19 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import type { DairyAdminUser, DairyAmcEntitlement, Permission } from '@/types'
-import { api } from '@/api'
-import { DAIRY_ADMIN_AUTH_EXPIRED_EVENT } from '@/api/client'
+import { api, type UnifiedLoginStepResult } from '@/api'
+import {
+  DAIRY_ADMIN_AUTH_EXPIRED_EVENT,
+  ensureAuthHydrated,
+  getStoredAuth,
+} from '@/api/client'
+import {
+  hasSessionPermission,
+  resolveWebStaffDataScope,
+  FARMER_ROLES,
+  normalizeRoleKey,
+  type StaffDataScopeResolution,
+} from '@/utils/permissions'
 
 interface AuthContextType {
   user: DairyAdminUser | null
@@ -14,9 +25,16 @@ interface AuthContextType {
   serverBusinessDate: string | null
   isAuthenticated: boolean
   isFarmer: boolean
+  isApprovedFarmer: boolean
+  isPendingFarmer: boolean
+  isOnline: boolean
   isLoading: boolean
+  dataScope: StaffDataScopeResolution
   sendOtp: (mobile: string, accountType?: 'STAFF' | 'FARMER') => Promise<{ success: boolean; message: string; previewOtp?: string }>
   loginWithOtp: (mobile: string, otp: string, accountType?: 'STAFF' | 'FARMER') => Promise<DairyAdminUser>
+  sendUnifiedOtp: (mobile: string) => Promise<{ success: boolean; message: string; previewOtp?: string }>
+  loginUnifiedWithOtp: (mobile: string, otp: string) => Promise<UnifiedLoginStepResult>
+  selectUnifiedContext: (proofToken: string, contextId: string, mobile?: string) => Promise<DairyAdminUser>
   selectFarmerDairy: (dairyId: string) => Promise<DairyAdminUser>
   logout: () => Promise<void>
   hasPermission: (permission: Permission) => boolean
@@ -36,16 +54,12 @@ export const formatDateInTz = (dateInput: Date | string = new Date(), timeZone =
   }).format(d)
 }
 
-const PERMISSION_ALIASES: Record<string, string[]> = {
-  VIEW_RATE_CHARTS: ['VIEW_RATE_CHARTS', 'rates:view', 'rate_charts:read', 'MANAGE_RATE_CHARTS'],
-  CREATE_RATE_CHART: ['CREATE_RATE_CHART', 'rates:create', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
-  EDIT_RATE_CHART: ['EDIT_RATE_CHART', 'rates:edit', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
-  SUBMIT_RATE_CHART: ['SUBMIT_RATE_CHART', 'rates:submit', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
-  APPROVE_RATE_CHART: ['APPROVE_RATE_CHART', 'rates:approve', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
-  PUBLISH_RATE_CHART: ['PUBLISH_RATE_CHART', 'rates:publish', 'rate_charts:manage', 'MANAGE_RATE_CHARTS'],
-  MANAGE_RATE_CHART_PERMISSIONS: ['MANAGE_RATE_CHART_PERMISSIONS', 'rates:manage_permissions', 'dairy:manage_staff'],
-  MANAGE_STAFF: ['MANAGE_STAFF', 'dairy:manage_staff'],
-  MANAGE_RFID: ['MANAGE_RFID', 'rfid:manage', 'rfid:manage_dairy_debit_cards'],
+function hasPendingEncryptedSession(): boolean {
+  try {
+    return typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('dfarm_admin_sec_session_v1'))
+  } catch {
+    return false
+  }
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -55,7 +69,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     () => api.auth.getCurrentUser()?.amcEntitlement ?? null
   )
   const [serverBusinessDate, setServerBusinessDate] = useState<string | null>(null)
-  const [isLoading] = useState(false)
+  const [isLoading, setIsLoading] = useState<boolean>(() => !api.auth.getCurrentUser() && hasPendingEncryptedSession())
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  )
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true)
+    const onOffline = () => setIsOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
 
   const refreshSession = useCallback(async () => {
     const live = await api.auth.getMe()
@@ -63,8 +91,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(live)
       if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
       if (live.businessDate) setServerBusinessDate(live.businessDate)
+    } else if (!getStoredAuth().token) {
+      queryClient.clear()
+      setUser(null)
+      setAmcEntitlement(null)
+      setServerBusinessDate(null)
     }
-  }, [])
+  }, [queryClient])
 
   const setLiveAmcEntitlement = useCallback((entitlement: DairyAmcEntitlement) => {
     setAmcEntitlement(entitlement)
@@ -72,9 +105,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [])
 
   useEffect(() => {
-    const storedUser = api.auth.getCurrentUser()
-    if (!storedUser) return
-
     let isMounted = true
     let lastCheckedAt = 0
 
@@ -85,31 +115,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       api.auth
         .getMe()
         .then((live) => {
-          if (!isMounted || !live) return
-          setUser(live)
-          if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
-          if (live.businessDate) setServerBusinessDate(live.businessDate)
+          if (!isMounted) return
+          if (live) {
+            setUser(live)
+            if (live.amcEntitlement) setAmcEntitlement(live.amcEntitlement)
+            if (live.businessDate) setServerBusinessDate(live.businessDate)
+          } else if (!getStoredAuth().token) {
+            queryClient.clear()
+            setUser(null)
+            setAmcEntitlement(null)
+            setServerBusinessDate(null)
+          }
         })
         .catch(() => {
-          // Ignored, fallback to stored session or prompt re-login on 401
+          // Handled inside api.auth.getMe (401/403 triggers notifyAuthExpired)
         })
     }
 
-    syncMe()
+    ensureAuthHydrated()
+      .then((hydrated) => {
+        if (!isMounted) return
+        if (hydrated.user) {
+          setUser(hydrated.user)
+          if (hydrated.user.amcEntitlement) {
+            setAmcEntitlement(hydrated.user.amcEntitlement)
+          }
+          syncMe()
+        }
+      })
+      .finally(() => {
+        if (isMounted) setIsLoading(false)
+      })
+
     const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && getStoredAuth().token) {
         syncMe()
       }
     }
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        ensureAuthHydrated().then((hydrated) => {
+          if (!isMounted) return
+          if (!hydrated.user) {
+            queryClient.clear()
+            setUser(null)
+            setAmcEntitlement(null)
+            setServerBusinessDate(null)
+          }
+        })
+      }
+    }
     window.addEventListener('focus', handleVisibilityOrFocus)
+    window.addEventListener('pageshow', handlePageShow)
     document.addEventListener('visibilitychange', handleVisibilityOrFocus)
 
     return () => {
       isMounted = false
       window.removeEventListener('focus', handleVisibilityOrFocus)
+      window.removeEventListener('pageshow', handlePageShow)
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus)
     }
-  }, [])
+  }, [queryClient])
 
   useEffect(() => {
     const handleAuthExpired = () => {
@@ -131,27 +197,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return api.auth.sendOtp(mobile)
   }, [])
 
-  const loginWithOtp = useCallback(async (mobile: string, otp: string, accountType: 'STAFF' | 'FARMER' = 'STAFF') => {
-    const authenticatedUser =
-      accountType === 'FARMER'
-        ? await api.auth.verifyFarmerOtp(mobile, otp)
-        : await api.auth.verifyOtp(mobile, otp)
-    queryClient.clear()
-    setUser(authenticatedUser)
-    if (authenticatedUser.amcEntitlement) {
-      setAmcEntitlement(authenticatedUser.amcEntitlement)
-    }
-    return authenticatedUser
-  }, [queryClient])
+  const applyAuthenticatedUser = useCallback(
+    (authenticatedUser: DairyAdminUser) => {
+      queryClient.clear()
+      setUser(authenticatedUser)
+      setAmcEntitlement(authenticatedUser.amcEntitlement ?? null)
+      setServerBusinessDate(null)
+      return authenticatedUser
+    },
+    [queryClient]
+  )
 
-  const selectFarmerDairy = useCallback(async (dairyId: string) => {
-    const updatedUser = await api.auth.selectFarmerDairy(dairyId)
-    queryClient.clear()
-    setUser(updatedUser)
-    return updatedUser
-  }, [queryClient])
+  const loginWithOtp = useCallback(
+    async (mobile: string, otp: string, accountType: 'STAFF' | 'FARMER' = 'STAFF') => {
+      const authenticatedUser =
+        accountType === 'FARMER'
+          ? await api.auth.verifyFarmerOtp(mobile, otp)
+          : await api.auth.verifyOtp(mobile, otp)
+      return applyAuthenticatedUser(authenticatedUser)
+    },
+    [applyAuthenticatedUser]
+  )
 
-  const isFarmer = user?.role === 'FARMER_CUSTOMER' || user?.actorType === 'CUSTOMER'
+  const sendUnifiedOtp = useCallback(async (mobile: string) => {
+    return api.auth.sendUnifiedOtp(mobile)
+  }, [])
+
+  const loginUnifiedWithOtp = useCallback(
+    async (mobile: string, otp: string): Promise<UnifiedLoginStepResult> => {
+      const res = await api.auth.verifyUnifiedOtp(mobile, otp)
+      if (res.kind === 'AUTHENTICATED') {
+        applyAuthenticatedUser(res.user)
+      }
+      return res
+    },
+    [applyAuthenticatedUser]
+  )
+
+  const selectUnifiedContext = useCallback(
+    async (proofToken: string, contextId: string, mobile = '') => {
+      const authenticatedUser = await api.auth.selectUnifiedContext(proofToken, contextId, mobile)
+      return applyAuthenticatedUser(authenticatedUser)
+    },
+    [applyAuthenticatedUser]
+  )
+
+  const selectFarmerDairy = useCallback(
+    async (dairyId: string) => {
+      const updatedUser = await api.auth.selectFarmerDairy(dairyId)
+      return applyAuthenticatedUser(updatedUser)
+    },
+    [applyAuthenticatedUser]
+  )
+
+  const isFarmer =
+    user?.actorType === 'CUSTOMER' || FARMER_ROLES.has(normalizeRoleKey(user?.role))
+  const farmerStatus = String(user?.membershipStatus || user?.status || '').toUpperCase()
+  const isApprovedFarmer =
+    isFarmer &&
+    user?.role !== ('GUEST_FARMER' as any) &&
+    (farmerStatus === '' || farmerStatus === 'APPROVED' || farmerStatus === 'ACTIVE')
+  const isPendingFarmer = isFarmer && !isApprovedFarmer
+
+  const dataScope = useMemo(() => resolveWebStaffDataScope(user), [user])
 
   const logout = useCallback(async () => {
     await api.auth.logout()
@@ -164,15 +272,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const hasPermission = useCallback(
     (permission: Permission): boolean => {
       if (!user) return false
-      const perms = Array.isArray(user.permissions) ? user.permissions : []
-      if (perms.includes(permission)) return true
-      const aliases = PERMISSION_ALIASES[permission]
-      if (aliases && aliases.some((a) => perms.includes(a as Permission))) {
-        return true
-      }
-      return false
+      if (isFarmer && !isApprovedFarmer) return false
+      return hasSessionPermission(user.permissions, permission)
     },
-    [user]
+    [isApprovedFarmer, isFarmer, user]
   )
 
   const value = useMemo<AuthContextType>(
@@ -183,9 +286,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       serverBusinessDate,
       isAuthenticated: !!user,
       isFarmer,
+      isApprovedFarmer,
+      isPendingFarmer,
+      isOnline,
       isLoading,
+      dataScope,
       sendOtp,
       loginWithOtp,
+      sendUnifiedOtp,
+      loginUnifiedWithOtp,
+      selectUnifiedContext,
       selectFarmerDairy,
       logout,
       hasPermission,
@@ -197,9 +307,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       amcEntitlement,
       serverBusinessDate,
       isFarmer,
+      isApprovedFarmer,
+      isPendingFarmer,
+      isOnline,
       isLoading,
+      dataScope,
       sendOtp,
       loginWithOtp,
+      sendUnifiedOtp,
+      loginUnifiedWithOtp,
+      selectUnifiedContext,
       selectFarmerDairy,
       logout,
       hasPermission,

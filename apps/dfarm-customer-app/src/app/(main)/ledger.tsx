@@ -6,6 +6,7 @@ import {
   FlatList,
   RefreshControl,
   Pressable,
+  ScrollView,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,14 +23,24 @@ import {
   ClayModal,
   ClayInput,
 } from '../../design-system';
-import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
+import {
+  OfflineSensitiveNoticeBanner,
+  useBusinessOnlineStatus,
+} from '../../components/BusinessOperationFeedback';
 import { useLedger } from '../../features/ledger/useLedger';
 import { useAuth } from '../../features/auth/useAuth';
 import {
   formatLocalizedCurrency,
   formatLocalizedMilkQuantity,
 } from '../../features/i18n/formatters';
-import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import {
+  useCustomerTranslation,
+  type TranslationKey,
+} from '../../features/i18n/useCustomerLanguage';
+import {
+  exportFarmerStatementFile,
+  type ExportFileFormat,
+} from '../../services/report-export.service';
 import {
   customerOperationsService,
   type FarmerBonusStatementItem,
@@ -38,14 +49,40 @@ import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealt
 
 type KhataSectionTab = 'ENTRIES' | 'ADVANCES' | 'BONUS';
 
+const FARMER_STATEMENT_DOCS: ReadonlyArray<{
+  docType:
+    | 'ACCOUNT_STATEMENT'
+    | 'MILK_COLLECTION'
+    | 'MONTHLY_BILL'
+    | 'PAYMENT_RECEIPT'
+    | 'ADVANCE_STATEMENT'
+    | 'ADVANCE_RECOVERY'
+    | 'ANNUAL_BONUS'
+    | 'OUTSTANDING_BALANCE';
+  titleKey: TranslationKey;
+}> = [
+  { docType: 'ACCOUNT_STATEMENT', titleKey: 'repDocAccount' },
+  { docType: 'MILK_COLLECTION', titleKey: 'repDocCollections' },
+  { docType: 'MONTHLY_BILL', titleKey: 'repDocBills' },
+  { docType: 'PAYMENT_RECEIPT', titleKey: 'repDocReceipts' },
+  { docType: 'ADVANCE_STATEMENT', titleKey: 'repDocAdvances' },
+  { docType: 'ADVANCE_RECOVERY', titleKey: 'repDocAdvRecovery' },
+  { docType: 'ANNUAL_BONUS', titleKey: 'repDocBonus' },
+  { docType: 'OUTSTANDING_BALANCE', titleKey: 'repDocOutstanding' },
+];
+
 export default function LedgerScreen() {
   const queryClient = useQueryClient();
   const { session } = useAuth();
   const { locale, t } = useCustomerTranslation();
+  const { isOffline } = useBusinessOnlineStatus();
   const { entries, summary, refetch } = useLedger();
   const [activeTab, setActiveTab] = useState<KhataSectionTab>('ENTRIES');
   const [refreshing, setRefreshing] = useState(false);
   const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
+  const [statementsModalOpen, setStatementsModalOpen] = useState(false);
+  const [stmtBusyKey, setStmtBusyKey] = useState<string | null>(null);
+  const [stmtStatus, setStmtStatus] = useState<string | null>(null);
   const [reqAmount, setReqAmount] = useState('');
   const [reqReason, setReqReason] = useState('');
   const [reqRecoveryType, setReqRecoveryType] = useState<'MONTHLY_BILL_DEDUCTION' | 'INSTALLMENTS'>('MONTHLY_BILL_DEDUCTION');
@@ -203,12 +240,50 @@ export default function LedgerScreen() {
           </View>
         </ClayCard>
 
-        {/* Audit Guarantee Note */}
+        {/* Audit Guarantee Note & Official Farmer Statements */}
         <View style={styles.auditNotice}>
           <View style={styles.auditDot} />
           <Text style={styles.auditNoticeText}>
             {t('farmerLedgerAuditNote')}
           </Text>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+          <View style={{ flex: 1 }}>
+            <ClayButton
+              title={t('repStatementsTitle')}
+              variant="outline"
+              size="sm"
+              disabled={isOffline}
+              onPress={() => {
+                setStmtStatus(null);
+                setStatementsModalOpen(true);
+              }}
+            />
+          </View>
+          <ClayButton
+            title={stmtBusyKey === 'QUICK-PDF' ? t('opsProcessingLabel') : t('repExportPdfBtn')}
+            variant="primary"
+            size="sm"
+            loading={stmtBusyKey === 'QUICK-PDF'}
+            disabled={isOffline || stmtBusyKey !== null}
+            onPress={async () => {
+              setStmtBusyKey('QUICK-PDF');
+              setStmtStatus(null);
+              try {
+                const res = await exportFarmerStatementFile('ACCOUNT_STATEMENT', 'pdf', {
+                  customerId: session?.customerId || undefined,
+                  locale,
+                });
+                setStmtStatus(res.message);
+                setStatementsModalOpen(true);
+              } catch (err: any) {
+                setStmtStatus(err?.message || t('modShellErrorTitle'));
+                setStatementsModalOpen(true);
+              } finally {
+                setStmtBusyKey(null);
+              }
+            }}
+          />
         </View>
       </View>
 
@@ -671,6 +746,71 @@ export default function LedgerScreen() {
             onPress={() => requestAdvanceMutation.mutate()}
           />
         </View>
+      </ClayModal>
+
+      <ClayModal
+        visible={statementsModalOpen}
+        onClose={() => setStatementsModalOpen(false)}
+        title={t('repStatementsTitle')}
+        subtitle={t('khataSubtitle')}
+      >
+        <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 10 }}>
+          {stmtStatus ? <Text style={styles.bonusStatusMsg}>{stmtStatus}</Text> : null}
+          {FARMER_STATEMENT_DOCS.map((doc) => {
+            const runDoc = async (format: ExportFileFormat, mode: 'download' | 'print' = 'download') => {
+              const busyId = `${doc.docType}-${format}-${mode}`;
+              setStmtBusyKey(busyId);
+              setStmtStatus(null);
+              try {
+                const res = await exportFarmerStatementFile(doc.docType, format, {
+                  customerId: session?.customerId || undefined,
+                  mode,
+                  locale,
+                });
+                setStmtStatus(res.message);
+              } catch (err: any) {
+                setStmtStatus(err?.message || t('modShellErrorTitle'));
+              } finally {
+                setStmtBusyKey(null);
+              }
+            };
+            return (
+              <ClayCard key={doc.docType} variant="inset" style={{ padding: 10, gap: 8 }}>
+                <Text style={styles.summaryTitle}>{t(doc.titleKey)}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  <ClayButton
+                    title={t('repExportPdfBtn')}
+                    size="sm"
+                    variant="primary"
+                    disabled={isOffline || stmtBusyKey !== null}
+                    onPress={() => runDoc('pdf', 'download')}
+                  />
+                  <ClayButton
+                    title={t('repExportExcelBtn')}
+                    size="sm"
+                    variant="outline"
+                    disabled={isOffline || stmtBusyKey !== null}
+                    onPress={() => runDoc('xlsx', 'download')}
+                  />
+                  <ClayButton
+                    title={t('repExportCsvBtn')}
+                    size="sm"
+                    variant="outline"
+                    disabled={isOffline || stmtBusyKey !== null}
+                    onPress={() => runDoc('csv', 'download')}
+                  />
+                  <ClayButton
+                    title={t('repPrintBtn')}
+                    size="sm"
+                    variant="secondary"
+                    disabled={isOffline || stmtBusyKey !== null}
+                    onPress={() => runDoc('pdf', 'print')}
+                  />
+                </View>
+              </ClayCard>
+            );
+          })}
+        </ScrollView>
       </ClayModal>
     </SafeAreaView>
   );

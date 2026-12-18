@@ -196,7 +196,7 @@ export async function exportMilkDiaryPdf(
   options: MilkDiaryExportOptions
 ): Promise<MilkDiaryExportResult> {
   const activeLocale = options.locale ?? useCustomerLanguageStore.getState().locale;
-  const params = buildExportQueryParams(options);
+  const params = { ...buildExportQueryParams(options), locale: activeLocale };
   const filename = buildExportFilename(options);
 
   if (Platform.OS === 'web') {

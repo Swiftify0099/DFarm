@@ -1,12 +1,14 @@
-import PDFDocument from 'pdfkit';
 import { Router } from 'express';
 import { GetCustomerBillsUseCase } from '../../application/use-cases/index.js';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
+import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
+import { buildPdfReportBuffer } from '../../application/services/reporting/ReportPdfGenerator.js';
+import { formatReportCurrency, formatReportNumber, maskPhoneNumber, normalizeReportLocale, tr, trStatus, } from '../../application/services/reporting/ReportLocalization.js';
 const router = Router();
 const getBillsUseCase = new GetCustomerBillsUseCase();
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -280,64 +282,105 @@ router.get('/:billId/pdf', authenticate, authorizePermission('bills:view_own', '
             return;
         }
         const b = billRes.rows[0];
-        if (req.user?.role === 'FARMER_CUSTOMER' && b.customer_id !== req.user.userId && b.customer_id !== req.user.globalCustomerId) {
+        const isCustomerCaller = req.user?.role === 'FARMER_CUSTOMER' || req.user?.actorType === 'CUSTOMER';
+        if (isCustomerCaller && b.customer_id !== req.user?.userId && b.customer_id !== req.user?.globalCustomerId) {
             res.status(403).json({ success: false, error: 'Cross-customer bill PDF access blocked.' });
             return;
+        }
+        if (!isCustomerCaller) {
+            const centerScope = await resolveStaffCenterScope(req, {
+                organizationId,
+                db: client,
+                allowSuperAdmin: true,
+                verifyDbAssignments: true,
+                requiredOrgPermissions: ['billing:read', 'billing:manage', 'reports:dairy_read'],
+                requiredCenterPermissions: ['billing:read', 'billing:manage', 'reports:dairy_read'],
+            });
+            if (!centerScope.isOrganizationWide && b.center_id && !centerScope.allowedCenterIds.includes(String(b.center_id))) {
+                res.status(403).json({ success: false, error: 'Cross-center bill PDF access blocked.' });
+                return;
+            }
         }
         const itemsRes = await client.query(`SELECT item_type, item_date, shift_type, milk_category, quantity, measurement_unit,
               fat_percentage, snf_percentage, rate_per_unit, amount, direction, description
        FROM monthly_bill_items
        WHERE bill_id = $1
        ORDER BY item_date ASC, created_at ASC;`, [billId]);
-        const doc = new PDFDocument({ size: 'A4', margin: 36 });
-        const chunks = [];
-        doc.on('data', (c) => chunks.push(c));
-        await new Promise((resolve, reject) => {
-            doc.on('end', () => resolve());
-            doc.on('error', (err) => reject(err));
-            doc.rect(36, 36, 523, 68).fill('#0f766e');
-            doc.fillColor('#ffffff').fontSize(15).font('Helvetica-Bold')
-                .text(String(b.organization_name || 'DFarm Cooperative Dairy').toUpperCase(), 48, 48);
-            doc.fontSize(9).font('Helvetica')
-                .text(`Center: ${b.center_name || 'Main Center'} (${b.center_code || 'C-101'})`, 48, 68);
-            doc.text('MILK SETTLEMENT BILL & STATEMENT', 330, 50, { align: 'right', width: 215 });
-            doc.text(`Bill #: ${b.bill_number} | Status: ${b.bill_status}`, 330, 66, { align: 'right', width: 215 });
-            doc.fillColor('#0f172a').fontSize(10).font('Helvetica-Bold').text('Producer Details', 36, 118);
-            doc.font('Helvetica').fontSize(9).fillColor('#334155')
-                .text(`Farmer: ${b.full_name} (${b.farmer_code || '-'})`, 36, 134)
-                .text(`Period: ${toIsoDateOnly(b.start_date) || ''} to ${toIsoDateOnly(b.end_date) || ''} (${b.period_name || b.cycle_type || 'Cycle'})`, 36, 148)
-                .text(`Payment Status: ${b.payment_status} | Paid: INR ${Number(b.amount_paid || 0).toFixed(2)} | Balance: INR ${Number(b.remaining_payable ?? b.net_payable_amount ?? 0).toFixed(2)}`, 36, 162);
-            let y = 190;
-            doc.rect(36, y, 523, 84).fillAndStroke('#f8fafc', '#cbd5e1');
-            doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(9.5).text('Financial Summary', 48, y + 10);
-            doc.font('Helvetica').fontSize(9).fillColor('#1e293b')
-                .text(`Milk Total (${Number(b.total_milk_weight || 0).toFixed(2)} L): INR ${Number(b.gross_milk_amount || 0).toFixed(2)}`, 48, y + 26)
-                .text(`Opening Balance: INR ${Number(b.opening_balance || 0).toFixed(2)} | Bonus/Credits: INR ${Number(b.other_credits_amount || 0).toFixed(2)}`, 48, y + 40)
-                .text(`Feed Debits: INR ${Number(b.feed_purchases_debit || 0).toFixed(2)} | Advances Debit: INR ${Number(b.advances_debit || 0).toFixed(2)} | Other Deductions: INR ${Number(b.deductions_debit || 0).toFixed(2)}`, 48, y + 54)
-                .font('Helvetica-Bold')
-                .text(`NET PAYABLE: INR ${Number(b.net_payable_amount || 0).toFixed(2)}`, 48, y + 68);
-            y += 100;
-            doc.font('Helvetica-Bold').fontSize(9).fillColor('#0f172a').text('Date-wise Itemized Breakdown', 36, y);
-            y += 16;
-            doc.font('Helvetica').fontSize(8).fillColor('#334155');
-            for (const row of itemsRes.rows.slice(0, 40)) {
-                if (y > 760) {
-                    doc.addPage();
-                    y = 48;
-                }
-                const dateStr = toIsoDateOnly(row.item_date) || '';
-                const qtyStr = row.quantity != null ? `${Number(row.quantity).toFixed(2)} ${row.measurement_unit || ''}` : '';
-                const qual = row.fat_percentage != null ? `FAT ${Number(row.fat_percentage).toFixed(1)} SNF ${Number(row.snf_percentage || 0).toFixed(1)}` : '';
-                const sign = row.direction === 'DEBIT' ? '-' : '+';
-                doc.text(`${dateStr} | ${row.item_type} | ${row.description || ''} | ${qtyStr} ${qual}`, 36, y, { width: 410 });
-                doc.text(`${sign} INR ${Number(row.amount || 0).toFixed(2)}`, 450, y, { align: 'right', width: 109 });
-                y += 14;
+        const locale = normalizeReportLocale(req.query['locale'] || req.headers['accept-language']);
+        const netPayable = Number(b.net_payable_amount || 0);
+        const amountPaid = Number(b.amount_paid ?? b.settled_payouts_amount ?? 0);
+        const remainingDue = Number(b.remaining_payable ?? Math.max(0, netPayable - amountPaid));
+        const unitSummary = itemsRes.rows.reduce((acc, r) => {
+            if (String(r.item_type || '').includes('MILK')) {
+                const u = String(r.measurement_unit || 'LITERS').toUpperCase();
+                if (u === 'KG')
+                    acc.kg += Number(r.quantity || 0);
+                else if (u === 'LITERS')
+                    acc.liters += Number(r.quantity || 0);
             }
-            doc.end();
+            return acc;
+        }, { kg: 0, liters: 0 });
+        const pdfBuf = await buildPdfReportBuffer({
+            documentType: 'MONTHLY_BILL',
+            title: tr(locale, 'doc_MONTHLY_BILL'),
+            subtitle: `${tr(locale, 'colBillNumber')}: ${b.bill_number} • ${trStatus(locale, b.bill_status)}`,
+            referenceNumber: String(b.bill_number || billId.slice(0, 10)),
+            dairyName: String(b.organization_name || 'DFarm Cooperative Dairy'),
+            centerLabel: `${b.center_name || 'Main Center'}${b.center_code ? ` (${b.center_code})` : ''}`,
+            periodLabel: `${toIsoDateOnly(b.start_date) || ''} – ${toIsoDateOnly(b.end_date) || ''}`,
+            generatedAtIso: (b.generated_at ? new Date(b.generated_at) : new Date()).toISOString(),
+            locale,
+            orientation: 'portrait',
+            partyInfo: [
+                { label: tr(locale, 'farmerLabel'), value: `${b.full_name} (${maskPhoneNumber(b.phone_number)})` },
+                { label: tr(locale, 'farmerCodeLabel'), value: String(b.farmer_code || '—') },
+                { label: tr(locale, 'colStatus'), value: trStatus(locale, b.bill_status) },
+                { label: tr(locale, 'colPaymentStatus'), value: trStatus(locale, b.payment_status) },
+            ],
+            kpis: [
+                { label: tr(locale, 'colCredit'), value: formatReportCurrency(Number(b.gross_milk_amount || 0), locale) },
+                { label: tr(locale, 'colDebit'), value: formatReportCurrency(Number(b.total_debits || 0), locale) },
+                { label: tr(locale, 'colAmount'), value: formatReportCurrency(netPayable, locale) },
+                { label: tr(locale, 'colRemainingDue'), value: formatReportCurrency(remainingDue, locale), tone: remainingDue > 0 ? 'warn' : 'good' },
+            ],
+            sheets: [
+                {
+                    name: 'Bill Summary & Items',
+                    title: tr(locale, 'doc_MONTHLY_BILL'),
+                    columns: [
+                        { key: 'date', header: tr(locale, 'colDate'), type: 'date', widthRatio: 0.9 },
+                        { key: 'description', header: tr(locale, 'colDescription'), type: 'string', widthRatio: 2.0 },
+                        { key: 'qty', header: tr(locale, 'colQuantity'), type: 'string', widthRatio: 0.9 },
+                        { key: 'quality', header: `${tr(locale, 'colFat')} / ${tr(locale, 'colSnf')}`, type: 'string', widthRatio: 1.0 },
+                        { key: 'direction', header: tr(locale, 'colType'), type: 'string', widthRatio: 0.8 },
+                        { key: 'amount', header: tr(locale, 'colAmount'), type: 'currency', widthRatio: 1.1 },
+                    ],
+                    rows: itemsRes.rows.map((row) => {
+                        const unitLabel = String(row.measurement_unit || '').toUpperCase();
+                        return {
+                            date: toIsoDateOnly(row.item_date) || '',
+                            description: row.description || String(row.item_type || '').replace(/_/g, ' '),
+                            qty: row.quantity != null ? `${formatReportNumber(Number(row.quantity), locale, 2)} ${unitLabel}` : '—',
+                            quality: row.fat_percentage != null ? `${Number(row.fat_percentage).toFixed(1)} / ${Number(row.snf_percentage || 0).toFixed(1)}` : '—',
+                            direction: trStatus(locale, row.direction || 'CREDIT'),
+                            amount: Number(row.amount || 0),
+                        };
+                    }),
+                    totalsRow: {
+                        date: '',
+                        description: `${tr(locale, 'totalsRowLabel')} (${tr(locale, 'colPaidAmount')}: ${formatReportCurrency(amountPaid, locale)})`,
+                        qty: `${unitSummary.liters > 0 ? `${unitSummary.liters.toFixed(2)} L` : ''}${unitSummary.kg > 0 ? ` ${unitSummary.kg.toFixed(2)} KG` : ''}`.trim(),
+                        quality: '',
+                        direction: '',
+                        amount: netPayable,
+                    },
+                },
+            ],
+            notes: [tr(locale, 'privacyNote'), tr(locale, 'mixedUnitNote')],
         });
-        const pdfBuf = Buffer.concat(chunks);
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `inline; filename="DFarm-Bill-${b.bill_number}.pdf"`);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
         res.send(pdfBuf);
     }
     catch (err) {

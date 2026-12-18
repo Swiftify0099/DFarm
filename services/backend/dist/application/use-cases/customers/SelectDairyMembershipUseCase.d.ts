@@ -28,12 +28,17 @@ export declare class SelectDairyMembershipUseCase {
             membershipStatus: string;
             centerId?: string | null;
             centerName?: string | null;
+            permissions?: string[];
         };
+        permissions?: string[];
         user: {
             id: string;
             globalCustomerId?: string;
             selectedDairyId: string;
             status: string;
+            actorType?: 'CUSTOMER';
+            role?: 'FARMER_CUSTOMER';
+            permissions?: string[];
             farmerCode?: string | null;
             customerProfile: {
                 name: string;

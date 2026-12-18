@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 const KEYS = {
@@ -26,39 +27,388 @@ const KEYS = {
   PREFERRED_LOCALE: 'ddfarm_preferred_locale',
 } as const;
 
-const isWeb = typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+const PERSISTENT_CREDENTIAL_KEYS = new Set<string>([
+  KEYS.PERSONAL_INSTALLATION_ID,
+  KEYS.PERSONAL_DEVICE_CREDENTIAL,
+]);
 
-async function safeSetItem(key: string, value: string): Promise<void> {
-  try {
-    await SecureStore.setItemAsync(key, value);
-  } catch {
-    if (isWeb) {
-      window.localStorage.setItem(key, value);
+const WEB_KEYSTORE_DB = 'ddfarm_web_keystore_v1';
+const WEB_KEYSTORE_VERSION = 1;
+const WEB_SESSION_STORAGE_PREFIX = 'ddfarm_sec_sess_v1:';
+
+const webSessionMemory = new Map<string, string>();
+const webCredentialMemory = new Map<string, string>();
+const cachedCryptoKeys = new Map<string, CryptoKey>();
+let cachedKeystoreDbPromise: Promise<IDBDatabase | null> | null = null;
+
+function isWebPlatform(): boolean {
+  return Platform.OS === 'web';
+}
+
+function getSafeCrypto(): Crypto | null {
+  if (typeof globalThis === 'undefined') return null;
+  const c = (globalThis as any).crypto as Crypto | undefined;
+  if (!c || !c.subtle || typeof c.getRandomValues !== 'function') return null;
+  return c;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  if (typeof btoa === 'function') {
+    return btoa(binary);
+  }
+  return Buffer.from(bytes).toString('base64');
+}
+
+function decodeBase64(encoded: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const binary = atob(encoded);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
     }
+    return out;
+  }
+  return new Uint8Array(Buffer.from(encoded, 'base64'));
+}
+
+function scrubLegacyLocalStorageKey(key: string): void {
+  if (key === KEYS.PREFERRED_LOCALE) return;
+  try {
+    if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors in restricted frames
   }
 }
 
-async function safeGetItem(key: string): Promise<string | null> {
-  try {
-    const val = await SecureStore.getItemAsync(key);
-    if (val !== null && val !== undefined) return val;
-  } catch {
-    // continue to web fallback
+function openWebKeystoreDb(): Promise<IDBDatabase | null> {
+  if (cachedKeystoreDbPromise) return cachedKeystoreDbPromise;
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
   }
-  if (isWeb) {
-    return window.localStorage.getItem(key);
+  cachedKeystoreDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(WEB_KEYSTORE_DB, WEB_KEYSTORE_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('keys')) {
+          db.createObjectStore('keys');
+        }
+        if (!db.objectStoreNames.contains('credentials')) {
+          db.createObjectStore('credentials');
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          cachedKeystoreDbPromise = null;
+          cachedCryptoKeys.clear();
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedKeystoreDbPromise = null;
+        resolve(null);
+      };
+    } catch {
+      cachedKeystoreDbPromise = null;
+      resolve(null);
+    }
+  });
+  return cachedKeystoreDbPromise;
+}
+
+async function idbGet<T>(storeName: string, key: string): Promise<T | null> {
+  const db = await openWebKeystoreDb();
+  if (!db) return null;
+  return await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbSet(storeName: string, key: string, value: unknown): Promise<boolean> {
+  const db = await openWebKeystoreDb();
+  if (!db) return false;
+  return await new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function idbDelete(storeName: string, key: string): Promise<void> {
+  const db = await openWebKeystoreDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function getOrCreateWebAesKey(purpose: 'session_aes_key' | 'device_aes_key'): Promise<CryptoKey | null> {
+  const cached = cachedCryptoKeys.get(purpose);
+  if (cached) return cached;
+
+  const webCrypto = getSafeCrypto();
+  if (!webCrypto) return null;
+
+  const stored = await idbGet<CryptoKey>('keys', purpose);
+  if (stored) {
+    cachedCryptoKeys.set(purpose, stored);
+    return stored;
+  }
+
+  try {
+    // Non-extractable AES-GCM-256 key isolated in ddfarm_web_keystore_v1 (never extractable into JS/localStorage)
+    const generated = await webCrypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    cachedCryptoKeys.set(purpose, generated);
+    await idbSet('keys', purpose, generated);
+    return generated;
+  } catch {
+    return null;
+  }
+}
+
+interface EncryptedEnvelope {
+  v: 1;
+  iv: string;
+  ct: string;
+}
+
+async function encryptWebValue(
+  plaintext: string,
+  purpose: 'session_aes_key' | 'device_aes_key'
+): Promise<EncryptedEnvelope | null> {
+  const webCrypto = getSafeCrypto();
+  if (!webCrypto) return null;
+  const key = await getOrCreateWebAesKey(purpose);
+  if (!key) return null;
+  try {
+    const iv = webCrypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(plaintext);
+    const cipherBuffer = await webCrypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      encoded
+    );
+    return {
+      v: 1,
+      iv: encodeBase64(iv),
+      ct: encodeBase64(new Uint8Array(cipherBuffer)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function decryptWebValue(
+  envelope: EncryptedEnvelope | null,
+  purpose: 'session_aes_key' | 'device_aes_key'
+): Promise<string | null> {
+  if (!envelope || envelope.v !== 1 || typeof envelope.iv !== 'string' || typeof envelope.ct !== 'string') {
+    return null;
+  }
+  const webCrypto = getSafeCrypto();
+  if (!webCrypto) return null;
+  const key = await getOrCreateWebAesKey(purpose);
+  if (!key) return null;
+  try {
+    const ivBytes = decodeBase64(envelope.iv);
+    const ctBytes = decodeBase64(envelope.ct);
+    const ivBuf = new Uint8Array(ivBytes.byteLength);
+    ivBuf.set(ivBytes);
+    const ctBuf = new Uint8Array(ctBytes.byteLength);
+    ctBuf.set(ctBytes);
+    const plainBuffer = await webCrypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: ivBuf },
+      key,
+      ctBuf
+    );
+    return new TextDecoder().decode(plainBuffer);
+  } catch {
+    return null;
+  }
+}
+
+async function safeSetWebItem(key: string, value: string): Promise<void> {
+  if (key === KEYS.PREFERRED_LOCALE) {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        window.localStorage.setItem(key, value);
+      }
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  scrubLegacyLocalStorageKey(key);
+
+  if (PERSISTENT_CREDENTIAL_KEYS.has(key)) {
+    webCredentialMemory.set(key, value);
+    const envelope = await encryptWebValue(value, 'device_aes_key');
+    if (envelope) {
+      await idbSet('credentials', key, envelope);
+    }
+    return;
+  }
+
+  // Session auth tokens and sensitive actor metadata reside in memory + AES-GCM encrypted sessionStorage only.
+  webSessionMemory.set(key, value);
+  try {
+    if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
+      const envelope = await encryptWebValue(value, 'session_aes_key');
+      if (envelope) {
+        window.sessionStorage.setItem(`${WEB_SESSION_STORAGE_PREFIX}${key}`, JSON.stringify(envelope));
+      } else {
+        window.sessionStorage.removeItem(`${WEB_SESSION_STORAGE_PREFIX}${key}`);
+      }
+    }
+  } catch {
+    // Fail closed back to JS memory only; never write plaintext tokens to persistent web storage
+  }
+}
+
+async function safeGetWebItem(key: string): Promise<string | null> {
+  if (key === KEYS.PREFERRED_LOCALE) {
+    try {
+      if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+        return window.localStorage.getItem(key);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  scrubLegacyLocalStorageKey(key);
+
+  if (PERSISTENT_CREDENTIAL_KEYS.has(key)) {
+    const inMem = webCredentialMemory.get(key);
+    if (inMem !== undefined) return inMem;
+    const envelope = await idbGet<EncryptedEnvelope>('credentials', key);
+    if (!envelope) return null;
+    const decrypted = await decryptWebValue(envelope, 'device_aes_key');
+    if (decrypted !== null) {
+      webCredentialMemory.set(key, decrypted);
+      return decrypted;
+    }
+    await idbDelete('credentials', key);
+    return null;
+  }
+
+  const inMem = webSessionMemory.get(key);
+  if (inMem !== undefined) return inMem;
+
+  try {
+    if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
+      const raw = window.sessionStorage.getItem(`${WEB_SESSION_STORAGE_PREFIX}${key}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as EncryptedEnvelope;
+      const decrypted = await decryptWebValue(parsed, 'session_aes_key');
+      if (decrypted !== null) {
+        webSessionMemory.set(key, decrypted);
+        return decrypted;
+      }
+      window.sessionStorage.removeItem(`${WEB_SESSION_STORAGE_PREFIX}${key}`);
+    }
+  } catch {
+    // Corrupt ciphertext fails closed
   }
   return null;
 }
 
+async function safeDeleteWebItem(key: string): Promise<void> {
+  scrubLegacyLocalStorageKey(key);
+  if (key === KEYS.PREFERRED_LOCALE) return;
+
+  if (PERSISTENT_CREDENTIAL_KEYS.has(key)) {
+    webCredentialMemory.delete(key);
+    await idbDelete('credentials', key);
+    return;
+  }
+
+  webSessionMemory.delete(key);
+  try {
+    if (typeof window !== 'undefined' && typeof window.sessionStorage !== 'undefined') {
+      window.sessionStorage.removeItem(`${WEB_SESSION_STORAGE_PREFIX}${key}`);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function safeSetItem(key: string, value: string): Promise<void> {
+  if (isWebPlatform()) {
+    await safeSetWebItem(key, value);
+    return;
+  }
+  try {
+    await SecureStore.setItemAsync(key, value);
+  } catch (err) {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      await safeSetWebItem(key, value);
+      return;
+    }
+    throw err;
+  }
+}
+
+async function safeGetItem(key: string): Promise<string | null> {
+  if (isWebPlatform()) {
+    return await safeGetWebItem(key);
+  }
+  try {
+    const val = await SecureStore.getItemAsync(key);
+    if (val !== null && val !== undefined) return val;
+    return null;
+  } catch {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      return await safeGetWebItem(key);
+    }
+    return null;
+  }
+}
+
 async function safeDeleteItem(key: string): Promise<void> {
+  if (isWebPlatform()) {
+    await safeDeleteWebItem(key);
+    return;
+  }
   try {
     await SecureStore.deleteItemAsync(key);
   } catch {
-    // continue
+    // ignore native delete failure
   }
-  if (isWeb) {
-    window.localStorage.removeItem(key);
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    await safeDeleteWebItem(key);
   }
 }
 

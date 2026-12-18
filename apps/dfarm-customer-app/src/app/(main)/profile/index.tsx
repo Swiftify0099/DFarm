@@ -42,6 +42,7 @@ export default function ProfileScreen() {
   const { activeDevices, unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const { locale, setLocale, t } = useCustomerTranslation();
   const [contextModalOpen, setContextModalOpen] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
 
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [faqModalOpen, setFaqModalOpen] = useState(false);
@@ -442,6 +443,30 @@ export default function ProfileScreen() {
             <Text style={styles.settingValue}>OpenCV YuNet + SFace INT8 (ARM64)</Text>
           </View>
 
+          <View style={styles.bioActionRow}>
+            <ClayButton
+              title={t('farmerProfPrivacyPolicyBtn')}
+              onPress={() => setPrivacyModalOpen(true)}
+              variant="outline"
+              size="md"
+              style={styles.bioBtn}
+            />
+            <ClayButton
+              title={t('farmerProfDeleteAccountBtn')}
+              onPress={() => {
+                setCategory('ACCOUNT_ACCESS');
+                setPriority('HIGH');
+                setSubject(t('farmerProfDeletePrefillSubject'));
+                setDescription(t('farmerProfDeletePrefillDesc'));
+                setTicketError(null);
+                setTicketModalOpen(true);
+              }}
+              variant="secondary"
+              size="md"
+              style={styles.bioBtn}
+            />
+          </View>
+
           <ClayButton
             title={t('farmerProfLogoutBtn')}
             onPress={handleLogout}
@@ -555,6 +580,38 @@ export default function ProfileScreen() {
             title={replyMutation.isPending ? t('supportSendingBtn') : t('supportSendReplyBtn')}
             loading={replyMutation.isPending}
             onPress={() => replyMutation.mutate()}
+          />
+        </View>
+      </ClayModal>
+
+      <ClayModal
+        visible={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        title={t('farmerProfPrivacySectionTitle')}
+        subtitle={t('farmerProfPrivacyModalSub')}
+      >
+        <View style={{ gap: 12 }}>
+          <Text style={styles.bioDescription}>{t('farmerProfPrivacySummaryBody')}</Text>
+          <Text style={styles.bioDescription}>
+            Policy URL path: /privacy · Deletion URL path: /account-deletion · Support: d.farm.expart@gmail.com
+          </Text>
+          <ClayButton
+            title={t('farmerProfDeleteAccountBtn')}
+            onPress={() => {
+              setPrivacyModalOpen(false);
+              setCategory('ACCOUNT_ACCESS');
+              setPriority('HIGH');
+              setSubject(t('farmerProfDeletePrefillSubject'));
+              setDescription(t('farmerProfDeletePrefillDesc'));
+              setTicketError(null);
+              setTicketModalOpen(true);
+            }}
+            variant="primary"
+          />
+          <ClayButton
+            title={t('farmerProfCloseBtn')}
+            onPress={() => setPrivacyModalOpen(false)}
+            variant="outline"
           />
         </View>
       </ClayModal>

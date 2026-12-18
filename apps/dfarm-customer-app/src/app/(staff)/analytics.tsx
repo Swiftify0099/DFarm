@@ -41,6 +41,7 @@ import { useAuth } from '../../features/auth/useAuth';
 import {
   ANALYTICS_TAB_PERMISSIONS,
   canAccessStaffTab,
+  hasEffectivePermission,
 } from '../../features/auth/unified/permissions';
 import { canAccessRouteGroup, evaluateRouteAccess } from '../../features/auth/unified/routeGuard';
 import { useStaffModuleData } from '../../features/dashboard/useStaffModuleData';
@@ -51,6 +52,10 @@ import {
 } from '../../features/dashboard/useStaffDashboard';
 import { useCustomerTranslation, type TranslationKey } from '../../features/i18n/useCustomerLanguage';
 import { dairyBusinessService } from '../../services/dairy-business.service';
+import {
+  downloadAuthenticatedReportFile,
+  type ExportFileFormat,
+} from '../../services/report-export.service';
 
 const RESTRICTED_REPORT_TITLE_KEY: Record<
   'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health',
@@ -62,16 +67,91 @@ const RESTRICTED_REPORT_TITLE_KEY: Record<
   'device-health': 'modReportsDeviceHealthTitle',
 };
 
+const PHASE8_STAFF_REPORT_EXPORTS: ReadonlyArray<{
+  id: string;
+  endpoint: string;
+  filenameBase: string;
+  titleKey: TranslationKey;
+  permissions: readonly string[];
+  params?: Record<string, string>;
+}> = [
+  {
+    id: 'shift-summary',
+    endpoint: '/reports/shift-summary',
+    filenameBase: 'dfarm-shift-summary',
+    titleKey: 'repShiftSummaryName',
+    permissions: ['reports:dairy_read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+  },
+  {
+    id: 'period-collection',
+    endpoint: '/reports/period-collection',
+    filenameBase: 'dfarm-monthly-collection',
+    titleKey: 'repPeriodSummaryName',
+    permissions: ['reports:dairy_read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+    params: { granularity: 'monthly' },
+  },
+  {
+    id: 'center-performance',
+    endpoint: '/reports/center-performance',
+    filenameBase: 'dfarm-center-performance',
+    titleKey: 'repCenterPerfName',
+    permissions: ['reports:dairy_read', 'collections:view_all', 'dairy:read_staff'],
+  },
+  {
+    id: 'farmer-collection',
+    endpoint: '/reports/farmer-collection',
+    filenameBase: 'dfarm-farmer-collection',
+    titleKey: 'repFarmerCollName',
+    permissions: ['reports:dairy_read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+  },
+  {
+    id: 'rate-charts',
+    endpoint: '/reports/rate-charts',
+    filenameBase: 'dfarm-rate-charts',
+    titleKey: 'repRateChartsName',
+    permissions: [
+      'reports:dairy_read',
+      'rate_charts:read',
+      'VIEW_RATE_CHARTS',
+      'rates:view',
+      'collections:view_session',
+      'collections:view_all',
+    ],
+  },
+  {
+    id: 'pending-approvals',
+    endpoint: '/reports/pending-approvals',
+    filenameBase: 'dfarm-pending-approvals',
+    titleKey: 'repPendingApprName',
+    permissions: [
+      'reports:dairy_read',
+      'customers:approve',
+      'customers:register',
+      'advances:approve',
+      'collections:view_all',
+    ],
+  },
+  {
+    id: 'registration-directory',
+    endpoint: '/reports/registration-directory',
+    filenameBase: 'dfarm-farmer-directory',
+    titleKey: 'repRegDirName',
+    permissions: ['reports:dairy_read', 'customers:read', 'customers:register', 'customers:approve'],
+  },
+];
+
 export default function StaffAnalyticsScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { session } = useAuth();
-  const { t } = useCustomerTranslation();
+  const { locale, t } = useCustomerTranslation();
   const { isOffline } = useBusinessOnlineStatus();
   const [loadedReports, setLoadedReports] = useState<
     Record<string, { summary: string; error?: string }>
   >({});
   const [loadingReportId, setLoadingReportId] = useState<string | null>(null);
+  const [exportBusyKey, setExportBusyKey] = useState<string | null>(null);
+  const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
   const {
     gates,
     collectionsReportQuery,
@@ -364,6 +444,103 @@ export default function StaffAnalyticsScreen() {
                 );
               })}
             </View>
+          </ClayCard>
+
+          <ClayCard variant="raised" style={styles.card}>
+            <View style={styles.rowBetween}>
+              <View style={styles.sectionHeader}>
+                <ReportsTileIcon size={18} color={DFARM_COLORS.forest} />
+                <Text style={styles.sectionTitle}>{t('repStaffReportsTitle')}</Text>
+              </View>
+              <ClayBadge
+                label={
+                  gates.dataScope.isOrganizationWide
+                    ? t('modShellScopeOrgWide')
+                    : t('roleHomeCenterScopeRestricted')
+                }
+                variant={gates.dataScope.isOrganizationWide ? 'forest' : 'brass'}
+              />
+            </View>
+            {exportStatusMsg ? <Text style={styles.endpointMeta}>{exportStatusMsg}</Text> : null}
+            {!gates.dataScope.isValid ||
+            (!gates.dataScope.isOrganizationWide && !gates.dataScope.verifiedCenterId) ? (
+              <Text style={styles.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
+            ) : PHASE8_STAFF_REPORT_EXPORTS.filter((rep) =>
+                hasEffectivePermission(session?.permissions, rep.permissions)
+              ).length === 0 ? (
+              <Text style={styles.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
+            ) : (
+              <View style={styles.grantList}>
+                {PHASE8_STAFF_REPORT_EXPORTS.filter((rep) =>
+                  hasEffectivePermission(session?.permissions, rep.permissions)
+                ).map((rep) => {
+                  const runExport = async (
+                    format: ExportFileFormat,
+                    mode: 'download' | 'print' = 'download'
+                  ) => {
+                    const key = `${rep.id}-${format}-${mode}`;
+                    setExportBusyKey(key);
+                    setExportStatusMsg(null);
+                    try {
+                      const res = await downloadAuthenticatedReportFile(rep.endpoint, {
+                        format,
+                        mode,
+                        locale,
+                        filenameBase: rep.filenameBase,
+                        params: {
+                          ...(rep.params || {}),
+                          centerId: gates.dataScope.isOrganizationWide
+                            ? undefined
+                            : gates.dataScope.verifiedCenterId || undefined,
+                        },
+                      });
+                      setExportStatusMsg(res.message);
+                    } catch (err: any) {
+                      setExportStatusMsg(err?.message || t('modShellErrorTitle'));
+                    } finally {
+                      setExportBusyKey(null);
+                    }
+                  };
+                  return (
+                    <View key={rep.id} style={styles.grantRow}>
+                      <View style={{ flex: 1, gap: 6 }}>
+                        <Text style={styles.grantLabel}>{t(rep.titleKey)}</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          <ClayButton
+                            title={t('repExportPdfBtn')}
+                            size="sm"
+                            variant="primary"
+                            disabled={isOffline || exportBusyKey !== null}
+                            onPress={() => runExport('pdf', 'download')}
+                          />
+                          <ClayButton
+                            title={t('repExportExcelBtn')}
+                            size="sm"
+                            variant="outline"
+                            disabled={isOffline || exportBusyKey !== null}
+                            onPress={() => runExport('xlsx', 'download')}
+                          />
+                          <ClayButton
+                            title={t('repExportCsvBtn')}
+                            size="sm"
+                            variant="outline"
+                            disabled={isOffline || exportBusyKey !== null}
+                            onPress={() => runExport('csv', 'download')}
+                          />
+                          <ClayButton
+                            title={t('repPrintBtn')}
+                            size="sm"
+                            variant="secondary"
+                            disabled={isOffline || exportBusyKey !== null}
+                            onPress={() => runExport('pdf', 'print')}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
           </ClayCard>
 
           <OfflineSensitiveNoticeBanner />

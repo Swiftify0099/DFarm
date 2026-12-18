@@ -46,7 +46,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "DFarm requires camera access for secure facial biometric enrollment and diagnostics during milk collection."
+          "cameraPermission": "DFarm requires camera access for secure facial biometric enrollment and diagnostics during milk collection.",
+          "recordAudioAndroid": false
         }
       ],
       [

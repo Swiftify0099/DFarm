@@ -1,37 +1,37 @@
 @import "tailwindcss";
 
 @theme {
-  --color-dfarm-cream: #FFF5EE;
-  --color-dfarm-orange: #FF6A00;
-  --color-dfarm-orange-hover: #E55F00;
-  --color-dfarm-secondary: #F58A38;
-  --color-dfarm-peach: #FFE9DC;
-  --color-dfarm-peach-light: #FFF0E8;
-  --color-dfarm-text: #211B18;
-  --color-dfarm-text-muted: #817A75;
-  --color-dfarm-border: #F1E7E0;
-  --color-dfarm-surface: #FFFFFF;
-  --color-dfarm-surface-alt: #FCF8F5;
-  --color-dfarm-success: #10B981;
-  --color-dfarm-success-bg: #ECFDF5;
-  --color-dfarm-warning: #F59E0B;
-  --color-dfarm-warning-bg: #FFFBEB;
-  --color-dfarm-danger: #EF4444;
+  --color-dfarm-cream: #F7F5EB;
+  --color-dfarm-orange: #173F33;
+  --color-dfarm-orange-hover: #245844;
+  --color-dfarm-secondary: #C6A66A;
+  --color-dfarm-peach: #DDE9DC;
+  --color-dfarm-peach-light: #F7F5EB;
+  --color-dfarm-text: #1C2C25;
+  --color-dfarm-text-muted: #4B6358;
+  --color-dfarm-border: #DDE9DC;
+  --color-dfarm-surface: #FFFEFA;
+  --color-dfarm-surface-alt: #F7F5EB;
+  --color-dfarm-success: #245844;
+  --color-dfarm-success-bg: #E6F2EC;
+  --color-dfarm-warning: #C6A66A;
+  --color-dfarm-warning-bg: #FBF6E8;
+  --color-dfarm-danger: #B91C1C;
   --color-dfarm-danger-bg: #FEF2F2;
-  --color-dfarm-info: #3B82F6;
-  --color-dfarm-info-bg: #EFF6FF;
+  --color-dfarm-info: #173F33;
+  --color-dfarm-info-bg: #EEF5F1;
 
-  --shadow-clay-card: 0 10px 25px -5px rgba(245, 138, 56, 0.08), 0 8px 10px -6px rgba(33, 27, 24, 0.04), inset 0 2px 4px 0 rgba(255, 255, 255, 0.9), inset 0 -2px 4px 0 rgba(245, 138, 56, 0.05);
-  --shadow-clay-sm: 0 4px 12px -2px rgba(245, 138, 56, 0.08), inset 0 1px 2px 0 rgba(255, 255, 255, 0.8);
-  --shadow-clay-btn: 0 6px 16px -2px rgba(255, 106, 0, 0.35), inset 0 2px 3px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 4px 0 rgba(0, 0, 0, 0.1);
-  --shadow-clay-btn-secondary: 0 4px 12px -2px rgba(33, 27, 24, 0.08), inset 0 1px 2px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 2px 0 rgba(241, 231, 224, 0.5);
-  --shadow-clay-input: inset 0 2px 4px 0 rgba(33, 27, 24, 0.06), 0 1px 2px 0 rgba(255, 255, 255, 0.8);
+  --shadow-clay-card: 0 10px 25px -5px rgba(23, 63, 51, 0.08), 0 8px 10px -6px rgba(28, 44, 37, 0.04), inset 0 2px 4px 0 rgba(255, 254, 250, 0.9), inset 0 -2px 4px 0 rgba(23, 63, 51, 0.04);
+  --shadow-clay-sm: 0 4px 12px -2px rgba(23, 63, 51, 0.08), inset 0 1px 2px 0 rgba(255, 254, 250, 0.85);
+  --shadow-clay-btn: 0 6px 16px -2px rgba(23, 63, 51, 0.28), inset 0 2px 3px 0 rgba(255, 254, 250, 0.22), inset 0 -2px 4px 0 rgba(0, 0, 0, 0.14);
+  --shadow-clay-btn-secondary: 0 4px 12px -2px rgba(28, 44, 37, 0.08), inset 0 1px 2px 0 rgba(255, 254, 250, 0.95), inset 0 -1px 2px 0 rgba(221, 233, 220, 0.6);
+  --shadow-clay-input: inset 0 2px 4px 0 rgba(28, 44, 37, 0.05), 0 1px 2px 0 rgba(255, 254, 250, 0.85);
 }
 
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  color: #211B18;
-  background-color: #FFF5EE;
+  font-family: "Noto Sans Devanagari", "Noto Sans Kannada", "Nirmala UI", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: #1C2C25;
+  background-color: #F7F5EB;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -39,67 +39,69 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background-color: #FFF5EE;
-  color: #211B18;
+  background-color: #F7F5EB;
+  color: #1C2C25;
+  overflow-x: hidden;
 }
 
-/* Claymorphic utility classes */
+/* Elevated Paper & Sage Heritage Surfaces */
 .clay-card {
-  background: #FFFFFF;
-  border: 1px solid #F1E7E0;
-  box-shadow: 0 10px 25px -5px rgba(245, 138, 56, 0.08), 0 8px 10px -6px rgba(33, 27, 24, 0.04), inset 0 2px 4px 0 rgba(255, 255, 255, 0.9), inset 0 -2px 4px 0 rgba(245, 138, 56, 0.05);
+  background: #FFFEFA;
+  border: 1px solid #DDE9DC;
+  box-shadow: 0 10px 25px -5px rgba(23, 63, 51, 0.08), 0 8px 10px -6px rgba(28, 44, 37, 0.04), inset 0 2px 4px 0 rgba(255, 254, 250, 0.9), inset 0 -2px 4px 0 rgba(23, 63, 51, 0.04);
   border-radius: 1rem;
 }
 
 .clay-card-interactive {
-  background: #FFFFFF;
-  border: 1px solid #F1E7E0;
-  box-shadow: 0 8px 20px -4px rgba(245, 138, 56, 0.08), inset 0 2px 3px 0 rgba(255, 255, 255, 0.95);
+  background: #FFFEFA;
+  border: 1px solid #DDE9DC;
+  box-shadow: 0 8px 20px -4px rgba(23, 63, 51, 0.08), inset 0 2px 3px 0 rgba(255, 254, 250, 0.95);
   border-radius: 1rem;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .clay-card-interactive:hover {
   transform: translateY(-2px);
-  box-shadow: 0 14px 28px -6px rgba(245, 138, 56, 0.14), inset 0 2px 4px 0 rgba(255, 255, 255, 1);
-  border-color: #FFE9DC;
+  box-shadow: 0 14px 28px -6px rgba(23, 63, 51, 0.14), inset 0 2px 4px 0 rgba(255, 254, 250, 1);
+  border-color: #C6A66A;
 }
 
 .clay-btn-primary {
-  background: linear-gradient(135deg, #FF6A00 0%, #F58A38 100%);
-  color: #FFFFFF;
+  background: linear-gradient(135deg, #173F33 0%, #245844 100%);
+  color: #FFFEFA;
   font-weight: 600;
   border-radius: 0.75rem;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  box-shadow: 0 6px 16px -2px rgba(255, 106, 0, 0.35), inset 0 2px 3px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 4px 0 rgba(0, 0, 0, 0.1);
+  border: 1px solid rgba(198, 166, 106, 0.35);
+  box-shadow: 0 6px 16px -2px rgba(23, 63, 51, 0.3), inset 0 2px 3px 0 rgba(255, 254, 250, 0.18), inset 0 -2px 4px 0 rgba(0, 0, 0, 0.14);
   transition: all 0.18s ease;
 }
 
 .clay-btn-primary:hover {
+  background: linear-gradient(135deg, #1B4B3C 0%, #2B6951 100%);
   transform: translateY(-1px);
-  box-shadow: 0 8px 20px -2px rgba(255, 106, 0, 0.45), inset 0 2px 3px 0 rgba(255, 255, 255, 0.5);
+  box-shadow: 0 8px 20px -2px rgba(23, 63, 51, 0.38), inset 0 2px 3px 0 rgba(255, 254, 250, 0.22);
 }
 
 .clay-btn-primary:active {
   transform: translateY(1px);
-  box-shadow: 0 2px 8px -1px rgba(255, 106, 0, 0.3), inset 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+  box-shadow: 0 2px 8px -1px rgba(23, 63, 51, 0.25), inset 0 2px 4px 0 rgba(0, 0, 0, 0.2);
 }
 
 .clay-btn-secondary {
-  background: #FFFFFF;
-  color: #211B18;
+  background: #FFFEFA;
+  color: #1C2C25;
   font-weight: 600;
   border-radius: 0.75rem;
-  border: 1px solid #F1E7E0;
-  box-shadow: 0 3px 8px -1px rgba(33, 27, 24, 0.05), inset 0 1px 2px 0 rgba(255, 255, 255, 0.95);
+  border: 1px solid #DDE9DC;
+  box-shadow: 0 3px 8px -1px rgba(28, 44, 37, 0.05), inset 0 1px 2px 0 rgba(255, 254, 250, 0.95);
   transition: all 0.18s ease;
 }
 
 .clay-btn-secondary:hover {
-  background: #FCF8F5;
-  border-color: #FFE9DC;
+  background: #F7F5EB;
+  border-color: #245844;
   transform: translateY(-1px);
-  box-shadow: 0 5px 12px -2px rgba(33, 27, 24, 0.08);
+  box-shadow: 0 5px 12px -2px rgba(23, 63, 51, 0.1);
 }
 
 .clay-badge {
@@ -110,25 +112,25 @@ body {
   border-radius: 9999px;
   font-size: 0.75rem;
   font-weight: 600;
-  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 2px 4px rgba(33, 27, 24, 0.04);
+  box-shadow: inset 0 1px 2px rgba(255, 254, 250, 0.85), 0 2px 4px rgba(28, 44, 37, 0.04);
 }
 
 .clay-input {
-  background: #FCF8F5;
-  border: 1px solid #F1E7E0;
+  background: #F7F5EB;
+  border: 1px solid #DDE9DC;
   border-radius: 0.75rem;
   padding: 0.625rem 0.875rem;
   font-size: 0.875rem;
-  color: #211B18;
-  box-shadow: inset 0 2px 4px 0 rgba(33, 27, 24, 0.04);
+  color: #1C2C25;
+  box-shadow: inset 0 2px 4px 0 rgba(28, 44, 37, 0.04);
   transition: all 0.15s ease;
 }
 
 .clay-input:focus {
   outline: none;
-  background: #FFFFFF;
-  border-color: #FF6A00;
-  box-shadow: 0 0 0 3px rgba(255, 106, 0, 0.15), inset 0 1px 2px 0 rgba(255, 255, 255, 0.8);
+  background: #FFFEFA;
+  border-color: #173F33;
+  box-shadow: 0 0 0 3px rgba(23, 63, 51, 0.16), inset 0 1px 2px 0 rgba(255, 254, 250, 0.85);
 }
 
 /* Custom scrollbars */
@@ -137,12 +139,143 @@ body {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #FFF5EE;
+  background: #F7F5EB;
 }
 ::-webkit-scrollbar-thumb {
-  background: #E5D8CF;
+  background: #C6D5C8;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #D4C3B7;
+  background: #245844;
+}
+
+/* ============================================================================
+ * Phase 8 A4 Printing & Multilingual Document Layout Rules
+ * ============================================================================ */
+.print-only {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
+@page dfarm-landscape {
+  size: A4 landscape;
+  margin: 10mm 12mm;
+}
+
+.dfarm-print-landscape {
+  page: dfarm-landscape;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    overflow: visible !important;
+    min-height: auto !important;
+    height: auto !important;
+    font-size: 11px !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  aside,
+  nav,
+  header.sticky,
+  button,
+  .dfarm-no-print,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  main,
+  .clay-card,
+  .dfarm-print-sheet {
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.dfarm-printing-modal > *:not(#dfarm-print-portal) {
+    display: none !important;
+  }
+
+  body.dfarm-printing-modal #dfarm-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+  }
+
+  body.dfarm-printing-modal .dfarm-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  body.dfarm-printing-modal .dfarm-modal-sheet {
+    display: block !important;
+    box-shadow: none !important;
+    border: none !important;
+    max-height: none !important;
+    max-width: none !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  body.dfarm-printing-modal .dfarm-print-sheet,
+  body.dfarm-printing-modal .dfarm-print-sheet .overflow-x-auto {
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-row-group !important;
+  }
+
+  tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  th {
+    background-color: #173F33 !important;
+    color: #ffffff !important;
+  }
+
+  .dfarm-print-totals {
+    background-color: #DDE9DC !important;
+    color: #173F33 !important;
+    font-weight: 700 !important;
+  }
 }

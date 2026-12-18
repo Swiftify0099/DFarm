@@ -89,7 +89,14 @@ export interface DairyAdminUser {
   dairyName: string
   dairyCode: string
   centerId?: string | null
+  centerName?: string | null
+  centerCode?: string | null
+  centerIds?: string[]
   customerCode?: string | null
+  globalCustomerId?: string | null
+  personId?: string | null
+  status?: CustomerStatus | 'APPROVED' | 'UNREGISTERED'
+  membershipStatus?: string
   actorType?: 'STAFF' | 'CUSTOMER'
   memberships?: Array<{
     organizationId: string
@@ -98,6 +105,7 @@ export interface DairyAdminUser {
     tenantCustomerId: string
     farmerCode?: string
     centerId?: string
+    centerName?: string
     membershipStatus: string
   }>
   isPrimaryAdmin: boolean

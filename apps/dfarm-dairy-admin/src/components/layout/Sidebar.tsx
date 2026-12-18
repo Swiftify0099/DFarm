@@ -123,12 +123,18 @@ const STAFF_NAV_SECTIONS: NavSection[] = [
 ]
 
 export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
-  const { user, isAuthenticated, isFarmer, hasPermission } = useAuth()
+  const { user, isAuthenticated, isFarmer, isPendingFarmer, hasPermission } = useAuth()
   const { t } = useTranslation()
+  const canReadPendingApprovals =
+    !isFarmer &&
+    (hasPermission('customers:approve' as any) ||
+      hasPermission('customers:reconcile' as any) ||
+      hasPermission('APPROVE_REGISTRATIONS' as any))
+
   const { data: pendingRequests = [] } = useQuery({
     queryKey: ['pendingRegistrations', user?.dairyId],
     queryFn: () => api.customers.getPending(),
-    enabled: isAuthenticated && !isFarmer && Boolean(user?.dairyId),
+    enabled: isAuthenticated && canReadPendingApprovals && Boolean(user?.dairyId),
     staleTime: 30000,
     refetchInterval: 45000,
   })
@@ -139,26 +145,34 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   )
 
   const sections = useMemo(() => {
-    if (isFarmer) return FARMER_NAV_SECTIONS
-    const isAdminOwner = ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN'].includes(
-      String(user?.role || '').toUpperCase()
-    )
+    if (isFarmer) {
+      const memStatus = String(user?.membershipStatus || user?.status || '').toUpperCase()
+      const pendingRestricted =
+        Boolean(isPendingFarmer) ||
+        ['PENDING_APPROVAL', 'REJECTED', 'SUSPENDED', 'UNREGISTERED'].includes(memStatus)
+      if (pendingRestricted) {
+        return FARMER_NAV_SECTIONS.map((sec) => ({
+          ...sec,
+          items: sec.items.filter((it) => it.path === '/farmer/home' || it.path === '/support'),
+        }))
+      }
+      return FARMER_NAV_SECTIONS
+    }
     return STAFF_NAV_SECTIONS.map((sec) => ({
       ...sec,
       items: sec.items.filter((item) => {
         if (!item.requiredAnyPermissions || item.requiredAnyPermissions.length === 0) return true
-        if (isAdminOwner && (!user?.permissions || user.permissions.length === 0)) return true
         return item.requiredAnyPermissions.some((p) => hasPermission(p as any))
       }),
     })).filter((sec) => sec.items.length > 0)
-  }, [hasPermission, isFarmer, user?.permissions, user?.role])
+  }, [hasPermission, isFarmer, isPendingFarmer, user?.membershipStatus, user?.status])
 
   return (
     <>
       {/* Mobile backdrop */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-40 bg-[#211B18]/40 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-40 bg-[#1C2C25]/45 backdrop-blur-xs lg:hidden"
           onClick={onClose}
         />
       )}
@@ -166,24 +180,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       {/* Sidebar container */}
       <aside
         className={clsx(
-          'fixed top-0 bottom-0 left-0 z-40 w-72 bg-[#FCF8F5] border-r border-[#F1E7E0] flex flex-col transition-transform duration-200 ease-in-out lg:translate-x-0',
+          'fixed top-0 bottom-0 left-0 z-40 w-72 bg-[#F7F5EB] border-r border-[#DDE9DC] flex flex-col transition-transform duration-200 ease-in-out lg:translate-x-0',
           isOpen ? 'translate-x-0' : '-translate-x-full'
         )}
       >
         {/* Brand header */}
-        <div className="flex items-center justify-between h-16 px-5 border-b border-[#F1E7E0] bg-white">
+        <div className="flex items-center justify-between h-16 px-5 border-b border-[#DDE9DC] bg-[#FFFEFA]">
           <div className="flex items-center gap-3">
             <DfarmLogo size={32} />
             <div>
-              <span className="font-black text-base text-[#211B18] tracking-tight">DFarm</span>
-              <span className="text-[10px] ml-1.5 uppercase font-extrabold tracking-wider px-1.5 py-0.5 bg-[#FFE9DC] text-[#FF6A00] rounded">
+              <span className="font-black text-base text-[#173F33] tracking-tight">DFarm</span>
+              <span className="text-[10px] ml-1.5 uppercase font-extrabold tracking-wider px-1.5 py-0.5 bg-[#DDE9DC] text-[#173F33] border border-[#C6A66A]/40 rounded">
                 {isFarmer ? 'Farmer' : 'Dairy'}
               </span>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="lg:hidden p-1.5 rounded-lg text-[#817A75] hover:bg-[#FFE9DC]/50 cursor-pointer"
+            aria-label="Close navigation menu"
+            className="lg:hidden p-1.5 rounded-lg text-[#4B6358] hover:bg-[#DDE9DC]/50 cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -193,7 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6 text-left">
           {sections.map((sec) => (
             <div key={sec.titleKey}>
-              <h5 className="px-3 text-[11px] font-extrabold uppercase tracking-wider text-[#817A75]/80 mb-1.5">
+              <h5 className="px-3 text-[11px] font-extrabold uppercase tracking-wider text-[#4B6358] mb-1.5 break-words">
                 {t(sec.titleKey, sec.fallbackTitle)}
               </h5>
               <div className="space-y-0.5">
@@ -204,19 +219,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                     onClick={() => onClose()}
                     className={({ isActive }) =>
                       clsx(
-                        'flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all duration-150',
+                        'flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all duration-150 gap-2',
                         isActive
-                          ? 'bg-white text-[#FF6A00] shadow-xs border border-[#FFE9DC]'
-                          : 'text-[#817A75] hover:text-[#211B18] hover:bg-white/60'
+                          ? 'bg-[#FFFEFA] text-[#173F33] shadow-xs border border-[#DDE9DC] border-l-4 border-l-[#245844]'
+                          : 'text-[#4B6358] hover:text-[#1C2C25] hover:bg-[#FFFEFA]/70'
                       )
                     }
                   >
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <span className="shrink-0">{item.icon}</span>
-                      <span>{t(item.labelKey, item.fallbackLabel)}</span>
+                      <span className="break-words leading-snug">{t(item.labelKey, item.fallbackLabel)}</span>
                     </div>
                     {item.badgeQuery && pendingCount > 0 && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#FF6A00] text-white animate-pulse">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#173F33] text-[#FFFEFA] shrink-0">
                         {pendingCount}
                       </span>
                     )}
@@ -228,9 +243,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         </div>
 
         {/* Footer info */}
-        <div className="p-4 border-t border-[#F1E7E0] bg-white text-left">
-          <p className="text-[11px] font-bold text-[#211B18]">DFarm Web Admin v1.0</p>
-          <p className="text-[10px] text-[#817A75] mt-0.5">YuNet & SFace ONNX Standard</p>
+        <div className="p-4 border-t border-[#DDE9DC] bg-[#FFFEFA] text-left">
+          <p className="text-[11px] font-bold text-[#173F33]">DFarm Web Platform v1.0</p>
+          <p className="text-[10px] text-[#4B6358] mt-0.5">Authoritative Multi-Tenant Dairy System</p>
         </div>
       </aside>
     </>

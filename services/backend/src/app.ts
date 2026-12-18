@@ -12,7 +12,7 @@ import { cleanApiRouter } from './presentation/routes/index.js';
 import { cleanErrorHandler } from './presentation/middleware/error-handler.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
-import { renderPrivacyPolicyHtml, renderPublicHomeHtml } from './presentation/pages/publicPages.js';
+import { renderAccountDeletionHtml, renderPrivacyPolicyHtml, renderPublicHomeHtml } from './presentation/pages/publicPages.js';
 
 export function createApp(): Express {
   const app = express();
@@ -67,9 +67,12 @@ export function createApp(): Express {
     });
   });
 
-  // Public Privacy Policy route (for OAuth branding & compliance checks)
+  // Public Privacy Policy & Account Deletion routes (Play Store & OAuth compliance checks)
   app.get(['/privacy', '/privacy-policy'], (_req, res) => {
     res.type('html').send(renderPrivacyPolicyHtml());
+  });
+  app.get(['/account-deletion', '/delete-account'], (_req, res) => {
+    res.type('html').send(renderAccountDeletionHtml());
   });
 
   // Health routes (no rate-limit to avoid blocking orchestrator liveness probes)

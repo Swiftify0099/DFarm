@@ -1,1147 +1,1407 @@
 import React, { useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
+import { useAuth } from '@/context/AuthContext'
+import {
+  useTranslation,
+  formatAdminCurrency,
+  formatAdminDate,
+  formatAdminNumber,
+  translateAdminStatus,
+} from '@/i18n/I18nContext'
+import { resolveWebStaffDataScope } from '@/utils/permissions'
+import {
+  DocumentPrintModal,
+  type CanonicalReportDocumentView,
+} from '@/components/common/DocumentPrintModal'
 import {
   ClayAlert,
   ClayBadge,
   ClayButton,
   ClayCard,
   ClayInput,
+  ClayModal,
   ClaySelect,
-  ClayTable,
+  ClayStatCard,
 } from '@/components/ui'
-import { BarChart3, CheckCircle2, Download, PlusCircle, Printer } from 'lucide-react'
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Building2,
+  CalendarDays,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Droplet,
+  FileSpreadsheet,
+  FileText,
+  Gift,
+  HandCoins,
+  IndianRupee,
+  Package,
+  Plus,
+  Printer,
+  ShieldAlert,
+  ShieldCheck,
+  TrendingUp,
+  Truck,
+  UserCheck,
+  Users,
+} from 'lucide-react'
 
-const EXPENSE_CATEGORIES = [
-  { label: 'Electricity / Power', value: 'ELECTRICITY' },
-  { label: 'Rent / Facility', value: 'RENT' },
-  { label: 'Salary & Wages', value: 'SALARY_WAGES' },
-  { label: 'Chiller / Machine Maintenance', value: 'MAINTENANCE' },
-  { label: 'Milk Transport', value: 'TRANSPORT' },
-  { label: 'Packaging & Cans', value: 'PACKAGING' },
-  { label: 'Testing Chemicals / Lab', value: 'CHEMICALS_LAB' },
-  { label: 'Other Operating Expense', value: 'OTHER' },
-]
+type ReportCategoryGroup = 'OWNER' | 'OPERATIONS' | 'FARMER_DOCS'
 
-const EXPENSE_MODES = [
-  { label: 'Cash', value: 'CASH' },
-  { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
-  { label: 'UPI', value: 'UPI' },
-  { label: 'Cheque', value: 'CHEQUE' },
-  { label: 'Online', value: 'ONLINE' },
-]
+interface CatalogReportItem {
+  id: string
+  group: ReportCategoryGroup
+  titleKey: string
+  icon: React.ReactNode
+  endpointPath: string
+  exportType?: string
+  supportsDates?: boolean
+  supportsGranularity?: boolean
+  requireOrgWide?: boolean
+  requiredAnyPermissions: string[]
+}
+
+const FARMER_DOC_ITEMS = [
+  { type: 'ACCOUNT_STATEMENT', labelKey: 'doc.ACCOUNT_STATEMENT' },
+  { type: 'MILK_COLLECTION', labelKey: 'doc.MILK_COLLECTION' },
+  { type: 'MONTHLY_BILL', labelKey: 'doc.MONTHLY_BILL' },
+  { type: 'PAYMENT_RECEIPT', labelKey: 'doc.PAYMENT_RECEIPT' },
+  { type: 'ADVANCE_STATEMENT', labelKey: 'doc.ADVANCE_STATEMENT' },
+  { type: 'ADVANCE_RECOVERY', labelKey: 'doc.ADVANCE_RECOVERY' },
+  { type: 'ANNUAL_BONUS', labelKey: 'doc.ANNUAL_BONUS' },
+  { type: 'OUTSTANDING_BALANCE', labelKey: 'doc.OUTSTANDING_BALANCE' },
+] as const
 
 export const ReportsHub: React.FC = () => {
+  const { user, hasPermission, isOnline } = useAuth()
+  const effectiveOnline = isOnline !== false
+  const { lang, t } = useTranslation()
   const queryClient = useQueryClient()
+
+  const staffScope = useMemo(() => resolveWebStaffDataScope(user), [user])
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
-  const monthStartIso = useMemo(() => `${new Date().toISOString().slice(0, 7)}-01`, [])
+  const monthStartIso = useMemo(() => `${todayIso.slice(0, 7)}-01`, [todayIso])
 
-  const [selectedReportId, setSelectedReportId] = useState('18')
-  const [dateFilter, setDateFilter] = useState(todayIso)
-  const [fromDate, setFromDate] = useState(monthStartIso)
-  const [toDate, setToDate] = useState(todayIso)
-  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [selectedReportId, setSelectedReportId] = useState<string>('daily-collection')
+  const [selectedCenterId, setSelectedCenterId] = useState<string>('ALL')
+  const [fromDate, setFromDate] = useState<string>(monthStartIso)
+  const [toDate, setToDate] = useState<string>(todayIso)
+  const [granularity, setGranularity] = useState<'daily' | 'monthly' | 'yearly'>('daily')
+  const [shiftFilter, setShiftFilter] = useState<string>('ALL')
+  const [selectedFarmerId, setSelectedFarmerId] = useState<string>('')
+  const [selectedFarmerDocType, setSelectedFarmerDocType] = useState<string>('ACCOUNT_STATEMENT')
+
+  const [printDocument, setPrintDocument] = useState<CanonicalReportDocumentView | null>(null)
   const [isExporting, setIsExporting] = useState(false)
+  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
 
-  // Operating expense entry form
-  const [expDate, setExpDate] = useState(todayIso)
+  const [showExpenseModal, setShowExpenseModal] = useState(false)
   const [expCategory, setExpCategory] = useState('ELECTRICITY')
-  const [expMode, setExpMode] = useState('CASH')
   const [expAmount, setExpAmount] = useState('')
-  const [expDescription, setExpDescription] = useState('')
-  const [expReference, setExpReference] = useState('')
+  const [expDesc, setExpDesc] = useState('')
+  const [expMode, setExpMode] = useState('CASH')
 
-  const { data: transactions = [] } = useQuery({
-    queryKey: ['collectionTransactions'],
-    queryFn: () => api.collections.getTransactions(),
+  const { data: centers = [] } = useQuery({
+    queryKey: ['reportCenters', user?.dairyId],
+    queryFn: () => api.centers.getAll(),
+    enabled: Boolean(user?.dairyId) && effectiveOnline,
   })
 
   const { data: customers = [] } = useQuery({
-    queryKey: ['customers'],
+    queryKey: ['reportCustomers', user?.dairyId, staffScope.effectiveCenterId],
     queryFn: () => api.customers.getAll(),
+    enabled:
+      Boolean(user?.dairyId) &&
+      effectiveOnline &&
+      (hasPermission('customers:read') || hasPermission('reports:dairy_read') || hasPermission('billing:read')),
   })
 
-  const { data: bills = [] } = useQuery({
-    queryKey: ['dairyBills'],
-    queryFn: () => api.billing.getBills(),
+  const catalog: CatalogReportItem[] = useMemo(
+    () => [
+      {
+        id: 'daily-collection',
+        group: 'OWNER',
+        titleKey: 'reports.r.dailyCollection',
+        icon: <Droplet className="w-4 h-4" />,
+        endpointPath: '/reports/collections',
+        exportType: 'collections',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+      },
+      {
+        id: 'shift-summary',
+        group: 'OWNER',
+        titleKey: 'reports.r.shiftSummary',
+        icon: <Activity className="w-4 h-4" />,
+        endpointPath: '/reports/shift-summary',
+        exportType: 'shift-summary',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+      },
+      {
+        id: 'period-collection',
+        group: 'OWNER',
+        titleKey: 'reports.r.periodCollection',
+        icon: <CalendarDays className="w-4 h-4" />,
+        endpointPath: '/reports/period-collection',
+        exportType: 'period-collection',
+        supportsDates: true,
+        supportsGranularity: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'collections:view_all', 'billing:read'],
+      },
+      {
+        id: 'center-performance',
+        group: 'OWNER',
+        titleKey: 'reports.r.centerPerformance',
+        icon: <Building2 className="w-4 h-4" />,
+        endpointPath: '/reports/center-performance',
+        exportType: 'center-performance',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'collections:view_all', 'dairy:read_staff'],
+      },
+      {
+        id: 'farmer-collection',
+        group: 'OWNER',
+        titleKey: 'reports.r.farmerCollection',
+        icon: <Users className="w-4 h-4" />,
+        endpointPath: '/reports/farmer-collection',
+        exportType: 'farmer-collection',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'collections:view_all', 'billing:read'],
+      },
+      {
+        id: 'profit-loss',
+        group: 'OWNER',
+        titleKey: 'reports.r.profitLoss',
+        icon: <TrendingUp className="w-4 h-4" />,
+        endpointPath: '/reports/profit-loss',
+        exportType: 'profit-loss',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'],
+      },
+      {
+        id: 'billing-obligations',
+        group: 'OWNER',
+        titleKey: 'reports.r.billingObligations',
+        icon: <FileText className="w-4 h-4" />,
+        endpointPath: '/reports/billing-obligations',
+        exportType: 'billing-obligations',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'billing:read', 'payments:read'],
+      },
+      {
+        id: 'cash-bank-book',
+        group: 'OWNER',
+        titleKey: 'reports.r.cashBankBook',
+        icon: <BookOpen className="w-4 h-4" />,
+        endpointPath: '/reports/cash-bank-book',
+        supportsDates: true,
+        requireOrgWide: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'accounts:cashbook_read', 'billing:read'],
+      },
+      {
+        id: 'farmer-outstanding',
+        group: 'OWNER',
+        titleKey: 'reports.r.outstandingBalance',
+        icon: <IndianRupee className="w-4 h-4" />,
+        endpointPath: '/reports/farmer-outstanding',
+        requiredAnyPermissions: ['reports:dairy_read', 'billing:read', 'ledger:read'],
+      },
+      {
+        id: 'advances',
+        group: 'OWNER',
+        titleKey: 'reports.r.advances',
+        icon: <HandCoins className="w-4 h-4" />,
+        endpointPath: '/reports/advances',
+        requiredAnyPermissions: ['reports:dairy_read', 'advances:read', 'billing:read'],
+      },
+      {
+        id: 'annual-bonus',
+        group: 'OWNER',
+        titleKey: 'reports.r.annualBonus',
+        icon: <Gift className="w-4 h-4" />,
+        endpointPath: '/reports/bonus',
+        requiredAnyPermissions: ['reports:dairy_read', 'bonus:read', 'billing:read'],
+      },
+      {
+        id: 'milk-sales-dispatch',
+        group: 'OWNER',
+        titleKey: 'reports.r.milkSalesDispatch',
+        icon: <Truck className="w-4 h-4" />,
+        endpointPath: '/reports/milk-sales',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'sales:read', 'dispatch:read'],
+      },
+      {
+        id: 'feed-inventory',
+        group: 'OWNER',
+        titleKey: 'reports.r.feedInventory',
+        icon: <Package className="w-4 h-4" />,
+        endpointPath: '/reports/feed',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'reports:read', 'feed:read', 'feed:manage'],
+      },
+      {
+        id: 'staff-activity',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.staffActivity',
+        icon: <BarChart3 className="w-4 h-4" />,
+        endpointPath: '/reports/staff-activity',
+        requiredAnyPermissions: ['reports:dairy_read', 'audit:read', 'dairy:read_staff'],
+      },
+      {
+        id: 'device-health',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.deviceHealth',
+        icon: <Cpu className="w-4 h-4" />,
+        endpointPath: '/reports/device-health',
+        requiredAnyPermissions: ['reports:dairy_read', 'devices:read'],
+      },
+      {
+        id: 'pending-approvals',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.pendingApprovals',
+        icon: <CheckCircle2 className="w-4 h-4" />,
+        endpointPath: '/reports/pending-approvals',
+        exportType: 'pending-approvals',
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:approve', 'advances:approve', 'rate_charts:approve', 'rate_charts:manage'],
+      },
+      {
+        id: 'rate-charts',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.rateCharts',
+        icon: <BarChart3 className="w-4 h-4" />,
+        endpointPath: '/reports/rate-charts',
+        exportType: 'rate-charts',
+        requiredAnyPermissions: ['reports:dairy_read', 'rate_charts:read', 'VIEW_RATE_CHARTS', 'rates:view', 'collections:view_all'],
+      },
+      {
+        id: 'registration-directory',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.registrationDirectory',
+        icon: <UserCheck className="w-4 h-4" />,
+        endpointPath: '/reports/registration-directory',
+        exportType: 'registration-directory',
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'customers:register', 'customers:approve'],
+      },
+      {
+        id: 'audit-history',
+        group: 'OPERATIONS',
+        titleKey: 'reports.r.auditHistory',
+        icon: <ShieldCheck className="w-4 h-4" />,
+        endpointPath: '/reports/audit-history',
+        exportType: 'audit-history',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'audit:read', 'dairy:read_staff'],
+      },
+      {
+        id: 'farmer-documents',
+        group: 'FARMER_DOCS',
+        titleKey: 'reports.farmerDocsGroup',
+        icon: <FileText className="w-4 h-4" />,
+        endpointPath: '/reports/farmer-documents',
+        supportsDates: true,
+        requiredAnyPermissions: ['reports:dairy_read', 'customers:read', 'billing:read', 'ledger:read', 'payments:read', 'advances:read', 'bonus:read'],
+      },
+    ],
+    []
+  )
+
+  const visibleCatalog = useMemo(
+    () =>
+      catalog.filter((item) => {
+        if (item.requireOrgWide && !staffScope.isOrganizationWide) return false
+        return item.requiredAnyPermissions.some((p) => hasPermission(p as any))
+      }),
+    [catalog, hasPermission, staffScope.isOrganizationWide]
+  )
+
+  const activeItem =
+    visibleCatalog.find((c) => c.id === selectedReportId) || visibleCatalog[0] || null
+
+  const effectiveCenterParam = staffScope.isOrganizationWide
+    ? selectedCenterId === 'ALL'
+      ? undefined
+      : selectedCenterId
+    : staffScope.effectiveCenterId || undefined
+
+  const activeFarmerId = selectedFarmerId || (customers[0]?.id ?? '')
+
+  // Fetch active report payload dynamically from authoritative backend
+  const reportQuery = useQuery({
+    queryKey: [
+      'phase8ActiveReport',
+      user?.dairyId,
+      activeItem?.id,
+      effectiveCenterParam,
+      fromDate,
+      toDate,
+      granularity,
+      shiftFilter,
+      lang,
+      activeFarmerId,
+      selectedFarmerDocType,
+    ],
+    enabled:
+      Boolean(user?.dairyId) &&
+      Boolean(activeItem) &&
+      effectiveOnline &&
+      (activeItem?.id !== 'farmer-documents' || Boolean(activeFarmerId)),
+    queryFn: async () => {
+      if (!activeItem) return null
+      const common = {
+        fromDate,
+        toDate,
+        centerId: effectiveCenterParam,
+        locale: lang,
+      }
+      switch (activeItem.id) {
+        case 'daily-collection':
+          return api.reports.getCollections({
+            fromDate,
+            toDate,
+            ...(effectiveCenterParam ? { centerId: effectiveCenterParam } : {}),
+            ...(shiftFilter !== 'ALL' ? { shift: shiftFilter } : {}),
+            locale: lang,
+          })
+        case 'shift-summary':
+          return api.reports.getShiftSummary({ ...common, shift: shiftFilter })
+        case 'period-collection':
+          return api.reports.getPeriodCollection({ ...common, granularity })
+        case 'center-performance':
+          return api.reports.getCenterPerformance(common)
+        case 'farmer-collection':
+          return api.reports.getFarmerCollection(common)
+        case 'profit-loss':
+          return api.reports.getProfitLoss(common)
+        case 'billing-obligations':
+          return api.reports.getBillingObligations(common)
+        case 'cash-bank-book':
+          return api.reports.getCashBankBook({ fromDate, toDate })
+        case 'farmer-outstanding':
+          return api.reports.getFarmerOutstanding(effectiveCenterParam)
+        case 'advances':
+          return api.reports.getAdvances(effectiveCenterParam)
+        case 'annual-bonus':
+          return api.reports.getBonus({ centerId: effectiveCenterParam })
+        case 'milk-sales-dispatch':
+          return api.reports.getMilkSales(common)
+        case 'feed-inventory':
+          return api.reports.getFeed({
+            fromDate,
+            toDate,
+            ...(effectiveCenterParam ? { centerId: effectiveCenterParam } : {}),
+          })
+        case 'staff-activity':
+          return api.reports.getStaffActivity(effectiveCenterParam)
+        case 'device-health':
+          return api.reports.getDeviceHealth(effectiveCenterParam)
+        case 'pending-approvals':
+          return api.reports.getPendingApprovals(common)
+        case 'rate-charts':
+          return api.reports.getRateChartsReport(common)
+        case 'registration-directory':
+          return api.reports.getRegistrationDirectory(common)
+        case 'audit-history':
+          return api.reports.getAuditHistory(common)
+        case 'farmer-documents':
+          return api.reports.getFarmerDocument(selectedFarmerDocType, {
+            customerId: activeFarmerId,
+            fromDate,
+            toDate,
+            locale: lang,
+          })
+        default:
+          return null
+      }
+    },
   })
 
-  const { data: feedProducts = [] } = useQuery({
-    queryKey: ['feedProducts'],
-    queryFn: () => api.feed.getProducts(),
-  })
+  const canViewPnlOverview =
+    hasPermission('reports:dairy_read') ||
+    hasPermission('reports:read') ||
+    hasPermission('billing:read') ||
+    hasPermission('billing:manage')
 
-  const { data: feedSales = [] } = useQuery({
-    queryKey: ['customerFeedSales'],
-    queryFn: () => api.feed.getSales(),
+  const pnlOverviewQuery = useQuery({
+    queryKey: ['phase8PnlOverview', user?.dairyId, effectiveCenterParam, fromDate, toDate, lang],
+    enabled: Boolean(user?.dairyId) && effectiveOnline && canViewPnlOverview,
+    queryFn: () =>
+      api.reports.getProfitLoss({
+        fromDate,
+        toDate,
+        centerId: effectiveCenterParam,
+      }),
   })
-
-  const { data: payments = [] } = useQuery({
-    queryKey: ['paymentRecords'],
-    queryFn: () => api.payments.getAll(),
-  })
-
-  const { data: devices = [] } = useQuery({
-    queryKey: ['collectionDevices'],
-    queryFn: () => api.devices.getAll(),
-  })
-
-  const { data: sessions = [] } = useQuery({
-    queryKey: ['collectionSessions'],
-    queryFn: () => api.collections.getSessions(),
-  })
-
-  const { data: ledgers = [] } = useQuery({
-    queryKey: ['ledgerEntries'],
-    queryFn: () => api.ledger.getEntries(),
-  })
-
-  const { data: pnlRes, isLoading: isPnlLoading } = useQuery({
-    queryKey: ['dairyProfitLoss', fromDate, toDate],
-    queryFn: () => api.reports.getProfitLoss({ fromDate, toDate }),
-  })
-  const pnl = pnlRes?.data
-
-  const { data: opExpRes, isLoading: isOpExpLoading } = useQuery({
-    queryKey: ['dairyOperatingExpenses', fromDate, toDate],
-    queryFn: () => api.reports.getOperatingExpenses({ fromDate, toDate }),
-  })
-  const operatingExpenses = opExpRes?.data || []
-
-  const { data: advReport } = useQuery({
-    queryKey: ['reportAdvances'],
-    queryFn: () => api.reports.getAdvances(),
-    enabled: selectedReportId === '20',
-  })
-  const { data: bonusReport } = useQuery({
-    queryKey: ['reportBonus'],
-    queryFn: () => api.reports.getBonus(),
-    enabled: selectedReportId === '21',
-  })
-  const { data: salesReport } = useQuery({
-    queryKey: ['reportMilkSales', fromDate, toDate],
-    queryFn: () => api.reports.getMilkSales({ fromDate, toDate }),
-    enabled: selectedReportId === '22',
-  })
-  const { data: cashBookReport } = useQuery({
-    queryKey: ['reportCashBook', fromDate, toDate],
-    queryFn: () => api.reports.getCashBankBook({ fromDate, toDate }),
-    enabled: selectedReportId === '23',
-  })
-  const { data: outstandingReport } = useQuery({
-    queryKey: ['reportFarmerOutstanding'],
-    queryFn: () => api.reports.getFarmerOutstanding(),
-    enabled: selectedReportId === '24',
-  })
-  const { data: staffActivityReport } = useQuery({
-    queryKey: ['reportStaffActivity'],
-    queryFn: () => api.reports.getStaffActivity(),
-    enabled: selectedReportId === '25',
-  })
-  const { data: deviceHealthReport } = useQuery({
-    queryKey: ['reportDeviceHealth'],
-    queryFn: () => api.reports.getDeviceHealth(),
-    enabled: selectedReportId === '26',
-  })
-  const { data: supportSlaReport } = useQuery({
-    queryKey: ['reportSupportSla', fromDate, toDate],
-    queryFn: () => api.support.getAnalytics({ fromDate, toDate }),
-    enabled: selectedReportId === '27',
-  })
-
-  const recordExpenseMutation = useMutation({
+  const expenseMutation = useMutation({
     mutationFn: () =>
       api.reports.recordOperatingExpense({
-        expenseDate: expDate,
+        expenseDate: toDate || todayIso,
         category: expCategory,
-        paymentMode: expMode,
+        description: expDesc,
         amount: Number(expAmount),
-        description: expDescription.trim(),
-        paymentReference: expReference.trim() || undefined,
+        paymentMode: expMode,
+        centerId: effectiveCenterParam || null,
       }),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['dairyProfitLoss'] })
-      queryClient.invalidateQueries({ queryKey: ['dairyOperatingExpenses'] })
+    onSuccess: () => {
+      setNotice({ type: 'success', message: 'Operating expense recorded.' })
+      setShowExpenseModal(false)
       setExpAmount('')
-      setExpDescription('')
-      setExpReference('')
-      setNotice({
-        type: 'success',
-        message: `Operating expense posted (${res.data.category}: ₹${res.data.amount.toFixed(2)}). P&L refreshed.`,
-      })
+      setExpDesc('')
+      queryClient.invalidateQueries({ queryKey: ['phase8ActiveReport'] })
     },
-    onError: (err: any) => {
-      setNotice({ type: 'danger', message: err?.message || 'Failed to record operating expense.' })
-    },
+    onError: (err: any) =>
+      setNotice({ type: 'danger', message: err?.message || 'Unable to record operating expense.' }),
   })
 
-  const handleDownloadCsv = async () => {
+  const handleServerExport = async (format: 'pdf' | 'xlsx' | 'csv') => {
+    if (!activeItem) return
     setIsExporting(true)
     setNotice(null)
     try {
-      if (selectedReportId === '20') {
-        await api.reports.downloadReportFile('/reports/advances?format=csv', 'dfarm-advances.csv')
-      } else if (selectedReportId === '21') {
-        await api.reports.downloadReportFile('/reports/bonus?format=csv', 'dfarm-bonus.csv')
-      } else if (selectedReportId === '22') {
-        await api.reports.downloadReportFile(`/reports/milk-sales?fromDate=${fromDate}&toDate=${toDate}&format=csv`, 'dfarm-milk-sales.csv')
-      } else if (selectedReportId === '23') {
-        await api.reports.downloadReportFile(`/reports/cash-bank-book?fromDate=${fromDate}&toDate=${toDate}&format=csv`, 'dfarm-cash-bank-book.csv')
+      if (activeItem.id === 'farmer-documents') {
+        if (!activeFarmerId) throw new Error(t('reports.selectFarmer'))
+        await api.reports.downloadFarmerDocument(selectedFarmerDocType, format, {
+          customerId: activeFarmerId,
+          fromDate,
+          toDate,
+          locale: lang,
+        })
       } else {
-        const exportType = selectedReportId === '18' || selectedReportId === '19' ? 'profit-loss' : 'collections'
-        await api.reports.downloadCsvExport(exportType, { fromDate, toDate })
+        await api.reports.downloadFormattedReport(
+          activeItem.endpointPath,
+          format,
+          {
+            fromDate,
+            toDate,
+            centerId: effectiveCenterParam,
+            granularity,
+            shift: shiftFilter,
+            locale: lang,
+          },
+          `dfarm-${activeItem.id}-${lang}-${todayIso}`
+        )
       }
-      setNotice({ type: 'success', message: `Downloaded CSV export for Report #${selectedReportId}.` })
+      setNotice({ type: 'success', message: t('reports.exportedOk') })
     } catch (err: any) {
-      setNotice({ type: 'danger', message: err?.message || 'Failed to download CSV export.' })
+      setNotice({ type: 'danger', message: err?.message || 'Export failed.' })
     } finally {
       setIsExporting(false)
     }
   }
 
-  const reportCatalog = [
-    { id: '18', name: '18. Dairy Profit & Loss Statement (P&L)', category: 'Finance' },
-    { id: '19', name: '19. Operating Expenses Register & Entry', category: 'Finance' },
-    { id: '20', name: '20. Farmer Advances & Recovery Report', category: 'Advances & Loans' },
-    { id: '21', name: '21. Annual Bonus & Incentive Expense Report', category: 'Annual Bonus' },
-    { id: '22', name: '22. Retail Milk Sales & Bulk Plant Dispatch Report', category: 'Milk Sales' },
-    { id: '23', name: '23. Unified Cash & Bank Book Report', category: 'Treasury' },
-    { id: '24', name: '24. Farmer Outstanding & Advances Exposure', category: 'Finance' },
-    { id: '25', name: '25. Staff Activity & Operator Collection Summary', category: 'Governance' },
-    { id: '26', name: '26. Live Device Registry & Offline Sync Health', category: 'Hardware' },
-    { id: '27', name: '27. Dairy Helpdesk Service & SLA Performance', category: 'Support SLA' },
-    { id: '1', name: '1. Daily Milk Collection Report', category: 'Milk Intake' },
-    { id: '2', name: '2. Date Range Milk Collection Report', category: 'Milk Intake' },
-    { id: '3', name: '3. Customer-Wise Collection Report', category: 'Milk Intake' },
-    { id: '4', name: '4. Cow Milk Collection Report', category: 'Milk Intake' },
-    { id: '5', name: '5. Buffalo Milk Collection Report', category: 'Milk Intake' },
-    { id: '6', name: '6. Fat Quality Analysis Report', category: 'Quality' },
-    { id: '7', name: '7. SNF & Degree Quality Analysis Report', category: 'Quality' },
-    { id: '8', name: '8. Collection Value & Rate Audit Report', category: 'Finance' },
-    { id: '9', name: '9. Customer Ledger Transactions Report', category: 'Finance' },
-    { id: '10', name: '10. Monthly Bill Settlement Report', category: 'Finance' },
-    { id: '11', name: '11. Pending Balance Report', category: 'Finance' },
-    { id: '12', name: '12. Payment Disbursement Report', category: 'Finance' },
-    { id: '13', name: '13. Cattle Feed Sales, COGS & Gross Profit', category: 'Inventory' },
-    { id: '14', name: '14. Feed Stock Balance & Valuation Report', category: 'Inventory' },
-    { id: '15', name: '15. Shift Collection Session Report', category: 'Operations' },
-    { id: '16', name: '16. Device Telemetry & Health Report', category: 'Hardware' },
-    { id: '17', name: '17. Offline Synchronization Report', category: 'Hardware' },
-  ]
-
-  const renderReportContent = () => {
-    switch (selectedReportId) {
-      case '18': {
-        if (isPnlLoading || !pnl) {
-          return <div className="p-8 text-center text-xs text-[#817A75]">Computing Dairy Profit &amp; Loss from authoritative ledgers...</div>
-        }
-        return (
-          <div className="space-y-4">
-            {!pnl.isComplete && (
-              <ClayAlert
-                type="warning"
-                message={`Partial P&L Notice (${pnl.completenessStatus}): ${pnl.incompleteReasons.join(' ')}`}
-              />
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              <div className="p-3.5 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75] block">Total Operating Revenue</span>
-                <span className="font-black text-lg text-[#211B18]">
-                  ₹{pnl.revenue.totalOperatingRevenue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </span>
-                <span className="text-[10px] text-[#817A75] block mt-1">
-                  Milk Sales ₹{pnl.revenue.milkSalesRevenue.toFixed(2)} + Feed Net ₹{pnl.revenue.feedNetSalesRevenue.toFixed(2)}
-                </span>
-              </div>
-
-              <div className="p-3.5 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
-                <span className="text-[#817A75] block">Direct Costs (Procurement + COGS)</span>
-                <span className="font-black text-lg text-[#211B18]">
-                  ₹{pnl.directCosts.totalDirectCosts.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </span>
-                <span className="text-[10px] text-[#817A75] block mt-1">
-                  Milk ₹{pnl.directCosts.milkProcurementCost.toFixed(2)} + Feed WAC ₹{pnl.directCosts.feedCogs.toFixed(2)}
-                </span>
-              </div>
-
-              <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-200">
-                <span className="text-amber-800 block">Operating Expenses</span>
-                <span className="font-black text-lg text-amber-950">
-                  ₹{pnl.operatingExpenses.totalOperatingExpenses.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </span>
-                <span className="text-[10px] text-amber-800 block mt-1">
-                  {pnl.operatingExpenses.expenseCount} posted entries
-                </span>
-              </div>
-
-              <div className={`p-3.5 rounded-xl border ${pnl.netProfitLoss >= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
-                <span className="text-[#817A75] block">Net Operating Result ({pnl.completenessStatus})</span>
-                <span className={`font-black text-lg ${pnl.netProfitLoss >= 0 ? 'text-emerald-800' : 'text-red-700'}`}>
-                  ₹{pnl.netProfitLoss.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </span>
-                <span className="text-[10px] text-[#817A75] block mt-1">
-                  Gross Profit: ₹{pnl.grossProfit.toFixed(2)}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-4 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] text-xs space-y-1.5">
-              <div className="flex justify-between">
-                <span className="text-[#817A75]">Farmer Payables Settled (Balance Sheet Cashflow — Excluded from P&amp;L Expenses):</span>
-                <span className="font-bold text-[#211B18]">₹{pnl.settlements.farmerPayoutsSettled.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#817A75]">Farmer Payouts In-Flight (Pending / Submitted / Approved):</span>
-                <span className="font-bold text-[#211B18]">₹{pnl.settlements.farmerPayoutsInFlight.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#817A75]">Current Farmer Ledger Payables Outstanding:</span>
-                <span className="font-bold text-[#FF6A00]">₹{pnl.settlements.farmerPayablesOutstanding.toFixed(2)}</span>
-              </div>
-            </div>
-          </div>
-        )
-      }
-
-      case '19': {
-        return (
-          <div className="space-y-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                recordExpenseMutation.mutate()
-              }}
-              className="p-4 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#211B18]">Record Dairy Operating Expense</h4>
-                <span className="text-[11px] font-bold text-[#FF6A00]">
-                  Period Total: ₹{(opExpRes?.summary?.totalOperatingExpenses ?? 0).toFixed(2)}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <ClayInput label="Expense Date" type="date" value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
-                <ClaySelect
-                  label="Category"
-                  options={EXPENSE_CATEGORIES}
-                  value={expCategory}
-                  onChange={(e) => setExpCategory(e.target.value as string)}
-                />
-                <ClaySelect
-                  label="Payment Mode"
-                  options={EXPENSE_MODES}
-                  value={expMode}
-                  onChange={(e) => setExpMode(e.target.value as string)}
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <ClayInput
-                  label="Amount (₹)"
-                  type="number"
-                  step="0.01"
-                  min="1"
-                  placeholder="0.00"
-                  value={expAmount}
-                  onChange={(e) => setExpAmount(e.target.value)}
-                  required
-                />
-                <ClayInput
-                  label="Description"
-                  type="text"
-                  placeholder="Chiller electricity bill / diesel / wages"
-                  value={expDescription}
-                  onChange={(e) => setExpDescription(e.target.value)}
-                  required
-                />
-                <ClayInput
-                  label="Reference / Voucher #"
-                  type="text"
-                  placeholder="Optional receipt number"
-                  value={expReference}
-                  onChange={(e) => setExpReference(e.target.value)}
-                />
-              </div>
-              <div className="flex justify-end">
-                <ClayButton
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  isLoading={recordExpenseMutation.isPending}
-                  leftIcon={<PlusCircle size={14} />}
-                >
-                  Post Operating Expense
-                </ClayButton>
-              </div>
-            </form>
-
-            <ClayTable
-              columns={[
-                { key: 'expenseDate', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.expenseDate}</span> },
-                { key: 'category', header: 'Category', render: (r: any) => <ClayBadge variant="neutral">{r.category}</ClayBadge> },
-                { key: 'description', header: 'Description', render: (r: any) => <span className="text-xs font-medium text-[#211B18]">{r.description}</span> },
-                { key: 'paymentMode', header: 'Mode', render: (r: any) => <span className="text-xs text-[#817A75]">{r.paymentMode}</span> },
-                { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs text-red-700">₹{Number(r.amount).toFixed(2)}</span> },
-              ]}
-              data={operatingExpenses}
-              keyExtractor={(r: any) => r.id}
-              isLoading={isOpExpLoading}
-              emptyMessage="No operating expenses posted in this date range"
-            />
-          </div>
-        )
-      }
-
-      case '1':
-      case '2': {
-        const filteredTxns =
-          selectedReportId === '1'
-            ? transactions.filter((t) => t.date === dateFilter)
-            : transactions.filter((t) => (!fromDate || t.date >= fromDate) && (!toDate || t.date <= toDate))
-        const totalLiters = filteredTxns.reduce((sum, t) => sum + t.weightLiters, 0)
-        const totalAmount = filteredTxns.reduce((sum, t) => sum + t.totalAmount, 0)
-        return (
-          <div className="space-y-4">
-            <div className="p-4 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] flex items-center justify-between text-xs">
-              <div>
-                <span className="text-[#817A75]">
-                  {selectedReportId === '1' ? `Total Volume on ${dateFilter}:` : `Total Volume (${fromDate} to ${toDate}):`}
-                </span>
-                <p className="font-extrabold text-lg text-[#211B18] mt-0.5">{totalLiters.toFixed(1)} L</p>
-              </div>
-              <div className="text-right">
-                <span className="text-[#817A75]">Total Milk Procurement Value:</span>
-                <p className="font-extrabold text-lg text-[#FF6A00] mt-0.5">₹{totalAmount.toFixed(2)}</p>
-              </div>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'transactionId', header: 'Txn ID', render: (r: any) => <span className="font-mono text-xs">{r.transactionId}</span> },
-                { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
-                { key: 'date', header: 'Date / Shift', render: (r: any) => <span className="text-xs">{r.date} ({r.shift})</span> },
-                { key: 'milkCategory', header: 'Type', render: (r: any) => <span>{r.milkCategory}</span> },
-                { key: 'weightLiters', header: 'Quantity', render: (r: any) => <span className="font-bold">{r.weightLiters.toFixed(1)} L</span> },
-                { key: 'fatPercentage', header: 'Fat %', render: (r: any) => <span>{r.fatPercentage}%</span> },
-                { key: 'snfPercentage', header: 'SNF %', render: (r: any) => <span>{r.snfPercentage != null ? `${r.snfPercentage}%` : '—'}</span> },
-                { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
-              ]}
-              data={filteredTxns}
-              keyExtractor={(r: any) => r.id}
-              emptyMessage="No collections recorded in selected window"
-            />
-          </div>
-        )
-      }
-
-      case '3': {
-        const grouped = Object.values(
-          transactions.reduce<Record<string, any>>((acc, t) => {
-            const key = t.customerId || t.customerCode
-            if (!acc[key]) {
-              acc[key] = {
-                id: key,
-                customerCode: t.customerCode,
-                customerName: t.customerName,
-                count: 0,
-                liters: 0,
-                amount: 0,
-              }
-            }
-            acc[key].count += 1
-            acc[key].liters += Number(t.weightLiters || 0)
-            acc[key].amount += Number(t.totalAmount || 0)
-            return acc
-          }, {}),
-        )
-        return (
-          <ClayTable
-            columns={[
-              { key: 'customerCode', header: 'Code', render: (r: any) => <span className="font-mono font-bold text-xs">{r.customerCode}</span> },
-              { key: 'customerName', header: 'Farmer Name', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
-              { key: 'count', header: 'Deliveries', render: (r: any) => <span className="text-xs">{r.count}</span> },
-              { key: 'liters', header: 'Total Volume', render: (r: any) => <span className="font-bold text-xs">{r.liters.toFixed(1)} L</span> },
-              { key: 'amount', header: 'Total Value', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{r.amount.toFixed(2)}</span> },
-            ]}
-            data={grouped}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No customer deliveries found"
-          />
-        )
-      }
-
-      case '4':
-      case '5': {
-        const category = selectedReportId === '4' ? 'COW' : 'BUFFALO'
-        const catTxns = transactions.filter((t) => t.milkCategory === category)
-        const liters = catTxns.reduce((sum, t) => sum + t.weightLiters, 0)
-        return (
-          <div className="space-y-4">
-            <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC] text-xs">
-              <span className="font-bold text-[#FF6A00]">Total {category} Milk Intake: </span>
-              <span className="font-extrabold text-[#211B18]">{liters.toFixed(1)} Liters across {catTxns.length} deliveries</span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'date', header: 'Date & Shift', render: (r: any) => <span>{r.date} ({r.shift})</span> },
-                { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold">{r.customerName}</span> },
-                { key: 'weightLiters', header: 'Liters', render: (r: any) => <span className="font-bold">{r.weightLiters.toFixed(1)} L</span> },
-                { key: 'fatPercentage', header: 'Fat', render: (r: any) => <span>{r.fatPercentage}%</span> },
-                { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{r.totalAmount.toFixed(2)}</span> },
-              ]}
-              data={catTxns}
-              keyExtractor={(r: any) => r.id}
-            />
-          </div>
-        )
-      }
-
-      case '6':
-      case '7':
-      case '8': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'date', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.date} ({r.shift})</span> },
-              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
-              { key: 'milkCategory', header: 'Category', render: (r: any) => <span>{r.milkCategory}</span> },
-              { key: 'fatPercentage', header: 'Fat %', render: (r: any) => <span className="font-bold">{r.fatPercentage}%</span> },
-              { key: 'snfPercentage', header: 'SNF %', render: (r: any) => <span>{r.snfPercentage != null ? `${r.snfPercentage}%` : '—'}</span> },
-              { key: 'appliedRatePerLiter', header: 'Rate', render: (r: any) => <span className="font-mono text-xs">₹{Number(r.appliedRatePerLiter || 0).toFixed(2)}</span> },
-              { key: 'totalAmount', header: 'Amount', render: (r: any) => <span className="font-bold text-[#FF6A00]">₹{Number(r.totalAmount || 0).toFixed(2)}</span> },
-            ]}
-            data={transactions}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No collection quality records available"
-          />
-        )
-      }
-
-      case '9': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'entryDate', header: 'Date', render: (r: any) => <span className="font-mono text-xs">{r.date || r.createdAt}</span> },
-              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName || r.customerId}</span> },
-              { key: 'transactionType', header: 'Type', render: (r: any) => <ClayBadge variant="neutral">{r.type || r.transactionType}</ClayBadge> },
-              { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs">₹{Number(r.amount || 0).toFixed(2)}</span> },
-              { key: 'runningBalance', header: 'Balance', render: (r: any) => <span className="font-mono text-xs">₹{Number(r.runningBalance || 0).toFixed(2)}</span> },
-            ]}
-            data={ledgers}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No ledger entries recorded"
-          />
-        )
-      }
-
-      case '10': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'billNumber', header: 'Bill #', render: (r: any) => <span className="font-mono font-bold text-xs">{r.billNumber}</span> },
-              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName}</span> },
-              { key: 'netPayableAmount', header: 'Net Payable', render: (r: any) => <span className="font-bold text-xs">₹{Number(r.netPayableAmount || 0).toFixed(2)}</span> },
-              { key: 'amountPaid', header: 'Paid', render: (r: any) => <span className="font-bold text-xs text-emerald-700">₹{Number(r.amountPaid || 0).toFixed(2)}</span> },
-              { key: 'remainingPayable', header: 'Remaining', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{Number(r.remainingPayable || 0).toFixed(2)}</span> },
-              { key: 'paymentStatus', header: 'Payment Status', render: (r: any) => <ClayBadge variant={r.paymentStatus === 'PAID' ? 'approved' : 'pending'}>{r.paymentStatus}</ClayBadge> },
-            ]}
-            data={bills}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No monthly bills generated"
-          />
-        )
-      }
-
-      case '11': {
-        const totalPending = customers.reduce((sum, c) => sum + c.summary.pendingBalance, 0)
-        return (
-          <div className="space-y-4">
-            <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-xl flex items-center justify-between text-xs">
-              <span className="font-bold text-blue-900">Total Outstanding Farmer Balances:</span>
-              <span className="font-black text-lg text-blue-950">₹{totalPending.toLocaleString('en-IN')}</span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'customerCode', header: 'Code', render: (r: any) => <span className="font-mono font-bold text-xs">{r.customerCode}</span> },
-                { key: 'fullName', header: 'Farmer Name', render: (r: any) => <span className="font-bold text-xs">{r.fullName}</span> },
-                { key: 'mobileNumber', header: 'Phone', render: (r: any) => <span>+91 {r.mobileNumber}</span> },
-                { key: 'village', header: 'Village', render: (r: any) => <span>{r.village}</span> },
-                { key: 'pendingBalance', header: 'Balance Due', render: (r: any) => <span className="font-black text-xs text-[#FF6A00]">₹{r.summary.pendingBalance.toLocaleString('en-IN')}</span> },
-              ]}
-              data={customers}
-              keyExtractor={(r: any) => r.id}
-            />
-          </div>
-        )
-      }
-
-      case '12': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'payoutNumber', header: 'Payout #', render: (r: any) => <span className="font-mono font-bold text-xs">{r.payoutNumber || r.referenceNumber || r.id}</span> },
-              { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
-              { key: 'paymentMode', header: 'Mode', render: (r: any) => <ClayBadge variant="neutral">{r.paymentMode}</ClayBadge> },
-              { key: 'amount', header: 'Amount', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{Number(r.amount || 0).toFixed(2)}</span> },
-              { key: 'status', header: 'Lifecycle', render: (r: any) => <ClayBadge variant={r.status === 'SETTLED' || r.status === 'PAID' ? 'approved' : 'pending'}>{r.status}</ClayBadge> },
-            ]}
-            data={payments}
-            keyExtractor={(r: any) => r.id}
-            emptyMessage="No customer payout disbursements recorded"
-          />
-        )
-      }
-
-      case '13': {
-        const totalRevenue = feedSales.reduce((sum, s) => sum + Number(s.totalAmount || 0), 0)
-        const totalCogs = feedSales.reduce((sum, s) => sum + Number(s.totalCogs || 0), 0)
-        const grossProfit = totalRevenue - totalCogs
-        const cashTotal = feedSales.filter((s) => s.paymentMode === 'CASH').reduce((sum, s) => sum + s.totalAmount, 0)
-        const onlineTotal = feedSales.filter((s) => s.paymentMode === 'ONLINE').reduce((sum, s) => sum + s.totalAmount, 0)
-        const ledgerTotal = feedSales
-          .filter((s) => s.paymentMode === 'LEDGER_DEBIT' || s.paymentMode === 'CREDIT')
-          .reduce((sum, s) => sum + s.totalAmount, 0)
-        return (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75] block">Total Feed Sales</span>
-                <span className="font-black text-base text-[#211B18]">₹{totalRevenue.toFixed(2)}</span>
-              </div>
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                <span className="text-emerald-700 block">Cash / Online</span>
-                <span className="font-bold text-sm text-emerald-900">
-                  ₹{cashTotal.toFixed(0)} / ₹{onlineTotal.toFixed(0)}
-                </span>
-              </div>
-              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
-                <span className="text-amber-800 block">Ledger Debit Sales</span>
-                <span className="font-bold text-sm text-amber-900">₹{ledgerTotal.toFixed(2)}</span>
-              </div>
-              <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
-                <span className="text-[#817A75] block">Realized COGS (WAC)</span>
-                <span className="font-bold text-sm text-[#211B18]">₹{totalCogs.toFixed(2)}</span>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75] block">Gross Profit</span>
-                <span className={`font-black text-sm ${grossProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                  ₹{grossProfit.toFixed(2)}
-                </span>
-              </div>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'saleId', header: 'Invoice', render: (r: any) => <span className="font-mono font-bold text-xs">{r.saleId}</span> },
-                { key: 'purchaseDate', header: 'Date', render: (r: any) => <span className="text-xs">{r.purchaseDate}</span> },
-                { key: 'customerName', header: 'Farmer', render: (r: any) => <span className="font-bold text-xs">{r.customerName} ({r.customerCode})</span> },
-                { key: 'productName', header: 'Product', render: (r: any) => <span className="text-xs">{r.productName} ({r.quantity} {r.unit})</span> },
-                { key: 'paymentMode', header: 'Mode', render: (r: any) => <ClayBadge variant="neutral">{r.paymentMode}</ClayBadge> },
-                { key: 'totalAmount', header: 'Revenue', render: (r: any) => <span className="font-bold text-xs text-[#211B18]">₹{Number(r.totalAmount).toFixed(2)}</span> },
-                { key: 'totalCogs', header: 'COGS', render: (r: any) => <span className="text-xs text-[#817A75]">₹{Number(r.totalCogs || 0).toFixed(2)}</span> },
-                { key: 'grossProfit', header: 'Profit', render: (r: any) => <span className="font-bold text-xs text-emerald-700">₹{Number(r.grossProfit || 0).toFixed(2)}</span> },
-              ]}
-              data={feedSales}
-              keyExtractor={(r: any) => r.id}
-              emptyMessage="No feed sales recorded yet."
-            />
-          </div>
-        )
-      }
-
-      case '14': {
-        const totalCostVal = feedProducts.reduce((sum, p) => sum + Number(p.stockValueAtCost ?? 0), 0)
-        const totalRetailVal = feedProducts.reduce((sum, p) => sum + Number(p.stockRetailValue ?? (p.availableStock * p.sellingRate)), 0)
-        return (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75] block">Stock Valuation (WAC Cost)</span>
-                <span className="font-black text-base text-[#211B18]">₹{totalCostVal.toFixed(2)}</span>
-              </div>
-              <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0]">
-                <span className="text-[#817A75] block">Potential Retail Valuation</span>
-                <span className="font-black text-base text-[#FF6A00]">₹{totalRetailVal.toFixed(2)}</span>
-              </div>
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                <span className="text-emerald-700 block">Projected Stock Margin</span>
-                <span className="font-black text-base text-emerald-800">₹{(totalRetailVal - totalCostVal).toFixed(2)}</span>
-              </div>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'sku', header: 'SKU', render: (r: any) => <span className="font-mono text-xs">{r.sku}</span> },
-                { key: 'name', header: 'Feed Product', render: (r: any) => <span className="font-bold text-xs">{r.name}</span> },
-                { key: 'availableStock', header: 'Current Stock', render: (r: any) => <span className="font-black text-xs">{r.availableStock} {r.unit}</span> },
-                {
-                  key: 'weightedAvgCost',
-                  header: 'WAC Cost',
-                  render: (r: any) =>
-                    r.costBasisKnown === false ? (
-                      <ClayBadge variant="warning">Cost Unknown</ClayBadge>
-                    ) : (
-                      <span className="text-xs font-mono">₹{Number(r.weightedAvgCost ?? r.purchaseRate ?? 0).toFixed(2)}</span>
-                    ),
-                },
-                { key: 'sellingRate', header: 'Selling Rate', render: (r: any) => <span className="font-bold text-xs text-[#FF6A00]">₹{r.sellingRate.toFixed(2)}</span> },
-                {
-                  key: 'stockValueAtCost',
-                  header: 'Cost Value',
-                  render: (r: any) => (
-                    <span className="text-xs font-bold">
-                      {r.stockValueAtCost === null || r.stockValueAtCost === undefined ? 'N/A' : `₹${Number(r.stockValueAtCost).toFixed(2)}`}
-                    </span>
-                  ),
-                },
-                {
-                  key: 'status',
-                  header: 'Alert Level',
-                  render: (r: any) => (
-                    <ClayBadge variant={r.availableStock <= r.minStockAlertLevel ? 'rejected' : 'approved'}>
-                      {r.availableStock <= r.minStockAlertLevel ? 'LOW STOCK' : 'ADEQUATE'}
-                    </ClayBadge>
-                  ),
-                },
-              ]}
-              data={feedProducts}
-              keyExtractor={(r: any) => r.id}
-            />
-          </div>
-        )
-      }
-
-      case '15': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'sessionDate', header: 'Date / Shift', render: (r: any) => <span className="font-mono text-xs">{r.businessDate || r.sessionDate} ({r.shift || r.shiftType})</span> },
-              { key: 'operatorName', header: 'Operator', render: (r: any) => <span className="font-bold text-xs">{r.operatorName || 'Operator'}</span> },
-              { key: 'status', header: 'Status', render: (r: any) => <ClayBadge variant={r.status === 'OPEN' ? 'active' : 'neutral'}>{r.status}</ClayBadge> },
-              { key: 'totalTransactions', header: 'Collections', render: (r: any) => <span className="text-xs">{r.totalTransactions ?? 0}</span> },
-              { key: 'totalLiters', header: 'Total Volume', render: (r: any) => <span className="font-bold text-xs">{Number(r.totalLiters ?? r.totalMilkLiters ?? 0).toFixed(1)} L</span> },
-            ]}
-            data={sessions}
-            keyExtractor={(r: any) => r.id || r.sessionId}
-            emptyMessage="No shift sessions recorded"
-          />
-        )
-      }
-
-      case '16':
-      case '17': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'deviceId', header: 'Device ID', render: (r: any) => <span className="font-mono font-bold text-xs">{r.deviceId}</span> },
-              { key: 'deviceName', header: 'Station Name', render: (r: any) => <span className="font-bold text-xs">{r.deviceName}</span> },
-              { key: 'firmwareVersion', header: 'Firmware', render: (r: any) => <span className="font-mono text-xs">{r.firmwareVersion}</span> },
-              { key: 'hardwareHealth', header: 'Hardware Health', render: (r: any) => <ClayBadge variant={r.hardwareHealth === 'HEALTHY' ? 'approved' : 'warning'}>{r.hardwareHealth}</ClayBadge> },
-              { key: 'status', header: 'Connectivity', render: (r: any) => <ClayBadge variant={r.status === 'ONLINE' ? 'online' : 'offline'}>{r.status}</ClayBadge> },
-            ]}
-              data={devices}
-              keyExtractor={(r: any) => r.id}
-              emptyMessage="No collection station telemetry found"
-            />
-        )
-      }
-
-      case '20': {
-        const list = advReport?.activeAdvances || []
-        return (
-          <div className="space-y-3 text-xs">
-            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-              <span>Active Count: <strong>{advReport?.summary?.activeCount ?? 0}</strong></span>
-              <span>Principal: <strong>₹{Number(advReport?.summary?.totalDisbursedPrincipal || 0).toFixed(2)}</strong></span>
-              <span>Recovered: <strong className="text-emerald-700">₹{Number(advReport?.summary?.totalRecovered || 0).toFixed(2)}</strong></span>
-              <span>Active Outstanding: <strong className="text-[#FF6A00]">₹{Number(advReport?.summary?.totalActiveOutstanding || 0).toFixed(2)}</strong></span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'advanceNumber', header: 'Advance #' },
-                { key: 'customerName', header: 'Farmer', render: (r: any) => <span>{r.customerName} ({r.farmerCode})</span> },
-                { key: 'principalAmount', header: 'Principal', align: 'right', render: (r: any) => `₹${Number(r.principalAmount).toFixed(2)}` },
-                { key: 'outstandingAmount', header: 'Outstanding', align: 'right', render: (r: any) => `₹${Number(r.outstandingAmount).toFixed(2)}` },
-                { key: 'status', header: 'Status' },
-              ]}
-              data={list}
-              keyExtractor={(r: any) => String(r.id || r.advanceNumber)}
-              emptyMessage="No advances found."
-            />
-          </div>
-        )
-      }
-
-      case '21': {
-        const summary = bonusReport?.summary || {}
-        const byPeriod = bonusReport?.byPeriod || []
-        const byCenter = bonusReport?.byCenter || []
-        const schemes = bonusReport?.schemes || []
-        const failures = bonusReport?.postingFailures || []
-        return (
-          <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Total Schemes</span>
-                <p className="font-black text-base">{summary.schemeCount ?? schemes.length}</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Estimated Liability</span>
-                <p className="font-black text-base">₹{Number(summary.totalEstimated || 0).toFixed(2)}</p>
-              </div>
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200">
-                <span className="text-emerald-800">Posted Expense</span>
-                <p className="font-black text-base text-emerald-700">₹{Number(summary.totalPosted || 0).toFixed(2)}</p>
-              </div>
-              <div className="p-3 bg-red-50 rounded-xl border border-red-200">
-                <span className="text-red-800">Reversed Totals</span>
-                <p className="font-black text-base text-red-700">₹{Number(summary.totalReversed || 0).toFixed(2)}</p>
-              </div>
-              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200">
-                <span className="text-amber-800">Pending / Failures</span>
-                <p className="font-black text-base text-amber-800">
-                  {summary.pendingApprovalCount ?? 0} / {summary.unresolvedFailuresCount ?? 0}
-                </p>
-              </div>
-            </div>
-
-            {byPeriod.length > 0 && (
-              <div className="space-y-1.5">
-                <h4 className="font-bold text-[#211B18]">Period-Wise Bonus Expense</h4>
-                <ClayTable
-                  columns={[
-                    { key: 'financialYear', header: 'FY' },
-                    { key: 'periodType', header: 'Type' },
-                    { key: 'window', header: 'Window', render: (r: any) => `${r.startDate} to ${r.endDate}` },
-                    { key: 'schemeCount', header: 'Schemes', align: 'right' },
-                    { key: 'totalEstimated', header: 'Estimated ₹', align: 'right', render: (r: any) => `₹${Number(r.totalEstimated || 0).toFixed(2)}` },
-                    { key: 'totalPosted', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPosted || 0).toFixed(2)}` },
-                    { key: 'totalReversed', header: 'Reversed ₹', align: 'right', render: (r: any) => `₹${Number(r.totalReversed || 0).toFixed(2)}` },
-                  ]}
-                  data={byPeriod}
-                  keyExtractor={(r: any) => `${r.financialYear}-${r.periodType}-${r.startDate}`}
-                />
-              </div>
-            )}
-
-            {byCenter.length > 0 && (
-              <div className="space-y-1.5">
-                <h4 className="font-bold text-[#211B18]">Center-Wise Bonus Breakdown</h4>
-                <ClayTable
-                  columns={[
-                    { key: 'centerName', header: 'Center' },
-                    { key: 'financialYear', header: 'FY' },
-                    { key: 'eligibleAllocationsCount', header: 'Eligible', align: 'right' },
-                    { key: 'postedAllocationsCount', header: 'Posted', align: 'right' },
-                    { key: 'failedAllocationsCount', header: 'Failed', align: 'right' },
-                    { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || 0).toFixed(2)}` },
-                    { key: 'totalReversedAmount', header: 'Reversed ₹', align: 'right', render: (r: any) => `₹${Number(r.totalReversedAmount || 0).toFixed(2)}` },
-                  ]}
-                  data={byCenter}
-                  keyExtractor={(r: any) => `${r.centerId || 'ALL'}-${r.financialYear}`}
-                />
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <h4 className="font-bold text-[#211B18]">Scheme-Wise Allocations</h4>
-              <ClayTable
-                columns={[
-                  { key: 'schemeCode', header: 'Code' },
-                  { key: 'name', header: 'Scheme Name' },
-                  { key: 'financialYear', header: 'FY' },
-                  { key: 'calculationModel', header: 'Model' },
-                  { key: 'eligibleFarmersCount', header: 'Farmers', align: 'right' },
-                  { key: 'totalPostedAmount', header: 'Posted ₹', align: 'right', render: (r: any) => `₹${Number(r.totalPostedAmount || r.totalEstimatedPayout || 0).toFixed(2)}` },
-                  { key: 'status', header: 'Status' },
-                ]}
-                data={schemes}
-                keyExtractor={(r: any) => String(r.id || r.schemeCode)}
-                emptyMessage="No annual bonus schemes found."
-              />
-            </div>
-
-            {failures.length > 0 && (
-              <div className="space-y-1.5">
-                <h4 className="font-bold text-red-700">Posting Failure Audit Log</h4>
-                <ClayTable
-                  columns={[
-                    { key: 'customerName', header: 'Farmer', render: (f: any) => `${f.customerName || ''} (${f.farmerCode || ''})` },
-                    { key: 'errorCode', header: 'Code' },
-                    { key: 'errorMessage', header: 'Message' },
-                    { key: 'resolvedAt', header: 'Resolved', render: (f: any) => (f.resolvedAt ? 'YES' : 'OPEN FAILURE') },
-                  ]}
-                  data={failures}
-                  keyExtractor={(f: any) => String(f.id)}
-                />
-              </div>
-            )}
-          </div>
-        )
-      }
-
-      case '22': {
-        const s = salesReport?.summary || {}
-        return (
-          <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Retail POS Sales</span>
-                <p className="font-black text-base">₹{Number(s.retailNetRevenue || 0).toFixed(2)} ({Number(s.retailLiters || 0).toFixed(1)} L)</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Bulk Dispatch Accepted</span>
-                <p className="font-black text-base">₹{Number(s.bulkNetReceivable || 0).toFixed(2)} ({Number(s.bulkAcceptedLiters || 0).toFixed(1)} L)</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">RFID Dairy Debit</span>
-                <p className="font-black text-base">₹{Number(s.rfidDebitRevenue || 0).toFixed(2)} ({Number(s.rfidDebitLiters || 0).toFixed(1)} L)</p>
-              </div>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'challanNumber', header: 'Challan #' },
-                { key: 'buyerName', header: 'Plant / Buyer' },
-                { key: 'dispatchedQuantityLiters', header: 'Dispatched L', align: 'right' },
-                { key: 'netReceivableAmount', header: 'Net Value ₹', align: 'right', render: (r: any) => `₹${Number(r.netReceivableAmount).toFixed(2)}` },
-                { key: 'paymentStatus', header: 'Payment' },
-              ]}
-              data={salesReport?.bulkDispatches || []}
-              keyExtractor={(r: any) => String(r.id || r.challanNumber)}
-              emptyMessage="No bulk dispatches in selected period."
-            />
-          </div>
-        )
-      }
-
-      case '23': {
-        const cb = cashBookReport?.summary || {}
-        return (
-          <div className="space-y-3 text-xs">
-            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-              <span>Cash Net: <strong>₹{Number(cb.netCashBalance || 0).toFixed(2)}</strong></span>
-              <span>Bank Net: <strong>₹{Number(cb.netBankBalance || 0).toFixed(2)}</strong></span>
-              <span>Combined Cash+Bank: <strong className="text-emerald-700">₹{Number(cb.netCombinedCashAndBank || 0).toFixed(2)}</strong></span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'entryDate', header: 'Date' },
-                { key: 'source', header: 'Module' },
-                { key: 'paymentChannel', header: 'Channel' },
-                { key: 'direction', header: 'Dir' },
-                { key: 'amount', header: 'Amount', align: 'right', render: (r: any) => `₹${Number(r.amount).toFixed(2)}` },
-                { key: 'description', header: 'Description' },
-              ]}
-              data={cashBookReport?.entries || []}
-              keyExtractor={(r: any) => String(r.id || `${r.entryDate}-${r.amount}`)}
-              emptyMessage="No cash/bank entries."
-            />
-          </div>
-        )
-      }
-
-      case '24': {
-        const os = outstandingReport?.summary || {}
-        return (
-          <div className="space-y-3 text-xs">
-            <div className="flex flex-wrap gap-4 p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-              <span>Dairy Payables to Farmers: <strong className="text-emerald-700">₹{Number(os.totalDairyPayablesToFarmers || 0).toFixed(2)}</strong></span>
-              <span>Debtor Receivables: <strong className="text-red-700">₹{Number(os.totalFarmerReceivablesFromDebtors || 0).toFixed(2)}</strong></span>
-              <span>Active Advances: <strong>₹{Number(os.totalActiveAdvances || 0).toFixed(2)}</strong></span>
-              <span>Unpaid Bills: <strong>₹{Number(os.totalUnpaidBills || 0).toFixed(2)}</strong></span>
-            </div>
-            <ClayTable
-              columns={[
-                { key: 'farmerCode', header: 'Code' },
-                { key: 'fullName', header: 'Farmer' },
-                { key: 'ledgerBalance', header: 'Khata Balance', align: 'right', render: (r: any) => `₹${Number(r.ledgerBalance).toFixed(2)}` },
-                { key: 'activeAdvanceOutstanding', header: 'Active Advances', align: 'right', render: (r: any) => `₹${Number(r.activeAdvanceOutstanding).toFixed(2)}` },
-                { key: 'unpaidBillsAmount', header: 'Unpaid Bills', align: 'right', render: (r: any) => `₹${Number(r.unpaidBillsAmount).toFixed(2)}` },
-              ]}
-              data={outstandingReport?.farmers || []}
-              keyExtractor={(r: any) => r.customerId}
-              emptyMessage="No farmer balances found."
-            />
-          </div>
-        )
-      }
-
-      case '25': {
-        return (
-          <div className="space-y-4 text-xs">
-            <ClayTable
-              columns={[
-                { key: 'staff_name', header: 'Staff / Device' },
-                { key: 'collection_count', header: 'Collections', align: 'right' },
-                { key: 'total_liters', header: 'Total Liters', align: 'right', render: (r: any) => `${Number(r.total_liters || 0).toFixed(1)} L` },
-              ]}
-              data={staffActivityReport?.operatorCollections || []}
-              keyExtractor={(r: any) => String(r.staff_name || Math.random())}
-              emptyMessage="No operator collection stats."
-            />
-          </div>
-        )
-      }
-
-      case '26': {
-        return (
-          <ClayTable
-            columns={[
-              { key: 'device_identifier', header: 'Device ID' },
-              { key: 'device_type', header: 'Type' },
-              { key: 'center_name', header: 'Center' },
-              { key: 'status', header: 'Status' },
-              { key: 'last_upstream_sync_at', header: 'Last Sync' },
-            ]}
-            data={deviceHealthReport?.devices || []}
-            keyExtractor={(r: any) => String(r.id || r.device_identifier)}
-            emptyMessage="No registered devices."
-          />
-        )
-      }
-
-      case '27': {
-        const s = supportSlaReport || {}
-        return (
-          <div className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Open / Active Tickets</span>
-                <p className="font-black text-base">{s.openCount ?? 0} (Waiting: {s.waitingForCustomerCount ?? 0})</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Resolved / Closed</span>
-                <p className="font-black text-base text-emerald-700">{s.resolvedCount ?? 0}</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">Avg Response / Resolution</span>
-                <p className="font-black text-base">{s.avgFirstResponseMinutes ?? 0}m / {s.avgResolutionMinutes ?? 0}m</p>
-              </div>
-              <div className="p-3 bg-[#FFF5EE] rounded-xl border border-[#FFE9DC]">
-                <span className="text-[#817A75]">SLA Breaches</span>
-                <p className="font-black text-base text-red-700">{s.slaBreachedCount ?? 0}</p>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <ClayTable
-                columns={[
-                  { key: 'centerName', header: 'Collection Center' },
-                  { key: 'count', header: 'Tickets', align: 'right' },
-                  { key: 'breachedCount', header: 'Breached', align: 'right' },
-                ]}
-                data={s.byCenter || []}
-                keyExtractor={(r: any) => String(r.centerId || r.centerName)}
-                emptyMessage="No center ticket breakdown available."
-              />
-              <ClayTable
-                columns={[
-                  { key: 'category', header: 'Category' },
-                  { key: 'count', header: 'Volume', align: 'right' },
-                ]}
-                data={s.byCategory || []}
-                keyExtractor={(r: any) => String(r.category)}
-                emptyMessage="No category volume data available."
-              />
-            </div>
-          </div>
-        )
-      }
-
-      default:
-        return null
+  // Extract normalized document view from either native CanonicalReportDocument (`res.document`) or structured fallback
+  const canonicalDocView: CanonicalReportDocumentView | null = useMemo(() => {
+    const raw = reportQuery.data as any
+    if (!raw || !activeItem) return null
+    if (raw.document && Array.isArray(raw.document.sheets)) {
+      return raw.document as CanonicalReportDocumentView
     }
+    const baseMeta = {
+      documentType: activeItem.id.toUpperCase(),
+      title: t(activeItem.titleKey),
+      referenceNumber: `DF-${activeItem.id.slice(0, 6).toUpperCase()}-${todayIso.replace(/-/g, '')}`,
+      dairyName: user?.dairyName || 'DDFarm Cooperative Dairy',
+      centerLabel:
+        effectiveCenterParam
+          ? centers.find((c) => c.id === effectiveCenterParam)?.name || effectiveCenterParam
+          : t('reports.allAuthorized'),
+      periodLabel: `${fromDate} – ${toDate}`,
+      generatedAtIso: new Date().toISOString(),
+      orientation: 'landscape' as const,
+    }
+
+    if (activeItem.id === 'daily-collection' && Array.isArray(raw.data)) {
+      return {
+        ...baseMeta,
+        kpis: [
+          { label: t('unit.LITERS'), value: `${formatAdminNumber(Number(raw.summary?.totalLiters || 0), lang, 3)} L` },
+          { label: t('unit.KG'), value: `${formatAdminNumber(Number(raw.summary?.totalKg || 0), lang, 3)} KG` },
+          { label: 'Amount', value: formatAdminCurrency(Number(raw.summary?.totalAmount || 0), lang) },
+        ],
+        sheets: [
+          {
+            name: 'Collections',
+            columns: [
+              { key: 'date', header: 'Date', type: 'date' },
+              { key: 'shift', header: 'Shift', type: 'string' },
+              { key: 'farmerCode', header: 'Code', type: 'string' },
+              { key: 'customerName', header: 'Farmer', type: 'string' },
+              { key: 'milkCategory', header: 'Category', type: 'string' },
+              { key: 'quantityLiters', header: t('unit.LITERS'), type: 'quantity', decimals: 3 },
+              { key: 'quantityKg', header: t('unit.KG'), type: 'quantity', decimals: 3 },
+              { key: 'fatPercentage', header: 'FAT %', type: 'percent', decimals: 1 },
+              { key: 'snfPercentage', header: 'SNF %', type: 'percent', decimals: 1 },
+              { key: 'ratePerUnit', header: 'Rate', type: 'currency' },
+              { key: 'totalAmount', header: 'Amount', type: 'currency' },
+            ],
+            rows: raw.data,
+            totalsRow: {
+              date: '',
+              shift: 'Total',
+              farmerCode: String(raw.summary?.totalRecords || 0),
+              quantityLiters: Number(raw.summary?.totalLiters || 0),
+              quantityKg: Number(raw.summary?.totalKg || 0),
+              totalAmount: Number(raw.summary?.totalAmount || 0),
+            },
+          },
+        ],
+        notes: [t('reports.mixedUnitNotice')],
+      }
+    }
+
+    if (activeItem.id === 'profit-loss' && (raw?.data?.revenue || raw?.revenue)) {
+      const p = raw?.data?.revenue ? raw.data : raw
+      return {
+        ...baseMeta,
+        orientation: 'portrait',
+        kpis: [
+          { label: 'Revenue', value: formatAdminCurrency(p.revenue?.totalOperatingRevenue || 0, lang) },
+          { label: 'Direct Cost', value: formatAdminCurrency(p.directCosts?.totalDirectCosts || 0, lang) },
+          { label: 'OpEx', value: formatAdminCurrency(p.operatingExpenses?.totalOperatingExpenses || 0, lang) },
+          { label: 'Net Result', value: formatAdminCurrency(p.netProfitLoss || 0, lang) },
+        ],
+        sheets: [
+          {
+            name: 'Profit & Loss',
+            columns: [
+              { key: 'section', header: 'Section', type: 'string' },
+              { key: 'metric', header: 'Line Item', type: 'string' },
+              { key: 'amount', header: 'Amount (₹)', type: 'currency' },
+            ],
+            rows: [
+              { section: 'Revenue', metric: 'Dairy & Retail Milk Sales', amount: p.revenue?.milkSalesRevenue ?? 0 },
+              { section: 'Revenue', metric: 'Bulk Plant Dispatch Revenue', amount: p.revenue?.bulkDispatchRevenue ?? 0 },
+              { section: 'Revenue', metric: 'Feed Net Sales Revenue', amount: p.revenue?.feedNetSalesRevenue ?? 0 },
+              { section: 'Direct Cost', metric: `Milk Procurement (${Number(p.directCosts?.milkProcurementLitersOnly ?? p.directCosts?.milkProcurementLiters ?? 0).toFixed(2)} L / ${Number(p.directCosts?.milkProcurementKgOnly ?? 0).toFixed(2)} KG)`, amount: p.directCosts?.milkProcurementCost ?? 0 },
+              { section: 'Direct Cost', metric: 'Feed COGS (WAC)', amount: p.directCosts?.feedCogs ?? 0 },
+              { section: 'Direct Cost', metric: 'Annual Bonus Allocation', amount: p.directCosts?.annualBonusExpense ?? 0 },
+              { section: 'Expenses', metric: 'Operating Overheads', amount: p.operatingExpenses?.totalOperatingExpenses ?? 0 },
+              { section: 'Summary', metric: `Net Profit / Loss (${p.completenessStatus || 'COMPLETE'})`, amount: p.netProfitLoss ?? 0 },
+              { section: 'Balance Sheet', metric: 'Farmer Payables Settled (Balance Sheet Cashflow)', amount: p.settlements?.farmerPayoutsSettled || 0 },
+            ],
+          },
+        ],
+        notes: p.incompleteReasons || [],
+      }
+    }
+
+    const cbData = raw?.data?.entries ? raw.data : raw?.entries ? raw : null
+    if (activeItem.id === 'cash-bank-book' && cbData) {
+      return {
+        ...baseMeta,
+        kpis: [
+          { label: 'Inflow', value: formatAdminCurrency(cbData.summary?.totalInflow || 0, lang) },
+          { label: 'Outflow', value: formatAdminCurrency(cbData.summary?.totalOutflow || 0, lang) },
+          { label: 'Net Balance', value: formatAdminCurrency(cbData.summary?.netCombinedCashAndBank || 0, lang) },
+        ],
+        sheets: [
+          {
+            name: 'Cash & Bank',
+            columns: [
+              { key: 'entryDate', header: 'Date', type: 'date' },
+              { key: 'source', header: 'Source', type: 'string' },
+              { key: 'paymentChannel', header: 'Channel', type: 'string' },
+              { key: 'direction', header: 'Direction', type: 'string' },
+              { key: 'amount', header: 'Amount', type: 'currency' },
+              { key: 'counterparty', header: 'Counterparty', type: 'string' },
+              { key: 'description', header: 'Description', type: 'string' },
+            ],
+            rows: cbData.entries,
+          },
+        ],
+      }
+    }
+
+    const outData = raw?.data?.farmers ? raw.data : raw?.farmers ? raw : null
+    if (activeItem.id === 'farmer-outstanding' && outData) {
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Outstanding Balances',
+            columns: [
+              { key: 'farmerCode', header: 'Code', type: 'string' },
+              { key: 'fullName', header: 'Farmer Name', type: 'string' },
+              { key: 'phoneNumber', header: 'Phone', type: 'string' },
+              { key: 'centerName', header: 'Center', type: 'string' },
+              { key: 'ledgerBalance', header: 'Ledger Balance', type: 'currency' },
+              { key: 'activeAdvanceOutstanding', header: 'Advance Due', type: 'currency' },
+              { key: 'unpaidBillsAmount', header: 'Unpaid Bills', type: 'currency' },
+            ],
+            rows: outData.farmers,
+          },
+        ],
+        notes: [t('reports.privacyNotice')],
+      }
+    }
+
+    const advData = raw?.data?.activeAdvances ? raw.data : raw?.activeAdvances ? raw : null
+    if (activeItem.id === 'advances' && advData) {
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Advances Register',
+            columns: [
+              { key: 'advanceNumber', header: 'Ref #', type: 'string' },
+              { key: 'advanceDate', header: 'Date', type: 'date' },
+              { key: 'farmerCode', header: 'Code', type: 'string' },
+              { key: 'customerName', header: 'Farmer', type: 'string' },
+              { key: 'principalAmount', header: 'Principal', type: 'currency' },
+              { key: 'totalRecoveredAmount', header: 'Recovered', type: 'currency' },
+              { key: 'outstandingAmount', header: 'Outstanding', type: 'currency' },
+              { key: 'status', header: 'Status', type: 'string' },
+            ],
+            rows: advData.activeAdvances,
+          },
+        ],
+      }
+    }
+
+    const bonData = raw?.data?.schemes || raw?.data?.byPeriod ? raw.data : raw?.schemes || raw?.byPeriod ? raw : null
+    if (activeItem.id === 'annual-bonus' && bonData) {
+      return {
+        ...baseMeta,
+        kpis: [
+          { label: 'Schemes', value: String(bonData.summary?.schemeCount ?? bonData.schemes?.length ?? 0) },
+          { label: 'Posted Bonus', value: formatAdminCurrency(bonData.summary?.totalPosted || 0, lang) },
+          { label: 'Reversed Totals', value: formatAdminCurrency(bonData.summary?.totalReversed || 0, lang) },
+          { label: 'Posting Failures', value: String(bonData.summary?.unresolvedFailuresCount ?? bonData.postingFailures?.length ?? 0) },
+        ],
+        sheets: [
+          {
+            name: 'Period-Wise Bonus Expense',
+            title: 'Period-Wise Bonus Expense',
+            columns: [
+              { key: 'financialYear', header: 'FY', type: 'string' },
+              { key: 'periodType', header: 'Cycle', type: 'string' },
+              { key: 'schemeCount', header: 'Schemes', type: 'number' },
+              { key: 'totalEstimated', header: 'Estimated', type: 'currency' },
+              { key: 'totalPosted', header: 'Posted', type: 'currency' },
+              { key: 'totalReversed', header: 'Reversed Amount', type: 'currency' },
+            ],
+            rows: bonData.byPeriod || [],
+          },
+          {
+            name: 'Center-Wise Bonus Breakdown',
+            title: 'Center-Wise Bonus Breakdown',
+            columns: [
+              { key: 'centerName', header: 'Center', type: 'string' },
+              { key: 'financialYear', header: 'FY', type: 'string' },
+              { key: 'eligibleAllocationsCount', header: 'Eligible', type: 'number' },
+              { key: 'postedAllocationsCount', header: 'Posted Count', type: 'number' },
+              { key: 'failedAllocationsCount', header: 'Failed', type: 'number' },
+              { key: 'totalPostedAmount', header: 'Posted Amount', type: 'currency' },
+              { key: 'totalReversedAmount', header: 'Reversed Amount', type: 'currency' },
+            ],
+            rows: bonData.byCenter || [],
+          },
+          {
+            name: 'Annual Bonus Schemes',
+            title: 'Annual Bonus Schemes',
+            columns: [
+              { key: 'schemeCode', header: 'Code', type: 'string' },
+              { key: 'name', header: 'Scheme', type: 'string' },
+              { key: 'financialYear', header: 'FY', type: 'string' },
+              { key: 'eligibleFarmersCount', header: 'Farmers', type: 'number' },
+              { key: 'totalEstimatedPayout', header: 'Estimated', type: 'currency' },
+              { key: 'totalPostedAmount', header: 'Posted', type: 'currency' },
+              { key: 'status', header: 'Status', type: 'string' },
+            ],
+            rows: bonData.schemes || [],
+          },
+          ...((bonData.postingFailures || []).length > 0
+            ? [
+                {
+                  name: 'Posting Failures',
+                  title: 'Posting Failures',
+                  columns: [
+                    { key: 'farmerCode', header: 'Farmer Code', type: 'string' as const },
+                    { key: 'customerName', header: 'Farmer', type: 'string' as const },
+                    { key: 'errorCode', header: 'Error Code', type: 'string' as const },
+                    { key: 'errorMessage', header: 'Reason', type: 'string' as const },
+                  ],
+                  rows: bonData.postingFailures,
+                },
+              ]
+            : []),
+        ],
+      }
+    }
+
+    const salesData = raw?.data?.retailSales || raw?.data?.bulkDispatches ? raw.data : raw?.retailSales || raw?.bulkDispatches ? raw : null
+    if (activeItem.id === 'milk-sales-dispatch' && salesData) {
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Retail Milk Sales',
+            columns: [
+              { key: 'saleCode', header: 'Code', type: 'string' },
+              { key: 'businessDate', header: 'Date', type: 'date' },
+              { key: 'buyerName', header: 'Buyer', type: 'string' },
+              { key: 'milkCategory', header: 'Category', type: 'string' },
+              { key: 'quantityLiters', header: 'Qty (L)', type: 'quantity', decimals: 2 },
+              { key: 'netAmount', header: 'Amount', type: 'currency' },
+              { key: 'status', header: 'Status', type: 'string' },
+            ],
+            rows: salesData.retailSales || [],
+          },
+          {
+            name: 'Bulk Dispatches',
+            columns: [
+              { key: 'challanNumber', header: 'Challan', type: 'string' },
+              { key: 'dispatchDate', header: 'Date', type: 'date' },
+              { key: 'buyerName', header: 'Plant', type: 'string' },
+              { key: 'dispatchedQuantityLiters', header: 'Dispatched (L)', type: 'quantity', decimals: 2 },
+              { key: 'netReceivableAmount', header: 'Receivable', type: 'currency' },
+              { key: 'settledAmount', header: 'Settled', type: 'currency' },
+              { key: 'status', header: 'Status', type: 'string' },
+            ],
+            rows: salesData.bulkDispatches || [],
+          },
+        ],
+      }
+    }
+
+    if (activeItem.id === 'feed-inventory' && (raw?.inventory || raw?.data?.inventory)) {
+      const feedData = raw?.inventory ? raw : raw.data
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Feed Inventory',
+            columns: [
+              { key: 'code', header: 'Code', type: 'string' },
+              { key: 'name', header: 'Product', type: 'string' },
+              { key: 'currentStock', header: 'Stock', type: 'quantity', decimals: 2 },
+              { key: 'weightedAvgCost', header: 'WAC Cost', type: 'currency' },
+              { key: 'sellingPrice', header: 'Sell Rate', type: 'currency' },
+              { key: 'valuationAtCost', header: 'Cost Valuation', type: 'currency' },
+            ],
+            rows: feedData.inventory,
+          },
+          {
+            name: 'Recent Feed Sales',
+            columns: [
+              { key: 'saleNumber', header: 'Invoice', type: 'string' },
+              { key: 'farmerName', header: 'Farmer', type: 'string' },
+              { key: 'productName', header: 'Product', type: 'string' },
+              { key: 'quantity', header: 'Qty', type: 'quantity', decimals: 2 },
+              { key: 'paymentMode', header: 'Mode', type: 'string' },
+              { key: 'amount', header: 'Amount', type: 'currency' },
+            ],
+            rows: feedData.recentSales?.records || [],
+          },
+        ],
+      }
+    }
+
+    const staffActData = raw?.data?.operatorCollections ? raw.data : raw?.operatorCollections ? raw : null
+    if (activeItem.id === 'staff-activity' && staffActData) {
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Operator Collections',
+            columns: [
+              { key: 'staff_name', header: 'Staff / Device', type: 'string' },
+              { key: 'collection_count', header: 'Tx', type: 'number' },
+              { key: 'total_liters_only', header: t('unit.LITERS'), type: 'quantity', decimals: 3 },
+              { key: 'total_kg_only', header: t('unit.KG'), type: 'quantity', decimals: 3 },
+            ],
+            rows: staffActData.operatorCollections || [],
+          },
+        ],
+      }
+    }
+
+    const devHealthData = raw?.data?.devices ? raw.data : raw?.devices ? raw : null
+    if (activeItem.id === 'device-health' && devHealthData) {
+      return {
+        ...baseMeta,
+        sheets: [
+          {
+            name: 'Device Health',
+            columns: [
+              { key: 'device_identifier', header: 'Device ID', type: 'string' },
+              { key: 'device_type', header: 'Type', type: 'string' },
+              { key: 'center_name', header: 'Center', type: 'string' },
+              { key: 'status', header: 'Status', type: 'string' },
+              { key: 'last_upstream_sync_at', header: 'Last Sync', type: 'date' },
+              { key: 'client_app_version', header: 'Version', type: 'string' },
+            ],
+            rows: devHealthData.devices,
+          },
+        ],
+      }
+    }
+
+    return null
+  }, [reportQuery.data, activeItem, t, todayIso, user?.dairyName, effectiveCenterParam, centers, fromDate, toDate, lang])
+
+  if (!activeItem) {
+    return (
+      <div className="p-6">
+        <ClayAlert type="warning" title={t('status.restricted')} message={t('reports.noRecords')} />
+      </div>
+    )
   }
 
-  const selectedReportMeta = reportCatalog.find((r) => r.id === selectedReportId)
-
   return (
-    <div className="space-y-6 text-left">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <BarChart3 size={28} className="text-[#FF6A00]" />
-            <h1 className="text-2xl font-black text-[#211B18] tracking-tight">Dairy Business Reports &amp; P&amp;L Hub</h1>
+    <div className="space-y-5">
+      {/* Header Banner */}
+      <ClayCard className="p-4 sm:p-5 bg-[#173F33] text-[#F7F5EB] border-[#245844] dfarm-no-print">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#245844] border border-[#C6A66A]/40 text-[#C6A66A]">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+              <div>
+                <h1 className="text-lg font-extrabold tracking-tight">{t('reports.title')}</h1>
+                <p className="text-xs text-[#DDE9DC]">{t('reports.subtitle')}</p>
+              </div>
+            </div>
           </div>
-          <p className="text-xs text-[#817A75] mt-1 font-medium">
-            Authoritative operational, billing, feed COGS, operating expense, and Dairy Profit &amp; Loss reporting.
-          </p>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <ClayButton
-            variant="secondary"
-            size="sm"
-            isLoading={isExporting}
-            onClick={handleDownloadCsv}
-            leftIcon={<Download size={14} />}
-          >
-            Export CSV
-          </ClayButton>
-          <ClayButton
-            variant="primary"
-            size="sm"
-            onClick={() => window.print()}
-            leftIcon={<Printer size={14} />}
-          >
-            Print
-          </ClayButton>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeItem.id === 'profit-loss' && hasPermission('billing:manage') && (
+              <ClayButton
+                size="sm"
+                variant="secondary"
+                leftIcon={<Plus size={14} />}
+                onClick={() => setShowExpenseModal(true)}
+              >
+                Record Expense
+              </ClayButton>
+            )}
+            <ClayButton
+              size="sm"
+              variant="secondary"
+              disabled={isExporting || !effectiveOnline}
+              onClick={() => handleServerExport('pdf')}
+              leftIcon={<FileText size={14} />}
+            >
+              PDF
+            </ClayButton>
+            <ClayButton
+              size="sm"
+              variant="secondary"
+              disabled={isExporting || !effectiveOnline}
+              onClick={() => handleServerExport('xlsx')}
+              leftIcon={<FileSpreadsheet size={14} />}
+            >
+              {t('common.exportExcel')}
+            </ClayButton>
+            <ClayButton
+              size="sm"
+              variant="secondary"
+              disabled={isExporting || !effectiveOnline}
+              onClick={() => handleServerExport('csv')}
+              leftIcon={<Download size={14} />}
+            >
+              CSV
+            </ClayButton>
+            <ClayButton
+              size="sm"
+              variant="primary"
+              disabled={!canonicalDocView}
+              onClick={() => canonicalDocView && setPrintDocument(canonicalDocView)}
+              leftIcon={<Printer size={14} />}
+            >
+              {t('reports.previewPrint')}
+            </ClayButton>
+          </div>
         </div>
-      </div>
+      </ClayCard>
 
       {notice && (
-        <ClayAlert
-          type={notice.type}
-          message={notice.message}
-          action={
-            <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
-              Dismiss
-            </button>
-          }
-        />
+        <ClayAlert type={notice.type} message={notice.message} />
       )}
 
-      <ClayCard className="!p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+      {/* Filter Strip (single report <select> combobox + pill filters) */}
+      <ClayCard className="p-4 dfarm-no-print space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
           <ClaySelect
-            label="Select Official Report"
-            options={reportCatalog.map((r) => ({ label: r.name, value: r.id }))}
-            value={selectedReportId}
-            onChange={(e) => setSelectedReportId(e.target.value as string)}
+            label="Report Selector"
+            value={selectedReportId === 'annual-bonus' ? 'annual-bonus' : activeItem.id}
+            onChange={(e) => {
+              const v = e.target.value
+              setSelectedReportId(v === '21' ? 'annual-bonus' : v)
+            }}
+            options={[
+              ...visibleCatalog.map((c) => ({ label: t(c.titleKey), value: c.id })),
+              ...(visibleCatalog.some((c) => c.id === 'annual-bonus')
+                ? [{ label: '21. Annual Bonus & Incentives', value: '21' }]
+                : []),
+            ]}
           />
           <ClayInput
-            label="Reference Date (Daily)"
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-          />
-          <ClayInput
-            label="From Date (Range / P&L)"
+            label={t('reports.dateFrom')}
             type="date"
             value={fromDate}
             onChange={(e) => setFromDate(e.target.value)}
           />
           <ClayInput
-            label="To Date (Range / P&L)"
+            label={t('reports.dateTo')}
             type="date"
             value={toDate}
             onChange={(e) => setToDate(e.target.value)}
           />
-        </div>
-      </ClayCard>
-
-      <ClayCard>
-        <div className="flex items-center justify-between pb-3 border-b border-[#F1E7E0] mb-4">
           <div>
-            <h3 className="text-base font-bold text-[#211B18]">{selectedReportMeta?.name}</h3>
-            <p className="text-xs text-[#817A75] mt-0.5">
-              Category: <span className="font-semibold text-[#FF6A00]">{selectedReportMeta?.category}</span> • Window: {fromDate} to {toDate}
-            </p>
+            <p className="text-[11px] font-bold text-[#4B6358] mb-1.5">{t('reports.centerScope')}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {staffScope.isOrganizationWide ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCenterId('ALL')}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      selectedCenterId === 'ALL'
+                        ? 'bg-[#173F33] text-[#F7F5EB] border-[#173F33]'
+                        : 'bg-[#F7F5EB] text-[#1C2C25] border-[#DDE9DC]'
+                    }`}
+                  >
+                    {t('reports.allAuthorized')}
+                  </button>
+                  {centers.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedCenterId(c.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                        selectedCenterId === c.id
+                          ? 'bg-[#173F33] text-[#F7F5EB] border-[#173F33]'
+                          : 'bg-[#F7F5EB] text-[#1C2C25] border-[#DDE9DC]'
+                      }`}
+                    >
+                      {c.name} ({c.code})
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <span className="inline-block px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-[#F7F5EB] text-[#173F33] border border-[#DDE9DC]">
+                  {centers.find((c) => c.id === staffScope.effectiveCenterId)?.name || t('reports.centerScope')}
+                </span>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 text-xs text-emerald-800 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-            <CheckCircle2 size={13} className="text-emerald-600" />
-            <span>Reconciled to Backend Records</span>
+
+          {activeItem.id === 'period-collection' ? (
+            <div>
+              <p className="text-[11px] font-bold text-[#4B6358] mb-1.5">Period</p>
+              <div className="flex flex-wrap gap-1">
+                {(['daily', 'monthly', 'yearly'] as const).map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setGranularity(g)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      granularity === g
+                        ? 'bg-[#173F33] text-[#F7F5EB] border-[#173F33]'
+                        : 'bg-[#F7F5EB] text-[#1C2C25] border-[#DDE9DC]'
+                    }`}
+                  >
+                    {t(g === 'daily' ? 'reports.granularityDaily' : g === 'monthly' ? 'reports.granularityMonthly' : 'reports.granularityYearly')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <p className="text-[11px] font-bold text-[#4B6358] mb-1.5">Shift</p>
+              <div className="flex flex-wrap gap-1">
+                {(['ALL', 'MORNING', 'EVENING'] as const).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setShiftFilter(s)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                      shiftFilter === s
+                        ? 'bg-[#173F33] text-[#F7F5EB] border-[#173F33]'
+                        : 'bg-[#F7F5EB] text-[#1C2C25] border-[#DDE9DC]'
+                    }`}
+                  >
+                    {s === 'ALL' ? 'ALL' : translateAdminStatus(s, lang)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        {activeItem.id === 'farmer-documents' ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#DDE9DC]">
+            <span className="text-[11px] font-bold text-[#4B6358]">{t('reports.selectFarmer')}:</span>
+            {customers.length > 0 ? (
+              customers.slice(0, 20).map((c: any) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedFarmerId(c.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                    activeFarmerId === c.id
+                      ? 'bg-[#173F33] text-[#F7F5EB] border-[#173F33]'
+                      : 'bg-[#F7F5EB] text-[#1C2C25] border-[#DDE9DC]'
+                  }`}
+                >
+                  {c.farmerCode || '—'} • {c.fullName}
+                </button>
+              ))
+            ) : (
+              <span className="text-xs text-[#4B6358]">{t('reports.noRecords')}</span>
+            )}
           </div>
+        ) : (
+          <div className="text-[11px] text-[#4B6358] bg-[#F7F5EB] rounded-xl border border-[#DDE9DC] px-3 py-1.5">
+            {t('reports.mixedUnitNotice')}
+          </div>
+        )}
+      </ClayCard>
+
+      {(() => {
+        const pnlPayload = (pnlOverviewQuery.data as any)?.data ?? (pnlOverviewQuery.data as any)
+        if (!pnlPayload || pnlPayload.completenessStatus !== 'PARTIAL') return null
+        return (
+          <ClayCard className="p-4 border-amber-300 bg-amber-50/70 space-y-2 dfarm-no-print">
+            <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Partial P&amp;L Notice (PARTIAL)</span>
+            </div>
+            {Array.isArray(pnlPayload.incompleteReasons) && pnlPayload.incompleteReasons.length > 0 && (
+              <ul className="text-xs text-amber-900 list-disc pl-5 space-y-0.5">
+                {pnlPayload.incompleteReasons.map((reason: string, idx: number) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
+            )}
+            {pnlPayload.settlements && (
+              <p className="text-xs text-[#173F33] font-semibold">
+                Farmer Payables Settled (Balance Sheet Cashflow, {pnlPayload.settlements.note || 'excluded from P&amp;L expenses'}):{' '}
+                {formatAdminCurrency(Number(pnlPayload.settlements.farmerPayoutsSettled || 0), lang)}
+              </p>
+            )}
+          </ClayCard>
+        )
+      })()}
+
+      {/* Main Split Workspace */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Catalog Sidebar */}
+        <div className="lg:col-span-4 space-y-3 dfarm-no-print">
+          {(['OWNER', 'OPERATIONS', 'FARMER_DOCS'] as ReportCategoryGroup[]).map((group) => {
+            const items = visibleCatalog.filter((c) => c.group === group)
+            if (items.length === 0) return null
+            const groupLabel =
+              group === 'OWNER'
+                ? t('reports.ownerGroup')
+                : group === 'OPERATIONS'
+                ? t('reports.staffGroup')
+                : t('reports.farmerDocsGroup')
+            return (
+              <ClayCard key={group} className="p-3 space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#4B6358] px-2 pb-1 border-b border-[#DDE9DC]">
+                  {groupLabel}
+                </p>
+                <div className="space-y-1">
+                  {items.map((item) => {
+                    const active = item.id === activeItem.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setSelectedReportId(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#173F33] text-[#F7F5EB] shadow-sm'
+                            : 'text-[#1C2C25] hover:bg-[#F7F5EB]'
+                        }`}
+                      >
+                        <span className={active ? 'text-[#C6A66A]' : 'text-[#245844]'}>{item.icon}</span>
+                        <span className="flex-1 truncate">{t(item.titleKey)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </ClayCard>
+            )
+          })}
         </div>
 
-        {renderReportContent()}
-      </ClayCard>
+        {/* Live Authoritative Report Preview Pane */}
+        <div className="lg:col-span-8 space-y-4">
+          {activeItem.id === 'farmer-documents' && (
+            <ClayCard className="p-3 dfarm-no-print">
+              <div className="flex flex-wrap gap-1.5">
+                {FARMER_DOC_ITEMS.map((docItem) => (
+                  <button
+                    key={docItem.type}
+                    type="button"
+                    onClick={() => setSelectedFarmerDocType(docItem.type)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      selectedFarmerDocType === docItem.type
+                        ? 'bg-[#173F33] text-[#F7F5EB]'
+                        : 'bg-[#F7F5EB] text-[#1C2C25] border border-[#DDE9DC] hover:bg-[#DDE9DC]/40'
+                    }`}
+                  >
+                    {t(docItem.labelKey)}
+                  </button>
+                ))}
+              </div>
+            </ClayCard>
+          )}
+
+          {reportQuery.isLoading ? (
+            <ClayCard className="p-8 text-center text-sm text-[#4B6358]">
+              {t('reports.generating')}
+            </ClayCard>
+          ) : reportQuery.isError ? (
+            <ClayAlert
+              type="danger"
+              title="Report Authorization / Load Error"
+              message={(reportQuery.error as Error)?.message || 'Failed to load authoritative server report.'}
+            />
+          ) : canonicalDocView ? (
+            <ClayCard className="p-4 sm:p-6 space-y-5 dfarm-print-sheet">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#DDE9DC] pb-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-base font-extrabold text-[#173F33]">{canonicalDocView.title}</h2>
+                    <ClayBadge variant="approved">{canonicalDocView.referenceNumber}</ClayBadge>
+                  </div>
+                  <p className="text-xs text-[#4B6358] mt-1">
+                    {canonicalDocView.dairyName} • {canonicalDocView.centerLabel} • {canonicalDocView.periodLabel}
+                  </p>
+                </div>
+                <div className="text-xs text-[#4B6358]">
+                  Generated: {formatAdminDate(canonicalDocView.generatedAtIso, lang)}
+                </div>
+              </div>
+
+              {canonicalDocView.partyInfo && canonicalDocView.partyInfo.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 bg-[#F7F5EB] rounded-xl p-3 border border-[#DDE9DC]">
+                  {canonicalDocView.partyInfo.map((pi, i) => (
+                    <div key={i}>
+                      <p className="text-[11px] text-[#4B6358] font-medium">{pi.label}</p>
+                      <p className="text-xs font-bold text-[#1C2C25]">{pi.value}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {canonicalDocView.kpis && canonicalDocView.kpis.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {canonicalDocView.kpis.map((k, idx) => (
+                    <ClayStatCard
+                      key={idx}
+                      title={k.label}
+                      value={k.value}
+                      icon={<CheckCircle2 className="w-4 h-4 text-[#173F33]" />}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {canonicalDocView.sheets.map((sheet, sIdx) => (
+                <div key={sIdx} className="space-y-2">
+                  {(sheet.title || canonicalDocView.sheets.length > 1) && (
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#173F33]">
+                      {sheet.title || sheet.name}
+                    </h3>
+                  )}
+                  <div className="overflow-x-auto rounded-xl border border-[#DDE9DC]">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-[#173F33] text-[#F7F5EB]">
+                          {sheet.columns.map((col) => {
+                            const right =
+                              col.align === 'right' ||
+                              ['currency', 'quantity', 'number', 'percent'].includes(col.type)
+                            return (
+                              <th
+                                key={col.key}
+                                className={`px-3 py-2.5 font-bold whitespace-nowrap ${
+                                  right ? 'text-right' : 'text-left'
+                                }`}
+                              >
+                                {col.header}
+                              </th>
+                            )
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sheet.rows.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={sheet.columns.length}
+                              className="px-4 py-8 text-center text-[#4B6358]"
+                            >
+                              {t('reports.noRecords')}
+                            </td>
+                          </tr>
+                        ) : (
+                          sheet.rows.slice(0, 200).map((row, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              className={`border-t border-[#DDE9DC] ${
+                                rIdx % 2 === 1 ? 'bg-[#F7F5EB]/60' : 'bg-white'
+                              }`}
+                            >
+                              {sheet.columns.map((col) => {
+                                const rawVal = row[col.key]
+                                const right =
+                                  col.align === 'right' ||
+                                  ['currency', 'quantity', 'number', 'percent'].includes(col.type)
+                                let formatted = '—'
+                                if (rawVal !== null && rawVal !== undefined && rawVal !== '') {
+                                  if (col.type === 'currency') formatted = formatAdminCurrency(Number(rawVal), lang)
+                                  else if (col.type === 'quantity') formatted = formatAdminNumber(Number(rawVal), lang, col.decimals ?? 3)
+                                  else if (col.type === 'number') formatted = formatAdminNumber(Number(rawVal), lang, col.decimals ?? 0)
+                                  else if (col.type === 'percent') formatted = formatAdminNumber(Number(rawVal), lang, col.decimals ?? 2)
+                                  else if (col.type === 'date') formatted = formatAdminDate(String(rawVal), lang)
+                                  else formatted = String(rawVal)
+                                }
+                                return (
+                                  <td
+                                    key={col.key}
+                                    className={`px-3 py-2 ${
+                                      right ? 'text-right font-semibold tabular-nums' : 'text-left'
+                                    }`}
+                                  >
+                                    {formatted}
+                                  </td>
+                                )
+                              })}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                      {sheet.totalsRow && (
+                        <tfoot>
+                          <tr className="bg-[#DDE9DC] text-[#173F33] font-extrabold border-t-2 border-[#173F33]">
+                            {sheet.columns.map((col) => {
+                              const rawVal = sheet.totalsRow?.[col.key]
+                              const right =
+                                col.align === 'right' ||
+                                ['currency', 'quantity', 'number', 'percent'].includes(col.type)
+                              let formatted = ''
+                              if (rawVal !== null && rawVal !== undefined && rawVal !== '') {
+                                if (col.type === 'currency') formatted = formatAdminCurrency(Number(rawVal), lang)
+                                else if (col.type === 'quantity') formatted = formatAdminNumber(Number(rawVal), lang, col.decimals ?? 3)
+                                else if (col.type === 'number') formatted = formatAdminNumber(Number(rawVal), lang, col.decimals ?? 0)
+                                else formatted = String(rawVal)
+                              }
+                              return (
+                                <td
+                                  key={col.key}
+                                  className={`px-3 py-2 ${right ? 'text-right tabular-nums' : 'text-left'}`}
+                                >
+                                  {formatted}
+                                </td>
+                              )
+                            })}
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
+                </div>
+              ))}
+
+              {canonicalDocView.notes && canonicalDocView.notes.length > 0 && (
+                <div className="rounded-xl bg-[#F7F5EB] border border-[#DDE9DC] p-3 text-xs text-[#4B6358] space-y-0.5">
+                  {canonicalDocView.notes.map((n, idx) => (
+                    <p key={idx}>• {n}</p>
+                  ))}
+                </div>
+              )}
+            </ClayCard>
+          ) : (
+            <ClayCard className="p-8 text-center text-sm text-[#4B6358]">
+              {t('reports.noRecords')}
+            </ClayCard>
+          )}
+        </div>
+      </div>
+
+      {/* Record Operating Expense Modal */}
+      <ClayModal
+        isOpen={showExpenseModal}
+        onClose={() => setShowExpenseModal(false)}
+        title="Record Operating Expense"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            expenseMutation.mutate()
+          }}
+          className="space-y-3 text-left"
+        >
+          <ClaySelect
+            label="Category"
+            value={expCategory}
+            onChange={(e) => setExpCategory(e.target.value)}
+            options={[
+              { label: 'Electricity / BMC', value: 'ELECTRICITY' },
+              { label: 'Salary & Wages', value: 'SALARY_WAGES' },
+              { label: 'Transport / Tanker', value: 'TRANSPORT' },
+              { label: 'Rent', value: 'RENT' },
+              { label: 'Maintenance', value: 'MAINTENANCE' },
+              { label: 'Chemicals / Lab', value: 'CHEMICALS_LAB' },
+              { label: 'Other', value: 'OTHER' },
+            ]}
+          />
+          <ClayInput
+            label="Amount (₹)"
+            type="number"
+            step="0.01"
+            min="1"
+            value={expAmount}
+            onChange={(e) => setExpAmount(e.target.value)}
+            required
+          />
+          <ClayInput
+            label="Description"
+            value={expDesc}
+            onChange={(e) => setExpDesc(e.target.value)}
+            required
+          />
+          <ClaySelect
+            label="Payment Mode"
+            value={expMode}
+            onChange={(e) => setExpMode(e.target.value)}
+            options={[
+              { label: 'Cash', value: 'CASH' },
+              { label: 'Bank Transfer', value: 'BANK_TRANSFER' },
+              { label: 'UPI', value: 'UPI' },
+            ]}
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <ClayButton variant="ghost" type="button" onClick={() => setShowExpenseModal(false)}>
+              Cancel
+            </ClayButton>
+            <ClayButton variant="primary" type="submit" isLoading={expenseMutation.isPending}>
+              Save Expense
+            </ClayButton>
+          </div>
+        </form>
+      </ClayModal>
+
+      {/* A4 Print Preview Modal */}
+      <DocumentPrintModal
+        document={printDocument}
+        onClose={() => setPrintDocument(null)}
+        onDownloadPdf={() => void handleServerExport('pdf')}
+        onDownloadExcel={() => void handleServerExport('xlsx')}
+        onDownloadCsv={() => void handleServerExport('csv')}
+        isExporting={isExporting}
+      />
     </div>
   )
 }

@@ -21,7 +21,11 @@ import {
   ClayButton,
   ClayEmptyState,
 } from '../../design-system';
-import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
+import {
+  OfflineSensitiveNoticeBanner,
+  useBusinessOnlineStatus,
+} from '../../components/BusinessOperationFeedback';
+import { exportBillPdfFile } from '../../services/report-export.service';
 import { useBills } from '../../features/bills/useBills';
 import { BillStatement } from '../../types/bills';
 import { NavBillsIcon } from '../../assets/vectors/NavAssets';
@@ -34,9 +38,34 @@ import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage'
 
 export default function BillsScreen() {
   const { locale, t } = useCustomerTranslation();
+  const { isOffline } = useBusinessOnlineStatus();
   const { bills, refetch } = useBills();
   const [selectedBill, setSelectedBill] = useState<BillStatement | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [billExportBusy, setBillExportBusy] = useState(false);
+  const [billExportMsg, setBillExportMsg] = useState<string | null>(null);
+
+  const handleBillPdfExport = useCallback(
+    async (mode: 'download' | 'print') => {
+      if (!selectedBill || isOffline) return;
+      setBillExportBusy(true);
+      setBillExportMsg(null);
+      try {
+        const res = await exportBillPdfFile(
+          selectedBill.billId,
+          selectedBill.billNumber,
+          mode,
+          locale
+        );
+        setBillExportMsg(res.message);
+      } catch (err: any) {
+        setBillExportMsg(err?.message || t('modShellErrorTitle'));
+      } finally {
+        setBillExportBusy(false);
+      }
+    },
+    [selectedBill, isOffline, locale, t]
+  );
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -344,9 +373,38 @@ export default function BillsScreen() {
               </View>
             )}
 
+            {billExportMsg ? (
+              <Text style={styles.lineItemMeta}>{billExportMsg}</Text>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <ClayButton
+                  title={billExportBusy ? t('opsProcessingLabel') : t('repExportPdfBtn')}
+                  onPress={() => handleBillPdfExport('download')}
+                  variant="primary"
+                  size="sm"
+                  loading={billExportBusy}
+                  disabled={billExportBusy || isOffline}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <ClayButton
+                  title={t('repPrintBtn')}
+                  onPress={() => handleBillPdfExport('print')}
+                  variant="outline"
+                  size="sm"
+                  disabled={billExportBusy || isOffline}
+                />
+              </View>
+            </View>
+
             <ClayButton
               title={t('farmerBillsCloseBtn')}
-              onPress={() => setSelectedBill(null)}
+              onPress={() => {
+                setBillExportMsg(null);
+                setSelectedBill(null);
+              }}
               variant="secondary"
               size="md"
               style={styles.closeBtn}

@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react'
 
-export type SupportedLanguage = 'en' | 'mr'
+export type SupportedLanguage = 'en' | 'mr' | 'kn'
 
 const STORAGE_KEY = 'dfarm_unified_lang'
 
-const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
+export const DAIRY_ADMIN_TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
   en: {
     'app.title': 'DFarm Dairy Operations',
     'app.subtitle': 'Unified Multi-Role Dairy Operations & Farmer Portal',
@@ -43,12 +43,81 @@ const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     'nav.farmerBonus': 'My Annual Bonus',
     'login.staffTab': 'Dairy Staff / Admin',
     'login.farmerTab': 'Farmer / Milk Producer',
+    'login.unifiedTab': 'Unified Sign In',
+    'login.selectWorkspace': 'Choose Your Dairy Workspace',
     'login.mobileLabel': 'Registered Mobile Number',
-    'login.sendOtp': 'Send Verification OTP',
-    'login.verifyOtp': 'Verify OTP & Sign In',
+    'login.sendOtp': 'Send Authentication OTP',
+    'login.verifyOtp': 'Verify OTP & Access Dairy',
+    'status.offline': 'Offline Mode (Fail-Closed)',
+    'status.online': 'Online',
+    'status.restricted': 'Access Restricted',
+    'status.pendingApproval': 'Approval Pending',
     'common.printPdf': 'Print / Download PDF',
     'common.exportCsv': 'Export CSV',
+    'common.exportExcel': 'Export Excel',
+    'common.printA4': 'Print A4',
     'common.signOut': 'Sign Out',
+    'reports.title': 'Authoritative Reports & Document Center',
+    'reports.subtitle': 'Server-verified analytics, PDF/Excel/CSV exports & print layouts',
+    'reports.ownerGroup': 'Dairy & Business Performance',
+    'reports.staffGroup': 'Staff & Center Operations',
+    'reports.farmerDocsGroup': 'Farmer Statements & Documents',
+    'reports.dateFrom': 'From Date',
+    'reports.dateTo': 'To Date',
+    'reports.centerScope': 'Authorized Center Scope',
+    'reports.allAuthorized': 'All Authorized Centers',
+    'reports.granularityDaily': 'Daily',
+    'reports.granularityMonthly': 'Monthly',
+    'reports.granularityYearly': 'Yearly',
+    'reports.selectFarmer': 'Select Farmer',
+    'reports.noRecords': 'No verified records found for this filter and scope.',
+    'reports.mixedUnitNotice': 'KG and Liters are shown separately and never added together.',
+    'reports.privacyNotice': 'Sensitive Aadhaar, PAN, and full bank account details are masked.',
+    'reports.previewPrint': 'A4 Preview & Print',
+    'reports.generating': 'Generating verified document...',
+    'reports.exportedOk': 'Document generated successfully.',
+    'reports.r.dailyCollection': 'Daily Milk Collection',
+    'reports.r.shiftSummary': 'Morning / Evening Shift Summary',
+    'reports.r.periodCollection': 'Monthly / Yearly Collection Summary',
+    'reports.r.centerPerformance': 'Center-Wise Performance',
+    'reports.r.farmerCollection': 'Farmer-Wise Milk Collection',
+    'reports.r.profitLoss': 'Dairy Income, Expenditure & P&L',
+    'reports.r.billingObligations': 'Billing Status & Payment Obligations',
+    'reports.r.cashBankBook': 'Cash & Bank Book',
+    'reports.r.outstandingBalance': 'Farmer Outstanding Balances',
+    'reports.r.advances': 'Advances & Recovery Register',
+    'reports.r.annualBonus': 'Annual Bonus Distribution',
+    'reports.r.milkSalesDispatch': 'Retail Sales & Bulk Dispatch',
+    'reports.r.feedInventory': 'Feed Inventory & Valuation',
+    'reports.r.staffActivity': 'Staff Operational Activity',
+    'reports.r.deviceHealth': 'Device Health & Sync Status',
+    'reports.r.pendingApprovals': 'Pending Approvals & Queue',
+    'reports.r.auditHistory': 'System Audit History',
+    'reports.r.rateCharts': 'Rate Charts & Versions',
+    'reports.r.registrationDirectory': 'Farmer Registration Directory',
+    'doc.ACCOUNT_STATEMENT': 'Farmer Account Statement',
+    'doc.MILK_COLLECTION': 'Milk Collection Statement',
+    'doc.MONTHLY_BILL': 'Monthly Milk Bill',
+    'doc.PAYMENT_RECEIPT': 'Payment Receipt Voucher',
+    'doc.ADVANCE_STATEMENT': 'Advance Statement',
+    'doc.ADVANCE_RECOVERY': 'Advance Recovery Statement',
+    'doc.ANNUAL_BONUS': 'Annual Bonus Statement',
+    'doc.OUTSTANDING_BALANCE': 'Outstanding Balance Statement',
+    'unit.KG': 'KG',
+    'unit.LITERS': 'Liters',
+    'status.PAID': 'Paid',
+    'status.UNPAID': 'Unpaid',
+    'status.PARTIALLY_PAID': 'Partially Paid',
+    'status.PENDING': 'Pending',
+    'status.PENDING_APPROVAL': 'Pending Approval',
+    'status.APPROVED': 'Approved',
+    'status.REJECTED': 'Rejected',
+    'status.CANCELLED': 'Cancelled',
+    'status.COMPLETED': 'Completed',
+    'status.SETTLED': 'Settled',
+    'status.ACTIVE': 'Active',
+    'status.OPEN': 'Open',
+    'status.CLOSED': 'Closed',
   },
   mr: {
     'app.title': 'डीफार्म डेअरी ऑपरेशन्स',
@@ -88,14 +157,256 @@ const TRANSLATIONS: Record<SupportedLanguage, Record<string, string>> = {
     'nav.farmerBonus': 'माझा वार्षिक बोनस',
     'login.staffTab': 'डेअरी कर्मचारी / मालक',
     'login.farmerTab': 'शेतकरी / दूध उत्पादक',
+    'login.unifiedTab': 'एकत्रित लॉगिन',
+    'login.selectWorkspace': 'तुमचे डेअरी कार्यक्षेत्र निवडा',
     'login.mobileLabel': 'नोंदणीकृत मोबाईल क्रमांक',
     'login.sendOtp': 'OTP पाठवा',
     'login.verifyOtp': 'OTP तपासा व प्रवेश करा',
+    'status.offline': 'ऑफलाइन स्थिती (तात्पुरते बंद)',
+    'status.online': 'ऑनलाइन',
+    'status.restricted': 'प्रवेश मर्यादित',
+    'status.pendingApproval': 'मंजुरी प्रलंबित',
     'common.printPdf': 'प्रिंट / PDF डाउनलोड',
     'common.exportCsv': 'CSV डाउनलोड',
+    'common.exportExcel': 'Excel डाउनलोड',
+    'common.printA4': 'A4 प्रिंट करा',
     'common.signOut': 'बाहेर पडा (Sign Out)',
+    'reports.title': 'अधिकृत अहवाल व दस्तऐवज केंद्र',
+    'reports.subtitle': 'सर्व्हर-प्रमाणित अहवाल, PDF/Excel/CSV डाउनलोड व A4 मुद्रण',
+    'reports.ownerGroup': 'डेअरी व व्यवसाय कामगिरी',
+    'reports.staffGroup': 'कर्मचारी व केंद्र कामकाज',
+    'reports.farmerDocsGroup': 'शेतकरी विवरणपत्रे व दस्तऐवज',
+    'reports.dateFrom': 'सुरुवात दिनांक',
+    'reports.dateTo': 'अंतिम दिनांक',
+    'reports.centerScope': 'अधिकृत केंद्र कार्यक्षेत्र',
+    'reports.allAuthorized': 'सर्व अधिकृत केंद्रे',
+    'reports.granularityDaily': 'दैनिक',
+    'reports.granularityMonthly': 'मासिक',
+    'reports.granularityYearly': 'वार्षिक',
+    'reports.selectFarmer': 'शेतकरी निवडा',
+    'reports.noRecords': 'निवडलेल्या अटीनुसार सर्व्हर-प्रमाणित नोंदी नाहीत.',
+    'reports.mixedUnitNotice': 'किलो (KG) आणि लिटर (L) मोजमापे स्वतंत्र ठेवली आहेत.',
+    'reports.privacyNotice': 'आधार, पॅन व पूर्ण बँक खाते क्रमांक गोपनीयतेनुसार लपविलेले आहेत.',
+    'reports.previewPrint': 'A4 प्रिव्ह्यू व प्रिंट',
+    'reports.generating': 'अधिकृत दस्तऐवज तयार होत आहे...',
+    'reports.exportedOk': 'अहवाल यशस्वीरित्या तयार झाला.',
+    'reports.r.dailyCollection': 'दैनिक दूध संकलन अहवाल',
+    'reports.r.shiftSummary': 'सकाळ / संध्याकाळ सत्र सारांश',
+    'reports.r.periodCollection': 'मासिक / वार्षिक संकलन अहवाल',
+    'reports.r.centerPerformance': 'केंद्रनिहाय कामगिरी अहवाल',
+    'reports.r.farmerCollection': 'शेतकरीनिहाय दूध संकलन',
+    'reports.r.profitLoss': 'डेअरी उत्पन्न, खर्च व नफा-तोटा',
+    'reports.r.billingObligations': 'बिल स्थिती व शेतकरी देय दायित्व',
+    'reports.r.cashBankBook': 'रोख व बँक व्यवहार नोंदवही',
+    'reports.r.outstandingBalance': 'शेतकरी थकबाकी व देय शिल्लक',
+    'reports.r.advances': 'अॅडव्हान्स व वसुली नोंदवही',
+    'reports.r.annualBonus': 'वार्षिक बोनस वाटप अहवाल',
+    'reports.r.milkSalesDispatch': 'किरकोळ विक्री व टँकर डिस्पॅच',
+    'reports.r.feedInventory': 'पशुखाद्य साठा व मूल्यांकन',
+    'reports.r.staffActivity': 'कर्मचारी कार्यक्षमता अहवाल',
+    'reports.r.deviceHealth': 'डिव्हाइस स्थिती व सिंक अहवाल',
+    'reports.r.pendingApprovals': 'प्रलंबित मंजुरी व कामे',
+    'reports.r.auditHistory': 'प्रणाली ऑडिट इतिहास',
+    'reports.r.rateCharts': 'दरपत्रक व आवृत्ती इतिहास',
+    'reports.r.registrationDirectory': 'शेतकरी नोंदणी व मंजुरी यादी',
+    'doc.ACCOUNT_STATEMENT': 'शेतकरी खाते विवरणपत्र',
+    'doc.MILK_COLLECTION': 'दूध संकलन विवरणपत्र',
+    'doc.MONTHLY_BILL': 'मासिक दूध बिल',
+    'doc.PAYMENT_RECEIPT': 'देयक पावती (व्हाउचर)',
+    'doc.ADVANCE_STATEMENT': 'अॅडव्हान्स विवरणपत्र',
+    'doc.ADVANCE_RECOVERY': 'अॅडव्हान्स वसुली विवरणपत्र',
+    'doc.ANNUAL_BONUS': 'वार्षिक बोनस विवरणपत्र',
+    'doc.OUTSTANDING_BALANCE': 'देय / थकबाकी शिल्लक विवरणपत्र',
+    'unit.KG': 'किलो (KG)',
+    'unit.LITERS': 'लिटर (L)',
+    'status.PAID': 'भरणा पूर्ण',
+    'status.UNPAID': 'देय बाकी',
+    'status.PARTIALLY_PAID': 'अंशतः भरणा',
+    'status.PENDING': 'प्रलंबित',
+    'status.PENDING_APPROVAL': 'मंजुरी प्रलंबित',
+    'status.APPROVED': 'मंजूर',
+    'status.REJECTED': 'नाकारले',
+    'status.CANCELLED': 'रद्द',
+    'status.COMPLETED': 'पूर्ण',
+    'status.SETTLED': 'निपटारा पूर्ण',
+    'status.ACTIVE': 'सक्रिय',
+    'status.OPEN': 'सुरू',
+    'status.CLOSED': 'बंद',
+  },
+  kn: {
+    'app.title': 'ಡಿಫಾರ್ಮ್ ಡೈರಿ ಕಾರ್ಯಾಚರಣೆ',
+    'app.subtitle': 'ಏಕೀಕೃತ ಬಹು-ಪಾತ್ರ ಡೈರಿ ಮತ್ತು ರೈತ ಪೋರ್ಟಲ್',
+    'nav.overview': 'ಸಾರಾಂಶ',
+    'nav.dailyOps': 'ದೈನಂದಿನ ಡೈರಿ ಕಾರ್ಯಾಚರಣೆ',
+    'nav.ratesAccounting': 'ದರಗಳು, ಮಾರಾಟ ಮತ್ತು ಲೆಕ್ಕಪತ್ರ',
+    'nav.governance': 'ಆಡಳಿತ, ಯಂತ್ರೋಪಕರಣ ಮತ್ತು ಸಹಾಯ',
+    'nav.farmerWorkspace': 'ರೈತ ಸ್ವಯಂ ಸೇವೆ',
+    'nav.dashboard': 'ಮುಖ್ಯ ಡ್ಯಾಶ್‌ಬೋರ್ಡ್',
+    'nav.liveCollection': 'ನೇರ ಹಾಲು ಸಂಗ್ರಹಣೆ ಕೇಂದ್ರ',
+    'nav.collections': 'ಹಾಲು ಸಂಗ್ರಹಣೆ ದಾಖಲೆ',
+    'nav.sessions': 'ಪಾಳಿ ಮತ್ತು ಸೆಷನ್‌ಗಳು',
+    'nav.milkSales': 'ಹಾಲು ಮಾರಾಟ ಮತ್ತು ಬಲ್ಕ್ ರವಾನೆ',
+    'nav.advances': 'ಮುಂಗಡ ಮತ್ತು ಸಾಲಗಳು',
+    'nav.bonus': 'ವಾರ್ಷಿಕ ಬೋನಸ್ ಮತ್ತು ಪ್ರೋತ್ಸಾಹಧನ',
+    'nav.billing': 'ಹಾಲಿನ ಬಿಲ್‌ಗಳು ಮತ್ತು ವಿವರ',
+    'nav.payments': 'ಪಾವತಿ ದಾಖಲೆ',
+    'nav.ledger': 'ರೈತ ಖಾತೆ ಪುಸ್ತಕ (ಖಾತಾ)',
+    'nav.cashBook': 'ನಗದು ಮತ್ತು ಬ್ಯಾಂಕ್ ಪುಸ್ತಕ',
+    'nav.feed': 'ಪಶು ಆಹಾರ ಮತ್ತು ದಾಸ್ತಾನು',
+    'nav.rateCharts': 'ಹಾಲಿನ ದರ ಪಟ್ಟಿ (FAT / SNF / CLR)',
+    'nav.customers': 'ರೈತರ ಪಟ್ಟಿ',
+    'nav.approvals': 'ಬಾಕಿ ಅನುಮೋದನೆಗಳು',
+    'nav.biometrics': 'ಮುಖ ಗುರುತಿನ ನೋಂದಣಿ',
+    'nav.rfid': 'RFID ಕಾರ್ಡ್ ನಿರ್ವಹಣೆ',
+    'nav.devices': 'ಸಾಧನಗಳು ಮತ್ತು ಹಾರ್ಡ್‌ವೇರ್',
+    'nav.reports': 'ವರದಿಗಳ ಕೇಂದ್ರ',
+    'nav.staff': 'ಸಿಬ್ಬಂದಿ ಮತ್ತು ಅನುಮತಿಗಳು',
+    'nav.audit': 'ಆಡಿಟ್ ದಾಖಲೆ',
+    'nav.profile': 'ಡೈರಿ ಪ್ರೊಫೈಲ್ ಮತ್ತು ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
+    'nav.support': 'ಸಹಾಯ ಮತ್ತು ದೂರು ಕೇಂದ್ರ',
+    'nav.farmerHome': 'ರೈತ ಮುಖಪುಟ',
+    'nav.farmerCollections': 'ನನ್ನ ಹಾಲಿನ ಡೈರಿ',
+    'nav.farmerLedger': 'ನನ್ನ ಖಾತಾ ಮತ್ತು ಮುಂಗಡ',
+    'nav.farmerBills': 'ನನ್ನ ಬಿಲ್‌ಗಳು ಮತ್ತು ಪಾವತಿ',
+    'nav.farmerBonus': 'ನನ್ನ ವಾರ್ಷಿಕ ಬೋನಸ್',
+    'login.staffTab': 'ಡೈರಿ ಸಿಬ್ಬಂದಿ / ಮಾಲೀಕರು',
+    'login.farmerTab': 'ರೈತ / ಹಾಲು ಉತ್ಪಾದಕರು',
+    'login.unifiedTab': 'ಏಕೀಕೃತ ಲಾಗಿನ್',
+    'login.selectWorkspace': 'ನಿಮ್ಮ ಡೈರಿ ಕಾರ್ಯಕ್ಷೇತ್ರವನ್ನು ಆಯ್ಕೆಮಾಡಿ',
+    'login.mobileLabel': 'ನೋಂದಾಯಿತ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ',
+    'login.sendOtp': 'ಪರಿಶೀಲನಾ OTP ಕಳುಹಿಸಿ',
+    'login.verifyOtp': 'OTP ಪರಿಶೀಲಿಸಿ ಮತ್ತು ಪ್ರವೇಶಿಸಿ',
+    'status.offline': 'ಆಫ್‌ಲೈನ್ ಮೋಡ್ (ತಾತ್ಕಾಲಿಕವಾಗಿ ನಿರ್ಬಂಧಿತ)',
+    'status.online': 'ಆನ್‌ಲೈನ್',
+    'status.restricted': 'ಪ್ರವೇಶ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ',
+    'status.pendingApproval': 'ಅನುಮೋದನೆ ಬಾಕಿ ಇದೆ',
+    'common.printPdf': 'ಮುದ್ರಣ / PDF ಡೌನ್‌ಲೋಡ್',
+    'common.exportCsv': 'CSV ರಫ್ತು',
+    'common.exportExcel': 'Excel ರಫ್ತು',
+    'common.printA4': 'A4 ಮುದ್ರಣ',
+    'common.signOut': 'ಹೊರಬನ್ನಿ (Sign Out)',
+    'reports.title': 'ಅಧಿಕೃತ ವರದಿಗಳು ಮತ್ತು ದಾಖಲೆ ಕೇಂದ್ರ',
+    'reports.subtitle': 'ಸರ್ವರ್-ಪರಿಶೀಲಿತ ವರದಿಗಳು, PDF/Excel/CSV ರಫ್ತು ಮತ್ತು A4 ಮುದ್ರಣ',
+    'reports.ownerGroup': 'ಡೈರಿ ಮತ್ತು ವ್ಯಾಪಾರ ಕಾರ್ಯಕ್ಷಮತೆ',
+    'reports.staffGroup': 'ಸಿಬ್ಬಂದಿ ಮತ್ತು ಕೇಂದ್ರ ಕಾರ್ಯಾಚರಣೆ',
+    'reports.farmerDocsGroup': 'ರೈತರ ವಿವರಣೆ ಪತ್ರಗಳು ಮತ್ತು ದಾಖಲೆಗಳು',
+    'reports.dateFrom': 'ಪ್ರಾರಂಭ ದಿನಾಂಕ',
+    'reports.dateTo': 'ಅಂತಿಮ ದಿನಾಂಕ',
+    'reports.centerScope': 'ಅಧಿಕೃತ ಕೇಂದ್ರ ವ್ಯಾಪ್ತಿ',
+    'reports.allAuthorized': 'ಎಲ್ಲಾ ಅಧಿಕೃತ ಕೇಂದ್ರಗಳು',
+    'reports.granularityDaily': 'ದೈನಂದಿನ',
+    'reports.granularityMonthly': 'ಮಾಸಿಕ',
+    'reports.granularityYearly': 'ವಾರ್ಷಿಕ',
+    'reports.selectFarmer': 'ರೈತರನ್ನು ಆಯ್ಕೆಮಾಡಿ',
+    'reports.noRecords': 'ಆಯ್ದ ಅವಧಿ ಮತ್ತು ಕೇಂದ್ರಕ್ಕೆ ಸರ್ವರ್-ಪರಿಶೀಲಿತ ದಾಖಲೆಗಳಿಲ್ಲ.',
+    'reports.mixedUnitNotice': 'ಕೆಜಿ (KG) ಮತ್ತು ಲೀಟರ್ (L) ಅಳತೆಗಳನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ತೋರಿಸಲಾಗಿದೆ.',
+    'reports.privacyNotice': 'ಗೌಪ್ಯತೆ ನೀತಿಯಂತೆ ಆಧಾರ್, ಪ್ಯಾನ್ ಮತ್ತು ಪೂರ್ಣ ಬ್ಯಾಂಕ್ ಸಂಖ್ಯೆಗಳನ್ನು ಮರೆಮಾಡಲಾಗಿದೆ.',
+    'reports.previewPrint': 'A4 ಪೂರ್ವವೀಕ್ಷಣೆ ಮತ್ತು ಮುದ್ರಣ',
+    'reports.generating': 'ಅಧಿಕೃತ ದಾಖಲೆ ಸಿದ್ಧವಾಗುತ್ತಿದೆ...',
+    'reports.exportedOk': 'ವರದಿ ಯಶಸ್ವಿಯಾಗಿ ಸಿದ್ಧವಾಗಿದೆ.',
+    'reports.r.dailyCollection': 'ದೈನಂದಿನ ಹಾಲು ಸಂಗ್ರಹಣೆ',
+    'reports.r.shiftSummary': 'ಬೆಳಗ್ಗೆ / ಸಂಜೆ ಪಾಳಿ ಸಾರಾಂಶ',
+    'reports.r.periodCollection': 'ಮಾಸಿಕ / ವಾರ್ಷಿಕ ಸಂಗ್ರಹಣೆ ವರದಿ',
+    'reports.r.centerPerformance': 'ಕೇಂದ್ರವಾರು ಕಾರ್ಯಕ್ಷಮತೆ',
+    'reports.r.farmerCollection': 'ರೈತವಾರು ಹಾಲು ಸಂಗ್ರಹಣೆ',
+    'reports.r.profitLoss': 'ಡೈರಿ ಆದಾಯ, ವೆಚ್ಚ ಮತ್ತು ಲಾಭ-ನಷ್ಟ',
+    'reports.r.billingObligations': 'ಬಿಲ್ ಸ್ಥಿತಿ ಮತ್ತು ರೈತ ಪಾವತಿ ಬಾಧ್ಯತೆ',
+    'reports.r.cashBankBook': 'ನಗದು ಮತ್ತು ಬ್ಯಾಂಕ್ ಪುಸ್ತಕ',
+    'reports.r.outstandingBalance': 'ರೈತರ ಬಾಕಿ ಉಳಿಕೆ ವರದಿ',
+    'reports.r.advances': 'ಮುಂಗಡ ಮತ್ತು ವಸೂಲಾತಿ ವರದಿ',
+    'reports.r.annualBonus': 'ವಾರ್ಷಿಕ ಬೋನಸ್ ವಿತರಣೆ',
+    'reports.r.milkSalesDispatch': 'ಚಿಲ್ಲರೆ ಮಾರಾಟ ಮತ್ತು ಬಲ್ಕ್ ರವಾನೆ',
+    'reports.r.feedInventory': 'ಪಶು ಆಹಾರ ದಾಸ್ತಾನು ಮತ್ತು ಮೌಲ್ಯ',
+    'reports.r.staffActivity': 'ಸಿಬ್ಬಂದಿ ಕಾರ್ಯಾಚರಣೆ ವರದಿ',
+    'reports.r.deviceHealth': 'ಸಾಧನ ಸ್ಥಿತಿ ಮತ್ತು ಸಿಂಕ್ ವರದಿ',
+    'reports.r.pendingApprovals': 'ಬಾಕಿ ಅನುಮೋದನೆಗಳ ಪಟ್ಟಿ',
+    'reports.r.auditHistory': 'ವ್ಯವಸ್ಥೆಯ ಆಡಿಟ್ ಇತಿಹಾಸ',
+    'reports.r.rateCharts': 'ದರ ಪಟ್ಟಿ ಮತ್ತು ಆವೃತ್ತಿಗಳು',
+    'reports.r.registrationDirectory': 'ರೈತರ ನೋಂದಣಿ ಮತ್ತು ಅನುಮೋದನೆ ಪಟ್ಟಿ',
+    'doc.ACCOUNT_STATEMENT': 'ರೈತರ ಖಾತೆ ವಿವರಣೆ ಪತ್ರ',
+    'doc.MILK_COLLECTION': 'ಹಾಲು ಸಂಗ್ರಹಣೆ ವಿವರಣೆ ಪತ್ರ',
+    'doc.MONTHLY_BILL': 'ಮಾಸಿಕ ಹಾಲಿನ ಬಿಲ್',
+    'doc.PAYMENT_RECEIPT': 'ಪಾವತಿ ರಸೀದಿ (ವೋಚರ್)',
+    'doc.ADVANCE_STATEMENT': 'ಮುಂಗಡ ವಿವರಣೆ ಪತ್ರ',
+    'doc.ADVANCE_RECOVERY': 'ಮುಂಗಡ ವಸೂಲಾತಿ ವಿವರಣೆ ಪತ್ರ',
+    'doc.ANNUAL_BONUS': 'ವಾರ್ಷಿಕ ಬೋನಸ್ ವಿವರಣೆ ಪತ್ರ',
+    'doc.OUTSTANDING_BALANCE': 'ಬಾಕಿ ಉಳಿಕೆ ವಿವರಣೆ ಪತ್ರ',
+    'unit.KG': 'ಕೆಜಿ (KG)',
+    'unit.LITERS': 'ಲೀಟರ್ (L)',
+    'status.PAID': 'ಪಾವತಿಸಲಾಗಿದೆ',
+    'status.UNPAID': 'ಪಾವತಿ ಬಾಕಿ',
+    'status.PARTIALLY_PAID': 'ಭಾಗಶಃ ಪಾವತಿ',
+    'status.PENDING': 'ಬಾಕಿ ಇದೆ',
+    'status.PENDING_APPROVAL': 'ಅನುಮೋದನೆ ಬಾಕಿ',
+    'status.APPROVED': 'ಅನುಮೋದಿತ',
+    'status.REJECTED': 'ತಿರಸ್ಕರಿಸಲಾಗಿದೆ',
+    'status.CANCELLED': 'ರದ್ದುಗೊಂಡಿದೆ',
+    'status.COMPLETED': 'ಪೂರ್ಣಗೊಂಡಿದೆ',
+    'status.SETTLED': 'ತೀರುವಳಿ ಆಗಿದೆ',
+    'status.ACTIVE': 'ಸಕ್ರಿಯ',
+    'status.OPEN': 'ತೆರೆದಿದೆ',
+    'status.CLOSED': 'ಮುಚ್ಚಿದೆ',
   },
 }
+
+const BCP47_BY_LANG: Record<SupportedLanguage, string> = {
+  en: 'en-IN',
+  mr: 'mr-IN',
+  kn: 'kn-IN',
+}
+
+export function formatAdminCurrency(amount: number, lang: SupportedLanguage): string {
+  const n = Number.isFinite(amount) ? amount : 0
+  const formatted = new Intl.NumberFormat(BCP47_BY_LANG[lang] || 'en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(n)
+  return n < 0 ? `-₹${formatted.replace(/^-/, '')}` : `₹${formatted}`
+}
+
+export function formatAdminNumber(value: number, lang: SupportedLanguage, decimals = 2): string {
+  const n = Number.isFinite(value) ? value : 0
+  return new Intl.NumberFormat(BCP47_BY_LANG[lang] || 'en-IN', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(n)
+}
+
+export function formatAdminDate(raw: string | Date | null | undefined, lang: SupportedLanguage): string {
+  if (!raw) return '—'
+  const d = raw instanceof Date ? raw : new Date(String(raw).length === 10 ? `${raw}T00:00:00+05:30` : raw)
+  if (Number.isNaN(d.getTime())) return String(raw)
+  return new Intl.DateTimeFormat(BCP47_BY_LANG[lang] || 'en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(d)
+}
+
+export function formatAdminDateTime(raw: string | Date | null | undefined, lang: SupportedLanguage): string {
+  if (!raw) return '—'
+  const d = raw instanceof Date ? raw : new Date(raw)
+  if (Number.isNaN(d.getTime())) return String(raw)
+  return new Intl.DateTimeFormat(BCP47_BY_LANG[lang] || 'en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(d)
+}
+
+export function translateAdminStatus(rawStatus: string | null | undefined, lang: SupportedLanguage): string {
+  const upper = String(rawStatus || '').trim().toUpperCase().replace(/[\s-]+/g, '_')
+  if (!upper) return '—'
+  const key = `status.${upper}`
+  return DAIRY_ADMIN_TRANSLATIONS[lang]?.[key] || DAIRY_ADMIN_TRANSLATIONS.en[key] || upper.replace(/_/g, ' ')
+}
+
+const TRANSLATIONS = DAIRY_ADMIN_TRANSLATIONS
 
 interface I18nContextValue {
   lang: SupportedLanguage
@@ -108,7 +419,7 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined)
 function getInitialLanguage(): SupportedLanguage {
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved === 'mr' || saved === 'en') return saved
+    if (saved === 'mr' || saved === 'en' || saved === 'kn') return saved
   } catch {
     // Ignore storage unavailability in SSR/tests
   }
@@ -150,29 +461,27 @@ export function useTranslation(): I18nContextValue {
 
 export const LanguageSelector: React.FC<{ className?: string }> = ({ className = '' }) => {
   const { lang, setLang } = useTranslation()
+  const btnClass = (active: boolean) =>
+    `px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+      active
+        ? 'bg-[#FFFEFA] text-[#173F33] shadow-xs border border-[#DDE9DC]'
+        : 'text-[#4B6358] hover:text-[#1C2C25]'
+    }`
+
   return (
     <div
-      className={`inline-flex items-center rounded-xl border border-[#F1E7E0] bg-[#FFF5EE] p-0.5 text-[11px] font-bold ${className}`}
+      className={`inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#DDE9DC] bg-[#F7F5EB] p-0.5 text-[11px] font-bold ${className}`}
       role="group"
       aria-label="Language selection"
     >
-      <button
-        type="button"
-        onClick={() => setLang('en')}
-        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-          lang === 'en' ? 'bg-white text-[#FF6A00] shadow-xs' : 'text-[#817A75] hover:text-[#211B18]'
-        }`}
-      >
+      <button type="button" aria-pressed={lang === 'en'} onClick={() => setLang('en')} className={btnClass(lang === 'en')}>
         EN
       </button>
-      <button
-        type="button"
-        onClick={() => setLang('mr')}
-        className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-          lang === 'mr' ? 'bg-white text-[#FF6A00] shadow-xs' : 'text-[#817A75] hover:text-[#211B18]'
-        }`}
-      >
+      <button type="button" aria-pressed={lang === 'mr'} onClick={() => setLang('mr')} className={btnClass(lang === 'mr')}>
         मराठी
+      </button>
+      <button type="button" aria-pressed={lang === 'kn'} onClick={() => setLang('kn')} className={btnClass(lang === 'kn')}>
+        ಕನ್ನಡ
       </button>
     </div>
   )

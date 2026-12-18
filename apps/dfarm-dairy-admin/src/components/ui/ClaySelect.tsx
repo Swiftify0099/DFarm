@@ -17,7 +17,7 @@ export const ClaySelect = forwardRef<HTMLSelectElement, ClaySelectProps>(
     return (
       <div className="w-full flex flex-col gap-1.5 text-left">
         {label && (
-          <label htmlFor={selectId} className="text-xs font-semibold text-[#817A75] uppercase tracking-wider">
+          <label htmlFor={selectId} className="text-xs font-semibold text-[#4B6358] uppercase tracking-wider">
             {label}
           </label>
         )}
@@ -43,12 +43,12 @@ export const ClaySelect = forwardRef<HTMLSelectElement, ClaySelectProps>(
               </option>
             ))}
           </select>
-          <div className="absolute right-3 pointer-events-none text-[#817A75]">
+          <div className="absolute right-3 pointer-events-none text-[#4B6358]">
             <ChevronDown size={16} />
           </div>
         </div>
-        {error && <p className="text-xs text-red-500 font-medium mt-0.5">{error}</p>}
-        {hint && !error && <p className="text-xs text-[#817A75] mt-0.5">{hint}</p>}
+        {error && <p className="text-xs text-red-600 font-medium mt-0.5">{error}</p>}
+        {hint && !error && <p className="text-xs text-[#4B6358] mt-0.5">{hint}</p>}
       </div>
     )
   }

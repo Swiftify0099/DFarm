@@ -870,7 +870,7 @@ dairyAdminRoutes.get('/collections/feed', authenticate, authenticatedTelemetryRa
         mc.synced_at,
         mc.created_at,
         c.farmer_code,
-        CONCAT(SUBSTRING(c.full_name, 1, 1), '*** ', SPLIT_PART(c.full_name, ' ', 2)) AS masked_farmer_name
+        c.full_name AS raw_full_name
        FROM milk_collections mc
        JOIN customers c ON c.id = mc.customer_id
        LEFT JOIN dairy_centers dc ON dc.id = mc.center_id
@@ -890,6 +890,15 @@ dairyAdminRoutes.get('/collections/feed', authenticate, authenticatedTelemetryRa
       const serverReceivedAt = (row.server_received_at || row.synced_at || row.created_at) instanceof Date
         ? (row.server_received_at || row.synced_at || row.created_at).toISOString()
         : String(row.server_received_at || row.synced_at || row.created_at);
+      const rawNameParts = String(row.raw_full_name || '').trim().split(/\s+/).filter(Boolean);
+      const firstPart = rawNameParts[0];
+      const secondPart = rawNameParts[1];
+      const maskedFarmerName =
+        firstPart && secondPart
+          ? `${firstPart.charAt(0)}*** ${secondPart}`
+          : firstPart
+            ? `${firstPart.charAt(0)}***`
+            : null;
       return {
         id: row.id,
         collectionId: row.id,
@@ -931,8 +940,8 @@ dairyAdminRoutes.get('/collections/feed', authenticate, authenticatedTelemetryRa
           overrideReason: row.override_reason || null,
         },
         farmerCode: row.farmer_code,
-        maskedFarmerName: row.masked_farmer_name || null,
-        farmerMaskedName: row.masked_farmer_name || null,
+        maskedFarmerName,
+        farmerMaskedName: maskedFarmerName,
       };
     });
 

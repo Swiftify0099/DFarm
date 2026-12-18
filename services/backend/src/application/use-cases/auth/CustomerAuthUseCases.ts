@@ -9,6 +9,7 @@ import { tenantDbManager } from '../../../infrastructure/database/TenantDatabase
 import { tokenRevocationService } from '../../../infrastructure/security/TokenRevocationService.js';
 import { accountAuthorityService } from '../../../infrastructure/security/AccountAuthorityService.js';
 import { personalDeviceService } from '../../services/PersonalDeviceService.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 
 export class RequestCustomerOtpUseCase {
   constructor(private readonly otpService: IOtpService) {}
@@ -44,6 +45,9 @@ export interface CustomerAuthSessionResult {
     id: string;
     globalCustomerId?: string;
     mobileNumber: string;
+    actorType?: 'CUSTOMER';
+    role?: 'FARMER_CUSTOMER' | 'GUEST_FARMER';
+    permissions?: string[];
     status: 'UNREGISTERED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'SUSPENDED';
     selectedDairyId: string | null;
     customerProfile: {
@@ -52,6 +56,7 @@ export interface CustomerAuthSessionResult {
       village?: string;
     } | null;
   };
+  permissions?: string[];
   // Backwards-compatibility fields
   token: string;
   customer: {
@@ -159,10 +164,14 @@ export class VerifyCustomerOtpUseCase {
         isRegistered: false,
         globalCustomerId: globalIdentity.id,
         memberships: [],
+        permissions: [],
         user: {
           id: guestId,
           globalCustomerId: globalIdentity.id,
           mobileNumber: phone.e164,
+          actorType: 'CUSTOMER',
+          role: 'GUEST_FARMER',
+          permissions: [],
           status: 'UNREGISTERED',
           selectedDairyId: null,
           customerProfile: null,
@@ -213,6 +222,8 @@ export class VerifyCustomerOtpUseCase {
       activeMembership.membershipStatus === 'PENDING_APPROVAL' ? 'PENDING_APPROVAL' :
       activeMembership.membershipStatus === 'REJECTED' ? 'REJECTED' :
       activeMembership.membershipStatus === 'SUSPENDED' ? 'SUSPENDED' : 'UNREGISTERED';
+    const farmerPermissions =
+      statusMapping === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [];
 
     return {
       accessToken: token,
@@ -221,10 +232,14 @@ export class VerifyCustomerOtpUseCase {
       isRegistered: true,
       globalCustomerId: globalIdentity.id,
       memberships: memberships.map((m) => m.toJSON()),
+      permissions: farmerPermissions,
       user: {
         id: activeMembership.tenantCustomerId,
         globalCustomerId: globalIdentity.id,
         mobileNumber: phone.e164,
+        actorType: 'CUSTOMER',
+        role: 'FARMER_CUSTOMER',
+        permissions: farmerPermissions,
         status: statusMapping,
         selectedDairyId: activeMembership.organizationId,
         customerProfile: {

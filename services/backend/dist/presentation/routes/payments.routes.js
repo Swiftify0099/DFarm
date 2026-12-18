@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import PDFDocument from 'pdfkit';
 import { Router } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { authenticate } from '../middleware/authenticate.js';
@@ -10,6 +9,8 @@ import { payoutService } from '../../modules/payments/payout.service.js';
 import { ensureAuthorizedSuperAdminInTenantDb, getStrictPaymentTenantDb, } from '../../modules/payments/tenant-payment-context.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { toPaiseHalfUp, fromPaise } from '@dfarm/shared-types';
+import { buildPdfReportBuffer } from '../../application/services/reporting/ReportPdfGenerator.js';
+import { formatReportCurrency, maskAccountNumber, maskPhoneNumber, normalizeReportLocale, tr, trStatus, } from '../../application/services/reporting/ReportLocalization.js';
 const router = Router();
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 async function resolvePaymentCheckerCapability(organizationId, actorId, actorRole, tenantDb) {
@@ -882,36 +883,58 @@ router.get('/payouts/:payoutId/receipt', authenticate, authorizePermission('bill
             return;
         }
         if (String(req.query['format'] || '').toLowerCase() === 'pdf') {
-            const doc = new PDFDocument({ size: 'A5', margin: 28 });
-            const chunks = [];
-            doc.on('data', (c) => chunks.push(c));
-            await new Promise((resolve, reject) => {
-                doc.on('end', () => resolve());
-                doc.on('error', (err) => reject(err));
-                doc.rect(28, 28, 364, 54).fill('#134e4a');
-                doc.fillColor('#ffffff').fontSize(13).font('Helvetica-Bold')
-                    .text(String(p.organization_name || 'DFarm Cooperative Dairy').toUpperCase(), 38, 38);
-                doc.fontSize(9).font('Helvetica')
-                    .text(`PAYMENT DISBURSEMENT VOUCHER | ${p.center_name || 'Main Center'}`, 38, 56);
-                doc.fillColor('#0f172a').fontSize(10).font('Helvetica-Bold').text('Payment Receipt Details', 28, 98);
-                doc.font('Helvetica').fontSize(9).fillColor('#334155')
-                    .text(`Voucher ID: ${p.id.slice(0, 12).toUpperCase()}`, 28, 116)
-                    .text(`Farmer: ${p.full_name} (${p.farmer_code || '-'})`, 28, 132)
-                    .text(`Method: ${p.payment_method} | Status: ${p.status}`, 28, 148)
-                    .text(`Reference: ${p.reference_number || 'Direct Counter'}`, 28, 164)
-                    .text(`Bank Account: ${p.bank_account_mask || '-'} (${p.bank_ifsc || '-'})`, 28, 180)
-                    .text(`Date: ${(p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString().slice(0, 19).replace('T', ' ') : ''}`, 28, 196);
-                doc.rect(28, 218, 364, 38).fillAndStroke('#ecfdf5', '#10b981');
-                doc.fillColor('#065f46').fontSize(12).font('Helvetica-Bold')
-                    .text(`AMOUNT PAID: INR ${Number(p.amount || 0).toFixed(2)}`, 40, 231);
-                if (p.notes) {
-                    doc.fillColor('#475569').fontSize(8.5).font('Helvetica').text(`Notes: ${p.notes}`, 28, 270, { width: 364 });
-                }
-                doc.end();
+            const locale = normalizeReportLocale(req.query['locale'] || req.headers['accept-language']);
+            const refId = String(p.reference_number || p.id.slice(0, 12).toUpperCase());
+            const pdfBuf = await buildPdfReportBuffer({
+                documentType: 'PAYMENT_RECEIPT',
+                title: tr(locale, 'doc_PAYMENT_RECEIPT'),
+                subtitle: `${tr(locale, 'colReference')}: ${refId} • ${trStatus(locale, p.status)}`,
+                referenceNumber: refId,
+                dairyName: String(p.organization_name || 'DFarm Cooperative Dairy'),
+                centerLabel: `${p.center_name || 'Main Center'}${p.center_code ? ` (${p.center_code})` : ''}`,
+                periodLabel: (p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString().slice(0, 10) : '',
+                generatedAtIso: new Date().toISOString(),
+                locale,
+                orientation: 'portrait',
+                partyInfo: [
+                    { label: tr(locale, 'farmerLabel'), value: `${p.full_name} (${maskPhoneNumber(p.phone_number)})` },
+                    { label: tr(locale, 'farmerCodeLabel'), value: String(p.farmer_code || '—') },
+                    { label: tr(locale, 'colMode'), value: String(p.payment_method || 'CASH').replace(/_/g, ' ') },
+                    { label: tr(locale, 'colChannel'), value: p.bank_account_mask ? `${maskAccountNumber(p.bank_account_mask)} (${p.bank_ifsc || ''})` : 'Counter Cash' },
+                ],
+                kpis: [
+                    { label: tr(locale, 'colAmount'), value: formatReportCurrency(Number(p.amount || 0), locale), tone: 'good' },
+                    { label: tr(locale, 'colStatus'), value: trStatus(locale, p.status) },
+                ],
+                sheets: [
+                    {
+                        name: 'Payment Voucher',
+                        title: tr(locale, 'doc_PAYMENT_RECEIPT'),
+                        columns: [
+                            { key: 'date', header: tr(locale, 'colDate'), type: 'date', widthRatio: 1.0 },
+                            { key: 'reference', header: tr(locale, 'colReference'), type: 'string', widthRatio: 1.3 },
+                            { key: 'mode', header: tr(locale, 'colMode'), type: 'string', widthRatio: 1.0 },
+                            { key: 'notes', header: tr(locale, 'colDescription'), type: 'string', widthRatio: 1.8 },
+                            { key: 'status', header: tr(locale, 'colStatus'), type: 'string', widthRatio: 0.9 },
+                            { key: 'amount', header: tr(locale, 'colAmount'), type: 'currency', widthRatio: 1.1 },
+                        ],
+                        rows: [
+                            {
+                                date: (p.settled_at || p.created_at) ? new Date(p.settled_at || p.created_at).toISOString() : '',
+                                reference: refId,
+                                mode: String(p.payment_method || 'CASH').replace(/_/g, ' '),
+                                notes: p.notes || tr(locale, 'doc_PAYMENT_RECEIPT'),
+                                status: trStatus(locale, p.status),
+                                amount: Number(p.amount || 0),
+                            },
+                        ],
+                    },
+                ],
+                notes: [tr(locale, 'privacyNote')],
             });
-            const pdfBuf = Buffer.concat(chunks);
             res.setHeader('Content-Type', 'application/pdf');
             res.setHeader('Content-Disposition', `inline; filename="Payment-Voucher-${p.id.slice(0, 8)}.pdf"`);
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
             res.send(pdfBuf);
             return;
         }

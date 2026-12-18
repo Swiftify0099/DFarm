@@ -1680,6 +1680,7 @@ router.get(
           collectionTime: timePart || (r.shift === 'EVENING' ? '18:00' : '07:00'),
           shift: (r.shift === 'EVENING' ? 'EVENING' : 'MORNING') as 'MORNING' | 'EVENING',
           animalType: (r.milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW') as 'COW' | 'BUFFALO',
+          measurementUnit: (String(r.measurementUnit || 'LITERS').toUpperCase() === 'KG' ? 'KG' : 'LITERS') as 'KG' | 'LITERS',
           quantityLiters: Number(r.weightLiters || 0),
           fatPercentage: Number(r.fatPercentage || 0),
           snfPercentage: Number(r.snfPercentage || 0),
@@ -1697,6 +1698,7 @@ router.get(
         customerName,
         farmerCode,
         maskedMobile,
+        locale: (req.query['locale'] as string) || (req.headers['accept-language'] as string) || 'en',
         filterSummary: {
           rangeLabel,
           startDate: filters.startDate,
@@ -1713,6 +1715,143 @@ router.get(
       res.setHeader('Content-Disposition', `attachment; filename="dfarm-milk-diary-${safeCode}-${dateStamp}.pdf"`);
       res.setHeader('Cache-Control', 'no-store');
       res.send(pdfBuffer);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// 5c. Authoritative Single-Collection Receipt Snapshot (Read-Only for Thermal Print / Retry)
+router.get(
+  '/transactions/:id/receipt',
+  authenticate,
+  authorizePermission('collections:intake', 'collections:view_all', 'collections:view_session', 'passbook:view_own'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const collectionId = String(req.params.id || '').trim();
+      if (!collectionId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(collectionId)) {
+        res.status(400).json({ success: false, error: 'A valid collection transaction UUID is required.' });
+        return;
+      }
+
+      const requestedOrgId =
+        (req.headers['x-dairy-tenant-id'] as string) ||
+        (req.headers['x-dairy-id'] as string) ||
+        (req.headers['x-organization-id'] as string) ||
+        (req.query['organizationId'] as string) ||
+        (req.query['dairyId'] as string);
+      if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy receipt lookup blocked.' });
+        return;
+      }
+
+      const organizationId = req.user?.role === 'SUPER_ADMIN'
+        ? (requestedOrgId || req.user?.organizationId)
+        : req.user?.organizationId;
+      if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+        res.status(400).json({ success: false, error: 'Operational dairy context (organizationId) is required.' });
+        return;
+      }
+
+      const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+      const txnRes = await tenantDb.query(
+        `SELECT
+           mc.id,
+           mc.organization_id,
+           mc.center_id,
+           mc.customer_id,
+           mc.business_date,
+           mc.shift_type,
+           mc.milk_category,
+           mc.net_weight,
+           mc.measurement_unit,
+           mc.fat_percentage,
+           mc.snf_percentage,
+           mc.clr_density,
+           mc.applied_rate_per_unit,
+           mc.total_amount,
+           mc.transaction_status,
+           mc.created_at,
+           c.farmer_code,
+           c.full_name AS farmer_name,
+           o.name AS dairy_name,
+           dc.name AS center_name,
+           cs.identification_method,
+           kss.session_code
+         FROM milk_collections mc
+         JOIN customers c ON c.id = mc.customer_id AND c.organization_id = mc.organization_id
+         LEFT JOIN organizations o ON o.id = mc.organization_id
+         LEFT JOIN dairy_centers dc ON dc.id = mc.center_id
+         LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
+         LEFT JOIN kiosk_shift_sessions kss ON kss.id = mc.kiosk_shift_session_id
+         WHERE mc.id = $1 AND mc.organization_id = $2
+         LIMIT 1;`,
+        [collectionId, organizationId]
+      );
+
+      if (txnRes.rows.length === 0) {
+        res.status(404).json({ success: false, error: 'Collection transaction receipt not found.' });
+        return;
+      }
+
+      const row = txnRes.rows[0];
+      if (req.user?.role === 'FARMER_CUSTOMER') {
+        const isOwnCustomer =
+          row.customer_id === req.user.userId ||
+          (req.user.globalCustomerId && row.customer_id === req.user.globalCustomerId);
+        if (!isOwnCustomer) {
+          res.status(403).json({ success: false, error: 'Cross-customer receipt access blocked.' });
+          return;
+        }
+      } else {
+        const centerScope = await resolveStaffCenterScope(req, {
+          organizationId,
+          db: tenantDb,
+          requestedCenterId: row.center_id,
+          allowSuperAdmin: true,
+          requiredOrgPermissions: ['collections:view_all'],
+          requiredCenterPermissions: ['collections:intake', 'collections:view_all', 'collections:view_session'],
+        });
+        if (!centerScope.isOrganizationWide && !centerScope.allowedCenterIds.includes(row.center_id)) {
+          res.status(403).json({ success: false, error: 'Cross-center receipt access blocked.' });
+          return;
+        }
+      }
+
+      const receiptNumber = `RCP-${String(row.id).substring(0, 8).toUpperCase()}`;
+      const measurementUnit = String(row.measurement_unit || '').toUpperCase() === 'KG' ? 'KG' : 'LITERS';
+      const collectedAtIso = row.created_at
+        ? (row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at))
+        : new Date().toISOString();
+
+      res.json({
+        success: true,
+        data: {
+          collectionId: row.id,
+          receiptNumber,
+          transactionCode: row.session_code || receiptNumber,
+          organizationId: row.organization_id,
+          centerId: row.center_id,
+          dairyName: row.dairy_name || 'DDFarm Dairy',
+          centerName: row.center_name || 'Collection Center',
+          customerId: row.customer_id,
+          farmerCode: row.farmer_code,
+          farmerName: row.farmer_name,
+          milkType: row.milk_category,
+          shift: row.shift_type,
+          quantity: Number(row.net_weight),
+          measurementUnit,
+          fatPercentage: Number(row.fat_percentage),
+          snfPercentage: row.snf_percentage !== null && row.snf_percentage !== undefined ? Number(row.snf_percentage) : null,
+          degreeClr: row.clr_density !== null && row.clr_density !== undefined ? Number(row.clr_density) : null,
+          ratePerUnit: Number(row.applied_rate_per_unit),
+          totalAmount: Number(row.total_amount),
+          transactionStatus: row.transaction_status,
+          identificationMethod: row.identification_method || 'MANUAL_SEARCH',
+          collectedAtIso,
+          serverRecorded: true,
+        },
+      });
     } catch (err) {
       next(err);
     }

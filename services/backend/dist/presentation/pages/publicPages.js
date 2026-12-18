@@ -145,12 +145,54 @@ export function renderPrivacyPolicyHtml() {
     <h2>4. Data Retention &amp; Contact</h2>
     <p>
       Records are retained only as required for dairy operations, financial audit compliance, and active tenant accounts.
-      To request data corrections, deletion, or privacy support, contact
+      To request data corrections, deletion, or privacy support, review our
+      <a href="/account-deletion">Account &amp; Data Deletion instructions</a> or contact
       <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a>.
     </p>
 
     <div class="footer">
       <a href="/">&larr; Back to DFarm Platform</a>
+      <span>&copy; 2026 DFarm Platform</span>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+export function renderAccountDeletionHtml() {
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DFarm &mdash; Account &amp; Data Deletion</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 720px; margin: 40px auto; padding: 0 20px; color: #1f2937; background: #fafaf9; }
+    main { background: #ffffff; border: 1px solid #e7e5e4; border-radius: 12px; padding: 28px; }
+    h1 { color: #064e3b; margin-top: 0; }
+    h2 { color: #065f46; font-size: 1.1rem; margin-top: 1.5rem; }
+    a { color: #047857; }
+    .footer { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #e7e5e4; display: flex; justify-content: space-between; font-size: 0.9rem; color: #57534e; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>DFarm Account &amp; Data Deletion Request</h1>
+    <p>DFarm allows registered farmers and operators to request deletion of their app account and associated personal profile or face-recognition templates.</p>
+
+    <h2>1. Request Deletion Inside the DDFarm App</h2>
+    <p>Sign in to the DDFarm app, open the <strong>Profile</strong> screen, and use <strong>Privacy &amp; Account Deletion Request</strong> to submit a verified deletion or de-enrollment request tied to your authenticated account.</p>
+
+    <h2>2. Request Deletion via Support Email</h2>
+    <p>If you cannot sign in, email <a href="mailto:d.farm.expart@gmail.com">d.farm.expart@gmail.com</a> from or referencing your registered mobile number, dairy center name, and Farmer ID with subject <code>Account Deletion Request</code>.</p>
+
+    <h2>3. Data Deleted vs. Statutorily Retained Records</h2>
+    <ul>
+      <li><strong>Deleted / Revoked:</strong> App sign-in access, active device sessions, notification preferences, and stored facial recognition templates are revoked and purged upon verification within 30 days.</li>
+      <li><strong>Retained for Financial &amp; Co-operative Audit Compliance:</strong> Historical milk collection ledger entries, settled payout receipts, and billing audit logs may be retained in anonymized or statutorily required cooperative accounting form where mandated by law.</li>
+    </ul>
+
+    <div class="footer">
+      <a href="/privacy">&larr; Privacy Policy</a>
       <span>&copy; 2026 DFarm Platform</span>
     </div>
   </main>

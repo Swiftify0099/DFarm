@@ -202,6 +202,9 @@ export interface CollectionsReportReadSummary {
   quantityUnitSuffix: 'kg' | 'L' | null;
   isQuantityAggregateSafe: boolean;
   totalQuantity: number | null;
+  totalKg?: number;
+  totalLiters?: number;
+  unknownUnitCount?: number;
 }
 
 export interface RestrictedReportCardState {
@@ -609,27 +612,65 @@ export function parseFaceReadinessPayload(raw: any): FaceReadinessReadData {
 
 export function parseProfitLossPayload(raw: any): ProfitLossReadSummary {
   const d = raw?.data ?? raw ?? {};
-  const income = toFiniteNumber(d?.totalIncome ?? d?.grossRevenue ?? d?.revenue ?? 0, 0);
-  const expenses = toFiniteNumber(d?.totalExpenses ?? d?.totalCost ?? 0, 0);
+  const revObj = d?.revenue && typeof d.revenue === 'object' ? d.revenue : null;
+  const directObj = d?.directCosts && typeof d.directCosts === 'object' ? d.directCosts : null;
+  const opExObj = d?.operatingExpenses && typeof d.operatingExpenses === 'object' ? d.operatingExpenses : null;
+
+  const income = revObj
+    ? toFiniteNumber(revObj.totalOperatingRevenue, 0)
+    : toFiniteNumber(d?.totalIncome ?? d?.grossRevenue ?? d?.revenue ?? 0, 0);
+  const expenses = directObj || opExObj
+    ? toFiniteNumber(directObj?.totalDirectCosts ?? 0, 0) +
+      toFiniteNumber(opExObj?.totalOperatingExpenses ?? 0, 0)
+    : toFiniteNumber(d?.totalExpenses ?? d?.totalCost ?? 0, 0);
   const surplus =
-    d?.netSurplus != null || d?.netProfit != null
+    d?.netProfitLoss != null
+      ? toFiniteNumber(d.netProfitLoss, income - expenses)
+      : d?.netSurplus != null || d?.netProfit != null
       ? toFiniteNumber(d?.netSurplus ?? d?.netProfit, income - expenses)
       : income - expenses;
   return { totalIncome: income, totalExpenses: expenses, netSurplus: surplus };
 }
 
 export function parseCollectionsReportPayload(raw: any): CollectionsReportReadSummary {
-  const d = raw?.data ?? raw ?? {};
+  const summaryObj = raw?.summary && typeof raw.summary === 'object' ? raw.summary : null;
+  const d = summaryObj ?? raw?.data ?? raw ?? {};
   const unitGuard = resolveQuantityUnitConsistency(d);
+  const kgOnly = toFiniteNumber(d?.totalKg ?? 0, 0);
+  const litersOnly = toFiniteNumber(d?.totalLiters ?? 0, 0);
+  const mixedUnits = Boolean(d?.mixedUnitsDetected) || (kgOnly > 0 && litersOnly > 0) || !unitGuard.isSafeAggregate;
+  const safeTotal = mixedUnits
+    ? null
+    : d?.totalQuantity != null
+    ? toFiniteNumber(d.totalQuantity)
+    : litersOnly > 0
+    ? litersOnly
+    : kgOnly > 0
+    ? kgOnly
+    : unitGuard.isSafeAggregate
+    ? 0
+    : null;
+  const resolvedConsistency: QuantityUnitConsistency = mixedUnits
+    ? (kgOnly > 0 && litersOnly > 0) || Boolean(d?.mixedUnitsDetected) || unitGuard.consistency === 'MIXED'
+      ? 'MIXED'
+      : 'UNKNOWN'
+    : unitGuard.consistency;
   return {
-    entryCount: toFiniteNumber(d?.entryCount ?? d?.transactionCount ?? d?.count, 0),
+    entryCount: toFiniteNumber(d?.totalRecords ?? d?.entryCount ?? d?.transactionCount ?? d?.count, 0),
     totalAmount: toFiniteNumber(d?.totalAmount ?? d?.totalValue, 0),
-    unitConsistency: unitGuard.consistency,
-    quantityUnitSuffix: unitGuard.displayUnitSuffix,
-    isQuantityAggregateSafe: unitGuard.isSafeAggregate,
-    totalQuantity: unitGuard.isSafeAggregate
-      ? toFiniteNumber(d?.totalQuantity ?? d?.totalLiters ?? 0)
-      : null,
+    unitConsistency: resolvedConsistency,
+    quantityUnitSuffix: mixedUnits
+      ? null
+      : litersOnly > 0
+      ? 'L'
+      : kgOnly > 0
+      ? 'kg'
+      : unitGuard.displayUnitSuffix,
+    isQuantityAggregateSafe: !mixedUnits,
+    totalQuantity: safeTotal,
+    totalKg: kgOnly,
+    totalLiters: litersOnly,
+    unknownUnitCount: toFiniteNumber(d?.unknownUnitCount, 0),
   };
 }
 

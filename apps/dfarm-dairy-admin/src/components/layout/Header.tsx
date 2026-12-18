@@ -12,16 +12,32 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
-  const { user, logout, timezone, serverBusinessDate, isAuthenticated, isFarmer, selectFarmerDairy } = useAuth()
+  const {
+    user,
+    logout,
+    timezone,
+    serverBusinessDate,
+    isAuthenticated,
+    isFarmer,
+    isOnline,
+    hasPermission,
+    selectFarmerDairy,
+  } = useAuth()
   const [showNotifications, setShowNotifications] = useState(false)
   const [showUserMenu, setShowUserMenu] = useState(false)
 
-  const enabled = isAuthenticated && Boolean(user?.dairyId)
+  const enabled = isAuthenticated && Boolean(user?.dairyId) && isOnline
+  const canReadDevices =
+    !isFarmer &&
+    (hasPermission('devices:read' as any) ||
+      hasPermission('devices:manage' as any) ||
+      hasPermission('collections:intake' as any))
+  const canReadNotifications = !isFarmer && Array.isArray(user?.permissions) && user.permissions.length > 0
 
   const { data: notifications = [] } = useQuery({
     queryKey: ['notifications', user?.dairyId],
     queryFn: () => api.notifications.getAll(),
-    enabled: enabled && !isFarmer,
+    enabled: enabled && canReadNotifications,
     staleTime: 30000,
     refetchInterval: 60000,
   })
@@ -29,7 +45,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
   const { data: devices = [] } = useQuery({
     queryKey: ['devices', user?.dairyId],
     queryFn: () => api.devices.getAll(),
-    enabled: enabled && !isFarmer,
+    enabled: enabled && canReadDevices,
     staleTime: 30000,
     refetchInterval: 60000,
   })
@@ -52,32 +68,33 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
   }, [])
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 sm:px-6 bg-white/90 backdrop-blur-md border-b border-[#F1E7E0] shadow-xs">
+    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 sm:px-6 bg-[#FFFEFA]/95 backdrop-blur-md border-b border-[#DDE9DC] shadow-xs gap-2">
       {/* Left: Mobile Toggle & Tenant Identifier */}
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 min-w-0">
         <button
           onClick={onToggleMobileSidebar}
-          className="lg:hidden p-2 rounded-xl text-[#817A75] hover:bg-[#FFF5EE] cursor-pointer"
+          aria-label="Open navigation menu"
+          className="lg:hidden p-2 rounded-xl text-[#4B6358] hover:bg-[#F7F5EB] cursor-pointer shrink-0"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16" />
           </svg>
         </button>
 
-        <div className="flex items-center gap-2.5">
-          <DfarmLogo size={28} className="hidden sm:block" />
-          <div>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <DfarmLogo size={28} className="hidden sm:block shrink-0" />
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-extrabold text-sm sm:text-base text-[#211B18] tracking-tight">
+              <span className="font-extrabold text-sm sm:text-base text-[#173F33] tracking-tight truncate">
                 {user?.dairyName || 'DFarm Dairy Platform'}
               </span>
               {user?.dairyCode && (
-                <ClayBadge variant="neutral" className="hidden md:inline-flex text-[11px] py-0.5 font-mono">
+                <ClayBadge variant="neutral" className="hidden md:inline-flex text-[11px] py-0.5 font-mono shrink-0">
                   {user.dairyCode}
                 </ClayBadge>
               )}
             </div>
-            <p className="text-[11px] text-[#817A75] font-medium hidden sm:block">
+            <p className="text-[11px] text-[#4B6358] font-medium hidden sm:block truncate">
               {user?.dairyName ? `Authorized Dairy Workspace • ${user.dairyCode}` : 'Dairy Management Workspace'} •{' '}
               <span className="font-mono">{timezone}</span>
               {serverBusinessDate ? ` • ${serverBusinessDate}` : ''}
@@ -87,13 +104,13 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
       </div>
 
       {/* Right: Language Selector, Operational Status, Alerts & Profile */}
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {isFarmer && user?.memberships && user.memberships.length > 1 && (
           <select
             aria-label="Select Dairy Membership"
             value={user.dairyId}
             onChange={(e) => selectFarmerDairy(e.target.value)}
-            className="hidden sm:block text-xs font-bold bg-[#FFF5EE] border border-[#F1E7E0] rounded-xl px-2.5 py-1.5 text-[#211B18]"
+            className="hidden sm:block text-xs font-bold bg-[#F7F5EB] border border-[#DDE9DC] rounded-xl px-2.5 py-1.5 text-[#1C2C25]"
           >
             {user.memberships.map((m) => (
               <option key={m.organizationId} value={m.organizationId}>
@@ -105,31 +122,40 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
 
         <LanguageSelector />
 
-        {!isFarmer && (
-          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-[#FFF5EE] border border-[#F1E7E0] rounded-full text-xs">
-            {offlineDevices.length === 0 ? (
-              <>
-                <Wifi size={14} className="text-emerald-600 animate-pulse" />
-                <span className="font-semibold text-emerald-800">All Devices Synced</span>
-              </>
-            ) : (
-              <>
-                <WifiOff size={14} className="text-amber-600" />
-                <span className="font-semibold text-amber-800">{offlineDevices.length} Offline</span>
-              </>
-            )}
+        {!isOnline ? (
+          <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-red-50 border border-red-200 rounded-full text-xs">
+            <WifiOff size={14} className="text-red-600" />
+            <span className="font-semibold text-red-800">Offline (Fail-Closed)</span>
           </div>
+        ) : (
+          !isFarmer &&
+          canReadDevices && (
+            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-[#F7F5EB] border border-[#DDE9DC] rounded-full text-xs">
+              {offlineDevices.length === 0 ? (
+                <>
+                  <Wifi size={14} className="text-[#245844]" />
+                  <span className="font-semibold text-[#173F33]">All Devices Synced</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff size={14} className="text-[#8A6B2F]" />
+                  <span className="font-semibold text-[#8A6B2F]">{offlineDevices.length} Offline</span>
+                </>
+              )}
+            </div>
+          )
         )}
 
         {/* Notifications Bell */}
         <div className="relative">
           <button
             onClick={toggleNotifications}
-            className="relative p-2 rounded-xl text-[#817A75] hover:text-[#211B18] hover:bg-[#FFF5EE] transition-colors cursor-pointer"
+            aria-label="Toggle notifications"
+            className="relative p-2 rounded-xl text-[#4B6358] hover:text-[#173F33] hover:bg-[#F7F5EB] transition-colors cursor-pointer"
           >
             <Bell size={20} />
             {unreadCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-[#FF6A00] text-white text-[10px] font-bold rounded-full flex items-center justify-center animate-bounce">
+              <span className="absolute top-1.5 right-1.5 w-4 h-4 bg-[#173F33] text-[#FFFEFA] text-[10px] font-bold rounded-full flex items-center justify-center">
                 {unreadCount}
               </span>
             )}
@@ -137,21 +163,21 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
 
           {/* Notifications Drawer */}
           {showNotifications && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-[#F1E7E0] rounded-2xl shadow-xl z-50 p-4 animate-in fade-in zoom-in-95 duration-150">
-              <div className="flex items-center justify-between pb-3 border-b border-[#F1E7E0]">
-                <h4 className="font-bold text-sm text-[#211B18]">Dairy Notifications</h4>
-                <span className="text-xs text-[#817A75]">{unreadCount} unread</span>
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-[#FFFEFA] border border-[#DDE9DC] rounded-2xl shadow-xl z-50 p-4 animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center justify-between pb-3 border-b border-[#DDE9DC]">
+                <h4 className="font-bold text-sm text-[#173F33]">Dairy Notifications</h4>
+                <span className="text-xs text-[#4B6358]">{unreadCount} unread</span>
               </div>
-              <div className="mt-2 divide-y divide-[#F1E7E0]/60 max-h-80 overflow-y-auto">
+              <div className="mt-2 divide-y divide-[#DDE9DC]/70 max-h-80 overflow-y-auto">
                 {notifications.map((notif) => (
                   <div key={notif.id} className="py-3 text-left">
                     <div className="flex items-start justify-between gap-2">
-                      <h5 className="text-xs font-bold text-[#211B18]">{notif.title}</h5>
-                      <span className="text-[10px] text-[#817A75]">
+                      <h5 className="text-xs font-bold text-[#1C2C25]">{notif.title}</h5>
+                      <span className="text-[10px] text-[#4B6358]">
                         {new Date(notif.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
-                    <p className="text-xs text-[#817A75] mt-1 leading-relaxed">{notif.message}</p>
+                    <p className="text-xs text-[#4B6358] mt-1 leading-relaxed">{notif.message}</p>
                   </div>
                 ))}
               </div>
@@ -163,31 +189,32 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileSidebar }) => {
         <div className="relative">
           <button
             onClick={toggleUserMenu}
-            className="flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border border-[#F1E7E0] hover:bg-[#FFF5EE] transition-colors cursor-pointer"
+            aria-label="Account menu"
+            className="flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border border-[#DDE9DC] hover:bg-[#F7F5EB] transition-colors cursor-pointer"
           >
-            <div className="w-8 h-8 rounded-lg bg-[#FFE9DC] text-[#FF6A00] flex items-center justify-center font-bold text-xs">
+            <div className="w-8 h-8 rounded-lg bg-[#DDE9DC] text-[#173F33] flex items-center justify-center font-bold text-xs">
               {user?.fullName?.charAt(0) || 'A'}
             </div>
             <div className="text-left hidden lg:block">
-              <p className="text-xs font-bold text-[#211B18] leading-tight">{user?.fullName}</p>
-              <p className="text-[10px] text-[#817A75] font-semibold">{user?.role?.replace(/_/g, ' ')}</p>
+              <p className="text-xs font-bold text-[#1C2C25] leading-tight">{user?.fullName}</p>
+              <p className="text-[10px] text-[#4B6358] font-semibold">{user?.role?.replace(/_/g, ' ')}</p>
             </div>
           </button>
 
           {showUserMenu && (
-            <div className="absolute right-0 mt-2 w-56 bg-white border border-[#F1E7E0] rounded-2xl shadow-xl z-50 p-2 animate-in fade-in zoom-in-95 duration-150 text-left">
-              <div className="px-3 py-2 border-b border-[#F1E7E0] mb-1">
-                <p className="text-xs font-bold text-[#211B18]">{user?.fullName}</p>
-                <p className="text-[11px] text-[#817A75] mt-0.5">+91 {user?.mobileNumber}</p>
-                <div className="mt-1 flex items-center gap-1 text-[10px] text-emerald-700 font-bold">
+            <div className="absolute right-0 mt-2 w-56 bg-[#FFFEFA] border border-[#DDE9DC] rounded-2xl shadow-xl z-50 p-2 animate-in fade-in zoom-in-95 duration-150 text-left">
+              <div className="px-3 py-2 border-b border-[#DDE9DC] mb-1">
+                <p className="text-xs font-bold text-[#1C2C25]">{user?.fullName}</p>
+                <p className="text-[11px] text-[#4B6358] mt-0.5">{user?.mobileNumber}</p>
+                <div className="mt-1 flex items-center gap-1 text-[10px] text-[#245844] font-bold">
                   <Shield size={12} />
-                  <span>Verified Dairy Admin</span>
+                  <span>{isFarmer ? 'Verified Farmer Account' : 'Verified Dairy Session'}</span>
                 </div>
               </div>
 
               <button
                 onClick={logout}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
               >
                 <LogOut size={14} />
                 <span>Sign Out</span>

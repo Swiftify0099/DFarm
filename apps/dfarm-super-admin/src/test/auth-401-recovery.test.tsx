@@ -78,6 +78,7 @@ describe('Super Admin 401 Recovery & Reload Session Validation', () => {
     expect(session).not.toBeNull()
     expect(session?.token).toBe('fresh-sa-token')
     expect(refreshCount).toBe(1)
+    expect(localStorage.getItem('dfarm_super_admin_session')).toBeNull()
 
     const dairies = await apiClient.getDairies()
     expect(Array.isArray(dairies)).toBe(true)

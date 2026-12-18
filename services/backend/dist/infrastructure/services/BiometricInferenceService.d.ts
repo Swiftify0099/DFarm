@@ -49,11 +49,28 @@ export interface AlignmentQuality {
     yawRatio: number;
     reason?: string;
 }
+export type FaceSelectionMode = 'STRICT_SINGLE_TARGET' | 'NEAREST_FOREGROUND_ONLY';
+export interface NearestFaceEvaluation {
+    status: 'SINGLE_TARGET_OK' | 'NEAREST_FOREGROUND_SELECTED' | 'NO_FACE_DETECTED' | 'MULTIPLE_FACES_DETECTED' | 'BACKGROUND_OR_DISTANT_FACE_REJECTED';
+    selectedFace: DetectedFace | null;
+    rankedByArea: DetectedFace[];
+    backgroundFacesIgnored: number;
+    nearestFaceAreaPx: number;
+    nearestFaceWidthPx: number;
+    reason?: string;
+}
+export declare function evaluateNearestAndSingleFacePolicy(faces: DetectedFace[], options?: {
+    selectionMode?: FaceSelectionMode;
+    minForegroundWidthPx?: number;
+    maxBackgroundAreaRatio?: number;
+    minDominantWidthPx?: number;
+}): NearestFaceEvaluation;
 export interface BiometricDetectionResult {
     faces: DetectedFace[];
     faceCount: number;
     topFace?: DetectedFace;
     alignment?: AlignmentQuality;
+    selectionEvaluation?: NearestFaceEvaluation;
     embedding?: number[];
     latencyMs: number;
     modelVersion: string;
@@ -107,10 +124,12 @@ export declare class BiometricInferenceService {
      */
     extractEmbedding(buffer: Buffer, face: DetectedFace, preloadedImg?: any): Promise<number[]>;
     /**
-     * End-to-end detection, alignment verification, and 128-D embedding extraction
-     * using single-pass Jimp image decoding.
+     * End-to-end detection, nearest/single-target face selection, alignment verification,
+     * and 128-D embedding extraction using single-pass Jimp image decoding.
      */
-    processImage(buffer: Buffer): Promise<BiometricDetectionResult>;
+    processImage(buffer: Buffer, options?: {
+        selectionMode?: FaceSelectionMode;
+    }): Promise<BiometricDetectionResult>;
 }
 export declare const biometricInferenceService: BiometricInferenceService;
 //# sourceMappingURL=BiometricInferenceService.d.ts.map

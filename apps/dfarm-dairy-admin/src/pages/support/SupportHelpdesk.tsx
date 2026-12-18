@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
+import { resolveWebStaffDataScope } from '@/utils/permissions'
 import { useTranslation } from '@/i18n/I18nContext'
 import {
   ClayAlert,
@@ -73,9 +74,11 @@ function fileToBase64(file: File): Promise<string> {
 
 export const SupportHelpdesk: React.FC = () => {
   const queryClient = useQueryClient()
-  const { user, isFarmer, hasPermission } = useAuth()
+  const { user, isFarmer, dataScope, hasPermission } = useAuth()
   const { lang } = useTranslation()
+  const scope = useMemo(() => dataScope ?? resolveWebStaffDataScope(user), [dataScope, user])
   const canManage = !isFarmer && (hasPermission('helpdesk:manage' as any) || hasPermission('MANAGE_STAFF' as any))
+  const canViewStaff = !isFarmer && (hasPermission('dairy:read_staff' as any) || hasPermission('dairy:manage_staff' as any) || hasPermission('MANAGE_STAFF' as any))
   const isDairyAdminOrOwner =
     !isFarmer &&
     ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'CENTER_MANAGER'].includes(
@@ -128,6 +131,12 @@ export const SupportHelpdesk: React.FC = () => {
     pauseOnWaitingCustomer: boolean
   } | null>(null)
 
+  const effectiveCenterFilter = useMemo(() => {
+    if (isFarmer || scope.isOrganizationWide) return centerFilter
+    if (centerFilter !== 'ALL' && scope.assignedCenterIds.includes(centerFilter)) return centerFilter
+    return scope.effectiveCenterId || scope.assignedCenterIds[0] || ''
+  }, [centerFilter, isFarmer, scope.assignedCenterIds, scope.effectiveCenterId, scope.isOrganizationWide])
+
   const { data: tickets = [], isFetching: ticketsLoading } = useQuery({
     queryKey: [
       'supportTickets',
@@ -135,7 +144,7 @@ export const SupportHelpdesk: React.FC = () => {
       statusFilter,
       categoryFilter,
       priorityFilter,
-      centerFilter,
+      effectiveCenterFilter,
       searchText,
     ],
     queryFn: () =>
@@ -143,7 +152,7 @@ export const SupportHelpdesk: React.FC = () => {
         status: statusFilter,
         category: categoryFilter,
         priority: priorityFilter,
-        centerId: centerFilter,
+        centerId: effectiveCenterFilter || 'ALL',
         assignedToMe: inboxQuickFilter === 'ASSIGNED_TO_ME',
         unassigned: inboxQuickFilter === 'UNASSIGNED',
         escalated: inboxQuickFilter === 'ESCALATED',
@@ -161,7 +170,7 @@ export const SupportHelpdesk: React.FC = () => {
   const { data: staffMembers = [] } = useQuery({
     queryKey: ['staffListForSupport'],
     queryFn: () => api.staff.getAll(),
-    enabled: !isFarmer && canManage,
+    enabled: !isFarmer && canManage && canViewStaff,
   })
 
   const { data: kbArticles = [] } = useQuery({
@@ -176,8 +185,8 @@ export const SupportHelpdesk: React.FC = () => {
   })
 
   const { data: analytics } = useQuery({
-    queryKey: ['supportAnalytics', centerFilter],
-    queryFn: () => api.support.getAnalytics({ centerId: centerFilter }),
+    queryKey: ['supportAnalytics', effectiveCenterFilter],
+    queryFn: () => api.support.getAnalytics({ centerId: effectiveCenterFilter || 'ALL' }),
     enabled: !isFarmer,
   })
 
@@ -447,12 +456,19 @@ export const SupportHelpdesk: React.FC = () => {
               />
               {!isFarmer && (
                 <ClaySelect
-                  value={centerFilter}
+                  value={effectiveCenterFilter}
+                  disabled={!scope.isOrganizationWide && scope.assignedCenterIds.length <= 1}
                   onChange={(e) => setCenterFilter(e.target.value)}
-                  options={[
-                    { label: 'All Authorized Centers', value: 'ALL' },
-                    ...centers.map((c: any) => ({ label: `${c.name} (${c.code})`, value: c.id })),
-                  ]}
+                  options={
+                    scope.isOrganizationWide
+                      ? [
+                          { label: 'All Authorized Centers', value: 'ALL' },
+                          ...centers.map((c: any) => ({ label: `${c.name} (${c.code})`, value: c.id })),
+                        ]
+                      : centers
+                          .filter((c: any) => scope.assignedCenterIds.includes(c.id))
+                          .map((c: any) => ({ label: `${c.name} (${c.code})`, value: c.id }))
+                  }
                 />
               )}
             </div>

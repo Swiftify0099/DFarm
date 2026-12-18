@@ -11,6 +11,7 @@ import { getAuthoritativeServerTimeContext } from './DairyTimeService.js';
 import { personalDeviceService, normalizeCanonicalPhone, } from './PersonalDeviceService.js';
 import { logger } from '../../shared/logger/index.js';
 import { ForbiddenError, BadRequestError } from '../../shared/errors/app-error.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 const tokenServiceInstance = new HmacJwtTokenService();
 const membershipRepo = new PostgresCustomerMembershipRepository();
 const customerRepo = new PostgresCustomerRepository();
@@ -284,6 +285,7 @@ export class UnifiedAccountResolutionService {
                 farmerCode: m.farmer_code ? String(m.farmer_code) : null,
                 membershipStatus: memStatus,
                 isSelectable: memStatus === 'APPROVED',
+                permissions: memStatus === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [],
             };
             if (memStatus === 'APPROVED') {
                 approvedFarmerContexts.push(ctx);
@@ -509,8 +511,9 @@ export class UnifiedAccountResolutionService {
                 globalCustomerId: resolution.globalCustomerId,
                 mobileDeviceId,
                 mobileDeviceSlot,
-                selectedContext: context,
+                selectedContext: { ...context, permissions: [] },
                 memberships: [],
+                permissions: [],
                 user: {
                     id: resolution.globalCustomerId || resolution.personId,
                     globalCustomerId: resolution.globalCustomerId,
@@ -518,6 +521,7 @@ export class UnifiedAccountResolutionService {
                     status: 'UNREGISTERED',
                     actorType: 'CUSTOMER',
                     role: 'GUEST_FARMER',
+                    permissions: [],
                     selectedDairyId: null,
                     customerProfile: null,
                     personId: resolution.personId,
@@ -581,6 +585,7 @@ export class UnifiedAccountResolutionService {
                 ],
             });
             const memStatus = (context.membershipStatus || 'APPROVED');
+            const farmerPermissions = memStatus === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [];
             return {
                 accessToken,
                 refreshToken,
@@ -593,7 +598,11 @@ export class UnifiedAccountResolutionService {
                 globalCustomerId: context.globalCustomerId || resolution.globalCustomerId,
                 mobileDeviceId,
                 mobileDeviceSlot,
-                selectedContext: context,
+                permissions: farmerPermissions,
+                selectedContext: {
+                    ...context,
+                    permissions: farmerPermissions,
+                },
                 memberships: resolution.allMemberships,
                 user: {
                     id: tenantCustomerId,
@@ -602,6 +611,7 @@ export class UnifiedAccountResolutionService {
                     status: memStatus,
                     actorType: 'CUSTOMER',
                     role: 'FARMER_CUSTOMER',
+                    permissions: farmerPermissions,
                     fullName: context.displayName,
                     selectedDairyId: context.organizationId,
                     selectedDairyName: context.dairyName,

@@ -1,16 +1,57 @@
 import crypto from 'node:crypto';
-import PDFDocument from 'pdfkit';
 import { Router, Request, Response, NextFunction } from 'express';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
-import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
+import {
+  buildSqlInClause,
+  resolveStaffCenterScope,
+  type ResolvedCenterScope,
+} from '../middleware/centerScope.js';
 import { customerParticipationService } from '../../application/services/CustomerParticipationService.js';
 import { computeFeedFinancialSummary, round2 } from '../../application/services/FeedAccountingService.js';
 import { advanceService } from '../../application/services/AdvanceService.js';
 import { retailAndBulkMilkSalesService } from '../../application/services/RetailAndBulkMilkSalesService.js';
 import { annualBonusService } from '../../application/services/AnnualBonusService.js';
+import {
+  maskPhoneNumber,
+  normalizeReportLocale,
+  tr,
+  type ReportLocale,
+} from '../../application/services/reporting/ReportLocalization.js';
+import {
+  FARMER_DOCUMENT_TYPES,
+  buildFarmerDocument,
+  parseFarmerDocumentType,
+  recordReportAuditEvent,
+  sendCanonicalExportResponse,
+} from '../../application/services/reporting/FarmerDocumentService.js';
+import {
+  buildAuditHistoryReport,
+  buildBillingObligationsReport,
+  buildCenterPerformanceReport,
+  buildFarmerCollectionReport,
+  buildPendingApprovalsReport,
+  buildPeriodCollectionReport,
+  buildRateChartsReport,
+  buildRegistrationDirectoryReport,
+  buildShiftSummaryReport,
+  resolveReportContext,
+  type ReportRequestContext,
+} from '../../application/services/reporting/ReportingService.js';
+import {
+  adaptAdvancesToDocument,
+  adaptBonusToDocument,
+  adaptCashBankToDocument,
+  adaptCollectionsToDocument,
+  adaptDeviceHealthToDocument,
+  adaptFeedToDocument,
+  adaptMilkSalesToDocument,
+  adaptOutstandingToDocument,
+  adaptProfitLossToDocument,
+  adaptStaffActivityToDocument,
+} from '../../application/services/reporting/ReportDocumentAdapters.js';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ALLOWED_EXPENSE_CATEGORIES = new Set([
@@ -26,9 +67,35 @@ function toDateOnly(v: unknown): string {
   return s.length >= 10 ? s.slice(0, 10) : s;
 }
 
-function escapeCsvCell(v: unknown): string {
-  const s = String(v ?? '');
-  return `"${s.replace(/"/g, '""')}"`;
+function resolveExportFormat(raw: unknown): 'json' | 'csv' | 'xlsx' | 'pdf' {
+  const s = String(raw || 'json').trim().toLowerCase();
+  if (s === 'csv' || s === 'xlsx' || s === 'pdf') return s;
+  if (s === 'excel') return 'xlsx';
+  return 'json';
+}
+
+function makeReportContextFromScope(
+  req: Request,
+  organizationId: string,
+  client: any,
+  centerScope: ResolvedCenterScope,
+  fromDate: string | null = null,
+  toDate: string | null = null
+): ReportRequestContext {
+  const locale: ReportLocale = normalizeReportLocale(req.query['locale'] || req.headers['accept-language']);
+  const generatedAtIso = new Date().toISOString();
+  return {
+    organizationId,
+    tenantDb: client,
+    centerScope,
+    dairyName: 'DDFarm Dairy',
+    centerLabel: centerScope.isOrganizationWide ? tr(locale, 'allAuthorizedCenters') : tr(locale, 'authorizedCenter'),
+    locale,
+    fromDate,
+    toDate,
+    periodLabel: fromDate && toDate ? `${fromDate} – ${toDate}` : fromDate || toDate || generatedAtIso.slice(0, 10),
+    generatedAtIso,
+  };
 }
 
 const router = Router();
@@ -104,26 +171,47 @@ async function authorizeCenterScopedReportRequest(
   return { organizationId, client, centerScope };
 }
 
-// 1. Daily & Shift Collection Report
-router.get('/collections', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 1. Daily & Shift Collection Report (Strict SQL Center Scope + KG vs LITERS Separation)
+router.get('/collections', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all', 'collections:view_session'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'billing:read',
+      'collections:view_all',
+      'collections:view_session',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
-    const { date, shift, category } = req.query;
-    const client = await getStrictPaymentTenantDb(organizationId);
+    const { date, shift, category, fromDate, toDate } = req.query;
+    const format = resolveExportFormat(req.query['format']);
 
     const params: any[] = [organizationId];
     const filters: string[] = [];
-    if (typeof date === 'string' && date.trim().length > 0) {
-      params.push(date.trim().slice(0, 10));
-      filters.push(`mc.business_date = $${params.length}`);
+    if (!centerScope.isOrganizationWide) {
+      filters.push(buildSqlInClause('mc.center_id::text', centerScope.allowedCenterIds, params));
+    } else if (centerScope.effectiveCenterId) {
+      params.push(centerScope.effectiveCenterId);
+      filters.push(`mc.center_id = $${params.length}`);
     }
-    if (typeof shift === 'string' && shift.trim().length > 0) {
+    if (typeof date === 'string' && ISO_DATE_RE.test(date.trim())) {
+      params.push(date.trim());
+      filters.push(`mc.business_date = $${params.length}::date`);
+    }
+    if (typeof fromDate === 'string' && ISO_DATE_RE.test(fromDate.trim())) {
+      params.push(fromDate.trim());
+      filters.push(`mc.business_date >= $${params.length}::date`);
+    }
+    if (typeof toDate === 'string' && ISO_DATE_RE.test(toDate.trim())) {
+      params.push(toDate.trim());
+      filters.push(`mc.business_date <= $${params.length}::date`);
+    }
+    if (typeof shift === 'string' && shift.trim().length > 0 && shift.trim().toUpperCase() !== 'ALL') {
       params.push(shift.trim().toUpperCase());
       filters.push(`mc.shift_type = $${params.length}`);
     }
-    if (typeof category === 'string' && category.trim().length > 0) {
+    if (typeof category === 'string' && category.trim().length > 0 && category.trim().toUpperCase() !== 'ALL') {
       params.push(category.trim().toUpperCase());
       filters.push(`mc.milk_category = $${params.length}`);
     }
@@ -135,14 +223,17 @@ router.get('/collections', authenticate, authorizePermission('reports:dairy_read
         mc.business_date AS collection_date,
         mc.shift_type AS shift,
         mc.milk_category,
-        mc.net_weight AS quantity_liters,
+        UPPER(COALESCE(mc.measurement_unit, 'UNKNOWN')) AS measurement_unit,
+        mc.net_weight AS quantity,
         mc.fat_percentage,
         mc.snf_percentage,
-        mc.applied_rate_per_unit AS rate_per_liter,
+        mc.clr_density,
+        mc.applied_rate_per_unit AS rate_per_unit,
         mc.total_amount,
         mc.transaction_status AS status,
         c.farmer_code,
-        c.full_name AS customer_name
+        c.full_name AS customer_name,
+        dc.name AS center_name
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       JOIN dairy_centers dc ON dc.id = mc.center_id
@@ -150,53 +241,117 @@ router.get('/collections', authenticate, authorizePermission('reports:dairy_read
         AND c.organization_id = $1
         AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
         ${extraWhere}
-      ORDER BY mc.created_at DESC
-      LIMIT 200;
+      ORDER BY mc.business_date DESC, mc.created_at DESC
+      LIMIT ${format === 'json' ? 500 : 3000};
     `;
     const result = await client.query(query, params);
     const rows = result.rows;
 
-    const totalQuantity = rows.reduce((sum, r) => sum + Number(r.quantity_liters || 0), 0);
-    const totalPaise = rows.reduce((sum, r) => sum + Math.round((Number(r.total_amount || 0) + Number.EPSILON) * 100), 0);
-    const avgFat = rows.length > 0 ? rows.reduce((sum, r) => sum + Number(r.fat_percentage || 0), 0) / rows.length : 0;
-    const avgSnf = rows.length > 0 ? rows.reduce((sum, r) => sum + Number(r.snf_percentage || 0), 0) / rows.length : 0;
+    let totalKg = 0;
+    let totalLiters = 0;
+    let unknownUnitCount = 0;
+    let unknownUnitQuantity = 0;
+    let totalPaise = 0;
+    let fatSum = 0;
+    let fatCount = 0;
+    let snfSum = 0;
+    let snfCount = 0;
+
+    const mappedRows = rows.map((r: any) => {
+      const unit = String(r.measurement_unit || 'UNKNOWN').toUpperCase();
+      const wt = Number(r.quantity || 0);
+      if (unit === 'KG') totalKg += wt;
+      else if (unit === 'LITERS') totalLiters += wt;
+      else {
+        unknownUnitCount++;
+        unknownUnitQuantity += wt;
+      }
+      totalPaise += Math.round((Number(r.total_amount || 0) + Number.EPSILON) * 100);
+      if (r.fat_percentage != null) {
+        fatSum += Number(r.fat_percentage);
+        fatCount++;
+      }
+      if (r.snf_percentage != null) {
+        snfSum += Number(r.snf_percentage);
+        snfCount++;
+      }
+      return {
+        id: r.id,
+        date: toDateOnly(r.collection_date),
+        shift: r.shift,
+        centerName: r.center_name || 'Main',
+        farmerCode: r.farmer_code,
+        customerName: r.customer_name,
+        milkCategory: r.milk_category,
+        measurementUnit: unit,
+        quantity: wt,
+        quantityKg: unit === 'KG' ? wt : 0,
+        quantityLiters: unit === 'LITERS' ? wt : 0,
+        fatPercentage: r.fat_percentage != null ? Number(r.fat_percentage) : null,
+        snfPercentage: r.snf_percentage != null ? Number(r.snf_percentage) : null,
+        clrDensity: r.clr_density != null ? Number(r.clr_density) : null,
+        ratePerUnit: Number(r.rate_per_unit || 0),
+        ratePerLiter: Number(r.rate_per_unit || 0),
+        totalAmount: Number(r.total_amount || 0),
+        status: r.status,
+      };
+    });
+
+    const summary = {
+      totalRecords: mappedRows.length,
+      totalKg: Math.round(totalKg * 1000) / 1000,
+      totalLiters: Math.round(totalLiters * 1000) / 1000,
+      unknownUnitCount,
+      unknownUnitQuantity: Math.round(unknownUnitQuantity * 1000) / 1000,
+      mixedUnitsDetected: totalKg > 0 && totalLiters > 0,
+      totalAmount: totalPaise / 100,
+      averageFat: fatCount > 0 ? Math.round((fatSum / fatCount) * 100) / 100 : 0,
+      averageSnf: snfCount > 0 ? Math.round((snfSum / snfCount) * 100) / 100 : 0,
+    };
+
+    if (format !== 'json') {
+      const ctx = await resolveReportContext(
+        req,
+        ['reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all'],
+        ['reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all', 'collections:view_session']
+      );
+      const doc = adaptCollectionsToDocument(ctx, summary, mappedRows);
+      await recordReportAuditEvent(client, {
+        organizationId,
+        centerId: centerScope.effectiveCenterId,
+        userId: req.user?.userId,
+        action: 'REPORT_EXPORTED',
+        entityType: 'REPORT',
+        metadata: { reportType: 'COLLECTIONS_REGISTER', format, locale: ctx.locale, rowCount: mappedRows.length },
+      });
+      await sendCanonicalExportResponse(res, doc, format, `dfarm-collections-${Date.now()}`);
+      return;
+    }
 
     res.json({
       success: true,
       reportType: 'COLLECTIONS_REGISTER',
       generatedAt: new Date().toISOString(),
-      summary: {
-        totalRecords: rows.length,
-        totalQuantityLiters: Math.round(totalQuantity * 100) / 100,
-        totalAmount: totalPaise / 100,
-        averageFat: Math.round(avgFat * 10) / 10,
-        averageSnf: Math.round(avgSnf * 10) / 10,
-      },
-      data: rows.map((r: any) => ({
-        id: r.id,
-        date: r.collection_date,
-        shift: r.shift,
-        farmerCode: r.farmer_code,
-        customerName: r.customer_name,
-        milkCategory: r.milk_category,
-        quantityLiters: Number(r.quantity_liters),
-        fatPercentage: Number(r.fat_percentage),
-        snfPercentage: Number(r.snf_percentage),
-        ratePerLiter: Number(r.rate_per_liter),
-        totalAmount: Number(r.total_amount),
-        status: r.status,
-      })),
+      summary,
+      data: mappedRows,
     });
   } catch (err) {
     next(err);
   }
 });
 
-// 1c. Date-wise Milk Collection Trends (for Dashboard & Analytics Charts)
-router.get('/collection-trends', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'collections:view_all', 'billing:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 1c. Date-wise Milk Collection Trends (Strict SQL Center Scope + KG/LITERS Separation)
+router.get('/collection-trends', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'collections:view_all', 'collections:view_session', 'billing:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'collections:view_all',
+      'collections:view_session',
+      'billing:read',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
     const days = Math.min(90, Math.max(1, Number(req.query['days'] || 14) || 14));
     const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate'].trim())
@@ -205,24 +360,26 @@ router.get('/collection-trends', authenticate, authorizePermission('reports:dair
     const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate'].trim())
       ? req.query['toDate'].trim()
       : new Date().toISOString().slice(0, 10);
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
-      ? req.query['centerId'].trim()
-      : null;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId, fromDate, toDate];
     let centerFilter = '';
-    if (centerId) {
-      params.push(centerId);
+    if (!centerScope.isOrganizationWide) {
+      centerFilter = `AND ${buildSqlInClause('mc.center_id::text', centerScope.allowedCenterIds, params)}`;
+    } else if (centerScope.effectiveCenterId) {
+      params.push(centerScope.effectiveCenterId);
       centerFilter = `AND mc.center_id = $${params.length}`;
     }
 
     const result = await client.query(
       `SELECT
          mc.business_date AS trend_date,
-         COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' THEN mc.net_weight ELSE 0 END), 0) AS cow_liters,
-         COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_liters,
-         COALESCE(SUM(mc.net_weight), 0) AS total_liters,
+         COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' AND UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS cow_liters,
+         COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' AND UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_liters,
+         COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS total_liters,
+         COALESCE(SUM(CASE WHEN mc.milk_category = 'COW' AND UPPER(mc.measurement_unit) = 'KG' THEN mc.net_weight ELSE 0 END), 0) AS cow_kg,
+         COALESCE(SUM(CASE WHEN mc.milk_category = 'BUFFALO' AND UPPER(mc.measurement_unit) = 'KG' THEN mc.net_weight ELSE 0 END), 0) AS buffalo_kg,
+         COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'KG' THEN mc.net_weight ELSE 0 END), 0) AS total_kg,
+         COUNT(CASE WHEN UPPER(COALESCE(mc.measurement_unit, '')) NOT IN ('KG', 'LITERS') THEN 1 END)::int AS unknown_unit_count,
          COALESCE(SUM(mc.total_amount), 0) AS total_amount,
          COUNT(*)::int AS collection_count
        FROM milk_collections mc
@@ -241,6 +398,10 @@ router.get('/collection-trends', authenticate, authorizePermission('reports:dair
       cowLiters: round2(Number(r.cow_liters || 0)),
       buffaloLiters: round2(Number(r.buffalo_liters || 0)),
       totalLiters: round2(Number(r.total_liters || 0)),
+      cowKg: round2(Number(r.cow_kg || 0)),
+      buffaloKg: round2(Number(r.buffalo_kg || 0)),
+      totalKg: round2(Number(r.total_kg || 0)),
+      unknownUnitCount: Number(r.unknown_unit_count || 0),
       totalAmount: round2(Number(r.total_amount || 0)),
       collectionCount: Number(r.collection_count || 0),
     }));
@@ -257,16 +418,24 @@ router.get('/collection-trends', authenticate, authorizePermission('reports:dair
   }
 });
 
-// 1b. Customer Participation Breakdown Report (Delivered vs Not Delivered)
-router.get('/participation', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'collections:view_all', 'billing:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 1b. Customer Participation Breakdown Report (Strict SQL Center Scope)
+router.get('/participation', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'collections:view_all', 'collections:view_session', 'billing:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'collections:view_all',
+      'collections:view_session',
+      'billing:read',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const summary = await customerParticipationService.getSummary(client, {
       organizationId,
-      centerId: (req.query['centerId'] as string) || null,
+      centerId: !centerScope.isOrganizationWide
+        ? (centerScope.effectiveCenterId || centerScope.allowedCenterIds[0] || null)
+        : (centerScope.effectiveCenterId || null),
       businessDate: (req.query['businessDate'] as string) || (req.query['date'] as string) || undefined,
       fromDate: (req.query['fromDate'] as string) || undefined,
       toDate: (req.query['toDate'] as string) || undefined,
@@ -280,17 +449,33 @@ router.get('/participation', authenticate, authorizePermission('reports:dairy_re
   }
 });
 
-// 2. Feed Stock, Sales, COGS & Profit Report
+// 2. Feed Stock, Sales, COGS & Profit Report (Strict SQL Center Scope + CSV/XLSX/PDF Export)
 router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'feed:read', 'feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'feed:read',
+      'feed:manage',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
     const fromDate = ((req.query['fromDate'] as string) || '').trim().slice(0, 10) || null;
     const toDate = ((req.query['toDate'] as string) || '').trim().slice(0, 10) || null;
-    const centerId = ((req.query['centerId'] as string) || '').trim() || null;
+    const format = resolveExportFormat(req.query['format']);
+    const scopedSingleCenterId = centerScope.effectiveCenterId
+      || (!centerScope.isOrganizationWide ? centerScope.allowedCenterIds[0] || null : null);
 
-    const client = await getStrictPaymentTenantDb(organizationId);
+    const prodParams: any[] = [organizationId];
+    let invJoinFilter = '';
+    if (!centerScope.isOrganizationWide) {
+      invJoinFilter = `AND ${buildSqlInClause('cpi.center_id::text', centerScope.allowedCenterIds, prodParams)}`;
+    } else if (centerScope.effectiveCenterId) {
+      prodParams.push(centerScope.effectiveCenterId);
+      invJoinFilter = `AND cpi.center_id = $${prodParams.length}`;
+    }
+
     const prodRes = await client.query(
       `SELECT fp.id, fp.code, fp.name, fp.selling_price, fp.default_purchase_price,
               fp.weighted_avg_cost, COALESCE(fp.cost_basis_known, TRUE) AS cost_basis_known,
@@ -298,24 +483,26 @@ router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'rep
        FROM feed_products fp
        LEFT JOIN center_product_inventory cpi
          ON cpi.product_id = fp.id
-        AND ($2::uuid IS NULL OR cpi.center_id = $2)
+        ${invJoinFilter}
        WHERE fp.organization_id = $1
        GROUP BY fp.id, fp.code, fp.name, fp.selling_price, fp.default_purchase_price, fp.weighted_avg_cost, fp.cost_basis_known;`,
-      [organizationId, centerId]
+      prodParams
     );
     const products = prodRes.rows;
 
     const salesParams: any[] = [organizationId];
     const salesFilters: string[] = [];
-    if (centerId) {
-      salesParams.push(centerId);
+    if (!centerScope.isOrganizationWide) {
+      salesFilters.push(buildSqlInClause('fs.center_id::text', centerScope.allowedCenterIds, salesParams));
+    } else if (centerScope.effectiveCenterId) {
+      salesParams.push(centerScope.effectiveCenterId);
       salesFilters.push(`fs.center_id = $${salesParams.length}`);
     }
-    if (fromDate) {
+    if (fromDate && ISO_DATE_RE.test(fromDate)) {
       salesParams.push(fromDate);
       salesFilters.push(`fs.created_at::date >= $${salesParams.length}::date`);
     }
-    if (toDate) {
+    if (toDate && ISO_DATE_RE.test(toDate)) {
       salesParams.push(toDate);
       salesFilters.push(`fs.created_at::date <= $${salesParams.length}::date`);
     }
@@ -337,38 +524,55 @@ router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'rep
        LEFT JOIN feed_products fp ON fp.id = fsi.product_id
        WHERE fs.organization_id = $1
          ${salesFilters.length > 0 ? `AND ${salesFilters.join(' AND ')}` : ''}
-       ORDER BY fs.created_at DESC LIMIT 200;`,
+       ORDER BY fs.created_at DESC LIMIT ${format === 'json' ? 200 : 2000};`,
       salesParams
     );
     const sales = salesRes.rows;
     const summary = await computeFeedFinancialSummary(client, {
       organizationId,
-      centerId,
-      fromDate,
-      toDate,
+      centerId: scopedSingleCenterId,
+      fromDate: fromDate && ISO_DATE_RE.test(fromDate) ? fromDate : null,
+      toDate: toDate && ISO_DATE_RE.test(toDate) ? toDate : null,
     });
+
+    const mappedInventory = products.map((p) => {
+      const wac = Number(p.weighted_avg_cost || 0) > 0 ? Number(p.weighted_avg_cost) : Number(p.default_purchase_price || 0);
+      const stock = Number(p.current_stock || 0);
+      const costKnown = Boolean(p.cost_basis_known);
+      return {
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        sellingPrice: Number(p.selling_price),
+        weightedAvgCost: wac,
+        costBasisKnown: costKnown,
+        currentStock: stock,
+        valuationAtCost: costKnown ? Math.round((stock * wac + Number.EPSILON) * 100) / 100 : null,
+        retailValue: Math.round((stock * Number(p.selling_price) + Number.EPSILON) * 100) / 100,
+      };
+    });
+
+    if (format !== 'json') {
+      const ctx = makeReportContextFromScope(req, organizationId, client, centerScope, fromDate, toDate);
+      const doc = adaptFeedToDocument(ctx, summary, mappedInventory, sales);
+      await recordReportAuditEvent(client, {
+        organizationId,
+        centerId: centerScope.effectiveCenterId,
+        userId: req.user?.userId,
+        action: 'REPORT_EXPORTED',
+        entityType: 'REPORT',
+        metadata: { reportType: 'FEED_OPERATIONS', format, locale: ctx.locale, rowCount: sales.length },
+      });
+      await sendCanonicalExportResponse(res, doc, format, `dfarm-feed-${Date.now()}`);
+      return;
+    }
 
     res.json({
       success: true,
       reportType: 'FEED_OPERATIONS',
       generatedAt: new Date().toISOString(),
       summary,
-      inventory: products.map((p) => {
-        const wac = Number(p.weighted_avg_cost || 0) > 0 ? Number(p.weighted_avg_cost) : Number(p.default_purchase_price || 0);
-        const stock = Number(p.current_stock || 0);
-        const costKnown = Boolean(p.cost_basis_known);
-        return {
-          id: p.id,
-          code: p.code,
-          name: p.name,
-          sellingPrice: Number(p.selling_price),
-          weightedAvgCost: wac,
-          costBasisKnown: costKnown,
-          currentStock: stock,
-          valuationAtCost: costKnown ? Math.round((stock * wac + Number.EPSILON) * 100) / 100 : null,
-          retailValue: Math.round((stock * Number(p.selling_price) + Number.EPSILON) * 100) / 100,
-        };
-      }),
+      inventory: mappedInventory,
       recentSales: {
         totalSalesCount: sales.length,
         totalSalesAmount: summary.grossSalesRevenue,
@@ -398,13 +602,28 @@ router.get('/feed', authenticate, authorizePermission('reports:dairy_read', 'rep
   }
 });
 
-// 3. Customer Ledger Summary Report
-router.get('/ledger', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 3. Customer Ledger Summary Report (Strict SQL Center Scope)
+router.get('/ledger', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage', 'ledger:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'billing:read',
+      'billing:manage',
+      'ledger:read',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
+    const params: any[] = [organizationId];
+    let centerSql = '';
+    if (!centerScope.isOrganizationWide) {
+      centerSql = `AND ${buildSqlInClause('c.primary_center_id::text', centerScope.allowedCenterIds, params)}`;
+    } else if (centerScope.effectiveCenterId) {
+      params.push(centerScope.effectiveCenterId);
+      centerSql = `AND c.primary_center_id = $${params.length}`;
+    }
+
     const result = await client.query(
       `SELECT 
          la.id,
@@ -417,14 +636,50 @@ router.get('/ledger', authenticate, authorizePermission('reports:dairy_read', 'r
        JOIN customers c ON c.id = la.customer_id
        WHERE la.organization_id = $1
          AND c.organization_id = $1
-       ORDER BY c.farmer_code ASC LIMIT 100;`,
-      [organizationId]
+         AND COALESCE(c.is_deleted, FALSE) = FALSE
+         ${centerSql}
+       ORDER BY c.farmer_code ASC LIMIT 500;`,
+      params
     );
     const accounts = result.rows;
     const totalPayablePaise = accounts.reduce(
       (sum, a) => sum + Math.max(0, Math.round((Number(a.current_balance || 0) + Number.EPSILON) * 100)),
       0
     );
+
+    const mapped = accounts.map((a) => ({
+      accountId: a.id,
+      customerId: a.customer_id,
+      farmerCode: a.farmer_code,
+      customerName: a.full_name,
+      status: a.status,
+      currentBalance: Number(a.current_balance || 0),
+    }));
+
+    const format = resolveExportFormat(req.query['format']);
+    if (format !== 'json') {
+      const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+      const doc = adaptOutstandingToDocument(
+        ctx,
+        {
+          totalDairyPayablesToFarmers: totalPayablePaise / 100,
+          totalFarmerReceivablesFromDebtors: 0,
+          totalActiveAdvances: 0,
+          totalUnpaidBills: 0,
+        },
+        mapped.map((m) => ({
+          farmerCode: m.farmerCode,
+          fullName: m.customerName,
+          phoneNumber: '',
+          centerName: ctx.centerLabel,
+          ledgerBalance: m.currentBalance,
+          activeAdvanceOutstanding: 0,
+          unpaidBillsAmount: 0,
+        }))
+      );
+      await sendCanonicalExportResponse(res, doc, format, `dfarm-ledger-${Date.now()}`);
+      return;
+    }
 
     res.json({
       success: true,
@@ -434,34 +689,37 @@ router.get('/ledger', authenticate, authorizePermission('reports:dairy_read', 'r
         totalAccounts: accounts.length,
         totalPayableDues: totalPayablePaise / 100,
       },
-      data: accounts.map((a) => ({
-        accountId: a.id,
-        customerId: a.customer_id,
-        farmerCode: a.farmer_code,
-        customerName: a.full_name,
-        status: a.status,
-        currentBalance: Number(a.current_balance || 0),
-      })),
+      data: mapped,
     });
   } catch (err) {
     next(err);
   }
 });
 
-// 3b. Operating Expenses Register & Recording
+// 3b. Operating Expenses Register & Recording (Strict SQL Center Scope)
 router.get('/operating-expenses', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'billing:read',
+      'billing:manage',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
     const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate'].trim()) ? req.query['fromDate'].trim() : null;
     const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate'].trim()) ? req.query['toDate'].trim() : null;
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() ? req.query['centerId'].trim() : null;
     const category = typeof req.query['category'] === 'string' && req.query['category'].trim() ? req.query['category'].trim().toUpperCase() : null;
 
-    const client = await getStrictPaymentTenantDb(organizationId);
     const params: any[] = [organizationId];
     const filters: string[] = [`status = 'POSTED'`];
+    if (!centerScope.isOrganizationWide) {
+      filters.push(buildSqlInClause('center_id::text', centerScope.allowedCenterIds, params));
+    } else if (centerScope.effectiveCenterId) {
+      params.push(centerScope.effectiveCenterId);
+      filters.push(`center_id = $${params.length}`);
+    }
     if (fromDate) {
       params.push(fromDate);
       filters.push(`expense_date >= $${params.length}::date`);
@@ -469,10 +727,6 @@ router.get('/operating-expenses', authenticate, authorizePermission('reports:dai
     if (toDate) {
       params.push(toDate);
       filters.push(`expense_date <= $${params.length}::date`);
-    }
-    if (centerId) {
-      params.push(centerId);
-      filters.push(`center_id = $${params.length}`);
     }
     if (category) {
       params.push(category);
@@ -557,6 +811,18 @@ router.post('/operating-expenses', authenticate, authorizePermission('billing:ma
     }
 
     const client = await getStrictPaymentTenantDb(organizationId);
+    const expScope = await resolveStaffCenterScope(req, {
+      organizationId,
+      requestedCenterId: centerId,
+      allowSuperAdmin: false,
+      db: client,
+      verifyDbAssignments: true,
+      requiredOrgPermissions: ['billing:manage', 'reports:dairy_read', 'settings:manage'],
+      requiredCenterPermissions: ['billing:manage', 'reports:dairy_read', 'settings:manage'],
+    });
+    const effectiveExpenseCenterId = expScope.isOrganizationWide
+      ? (expScope.effectiveCenterId || centerId || null)
+      : (expScope.effectiveCenterId || expScope.allowedCenterIds[0] || null);
     const key = typeof idempotencyKey === 'string' && idempotencyKey.trim()
       ? idempotencyKey.trim().slice(0, 128)
       : `OPEX-${organizationId.slice(0, 8)}-${crypto.randomUUID()}`;
@@ -592,7 +858,7 @@ router.post('/operating-expenses', authenticate, authorizePermission('billing:ma
       RETURNING *;`,
       [
         organizationId,
-        centerId || null,
+        effectiveExpenseCenterId,
         cleanDate,
         cleanCategory,
         cleanDesc,
@@ -623,11 +889,17 @@ router.post('/operating-expenses', authenticate, authorizePermission('billing:ma
   }
 });
 
-// 3c. Complete Dairy Profit & Loss Statement (With Explicit Completeness Flags & Zero Payout Double-Counting)
+// 3c. Complete Dairy Profit & Loss Statement (Strict SQL Center Scope + Zero Payout Double-Counting)
 const profitLossHandler = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
+    const authScope = await authorizeCenterScopedReportRequest(req, res, [
+      'reports:dairy_read',
+      'reports:read',
+      'billing:read',
+      'billing:manage',
+    ]);
+    if (!authScope) return;
+    const { organizationId, client, centerScope } = authScope;
 
     const fromDate = typeof req.query['fromDate'] === 'string' && ISO_DATE_RE.test(req.query['fromDate'].trim())
       ? req.query['fromDate'].trim()
@@ -635,12 +907,32 @@ const profitLossHandler = async (req: Request, res: Response, next: NextFunction
     const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate'].trim())
       ? req.query['toDate'].trim()
       : null;
-    const centerId = typeof req.query['centerId'] === 'string' && req.query['centerId'].trim()
-      ? req.query['centerId'].trim()
-      : null;
+    const centerId = centerScope.effectiveCenterId
+      || (!centerScope.isOrganizationWide ? centerScope.allowedCenterIds[0] || null : null);
 
-    const client = await getStrictPaymentTenantDb(organizationId);
-    const pnl = await buildDairyProfitLossReport(client, { organizationId, centerId, fromDate, toDate });
+    const pnl = await buildDairyProfitLossReport(client, {
+      organizationId,
+      centerId,
+      allowedCenterIds: !centerScope.isOrganizationWide ? centerScope.allowedCenterIds : undefined,
+      fromDate,
+      toDate,
+    });
+    const format = resolveExportFormat(req.query['format']);
+    if (format !== 'json') {
+      const ctx = makeReportContextFromScope(req, organizationId, client, centerScope, fromDate, toDate);
+      const doc = adaptProfitLossToDocument(ctx, pnl);
+      await recordReportAuditEvent(client, {
+        organizationId,
+        centerId: centerScope.effectiveCenterId,
+        userId: req.user?.userId,
+        action: 'REPORT_EXPORTED',
+        entityType: 'REPORT',
+        metadata: { reportType: 'DAIRY_PROFIT_LOSS', format, locale: ctx.locale },
+      });
+      await sendCanonicalExportResponse(res, doc, format, `dfarm-profit-loss-${Date.now()}`);
+      return;
+    }
+
     res.json({
       success: true,
       reportType: 'DAIRY_PROFIT_LOSS',
@@ -655,38 +947,46 @@ const profitLossHandler = async (req: Request, res: Response, next: NextFunction
 router.get('/profit-loss', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), profitLossHandler);
 router.get('/pnl', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage'), profitLossHandler);
 
-// 4. Bounded Data Export in CSV or JSON Format (With PII Masking & Zero Raw Biometrics)
-router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+// 4. Unified Center-Scoped Multi-Format Export (JSON / CSV / XLSX / PDF in EN / MR / KN)
+router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage', 'advances:read', 'bonus:read', 'sales:read', 'feed:read', 'audit:read', 'devices:read', 'rate_charts:read', 'customers:read'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const organizationId = resolveAuthorizedOrgId(req, res);
-    if (!organizationId) return;
-
     const type = ((req.query['type'] as string) || 'collections').trim().toLowerCase();
-    const format = ((req.query['format'] as string) || 'json').trim().toLowerCase();
+    const format = resolveExportFormat(req.query['format']);
     const fromDate = typeof (req.query['fromDate'] || req.query['startDate']) === 'string'
       ? String(req.query['fromDate'] || req.query['startDate']).trim().slice(0, 10)
       : '';
     const toDate = typeof (req.query['toDate'] || req.query['endDate']) === 'string'
       ? String(req.query['toDate'] || req.query['endDate']).trim().slice(0, 10)
       : '';
-    const shift = typeof req.query['shift'] === 'string' && req.query['shift'].trim()
-      ? req.query['shift'].trim().toUpperCase()
-      : null;
-    const milkCategory = typeof (req.query['milkCategory'] || req.query['category']) === 'string'
-      ? String(req.query['milkCategory'] || req.query['category']).trim().toUpperCase()
-      : null;
-
-    const client = await getStrictPaymentTenantDb(organizationId);
+    const cleanFrom = ISO_DATE_RE.test(fromDate) ? fromDate : null;
+    const cleanTo = ISO_DATE_RE.test(toDate) ? toDate : null;
 
     if (type === 'collections') {
+      const authScope = await authorizeCenterScopedReportRequest(req, res, ['reports:dairy_read', 'reports:read', 'billing:manage', 'billing:read', 'collections:view_all', 'collections:view_session']);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+
+      const shift = typeof req.query['shift'] === 'string' && req.query['shift'].trim()
+        ? req.query['shift'].trim().toUpperCase()
+        : null;
+      const milkCategory = typeof (req.query['milkCategory'] || req.query['category']) === 'string'
+        ? String(req.query['milkCategory'] || req.query['category']).trim().toUpperCase()
+        : null;
+
       const params: any[] = [organizationId];
       const filters: string[] = [];
-      if (fromDate && ISO_DATE_RE.test(fromDate)) {
-        params.push(fromDate);
+      if (!centerScope.isOrganizationWide) {
+        filters.push(buildSqlInClause('mc.center_id::text', centerScope.allowedCenterIds, params));
+      } else if (centerScope.effectiveCenterId) {
+        params.push(centerScope.effectiveCenterId);
+        filters.push(`mc.center_id = $${params.length}`);
+      }
+      if (cleanFrom) {
+        params.push(cleanFrom);
         filters.push(`mc.business_date >= $${params.length}::date`);
       }
-      if (toDate && ISO_DATE_RE.test(toDate)) {
-        params.push(toDate);
+      if (cleanTo) {
+        params.push(cleanTo);
         filters.push(`mc.business_date <= $${params.length}::date`);
       }
       if (shift && (shift === 'MORNING' || shift === 'EVENING')) {
@@ -705,12 +1005,14 @@ router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'r
                 c.farmer_code,
                 c.full_name,
                 mc.milk_category,
-                mc.net_weight AS quantity_liters,
+                UPPER(COALESCE(mc.measurement_unit, 'UNKNOWN')) AS measurement_unit,
+                mc.net_weight AS quantity,
                 mc.fat_percentage,
                 mc.snf_percentage,
                 mc.clr_density AS degree_percentage,
                 mc.applied_rate_per_unit AS rate_per_unit,
-                mc.total_amount
+                mc.total_amount,
+                mc.transaction_status AS status
          FROM milk_collections mc
          JOIN customers c ON c.id = mc.customer_id
          JOIN dairy_centers dc ON dc.id = mc.center_id
@@ -718,64 +1020,150 @@ router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'r
            AND c.organization_id = $1
            AND COALESCE(mc.transaction_status, 'COMPLETED') NOT IN ('REVERSED', 'CANCELLED')
            ${extraWhere}
-         ORDER BY mc.business_date DESC, mc.created_at DESC LIMIT 2000;`,
+         ORDER BY mc.business_date DESC, mc.created_at DESC LIMIT 3000;`,
         params
       );
       const rows = result.rows;
+      let totalKg = 0;
+      let totalLiters = 0;
+      let unknownUnitCount = 0;
+      let totalAmt = 0;
+      let fatSum = 0;
+      let fatCnt = 0;
+      let snfSum = 0;
+      let snfCnt = 0;
 
-      if (format === 'csv') {
-        const header = 'Date,Shift,FarmerCode,FarmerName,MilkCategory,QuantityLiters,Fat,SNF,Degree,RatePerUnit,TotalAmount\n';
-        const csvRows = rows.map((r) => [
-          escapeCsvCell(toDateOnly(r.collection_date)),
-          escapeCsvCell(r.shift),
-          escapeCsvCell(r.farmer_code),
-          escapeCsvCell(r.full_name),
-          escapeCsvCell(r.milk_category),
-          Number(r.quantity_liters ?? 0).toFixed(2),
-          r.fat_percentage != null ? Number(r.fat_percentage).toFixed(2) : '',
-          r.snf_percentage != null ? Number(r.snf_percentage).toFixed(2) : '',
-          r.degree_percentage != null ? Number(r.degree_percentage).toFixed(2) : '',
-          Number(r.rate_per_unit ?? 0).toFixed(2),
-          Number(r.total_amount ?? 0).toFixed(2),
-        ].join(',')).join('\n');
+      const mapped = rows.map((r: any) => {
+        const unit = String(r.measurement_unit || 'UNKNOWN');
+        const wt = Number(r.quantity ?? 0);
+        if (unit === 'KG') totalKg += wt;
+        else if (unit === 'LITERS') totalLiters += wt;
+        else unknownUnitCount++;
+        totalAmt += Number(r.total_amount ?? 0);
+        if (r.fat_percentage != null) { fatSum += Number(r.fat_percentage); fatCnt++; }
+        if (r.snf_percentage != null) { snfSum += Number(r.snf_percentage); snfCnt++; }
+        return {
+          date: toDateOnly(r.collection_date),
+          shift: r.shift,
+          farmerCode: r.farmer_code,
+          customerName: r.full_name,
+          milkCategory: r.milk_category,
+          measurementUnit: unit,
+          quantity: wt,
+          fatPercentage: r.fat_percentage != null ? Number(r.fat_percentage) : null,
+          snfPercentage: r.snf_percentage != null ? Number(r.snf_percentage) : null,
+          clrDensity: r.degree_percentage != null ? Number(r.degree_percentage) : null,
+          ratePerUnit: Number(r.rate_per_unit ?? 0),
+          totalAmount: Number(r.total_amount ?? 0),
+          status: r.status || 'COMPLETED',
+        };
+      });
 
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-collections-${Date.now()}.csv"`);
-        res.send(header + csvRows);
+      if (format === 'xlsx' || format === 'pdf' || format === 'csv') {
+        const ctx = await resolveReportContext(
+          req,
+          ['reports:dairy_read', 'reports:read', 'billing:manage', 'billing:read', 'collections:view_all'],
+          ['reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all', 'collections:view_session']
+        );
+        const doc = adaptCollectionsToDocument(
+          ctx,
+          {
+            totalRecords: mapped.length,
+            totalKg: round2(totalKg),
+            totalLiters: round2(totalLiters),
+            unknownUnitCount,
+            totalAmount: round2(totalAmt),
+            averageFat: fatCnt > 0 ? round2(fatSum / fatCnt) : 0,
+            averageSnf: snfCnt > 0 ? round2(snfSum / snfCnt) : 0,
+          },
+          mapped
+        );
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'collections', format, locale: ctx.locale, rowCount: mapped.length },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-collections-${Date.now()}`);
         return;
       }
 
-      res.json({ success: true, count: rows.length, data: rows });
+      res.json({ success: true, count: mapped.length, data: mapped });
       return;
     }
 
     if (type === 'profit-loss' || type === 'pnl') {
+      const authScope = await authorizeCenterScopedReportRequest(req, res, ['reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage']);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+      const centerId = centerScope.effectiveCenterId
+        || (!centerScope.isOrganizationWide ? centerScope.allowedCenterIds[0] || null : null);
+
       const pnl = await buildDairyProfitLossReport(client, {
         organizationId,
-        centerId: typeof req.query['centerId'] === 'string' && req.query['centerId'].trim() ? req.query['centerId'].trim() : null,
-        fromDate: fromDate && ISO_DATE_RE.test(fromDate) ? fromDate : null,
-        toDate: toDate && ISO_DATE_RE.test(toDate) ? toDate : null,
+        centerId,
+        allowedCenterIds: !centerScope.isOrganizationWide ? centerScope.allowedCenterIds : undefined,
+        fromDate: cleanFrom,
+        toDate: cleanTo,
       });
-      if (format === 'csv') {
-        const lines = [
-          'Section,Metric,Amount,Notes',
-          `${escapeCsvCell('Revenue')},${escapeCsvCell('Dairy Milk Sales Revenue')},${pnl.revenue.milkSalesRevenue.toFixed(2)},${escapeCsvCell(`${pnl.revenue.milkSalesLiters.toFixed(2)} L`)}`,
-          `${escapeCsvCell('Revenue')},${escapeCsvCell('Feed Net Sales Revenue')},${pnl.revenue.feedNetSalesRevenue.toFixed(2)},${escapeCsvCell(`Gross ${pnl.revenue.feedGrossSalesRevenue.toFixed(2)} - Returns ${pnl.revenue.feedReturnsAmount.toFixed(2)}`)}`,
-          `${escapeCsvCell('Revenue')},${escapeCsvCell('Total Operating Revenue')},${pnl.revenue.totalOperatingRevenue.toFixed(2)},""`,
-          `${escapeCsvCell('Direct Cost')},${escapeCsvCell('Milk Procurement Cost')},${pnl.directCosts.milkProcurementCost.toFixed(2)},${escapeCsvCell(`${pnl.directCosts.milkProcurementLiters.toFixed(2)} L`)}`,
-          `${escapeCsvCell('Direct Cost')},${escapeCsvCell('Feed COGS (WAC)')},${pnl.directCosts.feedCogs.toFixed(2)},${escapeCsvCell(pnl.directCosts.feedCostBasisComplete ? 'WAC Complete' : 'WAC Incomplete')}`,
-          `${escapeCsvCell('Direct Cost')},${escapeCsvCell('Total Direct Costs')},${pnl.directCosts.totalDirectCosts.toFixed(2)},""`,
-          `${escapeCsvCell('Gross Margin')},${escapeCsvCell('Gross Profit')},${pnl.grossProfit.toFixed(2)},""`,
-          `${escapeCsvCell('Operating Expenses')},${escapeCsvCell('Total Operating Expenses')},${pnl.operatingExpenses.totalOperatingExpenses.toFixed(2)},${escapeCsvCell(`${pnl.operatingExpenses.expenseCount} posted entries`)}`,
-          `${escapeCsvCell('Net Result')},${escapeCsvCell('Net Operating Profit / Loss')},${pnl.netProfitLoss.toFixed(2)},${escapeCsvCell(`Completeness: ${pnl.completenessStatus}`)}`,
-          `${escapeCsvCell('Settlements (Balance Sheet)')},${escapeCsvCell('Farmer Payouts Settled')},${pnl.settlements.farmerPayoutsSettled.toFixed(2)},${escapeCsvCell('Excluded from P&L expenses to prevent double-counting')}`,
-        ].join('\n');
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-profit-loss-${Date.now()}.csv"`);
-        res.send(lines + '\n');
+
+      if (format === 'xlsx' || format === 'pdf' || format === 'csv') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope, cleanFrom, cleanTo);
+        const doc = adaptProfitLossToDocument(ctx, pnl);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'profit-loss', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-profit-loss-${Date.now()}`);
         return;
       }
       res.json({ success: true, data: pnl });
+      return;
+    }
+
+    // Unified export dispatch for Phase 8 report types
+    const ctx = await resolveReportContext(
+      req,
+      ['reports:dairy_read', 'reports:read', 'billing:read', 'billing:manage', 'collections:view_all', 'advances:read', 'bonus:read', 'sales:read', 'feed:read', 'audit:read', 'devices:read', 'rate_charts:read', 'customers:read'],
+      ['reports:dairy_read', 'reports:read', 'billing:read', 'collections:view_all', 'collections:view_session', 'advances:read', 'sales:read', 'feed:read', 'audit:read', 'devices:read', 'rate_charts:read', 'customers:read'],
+      { requireOrganizationWide: type === 'cash-bank-book' }
+    );
+
+    let canonicalRes: { document: any; data?: any; summary?: any } | null = null;
+    if (type === 'shift-summary') canonicalRes = await buildShiftSummaryReport(ctx, (req.query['shift'] as string) || undefined);
+    else if (type === 'period-collection') {
+      const g = String(req.query['granularity'] || 'daily').toLowerCase();
+      const granularity = g === 'monthly' || g === 'yearly' ? g : 'daily';
+      canonicalRes = await buildPeriodCollectionReport(ctx, granularity);
+    }
+    else if (type === 'center-performance') canonicalRes = await buildCenterPerformanceReport(ctx);
+    else if (type === 'farmer-collection') canonicalRes = await buildFarmerCollectionReport(ctx);
+    else if (type === 'billing-obligations') canonicalRes = await buildBillingObligationsReport(ctx);
+    else if (type === 'pending-approvals') canonicalRes = await buildPendingApprovalsReport(ctx);
+    else if (type === 'rate-charts') canonicalRes = await buildRateChartsReport(ctx);
+    else if (type === 'registration-directory') canonicalRes = await buildRegistrationDirectoryReport(ctx);
+    else if (type === 'audit-history') canonicalRes = await buildAuditHistoryReport(ctx);
+
+    if (canonicalRes) {
+      await recordReportAuditEvent(ctx.tenantDb, {
+        organizationId: ctx.organizationId,
+        centerId: ctx.centerScope.effectiveCenterId,
+        userId: req.user?.userId,
+        action: 'REPORT_EXPORTED',
+        entityType: 'REPORT',
+        metadata: { reportType: type, format, locale: ctx.locale },
+      });
+      if (format === 'json') {
+        res.json({ success: true, ...canonicalRes });
+      } else {
+        await sendCanonicalExportResponse(res, canonicalRes.document, format, `dfarm-${type}-${Date.now()}`);
+      }
       return;
     }
 
@@ -785,80 +1173,42 @@ router.get('/export', authenticate, authorizePermission('reports:dairy_read', 'r
   }
 });
 
-async function streamSimpleReportPdf(
-  res: Response,
-  title: string,
-  subtitle: string,
-  lines: string[]
-): Promise<void> {
-  const doc = new PDFDocument({ size: 'A4', margin: 36 });
-  const chunks: Buffer[] = [];
-  doc.on('data', (c: Buffer) => chunks.push(c));
-  await new Promise<void>((resolve, reject) => {
-    doc.on('end', () => resolve());
-    doc.on('error', (err: Error) => reject(err));
-    doc.rect(36, 36, 523, 52).fill('#0f766e');
-    doc.fillColor('#ffffff').fontSize(14).font('Helvetica-Bold').text(title, 48, 46);
-    doc.fontSize(9).font('Helvetica').text(subtitle, 48, 66);
-    let y = 104;
-    doc.fillColor('#1e293b').fontSize(9).font('Helvetica');
-    for (const line of lines) {
-      if (y > 760) {
-        doc.addPage();
-        y = 48;
-      }
-      doc.text(line, 36, y, { width: 523 });
-      y += 15;
-    }
-    doc.end();
-  });
-  const pdfBuf = Buffer.concat(chunks);
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="dfarm-report-${Date.now()}.pdf"`);
-  res.send(pdfBuf);
-}
-
 router.get(
   '/advances',
   authenticate,
   authorizePermission('reports:dairy_read', 'advances:read', 'billing:read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
-      const centerId = (req.query['centerId'] as string) || null;
-      const report = await advanceService.getOutstandingReport(organizationId, centerId);
-      const format = String(req.query['format'] || 'json').toLowerCase();
-      if (format === 'csv') {
-        const header = 'AdvanceNumber,AdvanceDate,FarmerCode,FarmerName,Center,Principal,Recovered,Outstanding,Status\n';
-        const rows = report.activeAdvances.map((a) =>
-          [
-            escapeCsvCell(a.advanceNumber),
-            escapeCsvCell(a.advanceDate),
-            escapeCsvCell(a.farmerCode || ''),
-            escapeCsvCell(a.customerName || ''),
-            escapeCsvCell(a.centerName || ''),
-            a.principalAmount.toFixed(2),
-            a.totalRecoveredAmount.toFixed(2),
-            a.outstandingAmount.toFixed(2),
-            escapeCsvCell(a.status),
-          ].join(',')
-        ).join('\n');
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-advances-${Date.now()}.csv"`);
-        res.send(header + rows + '\n');
-        return;
-      }
-      if (format === 'pdf') {
-        await streamSimpleReportPdf(
-          res,
-          'FARMER ADVANCES & RECOVERY REPORT',
-          `Total Active Outstanding: INR ${report.summary.totalActiveOutstanding.toFixed(2)} | Total Recovered: INR ${report.summary.totalRecovered.toFixed(2)}`,
-          report.activeAdvances.map(
-            (a) =>
-              `${a.advanceDate} | ${a.advanceNumber} | ${a.customerName || ''} (${a.farmerCode || '-'}) | Principal INR ${a.principalAmount.toFixed(2)} | Recovered INR ${a.totalRecoveredAmount.toFixed(2)} | Outstanding INR ${a.outstandingAmount.toFixed(2)} [${a.status}]`
-          )
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'advances:read',
+        'billing:read',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
+      const scopedCenterId = centerScope.effectiveCenterId
+        || (!centerScope.isOrganizationWide && centerScope.allowedCenterIds.length === 1 ? centerScope.allowedCenterIds[0] : null);
+      const report = await advanceService.getOutstandingReport(organizationId, scopedCenterId);
+      if (!centerScope.isOrganizationWide && centerScope.allowedCenterIds.length > 0) {
+        const allowedSet = new Set(centerScope.allowedCenterIds);
+        report.activeAdvances = (report.activeAdvances || []).filter(
+          (a: any) => !a.centerId || allowedSet.has(String(a.centerId))
         );
+      }
+
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+        const doc = adaptAdvancesToDocument(ctx, report);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'ADVANCES_REGISTER', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-advances-${Date.now()}`);
         return;
       }
       res.json({ success: true, data: report });
@@ -874,39 +1224,35 @@ router.get(
   authorizePermission('reports:dairy_read', 'bonus:read', 'billing:read'),
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const organizationId = resolveAuthorizedOrgId(req, res);
-      if (!organizationId) return;
+      const authScope = await authorizeCenterScopedReportRequest(req, res, [
+        'reports:dairy_read',
+        'bonus:read',
+        'billing:read',
+      ]);
+      if (!authScope) return;
+      const { organizationId, client, centerScope } = authScope;
       const financialYear = req.query['financialYear'] as string | undefined;
       const periodId = req.query['periodId'] as string | undefined;
-      const centerId = req.query['centerId'] as string | undefined;
+      const centerId = centerScope.effectiveCenterId
+        || (!centerScope.isOrganizationWide ? centerScope.allowedCenterIds[0] : undefined);
       const report = await annualBonusService.getBonusAnalyticsReport(organizationId, {
         financialYear,
         periodId,
         centerId,
       });
-      const format = String(req.query['format'] || 'json').toLowerCase();
-      if (format === 'csv') {
-        const header = 'SchemeCode,Name,FY,PeriodType,StartDate,EndDate,Model,Status,EligibleFarmers,EstimatedPayout,PostedAmount,PostedCount,FailedCount\n';
-        const rows = report.schemes.map((s) =>
-          [
-            escapeCsvCell(s.schemeCode),
-            escapeCsvCell(s.name),
-            escapeCsvCell(s.financialYear),
-            escapeCsvCell(s.periodType),
-            escapeCsvCell(s.startDate),
-            escapeCsvCell(s.endDate),
-            escapeCsvCell(s.calculationModel),
-            escapeCsvCell(s.status),
-            s.eligibleFarmersCount,
-            s.totalEstimatedPayout.toFixed(2),
-            s.totalPostedAmount.toFixed(2),
-            s.postedAllocationsCount,
-            s.failedAllocationsCount,
-          ].join(',')
-        ).join('\n');
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-bonus-${Date.now()}.csv"`);
-        res.send(header + rows + '\n');
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+        const doc = adaptBonusToDocument(ctx, report);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'ANNUAL_BONUS', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-bonus-${Date.now()}`);
         return;
       }
       res.json({
@@ -989,56 +1335,41 @@ router.get(
       const bulkNetReceivable = round2(bulkDispatches.filter((d) => ['PARTIALLY_ACCEPTED', 'ACCEPTED', 'SETTLED'].includes(d.status)).reduce((acc, d) => acc + d.netReceivableAmount, 0));
       const bulkSettled = round2(bulkDispatches.reduce((acc, d) => acc + d.settledAmount, 0));
 
-      const format = String(req.query['format'] || 'json').toLowerCase();
-      if (format === 'csv') {
-        const header = 'Channel,Code,Date,Counterparty,Category,Liters,NetValue,Status\n';
-        const rLines = filteredRetail.map((s) =>
-          [
-            escapeCsvCell(`RETAIL_${s.paymentMode}`),
-            escapeCsvCell(s.saleCode),
-            escapeCsvCell(s.businessDate),
-            escapeCsvCell(s.buyerName),
-            escapeCsvCell(s.milkCategory),
-            (s.quantityLiters - s.returnedQuantityLiters).toFixed(2),
-            s.netAmount.toFixed(2),
-            escapeCsvCell(s.status),
-          ].join(',')
-        );
-        const bLines = bulkDispatches.map((d) =>
-          [
-            escapeCsvCell('BULK_DISPATCH'),
-            escapeCsvCell(d.challanNumber),
-            escapeCsvCell(d.dispatchDate),
-            escapeCsvCell(d.buyerName || ''),
-            escapeCsvCell(d.milkCategory),
-            Number(d.acceptedQuantityLiters ?? d.dispatchedQuantityLiters).toFixed(2),
-            d.netReceivableAmount.toFixed(2),
-            escapeCsvCell(d.status),
-          ].join(',')
-        );
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-milk-sales-${Date.now()}.csv"`);
-        res.send(header + [...rLines, ...bLines].join('\n') + '\n');
+      const milkSalesSummary = {
+        rfidDebitCount: Number(rfidRes.rows[0]?.cnt || 0),
+        rfidDebitLiters: round2(Number(rfidRes.rows[0]?.liters || 0)),
+        rfidDebitRevenue: round2(Number(rfidRes.rows[0]?.revenue || 0)),
+        retailCount: filteredRetail.length,
+        retailLiters,
+        retailNetRevenue,
+        bulkDispatchCount: bulkDispatches.length,
+        bulkDispatchedLiters,
+        bulkAcceptedLiters,
+        bulkNetReceivable,
+        bulkSettled,
+        bulkOutstanding: round2(Math.max(0, bulkNetReceivable - bulkSettled)),
+      };
+
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope, fromDate || null, toDate || null);
+        const doc = adaptMilkSalesToDocument(ctx, milkSalesSummary, filteredRetail, bulkDispatches);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'MILK_SALES_AND_DISPATCH', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-milk-sales-${Date.now()}`);
         return;
       }
 
       res.json({
         success: true,
         data: {
-          summary: {
-            rfidDebitCount: Number(rfidRes.rows[0]?.cnt || 0),
-            rfidDebitLiters: round2(Number(rfidRes.rows[0]?.liters || 0)),
-            rfidDebitRevenue: round2(Number(rfidRes.rows[0]?.revenue || 0)),
-            retailCount: filteredRetail.length,
-            retailLiters,
-            retailNetRevenue,
-            bulkDispatchCount: bulkDispatches.length,
-            bulkDispatchedLiters,
-            bulkAcceptedLiters,
-            bulkNetReceivable,
-            bulkSettled,
-            bulkOutstanding: round2(Math.max(0, bulkNetReceivable - bulkSettled)),
-          },
+          summary: milkSalesSummary,
           retailSales: filteredRetail,
           bulkDispatches,
         },
@@ -1057,7 +1388,7 @@ router.get(
     try {
       const organizationId = resolveAuthorizedOrgId(req, res);
       if (!organizationId) return;
-      await resolveStaffCenterScope(req, {
+      const cashScope = await resolveStaffCenterScope(req, {
         organizationId,
         requestedCenterId: req.query['centerId'],
         requestedAll:
@@ -1072,15 +1403,23 @@ router.get(
       const toDate = typeof req.query['toDate'] === 'string' && ISO_DATE_RE.test(req.query['toDate']) ? req.query['toDate'] : null;
 
       const entries: any[] = [];
+      const dcParams: any[] = [organizationId];
+      let dcWhere = '';
+      if (fromDate) {
+        dcParams.push(fromDate);
+        dcWhere += ` AND entry_date >= $${dcParams.length}::date`;
+      }
+      if (toDate) {
+        dcParams.push(toDate);
+        dcWhere += ` AND entry_date <= $${dcParams.length}::date`;
+      }
       const dairyCashRes = await client.query(
         `SELECT id, entry_date, entry_type, payment_channel, direction, amount,
                 payment_reference, counterparty_name, description, occurred_at
          FROM dairy_cash_bank_entries
-         WHERE organization_id = $1
-           ${fromDate ? `AND entry_date >= '${fromDate}'::date` : ''}
-           ${toDate ? `AND entry_date <= '${toDate}'::date` : ''}
-         ORDER BY occurred_at DESC LIMIT 300;`,
-        [organizationId]
+         WHERE organization_id = $1 ${dcWhere}
+         ORDER BY occurred_at DESC LIMIT 500;`,
+        dcParams
       );
       for (const r of dairyCashRes.rows) {
         entries.push({
@@ -1098,15 +1437,23 @@ router.get(
         });
       }
 
+      const fcParams: any[] = [organizationId];
+      let fcWhere = '';
+      if (fromDate) {
+        fcParams.push(fromDate);
+        fcWhere += ` AND occurred_at::date >= $${fcParams.length}::date`;
+      }
+      if (toDate) {
+        fcParams.push(toDate);
+        fcWhere += ` AND occurred_at::date <= $${fcParams.length}::date`;
+      }
       const feedCashRes = await client.query(
         `SELECT id, occurred_at::date AS entry_date, entry_type, payment_channel, direction, amount,
                 payment_reference, description, occurred_at
          FROM feed_cash_bank_ledger
-         WHERE organization_id = $1
-           ${fromDate ? `AND occurred_at::date >= '${fromDate}'::date` : ''}
-           ${toDate ? `AND occurred_at::date <= '${toDate}'::date` : ''}
-         ORDER BY occurred_at DESC LIMIT 200;`,
-        [organizationId]
+         WHERE organization_id = $1 ${fcWhere}
+         ORDER BY occurred_at DESC LIMIT 400;`,
+        fcParams
       );
       for (const r of feedCashRes.rows) {
         entries.push({
@@ -1124,14 +1471,22 @@ router.get(
         });
       }
 
+      const expParamsCb: any[] = [organizationId];
+      let expWhereCb = '';
+      if (fromDate) {
+        expParamsCb.push(fromDate);
+        expWhereCb += ` AND expense_date >= $${expParamsCb.length}::date`;
+      }
+      if (toDate) {
+        expParamsCb.push(toDate);
+        expWhereCb += ` AND expense_date <= $${expParamsCb.length}::date`;
+      }
       const expRes = await client.query(
         `SELECT id, expense_date, category, payment_mode, amount, payment_reference, description, created_at
          FROM dairy_operating_expenses
-         WHERE organization_id = $1 AND status = 'POSTED'
-           ${fromDate ? `AND expense_date >= '${fromDate}'::date` : ''}
-           ${toDate ? `AND expense_date <= '${toDate}'::date` : ''}
-         ORDER BY expense_date DESC LIMIT 200;`,
-        [organizationId]
+         WHERE organization_id = $1 AND status = 'POSTED' ${expWhereCb}
+         ORDER BY expense_date DESC LIMIT 400;`,
+        expParamsCb
       );
       for (const r of expRes.rows) {
         entries.push({
@@ -1149,6 +1504,16 @@ router.get(
         });
       }
 
+      const payCbParams: any[] = [organizationId];
+      let payCbWhere = '';
+      if (fromDate) {
+        payCbParams.push(fromDate);
+        payCbWhere += ` AND COALESCE(cp.settled_at, cp.created_at)::date >= $${payCbParams.length}::date`;
+      }
+      if (toDate) {
+        payCbParams.push(toDate);
+        payCbWhere += ` AND COALESCE(cp.settled_at, cp.created_at)::date <= $${payCbParams.length}::date`;
+      }
       const payoutRes = await client.query(
         `SELECT cp.id, COALESCE(cp.settled_at, cp.created_at)::date AS entry_date, cp.payment_method, cp.amount,
                 cp.reference_number, c.full_name, cp.notes, cp.settled_at, cp.created_at
@@ -1156,10 +1521,9 @@ router.get(
          JOIN customers c ON c.id = cp.customer_id
          WHERE cp.organization_id = $1
            AND cp.status IN ('SETTLED', 'DISBURSED', 'PAID')
-           ${fromDate ? `AND COALESCE(cp.settled_at, cp.created_at)::date >= '${fromDate}'::date` : ''}
-           ${toDate ? `AND COALESCE(cp.settled_at, cp.created_at)::date <= '${toDate}'::date` : ''}
-         ORDER BY COALESCE(cp.settled_at, cp.created_at) DESC LIMIT 200;`,
-        [organizationId]
+           ${payCbWhere}
+         ORDER BY COALESCE(cp.settled_at, cp.created_at) DESC LIMIT 400;`,
+        payCbParams
       );
       for (const r of payoutRes.rows) {
         entries.push({
@@ -1194,39 +1558,40 @@ router.get(
         }
       }
 
-      if (String(req.query['format'] || '').toLowerCase() === 'csv') {
-        const header = 'Date,Source,Type,Channel,Direction,Amount,Counterparty,Reference,Description\n';
-        const rows = entries.map((e) =>
-          [
-            escapeCsvCell(e.entryDate),
-            escapeCsvCell(e.source),
-            escapeCsvCell(e.entryType),
-            escapeCsvCell(e.paymentChannel),
-            escapeCsvCell(e.direction),
-            e.amount.toFixed(2),
-            escapeCsvCell(e.counterparty || ''),
-            escapeCsvCell(e.paymentReference || ''),
-            escapeCsvCell(e.description),
-          ].join(',')
-        ).join('\n');
-        res.setHeader('Content-Type', 'text/csv');
-        res.setHeader('Content-Disposition', `attachment; filename="dfarm-cash-bank-book-${Date.now()}.csv"`);
-        res.send(header + rows + '\n');
+      const cbSummary = {
+        totalCashIn,
+        totalCashOut,
+        netCashBalance: round2(totalCashIn - totalCashOut),
+        totalBankIn,
+        totalBankOut,
+        netBankBalance: round2(totalBankIn - totalBankOut),
+        netCombinedCashAndBank: round2(totalCashIn + totalBankIn - totalCashOut - totalBankOut),
+        totalInflow: round2(totalCashIn + totalBankIn),
+        totalOutflow: round2(totalCashOut + totalBankOut),
+        cashBalance: round2(totalCashIn - totalCashOut),
+        bankAndOnlineBalance: round2(totalBankIn - totalBankOut),
+        netBalance: round2(totalCashIn + totalBankIn - totalCashOut - totalBankOut),
+      };
+
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, cashScope, fromDate, toDate);
+        const doc = adaptCashBankToDocument(ctx, cbSummary, entries);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'CASH_BANK_BOOK', format, locale: ctx.locale, rowCount: entries.length },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-cash-bank-book-${Date.now()}`);
         return;
       }
 
       res.json({
         success: true,
         data: {
-          summary: {
-            totalCashIn,
-            totalCashOut,
-            netCashBalance: round2(totalCashIn - totalCashOut),
-            totalBankIn,
-            totalBankOut,
-            netBankBalance: round2(totalBankIn - totalBankOut),
-            netCombinedCashAndBank: round2(totalCashIn + totalBankIn - totalCashOut - totalBankOut),
-          },
+          summary: cbSummary,
           entries,
         },
       });
@@ -1436,17 +1801,35 @@ router.get(
       const totalDairyPayablesToFarmers = round2(items.filter((i) => i.ledgerBalance > 0).reduce((s, i) => s + i.ledgerBalance, 0));
       const totalFarmerReceivablesFromDebtors = round2(items.filter((i) => i.ledgerBalance < 0).reduce((s, i) => s + Math.abs(i.ledgerBalance), 0));
 
+      const outstandingSummary = {
+        farmersCount: items.length,
+        totalDairyPayablesToFarmers,
+        totalFarmerReceivablesFromDebtors,
+        totalActiveAdvances: round2(items.reduce((s, i) => s + i.activeAdvanceOutstanding, 0)),
+        totalUnpaidBills: round2(items.reduce((s, i) => s + i.unpaidBillsAmount, 0)),
+      };
+
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+        const doc = adaptOutstandingToDocument(ctx, outstandingSummary, items);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'FARMER_OUTSTANDING', format, locale: ctx.locale, rowCount: items.length },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-farmer-outstanding-${Date.now()}`);
+        return;
+      }
+
       res.json({
         success: true,
         data: {
-          summary: {
-            farmersCount: items.length,
-            totalDairyPayablesToFarmers,
-            totalFarmerReceivablesFromDebtors,
-            totalActiveAdvances: round2(items.reduce((s, i) => s + i.activeAdvanceOutstanding, 0)),
-            totalUnpaidBills: round2(items.reduce((s, i) => s + i.unpaidBillsAmount, 0)),
-          },
-          farmers: items,
+          summary: outstandingSummary,
+          farmers: items.map((i) => ({ ...i, phoneNumber: maskPhoneNumber(i.phoneNumber) })),
         },
       });
     } catch (err) {
@@ -1502,7 +1885,9 @@ router.get(
       const collRes = await client.query(
         `SELECT COALESCE(u.full_name, mc.device_id, 'Counter Operator') AS staff_name,
                 COUNT(*)::int AS collection_count,
-                COALESCE(SUM(mc.net_weight), 0) AS total_liters
+                COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS total_liters_only,
+                COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'KG' THEN mc.net_weight ELSE 0 END), 0) AS total_kg_only,
+                COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS total_liters
          FROM milk_collections mc
          JOIN dairy_centers dc ON dc.id = mc.center_id
          LEFT JOIN kiosk_shift_sessions kss ON kss.id = mc.kiosk_shift_session_id
@@ -1512,6 +1897,22 @@ router.get(
          GROUP BY COALESCE(u.full_name, mc.device_id, 'Counter Operator');`,
         collParams
       );
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+        const doc = adaptStaffActivityToDocument(ctx, collRes.rows, logsRes.rows);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'STAFF_ACTIVITY', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-staff-activity-${Date.now()}`);
+        return;
+      }
+
       res.json({
         success: true,
         data: {
@@ -1578,6 +1979,22 @@ router.get(
          ORDER BY scr.recorded_at DESC LIMIT 50;`,
         conflictParams
       );
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const ctx = makeReportContextFromScope(req, organizationId, client, centerScope);
+        const doc = adaptDeviceHealthToDocument(ctx, devsRes.rows, conflictsRes.rows);
+        await recordReportAuditEvent(client, {
+          organizationId,
+          centerId: centerScope.effectiveCenterId,
+          userId: req.user?.userId,
+          action: 'REPORT_EXPORTED',
+          entityType: 'REPORT',
+          metadata: { reportType: 'DEVICE_HEALTH', format, locale: ctx.locale },
+        });
+        await sendCanonicalExportResponse(res, doc, format, `dfarm-device-health-${Date.now()}`);
+        return;
+      }
+
       res.json({
         success: true,
         data: {
@@ -1593,19 +2010,271 @@ router.get(
   }
 );
 
+// ============================================================================
+// GATE 8.1 & 8.2 — PHASE 8 COMPREHENSIVE OWNER & STAFF REPORTS
+// ============================================================================
+async function handleCanonicalReportRoute(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  orgPerms: readonly string[],
+  centerPerms: readonly string[],
+  filenamePrefix: string,
+  builder: (ctx: ReportRequestContext) => Promise<{ document: any; [k: string]: any }>
+): Promise<void> {
+  try {
+    const ctx = await resolveReportContext(req, orgPerms, centerPerms);
+    const payload = await builder(ctx);
+    const format = resolveExportFormat(req.query['format']);
+    if (format !== 'json') {
+      await recordReportAuditEvent(ctx.tenantDb, {
+        organizationId: ctx.organizationId,
+        centerId: ctx.centerScope.effectiveCenterId,
+        userId: req.user?.userId,
+        action: 'REPORT_EXPORTED',
+        entityType: 'REPORT',
+        metadata: { reportType: payload.reportType || filenamePrefix, format, locale: ctx.locale },
+      });
+      await sendCanonicalExportResponse(res, payload.document, format, `${filenamePrefix}-${Date.now()}`);
+      return;
+    }
+    const { document: _doc, ...rest } = payload;
+    res.json({ success: true, document: _doc, ...rest });
+  } catch (err) {
+    next(err);
+  }
+}
+
+router.get('/shift-summary', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'collections:view_all', 'collections:view_session', 'billing:read'],
+    ['reports:dairy_read', 'collections:view_all', 'collections:view_session'],
+    'dfarm-shift-summary',
+    (ctx) => buildShiftSummaryReport(ctx, (req.query['shift'] as string) || undefined)
+  )
+);
+
+router.get('/period-collection', authenticate, (req, res, next) => {
+  const g = String(req.query['granularity'] || 'daily').toLowerCase();
+  const granularity = g === 'monthly' || g === 'yearly' ? g : 'daily';
+  return handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'collections:view_all', 'billing:read'],
+    ['reports:dairy_read', 'collections:view_all', 'collections:view_session'],
+    `dfarm-collection-${granularity}`,
+    (ctx) => buildPeriodCollectionReport(ctx, granularity)
+  );
+});
+
+router.get('/center-performance', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'collections:view_all', 'dairy:read_staff'],
+    ['reports:dairy_read', 'collections:view_all'],
+    'dfarm-center-performance',
+    buildCenterPerformanceReport
+  )
+);
+
+router.get('/farmer-collection', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'collections:view_all', 'billing:read'],
+    ['reports:dairy_read', 'collections:view_all', 'collections:view_session'],
+    'dfarm-farmer-collection',
+    buildFarmerCollectionReport
+  )
+);
+
+router.get('/billing-obligations', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'billing:read', 'payments:read'],
+    ['reports:dairy_read', 'billing:read', 'payments:read'],
+    'dfarm-billing-obligations',
+    buildBillingObligationsReport
+  )
+);
+
+router.get('/pending-approvals', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'customers:approve', 'advances:approve', 'rate_charts:approve', 'rate_charts:manage', 'dairy:read_staff'],
+    ['reports:dairy_read', 'customers:approve', 'customers:register', 'advances:approve', 'collections:view_all'],
+    'dfarm-pending-approvals',
+    buildPendingApprovalsReport
+  )
+);
+
+router.get('/rate-charts', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'rate_charts:read', 'VIEW_RATE_CHARTS', 'rates:view', 'collections:view_all'],
+    ['reports:dairy_read', 'rate_charts:read', 'VIEW_RATE_CHARTS', 'rates:view', 'collections:view_session', 'collections:view_all'],
+    'dfarm-rate-charts',
+    buildRateChartsReport
+  )
+);
+
+router.get('/registration-directory', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'customers:read', 'customers:register', 'customers:approve', 'dairy:read_staff'],
+    ['reports:dairy_read', 'customers:read', 'customers:register', 'customers:approve'],
+    'dfarm-registration-directory',
+    buildRegistrationDirectoryReport
+  )
+);
+
+router.get('/audit-history', authenticate, (req, res, next) =>
+  handleCanonicalReportRoute(
+    req,
+    res,
+    next,
+    ['reports:dairy_read', 'audit:read', 'dairy:read_staff'],
+    ['reports:dairy_read', 'audit:read'],
+    'dfarm-audit-history',
+    buildAuditHistoryReport
+  )
+);
+
+// ============================================================================
+// GATE 8.3 — UNIFIED FARMER STATEMENTS & DOCUMENTS (8 AUTHORITATIVE DOC TYPES)
+// ============================================================================
+router.get('/farmer-documents', authenticate, (_req: Request, res: Response): void => {
+  res.json({
+    success: true,
+    documentTypes: FARMER_DOCUMENT_TYPES,
+  });
+});
+
+router.get(
+  '/farmer-documents/:docType',
+  authenticate,
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const docType = parseFarmerDocumentType(req.params['docType']);
+      if (!docType) {
+        res.status(400).json({
+          success: false,
+          error: `Unsupported farmer document type '${req.params['docType']}'. Supported: ${FARMER_DOCUMENT_TYPES.join(', ')}`,
+        });
+        return;
+      }
+
+      const tokenOrgId = req.user?.organizationId;
+      const requestedOrgId =
+        (req.query['organizationId'] as string) ||
+        (req.headers['x-dairy-tenant-id'] as string) ||
+        (req.headers['x-dairy-id'] as string) ||
+        '';
+      if (requestedOrgId && tokenOrgId && requestedOrgId !== tokenOrgId && req.user?.role !== 'SUPER_ADMIN') {
+        res.status(403).json({ success: false, error: 'Cross-dairy farmer document access blocked.' });
+        return;
+      }
+      const organizationId = req.user?.role === 'SUPER_ADMIN'
+        ? (requestedOrgId || tokenOrgId)
+        : tokenOrgId;
+      if (!organizationId) {
+        res.status(400).json({ success: false, error: 'Dairy organization context is required.' });
+        return;
+      }
+
+      const locale = normalizeReportLocale(req.query['locale'] || req.headers['accept-language']);
+      const result = await buildFarmerDocument(req, {
+        organizationId,
+        customerId: typeof req.query['customerId'] === 'string' ? req.query['customerId'] : undefined,
+        docType,
+        fromDate: typeof req.query['fromDate'] === 'string' ? req.query['fromDate'] : undefined,
+        toDate: typeof req.query['toDate'] === 'string' ? req.query['toDate'] : undefined,
+        recordId: typeof req.query['recordId'] === 'string' ? req.query['recordId'] : undefined,
+        locale,
+      });
+
+      const format = resolveExportFormat(req.query['format']);
+      if (format !== 'json') {
+        const tenantDb = await getStrictPaymentTenantDb(organizationId);
+        const isFarmerActor =
+          req.user?.actorType === 'CUSTOMER' || req.user?.role === 'FARMER_CUSTOMER';
+        await recordReportAuditEvent(tenantDb, {
+          organizationId,
+          centerId: result.centerId,
+          userId: isFarmerActor ? null : req.user?.userId || null,
+          action: 'FARMER_DOCUMENT_EXPORTED',
+          entityType: 'FARMER_DOCUMENT',
+          entityId: result.customerId,
+          metadata: {
+            docType,
+            format,
+            locale,
+            actorRole: req.user?.role || 'UNKNOWN',
+            referenceNumber: result.document.referenceNumber,
+          },
+        });
+        await sendCanonicalExportResponse(
+          res,
+          result.document,
+          format,
+          `dfarm-${docType.toLowerCase()}-${result.document.referenceNumber}`,
+          { summary: result.summary }
+        );
+        return;
+      }
+
+      res.json({
+        success: true,
+        docType,
+        summary: result.summary,
+        document: result.document,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 async function buildDairyProfitLossReport(
   client: any,
-  opts: { organizationId: string; centerId?: string | null; fromDate?: string | null; toDate?: string | null }
+  opts: {
+    organizationId: string;
+    centerId?: string | null;
+    allowedCenterIds?: string[];
+    fromDate?: string | null;
+    toDate?: string | null;
+  }
 ) {
-  const { organizationId, centerId = null, fromDate = null, toDate = null } = opts;
+  const { organizationId, centerId = null, allowedCenterIds, fromDate = null, toDate = null } = opts;
 
-  // 1. Milk Procurement Cost (Farmer intake accrued liabilities)
+  const appendScope = (colExpr: string, params: any[], filters: string[]) => {
+    if (allowedCenterIds && allowedCenterIds.length > 0) {
+      filters.push(buildSqlInClause(`${colExpr}::text`, allowedCenterIds, params));
+    } else if (centerId) {
+      params.push(centerId);
+      filters.push(`${colExpr} = $${params.length}`);
+    }
+  };
+
+  // 1. Milk Procurement Cost (Farmer intake accrued liabilities) with KG vs LITERS separation
   const collParams: any[] = [organizationId];
   const collFilters: string[] = [];
-  if (centerId) {
-    collParams.push(centerId);
-    collFilters.push(`mc.center_id = $${collParams.length}`);
-  }
+  appendScope('mc.center_id', collParams, collFilters);
   if (fromDate) {
     collParams.push(fromDate);
     collFilters.push(`mc.business_date >= $${collParams.length}::date`);
@@ -1617,6 +2286,8 @@ async function buildDairyProfitLossReport(
   const milkProcRes = await client.query(
     `SELECT
        COUNT(*)::int AS collection_count,
+       COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'LITERS' THEN mc.net_weight ELSE 0 END), 0) AS total_liters_only,
+       COALESCE(SUM(CASE WHEN UPPER(mc.measurement_unit) = 'KG' THEN mc.net_weight ELSE 0 END), 0) AS total_kg_only,
        COALESCE(SUM(mc.net_weight), 0) AS total_liters,
        COALESCE(SUM(mc.total_amount), 0) AS total_procurement_cost
      FROM milk_collections mc
@@ -1631,10 +2302,7 @@ async function buildDairyProfitLossReport(
   // 2. Dairy Milk Sales Revenue (RFID debit + Retail POS + Bulk Plant/Union Dispatches)
   const mSalesParams: any[] = [organizationId];
   const mSalesFilters: string[] = [];
-  if (centerId) {
-    mSalesParams.push(centerId);
-    mSalesFilters.push(`dms.center_id = $${mSalesParams.length}`);
-  }
+  appendScope('dms.center_id', mSalesParams, mSalesFilters);
   if (fromDate) {
     mSalesParams.push(fromDate);
     mSalesFilters.push(`dms.business_date >= $${mSalesParams.length}::date`);
@@ -1658,10 +2326,7 @@ async function buildDairyProfitLossReport(
 
   const retParams: any[] = [organizationId];
   const retFilters: string[] = [];
-  if (centerId) {
-    retParams.push(centerId);
-    retFilters.push(`rms.center_id = $${retParams.length}`);
-  }
+  appendScope('rms.center_id', retParams, retFilters);
   if (fromDate) {
     retParams.push(fromDate);
     retFilters.push(`rms.business_date >= $${retParams.length}::date`);
@@ -1685,10 +2350,7 @@ async function buildDairyProfitLossReport(
 
   const bulkParams: any[] = [organizationId];
   const bulkFilters: string[] = [];
-  if (centerId) {
-    bulkParams.push(centerId);
-    bulkFilters.push(`bmd.center_id = $${bulkParams.length}`);
-  }
+  appendScope('bmd.center_id', bulkParams, bulkFilters);
   if (fromDate) {
     bulkParams.push(fromDate);
     bulkFilters.push(`bmd.dispatch_date >= $${bulkParams.length}::date`);
@@ -1712,7 +2374,9 @@ async function buildDairyProfitLossReport(
 
   const bonusParams: any[] = [organizationId];
   const bonusFilters: string[] = [];
-  if (centerId) {
+  if (allowedCenterIds && allowedCenterIds.length > 0) {
+    bonusFilters.push(buildSqlInClause('COALESCE(a.center_id, s.center_id)::text', allowedCenterIds, bonusParams));
+  } else if (centerId) {
     bonusParams.push(centerId);
     bonusFilters.push(`COALESCE(a.center_id, s.center_id) = $${bonusParams.length}`);
   }
@@ -1746,10 +2410,7 @@ async function buildDairyProfitLossReport(
   // 4. Operating Expenses
   const expParams: any[] = [organizationId];
   const expFilters: string[] = [`status = 'POSTED'`];
-  if (centerId) {
-    expParams.push(centerId);
-    expFilters.push(`center_id = $${expParams.length}`);
-  }
+  appendScope('center_id', expParams, expFilters);
   if (fromDate) {
     expParams.push(fromDate);
     expFilters.push(`expense_date >= $${expParams.length}::date`);
@@ -1780,6 +2441,7 @@ async function buildDairyProfitLossReport(
   // 5. Farmer Payout Settlements & Payables (Balance Sheet / Cashflow Only)
   const payoutParams: any[] = [organizationId];
   const payoutFilters: string[] = [];
+  appendScope('center_id', payoutParams, payoutFilters);
   if (fromDate) {
     payoutParams.push(fromDate);
     payoutFilters.push(`created_at::date >= $${payoutParams.length}::date`);
@@ -1796,11 +2458,20 @@ async function buildDairyProfitLossReport(
        ${payoutFilters.length > 0 ? `AND ${payoutFilters.join(' AND ')}` : ''};`,
     payoutParams
   );
+  const balParams: any[] = [organizationId];
+  let balCenterSql = '';
+  if (allowedCenterIds && allowedCenterIds.length > 0) {
+    balCenterSql = `AND ${buildSqlInClause('c.primary_center_id::text', allowedCenterIds, balParams)}`;
+  } else if (centerId) {
+    balParams.push(centerId);
+    balCenterSql = `AND c.primary_center_id = $${balParams.length}`;
+  }
   const balRes = await client.query(
-    `SELECT COALESCE(SUM(CASE WHEN current_balance > 0 THEN current_balance ELSE 0 END), 0) AS outstanding_payables
-     FROM customer_ledger_accounts
-     WHERE organization_id = $1;`,
-    [organizationId]
+    `SELECT COALESCE(SUM(CASE WHEN la.current_balance > 0 THEN la.current_balance ELSE 0 END), 0) AS outstanding_payables
+     FROM customer_ledger_accounts la
+     JOIN customers c ON c.id = la.customer_id
+     WHERE la.organization_id = $1 AND c.organization_id = $1 ${balCenterSql};`,
+    balParams
   );
 
   const rfidMilkSalesRevenue = round2(Number(ms.total_revenue || 0));
@@ -1820,7 +2491,9 @@ async function buildDairyProfitLossReport(
   const milkSaleCount = rfidMilkSaleCount + retailMilkSaleCount;
 
   const milkProcurementCost = round2(Number(mp.total_procurement_cost || 0));
-  const milkProcurementLiters = round2(Number(mp.total_liters || 0));
+  const milkProcurementLitersOnly = round2(Number(mp.total_liters_only || 0));
+  const milkProcurementKgOnly = round2(Number(mp.total_kg_only || 0));
+  const milkProcurementLiters = milkProcurementLitersOnly;
   const milkCollectionCount = Number(mp.collection_count || 0);
 
   const totalOperatingRevenue = round2(milkSalesRevenue + bulkDispatchRevenue + feedSummary.netSalesRevenue);
@@ -1861,6 +2534,8 @@ async function buildDairyProfitLossReport(
     directCosts: {
       milkProcurementCost,
       milkProcurementLiters,
+      milkProcurementLitersOnly,
+      milkProcurementKgOnly,
       milkCollectionCount,
       feedCogs: feedSummary.totalCogs,
       annualBonusExpense: bonusExpense,

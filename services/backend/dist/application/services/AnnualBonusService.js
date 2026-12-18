@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import PDFDocument from 'pdfkit';
+import { buildPdfReportBuffer } from './reporting/ReportPdfGenerator.js';
+import { formatReportCurrency, formatReportNumber, normalizeReportLocale, tr, trStatus, } from './reporting/ReportLocalization.js';
 import { BonusAllocationStatus, roundHalfUp, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, } from '../../shared/errors/app-error.js';
@@ -443,9 +444,17 @@ export class AnnualBonusService {
         const params = [organizationId];
         const fySql = financialYear ? (params.push(financialYear), `AND p.financial_year = $${params.length}`) : '';
         const res = await db.query(`SELECT p.*,
-              (SELECT COUNT(*)::int FROM annual_bonus_schemes s WHERE s.period_id = p.id) AS scheme_count,
-              (SELECT COALESCE(SUM(s.total_posted_amount), 0) FROM annual_bonus_schemes s WHERE s.period_id = p.id AND s.status = 'POSTED') AS posted_expense
+              COALESCE(agg.scheme_count, 0) AS scheme_count,
+              COALESCE(agg.posted_expense, 0) AS posted_expense
        FROM annual_bonus_periods p
+       LEFT JOIN (
+         SELECT period_id,
+                COUNT(*)::int AS scheme_count,
+                COALESCE(SUM(CASE WHEN status = 'POSTED' THEN total_posted_amount ELSE 0 END), 0) AS posted_expense
+         FROM annual_bonus_schemes
+         WHERE organization_id = $1
+         GROUP BY period_id
+       ) agg ON agg.period_id = p.id
        WHERE p.organization_id = $1 ${fySql}
        ORDER BY p.start_date DESC, p.created_at DESC;`, params);
         return res.rows.map(mapPeriodRow);
@@ -727,46 +736,61 @@ export class AnnualBonusService {
             formulaBreakdown: breakdown,
         };
     }
-    async generateFarmerBonusStatementPdf(organizationId, allocationId, customerIdOrGlobal) {
+    async generateFarmerBonusStatementPdf(organizationId, allocationId, customerIdOrGlobal, localeRaw) {
         const stmt = await this.getFarmerBonusStatementById(organizationId, allocationId, customerIdOrGlobal);
-        const buffer = await new Promise((resolve, reject) => {
-            const doc = new PDFDocument({ size: 'A4', margin: 48 });
-            const chunks = [];
-            doc.on('data', (chunk) => chunks.push(chunk));
-            doc.on('end', () => resolve(Buffer.concat(chunks)));
-            doc.on('error', reject);
-            doc.fontSize(18).text('DFarm Annual Bonus & Incentive Statement', { align: 'left' });
-            doc.moveDown(0.5);
-            doc.fontSize(10).fillColor('#555555').text(`Generated: ${new Date().toISOString()}`);
-            doc.moveDown(1);
-            doc.fillColor('#111111').fontSize(12).text(`Scheme: ${stmt.schemeName} (${stmt.schemeCode})`);
-            doc.fontSize(11).text(`Financial Year: ${stmt.financialYear} (${stmt.startDate} to ${stmt.endDate})`);
-            doc.text(`Farmer: ${stmt.customerName || stmt.customerId} (${stmt.farmerCode || '-'})`);
-            doc.text(`Center: ${stmt.centerName || '-'}`);
-            doc.text(`Payout Status: ${stmt.payoutStatus} (Scheme: ${stmt.schemeStatus})`);
-            doc.moveDown(1);
-            doc.fontSize(12).text('Collection & Formula Summary');
-            doc.fontSize(10);
-            doc.text(`Total Milk Liters: ${stmt.totalLiters.toFixed(3)} L (Cow: ${stmt.cowLiters.toFixed(3)} L, Buffalo: ${stmt.buffaloLiters.toFixed(3)} L)`);
-            doc.text(`Active Pour Days: ${stmt.activeDays} | Collections: ${stmt.collectionCount}`);
-            doc.text(`Average FAT: ${stmt.avgFat ?? '-'}% | Average SNF: ${stmt.avgSnf ?? '-'}%`);
-            doc.text(`Fixed Component: INR ${stmt.fixedComponent.toFixed(2)}`);
-            doc.text(`Volume Component: INR ${stmt.volumeComponent.toFixed(2)}`);
-            doc.text(`Quality Component: INR ${stmt.qualityComponent.toFixed(2)}`);
-            doc.text(`Value % Component: INR ${stmt.percentageComponent.toFixed(2)}`);
-            doc.text(`Calculated Amount: INR ${stmt.calculatedAmount.toFixed(2)}`);
-            doc.text(`Manual Adjustment: INR ${stmt.adjustedAmount.toFixed(2)}${stmt.overrideReason ? ` (${stmt.overrideReason})` : ''}`);
-            doc.moveDown(0.5);
-            doc.fontSize(13).text(`Final Bonus Amount: INR ${stmt.finalBonusAmount.toFixed(2)}`);
-            doc.moveDown(0.5);
-            doc.fontSize(10).text(stmt.explanationText);
-            if (stmt.snapshotHash) {
-                doc.moveDown(0.5);
-                doc.fontSize(8).fillColor('#666666').text(`Immutable Calculation Snapshot SHA-256: ${stmt.snapshotHash}`);
-            }
-            doc.end();
-        });
+        const locale = normalizeReportLocale(localeRaw);
         const safeCode = (stmt.schemeCode || 'BONUS').replace(/[^A-Za-z0-9_-]/g, '');
+        const buffer = await buildPdfReportBuffer({
+            documentType: 'ANNUAL_BONUS',
+            title: tr(locale, 'doc_ANNUAL_BONUS'),
+            subtitle: `${stmt.schemeName} (${stmt.schemeCode})`,
+            referenceNumber: `${safeCode}-${allocationId.slice(0, 8).toUpperCase()}`,
+            dairyName: 'DFarm Cooperative Dairy',
+            centerLabel: stmt.centerName || tr(locale, 'authorizedCenter'),
+            periodLabel: `${stmt.financialYear} (${stmt.startDate} – ${stmt.endDate})`,
+            generatedAtIso: new Date().toISOString(),
+            locale,
+            orientation: 'portrait',
+            partyInfo: [
+                { label: tr(locale, 'farmerLabel'), value: String(stmt.customerName || stmt.customerId) },
+                { label: tr(locale, 'farmerCodeLabel'), value: String(stmt.farmerCode || '—') },
+                { label: tr(locale, 'authorizedCenter'), value: String(stmt.centerName || '—') },
+                { label: tr(locale, 'colStatus'), value: trStatus(locale, stmt.payoutStatus) },
+            ],
+            kpis: [
+                { label: tr(locale, 'colQuantity'), value: `${formatReportNumber(stmt.totalLiters, locale, 3)}` },
+                { label: tr(locale, 'colFat'), value: stmt.avgFat != null ? `${stmt.avgFat}%` : '—' },
+                { label: tr(locale, 'colSnf'), value: stmt.avgSnf != null ? `${stmt.avgSnf}%` : '—' },
+                { label: tr(locale, 'colAmount'), value: formatReportCurrency(stmt.finalBonusAmount, locale), tone: 'good' },
+            ],
+            sheets: [
+                {
+                    name: 'Bonus Breakdown',
+                    title: tr(locale, 'doc_ANNUAL_BONUS'),
+                    columns: [
+                        { key: 'component', header: tr(locale, 'colType'), type: 'string', widthRatio: 2.0 },
+                        { key: 'basis', header: tr(locale, 'colDescription'), type: 'string', widthRatio: 1.5 },
+                        { key: 'amount', header: tr(locale, 'colAmount'), type: 'currency', widthRatio: 1.2 },
+                    ],
+                    rows: [
+                        { component: 'Fixed Incentive Component', basis: `${stmt.activeDays} days`, amount: stmt.fixedComponent },
+                        { component: 'Volume Bonus Component', basis: `${stmt.totalLiters.toFixed(3)} (Cow ${stmt.cowLiters.toFixed(2)} / Buff ${stmt.buffaloLiters.toFixed(2)})`, amount: stmt.volumeComponent },
+                        { component: 'Quality Incentive Component', basis: `FAT ${stmt.avgFat ?? '—'}% / SNF ${stmt.avgSnf ?? '—'}%`, amount: stmt.qualityComponent },
+                        { component: 'Value % Component', basis: `${stmt.collectionCount} tx`, amount: stmt.percentageComponent },
+                        { component: 'Manual Adjustment', basis: stmt.overrideReason || '—', amount: stmt.adjustedAmount },
+                    ],
+                    totalsRow: {
+                        component: tr(locale, 'totalsRowLabel'),
+                        basis: trStatus(locale, stmt.payoutStatus),
+                        amount: stmt.finalBonusAmount,
+                    },
+                },
+            ],
+            notes: [
+                stmt.explanationText,
+                ...(stmt.snapshotHash ? [`Snapshot Hash: ${stmt.snapshotHash}`] : []),
+            ],
+        });
         return {
             buffer,
             filename: `dfarm-bonus-${safeCode}-${allocationId.slice(0, 8)}.pdf`,

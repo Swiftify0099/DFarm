@@ -39,7 +39,7 @@ export declare class AnnualBonusService {
     }>;
     listFarmerBonusStatements(organizationId: string, customerIdOrGlobal: string): Promise<FarmerBonusStatementDetailDTO[]>;
     getFarmerBonusStatementById(organizationId: string, allocationId: string, customerIdOrGlobal: string): Promise<FarmerBonusStatementDetailDTO>;
-    generateFarmerBonusStatementPdf(organizationId: string, allocationId: string, customerIdOrGlobal: string): Promise<{
+    generateFarmerBonusStatementPdf(organizationId: string, allocationId: string, customerIdOrGlobal: string, localeRaw?: unknown): Promise<{
         buffer: Buffer;
         filename: string;
     }>;

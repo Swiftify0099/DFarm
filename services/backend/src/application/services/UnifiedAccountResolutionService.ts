@@ -22,6 +22,7 @@ import {
 } from './PersonalDeviceService.js';
 import { logger } from '../../shared/logger/index.js';
 import { ForbiddenError, BadRequestError } from '../../shared/errors/app-error.js';
+import { getDefaultPermissionsForRole } from '@dfarm/shared-types';
 
 export type UnifiedRoutingDecision =
   | 'DIRECT_FARMER_DASHBOARD'
@@ -87,6 +88,7 @@ export interface UnifiedIssuedSessionDTO {
   globalCustomerId: string | null;
   mobileDeviceId: string;
   mobileDeviceSlot: 'PRIMARY' | 'SECONDARY';
+  permissions?: string[];
   selectedContext: UnifiedAccountContextDTO;
   memberships: any[];
   user: Record<string, any>;
@@ -429,6 +431,7 @@ export class UnifiedAccountResolutionService {
         farmerCode: m.farmer_code ? String(m.farmer_code) : null,
         membershipStatus: memStatus,
         isSelectable: memStatus === 'APPROVED',
+        permissions: memStatus === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [],
       };
 
       if (memStatus === 'APPROVED') {
@@ -732,8 +735,9 @@ export class UnifiedAccountResolutionService {
         globalCustomerId: resolution.globalCustomerId,
         mobileDeviceId,
         mobileDeviceSlot,
-        selectedContext: context,
+        selectedContext: { ...context, permissions: [] },
         memberships: [],
+        permissions: [],
         user: {
           id: resolution.globalCustomerId || resolution.personId,
           globalCustomerId: resolution.globalCustomerId,
@@ -741,6 +745,7 @@ export class UnifiedAccountResolutionService {
           status: 'UNREGISTERED',
           actorType: 'CUSTOMER',
           role: 'GUEST_FARMER',
+          permissions: [],
           selectedDairyId: null,
           customerProfile: null,
           personId: resolution.personId,
@@ -818,6 +823,8 @@ export class UnifiedAccountResolutionService {
         | 'PENDING_APPROVAL'
         | 'REJECTED'
         | 'SUSPENDED';
+      const farmerPermissions =
+        memStatus === 'APPROVED' ? getDefaultPermissionsForRole('FARMER_CUSTOMER') : [];
 
       return {
         accessToken,
@@ -831,7 +838,11 @@ export class UnifiedAccountResolutionService {
         globalCustomerId: context.globalCustomerId || resolution.globalCustomerId,
         mobileDeviceId,
         mobileDeviceSlot,
-        selectedContext: context,
+        permissions: farmerPermissions,
+        selectedContext: {
+          ...context,
+          permissions: farmerPermissions,
+        },
         memberships: resolution.allMemberships,
         user: {
           id: tenantCustomerId,
@@ -840,6 +851,7 @@ export class UnifiedAccountResolutionService {
           status: memStatus,
           actorType: 'CUSTOMER',
           role: 'FARMER_CUSTOMER',
+          permissions: farmerPermissions,
           fullName: context.displayName,
           selectedDairyId: context.organizationId,
           selectedDairyName: context.dairyName,

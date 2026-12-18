@@ -57,8 +57,8 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   return (
     <ClayModal isOpen={isOpen} onClose={handleClose} title={title}>
       <div className="flex flex-col gap-4 text-left">
-        <div className="flex items-start gap-3 p-3 bg-[#FFF5EE] border border-[#F1E7E0] rounded-xl text-[#211B18] text-sm leading-relaxed">
-          <AlertTriangle className="text-[#FF6A00] shrink-0 mt-0.5" size={18} />
+        <div className="flex items-start gap-3 p-3 bg-[#F7F5EB] border border-[#DDE9DC] rounded-xl text-[#1C2C25] text-sm leading-relaxed">
+          <AlertTriangle className="text-[#C6A66A] shrink-0 mt-0.5" size={18} />
           <div>{message}</div>
         </div>
 
@@ -77,7 +77,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#F1E7E0] mt-2">
+        <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#DDE9DC] mt-2">
           <ClayButton variant="ghost" size="md" onClick={handleClose} disabled={isLoading}>
             {cancelText}
           </ClayButton>

@@ -93,9 +93,10 @@ router.get('/my/:allocationId/pdf', authenticate, authorizePermission('bonus:rea
             res.status(400).json({ success: false, error: 'customerId is required.' });
             return;
         }
-        const pdf = await annualBonusService.generateFarmerBonusStatementPdf(organizationId, String(req.params['allocationId']), targetCustomer);
+        const pdf = await annualBonusService.generateFarmerBonusStatementPdf(organizationId, String(req.params['allocationId']), targetCustomer, req.query['locale'] || req.headers['accept-language']);
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
         res.send(pdf.buffer);
     }
     catch (err) {

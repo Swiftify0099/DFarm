@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
+import { useTranslation, translateAdminStatus } from '@/i18n/I18nContext'
+import { DocumentPrintModal, type CanonicalReportDocumentView } from '@/components/common/DocumentPrintModal'
 import {
   ClayAlert,
   ClayBadge,
@@ -19,10 +21,12 @@ import { CheckCircle2, HandCoins, PlusCircle, Printer, RefreshCw, XCircle } from
 export const AdvancesManagement: React.FC = () => {
   const queryClient = useQueryClient()
   const { user, hasPermission } = useAuth()
+  const { lang, t } = useTranslation()
 
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [search, setSearch] = useState('')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [printDoc, setPrintDoc] = useState<CanonicalReportDocumentView | null>(null)
 
   // Request Modal
   const [showReqModal, setShowReqModal] = useState(false)
@@ -147,24 +151,54 @@ export const AdvancesManagement: React.FC = () => {
   })
 
   const printAdvanceReceipt = (adv: any) => {
-    const win = window.open('', '_blank', 'width=720,height=640')
-    if (!win) return
-    win.document.write(`
-      <html><head><title>Advance Receipt ${adv.advanceNumber}</title>
-      <style>body{font-family:Arial,sans-serif;padding:24px;color:#1e293b}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{border:1px solid #cbd5e1;padding:8px;text-align:left}</style>
-      </head><body>
-      <h2>DFarm Cooperative Dairy — Advance Voucher</h2>
-      <p><strong>Receipt:</strong> ${adv.advanceNumber} &nbsp;|&nbsp; <strong>Status:</strong> ${adv.status}</p>
-      <p><strong>Farmer:</strong> ${adv.customerName || '-'} (${adv.farmerCode || '-'})</p>
-      <p><strong>Date:</strong> ${adv.advanceDate} &nbsp;|&nbsp; <strong>Reason:</strong> ${adv.reason || '-'}</p>
-      <table>
-        <tr><th>Requested</th><th>Approved / Principal</th><th>Recovered</th><th>Outstanding</th></tr>
-        <tr><td>INR ${Number(adv.requestedAmount).toFixed(2)}</td><td>INR ${Number(adv.principalAmount).toFixed(2)}</td><td>INR ${Number(adv.totalRecoveredAmount).toFixed(2)}</td><td><strong>INR ${Number(adv.outstandingAmount).toFixed(2)}</strong></td></tr>
-      </table>
-      <script>window.print()</script>
-      </body></html>
-    `)
-    win.document.close()
+    setPrintDoc({
+      documentType: 'ADVANCE_STATEMENT',
+      title: t('doc.ADVANCE_STATEMENT'),
+      subtitle: `${adv.advanceNumber} • ${translateAdminStatus(adv.status, lang)}`,
+      referenceNumber: String(adv.advanceNumber || 'ADV'),
+      dairyName: user?.dairyName || 'DFarm Cooperative Dairy',
+      centerLabel: adv.centerName || user?.centerName || t('reports.allAuthorized'),
+      periodLabel: String(adv.advanceDate || ''),
+      generatedAtIso: new Date().toISOString(),
+      orientation: 'portrait',
+      partyInfo: [
+        { label: t('reports.selectFarmer'), value: `${adv.customerName || '-'} (${adv.farmerCode || '-'})` },
+        { label: 'Status', value: translateAdminStatus(adv.status, lang) },
+        { label: 'Recovery Mode', value: String(adv.recoveryType || 'MANUAL').replace(/_/g, ' ') },
+        { label: 'Reason', value: String(adv.reason || '—') },
+      ],
+      kpis: [
+        { label: 'Requested', value: `₹${Number(adv.requestedAmount || 0).toFixed(2)}` },
+        { label: 'Principal', value: `₹${Number(adv.principalAmount || 0).toFixed(2)}` },
+        { label: 'Recovered', value: `₹${Number(adv.totalRecoveredAmount || 0).toFixed(2)}` },
+        { label: 'Outstanding', value: `₹${Number(adv.outstandingAmount || 0).toFixed(2)}` },
+      ],
+      sheets: [
+        {
+          name: 'Advance Voucher',
+          title: t('doc.ADVANCE_STATEMENT'),
+          columns: [
+            { key: 'date', header: 'Date', type: 'date' },
+            { key: 'reference', header: 'Reference', type: 'string' },
+            { key: 'requested', header: 'Requested (₹)', type: 'currency' },
+            { key: 'principal', header: 'Principal (₹)', type: 'currency' },
+            { key: 'recovered', header: 'Recovered (₹)', type: 'currency' },
+            { key: 'outstanding', header: 'Outstanding (₹)', type: 'currency' },
+          ],
+          rows: [
+            {
+              date: adv.advanceDate,
+              reference: adv.advanceNumber,
+              requested: Number(adv.requestedAmount || 0),
+              principal: Number(adv.principalAmount || 0),
+              recovered: Number(adv.totalRecoveredAmount || 0),
+              outstanding: Number(adv.outstandingAmount || 0),
+            },
+          ],
+        },
+      ],
+      notes: [t('reports.privacyNotice')],
+    })
   }
 
   const columns: Column<any>[] = useMemo(
@@ -559,6 +593,20 @@ export const AdvancesManagement: React.FC = () => {
           </div>
         </ClayModal>
       )}
+
+      <DocumentPrintModal
+        document={printDoc}
+        onClose={() => setPrintDoc(null)}
+        onDownloadPdf={
+          activeAdvance?.customerId
+            ? () =>
+                void api.reports.downloadFarmerDocument('ADVANCE_STATEMENT', 'pdf', {
+                  customerId: activeAdvance.customerId,
+                  locale: lang,
+                })
+            : undefined
+        }
+      />
     </div>
   )
 }

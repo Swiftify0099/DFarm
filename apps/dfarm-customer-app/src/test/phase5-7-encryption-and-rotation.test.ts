@@ -664,4 +664,108 @@ describe('Phase 5.7 Security: SQLCipher Migration, Key Rotation, Fail-Closed Gua
     expect(cap.strictNonSensitiveAllowlistEnforced).toBe(true);
     expect(cap.encryptionAlgorithm).toBeNull();
   });
+
+  it('prevents server secrets or EXPO_PUBLIC SMS keys from entering client source or mobile .env', () => {
+    const srcRoot = path.resolve(__dirname, '..');
+    const forbidden = [
+      'EXPO_PUBLIC_DOVE_SMS_KEY',
+      'DOVE_SMS_AUTHKEY',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'DATA_ENCRYPTION_KEY_HEX',
+      'TENANT_DB_ENCRYPTION_KEY',
+    ];
+    const walk = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== 'test' && entry.name !== '__tests__') files.push(...walk(full));
+        } else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+    for (const file of walk(srcRoot)) {
+      const text = fs.readFileSync(file, 'utf8');
+      for (const token of forbidden) {
+        expect(text.includes(token)).toBe(false);
+      }
+    }
+    const mobileEnvPath = path.resolve(__dirname, '../../.env');
+    if (fs.existsSync(mobileEnvPath)) {
+      const envLines = fs
+        .readFileSync(mobileEnvPath, 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => /^\s*[A-Za-z0-9_]+\s*=/.test(l))
+        .map((l) => l.split('=', 1)[0]!.trim());
+      for (const key of envLines) {
+        expect(key).not.toMatch(/EXPO_PUBLIC_.*(SMS|SECRET|TOKEN|PASSWORD|SERVICE_ROLE|PRIVATE)/i);
+      }
+    }
+  });
+
+  it('restores encrypted SQLCipher backup into isolated DB and preserves pending Outbox + idempotency keys', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ddfarm-p10-backup-'));
+    const srcName = 'ddfarm_src.db';
+    const restoreName = 'ddfarm_restore.db';
+    const srcPath = path.join(tmpDir, srcName);
+    const restorePath = path.join(tmpDir, restoreName);
+
+    try {
+      const plainAdapter = new BaseSqliteStorageAdapter(new NodeSqliteDriver(srcPath), {
+        kind: 'sqlite',
+        storageName: srcName,
+      });
+      const srcDb = new OfflineDatabase(plainAdapter);
+      await srcDb.initialize();
+      const outbox = new OutboxRepository(srcDb);
+      await outbox.saveLocalAndEnqueue(STAFF_CONTEXT, {
+        aggregateType: 'CLIENT_NOTE',
+        aggregateId: 'backup-note-1',
+        operationType: 'CREATE',
+        idempotencyKey: 'idem-backup-restore-1',
+        entityData: { title: 'Preserve across backup/restore', status: 'PENDING' },
+      });
+      await srcDb.close();
+
+      const ks = makeMemoryKeyStore();
+      const km = new NativeSqlcipherKeyManager(ks.store, srcName);
+      const sim = createSqlcipherSimulationHarness({ dir: tmpDir, sqlcipherEnabled: true });
+      const prep = await prepareAndVerifySqlcipherDatabase(srcName, km, sim.fsOps, sim.opener);
+
+      // Copy encrypted ciphertext byte-for-byte into an isolated recovery DB
+      fs.copyFileSync(srcPath, restorePath);
+      const restoreKm = new NativeSqlcipherKeyManager(ks.store, restoreName);
+      await ks.store.setItemAsync(
+        `ddfarm.offline.keymeta.${restoreName}.v1`,
+        JSON.stringify({
+          activeVersion: prep.activeKeyVersion,
+          pendingVersion: null,
+          state: 'ACTIVE',
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      await ks.store.setItemAsync(`ddfarm.offline.key.${restoreName}.v1`, prep.hexKey);
+
+      const restored = await prepareAndVerifySqlcipherDatabase(
+        restoreName,
+        restoreKm,
+        sim.fsOps,
+        sim.opener
+      );
+      expect(restored.hexKey).toBe(prep.hexKey);
+
+      const conn = await sim.opener.openRawDatabase(restoreName);
+      await conn.exec(`PRAGMA key = "x'${restored.hexKey}'";`);
+      const row = await conn.getFirst<{ idempotency_key: string; status: string }>(
+        `SELECT idempotency_key, status FROM outbox_events LIMIT 1;`
+      );
+      expect(row?.idempotency_key).toBe('idem-backup-restore-1');
+      expect(row?.status).toBe('PENDING');
+      await conn.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

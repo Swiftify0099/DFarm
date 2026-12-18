@@ -19,12 +19,33 @@ import { Sidebar } from './Sidebar'
 import { useAuth } from '@/context/AuthContext'
 
 export const AdminLayout: React.FC = () => {
-  const { isAuthenticated, isLoading, isFarmer, user, hasPermission, amcEntitlement, refreshSession } = useAuth()
+  const {
+    isAuthenticated,
+    isLoading,
+    isFarmer,
+    isPendingFarmer,
+    isOnline,
+    dataScope,
+    user,
+    hasPermission,
+    amcEntitlement,
+    refreshSession,
+  } = useAuth()
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
   const [isRefreshingAmc, setIsRefreshingAmc] = useState(false)
 
   const mobileTabs = useMemo(() => {
     if (isFarmer) {
+      const memStatus = String(user?.membershipStatus || user?.status || '').toUpperCase()
+      const pendingRestricted =
+        Boolean(isPendingFarmer) ||
+        ['PENDING_APPROVAL', 'REJECTED', 'SUSPENDED', 'UNREGISTERED'].includes(memStatus)
+      if (pendingRestricted) {
+        return [
+          { to: '/farmer/home', label: 'Home', icon: <Home size={18} /> },
+          { to: '/support', label: 'Help', icon: <LifeBuoy size={18} /> },
+        ]
+      }
       return [
         { to: '/farmer/home', label: 'Home', icon: <Home size={18} /> },
         { to: '/farmer/collections', label: 'Diary', icon: <Droplet size={18} /> },
@@ -33,26 +54,31 @@ export const AdminLayout: React.FC = () => {
         { to: '/support', label: 'Help', icon: <LifeBuoy size={18} /> },
       ]
     }
-    if (user?.role === 'INVENTORY_MANAGER') {
-      return [
-        { to: '/dashboard', label: 'Home', icon: <LayoutDashboard size={18} /> },
-        { to: '/feed/inventory', label: 'Stock', icon: <Package size={18} /> },
-        { to: '/feed/sales', label: 'Feed POS', icon: <Truck size={18} /> },
-        { to: '/cash-bank-book', label: 'Cash Book', icon: <FileText size={18} /> },
-        { to: '/support', label: 'Help', icon: <LifeBuoy size={18} /> },
-      ]
-    }
-    const tabs = [{ to: '/dashboard', label: 'Home', icon: <LayoutDashboard size={18} /> }]
+    const tabs: Array<{ to: string; label: string; icon: React.ReactNode }> = [
+      { to: '/dashboard', label: 'Home', icon: <LayoutDashboard size={18} /> },
+    ]
     if (hasPermission('collections:intake' as any)) {
       tabs.push({ to: '/collection/live', label: 'Collect', icon: <Droplet size={18} /> })
-    } else {
+    } else if (hasPermission('collections:read' as any) || hasPermission('collections:view_all' as any)) {
       tabs.push({ to: '/collection/register', label: 'Register', icon: <Droplet size={18} /> })
     }
-    tabs.push({ to: '/milk-sales', label: 'Sales', icon: <Truck size={18} /> })
-    tabs.push({ to: '/advances', label: 'Advances', icon: <HandCoins size={18} /> })
-    tabs.push({ to: '/reports', label: 'Reports', icon: <BarChart3 size={18} /> })
-    return tabs
-  }, [hasPermission, isFarmer, user?.role])
+    if (hasPermission('feed:manage' as any) || hasPermission('feed:sale' as any) || hasPermission('feed:read' as any)) {
+      tabs.push({ to: '/feed/inventory', label: 'Stock', icon: <Package size={18} /> })
+    }
+    if (hasPermission('sales:retail' as any) || hasPermission('dispatch:manage' as any)) {
+      tabs.push({ to: '/milk-sales', label: 'Sales', icon: <Truck size={18} /> })
+    }
+    if (hasPermission('advances:read' as any) || hasPermission('advances:disburse' as any) || hasPermission('advances:approve' as any)) {
+      tabs.push({ to: '/advances', label: 'Advances', icon: <HandCoins size={18} /> })
+    }
+    if (hasPermission('reports:dairy_read' as any) || hasPermission('reports:read' as any)) {
+      tabs.push({ to: '/reports', label: 'Reports', icon: <BarChart3 size={18} /> })
+    }
+    if (tabs.length < 4) {
+      tabs.push({ to: '/support', label: 'Help', icon: <LifeBuoy size={18} /> })
+    }
+    return tabs.slice(0, 5)
+  }, [hasPermission, isFarmer, isPendingFarmer, user?.membershipStatus, user?.status])
 
   const handleRefreshAmc = useCallback(async () => {
     setIsRefreshingAmc(true)
@@ -73,9 +99,9 @@ export const AdminLayout: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FFF5EE] text-[#817A75]">
+      <div className="min-h-screen flex items-center justify-center bg-[#F7F5EB] text-[#4B6358]">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-10 h-10 border-4 border-[#FF6A00] border-t-transparent rounded-full animate-spin" />
+          <div className="w-10 h-10 border-4 border-[#173F33] border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-semibold">Resolving dairy administrator tenant...</p>
         </div>
       </div>
@@ -95,13 +121,31 @@ export const AdminLayout: React.FC = () => {
     amcEntitlement?.dairyAdminAccess === 'BLOCKED' || amcEntitlement?.dairyAdminAccess === 'READ_ONLY'
 
   return (
-    <div className="min-h-screen bg-[#FFF5EE] flex">
+    <div className="min-h-screen bg-[#F7F5EB] flex overflow-x-hidden">
       {/* Sidebar Navigation */}
       <Sidebar isOpen={mobileSidebarOpen} onClose={handleCloseSidebar} />
 
       {/* Main Content Pane */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-72">
         <Header onToggleMobileSidebar={handleToggleSidebar} />
+        {!isOnline && (
+          <div className="px-4 sm:px-6 py-2.5 border-b text-xs bg-red-50 border-red-200 text-red-900 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle size={16} className="text-red-600 shrink-0" />
+              <span>
+                Offline Mode: Sensitive dairy operations and unverified financial writes are disabled (fail-closed) until connectivity restores.
+              </span>
+            </div>
+          </div>
+        )}
+        {!isFarmer && dataScope.scopeStatus === 'CENTER_UNASSIGNED' && (
+          <div className="px-4 sm:px-6 py-2.5 border-b text-xs bg-amber-50 border-amber-200 text-amber-900 flex items-center gap-2">
+            <ShieldAlert size={16} className="text-amber-600 shrink-0" />
+            <span>
+              <strong>Center Assignment Required:</strong> {dataScope.reason} Ask your Dairy Owner to assign an active collection center.
+            </span>
+          </div>
+        )}
         {showAmcBanner && amcEntitlement && (
           <div
             className={`px-4 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between gap-3 ${
@@ -148,7 +192,7 @@ export const AdminLayout: React.FC = () => {
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile quick navigation"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#F1E7E0] px-2 py-1.5 flex items-center justify-around shadow-lg"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#FFFEFA]/95 backdrop-blur-md border-t border-[#DDE9DC] px-2 py-1.5 flex items-center justify-around shadow-lg"
         >
           {mobileTabs.map((tab) => (
             <NavLink
@@ -156,7 +200,7 @@ export const AdminLayout: React.FC = () => {
               to={tab.to}
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center px-2.5 py-1 rounded-xl text-[10px] font-bold transition-colors ${
-                  isActive ? 'text-[#FF6A00] bg-[#FFF5EE]' : 'text-[#817A75]'
+                  isActive ? 'text-[#173F33] bg-[#DDE9DC]/70' : 'text-[#4B6358]'
                 }`
               }
             >

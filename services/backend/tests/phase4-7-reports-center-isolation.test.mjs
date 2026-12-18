@@ -156,11 +156,11 @@ async function seedCenterProcurement(
   await tenant.tenantDb.query(
     `INSERT INTO milk_collections (
        id, organization_id, center_id, session_id, kiosk_shift_session_id, customer_id,
-       business_date, shift_type, milk_category, net_weight,
+       business_date, shift_type, milk_category, net_weight, measurement_unit, pricing_unit,
        fat_percentage, snf_percentage, applied_rate_per_unit,
        total_amount, rate_chart_version_id, device_id,
        client_intake_uuid, idempotency_key, transaction_status, created_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, 'MORNING', 'COW', $8, 4.0, 8.5, $9, $10, $11, $12, $1, $13, 'COMPLETED', NOW());`,
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, 'MORNING', 'COW', $8, 'LITERS', 'PER_LITER', 4.0, 8.5, $9, $10, $11, $12, $1, $13, 'COMPLETED', NOW());`,
     [
       collId,
       tenant.orgId,

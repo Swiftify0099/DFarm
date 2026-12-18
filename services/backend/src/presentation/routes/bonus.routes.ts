@@ -134,10 +134,12 @@ router.get(
       const pdf = await annualBonusService.generateFarmerBonusStatementPdf(
         organizationId,
         String(req.params['allocationId']),
-        targetCustomer
+        targetCustomer,
+        req.query['locale'] || req.headers['accept-language']
       );
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.send(pdf.buffer);
     } catch (err) {
       next(err);

@@ -36,6 +36,11 @@ import {
 import type { ActiveSessionOverview } from '../../features/dashboard/useRoleHomeData';
 import { formatLocalizedCurrency, formatLocalizedPercent, formatLocalizedRatePerUnit } from '../../features/i18n/formatters';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import {
+  detectExpoHardwareCapabilities,
+  sharedCollectionHardwareOrchestrator,
+  type AuthoritativeCollectionReceiptPayload,
+} from '../../hardware/collectionHardwareService';
 import { apiClient } from '../../services/api-client';
 import { dairyBusinessService, type MilkRatePreviewResult } from '../../services/dairy-business.service';
 import { moduleSharedStyles as s } from './moduleStyles';
@@ -115,6 +120,10 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
 
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastCommittedReceipt, setLastCommittedReceipt] =
+    useState<AuthoritativeCollectionReceiptPayload | null>(null);
+  const [receiptPrintedOnce, setReceiptPrintedOnce] = useState(false);
+  const [receiptPrintNote, setReceiptPrintNote] = useState<string | null>(null);
 
   const measurementConfigQuery = useQuery({
     queryKey: ['phase6-measurement-config', session?.dairyId, gates.dataScope.verifiedCenterId],
@@ -282,6 +291,25 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       if (!selectedFarmer) throw new Error(t('opsSelectFarmerLabel'));
       const { qty, fat, snf, degree } = parseIntakeNumbers();
       const active = activeSessionQuery.data?.activeSession;
+      const hwSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
+      const expectedUnit = 'LITERS' as const;
+      if (
+        hwSnap.latestScaleReading &&
+        hwSnap.latestScaleReading.unit !== 'UNKNOWN' &&
+        hwSnap.latestScaleReading.unit !== expectedUnit
+      ) {
+        throw new Error(t('modHwUnitMismatchBlocked'));
+      }
+      const pktSignature =
+        sharedCollectionHardwareOrchestrator.buildCollectionPacketSignature({
+          customerId: selectedFarmer.id,
+          shift: String(active?.shift || shiftChoice),
+          scaleSignature: hwSnap.latestScaleReading?.readingSignature ?? null,
+          analyzerSignature: hwSnap.latestAnalyzerFrame?.readingSignature ?? null,
+        });
+      if (sharedCollectionHardwareOrchestrator.hasSubmittedPacketSignature(pktSignature)) {
+        throw new Error(t('modHwDuplicatePacketBlocked'));
+      }
       return dairyBusinessService.createMilkIntake({
         customerId: selectedFarmer.id,
         sessionId: active?.id || undefined,
@@ -297,6 +325,43 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     },
     onSuccess: async (res) => {
       setErrorMsg(null);
+      const { qty, fat, snf, degree } = parseIntakeNumbers();
+      const active = activeSessionQuery.data?.activeSession;
+      const hwSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
+      const pktSignature = selectedFarmer
+        ? sharedCollectionHardwareOrchestrator.buildCollectionPacketSignature({
+            customerId: selectedFarmer.id,
+            shift: String(active?.shift || shiftChoice),
+            scaleSignature: hwSnap.latestScaleReading?.readingSignature ?? null,
+            analyzerSignature: hwSnap.latestAnalyzerFrame?.readingSignature ?? null,
+          })
+        : null;
+      sharedCollectionHardwareOrchestrator.markSubmittedPacketSignature(pktSignature);
+
+      const expectedUnit = 'LITERS' as const;
+      setLastCommittedReceipt({
+        collectionId: res.collectionId || res.receiptNumber || `COL-${Date.now()}`,
+        receiptNumber: res.receiptNumber || 'RCP',
+        dairyName: session?.dairyName || 'DDFarm Dairy',
+        centerName: session?.centerName || 'Collection Center',
+        farmerName: res.farmerName || selectedFarmer?.fullName || 'Farmer',
+        farmerCode: res.farmerCode || selectedFarmer?.farmerCode || '',
+        milkType: milkCategory,
+        shift: String(active?.shift || shiftChoice),
+        quantity: qty,
+        measurementUnit: expectedUnit,
+        fatPercentage: fat,
+        snfPercentage: snf,
+        degreeClr: degree,
+        ratePerUnit: res.appliedRatePerLiter,
+        totalAmount: res.totalAmount,
+        identificationMethod: selectedFarmer?.identMethod || 'MANUAL_SEARCH',
+        collectedAtIso: new Date().toISOString(),
+        locale,
+      });
+      setReceiptPrintedOnce(false);
+      setReceiptPrintNote(null);
+
       setSuccessMsg(
         t('opsMilkReceiptSuccess', {
           receipt: res.receiptNumber || 'RCP',
@@ -310,6 +375,41 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     onError: (err: any) => {
       setSuccessMsg(null);
       setErrorMsg(err?.message || t('modShellErrorTitle'));
+    },
+  });
+
+  const printReceiptMutation = useMutation({
+    mutationFn: async (receipt: AuthoritativeCollectionReceiptPayload) => {
+      let authoritative = receipt;
+      if (receipt.collectionId && !receipt.collectionId.startsWith('COL-')) {
+        try {
+          const remote = await dairyBusinessService.getCollectionReceiptSnapshot(
+            receipt.collectionId
+          );
+          if (remote?.receiptNumber) {
+            authoritative = { ...remote, locale };
+          }
+        } catch {
+          // Use committed collection response snapshot cleanly if read-only endpoint is offline
+        }
+      }
+      return sharedCollectionHardwareOrchestrator.printCommittedCollectionReceipt(authoritative);
+    },
+    onSuccess: (res, receipt) => {
+      setReceiptPrintedOnce(true);
+      const safeNote = t('modHwReprintSafeNote', {
+        receipt: res.result.receiptNumber || receipt.receiptNumber,
+      });
+      if (res.result.success) {
+        setReceiptPrintNote(
+          res.result.warning ? `${safeNote} ${res.result.warning}` : safeNote
+        );
+      } else {
+        setReceiptPrintNote(`${t('modHwReceiptPrintedFallback')} ${safeNote}`);
+      }
+    },
+    onError: (err: any) => {
+      setReceiptPrintNote(err?.message || t('modShellErrorTitle'));
     },
   });
 
@@ -683,9 +783,53 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       <ClayCard variant="inset" style={s.sectionCard}>
         <View style={s.rowBetween}>
           <Text style={s.sectionTitle}>{t('modMilkHardwareStatusTitle')}</Text>
-          <ClayBadge label={t('modShellPhase6ActiveBadge')} variant="forest" />
+          <ClayBadge
+            label={
+              sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot().esp32
+                .connectionState === 'CONNECTED'
+                ? t('modShellPhase6ActiveBadge')
+                : t('modHwBridgeTrustUnverified')
+            }
+            variant={
+              sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot().esp32
+                .connectionState === 'CONNECTED'
+                ? 'forest'
+                : 'brass'
+            }
+          />
         </View>
         <Text style={s.mutedBody}>{t('modMilkHardwareUnavailable')}</Text>
+        <Text style={s.rowMeta}>
+          {t('modHwAnalyzerChannelsLabel')}:{' '}
+          {(() => {
+            const snap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
+            const ch = snap.latestAnalyzerFrame?.channels;
+            const caps = detectExpoHardwareCapabilities();
+            if (!ch) {
+              return `BLE:${caps.bleNativeModuleAvailable ? 'API' : t('modHwAnalyzerUnavailableValue')} · FAT:${t('modHwAnalyzerUnavailableValue')} · SNF:${t('modHwAnalyzerUnavailableValue')} · WATER:${t('modHwAnalyzerUnavailableValue')}`;
+            }
+            return `FAT:${ch.fat.rawToken ?? t('modHwAnalyzerUnavailableValue')} · SNF:${ch.snf.rawToken ?? t('modHwAnalyzerUnavailableValue')} · CLR:${ch.clr.rawToken ?? t('modHwAnalyzerUnavailableValue')} · H2O:${ch.addedWater.rawToken ?? t('modHwAnalyzerUnavailableValue')}`;
+          })()}
+        </Text>
+        {lastCommittedReceipt ? (
+          <View style={s.previewBox}>
+            <Text style={s.rowMeta}>
+              {t('modHwReprintSafeNote', { receipt: lastCommittedReceipt.receiptNumber })}
+            </Text>
+            <ClayButton
+              title={
+                receiptPrintedOnce
+                  ? t('modHwReprintReceiptBtn')
+                  : t('modHwPrintReceiptBtn')
+              }
+              onPress={() => printReceiptMutation.mutate(lastCommittedReceipt)}
+              variant="secondary"
+              size="sm"
+              disabled={printReceiptMutation.isPending}
+            />
+            {receiptPrintNote ? <Text style={s.rowMeta}>{receiptPrintNote}</Text> : null}
+          </View>
+        ) : null}
       </ClayCard>
 
       <ClayCard variant="raised" style={s.sectionCard}>
