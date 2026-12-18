@@ -17,6 +17,7 @@ import {
 } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { getRoleDisplayTranslationKey } from '../../features/auth/unified/permissions';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import type { UnifiedAccountContext } from '../../types/unifiedAuth';
 
 export default function AccountContextScreen() {
@@ -48,11 +49,7 @@ export default function AccountContextScreen() {
         router.replace('/(main)');
       }
     } catch (err: any) {
-      setError(
-        err?.response?.data?.error?.message ||
-          err?.message ||
-          t('authSwitchAccountErr')
-      );
+      setError(extractApiErrorMessage(err, t('authSwitchAccountErr')));
     }
   };
 

@@ -38,14 +38,15 @@ export class DoveSmsService {
     async sendLoginOtpSms(mobile, otp) {
         const isProduction = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
         const effectiveKey = process.env['DOVE_SMS_AUTHKEY'] || this.authKey;
-        if (isProduction &&
-            (!effectiveKey ||
-                effectiveKey.trim().length === 0 ||
-                effectiveKey.toLowerCase().includes('placeholder'))) {
-            logger.error('Production SMS dispatch aborted: DOVE_SMS_AUTHKEY is unconfigured or placeholder');
+        if (!effectiveKey ||
+            effectiveKey.trim().length === 0 ||
+            effectiveKey.toLowerCase().includes('placeholder')) {
+            logger.error({ isProduction }, 'SMS dispatch aborted: DOVE_SMS_AUTHKEY is unconfigured or placeholder');
             return {
                 success: false,
-                response: 'SMS gateway is not configured for production',
+                response: isProduction
+                    ? 'SMS gateway is not configured for production'
+                    : 'SMS gateway is not configured (DOVE_SMS_AUTHKEY missing or placeholder)',
             };
         }
         const normalizedMobile = this.normalizeMobile(mobile);

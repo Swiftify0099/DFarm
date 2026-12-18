@@ -18,6 +18,7 @@ import {
   useUnifiedLoginDraftStore,
 } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 export default function DeviceRecoveryScreen() {
   const router = useRouter();
@@ -51,9 +52,7 @@ export default function DeviceRecoveryScreen() {
       await requestRecoveryOtp(cleaned);
       setOtpSent(true);
     } catch (err: any) {
-      setError(
-        err?.response?.data?.error?.message || err?.message || t('authRecoverySendOtpErr')
-      );
+      setError(extractApiErrorMessage(err, t('authRecoverySendOtpErr')));
     }
   };
 
@@ -113,11 +112,7 @@ export default function DeviceRecoveryScreen() {
 
       router.replace('/(auth)/unified-login' as any);
     } catch (err: any) {
-      setError(
-        err?.response?.data?.error?.message ||
-          err?.message ||
-          t('authRecoveryFailedErr')
-      );
+      setError(extractApiErrorMessage(err, t('authRecoveryFailedErr')));
     }
   };
 

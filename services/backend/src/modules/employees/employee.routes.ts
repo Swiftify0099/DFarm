@@ -2,12 +2,14 @@ import { Router } from 'express';
 import { EmployeeController } from './employee.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/authorize.js';
+import { enforceEmployeeTenantMiddleware } from './employee-tenant-context.js';
 import { UserRole } from '@dfarm/shared-types';
 
 const router = Router();
 
-// All employee routes require authentication
+// All employee routes require authentication & strict non-platform tenant context
 router.use(authenticate);
+router.use(enforceEmployeeTenantMiddleware);
 
 // Employee CRUD
 router.post(

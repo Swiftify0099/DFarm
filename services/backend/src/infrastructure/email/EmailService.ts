@@ -1104,6 +1104,154 @@ DFarm Enterprise Multi-Tenant Dairy System • Automated Security Service
       previewNote: 'Email provider credentials not set in environment; invitation safely recorded in system.',
     };
   }
+
+  /**
+   * Checks whether a real HTTPS or SMTP mail transport is actually configured (never counts STANDBY_GATEWAY as live).
+   */
+  public isLiveDeliveryConfigured(): boolean {
+    return this.getProviderStatus().isConfigured;
+  }
+
+  /**
+   * Attempts compliance/operational email notification without falsely marking unconfigured standby delivery as DELIVERED.
+   * Returns an explicit observable & retryable status when no live provider is configured or transport fails.
+   */
+  public async sendOperationalComplianceNotification(params: {
+    recipientEmail: string;
+    subject: string;
+    text: string;
+    html?: string;
+  }): Promise<{
+    delivered: boolean;
+    status: 'DELIVERED' | 'NOT_SENT_PROVIDER_UNCONFIGURED' | 'FAILED';
+    provider: string;
+    retryable: boolean;
+    timestamp: string;
+    messageId?: string;
+    error?: string;
+  }> {
+    const timestamp = new Date().toISOString();
+    const providerStatus = this.getProviderStatus();
+    if (!providerStatus.isConfigured) {
+      logger.warn(
+        { recipient: params.recipientEmail, provider: providerStatus.activeProvider },
+        'Operational email delivery skipped: no live email provider credentials configured.'
+      );
+      return {
+        delivered: false,
+        status: 'NOT_SENT_PROVIDER_UNCONFIGURED',
+        provider: providerStatus.activeProvider,
+        retryable: true,
+        timestamp,
+        error: 'Email provider credentials not configured in environment.',
+      };
+    }
+
+    const safeHtmlText = params.text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const htmlBody = params.html || `<pre>${safeHtmlText}</pre>`;
+    const smtp = this.getSmtpConfig();
+    const brevoKey = this.getSetting('BREVO_API_KEY')?.trim();
+    const gmailClientId = this.getSetting('GMAIL_CLIENT_ID')?.trim();
+    const gmailClientSecret = this.getSetting('GMAIL_CLIENT_SECRET')?.trim();
+    const gmailRefreshToken = this.getSetting('GMAIL_REFRESH_TOKEN')?.trim();
+    const resendKey = this.getSetting('RESEND_API_KEY')?.trim();
+    const preferred = this.getPreferredProvider();
+
+    const syntheticPayload: ActivationEmailPayload = {
+      recipientEmail: params.recipientEmail,
+      adminName: 'DDFarm Compliance Operations',
+      dairyName: 'DDFarm Platform',
+      dairyCode: 'COMPLIANCE',
+      adminMobile: '',
+      activationUrl: '',
+    };
+
+    try {
+      let res: EmailDispatchResult | null = null;
+      if ((preferred === 'brevo' || preferred === 'auto') && brevoKey) {
+        const sender = this.parseSenderAddress(
+          this.getSetting('BREVO_FROM') || this.getSetting('EMAIL_FROM') || this.getSetting('SMTP_FROM') || smtp.user
+        );
+        res = await this.sendViaBrevoApi(
+          brevoKey,
+          sender,
+          syntheticPayload,
+          params.subject,
+          params.text,
+          htmlBody,
+          timestamp
+        );
+      } else if ((preferred === 'gmail' || preferred === 'auto') && gmailClientId && gmailClientSecret && gmailRefreshToken) {
+        const sender = this.parseSenderAddress(
+          this.getSetting('GMAIL_FROM') || this.getSetting('EMAIL_FROM') || this.getSetting('SMTP_FROM') || smtp.user,
+          'noreply@gmail.com'
+        );
+        res = await this.sendViaGmailApi(
+          gmailClientId,
+          gmailClientSecret,
+          gmailRefreshToken,
+          sender,
+          syntheticPayload,
+          params.subject,
+          params.text,
+          htmlBody,
+          timestamp
+        );
+      } else if ((preferred === 'resend' || preferred === 'auto') && resendKey) {
+        const { sender, replyTo } = this.resolveSenderForResend();
+        res = await this.sendViaResendApi(
+          resendKey,
+          sender.formatted,
+          replyTo,
+          syntheticPayload,
+          params.subject,
+          params.text,
+          htmlBody,
+          timestamp
+        );
+      } else {
+        this.initTransporter();
+        if (this.isConfigured && this.transporter) {
+          const smtpFrom = this.parseSenderAddress(
+            this.getSetting('EMAIL_FROM') || this.getSetting('SMTP_FROM') || smtp.user
+          ).formatted;
+          res = await this.sendViaSmtp(smtpFrom, syntheticPayload, params.subject, params.text, htmlBody, timestamp);
+        }
+      }
+
+      if (!res || !res.success) {
+        return {
+          delivered: false,
+          status: 'FAILED',
+          provider: res?.provider || providerStatus.activeProvider,
+          retryable: true,
+          timestamp,
+          error: res?.error || 'Email delivery failed across configured transport.',
+        };
+      }
+
+      return {
+        delivered: true,
+        status: 'DELIVERED',
+        provider: res.provider,
+        retryable: false,
+        timestamp: res.timestamp,
+        messageId: res.messageId,
+      };
+    } catch (err: any) {
+      return {
+        delivered: false,
+        status: 'FAILED',
+        provider: providerStatus.activeProvider,
+        retryable: true,
+        timestamp,
+        error: err instanceof Error ? err.message : 'Unexpected email dispatch error',
+      };
+    }
+  }
 }
 
 export const emailService = new EmailService();

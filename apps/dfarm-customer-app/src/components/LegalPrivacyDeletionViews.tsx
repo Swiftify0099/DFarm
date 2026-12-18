@@ -14,6 +14,7 @@ import {
 } from '../design-system';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 import { API_BASE_URL } from '../services/api-client';
+import { extractApiErrorMessage } from '../utils/apiError';
 import { LanguageSelectorBar } from './LanguageSelectorBar';
 
 export const DFARM_SUPPORT_EMAIL = 'd.farm.expart@gmail.com';
@@ -152,9 +153,8 @@ export const PublicAccountDeletionPageView: React.FC = () => {
         body: JSON.stringify({ mobileNumber: phone, action }),
       });
       const json = await res.json().catch(() => ({}));
-      const msg =
-        json?.message || json?.error?.message || json?.error || 'Verification code status updated.';
-      setFeedback({ ok: res.ok, text: String(msg) });
+      const msg = extractApiErrorMessage(json, 'Verification code status updated.');
+      setFeedback({ ok: res.ok, text: msg });
     } catch (err: any) {
       setFeedback({ ok: false, text: err?.message || 'Network error requesting verification OTP.' });
     } finally {
@@ -188,7 +188,7 @@ export const PublicAccountDeletionPageView: React.FC = () => {
       } else {
         setSubmitFeedback({
           ok: false,
-          text: String(json?.error?.message || json?.error || json?.message || 'Submission failed.'),
+          text: extractApiErrorMessage(json, 'Submission failed.'),
         });
       }
     } catch (err: any) {
@@ -222,7 +222,7 @@ export const PublicAccountDeletionPageView: React.FC = () => {
       } else {
         setStatusFeedback({
           ok: false,
-          text: String(json?.error?.message || json?.error || json?.message || 'Status check failed.'),
+          text: extractApiErrorMessage(json, 'Status check failed.'),
         });
       }
     } catch (err: any) {

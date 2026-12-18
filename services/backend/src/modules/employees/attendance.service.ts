@@ -1,4 +1,4 @@
-import { pool } from '../../db.js';
+import { queryEmployeeTenant, withEmployeeTenantTransaction } from './employee-tenant-context.js';
 import {
   type EmployeeAttendance,
   type EmployeeShift,
@@ -33,7 +33,8 @@ export class AttendanceService {
     },
     auth: AuthContext
   ): Promise<EmployeeShift> {
-    const existing = await pool.query(
+    const existing = await queryEmployeeTenant(
+      auth,
       'SELECT id FROM employee_shifts WHERE organization_id = $1 AND code = $2',
       [auth.organizationId, data.code.trim().toUpperCase()]
     );
@@ -41,7 +42,8 @@ export class AttendanceService {
       throw new ConflictError(`Shift code '${data.code}' already exists`, 'DUPLICATE_SHIFT_CODE');
     }
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `INSERT INTO employee_shifts (
         organization_id, code, name, start_time, end_time,
         grace_period_minutes, half_day_threshold_hours, full_day_threshold_hours
@@ -76,7 +78,8 @@ export class AttendanceService {
   }
 
   public static async listShifts(auth: AuthContext): Promise<EmployeeShift[]> {
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM employee_shifts WHERE organization_id = $1 AND is_active = TRUE ORDER BY code ASC',
       [auth.organizationId]
     );
@@ -116,7 +119,8 @@ export class AttendanceService {
     const shiftType = data.shiftType || EmployeeShiftType.GENERAL;
 
     // Verify employee exists in organization
-    const empRes = await pool.query(
+    const empRes = await queryEmployeeTenant(
+      auth,
       'SELECT id, primary_center_id FROM employees WHERE id = $1 AND organization_id = $2',
       [data.employeeId, auth.organizationId]
     );
@@ -149,7 +153,8 @@ export class AttendanceService {
       status = AttendanceStatus.HALF_DAY;
     }
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `INSERT INTO employee_attendance (
         organization_id, center_id, employee_id, attendance_date, shift_id, shift_type,
         check_in_time, check_out_time, total_hours, status, is_late_arrival, is_early_departure,
@@ -211,7 +216,8 @@ export class AttendanceService {
       );
     }
 
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM employee_attendance WHERE id = $1 AND organization_id = $2',
       [attendanceId, auth.organizationId]
     );
@@ -228,10 +234,7 @@ export class AttendanceService {
       }
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
       const checkIn = data.checkInTime !== undefined ? data.checkInTime : oldRow.check_in_time;
       const checkOut = data.checkOutTime !== undefined ? data.checkOutTime : oldRow.check_out_time;
       let totalHours = parseFloat(oldRow.total_hours);
@@ -260,7 +263,7 @@ export class AttendanceService {
           corrected_at = NOW(),
           notes = COALESCE($8, notes),
           updated_at = NOW()
-        WHERE id = $9
+        WHERE id = $9 AND organization_id = $10
         RETURNING *`,
         [
           checkIn,
@@ -272,6 +275,7 @@ export class AttendanceService {
           auth.userId,
           data.notes || null,
           attendanceId,
+          organizationId,
         ]
       );
 
@@ -303,14 +307,8 @@ export class AttendanceService {
         ]
       );
 
-      await client.query('COMMIT');
       return this.formatAttendance(newRow);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -364,7 +362,11 @@ export class AttendanceService {
       query += ` AND ea.status = $${params.length}`;
     }
 
-    const countRes = await pool.query(`SELECT COUNT(*)::int as total FROM (${query}) sub`, params);
+    const countRes = await queryEmployeeTenant(
+      auth,
+      `SELECT COUNT(*)::int as total FROM (${query}) sub`,
+      params
+    );
     const total = countRes.rows[0]?.total || 0;
 
     const limit = Math.min(filters.limit || 50, 100);
@@ -372,7 +374,7 @@ export class AttendanceService {
     params.push(limit, offset);
     query += ` ORDER BY ea.attendance_date DESC, e.full_name ASC LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
-    const res = await pool.query(query, params);
+    const res = await queryEmployeeTenant(auth, query, params);
     return {
       records: res.rows.map((r) => this.formatAttendance(r)),
       total,
@@ -393,7 +395,8 @@ export class AttendanceService {
     },
     auth: AuthContext
   ): Promise<EmployeeLeave> {
-    const empRes = await pool.query(
+    const empRes = await queryEmployeeTenant(
+      auth,
       'SELECT id, primary_center_id FROM employees WHERE id = $1 AND organization_id = $2',
       [data.employeeId, auth.organizationId]
     );
@@ -402,11 +405,12 @@ export class AttendanceService {
     }
 
     // Check overlap with existing approved or pending leaves
-    const overlapRes = await pool.query(
+    const overlapRes = await queryEmployeeTenant(
+      auth,
       `SELECT id FROM employee_leaves
-       WHERE employee_id = $1 AND status IN ('PENDING', 'APPROVED')
+       WHERE employee_id = $1 AND organization_id = $4 AND status IN ('PENDING', 'APPROVED')
          AND (start_date <= $3 AND end_date >= $2)`,
-      [data.employeeId, data.startDate, data.endDate]
+      [data.employeeId, data.startDate, data.endDate, auth.organizationId]
     );
     if (overlapRes.rows.length > 0) {
       throw new ConflictError(
@@ -415,7 +419,8 @@ export class AttendanceService {
       );
     }
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `INSERT INTO employee_leaves (
         organization_id, employee_id, leave_type, start_date, end_date, days_count, reason, status
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')
@@ -449,7 +454,8 @@ export class AttendanceService {
       throw new ForbiddenError('Insufficient privileges to approve or reject leave', 'INSUFFICIENT_PRIVILEGES');
     }
 
-    const curRes = await pool.query(
+    const curRes = await queryEmployeeTenant(
+      auth,
       'SELECT * FROM employee_leaves WHERE id = $1 AND organization_id = $2',
       [leaveId, auth.organizationId]
     );
@@ -462,16 +468,17 @@ export class AttendanceService {
       throw new ConflictError(`Leave request is already ${leave.status}`, 'LEAVE_ALREADY_PROCESSED');
     }
 
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `UPDATE employee_leaves SET
         status = $1,
         approved_by = $2,
         approved_at = NOW(),
         rejection_reason = $3,
         updated_at = NOW()
-      WHERE id = $4
+      WHERE id = $4 AND organization_id = $5
       RETURNING *`,
-      [action.status, auth.userId, action.rejectionReason || null, leaveId]
+      [action.status, auth.userId, action.rejectionReason || null, leaveId, auth.organizationId]
     );
 
     return this.formatLeave(res.rows[0]);
@@ -500,7 +507,7 @@ export class AttendanceService {
     }
 
     query += ' ORDER BY el.created_at DESC';
-    const res = await pool.query(query, params);
+    const res = await queryEmployeeTenant(auth, query, params);
     return res.rows.map((r) => this.formatLeave(r));
   }
 
@@ -528,9 +535,19 @@ export class AttendanceService {
         COALESCE(SUM(ea.overtime_hours), 0.00)::numeric(8,2) as total_overtime_hours
       FROM employees e
       LEFT JOIN employee_attendance ea ON e.id = ea.employee_id
+        AND ea.organization_id = e.organization_id
         AND ea.attendance_date >= $2 AND ea.attendance_date <= $3
       WHERE e.organization_id = $1 AND e.employment_status = 'ACTIVE'
     `;
+
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN
+    ) {
+      queryParams.push(auth.centerIds);
+      query += ` AND e.primary_center_id = ANY($${queryParams.length})`;
+    }
 
     if (params.centerId) {
       queryParams.push(params.centerId);
@@ -538,7 +555,7 @@ export class AttendanceService {
     }
 
     query += ` GROUP BY e.id ORDER BY e.full_name ASC`;
-    const res = await pool.query(query, queryParams);
+    const res = await queryEmployeeTenant(auth, query, queryParams);
     return res.rows;
   }
 

@@ -28,6 +28,7 @@ import {
   dairyBusinessService,
   type MilkRatePreviewResult,
 } from '../../services/dairy-business.service';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import { moduleSharedStyles as s } from './moduleStyles';
 
 export interface RateChartsModuleViewProps {
@@ -120,7 +121,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       setCalcPreview(res);
     },
     onError: (err: any) => {
-      setErrorMsg(err?.response?.data?.error || err?.response?.data?.message || err?.message);
+      setErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
@@ -144,7 +145,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     },
     onError: (err: any) => {
       setSuccessMsg(null);
-      setErrorMsg(err?.response?.data?.error || err?.response?.data?.message || err?.message);
+      setErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
@@ -157,7 +158,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     },
     onError: (err: any) => {
       setSuccessMsg(null);
-      setErrorMsg(err?.response?.data?.error || err?.response?.data?.message || err?.message);
+      setErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
@@ -178,7 +179,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     onError: (err: any) => {
       setConfirmAction(null);
       setSuccessMsg(null);
-      setErrorMsg(err?.response?.data?.error || err?.response?.data?.message || err?.message);
+      setErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 

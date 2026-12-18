@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { PayrollController } from './payroll.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/authorize.js';
+import { enforceEmployeeTenantMiddleware } from './employee-tenant-context.js';
 import { UserRole } from '@dfarm/shared-types';
 
 const router = Router();
 
 router.use(authenticate);
+router.use(enforceEmployeeTenantMiddleware);
 
 // Lifecycle
 router.post(

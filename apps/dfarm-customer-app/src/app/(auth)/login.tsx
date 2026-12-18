@@ -44,6 +44,7 @@ import {
 import { useAuth } from '../../features/auth/useAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import { LanguageSelectorBar } from '../../components/LanguageSelectorBar';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 // ─── Reference proportions ───────────────────────────────────────────────────
 // Reference: 341×722px. We scale proportionally to device screen height.
@@ -101,12 +102,7 @@ export default function LoginScreen() {
         params: { mobileNumber: cleaned },
       });
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.message ||
-        t('authOtpRequestErr')
-      );
+      setError(extractApiErrorMessage(err, t('authOtpRequestErr')));
     }
   };
 

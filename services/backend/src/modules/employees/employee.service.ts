@@ -1,4 +1,4 @@
-import { pool } from '../../db.js';
+import { queryEmployeeTenant, withEmployeeTenantTransaction } from './employee-tenant-context.js';
 import {
   type Employee,
   EmploymentStatus,
@@ -48,11 +48,7 @@ export class EmployeeService {
     },
     auth: AuthContext
   ): Promise<Employee> {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
-      const organizationId = auth.organizationId;
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
 
       // 1. Center verification if provided
       if (data.primaryCenterId) {
@@ -190,7 +186,11 @@ export class EmployeeService {
         );
 
         const newUserId = userInsert.rows[0].id;
-        await client.query('UPDATE employees SET user_id = $1 WHERE id = $2', [newUserId, employee.id]);
+        await client.query('UPDATE employees SET user_id = $1 WHERE id = $2 AND organization_id = $3', [
+          newUserId,
+          employee.id,
+          organizationId,
+        ]);
         employee.user_id = newUserId;
 
         if (data.primaryCenterId) {
@@ -203,14 +203,8 @@ export class EmployeeService {
         }
       }
 
-      await client.query('COMMIT');
       return this.formatEmployee(employee, data.primaryCenterId ? [data.primaryCenterId] : []);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /**
@@ -267,7 +261,7 @@ export class EmployeeService {
     query += ` GROUP BY e.id, u.role ORDER BY e.created_at DESC`;
 
     const countQuery = `SELECT COUNT(DISTINCT e.id)::int as total FROM (${query}) sub`;
-    const countRes = await pool.query(countQuery, params);
+    const countRes = await queryEmployeeTenant(auth, countQuery, params);
     const total = countRes.rows[0]?.total || 0;
 
     const limit = Math.min(filters.limit || 50, 100);
@@ -276,7 +270,7 @@ export class EmployeeService {
     params.push(offset);
     query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
 
-    const res = await pool.query(query, params);
+    const res = await queryEmployeeTenant(auth, query, params);
     const employees = res.rows.map((row) => this.formatEmployee(row, row.assigned_center_ids));
 
     return { employees, total };
@@ -286,7 +280,8 @@ export class EmployeeService {
    * Get employee by ID
    */
   public static async getEmployeeById(id: string, auth: AuthContext): Promise<Employee> {
-    const res = await pool.query(
+    const res = await queryEmployeeTenant(
+      auth,
       `SELECT e.*, u.role as user_role,
         COALESCE(
           json_agg(DISTINCT eca.center_id) FILTER (WHERE eca.center_id IS NOT NULL),
@@ -327,9 +322,10 @@ export class EmployeeService {
       auth.role === UserRole.ACCOUNTANT ||
       row.user_id === auth.userId
     ) {
-      const salRes = await pool.query(
-        `SELECT * FROM employee_salary_structures WHERE employee_id = $1 AND is_active = TRUE LIMIT 1`,
-        [id]
+      const salRes = await queryEmployeeTenant(
+        auth,
+        `SELECT * FROM employee_salary_structures WHERE employee_id = $1 AND organization_id = $2 AND is_active = TRUE LIMIT 1`,
+        [id, auth.organizationId]
       );
       if (salRes.rows.length > 0) {
         const s = salRes.rows[0];
@@ -399,160 +395,171 @@ export class EmployeeService {
   ): Promise<Employee> {
     const existing = await this.getEmployeeById(id, auth);
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
+    const ALLOWED_EMPLOYEE_UPDATE_COLUMNS = new Set([
+      'updated_by',
+      'first_name',
+      'last_name',
+      'full_name',
+      'mobile_number',
+      'email',
+      'national_id_mask',
+      'address_line1',
+      'address_line2',
+      'city',
+      'state',
+      'postal_code',
+      'joining_date',
+      'termination_date',
+      'employment_status',
+      'employment_type',
+      'designation',
+      'department',
+      'primary_center_id',
+      'emergency_contact_approved',
+      'emergency_contact_name',
+      'emergency_contact_phone',
+      'emergency_contact_relation',
+      'bank_name',
+      'bank_account_number_mask',
+      'bank_ifsc',
+    ]);
 
-      const setClauses: string[] = ['updated_by = $2', 'updated_at = NOW()'];
+    await withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      const setClauses: string[] = ['updated_at = NOW()'];
       const values: unknown[] = [id, auth.userId];
-
       let paramIdx = 3;
+
+      const pushAllowedColumn = (column: string, value: unknown): void => {
+        if (!ALLOWED_EMPLOYEE_UPDATE_COLUMNS.has(column)) {
+          throw new BadRequestError(`Column '${column}' cannot be updated`, 'INVALID_UPDATE_COLUMN');
+        }
+        setClauses.push(`${column} = $${paramIdx++}`);
+        values.push(value);
+      };
+
+      setClauses.unshift('updated_by = $2');
 
       if (updates.firstName !== undefined || updates.lastName !== undefined) {
         const fn = updates.firstName ?? existing.firstName;
         const ln = updates.lastName ?? existing.lastName;
-        setClauses.push(`first_name = $${paramIdx++}`, `last_name = $${paramIdx++}`, `full_name = $${paramIdx++}`);
-        values.push(fn, ln, `${fn} ${ln}`);
+        pushAllowedColumn('first_name', fn);
+        pushAllowedColumn('last_name', ln);
+        pushAllowedColumn('full_name', `${fn} ${ln}`);
       }
 
       if (updates.mobileNumber !== undefined) {
-        setClauses.push(`mobile_number = $${paramIdx++}`);
-        values.push(updates.mobileNumber);
+        pushAllowedColumn('mobile_number', updates.mobileNumber);
       }
 
       if (updates.email !== undefined) {
-        setClauses.push(`email = $${paramIdx++}`);
-        values.push(updates.email);
+        pushAllowedColumn('email', updates.email);
       }
 
       if (updates.nationalIdMask !== undefined) {
         const mask = updates.nationalIdMask && updates.nationalIdMask.length > 4
           ? `XXXX-XXXX-${updates.nationalIdMask.slice(-4)}`
           : updates.nationalIdMask;
-        setClauses.push(`national_id_mask = $${paramIdx++}`);
-        values.push(mask);
+        pushAllowedColumn('national_id_mask', mask);
       }
 
       if (updates.addressLine1 !== undefined) {
-        setClauses.push(`address_line1 = $${paramIdx++}`);
-        values.push(updates.addressLine1);
+        pushAllowedColumn('address_line1', updates.addressLine1);
       }
 
       if (updates.addressLine2 !== undefined) {
-        setClauses.push(`address_line2 = $${paramIdx++}`);
-        values.push(updates.addressLine2);
+        pushAllowedColumn('address_line2', updates.addressLine2);
       }
 
       if (updates.city !== undefined) {
-        setClauses.push(`city = $${paramIdx++}`);
-        values.push(updates.city);
+        pushAllowedColumn('city', updates.city);
       }
 
       if (updates.state !== undefined) {
-        setClauses.push(`state = $${paramIdx++}`);
-        values.push(updates.state);
+        pushAllowedColumn('state', updates.state);
       }
 
       if (updates.postalCode !== undefined) {
-        setClauses.push(`postal_code = $${paramIdx++}`);
-        values.push(updates.postalCode);
+        pushAllowedColumn('postal_code', updates.postalCode);
       }
 
       if (updates.joiningDate !== undefined) {
-        setClauses.push(`joining_date = $${paramIdx++}`);
-        values.push(updates.joiningDate);
+        pushAllowedColumn('joining_date', updates.joiningDate);
       }
 
       if (updates.terminationDate !== undefined) {
-        setClauses.push(`termination_date = $${paramIdx++}`);
-        values.push(updates.terminationDate);
+        pushAllowedColumn('termination_date', updates.terminationDate);
       }
 
       if (updates.employmentStatus !== undefined) {
-        setClauses.push(`employment_status = $${paramIdx++}`);
-        values.push(updates.employmentStatus);
+        pushAllowedColumn('employment_status', updates.employmentStatus);
       }
 
       if (updates.employmentType !== undefined) {
-        setClauses.push(`employment_type = $${paramIdx++}`);
-        values.push(updates.employmentType);
+        pushAllowedColumn('employment_type', updates.employmentType);
       }
 
       if (updates.designation !== undefined) {
-        setClauses.push(`designation = $${paramIdx++}`);
-        values.push(updates.designation);
+        pushAllowedColumn('designation', updates.designation);
       }
 
       if (updates.department !== undefined) {
-        setClauses.push(`department = $${paramIdx++}`);
-        values.push(updates.department);
+        pushAllowedColumn('department', updates.department);
       }
 
       if (updates.primaryCenterId !== undefined) {
         if (updates.primaryCenterId) {
           const cCheck = await client.query(
             'SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2',
-            [updates.primaryCenterId, auth.organizationId]
+            [updates.primaryCenterId, organizationId]
           );
           if (cCheck.rows.length === 0) {
             throw new NotFoundError('Center not found in organization', 'CENTER_NOT_FOUND');
           }
         }
-        setClauses.push(`primary_center_id = $${paramIdx++}`);
-        values.push(updates.primaryCenterId);
+        pushAllowedColumn('primary_center_id', updates.primaryCenterId);
       }
 
       if (updates.emergencyContactApproved !== undefined) {
-        setClauses.push(`emergency_contact_approved = $${paramIdx++}`);
-        values.push(updates.emergencyContactApproved);
+        pushAllowedColumn('emergency_contact_approved', updates.emergencyContactApproved);
       }
 
       if (updates.emergencyContactName !== undefined) {
-        setClauses.push(`emergency_contact_name = $${paramIdx++}`);
-        values.push(updates.emergencyContactName);
+        pushAllowedColumn('emergency_contact_name', updates.emergencyContactName);
       }
 
       if (updates.emergencyContactPhone !== undefined) {
-        setClauses.push(`emergency_contact_phone = $${paramIdx++}`);
-        values.push(updates.emergencyContactPhone);
+        pushAllowedColumn('emergency_contact_phone', updates.emergencyContactPhone);
       }
 
       if (updates.emergencyContactRelation !== undefined) {
-        setClauses.push(`emergency_contact_relation = $${paramIdx++}`);
-        values.push(updates.emergencyContactRelation);
+        pushAllowedColumn('emergency_contact_relation', updates.emergencyContactRelation);
       }
 
       if (updates.bankName !== undefined) {
-        setClauses.push(`bank_name = $${paramIdx++}`);
-        values.push(updates.bankName);
+        pushAllowedColumn('bank_name', updates.bankName);
       }
 
       if (updates.bankAccountNumberMask !== undefined) {
         const mask = updates.bankAccountNumberMask && updates.bankAccountNumberMask.length > 4
           ? `XXXXXX${updates.bankAccountNumberMask.slice(-4)}`
           : updates.bankAccountNumberMask;
-        setClauses.push(`bank_account_number_mask = $${paramIdx++}`);
-        values.push(mask);
+        pushAllowedColumn('bank_account_number_mask', mask);
       }
 
       if (updates.bankIfsc !== undefined) {
-        setClauses.push(`bank_ifsc = $${paramIdx++}`);
-        values.push(updates.bankIfsc);
+        pushAllowedColumn('bank_ifsc', updates.bankIfsc);
       }
 
+      const orgParamIdx = paramIdx++;
+      values.push(organizationId);
+
       await client.query(
-        `UPDATE employees SET ${setClauses.join(', ')} WHERE id = $1 AND organization_id = '${auth.organizationId}'`,
+        `UPDATE employees SET ${setClauses.join(', ')} WHERE id = $1 AND organization_id = $${orgParamIdx}`,
         values
       );
+    });
 
-      await client.query('COMMIT');
-      return this.getEmployeeById(id, auth);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    return this.getEmployeeById(id, auth);
   }
 
   /**
@@ -592,21 +599,18 @@ export class EmployeeService {
       );
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    await withEmployeeTenantTransaction(auth, async (client, organizationId) => {
       let userId = employee.userId;
 
       if (!userId) {
-        // Create user identity for the employee
+        // Create user identity for the employee inside tenant scope
         const username = employee.employeeCode.toLowerCase().replace(/[^a-z0-9]/g, '_');
         const userInsert = await client.query(
           `INSERT INTO users (organization_id, username, full_name, email, phone_number, role, status)
            VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVE')
            RETURNING id`,
           [
-            auth.organizationId,
+            organizationId,
             username,
             employee.fullName,
             employee.email || `${username}@dfarm.local`,
@@ -615,12 +619,15 @@ export class EmployeeService {
           ]
         );
         userId = userInsert.rows[0].id;
-        await client.query('UPDATE employees SET user_id = $1 WHERE id = $2', [userId, employeeId]);
+        await client.query(
+          'UPDATE employees SET user_id = $1 WHERE id = $2 AND organization_id = $3',
+          [userId, employeeId, organizationId]
+        );
       } else {
         // Update existing user role
         await client.query(
           `UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3`,
-          [roleData.role, userId, auth.organizationId]
+          [roleData.role, userId, organizationId]
         );
       }
 
@@ -642,15 +649,9 @@ export class EmployeeService {
           );
         }
       }
+    });
 
-      await client.query('COMMIT');
-      return this.getEmployeeById(employeeId, auth);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    return this.getEmployeeById(employeeId, auth);
   }
 
   /**
@@ -665,7 +666,8 @@ export class EmployeeService {
     const employee = await this.getEmployeeById(employeeId, auth);
 
     // Verify center belongs to organization
-    const centerRes = await pool.query(
+    const centerRes = await queryEmployeeTenant(
+      auth,
       'SELECT id FROM dairy_centers WHERE id = $1 AND organization_id = $2',
       [centerId, auth.organizationId]
     );
@@ -673,18 +675,15 @@ export class EmployeeService {
       throw new NotFoundError('Center not found in organization', 'CENTER_NOT_FOUND');
     }
 
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    await withEmployeeTenantTransaction(auth, async (client, organizationId) => {
       if (isPrimary) {
         await client.query(
           'UPDATE employee_center_assignments SET is_primary = FALSE WHERE employee_id = $1',
           [employeeId]
         );
         await client.query(
-          'UPDATE employees SET primary_center_id = $1 WHERE id = $2',
-          [centerId, employeeId]
+          'UPDATE employees SET primary_center_id = $1 WHERE id = $2 AND organization_id = $3',
+          [centerId, employeeId, organizationId]
         );
       }
 
@@ -709,14 +708,7 @@ export class EmployeeService {
           [employee.userId, centerId, isPrimary]
         );
       }
-
-      await client.query('COMMIT');
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   private static formatEmployee(row: any, assignedCenters: string[] = []): Employee {

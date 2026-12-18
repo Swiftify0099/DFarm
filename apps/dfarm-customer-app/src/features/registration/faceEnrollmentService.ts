@@ -7,6 +7,7 @@ import {
 } from '../../services/api-client';
 import { CustomerRegistrationSubmission } from './useRegistration';
 import { RegistrationResponse } from '../../types/customer';
+import { extractApiErrorMessage } from '../../utils/apiError';
 
 export const REQUIRED_FACE_SAMPLES = 5;
 export const DEFAULT_CAMERA_QUALITY = 0.65;
@@ -193,14 +194,6 @@ function isNonZeroUnitEmbedding(embedding: number[]): boolean {
   return Math.sqrt(normSq) > 0.5;
 }
 
-function extractApiErrorMessage(err: any, fallback: string): string {
-  const respMsg =
-    err?.response?.data?.error?.message ||
-    err?.response?.data?.message ||
-    (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null);
-  return (typeof respMsg === 'string' && respMsg.trim()) || err?.message || fallback;
-}
-
 function extractApiErrorCode(err: any): string | undefined {
   return (
     err?.backendCode ||
@@ -295,7 +288,7 @@ export async function waitForBackendFaceReadiness(
 
       const code = data?.code || data?.status || 'BIOMETRIC_MODEL_LOADING';
       lastErr = new FaceEnrollmentError(
-        data?.message || data?.error || 'Face recognition models are not ready yet.',
+        extractApiErrorMessage(data, 'Face recognition models are not ready yet.'),
         code,
         503
       );

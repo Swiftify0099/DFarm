@@ -25,6 +25,7 @@ import {
   useUnifiedLoginDraftStore,
 } from '../../features/auth/unified/useUnifiedAuth';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import type { MaskedMobileDevice } from '../../types/unifiedAuth';
 
 export default function UnifiedVerifyOtpScreen() {
@@ -57,11 +58,7 @@ export default function UnifiedVerifyOtpScreen() {
     try {
       await requestUnifiedOtp({ mobileNumber });
     } catch (err: any) {
-      setError(
-        err?.response?.data?.error?.message ||
-          err?.message ||
-          t('authOtpRequestErr')
-      );
+      setError(extractApiErrorMessage(err, t('authOtpRequestErr')));
     }
   };
 
@@ -137,12 +134,7 @@ export default function UnifiedVerifyOtpScreen() {
         return;
       }
 
-      setError(
-        err?.response?.data?.error?.message ||
-          err?.response?.data?.message ||
-          err?.message ||
-          'OTP verification failed.'
-      );
+      setError(extractApiErrorMessage(err, 'OTP verification failed.'));
     }
   };
 
