@@ -29,6 +29,7 @@ jest.mock('react-native', () => {
   };
   return {
     View: makeHost('rn-view'),
+    Image: makeHost('rn-image'),
     Text: makeHost('rn-text'),
     TextInput: makeHost('rn-text-input'),
     Pressable: makeHost('rn-pressable'),
@@ -89,6 +90,7 @@ import {
   CommandTile,
   KpiCard,
   HeroBannerCard,
+  computeHeroArtworkSize,
 } from '../design-system';
 
 import {
@@ -276,6 +278,7 @@ describe('Phase 4.1 — Forest Green & Ivory Theme Tokens, Clay Compatibility & 
   it('renders HeroBannerCard, KpiCard, and CommandTile across variants and states', () => {
     const heroHtml = renderToStaticMarkup(
       <HeroBannerCard
+        testID="test-hero"
         greeting="Welcome Back!"
         title="Ramesh Patil"
         subtitle="Green Valley Dairy"
@@ -287,7 +290,26 @@ describe('Phase 4.1 — Forest Green & Ivory Theme Tokens, Clay Compatibility & 
     expect(heroHtml).toContain('Ramesh Patil');
     expect(heroHtml).toContain('Green Valley Dairy');
     expect(heroHtml).toContain('Owner');
+    expect(heroHtml).toContain('rn-image');
+    expect(heroHtml).toContain('heroEmeraldGlow');
+    expect(heroHtml).toContain('heroChampagneAmbient');
+    expect(heroHtml).toContain('heroArtworkLeftFade');
+    expect(heroHtml).toContain('heroArtworkGoldArc');
+    expect(heroHtml).toContain('heroGoldPillGrad');
     expect(heroHtml).toContain('svg-root');
+
+    // Explicit 1:1 square image dimensions matching artwork slot (no aspectRatio crop bug)
+    expect(heroHtml).toContain('&quot;width&quot;:157,&quot;height&quot;:157');
+    expect(heroHtml).toContain('test-hero-artwork-slot');
+    expect(heroHtml).toContain('test-hero-image');
+
+    // Responsive square sizing leaves readable text column across narrow phones to tablets
+    expect(computeHeroArtworkSize(289, 158)).toBe(133); // 320dp phone
+    expect(289 - computeHeroArtworkSize(289, 158)).toBeGreaterThanOrEqual(156);
+    expect(computeHeroArtworkSize(329, 158)).toBe(157); // 360dp phone (48% of 329)
+    expect(computeHeroArtworkSize(369, 158)).toBe(158); // 400dp phone
+    expect(computeHeroArtworkSize(717, 158)).toBe(158); // 768dp tablet
+    expect(computeHeroArtworkSize(329, 204)).toBe(157); // 360dp phone, larger font height
 
     const heroStaticHtml = renderToStaticMarkup(
       <HeroBannerCard
@@ -300,6 +322,16 @@ describe('Phase 4.1 — Forest Green & Ivory Theme Tokens, Clay Compatibility & 
     );
     expect(heroStaticHtml).toContain('74 / 90 Farmers');
     expect(heroStaticHtml).toContain('Supervisor');
+    expect(heroStaticHtml).not.toContain('rn-image');
+
+    const heroCustomHtml = renderToStaticMarkup(
+      <HeroBannerCard
+        title="Custom Banner"
+        rightArtwork={<span data-custom-art="yes">art</span>}
+      />
+    );
+    expect(heroCustomHtml).toContain('data-custom-art="yes"');
+    expect(heroCustomHtml).not.toContain('rn-image');
 
     const kpiHtml = renderToStaticMarkup(
       <>

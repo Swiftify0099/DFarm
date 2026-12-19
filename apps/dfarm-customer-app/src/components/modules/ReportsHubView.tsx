@@ -258,6 +258,11 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
     return { kpis: [], rowCount: 0, rows: [], notes: [] };
   }
 
+  const safeCurrency = (v: unknown): string => {
+    const n = Number(v);
+    return Number.isFinite(n) ? formatInrCurrency(n) : '₹0';
+  };
+
   // 1. Canonical report document format (`res.document.sheets`)
   const doc = raw.document;
   if (doc && Array.isArray(doc.sheets)) {
@@ -267,24 +272,33 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
       ? firstSheet.columns
       : [];
     const kpis: Array<{ label: string; value: string }> = Array.isArray(doc.kpis)
-      ? doc.kpis.slice(0, 4).map((k: any) => ({
+      ? doc.kpis.slice(0, 6).map((k: any) => ({
           label: String(k.label || ''),
-          value: String(k.value ?? '—'),
+          value:
+            k.type === 'currency' && Number.isFinite(Number(k.value))
+              ? safeCurrency(k.value)
+              : String(k.value ?? '—'),
         }))
       : [];
     const previewRows = sheetRows.slice(0, 25).map((r) => {
-      const vals = cols.slice(0, 4).map((c) => {
-        const v = r?.[c.key];
-        if (v === null || v === undefined || v === '') return null;
-        return `${c.header}: ${typeof v === 'number' && c.type === 'currency' ? formatInrCurrency(v) : String(v)}`;
-      }).filter(Boolean) as string[];
+      const vals = cols
+        .slice(0, 4)
+        .map((c) => {
+          const v = r?.[c.key];
+          if (v === null || v === undefined || v === '') return null;
+          return `${c.header}: ${
+            c.type === 'currency' && Number.isFinite(Number(v)) ? safeCurrency(v) : String(v)
+          }`;
+        })
+        .filter(Boolean) as string[];
       const amountCol = cols.find((c) => c.type === 'currency' && r?.[c.key] != null);
       return {
         title: vals[0] || String(r?.fullName || r?.name || r?.title || r?.date || 'Row'),
         subtitle: vals.slice(1).join(' · '),
-        amount: amountCol && typeof r[amountCol.key] === 'number'
-          ? formatInrCurrency(Number(r[amountCol.key]))
-          : undefined,
+        amount:
+          amountCol && Number.isFinite(Number(r[amountCol.key]))
+            ? safeCurrency(r[amountCol.key])
+            : undefined,
       };
     });
     return {
@@ -300,19 +314,19 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
   if (p?.revenue) {
     return {
       kpis: [
-        { label: 'Revenue', value: formatInrCurrency(Number(p.revenue.totalOperatingRevenue ?? 0)) },
-        { label: 'Direct Cost', value: formatInrCurrency(Number(p.directCosts?.totalDirectCosts ?? 0)) },
-        { label: 'OpEx', value: formatInrCurrency(Number(p.operatingExpenses?.totalOperatingExpenses ?? 0)) },
-        { label: 'Net P&L', value: formatInrCurrency(Number(p.netProfitLoss ?? 0)) },
+        { label: 'Revenue', value: safeCurrency(p.revenue.totalOperatingRevenue ?? 0) },
+        { label: 'Direct Cost', value: safeCurrency(p.directCosts?.totalDirectCosts ?? 0) },
+        { label: 'OpEx', value: safeCurrency(p.operatingExpenses?.totalOperatingExpenses ?? 0) },
+        { label: 'Net P&L', value: safeCurrency(p.netProfitLoss ?? 0) },
       ],
       rowCount: 6,
       rows: [
-        { title: 'Milk Sales Revenue', subtitle: 'Dairy & Retail', amount: formatInrCurrency(Number(p.revenue.milkSalesRevenue ?? 0)) },
-        { title: 'Bulk Dispatch Revenue', subtitle: 'Plant Dispatch', amount: formatInrCurrency(Number(p.revenue.bulkDispatchRevenue ?? 0)) },
-        { title: 'Feed Sales Revenue', subtitle: 'Net Sales', amount: formatInrCurrency(Number(p.revenue.feedNetSalesRevenue ?? 0)) },
-        { title: 'Milk Procurement Cost', subtitle: 'Direct Cost', amount: formatInrCurrency(Number(p.directCosts?.milkProcurementCost ?? 0)) },
-        { title: 'Feed COGS', subtitle: 'Direct Cost', amount: formatInrCurrency(Number(p.directCosts?.feedCogs ?? 0)) },
-        { title: 'Operating Expenses', subtitle: 'Payroll & Overheads', amount: formatInrCurrency(Number(p.operatingExpenses?.totalOperatingExpenses ?? 0)) },
+        { title: 'Milk Sales Revenue', subtitle: 'Dairy & Retail', amount: safeCurrency(p.revenue.milkSalesRevenue ?? 0) },
+        { title: 'Bulk Dispatch Revenue', subtitle: 'Plant Dispatch', amount: safeCurrency(p.revenue.bulkDispatchRevenue ?? 0) },
+        { title: 'Feed Sales Revenue', subtitle: 'Net Sales', amount: safeCurrency(p.revenue.feedNetSalesRevenue ?? 0) },
+        { title: 'Milk Procurement Cost', subtitle: 'Direct Cost', amount: safeCurrency(p.directCosts?.milkProcurementCost ?? 0) },
+        { title: 'Feed COGS', subtitle: 'Direct Cost', amount: safeCurrency(p.directCosts?.feedCogs ?? 0) },
+        { title: 'Operating Expenses', subtitle: 'Payroll & Overheads', amount: safeCurrency(p.operatingExpenses?.totalOperatingExpenses ?? 0) },
       ],
       notes: Array.isArray(p.incompleteReasons) ? p.incompleteReasons.map(String) : [],
     };
@@ -320,19 +334,38 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
 
   // 3. Daily collections
   if (Array.isArray(raw.data) && raw.summary) {
+    const kpis: Array<{ label: string; value: string }> = [
+      { label: 'Liters', value: `${Number(raw.summary.totalLiters || 0).toFixed(2)} L` },
+      { label: 'KG', value: `${Number(raw.summary.totalKg || 0).toFixed(2)} kg` },
+      { label: 'Amount', value: safeCurrency(raw.summary.totalAmount || 0) },
+      { label: 'Entries', value: String(raw.summary.totalRecords ?? raw.data.length) },
+    ];
+    if (Number(raw.summary.averageFat || 0) > 0) {
+      kpis.push({ label: 'Avg FAT', value: `${Number(raw.summary.averageFat).toFixed(2)}%` });
+    }
+    if (Number(raw.summary.averageSnf || 0) > 0) {
+      kpis.push({ label: 'Avg SNF', value: `${Number(raw.summary.averageSnf).toFixed(2)}%` });
+    }
     return {
-      kpis: [
-        { label: 'Liters', value: `${Number(raw.summary.totalLiters || 0).toFixed(2)} L` },
-        { label: 'KG', value: `${Number(raw.summary.totalKg || 0).toFixed(2)} KG` },
-        { label: 'Amount', value: formatInrCurrency(Number(raw.summary.totalAmount || 0)) },
-        { label: 'Entries', value: String(raw.summary.totalRecords ?? raw.data.length) },
-      ],
+      kpis,
       rowCount: raw.data.length,
-      rows: raw.data.slice(0, 25).map((r: any) => ({
-        title: `${r.customerName || r.farmerName || 'Farmer'} (${r.farmerCode || '—'})`,
-        subtitle: `${r.date || ''} · ${r.shift || ''} · FAT ${r.fatPercentage ?? '—'}%`,
-        amount: r.totalAmount != null ? formatInrCurrency(Number(r.totalAmount)) : undefined,
-      })),
+      rows: raw.data.slice(0, 25).map((r: any) => {
+        const unitLabel = r.measurementUnit === 'KG' ? 'kg' : r.measurementUnit === 'LITERS' ? 'L' : '';
+        const qtyPart = r.quantity != null ? `${Number(r.quantity).toFixed(2)}${unitLabel ? ` ${unitLabel}` : ''}` : null;
+        return {
+          title: `${r.customerName || r.farmerName || 'Farmer'} (${r.farmerCode || '—'})`,
+          subtitle: [
+            r.date || '',
+            r.shift || '',
+            qtyPart,
+            r.fatPercentage != null ? `FAT ${Number(r.fatPercentage).toFixed(1)}%` : null,
+            r.snfPercentage != null ? `SNF ${Number(r.snfPercentage).toFixed(1)}%` : null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          amount: r.totalAmount != null ? safeCurrency(r.totalAmount) : undefined,
+        };
+      }),
       notes: [],
     };
   }
@@ -341,14 +374,30 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
   const inner = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? raw.data : raw;
   const list: any[] =
     (Array.isArray(inner.farmers) && inner.farmers) ||
+    (Array.isArray(inner.customers) && inner.customers) ||
     (Array.isArray(inner.activeAdvances) && inner.activeAdvances) ||
+    (Array.isArray(inner.advances) && inner.advances) ||
     (Array.isArray(inner.entries) && inner.entries) ||
     (Array.isArray(inner.sales) && inner.sales) ||
     (Array.isArray(inner.records) && inner.records) ||
     (Array.isArray(inner.devices) && inner.devices) ||
     (Array.isArray(inner.staff) && inner.staff) ||
     (Array.isArray(inner.activities) && inner.activities) ||
+    (Array.isArray(inner.auditLogs) && inner.auditLogs) ||
+    (Array.isArray(inner.logs) && inner.logs) ||
+    (Array.isArray(inner.history) && inner.history) ||
+    (Array.isArray(inner.shifts) && inner.shifts) ||
+    (Array.isArray(inner.byShift) && inner.byShift) ||
+    (Array.isArray(inner.centers) && inner.centers) ||
+    (Array.isArray(inner.byCenter) && inner.byCenter) ||
+    (Array.isArray(inner.periods) && inner.periods) ||
     (Array.isArray(inner.byPeriod) && inner.byPeriod) ||
+    (Array.isArray(inner.bills) && inner.bills) ||
+    (Array.isArray(inner.obligations) && inner.obligations) ||
+    (Array.isArray(inner.rateCharts) && inner.rateCharts) ||
+    (Array.isArray(inner.charts) && inner.charts) ||
+    (Array.isArray(inner.approvals) && inner.approvals) ||
+    (Array.isArray(inner.pending) && inner.pending) ||
     (Array.isArray(inner.schemes) && inner.schemes) ||
     (Array.isArray(inner.rows) && inner.rows) ||
     (Array.isArray(inner.items) && inner.items) ||
@@ -360,15 +409,23 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
     { label: 'Rows', value: String(list.length) },
   ];
   const s = inner.summary || raw.summary || {};
-  if (s.totalInflow != null) kpis.push({ label: 'Inflow', value: formatInrCurrency(Number(s.totalInflow)) });
-  if (s.totalOutflow != null) kpis.push({ label: 'Outflow', value: formatInrCurrency(Number(s.totalOutflow)) });
+  if (s.totalLiters != null && Number(s.totalLiters) > 0) {
+    kpis.push({ label: 'Liters', value: `${Number(s.totalLiters).toFixed(2)} L` });
+  }
+  if (s.totalKg != null && Number(s.totalKg) > 0) {
+    kpis.push({ label: 'KG', value: `${Number(s.totalKg).toFixed(2)} kg` });
+  }
+  if (s.totalAmount != null) kpis.push({ label: 'Amount', value: safeCurrency(s.totalAmount) });
+  if (s.totalInflow != null) kpis.push({ label: 'Inflow', value: safeCurrency(s.totalInflow) });
+  if (s.totalOutflow != null) kpis.push({ label: 'Outflow', value: safeCurrency(s.totalOutflow) });
   if (inner.totalRevenue != null || s.totalRevenue != null) {
-    kpis.push({ label: 'Revenue', value: formatInrCurrency(Number(inner.totalRevenue ?? s.totalRevenue)) });
+    kpis.push({ label: 'Revenue', value: safeCurrency(inner.totalRevenue ?? s.totalRevenue) });
   }
   if (inner.totalOutstanding != null || s.totalOutstanding != null) {
-    kpis.push({ label: 'Outstanding', value: formatInrCurrency(Number(inner.totalOutstanding ?? s.totalOutstanding)) });
+    kpis.push({ label: 'Outstanding', value: safeCurrency(inner.totalOutstanding ?? s.totalOutstanding) });
   }
-  if (s.totalPosted != null) kpis.push({ label: 'Posted', value: formatInrCurrency(Number(s.totalPosted)) });
+  if (s.totalPosted != null) kpis.push({ label: 'Posted', value: safeCurrency(s.totalPosted) });
+  if (s.totalNetPayable != null) kpis.push({ label: 'Payable', value: safeCurrency(s.totalNetPayable) });
 
   const previewRows = list.slice(0, 25).map((r: any) => {
     const title = String(
@@ -376,8 +433,11 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
         r?.customerName ||
         r?.deviceName ||
         r?.advanceNumber ||
+        r?.billNumber ||
         r?.counterparty ||
         r?.centerName ||
+        r?.period ||
+        r?.chartName ||
         r?.financialYear ||
         r?.action ||
         r?.name ||
@@ -386,20 +446,26 @@ export function normalizeReportPreviewPayload(raw: any): NormalizedReportPreview
     );
     const subParts = [
       r?.farmerCode,
-      r?.status,
-      r?.shift,
-      r?.entryDate || r?.advanceDate || r?.saleDate || r?.date,
-      r?.paymentChannel,
+      r?.status || r?.versionStatus,
+      r?.shift || r?.shiftType,
+      r?.milkCategory,
+      r?.entryDate || r?.advanceDate || r?.saleDate || r?.businessDate || r?.date,
+      r?.paymentChannel || r?.paymentMode,
       r?.description,
     ].filter(Boolean);
     const amt =
-      r?.totalAmount ?? r?.outstandingAmount ?? r?.ledgerBalance ?? r?.amount ?? r?.totalPosted ?? r?.principalAmount;
+      r?.totalAmount ??
+      r?.outstandingAmount ??
+      r?.netPayableAmount ??
+      r?.ledgerBalance ??
+      r?.amount ??
+      r?.totalPosted ??
+      r?.principalAmount;
+    const amtNum = typeof amt === 'number' ? amt : typeof amt === 'string' && amt.trim() !== '' ? Number(amt) : NaN;
     return {
       title,
       subtitle: subParts.join(' · '),
-      amount: typeof amt === 'number' || (typeof amt === 'string' && amt.trim() !== '' && Number.isFinite(Number(amt)))
-        ? formatInrCurrency(Number(amt))
-        : undefined,
+      amount: Number.isFinite(amtNum) ? safeCurrency(amtNum) : undefined,
     };
   });
 

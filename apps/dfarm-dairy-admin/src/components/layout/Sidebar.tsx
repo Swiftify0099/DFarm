@@ -14,7 +14,6 @@ import {
   FileText,
   Receipt,
   Package,
-  ShoppingCart,
   Cpu,
   ShieldCheck,
   History,
@@ -104,8 +103,7 @@ const STAFF_NAV_SECTIONS: NavSection[] = [
       { labelKey: 'nav.billing', fallbackLabel: 'Milk Bills & Statements', path: '/billing', icon: <FileText size={18} />, requiredAnyPermissions: ['billing:read', 'billing:manage'] },
       { labelKey: 'nav.payments', fallbackLabel: 'Payment Register', path: '/payments', icon: <Receipt size={18} />, requiredAnyPermissions: ['billing:read', 'payouts:maker', 'payouts:approve'] },
       { labelKey: 'nav.cashBook', fallbackLabel: 'Cash & Bank Book', path: '/cash-bank-book', icon: <Wallet size={18} />, requiredAnyPermissions: ['accounts:cashbook_read', 'reports:dairy_read', 'billing:read'] },
-      { labelKey: 'nav.feed', fallbackLabel: 'Feed Inventory', path: '/feed/inventory', icon: <Package size={18} />, requiredAnyPermissions: ['feed:manage', 'feed:sale', 'feed:read'] },
-      { labelKey: 'nav.feed', fallbackLabel: 'Customer Feed Sales', path: '/feed/sales', icon: <ShoppingCart size={18} />, requiredAnyPermissions: ['feed:sale', 'feed:manage', 'feed:sell'] },
+      { labelKey: 'nav.feed', fallbackLabel: 'Feed & Stock Inventory', path: '/feed/inventory', icon: <Package size={18} />, requiredAnyPermissions: ['feed:manage', 'feed:sale', 'feed:read'] },
     ],
   },
   {

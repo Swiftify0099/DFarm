@@ -228,11 +228,13 @@ export const ModuleLoadingCard: React.FC<{ label: string }> = ({ label }) => (
 
 export const ModuleErrorCard: React.FC<{
   title: string;
+  detail?: string | null;
   retryLabel: string;
   onRetry: () => void;
-}> = ({ title, retryLabel, onRetry }) => (
+}> = ({ title, detail, retryLabel, onRetry }) => (
   <ClayCard variant="inset" style={styles.errorCard}>
     <Text style={styles.errorTitle}>{title}</Text>
+    {detail ? <Text style={styles.errorDetail}>{detail}</Text> : null}
     <ClayButton title={retryLabel} onPress={onRetry} variant="outline" size="sm" />
   </ClayCard>
 );
@@ -467,9 +469,11 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
           <SettingsModuleView
             session={session}
             gates={gates}
+            isWide={isWide}
             dairyTitle={dairyTitle}
             roleLabel={roleLabel}
             scopeSubtitle={scopeSubtitle}
+            activeSessionQuery={activeSessionQuery}
             navigateGuarded={navigateGuarded}
           />
         );
@@ -666,6 +670,11 @@ const styles = StyleSheet.create({
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
     color: DFARM_COLORS.error,
+  },
+  errorDetail: {
+    ...DFARM_TYPOGRAPHY.bodySm,
+    color: DFARM_COLORS.ink,
+    lineHeight: 16,
   },
   readOnlyFooter: {
     paddingVertical: 10,

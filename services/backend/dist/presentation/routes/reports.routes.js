@@ -2005,34 +2005,45 @@ async function buildDairyProfitLossReport(client, opts) {
         fromDate,
         toDate,
     });
-    // 3b. Milk Inventory Wastage Cost in Period
-    const milkWasteParams = [organizationId];
-    const milkWasteFilters = [
-        `movement_type = 'WASTAGE_LOSS'`,
-        `COALESCE(is_reversed, FALSE) = FALSE`,
-    ];
-    appendScope('center_id', milkWasteParams, milkWasteFilters);
-    if (fromDate) {
-        milkWasteParams.push(fromDate);
-        milkWasteFilters.push(`occurred_at::date >= $${milkWasteParams.length}::date`);
+    // 3b. Milk Inventory Wastage Cost in Period (guard optional table from migration 077)
+    let milkWastageLiters = 0;
+    let milkWastageKg = 0;
+    let milkWastageCost = 0;
+    let milkWastageUnknownCostCount = 0;
+    let milkInventoryTableAvailable = true;
+    const milkWasteTableCheck = await client.query(`SELECT to_regclass('public.milk_inventory_movements') IS NOT NULL AS exists;`);
+    if (milkWasteTableCheck.rows[0]?.exists) {
+        const milkWasteParams = [organizationId];
+        const milkWasteFilters = [
+            `movement_type = 'WASTAGE_LOSS'`,
+            `COALESCE(is_reversed, FALSE) = FALSE`,
+        ];
+        appendScope('center_id', milkWasteParams, milkWasteFilters);
+        if (fromDate) {
+            milkWasteParams.push(fromDate);
+            milkWasteFilters.push(`occurred_at::date >= $${milkWasteParams.length}::date`);
+        }
+        if (toDate) {
+            milkWasteParams.push(toDate);
+            milkWasteFilters.push(`occurred_at::date <= $${milkWasteParams.length}::date`);
+        }
+        const milkWasteRes = await client.query(`SELECT
+         COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'LITERS' THEN quantity ELSE 0 END), 0) AS waste_liters,
+         COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'KG' THEN quantity ELSE 0 END), 0) AS waste_kg,
+         COALESCE(SUM(total_cost_value), 0) AS waste_cost,
+         COALESCE(SUM(CASE WHEN cost_basis_known = FALSE THEN 1 ELSE 0 END), 0) AS unknown_waste_cost_count
+       FROM milk_inventory_movements
+       WHERE organization_id = $1
+         AND ${milkWasteFilters.join(' AND ')};`, milkWasteParams);
+        const mwRow = milkWasteRes.rows[0] || {};
+        milkWastageLiters = round2(Number(mwRow.waste_liters || 0));
+        milkWastageKg = round2(Number(mwRow.waste_kg || 0));
+        milkWastageCost = round2(Number(mwRow.waste_cost || 0));
+        milkWastageUnknownCostCount = Number(mwRow.unknown_waste_cost_count || 0);
     }
-    if (toDate) {
-        milkWasteParams.push(toDate);
-        milkWasteFilters.push(`occurred_at::date <= $${milkWasteParams.length}::date`);
+    else {
+        milkInventoryTableAvailable = false;
     }
-    const milkWasteRes = await client.query(`SELECT
-       COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'LITERS' THEN quantity ELSE 0 END), 0) AS waste_liters,
-       COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'KG' THEN quantity ELSE 0 END), 0) AS waste_kg,
-       COALESCE(SUM(total_cost_value), 0) AS waste_cost,
-       COALESCE(SUM(CASE WHEN cost_basis_known = FALSE THEN 1 ELSE 0 END), 0) AS unknown_waste_cost_count
-     FROM milk_inventory_movements
-     WHERE organization_id = $1
-       AND ${milkWasteFilters.join(' AND ')};`, milkWasteParams);
-    const mwRow = milkWasteRes.rows[0] || {};
-    const milkWastageLiters = round2(Number(mwRow.waste_liters || 0));
-    const milkWastageKg = round2(Number(mwRow.waste_kg || 0));
-    const milkWastageCost = round2(Number(mwRow.waste_cost || 0));
-    const milkWastageUnknownCostCount = Number(mwRow.unknown_waste_cost_count || 0);
     // 4. Operating Expenses + Finalized/Paid Payroll Runs (Zero Double-Counting)
     const expParams = [organizationId];
     const expFilters = [`status = 'POSTED'`];
@@ -2060,35 +2071,41 @@ async function buildDairyProfitLossReport(client, opts) {
         opExPaise += valPaise;
         expenseCount += Number(r.entry_count || 0);
     }
-    // Finalized / Paid Employee Payroll Runs in period
-    const payRunParams = [organizationId];
-    const payRunFilters = [`status IN ('FINALIZED', 'PAID')`];
-    if (allowedCenterIds && allowedCenterIds.length > 0) {
-        const scopedPay = buildSqlInClause('center_id::text', allowedCenterIds, payRunParams);
-        payRunFilters.push(`(${scopedPay} OR center_id IS NULL)`);
-    }
-    else if (centerId) {
-        payRunParams.push(centerId);
-        payRunFilters.push(`(center_id = $${payRunParams.length} OR center_id IS NULL)`);
-    }
-    if (fromDate) {
-        payRunParams.push(fromDate);
-        payRunFilters.push(`period_end >= $${payRunParams.length}::date`);
-    }
-    if (toDate) {
-        payRunParams.push(toDate);
-        payRunFilters.push(`period_start <= $${payRunParams.length}::date`);
-    }
-    const payrollRes = await client.query(`SELECT COUNT(*)::int AS run_count, COALESCE(SUM(total_gross_salary), 0) AS payroll_gross
-     FROM payroll_runs
-     WHERE organization_id = $1
-       AND ${payRunFilters.join(' AND ')};`, payRunParams);
-    const payrollRunCount = Number(payrollRes.rows[0]?.run_count || 0);
-    const payrollPaise = toScaledInt(Number(payrollRes.rows[0]?.payroll_gross || 0), 2);
-    const payrollExpense = fromPaiseBigInt(payrollPaise);
-    if (payrollPaise > 0n) {
-        byCategory['EMPLOYEE_PAYROLL'] = payrollExpense;
-        opExPaise += payrollPaise;
+    // Finalized / Paid Employee Payroll Runs in period (guard table existence)
+    let payrollRunCount = 0;
+    let payrollPaise = 0n;
+    let payrollExpense = 0;
+    const payrollTableCheck = await client.query(`SELECT to_regclass('public.payroll_runs') IS NOT NULL AS exists;`);
+    if (payrollTableCheck.rows[0]?.exists) {
+        const payRunParams = [organizationId];
+        const payRunFilters = [`status IN ('FINALIZED', 'PAID')`];
+        if (allowedCenterIds && allowedCenterIds.length > 0) {
+            const scopedPay = buildSqlInClause('center_id::text', allowedCenterIds, payRunParams);
+            payRunFilters.push(`(${scopedPay} OR center_id IS NULL)`);
+        }
+        else if (centerId) {
+            payRunParams.push(centerId);
+            payRunFilters.push(`(center_id = $${payRunParams.length} OR center_id IS NULL)`);
+        }
+        if (fromDate) {
+            payRunParams.push(fromDate);
+            payRunFilters.push(`period_end >= $${payRunParams.length}::date`);
+        }
+        if (toDate) {
+            payRunParams.push(toDate);
+            payRunFilters.push(`period_start <= $${payRunParams.length}::date`);
+        }
+        const payrollRes = await client.query(`SELECT COUNT(*)::int AS run_count, COALESCE(SUM(total_gross_salary), 0) AS payroll_gross
+       FROM payroll_runs
+       WHERE organization_id = $1
+         AND ${payRunFilters.join(' AND ')};`, payRunParams);
+        payrollRunCount = Number(payrollRes.rows[0]?.run_count || 0);
+        payrollPaise = toScaledInt(Number(payrollRes.rows[0]?.payroll_gross || 0), 2);
+        payrollExpense = fromPaiseBigInt(payrollPaise);
+        if (payrollPaise > 0n) {
+            byCategory['EMPLOYEE_PAYROLL'] = payrollExpense;
+            opExPaise += payrollPaise;
+        }
     }
     const totalOperatingExpenses = fromPaiseBigInt(opExPaise);
     // 5. Farmer Payout Settlements & Payables (Balance Sheet / Cashflow Only)
@@ -2155,6 +2172,9 @@ async function buildDairyProfitLossReport(client, opts) {
     const incompleteReasons = [];
     if (!feedSummary.costBasisComplete) {
         incompleteReasons.push('Feed weighted average cost (WAC) basis is incomplete for one or more products or sales.');
+    }
+    if (!milkInventoryTableAvailable) {
+        incompleteReasons.push('Milk tank/batch wastage ledger is not yet initialized for this database.');
     }
     if (milkWastageUnknownCostCount > 0) {
         incompleteReasons.push('One or more recorded milk wastage events lack an identifiable batch/tank cost basis.');

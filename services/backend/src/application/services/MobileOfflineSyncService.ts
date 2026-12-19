@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
+import { MilkCategory } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { RateService } from '../../modules/rates/rate.service.js';
 import {
   BadRequestError,
   DomainError,
@@ -1255,8 +1257,64 @@ export class MobileOfflineSyncService {
       const nextServerVersion = (existingServerVersion ?? 0) + 1;
       const serverRecordId = existingEntity ? String(existingEntity.id) : crypto.randomUUID();
       const isDeleted = event.operationType === 'DELETE';
+
+      let liveRateMetadata: Record<string, unknown> = {};
+      if (aggUpper === 'MILK_COLLECTION' && !isDeleted) {
+        const providedRate = Number(event.payload?.appliedRatePerUnit ?? 0);
+        const hasValidProvidedRate = Number.isFinite(providedRate) && providedRate > 0;
+        if (!hasValidProvidedRate) {
+          const targetCenterId = String(authorizedCenterId || event.payload?.centerId || '').trim();
+          const milkCategoryRaw = String(event.payload?.milkCategory || 'COW').trim().toUpperCase();
+          const milkCategory =
+            milkCategoryRaw === 'BUFFALO' ? MilkCategory.BUFFALO : MilkCategory.COW;
+          const netWeight = Number(event.payload?.netWeight ?? 0);
+          const fatPercentage = Number(event.payload?.fatPercentage ?? 0);
+          const snfPercentage =
+            event.payload?.snfPercentage !== null && event.payload?.snfPercentage !== undefined
+              ? Number(event.payload.snfPercentage)
+              : null;
+          const explicitUnit = String(event.payload?.measurementUnit || '').trim().toUpperCase() || undefined;
+          const businessDate = event.payload?.businessDate
+            ? String(event.payload.businessDate).slice(0, 10)
+            : undefined;
+
+          if (targetCenterId && Number.isFinite(netWeight) && netWeight > 0 && Number.isFinite(fatPercentage) && fatPercentage > 0) {
+            try {
+              const liveCalc = await RateService.calculateRate(
+                targetCenterId,
+                organizationId,
+                milkCategory,
+                fatPercentage,
+                snfPercentage,
+                netWeight,
+                undefined,
+                businessDate,
+                explicitUnit
+              );
+              liveRateMetadata = {
+                appliedRatePerUnit: liveCalc.appliedRate,
+                liveRateTotalAmount: liveCalc.totalAmount,
+                rateChartVersionId: liveCalc.rateVersionId,
+                rateChartVersion: liveCalc.rateVersionNumber,
+                rateCalculationSource: 'SERVER_LIVE_RATE_ON_SYNC',
+              };
+            } catch (rateErr: any) {
+              const errCode = String(rateErr?.code || '');
+              liveRateMetadata = {
+                rateCalculationSource:
+                  errCode.includes('NOT_FOUND') || errCode.includes('NO_ACTIVE')
+                    ? 'PENDING_ACTIVE_RATE_CHART'
+                    : 'LIVE_RATE_REQUIRES_REVIEW',
+                rateResolutionErrorCode: errCode || 'RATE_CALCULATION_FAILED',
+              };
+            }
+          }
+        }
+      }
+
       const storedPayload = {
         ...event.payload,
+        ...liveRateMetadata,
         serverVersion: nextServerVersion,
         syncedAt: new Date().toISOString(),
       };

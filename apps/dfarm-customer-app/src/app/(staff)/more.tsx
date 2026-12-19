@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DFARM_COLORS,
   DFARM_RADIUS,
@@ -37,10 +37,20 @@ import { useStaffConnectivity } from '../../features/realtime/useStaffConnectivi
 import { resolveStaffDataScope } from '../../features/auth/unified/dataScope';
 import {
   canAccessStaffModule,
+  canReadActiveSession,
   getRoleDisplayTranslationKey,
   getVisibleStaffModules,
   hasEffectivePermission,
 } from '../../features/auth/unified/permissions';
+import {
+  parseActiveSessionPayload,
+  type ActiveSessionOverview,
+} from '../../features/dashboard/useRoleHomeData';
+import { apiClient } from '../../services/api-client';
+import {
+  detectExpoHardwareCapabilities,
+  sharedCollectionHardwareOrchestrator,
+} from '../../hardware/collectionHardwareService';
 import {
   formatLocalizedDateTime,
   formatLocalizedTime,
@@ -109,6 +119,11 @@ export default function StaffMoreScreen() {
   const permissions = session?.permissions || [];
   const visibleModules = getVisibleStaffModules(permissions);
   const canOpenSupport = canAccessStaffModule(permissions, 'support');
+  const canOpenSettings = canAccessStaffModule(permissions, 'settings');
+  const canQueryShiftStatus =
+    Boolean(session?.token) &&
+    canReadActiveSession(permissions) &&
+    connectivityStatus !== 'OFFLINE';
   const canCreateDeletionTicket = hasEffectivePermission(permissions, [
     'helpdesk:create',
     'helpdesk:manage',
@@ -120,6 +135,26 @@ export default function StaffMoreScreen() {
   const initials = getUserInitials(displayName);
   const maskedMobile = maskPhoneNumber(session?.phoneNumber);
   const dataScope = resolveStaffDataScope(session);
+
+  const activeShiftQuery = useQuery<ActiveSessionOverview>({
+    queryKey: ['staff-profile-active-session', session?.dairyId, dataScope.verifiedCenterId],
+    enabled: Boolean(
+      canQueryShiftStatus &&
+        dataScope.isValid &&
+        (dataScope.isOrganizationWide || dataScope.verifiedCenterId)
+    ),
+    staleTime: 30_000,
+    queryFn: async () => {
+      const url = dataScope.verifiedCenterId
+        ? `/collections/sessions/active?centerId=${encodeURIComponent(dataScope.verifiedCenterId)}`
+        : '/collections/sessions/active';
+      const res = await apiClient.get(url);
+      return parseActiveSessionPayload(res.data);
+    },
+  });
+  const activeShiftData = activeShiftQuery.data;
+  const hwSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
+  const hwCaps = detectExpoHardwareCapabilities();
 
   const selectableContexts = availableContexts?.selectableContexts || [];
   const selectableCount = selectableContexts.length;
@@ -457,6 +492,80 @@ export default function StaffMoreScreen() {
                 checkConnection();
               }}
             />
+          </ClayCard>
+
+          {/* 5b. Configuration (Active Shift Status & Hardware Summary) */}
+          <ClayCard variant="raised" style={styles.card}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.sectionTitle}>Configuration</Text>
+              <ClayBadge
+                label={
+                  activeShiftData?.isCollectionOpen
+                    ? t('roleHomeSupervisorStatusOpen')
+                    : t('roleHomeSupervisorStatusClosed')
+                }
+                variant={activeShiftData?.isCollectionOpen ? 'success' : 'neutral'}
+              />
+            </View>
+            <View style={styles.infoGrid}>
+              <View style={styles.infoRow}>
+                <Text style={styles.infoLabel}>{t('modMilkActiveShiftHeading')}</Text>
+                <Text style={styles.infoValue}>
+                  {activeShiftQuery.isLoading
+                    ? t('modShellLoadingData')
+                    : activeShiftData?.activeSession?.sessionCode ||
+                      (activeShiftData?.isCollectionOpen
+                        ? t('roleHomeSupervisorStatusOpen')
+                        : t('roleHomeSupervisorStatusClosed'))}
+                </Text>
+              </View>
+              {activeShiftData?.activeSession ? (
+                <View style={styles.infoRow}>
+                  <Text style={styles.infoLabel}>{t('roleHomeSupervisorKpiShiftStatus')}</Text>
+                  <Text style={styles.infoValue}>
+                    {activeShiftData.activeSession.shift}
+                    {activeShiftData.businessDate ? ` · ${activeShiftData.businessDate}` : ''}
+                  </Text>
+                </View>
+              ) : activeShiftData?.nextWindowLabel ? (
+                <View style={styles.infoRow}>
+                  <Text style={styles.infoLabel}>Next Shift</Text>
+                  <Text style={styles.infoValue}>{activeShiftData.nextWindowLabel}</Text>
+                </View>
+              ) : null}
+              <View style={styles.infoRow}>
+                <Text style={styles.infoLabel}>{t('modMilkHardwareStatusTitle')}</Text>
+                <ClayBadge
+                  label={
+                    hwSnap.esp32.connectionState === 'CONNECTED'
+                      ? 'CONNECTED'
+                      : hwCaps.nativeTransportLinked
+                      ? 'READY'
+                      : t('modHwBridgeTrustUnverified')
+                  }
+                  variant={hwSnap.esp32.connectionState === 'CONNECTED' ? 'forest' : 'brass'}
+                />
+              </View>
+            </View>
+            <View style={styles.badgeRow}>
+              {canReadActiveSession(permissions) ? (
+                <ClayButton
+                  title="Refresh Shift Status"
+                  variant="outline"
+                  size="sm"
+                  disabled={connectivityStatus === 'OFFLINE' || activeShiftQuery.isFetching}
+                  onPress={() => void activeShiftQuery.refetch()}
+                />
+              ) : null}
+              {canOpenSettings ? (
+                <ClayButton
+                  title="Open Configuration & Hardware"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => router.push('/(staff)/module/settings' as any)}
+                />
+              ) : null}
+            </View>
           </ClayCard>
 
           {/* 6. Language */}

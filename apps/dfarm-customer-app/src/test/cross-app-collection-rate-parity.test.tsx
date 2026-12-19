@@ -144,8 +144,12 @@ describe('Cross-App Parity: Auto Shift Close, Hardware Freshness, Offline Policy
 
     expect(html).toContain('Collection Closed Outside Shift Hours');
     expect(html).toContain('Evening shift opens at 16:00');
-    expect(html).toContain('Morning 05:00–12:00');
-    expect(html).toContain('Evening 16:00–23:00');
+    expect(html).not.toContain('Refresh Shift Status');
+    expect(html).not.toContain('Open Center Scan / Intake Entry');
+    expect(html).not.toContain('Active Shift Status');
+    expect(html).not.toContain('Analyzer, Scale &amp; Printer');
+    expect(html).not.toContain('Calculate Server Rate');
+    expect(html).not.toContain('Search farmer by name/code');
     expect(html).not.toContain('Open Shift');
     expect(html).not.toContain('Close Shift');
     expect(html).not.toContain('Reopen Shift');

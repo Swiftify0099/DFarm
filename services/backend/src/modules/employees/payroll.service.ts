@@ -137,14 +137,25 @@ export class PayrollService {
         [payrollRunId, organizationId]
       );
 
-      // 1. Fetch eligible employees
+      // 1. Fetch eligible active employees
       const empParams: unknown[] = [organizationId];
-      let empQuery = `SELECT * FROM employees WHERE organization_id = $1 AND employment_status = 'ACTIVE'`;
+      let empQuery = `SELECT * FROM employees WHERE organization_id = $1 AND UPPER(COALESCE(employment_status, '')) = 'ACTIVE'`;
       if (run.center_id) {
         empParams.push(run.center_id);
-        empQuery += ` AND primary_center_id = $${empParams.length}`;
+        empQuery += ` AND (primary_center_id = $${empParams.length} OR primary_center_id IS NULL)`;
       }
       const employees = (await client.query(empQuery, empParams)).rows;
+
+      if (employees.length === 0) {
+        await client.query(
+          "UPDATE payroll_runs SET status = 'DRAFT', updated_at = NOW() WHERE id = $1 AND organization_id = $2",
+          [payrollRunId, organizationId]
+        );
+        throw new BadRequestError(
+          'No active employees found for this payroll period/center. Add active employees under Employees & Salary first.',
+          'NO_ACTIVE_EMPLOYEES'
+        );
+      }
 
       // Clean existing payslips for recalculation
       await client.query(
@@ -253,7 +264,9 @@ export class PayrollService {
             toPaise(breakdown.earnedMedical)
         );
 
-        const payslipNumber = `PAY-${run.year}${run.month.toString().padStart(2, '0')}-${payrollRunId.slice(0, 4).toUpperCase()}-${emp.employee_code}`;
+        const empCodeSafe = String(emp.employee_code || emp.id || '').trim() || emp.id.slice(0, 6).toUpperCase();
+        const payslipNumber = `PAY-${run.year}${run.month.toString().padStart(2, '0')}-${payrollRunId.slice(0, 4).toUpperCase()}-${empCodeSafe}`;
+        const absentDays = Math.max(0, totalWorkingDays - (presentDays + paidLeaveDays));
 
         await client.query(
           `INSERT INTO employee_payslips (
@@ -275,7 +288,7 @@ export class PayrollService {
             payslipNumber,
             totalWorkingDays,
             presentDays,
-            totalWorkingDays - (presentDays + paidLeaveDays),
+            absentDays,
             paidLeaveDays,
             overtimeHours,
             sal.base_salary,
@@ -888,15 +901,15 @@ export class PayrollService {
       totalAdvancesRecovered: parseFloat(row.total_advances_recovered),
       totalNetSalary: parseFloat(row.total_net_salary),
       initiatedBy: row.initiated_by,
-      calculatedAt: row.calculated_at ? row.calculated_at.toISOString() : null,
+      calculatedAt: row.calculated_at ? (row.calculated_at instanceof Date ? row.calculated_at.toISOString() : String(row.calculated_at)) : null,
       approvedBy: row.approved_by,
-      approvedAt: row.approved_at ? row.approved_at.toISOString() : null,
+      approvedAt: row.approved_at ? (row.approved_at instanceof Date ? row.approved_at.toISOString() : String(row.approved_at)) : null,
       finalizedBy: row.finalized_by,
-      finalizedAt: row.finalized_at ? row.finalized_at.toISOString() : null,
-      paidAt: row.paid_at ? row.paid_at.toISOString() : null,
+      finalizedAt: row.finalized_at ? (row.finalized_at instanceof Date ? row.finalized_at.toISOString() : String(row.finalized_at)) : null,
+      paidAt: row.paid_at ? (row.paid_at instanceof Date ? row.paid_at.toISOString() : String(row.paid_at)) : null,
       notes: row.notes,
-      createdAt: row.created_at.toISOString(),
-      updatedAt: row.updated_at.toISOString(),
+      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
     };
   }
 

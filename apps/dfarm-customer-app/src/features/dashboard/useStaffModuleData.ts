@@ -295,7 +295,9 @@ export function resolveStaffModuleQueryGates(params: {
     moduleAllowed,
     dataScope,
     canQueryActiveSession:
-      moduleId === 'milk-collection' && centerOrOrgAllowed && canReadActiveSession(perms),
+      (moduleId === 'milk-collection' || moduleId === 'settings') &&
+      centerOrOrgAllowed &&
+      canReadActiveSession(perms),
     canQueryRecentTransactions:
       moduleId === 'milk-collection' &&
       centerOrOrgAllowed &&

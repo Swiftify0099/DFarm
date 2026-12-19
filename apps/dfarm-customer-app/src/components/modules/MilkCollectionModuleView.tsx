@@ -3,15 +3,13 @@ import { AppState, Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { validateMeasurementInputsAgainstConfig } from '../../../../../packages/shared-types/src/measurement';
-import { ClayBadge, ClayButton, ClayCard, ClayInput, KpiCard } from '../../design-system';
-import { MilkCanKpiIcon, RupeeKpiIcon } from '../../assets/vectors/DashboardIcons';
+import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
 import {
   OfflineSensitiveNoticeBanner,
   OperationFeedbackBanner,
   useBusinessOnlineStatus,
 } from '../BusinessOperationFeedback';
 import {
-  canAccessStaffTab,
   canAdjustMilkCollection,
   canLookupRfidCards,
   canReadCustomerDirectory,
@@ -19,11 +17,6 @@ import {
   canRecordMilkIntake,
 } from '../../features/auth/unified/permissions';
 import { createOperationIdempotencyKey } from '../../features/business/queryLifecycle';
-import {
-  formatIndianInteger,
-  formatInrCurrency,
-  formatMilkQuantity,
-} from '../../features/dashboard/useStaffDashboard';
 import {
   formatTransactionRowQuantity,
   parseCustomerDirectoryPayload,
@@ -43,7 +36,6 @@ import {
   useStaffRealtimeStore,
 } from '../../features/realtime/useStaffRealtimeSync';
 import {
-  detectExpoHardwareCapabilities,
   sharedCollectionHardwareOrchestrator,
   type AuthoritativeCollectionReceiptPayload,
 } from '../../hardware/collectionHardwareService';
@@ -58,12 +50,6 @@ const HARDWARE_READING_MAX_AGE_MS = 60_000;
 const noopFocusEffect = (_effect: () => void) => {};
 const useSafeFocusEffect =
   typeof useFocusEffect === 'function' ? useFocusEffect : noopFocusEffect;
-
-function formatHourClock(hour?: number | null): string {
-  if (typeof hour !== 'number' || !Number.isFinite(hour)) return '--:--';
-  const norm = ((Math.floor(hour) % 24) + 24) % 24;
-  return `${String(norm).padStart(2, '0')}:00`;
-}
 
 function formatShortTime(iso?: string | null): string {
   if (!iso) return '—';
@@ -118,7 +104,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
 
   // Authoritative realtime subscription for SESSION_OPENED / SESSION_CLOSED / COLLECTION_* events.
   // Never closes a server session locally.
-  const { connectionState: realtimeState } = useStaffRealtimeSync({
+  useStaffRealtimeSync({
     enabled: Boolean(session?.token && gates.moduleAllowed && !isOffline),
     centerId: gates.dataScope.verifiedCenterId,
   });
@@ -147,6 +133,9 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const [measurementSource, setMeasurementSource] = useState<'MACHINE' | 'MANUAL' | 'MANUAL_OVERRIDE'>('MANUAL');
   const [overrideReason, setOverrideReason] = useState('');
   const [previewResult, setPreviewResult] = useState<MilkRatePreviewResult | null>(null);
+  const [isAutoCalculatingRate, setIsAutoCalculatingRate] = useState(false);
+  const [autoRateError, setAutoRateError] = useState<string | null>(null);
+  const previewRequestSeqRef = useRef(0);
   const [intakeAttemptKey, setIntakeAttemptKey] = useState<string>(() =>
     createOperationIdempotencyKey('COLL-IN')
   );
@@ -318,13 +307,18 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     setDegreeText('');
     setMeasurementSource('MANUAL');
     setOverrideReason('');
+    previewRequestSeqRef.current += 1;
     setPreviewResult(null);
+    setAutoRateError(null);
+    setIsAutoCalculatingRate(false);
     setIntakeAttemptKey(createOperationIdempotencyKey('COLL-IN'));
     sharedCollectionHardwareOrchestrator.clearAttemptReadings();
   };
 
   const invalidatePreviewAndKey = () => {
+    previewRequestSeqRef.current += 1;
     setPreviewResult(null);
+    setAutoRateError(null);
     setIntakeAttemptKey(createOperationIdempotencyKey('COLL-IN'));
   };
 
@@ -370,7 +364,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     },
   });
 
-  const validateAndNormalizeIntake = () => {
+  const validateAndNormalizeIntake = useCallback(() => {
     const qty = Number.parseFloat(qtyText);
     const fat = fatText.trim() ? Number.parseFloat(fatText) : null;
     const snf =
@@ -425,7 +419,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       throw new Error(t('opsMilkDegreeLabel'));
     }
     return { qty, fat, snf, degree };
-  };
+  }, [cfg, degreeText, fatText, milkCategory, qtyText, snfText, t]);
 
   const applyFreshHardwareReading = () => {
     const freshScale = sharedCollectionHardwareOrchestrator.getFreshScaleReading(
@@ -468,27 +462,83 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     invalidatePreviewAndKey();
   };
 
-  const previewRateMutation = useMutation({
-    mutationFn: () => {
-      const { qty, fat, snf, degree } = validateAndNormalizeIntake();
-      return dairyBusinessService.previewMilkRate({
-        milkCategory,
-        weightLiters: qty,
-        fatPercentage: fat,
-        snfPercentage: snf,
-        degreeValue: degree,
-        centerId: gates.dataScope.verifiedCenterId,
-      });
-    },
-    onSuccess: (res) => {
-      setPreviewResult(res);
-      setErrorMsg(null);
-    },
-    onError: (err: any) => {
+  // Automatically calculate live server rate when online and measurements are valid.
+  // When offline, no preview call is made; the server applies the live rate upon sync.
+  useEffect(() => {
+    if (!canPreviewRate || isOffline || !session?.token) {
+      setIsAutoCalculatingRate(false);
+      setAutoRateError(null);
+      if (isOffline) {
+        setPreviewResult(null);
+      }
+      return;
+    }
+
+    if (!qtyText.trim() || (cfg?.fatEnabled !== false && !fatText.trim())) {
+      setIsAutoCalculatingRate(false);
+      setAutoRateError(null);
       setPreviewResult(null);
-      setErrorMsg(err?.message || t('modShellErrorTitle'));
-    },
-  });
+      return;
+    }
+
+    let normalized: { qty: number; fat: number; snf: number | null; degree: number | null };
+    try {
+      normalized = validateAndNormalizeIntake();
+    } catch {
+      setIsAutoCalculatingRate(false);
+      setAutoRateError(null);
+      setPreviewResult(null);
+      return;
+    }
+
+    const requestSeq = previewRequestSeqRef.current + 1;
+    previewRequestSeqRef.current = requestSeq;
+    setIsAutoCalculatingRate(true);
+    setAutoRateError(null);
+
+    const timer = setTimeout(() => {
+      dairyBusinessService
+        .previewMilkRate({
+          milkCategory,
+          weightLiters: normalized.qty,
+          fatPercentage: normalized.fat,
+          snfPercentage: normalized.snf,
+          degreeValue: normalized.degree,
+          centerId: gates.dataScope.verifiedCenterId,
+        })
+        .then((res) => {
+          if (previewRequestSeqRef.current !== requestSeq) return;
+          setPreviewResult(res);
+          setAutoRateError(null);
+        })
+        .catch((err: any) => {
+          if (previewRequestSeqRef.current !== requestSeq) return;
+          setPreviewResult(null);
+          setAutoRateError(err?.message || t('modShellErrorTitle'));
+        })
+        .finally(() => {
+          if (previewRequestSeqRef.current !== requestSeq) return;
+          setIsAutoCalculatingRate(false);
+        });
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [
+    canPreviewRate,
+    cfg?.fatEnabled,
+    degreeText,
+    fatText,
+    gates.dataScope.verifiedCenterId,
+    isOffline,
+    milkCategory,
+    qtyText,
+    session?.token,
+    snfText,
+    t,
+    validateAndNormalizeIntake,
+  ]);
 
   const intakeMutation = useMutation({
     mutationFn: () => {
@@ -676,44 +726,12 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   });
 
   const txns = transactionsQuery.data || [];
-  const canOpenScan = canAccessStaffTab(perms, 'scan');
-  const hwSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
-  const caps = detectExpoHardwareCapabilities();
   const freshScale = sharedCollectionHardwareOrchestrator.getFreshScaleReading(
     HARDWARE_READING_MAX_AGE_MS
   );
   const freshAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
     HARDWARE_READING_MAX_AGE_MS
   );
-
-  const shiftStatusLabel = activeData?.isCollectionOpen
-    ? t('roleHomeSupervisorStatusOpen')
-    : t('roleHomeSupervisorStatusClosed');
-
-  const scheduleWindowText =
-    activeData?.morningShiftStartHour != null &&
-    activeData?.morningShiftEndHour != null &&
-    activeData?.eveningShiftStartHour != null &&
-    activeData?.eveningShiftEndHour != null
-      ? `Morning ${formatHourClock(activeData.morningShiftStartHour)}–${formatHourClock(
-          activeData.morningShiftEndHour
-        )} · Evening ${formatHourClock(activeData.eveningShiftStartHour)}–${formatHourClock(
-          activeData.eveningShiftEndHour
-        )} (${activeData.timezone || 'Server TZ'})`
-      : null;
-
-  const activeQtyText = useMemo(() => {
-    if (!activeData?.activeSession) return '—';
-    if (
-      !activeData.activeSession.isQuantityAggregateSafe ||
-      activeData.activeSession.totalQuantity === null
-    ) {
-      return t('dashboardKpiMixedUnitsValue');
-    }
-    return `${formatMilkQuantity(activeData.activeSession.totalQuantity)} ${
-      activeData.activeSession.quantityUnitSuffix || ''
-    }`.trim();
-  }, [activeData, t]);
 
   const handleManualFieldEdit = (setter: (v: string) => void, value: string) => {
     setter(value);
@@ -749,104 +767,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         </ClayCard>
       ) : null}
 
-      {/* 1. Authoritative Shift & Session Status (Automated — no routine manual open/close/reopen controls) */}
-      <ClayCard variant="raised" style={s.sectionCard}>
-        <View style={s.rowBetween}>
-          <Text style={s.sectionTitle}>{t('modMilkActiveShiftHeading')}</Text>
-          <View style={s.chipRow}>
-            <ClayBadge
-              label={realtimeState === 'CONNECTED' ? 'LIVE' : 'POLL'}
-              variant={realtimeState === 'CONNECTED' ? 'forest' : 'neutral'}
-            />
-            <ClayBadge
-              label={shiftStatusLabel}
-              variant={activeData?.isCollectionOpen ? 'success' : 'neutral'}
-            />
-          </View>
-        </View>
-        {!gates.canQueryActiveSession ? (
-          <Text style={s.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
-        ) : activeSessionQuery.isLoading ? (
-          LoadingView
-        ) : activeSessionQuery.isError ? (
-          ErrorView(() => void activeSessionQuery.refetch())
-        ) : (
-          <>
-            <View style={[s.kpiRow, isWide && s.kpiRowWide]}>
-              <View style={s.kpiFlex}>
-                <KpiCard
-                  label={t('roleHomeSupervisorKpiShiftStatus')}
-                  value={activeData?.activeSession?.sessionCode || shiftStatusLabel}
-                  subtitle={
-                    activeData?.activeSession
-                      ? `${activeData.activeSession.shift}${
-                          activeData.businessDate ? ` · ${activeData.businessDate}` : ''
-                        }`
-                      : scopeSubtitle
-                  }
-                  tone="forest"
-                  layout={isWide ? 'row' : 'compact'}
-                  icon={<MilkCanKpiIcon size={22} />}
-                />
-              </View>
-              <View style={s.kpiFlex}>
-                <KpiCard
-                  label={t('dashboardKpiMilkLabel')}
-                  value={activeQtyText}
-                  subtitle={
-                    activeData?.activeSession
-                      ? `${formatIndianInteger(activeData.activeSession.transactionCount)} ${t(
-                          'dashboardKpiEntriesSuffix'
-                        )} · ${formatInrCurrency(activeData.activeSessionAmount)}`
-                      : undefined
-                  }
-                  tone="green"
-                  layout={isWide ? 'row' : 'compact'}
-                  icon={<RupeeKpiIcon size={22} />}
-                />
-              </View>
-            </View>
-
-            {!activeData?.isCollectionOpen ? (
-              <View style={s.previewBox}>
-                <Text style={s.subTitle}>Collection Closed Outside Shift Hours</Text>
-                <Text style={s.rowMeta}>
-                  {activeData?.nextWindowLabel ||
-                    'Shifts open and close automatically according to the dairy schedule.'}
-                </Text>
-              </View>
-            ) : null}
-
-            {scheduleWindowText ? (
-              <Text style={s.rowMeta}>Schedule: {scheduleWindowText}</Text>
-            ) : null}
-            <Text style={s.hintBody}>
-              Automatic shift management is enforced by the server · Last checked:{' '}
-              {formatShortTime(activeData?.lastCheckedAtIso)}
-            </Text>
-
-            <View style={s.actionRow}>
-              <ClayButton
-                title="Refresh Shift Status"
-                onPress={() => void activeSessionQuery.refetch()}
-                variant="outline"
-                size="sm"
-                disabled={isOffline}
-              />
-              {canOpenScan ? (
-                <ClayButton
-                  title={t('modMilkOpenScanWorkspace')}
-                  onPress={() => navigateGuarded('/(staff)/scan')}
-                  variant="outline"
-                  size="sm"
-                />
-              ) : null}
-            </View>
-          </>
-        )}
-      </ClayCard>
-
-      {/* 2. Milk Intake Workflow */}
+      {/* 1. Milk Intake Workflow (Active Shift Status & Hardware details moved to Profile → Configuration) */}
       {canIntake ? (
         <ClayCard variant="raised" style={s.sectionCard}>
           <View style={s.rowBetween}>
@@ -856,9 +777,20 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
               variant="sage"
             />
           </View>
-          <Text style={s.mutedBody}>
-            {t('opsMilkSearchFarmerHint')} · Face camera model is unavailable in this native build; use manual search or RFID.
-          </Text>
+
+          {gates.canQueryActiveSession &&
+          !activeSessionQuery.isLoading &&
+          !activeSessionQuery.isError &&
+          activeData &&
+          !activeData.isCollectionOpen ? (
+            <View style={s.previewBox}>
+              <Text style={s.subTitle}>Collection Closed Outside Shift Hours</Text>
+              <Text style={s.rowMeta}>
+                {activeData.nextWindowLabel ||
+                  'Shifts open and close automatically according to the dairy schedule.'}
+              </Text>
+            </View>
+          ) : null}
 
           <View style={s.fieldRow}>
             {canSearchFarmers ? (
@@ -1053,7 +985,17 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
             />
           ) : null}
 
-          {previewResult ? (
+          {isOffline ? (
+            <View style={s.previewBox}>
+              <Text style={s.rowMeta}>
+                Offline mode: Live server rate will be calculated automatically when this record syncs to the server.
+              </Text>
+            </View>
+          ) : isAutoCalculatingRate ? (
+            <View style={s.previewBox}>
+              <Text style={s.rowMeta}>Calculating live server rate...</Text>
+            </View>
+          ) : previewResult ? (
             <View style={s.previewBox}>
               <Text style={s.previewText}>
                 {t('opsMilkPreviewBox', {
@@ -1066,18 +1008,13 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 {previewResult.calculationRule ? ` · ${previewResult.calculationRule}` : ''}
               </Text>
             </View>
+          ) : autoRateError ? (
+            <View style={s.previewBox}>
+              <Text style={s.rowMeta}>{autoRateError}</Text>
+            </View>
           ) : null}
 
           <View style={s.actionRow}>
-            {canPreviewRate ? (
-              <ClayButton
-                title={t('opsMilkPreviewRateBtn')}
-                variant="outline"
-                size="md"
-                disabled={isOffline || previewRateMutation.isPending || intakeMutation.isPending}
-                onPress={() => previewRateMutation.mutate()}
-              />
-            ) : null}
             <ClayButton
               title={
                 intakeMutation.isPending
@@ -1099,37 +1036,9 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         </ClayCard>
       ) : null}
 
-      {/* 3. Hardware Status & Last Committed Receipt */}
-      <ClayCard variant="inset" style={s.sectionCard}>
-        <View style={s.rowBetween}>
-          <Text style={s.sectionTitle}>{t('modMilkHardwareStatusTitle')}</Text>
-          <ClayBadge
-            label={
-              hwSnap.esp32.connectionState === 'CONNECTED'
-                ? 'CONNECTED'
-                : caps.nativeTransportLinked
-                ? 'READY'
-                : t('modHwBridgeTrustUnverified')
-            }
-            variant={
-              hwSnap.esp32.connectionState === 'CONNECTED'
-                ? 'forest'
-                : 'brass'
-            }
-          />
-        </View>
-        <Text style={s.mutedBody}>{t('modMilkHardwareUnavailable')}</Text>
-        <Text style={s.rowMeta}>
-          Transport: BLE {caps.bleNativeModuleAvailable ? 'API' : 'N/A'} · USB {caps.usbSerialNativeModuleAvailable ? 'API' : 'N/A'} · Printer {caps.bluetoothPrinterNativeModuleAvailable ? 'API' : 'N/A'} · Physical Verified: No
-        </Text>
-        <Text style={s.rowMeta}>
-          Fresh Scale: {freshScale ? `${freshScale.weight ?? '—'} ${freshScale.unit} (${freshScale.stability})` : 'None'} · Fresh Analyzer:{' '}
-          {freshAnalyzer
-            ? `FAT ${freshAnalyzer.channels.fat.rawToken ?? '—'} / SNF ${freshAnalyzer.channels.snf.rawToken ?? '—'} / CLR ${freshAnalyzer.channels.clr.rawToken ?? '—'}`
-            : 'None'}
-        </Text>
-
-        {lastCommittedReceipt ? (
+      {/* 2. Last Committed Receipt (shown only after intake submission; Analyzer/Scale/Printer details moved to Configuration) */}
+      {lastCommittedReceipt ? (
+        <ClayCard variant="inset" style={s.sectionCard}>
           <View style={s.previewBox}>
             <View style={s.rowBetween}>
               <Text style={s.subTitle}>Receipt #{lastCommittedReceipt.receiptNumber}</Text>
@@ -1170,8 +1079,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
             />
             {receiptPrintNote ? <Text style={s.rowMeta}>{receiptPrintNote}</Text> : null}
           </View>
-        ) : null}
-      </ClayCard>
+        </ClayCard>
+      ) : null}
 
       {/* 4. Recent Entries & Adjustments */}
       <ClayCard variant="raised" style={s.sectionCard}>
