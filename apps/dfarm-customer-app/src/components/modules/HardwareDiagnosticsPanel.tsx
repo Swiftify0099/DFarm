@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
-import { Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
+import {
+  ClayBadge,
+  ClayButton,
+  ClayCard,
+  ClayInput,
+  DFARM_COLORS,
+  DFARM_RADIUS,
+} from '../../design-system';
 import { OperationFeedbackBanner, useBusinessOnlineStatus } from '../BusinessOperationFeedback';
 import {
   hasEffectivePermission,
@@ -14,6 +21,7 @@ import {
   sharedCollectionHardwareOrchestrator,
 } from '../../hardware/collectionHardwareService';
 import { dairyBusinessService } from '../../services/dairy-business.service';
+import { extractApiErrorMessage } from '../../utils/apiError';
 import { moduleSharedStyles as s } from './moduleStyles';
 
 export interface HardwareDiagnosticsPanelProps {
@@ -65,7 +73,7 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
     },
     onError: (err: any) => {
       setDiagBannerMsg(null);
-      setDiagErrorMsg(err?.message || t('modShellErrorTitle'));
+      setDiagErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
@@ -82,7 +90,7 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
     },
     onError: (err: any) => {
       setDiagBannerMsg(null);
-      setDiagErrorMsg(err?.message || t('modShellErrorTitle'));
+      setDiagErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
@@ -97,15 +105,17 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
   return (
     <ClayCard variant="raised" style={s.sectionCard}>
       <View style={s.rowBetween}>
-        <Text style={s.sectionTitle}>{t('modHwTitle')}</Text>
+        <Text style={[s.sectionTitle, localStyles.titleFlex]}>{t('modHwTitle')}</Text>
         <ClayBadge label={t('modHwBridgeTrustUnverified')} variant="brass" />
       </View>
 
       <Text style={s.hintBody}>{t('modHwNoNativeHardwareNote')}</Text>
-      <Text style={s.rowMeta}>{capabilities.architectureChain}</Text>
-      <Text style={s.rowMeta}>
-        BLE: {capabilities.bleNativeModuleAvailable ? 'Web/API' : t('modHwAnalyzerUnavailableValue')} · USB: {t('modHwAnalyzerUnavailableValue')} · ESP32 CRC: {localSnap.esp32.crcFailureCount}
-      </Text>
+      <View style={localStyles.metaBox}>
+        <Text style={[s.rowMeta, localStyles.metaText]}>{capabilities.architectureChain}</Text>
+        <Text style={[s.rowMeta, localStyles.metaText]}>
+          BLE: {capabilities.bleNativeModuleAvailable ? 'Web/API' : t('modHwAnalyzerUnavailableValue')} · USB: {t('modHwAnalyzerUnavailableValue')} · ESP32 CRC: {localSnap.esp32.crcFailureCount}
+        </Text>
+      </View>
 
       <OperationFeedbackBanner
         successMessage={diagBannerMsg}
@@ -117,7 +127,9 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
       />
 
       <View style={s.rowBetween}>
-        <Text style={s.sectionTitle}>{t('modHwRegisteredDevicesHeading')}</Text>
+        <Text style={[s.sectionTitle, localStyles.titleFlex]}>
+          {t('modHwRegisteredDevicesHeading')}
+        </Text>
         <ClayButton
           title={t('modHwRefreshDiagnosticsBtn')}
           onPress={() => devicesQuery.refetch()}
@@ -135,53 +147,134 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
         />
       ) : null}
 
-      {devices.length === 0 ? (
+      {devicesQuery.isLoading ? (
+        <Text style={s.mutedBody}>{t('modShellLoadingData')}</Text>
+      ) : devicesQuery.isError ? (
+        <View style={localStyles.errorBox}>
+          <Text style={localStyles.errorTitle}>{t('modShellErrorTitle')}</Text>
+          <Text style={[s.rowMeta, localStyles.metaText]}>
+            {extractApiErrorMessage(devicesQuery.error, '')}
+          </Text>
+          <ClayButton
+            title={t('modShellRetryBtn')}
+            onPress={() => devicesQuery.refetch()}
+            variant="outline"
+            size="sm"
+            disabled={isOffline || devicesQuery.isFetching}
+          />
+        </View>
+      ) : devices.length === 0 ? (
         <Text style={s.mutedBody}>{t('modHwNoDevicesFound')}</Text>
       ) : (
-        devices.slice(0, 8).map((dev) => (
-          <View key={dev.id || dev.deviceId} style={s.listRow}>
-            <View style={s.listRowMain}>
-              <Text style={s.rowTitle}>{dev.deviceName} ({dev.deviceId})</Text>
-              <Text style={s.rowMeta}>
-                {t('modHwFirmwareLabel')}: {dev.firmwareVersion || t('modHwAnalyzerUnavailableValue')} · {t('modHwBatteryLabel')}: {dev.batteryLevel !== null && dev.batteryLevel !== undefined ? `${dev.batteryLevel}%` : t('modHwAnalyzerUnavailableValue')}
-              </Text>
-              <Text style={s.rowMeta}>
-                {t('modHwSignalLabel')}: {dev.signalStrengthRssi !== null && dev.signalStrengthRssi !== undefined ? `${dev.signalStrengthRssi} dBm` : t('modHwAnalyzerUnavailableValue')} · {t('modHwLastReadingLabel')}: {dev.lastSuccessfulReadingAt ? dev.lastSuccessfulReadingAt.slice(0, 19).replace('T', ' ') : t('modHwAnalyzerUnavailableValue')}
-              </Text>
-            </View>
-            <View style={s.chipRow}>
-              <ClayBadge
-                label={String(dev.status || 'UNKNOWN')}
-                variant={
-                  dev.status === 'ONLINE'
-                    ? 'forest'
-                    : dev.status === 'REVOKED' || dev.status === 'BLOCKED'
-                      ? 'error'
-                      : 'brass'
-                }
-              />
+        <View style={localStyles.deviceList}>
+          {devices.slice(0, 8).map((dev) => (
+            <View key={dev.id || dev.deviceId} style={localStyles.deviceCard}>
+              <View style={localStyles.deviceHeader}>
+                <View style={localStyles.deviceHeaderMain}>
+                  <Text style={s.rowTitle}>
+                    {dev.deviceName} ({dev.deviceId})
+                  </Text>
+                </View>
+                <ClayBadge
+                  label={String(dev.status || 'UNKNOWN')}
+                  variant={
+                    dev.status === 'ONLINE'
+                      ? 'forest'
+                      : dev.status === 'REVOKED' || dev.status === 'BLOCKED'
+                        ? 'error'
+                        : 'brass'
+                  }
+                />
+              </View>
+              <View style={localStyles.deviceMetaGroup}>
+                <Text style={[s.rowMeta, localStyles.metaText]}>
+                  {t('modHwFirmwareLabel')}: {dev.firmwareVersion || t('modHwAnalyzerUnavailableValue')} · {t('modHwBatteryLabel')}: {dev.batteryLevel !== null && dev.batteryLevel !== undefined ? `${dev.batteryLevel}%` : t('modHwAnalyzerUnavailableValue')}
+                </Text>
+                <Text style={[s.rowMeta, localStyles.metaText]}>
+                  {t('modHwSignalLabel')}: {dev.signalStrengthRssi !== null && dev.signalStrengthRssi !== undefined ? `${dev.signalStrengthRssi} dBm` : t('modHwAnalyzerUnavailableValue')} · {t('modHwLastReadingLabel')}: {dev.lastSuccessfulReadingAt ? dev.lastSuccessfulReadingAt.slice(0, 19).replace('T', ' ') : t('modHwAnalyzerUnavailableValue')}
+                </Text>
+              </View>
               {dev.status !== 'REVOKED' && dev.status !== 'BLOCKED' ? (
-                <ClayButton
-                  title={t('modHwRefreshDiagnosticsBtn')}
-                  onPress={() => pushDiagnosticsMutation.mutate(dev.deviceId)}
-                  variant="secondary"
-                  size="sm"
-                  disabled={isOffline || pushDiagnosticsMutation.isPending}
-                />
-              ) : null}
-              {canManageDevices && dev.status !== 'REVOKED' && dev.status !== 'BLOCKED' ? (
-                <ClayButton
-                  title={t('modHwRevokeBtn')}
-                  onPress={() => revokeMutation.mutate(dev.deviceId)}
-                  variant="danger"
-                  size="sm"
-                  disabled={isOffline || revokeMutation.isPending}
-                />
+                <View style={s.actionRow}>
+                  <ClayButton
+                    title={t('modHwRefreshDiagnosticsBtn')}
+                    onPress={() => pushDiagnosticsMutation.mutate(dev.deviceId)}
+                    variant="secondary"
+                    size="sm"
+                    disabled={isOffline || pushDiagnosticsMutation.isPending}
+                  />
+                  {canManageDevices ? (
+                    <ClayButton
+                      title={t('modHwRevokeBtn')}
+                      onPress={() => revokeMutation.mutate(dev.deviceId)}
+                      variant="danger"
+                      size="sm"
+                      disabled={isOffline || revokeMutation.isPending}
+                    />
+                  ) : null}
+                </View>
               ) : null}
             </View>
-          </View>
-        ))
+          ))}
+        </View>
       )}
     </ClayCard>
   );
 };
+
+const localStyles = StyleSheet.create({
+  titleFlex: {
+    flexShrink: 1,
+  },
+  metaBox: {
+    backgroundColor: DFARM_COLORS.paperMuted,
+    borderRadius: DFARM_RADIUS.sm,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
+    padding: 10,
+    gap: 4,
+  },
+  metaText: {
+    color: DFARM_COLORS.ink,
+    lineHeight: 17,
+    flexShrink: 1,
+  },
+  errorBox: {
+    padding: 12,
+    borderRadius: DFARM_RADIUS.sm,
+    backgroundColor: DFARM_COLORS.errorBg,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.errorBorder,
+    gap: 8,
+  },
+  errorTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: DFARM_COLORS.error,
+  },
+  deviceList: {
+    gap: 10,
+  },
+  deviceCard: {
+    padding: 12,
+    borderRadius: DFARM_RADIUS.md,
+    backgroundColor: DFARM_COLORS.paperMuted,
+    borderWidth: 1,
+    borderColor: DFARM_COLORS.line,
+    gap: 8,
+  },
+  deviceHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  deviceHeaderMain: {
+    flex: 1,
+    minWidth: 140,
+  },
+  deviceMetaGroup: {
+    gap: 4,
+  },
+});

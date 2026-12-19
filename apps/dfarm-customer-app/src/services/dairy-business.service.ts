@@ -719,13 +719,21 @@ export const dairyBusinessService = {
 
   async approveCustomerAdvance(
     advanceId: string,
-    payload?: { approvedAmount?: number; approvalNotes?: string; idempotencyKey?: string }
+    payload?: {
+      approvedAmount?: number;
+      approvalNotes?: string;
+      makerCheckerOverrideReason?: string;
+      idempotencyKey?: string;
+    }
   ): Promise<void> {
     assertOnlineForSensitiveBusinessAction();
     const key = payload?.idempotencyKey || createOperationIdempotencyKey('ADV-APP');
     await apiClient.post<any>(`/ledger/advances/${encodeURIComponent(advanceId)}/approve`, {
       ...(payload?.approvedAmount ? { approvedAmount: payload.approvedAmount } : {}),
       ...(payload?.approvalNotes?.trim() ? { approvalNotes: payload.approvalNotes.trim() } : {}),
+      ...(payload?.makerCheckerOverrideReason?.trim()
+        ? { makerCheckerOverrideReason: payload.makerCheckerOverrideReason.trim() }
+        : {}),
       idempotencyKey: key,
     });
   },
@@ -896,20 +904,30 @@ export const dairyBusinessService = {
 
   async createFeedProduct(payload: {
     name: string;
+    code?: string;
+    categoryId?: string;
     baseUnit: string;
     sellingPrice: number;
     defaultPurchasePrice: number;
     minimumStockLevel?: number;
+    initialStock?: number;
     centerId?: string | null;
+    description?: string;
   }): Promise<void> {
     assertOnlineForSensitiveBusinessAction();
     await apiClient.post<any>('/feed/products', {
       name: payload.name.trim(),
+      ...(payload.code?.trim() ? { code: payload.code.trim() } : {}),
+      ...(payload.categoryId?.trim() ? { categoryId: payload.categoryId.trim() } : {}),
       baseUnit: payload.baseUnit.trim().toUpperCase(),
       sellingPrice: payload.sellingPrice,
       defaultPurchasePrice: payload.defaultPurchasePrice,
       minimumStockLevel: payload.minimumStockLevel ?? 5,
+      ...(payload.initialStock != null && payload.initialStock > 0
+        ? { initialStock: payload.initialStock }
+        : {}),
       ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
     });
   },
 
@@ -917,8 +935,10 @@ export const dairyBusinessService = {
     productId: string;
     quantity: number;
     unitCost: number;
+    supplierId?: string;
     centerId?: string | null;
     referenceNumber?: string;
+    reason?: string;
     notes?: string;
     idempotencyKey?: string;
   }): Promise<void> {
@@ -928,8 +948,10 @@ export const dairyBusinessService = {
       productId: payload.productId,
       quantity: payload.quantity,
       unitCost: payload.unitCost,
+      ...(payload.supplierId?.trim() ? { supplierId: payload.supplierId.trim() } : {}),
       ...(payload.centerId ? { centerId: payload.centerId } : {}),
       ...(payload.referenceNumber?.trim() ? { referenceNumber: payload.referenceNumber.trim() } : {}),
+      ...(payload.reason?.trim() ? { reason: payload.reason.trim() } : {}),
       ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
       idempotencyKey: key,
     });
@@ -939,20 +961,301 @@ export const dairyBusinessService = {
     customerId: string;
     productId: string;
     quantity: number;
-    paymentMode: 'CREDIT' | 'CASH' | 'ONLINE';
+    paymentMode: 'LEDGER_DEBIT' | 'CREDIT' | 'CASH' | 'ONLINE';
     paymentReference?: string;
+    notes?: string;
     centerId?: string | null;
     idempotencyKey?: string;
   }): Promise<void> {
     assertOnlineForSensitiveBusinessAction();
     const key = payload.idempotencyKey || createOperationIdempotencyKey('FEED-SALE');
+    const normalizedMode = payload.paymentMode === 'CREDIT' ? 'LEDGER_DEBIT' : payload.paymentMode;
     await apiClient.post<any>('/feed/sales', {
       customerId: payload.customerId,
       productId: payload.productId,
       quantity: payload.quantity,
+      paymentMode: normalizedMode,
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async listFeedSuppliers(): Promise<
+    Array<{
+      id: string;
+      supplierCode: string;
+      name: string;
+      phoneNumber: string;
+      payableBalance: number;
+      status: string;
+    }>
+  > {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/suppliers');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((s: any) => ({
+      id: String(s.id),
+      supplierCode: String(s.supplierCode || s.supplier_code || ''),
+      name: String(s.name || 'Supplier'),
+      phoneNumber: String(s.phoneNumber || s.phone_number || ''),
+      payableBalance: Number(s.payableBalance ?? s.payable_balance ?? s.currentPayable ?? 0),
+      status: String(s.status || 'ACTIVE'),
+    }));
+  },
+
+  async createFeedSupplier(payload: {
+    name: string;
+    phoneNumber: string;
+    supplierCode?: string;
+    gstNumber?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    await apiClient.post<any>('/feed/suppliers', {
+      name: payload.name.trim(),
+      phoneNumber: payload.phoneNumber.trim(),
+      ...(payload.supplierCode?.trim() ? { supplierCode: payload.supplierCode.trim() } : {}),
+      ...(payload.gstNumber?.trim() ? { gstNumber: payload.gstNumber.trim() } : {}),
+    });
+  },
+
+  async recordFeedSupplierPayment(payload: {
+    supplierId: string;
+    purchaseId?: string;
+    amount: number;
+    paymentMode: 'CASH' | 'ONLINE' | 'BANK';
+    paymentReference?: string;
+    notes?: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('SPAY');
+    await apiClient.post<any>('/feed/supplier-payments', {
+      supplierId: payload.supplierId,
+      ...(payload.purchaseId ? { purchaseId: payload.purchaseId } : {}),
+      amount: payload.amount,
       paymentMode: payload.paymentMode,
       ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async listFeedPurchases(centerId?: string | null): Promise<
+    Array<{
+      id: string;
+      supplierInvoiceNumber: string;
+      supplierId: string;
+      supplierName: string;
+      purchaseDate: string;
+      totalAmount: number;
+      paidAmount: number;
+      payableAmount: number;
+      paymentStatus: string;
+      itemsSummary: string;
+    }>
+  > {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/purchases', {
+      params: centerId ? { centerId } : undefined,
+    });
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((p: any) => ({
+      id: String(p.id),
+      supplierInvoiceNumber: String(p.supplierInvoiceNumber || p.supplier_invoice_number || 'INV'),
+      supplierId: String(p.supplierId || p.supplier_id || ''),
+      supplierName: String(p.supplierName || p.supplier_name || 'Supplier'),
+      purchaseDate: String(p.purchaseDate || p.purchase_date || '').slice(0, 10),
+      totalAmount: Number(p.totalAmount ?? p.total_amount ?? 0),
+      paidAmount: Number(p.paidAmount ?? p.paid_amount ?? 0),
+      payableAmount: Number(p.payableAmount ?? p.payable_amount ?? 0),
+      paymentStatus: String(p.paymentStatus || p.payment_status || 'UNPAID'),
+      itemsSummary: Array.isArray(p.items)
+        ? p.items.map((it: any) => `${it.quantity}× ${it.productName}`).join(', ')
+        : '',
+    }));
+  },
+
+  async createFeedPurchase(payload: {
+    supplierId: string;
+    centerId?: string | null;
+    supplierInvoiceNumber: string;
+    purchaseDate: string;
+    discountAmount?: number;
+    paidAmount?: number;
+    paymentMode?: 'CASH' | 'ONLINE' | 'BANK';
+    items: Array<{ productId: string; quantity: number; unitCost: number; taxRatePercent?: number }>;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('PUR');
+    await apiClient.post<any>('/feed/purchases', {
+      supplierId: payload.supplierId,
       ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      supplierInvoiceNumber: payload.supplierInvoiceNumber.trim(),
+      purchaseDate: payload.purchaseDate,
+      discountAmount: payload.discountAmount ?? 0,
+      paidAmount: payload.paidAmount ?? 0,
+      paymentMode: payload.paymentMode || 'CASH',
+      receiveImmediately: true,
+      items: payload.items,
+      idempotencyKey: key,
+    });
+  },
+
+  async listFeedCustomerOutstanding(): Promise<
+    Array<{
+      customerId: string;
+      farmerCode: string;
+      customerName: string;
+      totalSales: number;
+      totalRepaid: number;
+      outstandingBalance: number;
+    }>
+  > {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/customer-outstanding');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((r: any) => ({
+      customerId: String(r.customerId || r.customer_id || ''),
+      farmerCode: String(r.farmerCode || r.farmer_code || ''),
+      customerName: String(r.customerName || r.fullName || r.customer_name || 'Farmer'),
+      totalSales: Number(r.totalCreditSales ?? r.totalSales ?? r.total_sales ?? 0),
+      totalRepaid: Number(r.totalRepaid ?? r.total_repaid ?? 0),
+      outstandingBalance: Number(
+        r.netFeedOutstanding ?? r.outstandingAmount ?? r.outstandingBalance ?? r.outstanding_balance ?? 0
+      ),
+    }));
+  },
+
+  async recordFeedRepayment(payload: {
+    customerId: string;
+    amount: number;
+    paymentChannel: 'CASH' | 'ONLINE' | 'BANK';
+    paymentReference?: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('FREP');
+    await apiClient.post<any>('/feed/repayments', {
+      customerId: payload.customerId,
+      amount: payload.amount,
+      paymentChannel: payload.paymentChannel,
+      ...(payload.paymentReference?.trim() ? { paymentReference: payload.paymentReference.trim() } : {}),
+      idempotencyKey: key,
+    });
+  },
+
+  async listFeedReturns(): Promise<
+    Array<{
+      id: string;
+      returnNumber: string;
+      customerName: string;
+      productName: string;
+      returnQuantity: number;
+      refundAmount: number;
+      stockCondition: string;
+      refundMode: string;
+      reason: string;
+    }>
+  > {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/returns');
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return rows.map((r: any) => ({
+      id: String(r.id),
+      returnNumber: String(r.returnNumber || r.return_number || 'RET'),
+      customerName: String(r.customerName || r.customer_name || 'Farmer'),
+      productName: String(r.productName || r.product_name || 'Feed'),
+      returnQuantity: Number(r.returnQuantity ?? r.return_quantity ?? 0),
+      refundAmount: Number(r.refundAmount ?? r.refund_amount ?? 0),
+      stockCondition: String(r.stockCondition || r.stock_condition || 'SALEABLE'),
+      refundMode: String(r.refundMode || r.refund_mode || 'LEDGER_CREDIT'),
+      reason: String(r.reason || ''),
+    }));
+  },
+
+  async processFeedReturn(payload: {
+    saleId: string;
+    returnQuantity: number;
+    stockCondition: 'SALEABLE' | 'DAMAGED';
+    refundMode: 'LEDGER_CREDIT' | 'CASH_REFUND' | 'ONLINE_REFUND';
+    reason: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('FRET');
+    await apiClient.post<any>(
+      `/feed/sales/${encodeURIComponent(payload.saleId)}/return`,
+      {
+        returnQuantity: payload.returnQuantity,
+        stockCondition: payload.stockCondition,
+        refundMode: payload.refundMode,
+        reason: payload.reason.trim(),
+        idempotencyKey: key,
+      }
+    );
+  },
+
+  async getFeedCashLedger(centerId?: string | null): Promise<{
+    balances: {
+      cashInHand: number;
+      onlineBank: number;
+      netBalance: number;
+      totalInflow: number;
+      totalOutflow: number;
+    };
+    entries: Array<{
+      id: string;
+      entryType: string;
+      paymentChannel: string;
+      direction: string;
+      amount: number;
+      description: string;
+      entryDate: string;
+    }>;
+  }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/feed/cash-ledger', {
+      params: centerId ? { centerId } : undefined,
+    });
+    const b = res.data?.balances || {};
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return {
+      balances: {
+        cashInHand: Number(b.cashInHand ?? 0),
+        onlineBank: Number(b.onlineBank ?? 0),
+        netBalance: Number(b.netBalance ?? 0),
+        totalInflow: Number(b.totalInflow ?? 0),
+        totalOutflow: Number(b.totalOutflow ?? 0),
+      },
+      entries: rows.map((e: any) => ({
+        id: String(e.id),
+        entryType: String(e.entryType || e.entry_type || 'ENTRY'),
+        paymentChannel: String(e.paymentChannel || e.payment_channel || 'CASH'),
+        direction: String(e.direction || (Number(e.amount) >= 0 ? 'INFLOW' : 'OUTFLOW')),
+        amount: Number(e.amount ?? 0),
+        description: String(e.description || ''),
+        entryDate: String(e.entryDate || e.entry_date || e.createdAt || '').slice(0, 10),
+      })),
+    };
+  },
+
+  async recordFeedCashEntry(payload: {
+    entryType: 'OPENING_FLOAT' | 'EXPENSE' | 'BANK_DEPOSIT';
+    paymentChannel: 'CASH' | 'ONLINE' | 'BANK';
+    amount: number;
+    description: string;
+    idempotencyKey?: string;
+  }): Promise<void> {
+    assertOnlineForSensitiveBusinessAction();
+    const key = payload.idempotencyKey || createOperationIdempotencyKey('FCASH');
+    await apiClient.post<any>('/feed/cash-ledger/entry', {
+      entryType: payload.entryType,
+      paymentChannel: payload.paymentChannel,
+      amount: payload.amount,
+      description: payload.description.trim(),
       idempotencyKey: key,
     });
   },

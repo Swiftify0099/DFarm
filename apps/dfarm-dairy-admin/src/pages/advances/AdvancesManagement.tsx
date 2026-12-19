@@ -43,9 +43,18 @@ export const AdvancesManagement: React.FC = () => {
   const [recoverRef, setRecoverRef] = useState('')
   const [disburseChannel, setDisburseChannel] = useState<'CASH' | 'BANK_TRANSFER' | 'UPI' | 'CHEQUE'>('CASH')
   const [disburseRef, setDisburseRef] = useState('')
+  const [overrideReason, setOverrideReason] = useState('')
 
-  const canApprove = hasPermission('advances:approve' as any) || hasPermission('MANAGE_STAFF' as any)
-  const canDisburse = hasPermission('advances:disburse' as any) || hasPermission('billing:manage' as any) || canApprove
+  const userRole = String(user?.role || '').trim().toUpperCase()
+  const canApprove =
+    hasPermission('advances:approve' as any) ||
+    hasPermission('MANAGE_STAFF' as any) ||
+    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'CENTER_MANAGER', 'SUPERVISOR'].includes(userRole)
+  const canDisburse =
+    hasPermission('advances:disburse' as any) ||
+    hasPermission('billing:manage' as any) ||
+    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT', 'CENTER_MANAGER'].includes(userRole) ||
+    canApprove
   const canRecover = hasPermission('advances:recover' as any) || canDisburse
 
   const { data: advances = [], isLoading } = useQuery({
@@ -95,17 +104,31 @@ export const AdvancesManagement: React.FC = () => {
   })
 
   const approveMutation = useMutation({
-    mutationFn: ({ id, disburseNow }: { id: string; disburseNow: boolean }) =>
+    mutationFn: ({
+      id,
+      disburseNow,
+      reasonOverride,
+    }: {
+      id: string
+      disburseNow: boolean
+      reasonOverride?: string
+    }) =>
       api.advances.approve(id, {
         disburseImmediately: disburseNow,
         disbursementChannel: disburseChannel,
+        ...(reasonOverride?.trim() ? { makerCheckerOverrideReason: reasonOverride.trim() } : {}),
       }),
     onSuccess: () => {
       invalidateAll()
+      setOverrideReason('')
       setShowDetailModal(false)
       setNotice({ type: 'success', message: 'Advance approved cleanly.' })
     },
-    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Approval failed.' }),
+    onError: (err: any) =>
+      setNotice({
+        type: 'danger',
+        message: err?.message || 'Approval failed.',
+      }),
   })
 
   const rejectMutation = useMutation({
@@ -267,21 +290,68 @@ export const AdvancesManagement: React.FC = () => {
         header: 'Actions',
         align: 'right',
         render: (r) => (
-          <ClayButton
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setActiveAdvance(r)
-              setRecoverAmount(String(r.outstandingAmount || ''))
-              setShowDetailModal(true)
-            }}
-          >
-            Manage
-          </ClayButton>
+          <div className="flex items-center justify-end gap-1 flex-wrap">
+            {r.status === 'PENDING_APPROVAL' && canApprove && (
+              <>
+                <ClayButton
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const isSelfRequest = Boolean(r.requestedBy && user?.id && r.requestedBy === user.id)
+                    if (isSelfRequest) {
+                      setActiveAdvance(r)
+                      setOverrideReason('')
+                      setShowDetailModal(true)
+                      return
+                    }
+                    approveMutation.mutate({ id: r.id, disburseNow: false })
+                  }}
+                >
+                  Approve
+                </ClayButton>
+                <ClayButton
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    const reason = window.prompt('Enter rejection reason:')
+                    if (reason && reason.trim().length >= 3) {
+                      rejectMutation.mutate({ id: r.id, reason: reason.trim() })
+                    }
+                  }}
+                >
+                  <span className="text-red-600">Reject</span>
+                </ClayButton>
+              </>
+            )}
+            {r.status === 'APPROVED' && canDisburse && (
+              <ClayButton
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setActiveAdvance(r)
+                  setShowDetailModal(true)
+                }}
+              >
+                Disburse
+              </ClayButton>
+            )}
+            <ClayButton
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setActiveAdvance(r)
+                setRecoverAmount(String(r.outstandingAmount || ''))
+                setOverrideReason('')
+                setShowDetailModal(true)
+              }}
+            >
+              Manage
+            </ClayButton>
+          </div>
         ),
       },
     ],
-    []
+    [approveMutation, canApprove, canDisburse, rejectMutation, user?.id]
   )
 
   return (
@@ -451,11 +521,30 @@ export const AdvancesManagement: React.FC = () => {
             {activeAdvance.status === 'PENDING_APPROVAL' && canApprove && (
               <div className="p-3 border border-[#F1E7E0] rounded-xl space-y-3">
                 <p className="font-bold">Supervisor / Owner Approval</p>
+                {activeAdvance.requestedBy && user?.id && activeAdvance.requestedBy === user.id && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+                    <p className="text-[11px] font-semibold text-amber-900">
+                      Solo Owner Self-Approval Override: provide a short audit reason (min 5 chars) to approve your own request.
+                    </p>
+                    <ClayInput
+                      label="Override Reason"
+                      placeholder="e.g. Solo owner urgent farmer advance"
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2">
                   <ClayButton
                     size="sm"
                     variant="primary"
-                    onClick={() => approveMutation.mutate({ id: activeAdvance.id, disburseNow: false })}
+                    onClick={() =>
+                      approveMutation.mutate({
+                        id: activeAdvance.id,
+                        disburseNow: false,
+                        reasonOverride: overrideReason,
+                      })
+                    }
                     isLoading={approveMutation.isPending}
                     leftIcon={<CheckCircle2 size={14} />}
                   >
@@ -465,7 +554,13 @@ export const AdvancesManagement: React.FC = () => {
                     <ClayButton
                       size="sm"
                       variant="secondary"
-                      onClick={() => approveMutation.mutate({ id: activeAdvance.id, disburseNow: true })}
+                      onClick={() =>
+                        approveMutation.mutate({
+                          id: activeAdvance.id,
+                          disburseNow: true,
+                          reasonOverride: overrideReason,
+                        })
+                      }
                       isLoading={approveMutation.isPending}
                     >
                       Approve &amp; Disburse Cash

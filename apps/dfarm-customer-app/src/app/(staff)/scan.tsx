@@ -54,7 +54,6 @@ export default function StaffScanActionScreen() {
   }
 
   const canIntake = hasEffectivePermission(permissions, ['collections:intake', 'collections:create_milk_intake']);
-  const canSessions = hasEffectivePermission(permissions, ['sessions:manage', 'sessions:open']);
   const canMilkDebitSale = hasEffectivePermission(permissions, [
     'sales:milk_debit',
     'collections:record_dairy_sale',
@@ -93,22 +92,6 @@ export default function StaffScanActionScreen() {
             <ClayButton
               title={t('modMilkCollectionTitle')}
               variant="secondary"
-              size="md"
-              onPress={() => router.push('/(staff)/module/milk-collection' as any)}
-            />
-          </ClayCard>
-        )}
-
-        {canSessions && (
-          <ClayCard variant="raised" style={styles.actionCard}>
-            <View style={styles.actionHeader}>
-              <MilkCollectionTileIcon size={26} />
-              <Text style={styles.actionTitle}>{t('scanSessionActionTitle')}</Text>
-            </View>
-            <Text style={styles.actionDesc}>{t('modMilkCollectionDesc')}</Text>
-            <ClayButton
-              title={t('scanSessionActionTitle')}
-              variant="outline"
               size="md"
               onPress={() => router.push('/(staff)/module/milk-collection' as any)}
             />

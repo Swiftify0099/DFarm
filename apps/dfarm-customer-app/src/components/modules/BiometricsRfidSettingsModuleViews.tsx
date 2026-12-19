@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
+import { ClayBadge, ClayButton, ClayCard, ClayInput, KpiCard } from '../../design-system';
+import { MilkCanKpiIcon, RupeeKpiIcon } from '../../assets/vectors/DashboardIcons';
 import { HardwareDiagnosticsPanel } from './HardwareDiagnosticsPanel';
 import {
   OfflineSensitiveNoticeBanner,
@@ -10,16 +11,27 @@ import {
 } from '../BusinessOperationFeedback';
 import {
   canAccessStaffModule,
+  canAccessStaffTab,
   canLookupRfidCards,
   canManageRfidCards,
   canReadDairyStaff,
 } from '../../features/auth/unified/permissions';
+import {
+  formatIndianInteger,
+  formatInrCurrency,
+  formatMilkQuantity,
+} from '../../features/dashboard/useStaffDashboard';
+import type { ActiveSessionOverview } from '../../features/dashboard/useRoleHomeData';
 import {
   parseCustomerDirectoryPayload,
   type FaceReadinessReadData,
   type StaffModuleQueryGates,
   type StaffModuleSession,
 } from '../../features/dashboard/useStaffModuleData';
+import {
+  detectExpoHardwareCapabilities,
+  sharedCollectionHardwareOrchestrator,
+} from '../../hardware/collectionHardwareService';
 import {
   type CustomerLocale,
   useCustomerTranslation,
@@ -358,27 +370,83 @@ export const BiometricsRfidModuleView: React.FC<BiometricsRfidModuleViewProps> =
 // Settings Module View
 // =============================================================================
 
+const HARDWARE_READING_MAX_AGE_MS = 60_000;
+
+function formatHourClock(hour?: number | null): string {
+  if (typeof hour !== 'number' || !Number.isFinite(hour)) return '--:--';
+  const norm = ((Math.floor(hour) % 24) + 24) % 24;
+  return `${String(norm).padStart(2, '0')}:00`;
+}
+
+function formatShortTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
 export interface SettingsModuleViewProps {
   session: StaffModuleSession;
   gates: StaffModuleQueryGates;
+  isWide?: boolean;
   dairyTitle: string;
   roleLabel: string;
   scopeSubtitle: string;
+  activeSessionQuery?: {
+    data?: ActiveSessionOverview;
+    isLoading: boolean;
+    isError: boolean;
+    refetch: () => Promise<unknown>;
+  };
   navigateGuarded: (route: string) => void;
 }
 
 export const SettingsModuleView: React.FC<SettingsModuleViewProps> = ({
   session,
   gates,
+  isWide = false,
   dairyTitle,
   roleLabel,
   scopeSubtitle,
+  activeSessionQuery,
   navigateGuarded,
 }) => {
   const { locale, setLocale, t } = useCustomerTranslation();
   const { isOffline } = useBusinessOnlineStatus();
   const permissions = session?.permissions || [];
   const canReadRoster = canReadDairyStaff(permissions);
+  const canOpenScan = canAccessStaffTab(permissions, 'scan');
+  const activeData = activeSessionQuery?.data;
+  const hwSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
+  const caps = detectExpoHardwareCapabilities();
+  const freshScale = sharedCollectionHardwareOrchestrator.getFreshScaleReading(
+    HARDWARE_READING_MAX_AGE_MS
+  );
+  const freshAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
+    HARDWARE_READING_MAX_AGE_MS
+  );
+  const shiftStatusLabel = activeData?.isCollectionOpen
+    ? t('roleHomeSupervisorStatusOpen')
+    : t('roleHomeSupervisorStatusClosed');
+  const scheduleWindowText =
+    activeData?.morningShiftStartHour != null &&
+    activeData?.morningShiftEndHour != null &&
+    activeData?.eveningShiftStartHour != null &&
+    activeData?.eveningShiftEndHour != null
+      ? `Morning ${formatHourClock(activeData.morningShiftStartHour)}–${formatHourClock(
+          activeData.morningShiftEndHour
+        )} · Evening ${formatHourClock(activeData.eveningShiftStartHour)}–${formatHourClock(
+          activeData.eveningShiftEndHour
+        )} (${activeData.timezone || 'Server TZ'})`
+      : null;
+  const activeQtyText = !activeData?.activeSession
+    ? '—'
+    : !activeData.activeSession.isQuantityAggregateSafe ||
+      activeData.activeSession.totalQuantity === null
+    ? t('dashboardKpiMixedUnitsValue')
+    : `${formatMilkQuantity(activeData.activeSession.totalQuantity)} ${
+        activeData.activeSession.quantityUnitSuffix || ''
+      }`.trim();
 
   const [encryptionStatus, setEncryptionStatus] = useState<AtRestEncryptionStatus | null>(null);
 
@@ -519,6 +587,140 @@ export const SettingsModuleView: React.FC<SettingsModuleViewProps> = ({
           ) : null}
         </ClayCard>
       ) : null}
+
+      {/* Active Shift Status (moved from Collection tab to Configuration) */}
+      <ClayCard variant="raised" style={s.sectionCard}>
+        <View style={s.rowBetween}>
+          <Text style={s.sectionTitle}>{t('modMilkActiveShiftHeading')}</Text>
+          <ClayBadge
+            label={shiftStatusLabel}
+            variant={activeData?.isCollectionOpen ? 'success' : 'neutral'}
+          />
+        </View>
+        {!gates.canQueryActiveSession || !activeSessionQuery ? (
+          <Text style={s.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
+        ) : activeSessionQuery.isLoading ? (
+          <Text style={s.mutedBody}>{t('modShellLoadingData')}</Text>
+        ) : activeSessionQuery.isError ? (
+          <View style={s.actionRow}>
+            <Text style={s.mutedBody}>{t('modShellErrorTitle')}</Text>
+            <ClayButton
+              title={t('modShellRetryBtn')}
+              onPress={() => void activeSessionQuery.refetch()}
+              variant="outline"
+              size="sm"
+              disabled={isOffline}
+            />
+          </View>
+        ) : (
+          <>
+            <View style={[s.kpiRow, isWide && s.kpiRowWide]}>
+              <View style={s.kpiFlex}>
+                <KpiCard
+                  label={t('roleHomeSupervisorKpiShiftStatus')}
+                  value={activeData?.activeSession?.sessionCode || shiftStatusLabel}
+                  subtitle={
+                    activeData?.activeSession
+                      ? `${activeData.activeSession.shift}${
+                          activeData.businessDate ? ` · ${activeData.businessDate}` : ''
+                        }`
+                      : scopeSubtitle
+                  }
+                  tone="forest"
+                  layout={isWide ? 'row' : 'compact'}
+                  icon={<MilkCanKpiIcon size={22} />}
+                />
+              </View>
+              <View style={s.kpiFlex}>
+                <KpiCard
+                  label={t('dashboardKpiMilkLabel')}
+                  value={activeQtyText}
+                  subtitle={
+                    activeData?.activeSession
+                      ? `${formatIndianInteger(activeData.activeSession.transactionCount)} ${t(
+                          'dashboardKpiEntriesSuffix'
+                        )} · ${formatInrCurrency(activeData.activeSessionAmount)}`
+                      : undefined
+                  }
+                  tone="green"
+                  layout={isWide ? 'row' : 'compact'}
+                  icon={<RupeeKpiIcon size={22} />}
+                />
+              </View>
+            </View>
+            {!activeData?.isCollectionOpen ? (
+              <View style={s.previewBox}>
+                <Text style={s.subTitle}>Collection Closed Outside Shift Hours</Text>
+                <Text style={s.rowMeta}>
+                  {activeData?.nextWindowLabel ||
+                    'Shifts open and close automatically according to the dairy schedule.'}
+                </Text>
+              </View>
+            ) : null}
+            {scheduleWindowText ? (
+              <Text style={s.rowMeta}>Schedule: {scheduleWindowText}</Text>
+            ) : null}
+            <Text style={s.hintBody}>
+              Automatic shift management is enforced by the server · Last checked:{' '}
+              {formatShortTime(activeData?.lastCheckedAtIso)}
+            </Text>
+            <View style={s.actionRow}>
+              <ClayButton
+                title="Refresh Shift Status"
+                onPress={() => void activeSessionQuery.refetch()}
+                variant="outline"
+                size="sm"
+                disabled={isOffline}
+              />
+              {canOpenScan ? (
+                <ClayButton
+                  title={t('modMilkOpenScanWorkspace')}
+                  onPress={() => navigateGuarded('/(staff)/scan')}
+                  variant="outline"
+                  size="sm"
+                />
+              ) : null}
+            </View>
+          </>
+        )}
+      </ClayCard>
+
+      {/* Analyzer, Scale & Printer Status (moved from Collection tab to Configuration) */}
+      <ClayCard variant="raised" style={s.sectionCard}>
+        <View style={s.rowBetween}>
+          <Text style={[s.sectionTitle, { flexShrink: 1 }]}>
+            {t('modMilkHardwareStatusTitle')}
+          </Text>
+          <ClayBadge
+            label={
+              hwSnap.esp32.connectionState === 'CONNECTED'
+                ? 'CONNECTED'
+                : caps.nativeTransportLinked
+                ? 'READY'
+                : t('modHwBridgeTrustUnverified')
+            }
+            variant={hwSnap.esp32.connectionState === 'CONNECTED' ? 'forest' : 'brass'}
+          />
+        </View>
+        <Text style={s.mutedBody}>{t('modMilkHardwareUnavailable')}</Text>
+        <Text style={[s.rowMeta, { lineHeight: 17 }]}>
+          Transport: BLE {caps.bleNativeModuleAvailable ? 'API' : 'N/A'} · USB{' '}
+          {caps.usbSerialNativeModuleAvailable ? 'API' : 'N/A'} · Printer{' '}
+          {caps.bluetoothPrinterNativeModuleAvailable ? 'API' : 'N/A'} · Physical Verified: No
+        </Text>
+        <Text style={[s.rowMeta, { lineHeight: 17 }]}>
+          Fresh Scale:{' '}
+          {freshScale
+            ? `${freshScale.weight ?? '—'} ${freshScale.unit} (${freshScale.stability})`
+            : 'None'}{' '}
+          · Fresh Analyzer:{' '}
+          {freshAnalyzer
+            ? `FAT ${freshAnalyzer.channels.fat.rawToken ?? '—'} / SNF ${
+                freshAnalyzer.channels.snf.rawToken ?? '—'
+              } / CLR ${freshAnalyzer.channels.clr.rawToken ?? '—'}`
+            : 'None'}
+        </Text>
+      </ClayCard>
 
       <HardwareDiagnosticsPanel
         session={session}

@@ -40,6 +40,7 @@ jest.mock('react-native', () => {
   };
   return {
     View: makeHost('rn-view'),
+    Image: makeHost('rn-image'),
     Text: makeHost('rn-text'),
     TextInput: makeHost('rn-text-input'),
     Pressable: makeHost('rn-pressable'),
@@ -79,6 +80,7 @@ jest.mock('react-native-svg', () => {
     G: makeSvg('svg-g'),
     Defs: makeSvg('svg-defs'),
     LinearGradient: makeSvg('svg-linear-gradient'),
+    RadialGradient: makeSvg('svg-radial-gradient'),
     Stop: makeSvg('svg-stop'),
   };
 });

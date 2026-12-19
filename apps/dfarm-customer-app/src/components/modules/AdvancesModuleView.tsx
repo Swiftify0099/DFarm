@@ -153,6 +153,9 @@ export const AdvancesModuleView: React.FC<AdvancesModuleViewProps> = ({
         const amt = Number.parseFloat(actionAmount);
         await dairyBusinessService.approveCustomerAdvance(selectedAdvance.id, {
           approvedAmount: Number.isFinite(amt) && amt > 0 ? amt : undefined,
+          ...(actionReason.trim().length >= 5
+            ? { makerCheckerOverrideReason: actionReason.trim() }
+            : {}),
         });
         return;
       }
@@ -313,6 +316,9 @@ export const AdvancesModuleView: React.FC<AdvancesModuleViewProps> = ({
 
       <ClayCard variant="raised" style={s.sectionCard}>
         <Text style={s.sectionTitle}>{t('modAdvancesActiveLoansTitle')}</Text>
+        <Text style={s.hintBody}>
+          Tap any advance row below to Approve, Reject, Disburse, or Record Recovery. For solo-owner self-approval, enter an override reason (min 5 chars) before tapping Approve.
+        </Text>
         {!gates.canQueryAdvancesList ? (
           <Text style={s.mutedBody}>{t('modShellPermissionRestrictedDesc')}</Text>
         ) : advancesListQuery.isLoading ? (

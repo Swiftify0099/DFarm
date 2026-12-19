@@ -99,6 +99,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
+    maxWidth: '100%',
+    flexShrink: 1,
     paddingVertical: 4,
     paddingHorizontal: 10,
     borderRadius: DFARM_RADIUS.pill,
@@ -109,6 +111,7 @@ const styles = StyleSheet.create({
   text: {
     ...DFARM_TYPOGRAPHY.badge,
     fontWeight: '700',
+    flexShrink: 1,
   },
   iconMargin: {
     marginRight: 4,

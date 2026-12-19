@@ -448,10 +448,11 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
     }
 
     const reportsHtml = renderWithQuery(<StaffAnalyticsScreen />);
+    expect(reportsHtml).toContain('Analysis');
     expect(reportsHtml).toContain('Reports');
-    expect(reportsHtml).toContain('Organization-Wide Restricted Reports');
-    expect(reportsHtml).toContain('/api/v1/reports/milk-sales');
-    expect(reportsHtml).toContain('/api/v1/reports/device-health');
+    expect(reportsHtml).toContain('Date-Wise Milk Collection Trends');
+    expect(reportsHtml).toContain('Milk Quality Analytics');
+    expect(reportsHtml).toContain('Customer Delivery Participation');
 
     const supportHtml = renderWithQuery(<StaffSupportInboxScreen />);
     expect(supportHtml).toContain('Support Helpdesk');
@@ -600,7 +601,7 @@ describe('Phase 4.5 Module Screen Shells & Farmer Visual Pass', () => {
     } as any);
 
     const analyticsHtml = renderWithQuery(<StaffAnalyticsScreen />);
-    expect(analyticsHtml).toContain('Restricted');
+    expect(analyticsHtml).toContain('Organization-Wide Access Required');
     renderWithQuery(<StaffSupportInboxScreen />);
 
     for (const modId of ['billing-payments', 'advances', 'ledger', 'bonus-incentives', 'retail-dispatch', 'farmers'] as const) {

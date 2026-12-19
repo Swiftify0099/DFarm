@@ -14,6 +14,7 @@ import { dairyMeasurementConfigService } from '../../services/DairyMeasurementCo
 import { offlineSessionAuthService } from '../../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
 import {
+  MilkCategory,
   derivePricingAxesMode,
   validateMeasurementInputsAgainstConfig,
   type BulkCollectionSyncRequestDTO,
@@ -310,22 +311,36 @@ export class BulkCollectionSyncUseCase {
         const rawClr =
           rawClrInput !== undefined && rawClrInput !== null ? Number(rawClrInput) : null;
         let rawDegree: number | null = rawExplicitDegree ?? rawClr;
-        const rawRate = Number(item.ratePerLiter);
-        const rawTotal = Number(item.totalAmount);
+        const rawRateInput = (item as any).ratePerLiter;
+        const rawTotalInput = (item as any).totalAmount;
+        const hasOfflineRateMissing =
+          rawRateInput === undefined ||
+          rawRateInput === null ||
+          rawRateInput === '' ||
+          Number(rawRateInput) === 0 ||
+          rawTotalInput === undefined ||
+          rawTotalInput === null ||
+          rawTotalInput === '' ||
+          Number(rawTotalInput) === 0 ||
+          (item as any).useLiveRateOnSync === true;
+        const rawRate = Number(rawRateInput ?? 0);
+        const rawTotal = Number(rawTotalInput ?? 0);
         const milkCategory = (item.milkCategory || 'COW') as 'COW' | 'BUFFALO';
 
         // Reject non-finite, missing, or negative required financial/measurement values
+        // Offline items without a pre-calculated rate are allowed and resolved against the live server rate at sync time.
         if (
           !Number.isFinite(rawWeight) ||
           !Number.isFinite(rawFat) ||
           (rawSnf !== null && !Number.isFinite(rawSnf)) ||
           (rawExplicitDegree !== null && !Number.isFinite(rawExplicitDegree)) ||
           (rawClr !== null && !Number.isFinite(rawClr)) ||
-          !Number.isFinite(rawRate) ||
-          !Number.isFinite(rawTotal) ||
           rawWeight <= 0 ||
-          rawRate <= 0 ||
-          rawTotal <= 0
+          (!hasOfflineRateMissing &&
+            (!Number.isFinite(rawRate) ||
+              !Number.isFinite(rawTotal) ||
+              rawRate <= 0 ||
+              rawTotal <= 0))
         ) {
           results.push({
             clientIntakeUuid,
@@ -680,30 +695,78 @@ export class BulkCollectionSyncUseCase {
           }
         }
 
-        // 4. Validate Historical Rate Version and Mathematical Precision
+        // 4. Resolve Live Server Rate (if captured offline without rate) or Validate Historical Rate Version
         const expectedAxesMode = derivePricingAxesMode(measurementConfig);
         const itemSnapshot = (item as any).appliedRateSnapshot ?? null;
         const pricingDegree =
           measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
             ? rawDegree
             : null;
-        const rateValidation = await RateService.validateHistoricalRate({
-          organizationId: orgId,
-          centerId: customer.centerId || session.centerId,
-          milkCategory,
-          fat: rawFat,
-          snf: rawSnf,
-          degree: pricingDegree,
-          axesMode: expectedAxesMode,
-          weightLiters: rawWeight,
-          ratePerLiter: rawRate,
-          totalAmount: rawTotal,
-          businessDate,
-          rateChartVersionId: item.rateChartVersionId || itemSnapshot?.rateChartVersionId,
-          rateChartId: item.rateChartId || itemSnapshot?.rateChartId,
-          rateChartVersionNumber: item.rateChartVersion ?? itemSnapshot?.rateChartVersion,
-          appliedRateSnapshot: itemSnapshot,
-        });
+        let rateValidation: {
+          isValid: boolean;
+          rateChartVersionId: string;
+          versionNumber: number;
+          authoritativeRate: number;
+          authoritativeTotal: number;
+          snapshot?: any;
+          errorCode?: string;
+          errorMessage?: string;
+        };
+        if (hasOfflineRateMissing) {
+          try {
+            const liveCalc = await RateService.calculateRate(
+              customer.centerId || session.centerId,
+              orgId,
+              milkCategory === 'BUFFALO' ? MilkCategory.BUFFALO : MilkCategory.COW,
+              rawFat,
+              rawSnf,
+              rawWeight,
+              undefined,
+              businessDate,
+              (item as any).measurementUnit,
+              pricingDegree
+            );
+            rateValidation = {
+              isValid: true,
+              rateChartVersionId: liveCalc.rateVersionId || '',
+              versionNumber: liveCalc.rateVersionNumber || 1,
+              authoritativeRate: liveCalc.appliedRate,
+              authoritativeTotal: liveCalc.totalAmount,
+              snapshot: {
+                ...liveCalc,
+                calculationRule: liveCalc.calculationRule || 'SERVER_LIVE_RATE_ON_SYNC',
+              },
+            };
+          } catch (liveErr: any) {
+            rateValidation = {
+              isValid: false,
+              rateChartVersionId: '',
+              versionNumber: 0,
+              authoritativeRate: 0,
+              authoritativeTotal: 0,
+              errorCode: liveErr?.code || 'LIVE_RATE_CALCULATION_FAILED',
+              errorMessage: liveErr?.message || 'Failed to compute live server rate during offline sync',
+            };
+          }
+        } else {
+          rateValidation = await RateService.validateHistoricalRate({
+            organizationId: orgId,
+            centerId: customer.centerId || session.centerId,
+            milkCategory,
+            fat: rawFat,
+            snf: rawSnf,
+            degree: pricingDegree,
+            axesMode: expectedAxesMode,
+            weightLiters: rawWeight,
+            ratePerLiter: rawRate,
+            totalAmount: rawTotal,
+            businessDate,
+            rateChartVersionId: item.rateChartVersionId || itemSnapshot?.rateChartVersionId,
+            rateChartId: item.rateChartId || itemSnapshot?.rateChartId,
+            rateChartVersionNumber: item.rateChartVersion ?? itemSnapshot?.rateChartVersion,
+            appliedRateSnapshot: itemSnapshot,
+          });
+        }
 
         if (!rateValidation.isValid) {
           results.push({

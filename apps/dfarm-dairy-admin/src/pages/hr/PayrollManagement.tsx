@@ -59,7 +59,7 @@ export const PayrollManagement: React.FC = () => {
   const { t, lang } = useTranslation()
   const queryClient = useQueryClient()
 
-  const role = String(user?.role || '')
+  const role = String(user?.role || '').trim().toUpperCase()
   const canInitiateAndPay = ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN', 'ACCOUNTANT'].includes(role)
   const canApproveAndFinalize = ['PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN'].includes(role)
 
@@ -103,19 +103,22 @@ export const PayrollManagement: React.FC = () => {
       }),
   })
 
+  const runs = runsQuery.data || []
+  const effectiveSelectedRunId = selectedRunId || runs[0]?.id || null
+
   const runDetailQuery = useQuery({
-    queryKey: ['hrPayrollRunDetail', selectedRunId],
-    queryFn: () => api.hr.getPayrollRunDetails(selectedRunId!),
-    enabled: Boolean(selectedRunId),
+    queryKey: ['hrPayrollRunDetail', effectiveSelectedRunId],
+    queryFn: () => api.hr.getPayrollRunDetails(effectiveSelectedRunId!),
+    enabled: Boolean(effectiveSelectedRunId),
   })
 
   const paymentsQuery = useQuery({
-    queryKey: ['hrSalaryPayments', selectedRunId],
+    queryKey: ['hrSalaryPayments', effectiveSelectedRunId],
     queryFn: () =>
       api.hr.listSalaryPayments({
-        payrollRunId: activeTab === 'runs' && selectedRunId ? selectedRunId : undefined,
+        payrollRunId: activeTab === 'runs' && effectiveSelectedRunId ? effectiveSelectedRunId : undefined,
       }),
-    enabled: activeTab === 'payments' || Boolean(selectedRunId),
+    enabled: activeTab === 'payments' || Boolean(effectiveSelectedRunId),
   })
 
   const auditsQuery = useQuery({
@@ -124,9 +127,8 @@ export const PayrollManagement: React.FC = () => {
     enabled: Boolean(auditRunId),
   })
 
-  const runs = runsQuery.data || []
   const selectedDetail = runDetailQuery.data
-  const activeRun = selectedDetail?.run || runs.find((r) => r.id === selectedRunId) || null
+  const activeRun = selectedDetail?.run || runs.find((r) => r.id === effectiveSelectedRunId) || null
   const payslips = selectedDetail?.payslips || []
 
   const totalRunNet = useMemo(() => {
@@ -154,12 +156,23 @@ export const PayrollManagement: React.FC = () => {
   const calculateMutation = useMutation({
     mutationFn: (runId: string) => api.hr.calculatePayrollRun(runId),
     onSuccess: (updated) => {
-      setBannerError(null)
-      setBannerSuccess(`Calculated ${updated.totalEmployees} payslips. Status: UNDER_REVIEW.`)
+      setSelectedRunId(updated.id)
+      if (!updated.totalEmployees || updated.totalEmployees === 0) {
+        setBannerSuccess(null)
+        setBannerError(
+          'No active employees were found for this payroll period/center. Add active employees under Employees & Salary first, then click Calculate & Preview again.'
+        )
+      } else {
+        setBannerError(null)
+        setBannerSuccess(`Calculated ${updated.totalEmployees} payslip(s). Status: UNDER_REVIEW.`)
+      }
       queryClient.invalidateQueries({ queryKey: ['hrPayrollRuns'] })
       queryClient.invalidateQueries({ queryKey: ['hrPayrollRunDetail', updated.id] })
     },
-    onError: (err) => setBannerError(extractHrError(err).message),
+    onError: (err) => {
+      setBannerSuccess(null)
+      setBannerError(extractHrError(err).message)
+    },
   })
 
   const approveMutation = useMutation({
@@ -257,6 +270,17 @@ export const PayrollManagement: React.FC = () => {
       align: 'right',
       render: (row) => (
         <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+          {canInitiateAndPay && (row.status === 'DRAFT' || row.status === 'UNDER_REVIEW') && (
+            <ClayButton
+              size="sm"
+              variant="primary"
+              leftIcon={<Calculator size={13} />}
+              isLoading={calculateMutation.isPending && calculateMutation.variables === row.id}
+              onClick={() => calculateMutation.mutate(row.id)}
+            >
+              Calculate
+            </ClayButton>
+          )}
           <ClayButton size="sm" variant="secondary" onClick={() => setSelectedRunId(row.id)}>
             Inspect
           </ClayButton>
