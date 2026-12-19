@@ -69,6 +69,15 @@ const DeviceManagement = lazy(() =>
 const StaffManagement = lazy(() =>
   import('@/pages/staff/StaffManagement').then((m) => ({ default: m.StaffManagement }))
 )
+const EmployeesDirectory = lazy(() =>
+  import('@/pages/hr/EmployeesDirectory').then((m) => ({ default: m.EmployeesDirectory }))
+)
+const AttendanceManagement = lazy(() =>
+  import('@/pages/hr/AttendanceManagement').then((m) => ({ default: m.AttendanceManagement }))
+)
+const PayrollManagement = lazy(() =>
+  import('@/pages/hr/PayrollManagement').then((m) => ({ default: m.PayrollManagement }))
+)
 const AuditLogViewer = lazy(() =>
   import('@/pages/audit/AuditLogViewer').then((m) => ({ default: m.AuditLogViewer }))
 )
@@ -271,6 +280,9 @@ export function App() {
                 <Route path="devices" element={<StaffOnlyRoute requiredAnyPermissions={['devices:read', 'devices:manage', 'collections:intake', 'MANAGE_DEVICES']}><DeviceManagement /></StaffOnlyRoute>} />
                 <Route path="reports" element={<StaffOnlyRoute requiredAnyPermissions={['reports:dairy_read', 'reports:read', 'VIEW_REPORTS']}><ReportsHub /></StaffOnlyRoute>} />
                 <Route path="staff" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF']}><StaffManagement /></StaffOnlyRoute>} />
+                <Route path="hr/employees" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'collections:adjust']}><EmployeesDirectory /></StaffOnlyRoute>} />
+                <Route path="hr/attendance" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'collections:adjust']}><AttendanceManagement /></StaffOnlyRoute>} />
+                <Route path="hr/payroll" element={<StaffOnlyRoute requiredAnyPermissions={['dairy:read_staff', 'dairy:manage_staff', 'MANAGE_STAFF', 'accounts:cashbook_read', 'billing:manage']}><PayrollManagement /></StaffOnlyRoute>} />
                 <Route path="audit" element={<StaffOnlyRoute requiredAnyPermissions={['audit:read', 'VIEW_AUDIT_LOGS']}><AuditLogViewer /></StaffOnlyRoute>} />
                 <Route path="profile" element={<StaffOnlyRoute><DairyProfilePage /></StaffOnlyRoute>} />
               </Route>

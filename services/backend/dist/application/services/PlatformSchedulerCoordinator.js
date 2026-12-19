@@ -1,0 +1,224 @@
+import { DEFAULT_DAIRY_TIMEZONE, formatDateInTimeZone } from '@dfarm/shared-types';
+import { db } from '../../infrastructure/database/PostgresPool.js';
+import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
+import { NotificationService } from '../../modules/notifications/services/notification.service.js';
+import { logger } from '../../shared/logger/index.js';
+import { accountDeletionService } from './AccountDeletionService.js';
+import { supportHelpdeskService } from './SupportHelpdeskService.js';
+const DEFAULT_DELETION_INTERVAL_MS = 15 * 60_000;
+const DEFAULT_RETRY_INTERVAL_MS = 60_000;
+const DEFAULT_DAIRY_OPS_INTERVAL_MS = 5 * 60_000;
+export class PlatformSchedulerCoordinator {
+    deletionTimer = null;
+    retryTimer = null;
+    opsTimer = null;
+    activePromises = new Map();
+    statuses = new Map([
+        [
+            'accountDeletionOverdue',
+            {
+                jobName: 'accountDeletionOverdue',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
+        [
+            'notificationRetries',
+            {
+                jobName: 'notificationRetries',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
+        [
+            'dairyOperationsSweep',
+            {
+                jobName: 'dairyOperationsSweep',
+                lockMode: 'LOCAL_SINGLE_FLIGHT',
+                lastRunAt: null,
+                lastSuccessAt: null,
+                lastError: null,
+                failureCount: 0,
+                lastSummary: null,
+            },
+        ],
+    ]);
+    start(options) {
+        if (process.env['NODE_ENV'] === 'test') {
+            return;
+        }
+        if (!this.deletionTimer) {
+            const interval = options?.deletionIntervalMs ?? DEFAULT_DELETION_INTERVAL_MS;
+            this.deletionTimer = setInterval(() => {
+                void this.runAccountDeletionSweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled account deletion overdue sweep failed');
+                });
+            }, interval);
+            this.deletionTimer.unref?.();
+        }
+        if (!this.retryTimer) {
+            const interval = options?.retryIntervalMs ?? DEFAULT_RETRY_INTERVAL_MS;
+            this.retryTimer = setInterval(() => {
+                void this.runNotificationRetrySweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled notification retry sweep failed');
+                });
+            }, interval);
+            this.retryTimer.unref?.();
+        }
+        if (!this.opsTimer) {
+            const interval = options?.opsIntervalMs ?? DEFAULT_DAIRY_OPS_INTERVAL_MS;
+            this.opsTimer = setInterval(() => {
+                void this.runDairyOperationsSweepOnce().catch((err) => {
+                    logger.warn({ err }, 'Scheduled dairy operations sweep failed');
+                });
+            }, interval);
+            this.opsTimer.unref?.();
+        }
+        logger.info('PlatformSchedulerCoordinator background jobs started');
+    }
+    stop() {
+        if (this.deletionTimer) {
+            clearInterval(this.deletionTimer);
+            this.deletionTimer = null;
+        }
+        if (this.retryTimer) {
+            clearInterval(this.retryTimer);
+            this.retryTimer = null;
+        }
+        if (this.opsTimer) {
+            clearInterval(this.opsTimer);
+            this.opsTimer = null;
+        }
+    }
+    getHealthSnapshot() {
+        return Object.fromEntries(Array.from(this.statuses.entries()).map(([k, v]) => [k, { ...v }]));
+    }
+    async runWithDistributedLock(jobName, advisoryLockKey, fn) {
+        const existing = this.activePromises.get(jobName);
+        if (existing) {
+            return existing;
+        }
+        const work = (async () => {
+            const status = this.statuses.get(jobName);
+            status.lastRunAt = new Date().toISOString();
+            let pgLockAcquired = false;
+            try {
+                const lockRes = await db.query(`SELECT pg_try_advisory_lock($1) AS locked;`, [advisoryLockKey]);
+                status.lockMode = 'PG_ADVISORY_LOCK';
+                pgLockAcquired = Boolean(lockRes.rows[0]?.locked);
+                if (!pgLockAcquired) {
+                    logger.debug({ jobName, advisoryLockKey }, 'Skipped scheduled sweep held by sibling backend instance');
+                    return status.lastSummary;
+                }
+            }
+            catch {
+                // Test environments (e.g. pg-mem) do not implement pg_try_advisory_lock; local single-flight guarantees safety.
+                status.lockMode = 'LOCAL_SINGLE_FLIGHT';
+            }
+            try {
+                const result = await fn();
+                status.lastSuccessAt = new Date().toISOString();
+                status.lastError = null;
+                status.lastSummary = (result && typeof result === 'object' ? result : { value: result });
+                return result;
+            }
+            catch (err) {
+                status.failureCount += 1;
+                status.lastError = String(err?.message || 'Unknown scheduler failure').slice(0, 300);
+                throw err;
+            }
+            finally {
+                if (pgLockAcquired) {
+                    await db.query(`SELECT pg_advisory_unlock($1);`, [advisoryLockKey]).catch(() => { });
+                }
+            }
+        })().finally(() => {
+            if (this.activePromises.get(jobName) === work) {
+                this.activePromises.delete(jobName);
+            }
+        });
+        this.activePromises.set(jobName, work);
+        return work;
+    }
+    async runAccountDeletionSweepOnce(now) {
+        return this.runWithDistributedLock('accountDeletionOverdue', 770101, () => accountDeletionService.evaluateOverdueDeletionRequests({
+            actorRole: 'SYSTEM_ESCALATOR',
+            actorUserId: '00000000-0000-0000-0000-000000000001',
+            now,
+        }));
+    }
+    async runNotificationRetrySweepOnce(limit = 20) {
+        return this.runWithDistributedLock('notificationRetries', 770102, () => NotificationService.processRetries(limit));
+    }
+    async runDairyOperationsSweepOnce(now) {
+        return this.runWithDistributedLock('dairyOperationsSweep', 770103, async () => {
+            const refNow = now ?? new Date();
+            const summary = {
+                dairiesScanned: 0,
+                centersEvaluated: 0,
+                lowStockAlertsDetected: 0,
+                staleOfflineFailuresDetected: 0,
+                helpdeskSlaWarningsRecorded: 0,
+                helpdeskSlaBreachesRecorded: 0,
+                errors: 0,
+                sampleCenterLocalDates: [],
+            };
+            const orgIds = await tenantDbManager.listActiveTenantOrganizationIds();
+            for (const orgId of orgIds) {
+                if (!orgId || tenantDbManager.isPlatformFederationDairy(orgId))
+                    continue;
+                summary.dairiesScanned += 1;
+                try {
+                    const tenantDb = await tenantDbManager.getStrictTenantDb(orgId);
+                    // 1. Evaluate center local operating dates using configured center timezones (never hardcode UTC)
+                    const centersRes = await tenantDb.query(`SELECT dc.id, dc.timezone, cs.business_timezone
+             FROM dairy_centers dc
+             LEFT JOIN center_settings cs ON cs.center_id = dc.id
+             WHERE dc.organization_id = $1 AND dc.status = 'ACTIVE';`, [orgId]);
+                    for (const c of centersRes.rows) {
+                        summary.centersEvaluated += 1;
+                        const tz = String(c.business_timezone || c.timezone || DEFAULT_DAIRY_TIMEZONE);
+                        const localDate = formatDateInTimeZone(refNow, tz);
+                        if (summary.sampleCenterLocalDates.length < 10) {
+                            summary.sampleCenterLocalDates.push({ centerId: c.id, timezone: tz, localDate });
+                        }
+                    }
+                    // 2. Detect low feed/inventory stock items against configured reorder thresholds
+                    const lowStockRes = await tenantDb.query(`SELECT COUNT(*)::int AS cnt
+             FROM center_product_inventory
+             WHERE organization_id = $1
+               AND reorder_threshold > 0
+               AND current_stock <= reorder_threshold;`, [orgId]);
+                    summary.lowStockAlertsDetected += Number(lowStockRes.rows[0]?.cnt || 0);
+                    // 3. Detect offline sync conflict/auth failures needing operator attention
+                    const offlineFailRes = await tenantDb.query(`SELECT COUNT(*)::int AS cnt
+             FROM mobile_offline_outbox_receipts
+             WHERE organization_id = $1
+               AND status IN ('CONFLICT', 'REJECTED_AUTH');`, [orgId]).catch(() => ({ rows: [{ cnt: 0 }] }));
+                    summary.staleOfflineFailuresDetected += Number(offlineFailRes.rows[0]?.cnt || 0);
+                    // 4. Evaluate Helpdesk SLA warnings & breaches safely
+                    const slaRes = await supportHelpdeskService
+                        .evaluateSlaBreaches(orgId, refNow.getTime())
+                        .catch(() => ({ warningsRecorded: 0, breachesRecorded: 0 }));
+                    summary.helpdeskSlaWarningsRecorded += Number(slaRes.warningsRecorded || 0);
+                    summary.helpdeskSlaBreachesRecorded += Number(slaRes.breachesRecorded || 0);
+                }
+                catch (err) {
+                    summary.errors += 1;
+                    logger.warn({ orgId, err }, 'Dairy operational sweep encountered tenant error');
+                }
+            }
+            return summary;
+        });
+    }
+}
+export const platformSchedulerCoordinator = new PlatformSchedulerCoordinator();
+//# sourceMappingURL=PlatformSchedulerCoordinator.js.map

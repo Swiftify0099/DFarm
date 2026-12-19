@@ -4,7 +4,7 @@ export declare class ConsentService {
      * Checks whether communication consent is actively granted for a customer and channel.
      * Checks both whatsapp_customer_mappings and customer_consent_records.
      */
-    static isConsentGranted(customerId: string, channel: NotificationChannel, _organizationId?: string | null): Promise<boolean>;
+    static isConsentGranted(customerId: string, channel: NotificationChannel, organizationId?: string | null): Promise<boolean>;
     /**
      * Gets communication preferences for a customer.
      */

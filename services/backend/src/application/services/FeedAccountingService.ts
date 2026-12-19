@@ -187,16 +187,23 @@ export async function computeFeedFinancialSummary(
   params: {
     organizationId: string;
     centerId?: string | null;
+    centerIds?: string[];
     fromDate?: string | null;
     toDate?: string | null;
   }
 ) {
-  const { organizationId, centerId, fromDate, toDate } = params;
+  const { organizationId, centerId, centerIds, fromDate, toDate } = params;
 
   // 1. Inventory Valuation at WAC Cost vs Retail
   const invParams: any[] = [organizationId];
-  const invCenterClause = centerId ? `AND cpi.center_id = $2` : '';
-  if (centerId) invParams.push(centerId);
+  let invCenterClause = '';
+  if (Array.isArray(centerIds) && centerIds.length > 0) {
+    invParams.push(centerIds);
+    invCenterClause = `AND cpi.center_id = ANY($${invParams.length})`;
+  } else if (centerId) {
+    invParams.push(centerId);
+    invCenterClause = `AND cpi.center_id = $${invParams.length}`;
+  }
 
   const invRes = await client.query(
     `SELECT
@@ -246,7 +253,10 @@ export async function computeFeedFinancialSummary(
   // 2. Purchases / Procurement Totals (optionally filtered)
   const purParams: any[] = [organizationId];
   const purFilters: string[] = [];
-  if (centerId) {
+  if (Array.isArray(centerIds) && centerIds.length > 0) {
+    purParams.push(centerIds);
+    purFilters.push(`center_id = ANY($${purParams.length})`);
+  } else if (centerId) {
     purParams.push(centerId);
     purFilters.push(`center_id = $${purParams.length}`);
   }
@@ -286,7 +296,10 @@ export async function computeFeedFinancialSummary(
   // 3. Sales, Channel Breakdown, COGS & Gross Profit
   const salesParams: any[] = [organizationId];
   const salesFilters: string[] = [];
-  if (centerId) {
+  if (Array.isArray(centerIds) && centerIds.length > 0) {
+    salesParams.push(centerIds);
+    salesFilters.push(`center_id = ANY($${salesParams.length})`);
+  } else if (centerId) {
     salesParams.push(centerId);
     salesFilters.push(`center_id = $${salesParams.length}`);
   }
@@ -320,7 +333,10 @@ export async function computeFeedFinancialSummary(
   // 4. Returns Reversal Summary
   const retParams: any[] = [organizationId];
   const retFilters: string[] = [];
-  if (centerId) {
+  if (Array.isArray(centerIds) && centerIds.length > 0) {
+    retParams.push(centerIds);
+    retFilters.push(`center_id = ANY($${retParams.length})`);
+  } else if (centerId) {
     retParams.push(centerId);
     retFilters.push(`center_id = $${retParams.length}`);
   }
@@ -378,6 +394,38 @@ export async function computeFeedFinancialSummary(
   );
   const cfRow = custFeedRes.rows[0] || {};
 
+  const wasteParams: any[] = [organizationId];
+  const wasteFilters: string[] = [`movement_type = 'DAMAGED_WRITE_OFF'`, `direction = 'OUT'`];
+  if (Array.isArray(centerIds) && centerIds.length > 0) {
+    wasteParams.push(centerIds);
+    wasteFilters.push(`center_id = ANY($${wasteParams.length})`);
+  } else if (centerId) {
+    wasteParams.push(centerId);
+    wasteFilters.push(`center_id = $${wasteParams.length}`);
+  }
+  if (fromDate) {
+    wasteParams.push(fromDate);
+    wasteFilters.push(`movement_timestamp::date >= $${wasteParams.length}::date`);
+  }
+  if (toDate) {
+    wasteParams.push(toDate);
+    wasteFilters.push(`movement_timestamp::date <= $${wasteParams.length}::date`);
+  }
+  const wasteRes = await client.query(
+    `SELECT
+       COALESCE(SUM(quantity), 0) AS wastage_units,
+       COALESCE(SUM(quantity * COALESCE(unit_cost, 0)), 0) AS wastage_cost,
+       COALESCE(SUM(CASE WHEN unit_cost IS NULL OR unit_cost <= 0 THEN 1 ELSE 0 END), 0) AS unknown_wastage_cost_count
+     FROM stock_movements
+     WHERE organization_id = $1
+       AND ${wasteFilters.join(' AND ')};`,
+    wasteParams
+  );
+  const wRow = wasteRes.rows[0] || {};
+  const totalWastageUnits = Number(wRow.wastage_units || 0);
+  const totalWastageCost = round2(Number(wRow.wastage_cost || 0));
+  const unknownWastageCostCount = Number(wRow.unknown_wastage_cost_count || 0);
+
   const grossRevenue = Number(sRow.total_sales_revenue || 0);
   const returnsAmount = Number(rRow.total_returns_amount || 0);
   const netRevenue = round2(grossRevenue - returnsAmount);
@@ -390,6 +438,9 @@ export async function computeFeedFinancialSummary(
     totalStockUnits: Number(totalStockUnits.toFixed(3)),
     lowStockProductsCount,
     unknownCostProductsCount,
+    totalWastageUnits: Number(totalWastageUnits.toFixed(3)),
+    totalWastageCost,
+    unknownWastageCostCount,
     totalInventoryValueAtCost: round2(totalInventoryValueAtCost),
     totalInventoryRetailValue: round2(totalInventoryRetailValue),
     expectedProfitOnCurrentStock: round2(totalInventoryRetailValue - totalInventoryValueAtCost),
@@ -412,7 +463,10 @@ export async function computeFeedFinancialSummary(
     totalCogs: netCogs,
     grossProfit,
     grossMarginPercent,
-    costBasisComplete: Number(sRow.incomplete_cost_count || 0) === 0 && unknownCostProductsCount === 0,
+    costBasisComplete:
+      Number(sRow.incomplete_cost_count || 0) === 0 &&
+      unknownCostProductsCount === 0 &&
+      unknownWastageCostCount === 0,
 
     feedCashInHandBalance: round2(Number(cRow.cash_in_hand_balance || 0)),
     feedOnlineBankBalance: round2(Number(cRow.online_bank_balance || 0)),

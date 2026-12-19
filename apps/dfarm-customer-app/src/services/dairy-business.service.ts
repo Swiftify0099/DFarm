@@ -1116,14 +1116,28 @@ export const dairyBusinessService = {
   async createRateChartDraft(payload: {
     title: string;
     milkCategory: 'COW' | 'BUFFALO';
+    axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
     baseRatePerLiter: number;
+    baseFat?: number;
+    baseSnf?: number | null;
+    baseDegree?: number | null;
+    fatFactor?: number;
+    snfFactor?: number | null;
+    degreeFactor?: number | null;
     centerId?: string | null;
   }): Promise<{ message: string }> {
     assertOnlineForSensitiveBusinessAction();
     const res = await apiClient.post<any>('/rate-charts/draft', {
       title: payload.title.trim(),
       milkCategory: payload.milkCategory,
+      ...(payload.axesMode ? { axesMode: payload.axesMode } : {}),
       baseRatePerLiter: payload.baseRatePerLiter,
+      ...(payload.baseFat !== undefined ? { baseFat: payload.baseFat } : {}),
+      ...(payload.baseSnf !== undefined ? { baseSnf: payload.baseSnf } : {}),
+      ...(payload.baseDegree !== undefined ? { baseDegree: payload.baseDegree } : {}),
+      ...(payload.fatFactor !== undefined ? { fatFactor: payload.fatFactor } : {}),
+      ...(payload.snfFactor !== undefined ? { snfFactor: payload.snfFactor } : {}),
+      ...(payload.degreeFactor !== undefined ? { degreeFactor: payload.degreeFactor } : {}),
       ...(payload.centerId ? { centerId: payload.centerId } : {}),
     });
     return { message: String(res.data?.message || 'Rate chart draft created.') };

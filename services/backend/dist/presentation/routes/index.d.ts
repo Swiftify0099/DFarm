@@ -19,6 +19,7 @@ export * from './notifications.routes.js';
 export * from './super-admin.routes.js';
 export * from './reports.routes.js';
 export * from './dairy-admin.routes.js';
+export * from './milk-inventory.routes.js';
 export * from './bonus.routes.js';
 export * from './support.routes.js';
 export * from './publicDeletion.routes.js';

@@ -1,10 +1,12 @@
+import { type ScaleMeasurementUnit } from './hardware/scaleAdapter.js';
 export type AnalyzerModelTarget = 'GENERIC_ASCII' | 'EKOMILK_ULTRA' | 'MILKANA_KAM98_2A';
 export type ProtocolVerificationStatus = 'GENERIC_ASCII_SUPPORTED' | 'MODEL_PROTOCOL_UNVERIFIED_EXPERIMENTAL';
 export interface SerialPortSettings {
-    baudRate: number;
+    baudRate: number | null;
     dataBits: 7 | 8;
     stopBits: 1 | 2;
     parity: 'none' | 'even' | 'odd';
+    configurationSource?: 'UNCONFIGURED' | 'OPERATOR_SELECTED' | 'MODEL_PROFILE';
 }
 export interface RawSerialCaptureRecord {
     id: string;
@@ -38,7 +40,10 @@ export interface DecodedScaleReading {
     weight: number;
     tareWeight: number;
     netWeight: number;
-    unit: 'KG' | 'L';
+    normalizedValue?: number | null;
+    unit: ScaleMeasurementUnit;
+    normalizedUnit?: ScaleMeasurementUnit;
+    rawUnitToken?: string | null;
     isStable: boolean;
     isOverload: boolean;
     isDuplicate: boolean;

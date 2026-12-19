@@ -93,4 +93,27 @@ export class PayrollController {
       next(err);
     }
   }
+
+  public static async listPayrollAudits(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const runId = req.params['id'] as string;
+      const audits = await PayrollService.listPayrollAuditLogs(runId, req.auth!);
+      ApiResponse.success(res, audits);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public static async listSalaryPayments(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const filters = {
+        payrollRunId: req.query['payrollRunId'] as string | undefined,
+        employeeId: req.query['employeeId'] as string | undefined,
+      };
+      const payments = await PayrollService.listSalaryPayments(filters, req.auth!);
+      ApiResponse.success(res, payments);
+    } catch (err) {
+      next(err);
+    }
+  }
 }

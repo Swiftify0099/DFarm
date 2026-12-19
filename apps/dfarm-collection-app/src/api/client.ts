@@ -1799,17 +1799,24 @@ export const ratesApi = {
   configureAndPublishChart: async (params: {
     title: string
     milkCategory: 'COW' | 'BUFFALO'
+    axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+    centerId?: string | null
     baseRatePerLiter: number
     baseFat?: number
-    baseSnf?: number
+    baseSnf?: number | null
+    baseDegree?: number | null
     minFat?: number
     maxFat?: number
     fatStep?: number
-    minSnf?: number
-    maxSnf?: number
+    minSnf?: number | null
+    maxSnf?: number | null
     snfStep?: number
+    minDegree?: number | null
+    maxDegree?: number | null
+    degreeStep?: number
     fatFactor: number
-    snfFactor: number
+    snfFactor?: number | null
+    degreeFactor?: number | null
     effectiveDate?: string
     changeNotes?: string
   }) => {

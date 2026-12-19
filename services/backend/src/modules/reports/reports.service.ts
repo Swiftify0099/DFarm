@@ -1,12 +1,11 @@
-import { pool } from '../../config/db.js';
 import type { AuthContext } from '../../middleware/authenticate.js';
+import { queryModuleTenant } from '../shared/strict-tenant-context.js';
 
 export class ReportsService {
   /**
    * Daily Collection Report: Shift & Category breakdown for a specific date
    */
   public static async getDailyCollectionReport(auth: AuthContext, date: string, centerId?: string) {
-    const orgId = auth.organizationId;
     let q = `
       SELECT mc.business_date, mc.shift_type, mc.milk_category,
              COUNT(mc.id) as collections_count,
@@ -20,13 +19,13 @@ export class ReportsService {
       JOIN dairy_centers dc ON dc.id = mc.center_id
       WHERE dc.organization_id = $1 AND mc.business_date = $2
     `;
-    const params: any[] = [orgId, date];
+    const params: any[] = [auth.organizationId, date];
     if (centerId) {
       params.push(centerId);
       q += ` AND mc.center_id = $${params.length}`;
     }
     q += ' GROUP BY mc.business_date, mc.shift_type, mc.milk_category, dc.name, dc.code ORDER BY mc.shift_type, mc.milk_category;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       ...r,
       collectionsCount: parseInt(r.collections_count, 10),
@@ -66,7 +65,7 @@ export class ReportsService {
       q += ` AND mc.center_id = $${params.length}`;
     }
     q += ' GROUP BY mc.business_date ORDER BY mc.business_date ASC;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       businessDate: r.business_date,
       collectionsCount: parseInt(r.collections_count, 10),
@@ -105,7 +104,7 @@ export class ReportsService {
       q += ` AND c.primary_center_id = $${params.length}`;
     }
     q += ' GROUP BY c.id, c.farmer_code, c.full_name, c.mobile_number, dc.name, cla.current_balance ORDER BY total_quantity_kg DESC;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       customerId: r.customer_id,
       farmerCode: r.farmer_code,
@@ -144,7 +143,7 @@ export class ReportsService {
       q += ` AND mc.center_id = $${params.length}`;
     }
     q += ' GROUP BY mc.milk_category;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       milkCategory: r.milk_category,
       totalCollections: parseInt(r.total_collections, 10),
@@ -183,7 +182,7 @@ export class ReportsService {
       q += ` AND mc.center_id = $${params.length}`;
     }
     q += ' GROUP BY fat_band ORDER BY avg_fat ASC;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       fatBand: r.fat_band,
       sampleCount: parseInt(r.sample_count, 10),
@@ -216,10 +215,10 @@ export class ReportsService {
       params.push(centerId);
       q += ` AND mb.center_id = $${params.length}`;
     }
-    q += ' GROUP BY mb.status;';
-    const res = await pool.query(q, params);
+    q += ' GROUP BY mb.bill_status;';
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
-      status: r.status,
+      status: r.bill_status,
       totalBills: parseInt(r.total_bills, 10),
       totalGross: Math.round(parseFloat(r.total_gross) * 100) / 100,
       totalDeductions: Math.round(parseFloat(r.total_deductions) * 100) / 100,
@@ -250,7 +249,7 @@ export class ReportsService {
       q += ` AND cp.center_id = $${params.length}`;
     }
     q += ' GROUP BY cp.payment_method, cp.status ORDER BY cp.status;';
-    const res = await pool.query(q, params);
+    const res = await queryModuleTenant(auth, q, params);
     return res.rows.map(r => ({
       paymentMethod: r.payment_method,
       status: r.status,

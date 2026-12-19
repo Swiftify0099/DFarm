@@ -31,6 +31,7 @@ import {
   NotFoundError,
 } from '../../shared/errors/app-error.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
+import { milkInventoryService } from './MilkInventoryService.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PLATFORM_PROHIBITED_ROLES = new Set(['SUPER_ADMIN', 'PLATFORM_OPERATOR']);
@@ -857,6 +858,8 @@ export class RetailAndBulkMilkSalesService {
       shift?: 'MORNING' | 'EVENING';
       notes?: string | null;
       correctedFromSaleId?: string | null;
+      sourceTankId?: string | null;
+      sourceBatchId?: string | null;
     }
   ): Promise<{ sale: RetailMilkSaleDTO; isReplay: boolean }> {
     const actorCtx = normalizeActor(actorInput);
@@ -1332,6 +1335,29 @@ export class RetailAndBulkMilkSalesService {
       );
     }
 
+    let consumedTankLink: { tankId: string; batchId: string | null; movementId: string } | null = null;
+    if (input.sourceTankId) {
+      const invOutcome = await milkInventoryService.consumeMilkStockInTx(tx, {
+        organizationId,
+        centerId,
+        tankId: input.sourceTankId,
+        batchId: input.sourceBatchId ?? null,
+        quantity: totalQty,
+        expectedUnit: 'LITERS',
+        movementType: 'RETAIL_SALE_OUT',
+        sourceEntityType: 'RETAIL_SALE',
+        sourceEntityId: saleId,
+        idempotencyKey: `MOV-RMS-${input.idempotencyKey}`,
+        actorId: verifiedActor.userId,
+        reason: `Retail milk sale ${saleCode} (${totalQty} L)`,
+      });
+      consumedTankLink = {
+        tankId: invOutcome.tankId,
+        batchId: invOutcome.batchId,
+        movementId: invOutcome.movement.id,
+      };
+    }
+
     const saleRes = await tx.query(
       `INSERT INTO retail_milk_sales (
         id, sale_code, invoice_number, receipt_number,
@@ -1341,7 +1367,8 @@ export class RetailAndBulkMilkSalesService {
         rate_per_liter, gross_amount, discount_amount, returned_amount, net_amount, paid_amount,
         payment_mode, payment_status, payment_reference,
         business_date, shift_type, ledger_transaction_id, cash_ledger_entry_id,
-        status, corrected_from_sale_id, idempotency_key, notes, created_by
+        status, corrected_from_sale_id, idempotency_key, notes,
+        source_tank_id, source_batch_id, source_movement_id, created_by
       ) VALUES (
         $1, $2, $3, $4,
         $5, $6, $7, $8, $9,
@@ -1350,7 +1377,8 @@ export class RetailAndBulkMilkSalesService {
         $15, $16, $17, 0.00, $18, $19,
         $20, $21, $22,
         $23::date, $24, $25, $26,
-        'COMPLETED', $27, $28, $29, $30
+        'COMPLETED', $27, $28, $29,
+        $30, $31, $32, $33
       ) RETURNING *;`,
       [
         saleId,
@@ -1382,6 +1410,9 @@ export class RetailAndBulkMilkSalesService {
         input.correctedFromSaleId || null,
         input.idempotencyKey,
         input.notes || null,
+        consumedTankLink?.tankId ?? null,
+        consumedTankLink?.batchId ?? null,
+        consumedTankLink?.movementId ?? null,
         verifiedActor.userId,
       ]
     );
@@ -2910,6 +2941,8 @@ export class RetailAndBulkMilkSalesService {
       driverPhone?: string | null;
       sealNumber?: string | null;
       notes?: string | null;
+      sourceTankId?: string | null;
+      sourceBatchId?: string | null;
     }
   ): Promise<{ dispatch: BulkMilkDispatchDTO; isReplay: boolean }> {
     assertValidUuid(input.buyerId, 'buyerId', 'INVALID_DISPATCH');
@@ -3052,28 +3085,55 @@ export class RetailAndBulkMilkSalesService {
       const invoiceNumber = `BINV-${dispatchDate.replace(/-/g, '')}-${suffix}`;
       const initialStatus: 'DRAFT' | 'DISPATCHED' = input.status === 'DRAFT' ? 'DRAFT' : 'DISPATCHED';
 
+      const dispatchId = crypto.randomUUID();
+      let dispatchTankLink: { tankId: string; batchId: string | null; movementId: string } | null = null;
+      if (initialStatus === 'DISPATCHED' && input.sourceTankId) {
+        const invOutcome = await milkInventoryService.consumeMilkStockInTx(tx, {
+          organizationId,
+          centerId,
+          tankId: input.sourceTankId,
+          batchId: input.sourceBatchId ?? null,
+          quantity: qty,
+          expectedUnit: 'LITERS',
+          movementType: 'BULK_DISPATCH_OUT',
+          sourceEntityType: 'BULK_DISPATCH',
+          sourceEntityId: dispatchId,
+          idempotencyKey: `MOV-BMD-${input.idempotencyKey}`,
+          actorId: verifiedActor.userId,
+          reason: `Bulk tanker dispatch ${challanNumber} (${qty} L)`,
+        });
+        dispatchTankLink = {
+          tankId: invOutcome.tankId,
+          batchId: invOutcome.batchId,
+          movementId: invOutcome.movement.id,
+        };
+      }
+
       // Strict Phase 2A Rule: Pre-acceptance accepted_value and net_receivable_amount are ALWAYS 0.00!
       const ins = await tx.query(
         `INSERT INTO bulk_milk_dispatches (
-          challan_number, invoice_number, organization_id, center_id, buyer_id,
+          id, challan_number, invoice_number, organization_id, center_id, buyer_id,
           dispatch_date, dispatch_time, shift_type, milk_category,
           dispatched_quantity_liters, accepted_quantity_liters, rejected_quantity_liters, shortage_liters,
           fat_percentage, snf_percentage, clr_density, rate_per_liter,
           dispatch_rate_mode, agreement_id,
           gross_dispatch_value, accepted_value, deduction_adjustment_amount, net_receivable_amount,
           settled_amount, source_procurement_liters, tanker_number, driver_name, driver_phone,
-          seal_number, status, payment_status, dispatched_at, notes, idempotency_key, created_by
+          seal_number, status, payment_status, dispatched_at, notes,
+          source_tank_id, source_batch_id, source_movement_id, idempotency_key, created_by
         ) VALUES (
-          $1, $2, $3, $4, $5,
-          $6::date, $7, $8, $9,
-          $10, NULL, 0.000, 0.000,
-          $11, $12, $13, $14,
-          $15, $16,
-          $17, 0.00, 0.00, 0.00,
-          0.00, $18, $19, $20, $21,
-          $22, $23, 'UNPAID', $24, $25, $26, $27
+          $1, $2, $3, $4, $5, $6,
+          $7::date, $8, $9, $10,
+          $11, NULL, 0.000, 0.000,
+          $12, $13, $14, $15,
+          $16, $17,
+          $18, 0.00, 0.00, 0.00,
+          0.00, $19, $20, $21, $22,
+          $23, $24, 'UNPAID', $25, $26,
+          $27, $28, $29, $30, $31
         ) RETURNING *;`,
         [
+          dispatchId,
           challanNumber,
           invoiceNumber,
           organizationId,
@@ -3099,6 +3159,9 @@ export class RetailAndBulkMilkSalesService {
           initialStatus,
           initialStatus === 'DISPATCHED' ? new Date().toISOString() : null,
           input.notes || null,
+          dispatchTankLink?.tankId ?? (input.sourceTankId || null),
+          dispatchTankLink?.batchId ?? (input.sourceBatchId || null),
+          dispatchTankLink?.movementId ?? null,
           input.idempotencyKey,
           verifiedActor.userId,
         ]
@@ -3160,11 +3223,32 @@ export class RetailAndBulkMilkSalesService {
       if (d.status !== 'DRAFT') {
         throw new ConflictError(`Only DRAFT dispatches can be issued (current status: ${d.status}).`, 'INVALID_DISPATCH');
       }
+      let movementId: string | null = d.source_movement_id || null;
+      if (d.source_tank_id && !movementId) {
+        const invOutcome = await milkInventoryService.consumeMilkStockInTx(tx, {
+          organizationId,
+          centerId: d.center_id,
+          tankId: d.source_tank_id,
+          batchId: d.source_batch_id ?? null,
+          quantity: Number(d.dispatched_quantity_liters),
+          expectedUnit: 'LITERS',
+          movementType: 'BULK_DISPATCH_OUT',
+          sourceEntityType: 'BULK_DISPATCH',
+          sourceEntityId: dispatchId,
+          idempotencyKey: `MOV-BMD-ISSUE-${dispatchId}`,
+          actorId: verifiedActor.userId,
+          reason: `Issued bulk tanker dispatch ${d.challan_number}`,
+        });
+        movementId = invOutcome.movement.id;
+      }
       const upd = await tx.query(
         `UPDATE bulk_milk_dispatches
-         SET status = 'DISPATCHED', dispatched_at = NOW(), updated_at = NOW()
+         SET status = 'DISPATCHED',
+             dispatched_at = NOW(),
+             source_movement_id = COALESCE($2, source_movement_id),
+             updated_at = NOW()
          WHERE id = $1 RETURNING *;`,
-        [dispatchId]
+        [dispatchId, movementId]
       );
       await this.appendDispatchHistory(
         tx,

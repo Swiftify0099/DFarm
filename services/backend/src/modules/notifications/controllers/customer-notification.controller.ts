@@ -11,10 +11,14 @@ import {
 } from '@dfarm/shared-validation';
 import { UserRole } from '@dfarm/shared-types';
 import { UnauthorizedError, ForbiddenError } from '../../../shared/errors/app-error.js';
+import { assertNoClientTenantOverride } from '../../shared/strict-tenant-context.js';
 
 export class CustomerNotificationController {
-  private static verifyCustomerAccess(req: Request, customerId: string): void {
-    if (!req.auth) throw new UnauthorizedError();
+  private static verifyCustomerAccess(req: Request, customerId: string): string {
+    if (!req.auth || !req.auth.organizationId) {
+      throw new UnauthorizedError('Authenticated organization context is required');
+    }
+    assertNoClientTenantOverride(req, req.auth.organizationId);
     const currentCustomerId = req.auth.customerProfile?.customerId || req.auth.userId;
     if (
       (req.auth.actorType === 'CUSTOMER' ||
@@ -27,6 +31,7 @@ export class CustomerNotificationController {
         'CUSTOMER_ISOLATION_VIOLATION'
       );
     }
+    return req.auth.organizationId;
   }
 
   /**
@@ -63,9 +68,9 @@ export class CustomerNotificationController {
     try {
       const customerId = req.params['customerId'] as string;
       const notificationId = req.params['notificationId'] as string;
-      CustomerNotificationController.verifyCustomerAccess(req, customerId);
+      const organizationId = CustomerNotificationController.verifyCustomerAccess(req, customerId);
 
-      const updated = await NotificationService.markAsRead(notificationId, customerId);
+      const updated = await NotificationService.markAsRead(notificationId, customerId, organizationId);
       ApiResponse.success(res, updated);
     } catch (err) {
       next(err);
@@ -96,9 +101,13 @@ export class CustomerNotificationController {
     try {
       const customerId = req.params['customerId'] as string;
       const notificationId = req.params['notificationId'] as string;
-      CustomerNotificationController.verifyCustomerAccess(req, customerId);
+      const organizationId = CustomerNotificationController.verifyCustomerAccess(req, customerId);
 
-      const receipt = await NotificationService.getNotificationReceipt(notificationId, customerId);
+      const receipt = await NotificationService.getNotificationReceipt(
+        notificationId,
+        customerId,
+        organizationId
+      );
       ApiResponse.success(res, receipt);
     } catch (err) {
       next(err);
@@ -147,10 +156,10 @@ export class CustomerNotificationController {
   public static async registerDeviceToken(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const customerId = req.params['customerId'] as string;
-      CustomerNotificationController.verifyCustomerAccess(req, customerId);
+      const organizationId = CustomerNotificationController.verifyCustomerAccess(req, customerId);
 
       const validated = DeviceTokenRegistrationSchema.parse(req.body);
-      const tokenRecord = await DeviceTokenService.registerToken(customerId, validated);
+      const tokenRecord = await DeviceTokenService.registerToken(customerId, validated, organizationId);
       ApiResponse.created(res, tokenRecord);
     } catch (err) {
       next(err);
@@ -164,13 +173,14 @@ export class CustomerNotificationController {
   public static async refreshDeviceToken(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const customerId = req.params['customerId'] as string;
-      CustomerNotificationController.verifyCustomerAccess(req, customerId);
+      const organizationId = CustomerNotificationController.verifyCustomerAccess(req, customerId);
 
       const validated = DeviceTokenRefreshSchema.parse(req.body);
       const tokenRecord = await DeviceTokenService.refreshToken(
         customerId,
         validated.deviceId,
-        validated.fcmToken
+        validated.fcmToken,
+        organizationId
       );
       ApiResponse.success(res, tokenRecord);
     } catch (err) {
@@ -186,9 +196,9 @@ export class CustomerNotificationController {
     try {
       const customerId = req.params['customerId'] as string;
       const deviceId = req.params['deviceId'] as string;
-      CustomerNotificationController.verifyCustomerAccess(req, customerId);
+      const organizationId = CustomerNotificationController.verifyCustomerAccess(req, customerId);
 
-      await DeviceTokenService.deactivateToken(customerId, deviceId, 'USER_LOGOUT');
+      await DeviceTokenService.deactivateToken(customerId, deviceId, organizationId, 'USER_LOGOUT');
       ApiResponse.success(res, { deactivated: true, deviceId });
     } catch (err) {
       next(err);

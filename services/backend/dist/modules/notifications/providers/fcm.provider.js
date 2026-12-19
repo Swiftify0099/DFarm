@@ -1,7 +1,7 @@
 import { NotificationChannel } from '@dfarm/shared-types';
 import { config } from '../../../config/env.js';
 import { logger } from '../../../shared/logger/index.js';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 export class FirebaseFcmProvider {
     channel = NotificationChannel.PUSH;
     name = 'FIREBASE_FCM';
@@ -85,7 +85,7 @@ export class FirebaseFcmProvider {
                     errorMsg.includes('Requested entity was not found') ||
                     errorMsg.includes('not a valid FCM registration token')) {
                     logger.warn({ token: token.slice(0, 10) + '...' }, 'Deactivating invalid FCM device token');
-                    await this.deactivateInvalidToken(token, errorMsg);
+                    await this.deactivateInvalidToken(token, errorMsg, record.organizationId);
                 }
                 return {
                     success: false,
@@ -123,14 +123,14 @@ export class FirebaseFcmProvider {
             };
         }
     }
-    async deactivateInvalidToken(fcmToken, reason) {
+    async deactivateInvalidToken(fcmToken, reason, organizationId) {
         try {
-            await query(`UPDATE customer_device_tokens
-         SET is_active = FALSE,
-             deactivated_at = NOW(),
-             deactivation_reason = $1,
-             updated_at = NOW()
-         WHERE fcm_token = $2;`, [`INVALID_TOKEN: ${reason}`, fcmToken]);
+            await withStrictOrgIdTransaction(organizationId, async (client) => client.query(`UPDATE customer_device_tokens
+           SET is_active = FALSE,
+               deactivated_at = NOW(),
+               deactivation_reason = $1,
+               updated_at = NOW()
+           WHERE fcm_token = $2;`, [`INVALID_TOKEN: ${reason}`, fcmToken]));
         }
         catch (err) {
             logger.error({ error: err.message }, 'Failed to deactivate invalid FCM token');

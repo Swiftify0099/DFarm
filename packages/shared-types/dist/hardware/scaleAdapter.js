@@ -63,17 +63,50 @@ export function validateScaleUnitCompatibility(scaleUnit, expectedUnit) {
         message: `Scale unit ${scaleUnit} matches collection unit ${expectedUnit}.`,
     };
 }
-function normalizeUnitToken(rawUnit) {
+/**
+ * Explicit supported-unit normalization layer.
+ * Preserves documented mass ('KG') and volume ('LITERS') units strictly separately.
+ * Never performs implicit KG-to-LITER conversions and never defaults unknown units to 'KG'.
+ */
+export function normalizeScaleUnit(rawUnit) {
     if (!rawUnit)
         return 'UNKNOWN';
     const cleaned = rawUnit.trim().toUpperCase();
-    if (cleaned === 'KG' || cleaned === 'KGS' || cleaned === 'KILOGRAM') {
+    if (cleaned === 'KG' ||
+        cleaned === 'KGS' ||
+        cleaned === 'KILOGRAM' ||
+        cleaned === 'KILOGRAMS') {
         return 'KG';
     }
-    if (cleaned === 'L' || cleaned === 'LT' || cleaned === 'LTR' || cleaned === 'LITRE' || cleaned === 'LITERS') {
+    if (cleaned === 'L' ||
+        cleaned === 'LT' ||
+        cleaned === 'LTR' ||
+        cleaned === 'LTRS' ||
+        cleaned === 'LITER' ||
+        cleaned === 'LITERS' ||
+        cleaned === 'LITRE' ||
+        cleaned === 'LITRES') {
         return 'LITERS';
     }
     return 'UNKNOWN';
+}
+function normalizeUnitToken(rawUnit) {
+    return normalizeScaleUnit(rawUnit);
+}
+/**
+ * Resolves the dairy's expected collection measurement unit ('KG' or 'LITERS')
+ * from chart pricing unit or explicit dairy configuration without inventing defaults.
+ */
+export function resolveExpectedScaleUnit(input) {
+    if (!input)
+        return null;
+    const pricing = String(input.pricingUnit || '').trim().toUpperCase();
+    if (pricing === 'PER_KG')
+        return 'KG';
+    if (pricing === 'PER_LITER' || pricing === 'PER_LITRE')
+        return 'LITERS';
+    const explicit = normalizeScaleUnit(input.measurementUnit);
+    return explicit === 'UNKNOWN' ? null : explicit;
 }
 function countDecimals(token) {
     const normalized = token.replace(/^[+-]/, '');

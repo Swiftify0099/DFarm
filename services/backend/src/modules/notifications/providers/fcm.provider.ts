@@ -2,7 +2,7 @@ import { NotificationChannel, NotificationRecord } from '@dfarm/shared-types';
 import { NotificationProvider, ProviderSendResult } from './provider.interface.js';
 import { config } from '../../../config/env.js';
 import { logger } from '../../../shared/logger/index.js';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 
 export class FirebaseFcmProvider implements NotificationProvider {
   public readonly channel = NotificationChannel.PUSH;
@@ -107,7 +107,7 @@ export class FirebaseFcmProvider implements NotificationProvider {
           errorMsg.includes('not a valid FCM registration token')
         ) {
           logger.warn({ token: token.slice(0, 10) + '...' }, 'Deactivating invalid FCM device token');
-          await this.deactivateInvalidToken(token, errorMsg);
+          await this.deactivateInvalidToken(token, errorMsg, record.organizationId);
         }
 
         return {
@@ -148,16 +148,18 @@ export class FirebaseFcmProvider implements NotificationProvider {
     }
   }
 
-  private async deactivateInvalidToken(fcmToken: string, reason: string): Promise<void> {
+  private async deactivateInvalidToken(fcmToken: string, reason: string, organizationId: string): Promise<void> {
     try {
-      await query(
-        `UPDATE customer_device_tokens
-         SET is_active = FALSE,
-             deactivated_at = NOW(),
-             deactivation_reason = $1,
-             updated_at = NOW()
-         WHERE fcm_token = $2;`,
-        [`INVALID_TOKEN: ${reason}`, fcmToken]
+      await withStrictOrgIdTransaction(organizationId, async (client) =>
+        client.query(
+          `UPDATE customer_device_tokens
+           SET is_active = FALSE,
+               deactivated_at = NOW(),
+               deactivation_reason = $1,
+               updated_at = NOW()
+           WHERE fcm_token = $2;`,
+          [`INVALID_TOKEN: ${reason}`, fcmToken]
+        )
       );
     } catch (err: any) {
       logger.error({ error: err.message }, 'Failed to deactivate invalid FCM token');

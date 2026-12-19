@@ -156,16 +156,56 @@ export function validateScaleUnitCompatibility(
   };
 }
 
-function normalizeUnitToken(rawUnit: string | undefined | null): ScaleMeasurementUnit {
+/**
+ * Explicit supported-unit normalization layer.
+ * Preserves documented mass ('KG') and volume ('LITERS') units strictly separately.
+ * Never performs implicit KG-to-LITER conversions and never defaults unknown units to 'KG'.
+ */
+export function normalizeScaleUnit(rawUnit: string | undefined | null): ScaleMeasurementUnit {
   if (!rawUnit) return 'UNKNOWN';
   const cleaned = rawUnit.trim().toUpperCase();
-  if (cleaned === 'KG' || cleaned === 'KGS' || cleaned === 'KILOGRAM') {
+  if (
+    cleaned === 'KG' ||
+    cleaned === 'KGS' ||
+    cleaned === 'KILOGRAM' ||
+    cleaned === 'KILOGRAMS'
+  ) {
     return 'KG';
   }
-  if (cleaned === 'L' || cleaned === 'LT' || cleaned === 'LTR' || cleaned === 'LITRE' || cleaned === 'LITERS') {
+  if (
+    cleaned === 'L' ||
+    cleaned === 'LT' ||
+    cleaned === 'LTR' ||
+    cleaned === 'LTRS' ||
+    cleaned === 'LITER' ||
+    cleaned === 'LITERS' ||
+    cleaned === 'LITRE' ||
+    cleaned === 'LITRES'
+  ) {
     return 'LITERS';
   }
   return 'UNKNOWN';
+}
+
+function normalizeUnitToken(rawUnit: string | undefined | null): ScaleMeasurementUnit {
+  return normalizeScaleUnit(rawUnit);
+}
+
+/**
+ * Resolves the dairy's expected collection measurement unit ('KG' or 'LITERS')
+ * from chart pricing unit or explicit dairy configuration without inventing defaults.
+ */
+export function resolveExpectedScaleUnit(input?: {
+  pricingUnit?: string | null;
+  measurementUnit?: string | null;
+} | null): 'KG' | 'LITERS' | null {
+  if (!input) return null;
+  const pricing = String(input.pricingUnit || '').trim().toUpperCase();
+  if (pricing === 'PER_KG') return 'KG';
+  if (pricing === 'PER_LITER' || pricing === 'PER_LITRE') return 'LITERS';
+
+  const explicit = normalizeScaleUnit(input.measurementUnit);
+  return explicit === 'UNKNOWN' ? null : explicit;
 }
 
 function countDecimals(token: string): number {

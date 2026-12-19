@@ -1,21 +1,22 @@
-import { pool } from '../../config/db.js';
-import { AppError, ValidationError, NotFoundError, ForbiddenError, } from '../../shared/errors/app-error.js';
+import { assertValidStrictTenantContext, queryModuleTenant, withModuleTenantTransaction, } from '../shared/strict-tenant-context.js';
+import { AppError, ValidationError, NotFoundError, ForbiddenError, UnauthorizedError, } from '../../shared/errors/app-error.js';
 export class LedgerService {
     /**
      * Helper: Resolves customer and validates access.
      */
     static async getCustomerOrThrow(customerId, auth) {
-        const res = await pool.query(`SELECT c.*, dc.name AS center_name, o.name AS organization_name
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
+        const res = await queryModuleTenant(auth, `SELECT c.*, dc.name AS center_name, o.name AS organization_name
        FROM customers c
        JOIN dairy_centers dc ON dc.id = c.primary_center_id
        JOIN organizations o ON o.id = c.organization_id
-       WHERE c.id = $1;`, [customerId]);
+       WHERE c.id = $1 AND c.organization_id = $2 AND c.is_deleted = FALSE;`, [customerId, organizationId], { rejectPlatformRoles: true });
         if (res.rows.length === 0) {
             throw new NotFoundError(`Customer with ID '${customerId}' was not found`);
         }
         const customer = res.rows[0];
         // Verify Organization Isolation
-        if (auth.role !== 'SUPER_ADMIN' && customer.organization_id !== auth.organizationId) {
+        if (customer.organization_id !== organizationId) {
             throw new ForbiddenError('Cross-organization ledger access is strictly prohibited', 'CROSS_ORGANIZATION_ACCESS_DENIED');
         }
         return customer;
@@ -24,11 +25,12 @@ export class LedgerService {
      * 1. Get List of Customer Ledger Accounts
      */
     static async getAccounts(query, auth) {
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
         const page = Math.max(1, parseInt(query.page || '1', 10));
         const limit = Math.min(100, Math.max(1, parseInt(query.limit || '20', 10)));
         const offset = (page - 1) * limit;
         const conditions = ['c.organization_id = $1', 'c.is_deleted = FALSE'];
-        const params = [auth.organizationId];
+        const params = [organizationId];
         let paramIndex = 2;
         if (query.centerId) {
             conditions.push(`c.primary_center_id = $${paramIndex++}`);
@@ -49,11 +51,11 @@ export class LedgerService {
             conditions.push('COALESCE(cla.current_balance, 0.00) = 0.00');
         }
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-        const countRes = await pool.query(`SELECT COUNT(*) FROM customers c
-       LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id
-       ${whereClause};`, params);
+        const countRes = await queryModuleTenant(auth, `SELECT COUNT(*) FROM customers c
+       LEFT JOIN customer_ledger_accounts cla ON cla.customer_id = c.id AND cla.organization_id = c.organization_id
+       ${whereClause};`, params, { rejectPlatformRoles: true });
         const total = parseInt(countRes.rows[0].count, 10);
-        const dataRes = await pool.query(`SELECT 
+        const dataRes = await queryModuleTenant(auth, `SELECT 
          c.id AS customer_id,
          c.full_name AS customer_name,
          c.farmer_code,
@@ -99,8 +101,9 @@ export class LedgerService {
     static async getCustomerSummary(customerId, auth) {
         const customer = await this.getCustomerOrThrow(customerId, auth);
         // Get Account and aggregated totals directly from PostgreSQL NUMERIC fields
-        const accountRes = await pool.query(`SELECT * FROM customer_ledger_accounts WHERE customer_id = $1;`, [customerId]);
-        const aggRes = await pool.query(`SELECT 
+        const organizationId = customer.organization_id;
+        const accountRes = await queryModuleTenant(auth, `SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2;`, [customerId, organizationId], { rejectPlatformRoles: true });
+        const aggRes = await queryModuleTenant(auth, `SELECT 
          COALESCE(SUM(CASE WHEN transaction_type = 'OPENING_BALANCE_CREDIT' THEN amount ELSE 0 END), 0.00) AS ob_credit,
          COALESCE(SUM(CASE WHEN transaction_type = 'OPENING_BALANCE_DEBIT' THEN amount ELSE 0 END), 0.00) AS ob_debit,
          COALESCE(SUM(CASE WHEN transaction_type = 'MILK_COLLECTION_CREDIT' THEN amount ELSE 0 END), 0.00) AS milk_credits,
@@ -112,15 +115,15 @@ export class LedgerService {
          COALESCE(SUM(CASE WHEN transaction_type IN ('PAYOUT_SETTLEMENT_DEBIT', 'PAYMENT_PAYOUT_DEBIT') THEN amount ELSE 0 END), 0.00) AS settled_payouts,
          COALESCE(SUM(CASE WHEN transaction_type IN ('FEED_PURCHASE_DEBIT', 'APPROVED_ADJUSTMENT_DEBIT', 'LEDGER_ADJUSTMENT_DEBIT', 'COLLECTION_REVERSAL_DEBIT', 'ANNUAL_BONUS_REVERSAL_DEBIT') THEN amount ELSE 0 END), 0.00) AS other_debits
        FROM ledger_transactions
-       WHERE customer_id = $1;`, [customerId]);
+       WHERE customer_id = $1 AND organization_id = $2;`, [customerId, organizationId], { rejectPlatformRoles: true });
         const agg = aggRes.rows[0];
         const account = accountRes.rows[0] || { current_balance: '0.00', status: 'ACTIVE' };
         // Latest transaction
-        const latestTxnRes = await pool.query(`SELECT id, transaction_type, direction, amount, created_at, description
+        const latestTxnRes = await queryModuleTenant(auth, `SELECT id, transaction_type, direction, amount, created_at, description
        FROM ledger_transactions
-       WHERE customer_id = $1
+       WHERE customer_id = $1 AND organization_id = $2
        ORDER BY created_at DESC
-       LIMIT 1;`, [customerId]);
+       LIMIT 1;`, [customerId, organizationId], { rejectPlatformRoles: true });
         const latestTxn = latestTxnRes.rows[0]
             ? {
                 id: latestTxnRes.rows[0].id,
@@ -158,13 +161,13 @@ export class LedgerService {
      * 3. Paginated Transactions with Filters
      */
     static async getCustomerTransactions(customerId, query, auth) {
-        await this.getCustomerOrThrow(customerId, auth);
+        const customer = await this.getCustomerOrThrow(customerId, auth);
         const page = Math.max(1, parseInt(query.page || '1', 10));
         const limit = Math.min(100, Math.max(1, parseInt(query.limit || '20', 10)));
         const offset = (page - 1) * limit;
-        const conditions = ['customer_id = $1'];
-        const params = [customerId];
-        let paramIndex = 2;
+        const conditions = ['customer_id = $1', 'organization_id = $2'];
+        const params = [customerId, customer.organization_id];
+        let paramIndex = 3;
         if (query.startDate) {
             conditions.push(`created_at >= $${paramIndex++}::timestamptz`);
             params.push(`${query.startDate}T00:00:00.000Z`);
@@ -182,9 +185,9 @@ export class LedgerService {
             params.push(query.transactionType);
         }
         const whereClause = `WHERE ${conditions.join(' AND ')}`;
-        const countRes = await pool.query(`SELECT COUNT(*) FROM ledger_transactions ${whereClause};`, params);
+        const countRes = await queryModuleTenant(auth, `SELECT COUNT(*) FROM ledger_transactions ${whereClause};`, params, { rejectPlatformRoles: true });
         const total = parseInt(countRes.rows[0].count, 10);
-        const dataRes = await pool.query(`SELECT 
+        const dataRes = await queryModuleTenant(auth, `SELECT 
          id,
          organization_id,
          center_id,
@@ -233,13 +236,13 @@ export class LedgerService {
         const startDate = query.startDate || new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0] || '';
         const endDate = query.endDate || new Date().toISOString().split('T')[0] || '';
         // Compute Opening Balance before startDate
-        const obRes = await pool.query(`SELECT 
+        const obRes = await queryModuleTenant(auth, `SELECT 
          COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0.00) AS opening_balance
        FROM ledger_transactions
-       WHERE customer_id = $1 AND created_at < $2::timestamptz;`, [customerId, `${startDate}T00:00:00.000Z`]);
+       WHERE customer_id = $1 AND organization_id = $2 AND created_at < $3::timestamptz;`, [customerId, customer.organization_id, `${startDate}T00:00:00.000Z`], { rejectPlatformRoles: true });
         const periodOpeningBalance = parseFloat(obRes.rows[0].opening_balance);
         // Get all transactions within statement window (ordered chronologically)
-        const txRes = await pool.query(`SELECT 
+        const txRes = await queryModuleTenant(auth, `SELECT 
          id,
          transaction_type,
          direction,
@@ -251,9 +254,10 @@ export class LedgerService {
          created_at
        FROM ledger_transactions
        WHERE customer_id = $1
-         AND created_at >= $2::timestamptz
-         AND created_at <= $3::timestamptz
-       ORDER BY created_at ASC;`, [customerId, `${startDate}T00:00:00.000Z`, `${endDate}T23:59:59.999Z`]);
+         AND organization_id = $2
+         AND created_at >= $3::timestamptz
+         AND created_at <= $4::timestamptz
+       ORDER BY created_at ASC;`, [customerId, customer.organization_id, `${startDate}T00:00:00.000Z`, `${endDate}T23:59:59.999Z`], { rejectPlatformRoles: true });
         let periodCredits = 0;
         let periodDebits = 0;
         const formattedTxns = txRes.rows.map(tx => {
@@ -305,8 +309,8 @@ export class LedgerService {
             throw new ValidationError('Advance amount must be strictly positive');
         }
         if (payload.autoApprove) {
-            // Disburse directly via stored procedure
-            const rpcRes = await pool.query(`SELECT public.post_customer_advance(
+            // Disburse directly via stored procedure on verified strict tenant DB
+            const rpcRes = await queryModuleTenant(auth, `SELECT public.post_customer_advance(
            $1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::text, $6::varchar, $7::varchar, $8::date
          ) as result;`, [
                 customerId,
@@ -321,8 +325,8 @@ export class LedgerService {
             return rpcRes.rows[0].result;
         }
         else {
-            // Request advance with PENDING_APPROVAL
-            const rpcRes = await pool.query(`SELECT public.request_customer_advance(
+            // Request advance with PENDING_APPROVAL on verified strict tenant DB
+            const rpcRes = await queryModuleTenant(auth, `SELECT public.request_customer_advance(
            $1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::text, $6::varchar, $7::date
          ) as result;`, [
                 customerId,
@@ -340,15 +344,29 @@ export class LedgerService {
      * 6. Approve Pending Customer Advance
      */
     static async approveAdvance(advanceId, approvedAmount, auth) {
-        const rpcRes = await pool.query(`SELECT public.approve_customer_advance($1::uuid, $2::uuid, $3::numeric) as result;`, [advanceId, auth.userId, approvedAmount || null]);
-        return rpcRes.rows[0].result;
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
+        return withModuleTenantTransaction(auth, async (client) => {
+            const advCheck = await client.query(`SELECT id FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [advanceId, organizationId]);
+            if (advCheck.rows.length === 0) {
+                throw new NotFoundError(`Advance '${advanceId}' not found in authorized organization`);
+            }
+            const rpcRes = await client.query(`SELECT public.approve_customer_advance($1::uuid, $2::uuid, $3::numeric) as result;`, [advanceId, auth.userId, approvedAmount || null]);
+            return rpcRes.rows[0].result;
+        }, { rejectPlatformRoles: true });
     }
     /**
      * 7. Reject Pending Customer Advance
      */
     static async rejectAdvance(advanceId, reason, auth) {
-        const rpcRes = await pool.query(`SELECT public.reject_customer_advance($1::uuid, $2::uuid, $3::text) as result;`, [advanceId, auth.userId, reason]);
-        return rpcRes.rows[0].result;
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
+        return withModuleTenantTransaction(auth, async (client) => {
+            const advCheck = await client.query(`SELECT id FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [advanceId, organizationId]);
+            if (advCheck.rows.length === 0) {
+                throw new NotFoundError(`Advance '${advanceId}' not found in authorized organization`);
+            }
+            const rpcRes = await client.query(`SELECT public.reject_customer_advance($1::uuid, $2::uuid, $3::text) as result;`, [advanceId, auth.userId, reason]);
+            return rpcRes.rows[0].result;
+        }, { rejectPlatformRoles: true });
     }
     /**
      * 8. Recover Customer Advance (Partial or Full)
@@ -357,11 +375,18 @@ export class LedgerService {
         if (payload.amount <= 0) {
             throw new ValidationError('Recovery amount must be strictly positive');
         }
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
         try {
-            const rpcRes = await pool.query(`SELECT public.recover_customer_advance(
-           $1::uuid, $2::uuid, $3::numeric, $4::varchar, $5::text
-         ) as result;`, [advanceId, auth.userId, payload.amount, payload.idempotencyKey || null, payload.notes || null]);
-            return rpcRes.rows[0].result;
+            return await withModuleTenantTransaction(auth, async (client) => {
+                const advCheck = await client.query(`SELECT id FROM customer_advances WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [advanceId, organizationId]);
+                if (advCheck.rows.length === 0) {
+                    throw new NotFoundError(`Advance '${advanceId}' not found in authorized organization`);
+                }
+                const rpcRes = await client.query(`SELECT public.recover_customer_advance(
+               $1::uuid, $2::uuid, $3::numeric, $4::varchar, $5::text
+             ) as result;`, [advanceId, auth.userId, payload.amount, payload.idempotencyKey || null, payload.notes || null]);
+                return rpcRes.rows[0].result;
+            }, { rejectPlatformRoles: true });
         }
         catch (err) {
             if (err.message && err.message.includes('OVER_RECOVERY_PROHIBITED')) {
@@ -379,7 +404,7 @@ export class LedgerService {
         if (payload.amount <= 0) {
             throw new ValidationError('Deduction amount must be strictly positive');
         }
-        const rpcRes = await pool.query(`SELECT public.post_customer_deduction(
+        const rpcRes = await queryModuleTenant(auth, `SELECT public.post_customer_deduction(
          $1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::numeric, $6::text, $7::varchar, $8::varchar
        ) as result;`, [
             customerId,
@@ -400,7 +425,7 @@ export class LedgerService {
         const customer = await this.getCustomerOrThrow(customerId, auth);
         const centerId = payload.centerId || customer.primary_center_id;
         try {
-            const rpcRes = await pool.query(`SELECT public.post_customer_opening_balance(
+            const rpcRes = await queryModuleTenant(auth, `SELECT public.post_customer_opening_balance(
            $1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::varchar, $6::date, $7::varchar, $8::varchar
          ) as result;`, [
                 customerId,
@@ -433,7 +458,7 @@ export class LedgerService {
         if (!payload.reason || payload.reason.trim().length < 5) {
             throw new ValidationError('Mandatory adjustment reason is required (minimum 5 characters)');
         }
-        const rpcRes = await pool.query(`SELECT public.post_customer_adjustment(
+        const rpcRes = await queryModuleTenant(auth, `SELECT public.post_customer_adjustment(
          $1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::numeric, $6::text, $7::uuid, $8::varchar
        ) as result;`, [
             customerId,
@@ -451,18 +476,20 @@ export class LedgerService {
      * 12. Account Reconciliation
      */
     static async reconcile(customerId, centerId, auth) {
+        if (!auth) {
+            throw new UnauthorizedError('Authenticated tenant context is required for ledger reconciliation');
+        }
+        const organizationId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: true });
         if (customerId) {
-            if (auth) {
-                await this.getCustomerOrThrow(customerId, auth);
-            }
-            const rpcRes = await pool.query(`SELECT public.reconcile_customer_ledger($1::uuid, $2::uuid) as result;`, [customerId, auth?.userId || null]);
+            await this.getCustomerOrThrow(customerId, auth);
+            const rpcRes = await queryModuleTenant(auth, `SELECT public.reconcile_customer_ledger($1::uuid, $2::uuid) as result;`, [customerId, auth.userId], { rejectPlatformRoles: true });
             return rpcRes.rows[0].result;
         }
-        // Center-wide reconciliation
-        const customersRes = await pool.query(`SELECT id FROM customers WHERE primary_center_id = $1 AND is_deleted = FALSE;`, [centerId]);
+        // Center-wide reconciliation strictly scoped to verified organization
+        const customersRes = await queryModuleTenant(auth, `SELECT id FROM customers WHERE organization_id = $1 AND primary_center_id = $2 AND is_deleted = FALSE;`, [organizationId, centerId], { rejectPlatformRoles: true });
         const reports = [];
         for (const row of customersRes.rows) {
-            const rpcRes = await pool.query(`SELECT public.reconcile_customer_ledger($1::uuid, $2::uuid) as result;`, [row.id, auth?.userId || null]);
+            const rpcRes = await queryModuleTenant(auth, `SELECT public.reconcile_customer_ledger($1::uuid, $2::uuid) as result;`, [row.id, auth.userId], { rejectPlatformRoles: true });
             reports.push(rpcRes.rows[0].result);
         }
         return reports;
@@ -479,7 +506,7 @@ export class LedgerService {
             conditions.push(`c.primary_center_id = $${idx++}`);
             params.push(filters.centerId);
         }
-        const res = await pool.query(`SELECT 
+        const res = await queryModuleTenant(auth, `SELECT 
          c.id AS customer_id,
          c.full_name AS customer_name,
          c.farmer_code,
@@ -541,7 +568,7 @@ export class LedgerService {
             conditions.push(`created_at <= $${idx++}::timestamptz`);
             params.push(`${filters.endDate}T23:59:59.999Z`);
         }
-        const res = await pool.query(`SELECT 
+        const res = await queryModuleTenant(auth, `SELECT 
          DATE(created_at) AS transaction_date,
          COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE 0 END), 0.00)::numeric(12,2) AS total_credits,
          COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount ELSE 0 END), 0.00)::numeric(12,2) AS total_debits,
@@ -574,7 +601,7 @@ export class LedgerService {
             conditions.push(`dc.id = $${idx++}`);
             params.push(filters.centerId);
         }
-        const res = await pool.query(`SELECT 
+        const res = await queryModuleTenant(auth, `SELECT 
          dc.id AS center_id,
          dc.name AS center_name,
          dc.code AS center_code,
@@ -609,7 +636,7 @@ export class LedgerService {
             conditions.push(`ca.center_id = $${idx++}`);
             params.push(filters.centerId);
         }
-        const res = await pool.query(`SELECT 
+        const res = await queryModuleTenant(auth, `SELECT 
          ca.id AS advance_id,
          ca.customer_id,
          c.full_name AS customer_name,
@@ -683,9 +710,9 @@ export class LedgerService {
             params.push(`${filters.endDate}T23:59:59.999Z`);
         }
         const whereClause = `WHERE ${conditions.join(' AND ')}`;
-        const countRes = await pool.query(`SELECT COUNT(*) FROM ledger_transactions lt ${whereClause};`, params);
+        const countRes = await queryModuleTenant(auth, `SELECT COUNT(*) FROM ledger_transactions lt ${whereClause};`, params, { rejectPlatformRoles: true });
         const total = parseInt(countRes.rows[0].count, 10);
-        const res = await pool.query(`SELECT 
+        const res = await queryModuleTenant(auth, `SELECT 
          lt.id,
          lt.created_at,
          lt.customer_id,
@@ -744,13 +771,10 @@ export class LedgerService {
         const customer = await this.getCustomerOrThrow(contract.customerId, auth);
         const centerId = contract.centerId || customer.primary_center_id;
         const idempotencyKey = contract.idempotencyKey || `FEED-${contract.feedSaleId}`;
-        const client = await pool.connect();
-        try {
-            await client.query('BEGIN;');
+        return withModuleTenantTransaction(auth, async (client, organizationId) => {
             // 1. Idempotency Check
-            const existingTxn = await client.query(`SELECT id, balance_after FROM ledger_transactions WHERE idempotency_key = $1;`, [idempotencyKey]);
+            const existingTxn = await client.query(`SELECT id, balance_after FROM ledger_transactions WHERE idempotency_key = $1 AND organization_id = $2;`, [idempotencyKey, organizationId]);
             if (existingTxn.rows.length > 0) {
-                await client.query('ROLLBACK;');
                 return {
                     transactionId: existingTxn.rows[0].id,
                     balanceAfter: parseFloat(existingTxn.rows[0].balance_after),
@@ -758,7 +782,7 @@ export class LedgerService {
                 };
             }
             // 2. Lock customer ledger account
-            const claRes = await client.query(`SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 FOR UPDATE;`, [contract.customerId]);
+            const claRes = await client.query(`SELECT * FROM customer_ledger_accounts WHERE customer_id = $1 AND organization_id = $2 FOR UPDATE;`, [contract.customerId, organizationId]);
             let prevBalance = 0.00;
             let newBalance = 0.00;
             let accountId = '';
@@ -814,7 +838,6 @@ export class LedgerService {
                     balanceAfter: newBalance,
                 }),
             ]);
-            await client.query('COMMIT;');
             return {
                 transactionId: txnId,
                 customerId: contract.customerId,
@@ -824,14 +847,7 @@ export class LedgerService {
                 invoiceNumber: contract.saleInvoiceNumber,
                 isIdempotentReplay: false,
             };
-        }
-        catch (err) {
-            await client.query('ROLLBACK;');
-            throw err;
-        }
-        finally {
-            client.release();
-        }
+        }, { rejectPlatformRoles: true });
     }
 }
 //# sourceMappingURL=ledger.service.js.map

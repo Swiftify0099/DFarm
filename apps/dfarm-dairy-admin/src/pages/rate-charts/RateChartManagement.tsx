@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import type { MilkRateChart, RateAxesMode } from '@/types'
@@ -35,6 +35,14 @@ import {
 } from 'lucide-react'
 
 type ManagementMode = 'EXISTING' | 'MANUAL_MATRIX' | 'VISION_OCR' | 'AUTO_BUILDER'
+
+function unwrapMeasurementConfig(res: any): any | null {
+  if (!res || typeof res !== 'object') return null
+  if (res.data?.activeConfig && typeof res.data.activeConfig === 'object') return res.data.activeConfig
+  if (res.activeConfig && typeof res.activeConfig === 'object') return res.activeConfig
+  if ('fatEnabled' in res || 'pricingAxesMode' in res || 'snfUsedForRate' in res) return res
+  return null
+}
 
 interface EditableOcrCell {
   id: string
@@ -287,35 +295,35 @@ export const RateChartManagement: React.FC = () => {
     queryFn: api.centers.getAll,
   })
   const { data: mcResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', user?.dairyId, 'ORG_WIDE'],
+    queryKey: ['rateChartMeasurementConfig', user?.dairyId, 'ORG_WIDE'],
     enabled: Boolean(user?.dairyId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId)
-      return res.data?.activeConfig || null
+      return unwrapMeasurementConfig(res)
     },
   })
   const { data: manualCenterMcResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', user?.dairyId, targetCenterId],
+    queryKey: ['rateChartMeasurementConfig', user?.dairyId, targetCenterId],
     enabled: Boolean(user?.dairyId && targetCenterId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId, targetCenterId)
-      return res.data?.activeConfig || null
+      return unwrapMeasurementConfig(res)
     },
   })
   const { data: ocrCenterMcResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', user?.dairyId, ocrTargetCenterId],
+    queryKey: ['rateChartMeasurementConfig', user?.dairyId, ocrTargetCenterId],
     enabled: Boolean(user?.dairyId && ocrTargetCenterId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId, ocrTargetCenterId)
-      return res.data?.activeConfig || null
+      return unwrapMeasurementConfig(res)
     },
   })
   const { data: autoCenterMcResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', user?.dairyId, autoTargetCenterId],
+    queryKey: ['rateChartMeasurementConfig', user?.dairyId, autoTargetCenterId],
     enabled: Boolean(user?.dairyId && autoTargetCenterId),
     queryFn: async () => {
       const res = await api.measurementConfig.get(user!.dairyId, autoTargetCenterId)
-      return res.data?.activeConfig || null
+      return unwrapMeasurementConfig(res)
     },
   })
 
@@ -348,6 +356,53 @@ export const RateChartManagement: React.FC = () => {
   const charts = rateResponse?.charts || []
   const checkerMeta = rateResponse?.meta || { canSelfApprove: false, otherCheckersCount: 1 }
 
+  const activeCenterIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (filterCenterId) ids.add(filterCenterId)
+    for (const c of charts) {
+      if (c.status === 'ACTIVE' && c.centerId) ids.add(c.centerId)
+    }
+    return Array.from(ids)
+  }, [charts, filterCenterId])
+
+  const activeCenterMcQueries = useQueries({
+    queries: activeCenterIds.map((cid) => ({
+      queryKey: ['rateChartMeasurementConfig', user?.dairyId, cid],
+      enabled: Boolean(user?.dairyId && cid),
+      queryFn: async () => {
+        const res = await api.measurementConfig.get(user!.dairyId, cid)
+        return unwrapMeasurementConfig(res)
+      },
+    })),
+  })
+
+  const centerMcMap = useMemo(() => {
+    const map = new Map<string, any>()
+    activeCenterIds.forEach((cid, idx) => {
+      const cfg = activeCenterMcQueries[idx]?.data
+      if (cfg) map.set(cid, cfg)
+    })
+    return map
+  }, [activeCenterIds, activeCenterMcQueries])
+
+  const resolveExpectedAxesForScope = (centerId?: string | null): RateAxesMode | null => {
+    const cfg = (centerId && centerMcMap.get(centerId)) || mcResp
+    if (!cfg) return null
+    return ((cfg.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(cfg))
+  }
+
+  const mismatchedActiveCharts = useMemo(() => {
+    return charts
+      .filter((c) => c.status === 'ACTIVE')
+      .map((c) => {
+        const expected = resolveExpectedAxesForScope(c.centerId)
+        const chartAxes = (c.axesMode || 'FAT_SNF') as RateAxesMode
+        if (!expected || chartAxes === expected) return null
+        return { chart: c, chartAxes, expectedAxes: expected }
+      })
+      .filter((item): item is { chart: MilkRateChart; chartAxes: RateAxesMode; expectedAxes: RateAxesMode } => item !== null)
+  }, [charts, centerMcMap, mcResp])
+
   const filteredCharts = useMemo(() => {
     return charts.filter((c) => {
       if (filterCategory !== 'ALL' && c.milkCategory !== filterCategory) return false
@@ -357,10 +412,30 @@ export const RateChartManagement: React.FC = () => {
     })
   }, [charts, filterCategory, filterScope, filterCenterId])
 
-  const activeCowChart = charts.find((c) => c.milkCategory === 'COW' && c.status === 'ACTIVE' && !c.centerId)
-    || charts.find((c) => c.milkCategory === 'COW' && c.status === 'ACTIVE')
-  const activeBuffaloChart = charts.find((c) => c.milkCategory === 'BUFFALO' && c.status === 'ACTIVE' && !c.centerId)
-    || charts.find((c) => c.milkCategory === 'BUFFALO' && c.status === 'ACTIVE')
+  const resolveEffectiveLiveChart = (category: 'COW' | 'BUFFALO') => {
+    if (filterCenterId) {
+      return (
+        charts.find((c) => c.milkCategory === category && c.status === 'ACTIVE' && c.centerId === filterCenterId) ||
+        charts.find((c) => c.milkCategory === category && c.status === 'ACTIVE' && !c.centerId)
+      )
+    }
+    return (
+      charts.find((c) => c.milkCategory === category && c.status === 'ACTIVE' && !c.centerId) ||
+      charts.find((c) => c.milkCategory === category && c.status === 'ACTIVE')
+    )
+  }
+
+  const activeCowChart = resolveEffectiveLiveChart('COW')
+  const activeBuffaloChart = resolveEffectiveLiveChart('BUFFALO')
+  const orgExpectedAxesMode = resolveExpectedAxesForScope(filterCenterId || null)
+  const activeCowExpectedAxes = activeCowChart ? resolveExpectedAxesForScope(activeCowChart.centerId) : orgExpectedAxesMode
+  const activeBuffaloExpectedAxes = activeBuffaloChart ? resolveExpectedAxesForScope(activeBuffaloChart.centerId) : orgExpectedAxesMode
+  const cowChartMismatched = Boolean(
+    activeCowChart && activeCowExpectedAxes && ((activeCowChart.axesMode || 'FAT_SNF') as RateAxesMode) !== activeCowExpectedAxes
+  )
+  const buffaloChartMismatched = Boolean(
+    activeBuffaloChart && activeBuffaloExpectedAxes && ((activeBuffaloChart.axesMode || 'FAT_SNF') as RateAxesMode) !== activeBuffaloExpectedAxes
+  )
 
   const { data: modalCellsData, isLoading: loadingModalCells } = useQuery({
     queryKey: ['rateChartCells', selectedChart?.versionId],
@@ -864,6 +939,28 @@ export const RateChartManagement: React.FC = () => {
     onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Publication failed.' }),
   })
 
+  const deactivateMutation = useMutation({
+    mutationFn: (chartId: string) => api.rateCharts.deactivateChart(chartId, 'Deactivated mismatched center override from Rate Chart Governance'),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setNotice({ type: 'success', message: 'Center override rate chart deactivated. Dairy-wide active chart now governs this center.' })
+    },
+    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed to deactivate rate chart.' }),
+  })
+
+  const openQuickFixForMismatch = (chart: MilkRateChart, expectedAxes: RateAxesMode) => {
+    setEditingDraftId(null)
+    applyAutoPreset(chart.milkCategory)
+    setAutoTargetCenterId(chart.centerId || '')
+    setAutoAxesMode(expectedAxes)
+    const scopeTag = chart.centerId
+      ? centers.find((c) => c.id === chart.centerId)?.name || 'Center'
+      : 'Dairy'
+    setAutoTitle(`${scopeTag} ${chart.milkCategory === 'COW' ? 'Cow' : 'Buffalo'} ${expectedAxes} Rate Chart`)
+    setAutoChangeNotes(`Created to align active ${chart.milkCategory} rate chart with ${expectedAxes} measurement configuration.`)
+    setMode('AUTO_BUILDER')
+  }
+
   const applyAutoPreset = (cat: 'COW' | 'BUFFALO') => {
     setAutoMilkCategory(cat)
     if (cat === 'BUFFALO') {
@@ -1087,10 +1184,10 @@ export const RateChartManagement: React.FC = () => {
       let resolvedTargetAxesMode: RateAxesMode = effectiveOcrAxesMode
       if (user?.dairyId && ocrTargetCenterId) {
         const latestCenterMc = await queryClient.fetchQuery({
-          queryKey: ['dairyMeasurementConfig', user.dairyId, ocrTargetCenterId],
+          queryKey: ['rateChartMeasurementConfig', user.dairyId, ocrTargetCenterId],
           queryFn: async () => {
             const res = await api.measurementConfig.get(user.dairyId, ocrTargetCenterId)
-            return res.data?.activeConfig || null
+            return unwrapMeasurementConfig(res)
           },
           staleTime: 0,
         })
@@ -1213,13 +1310,15 @@ export const RateChartManagement: React.FC = () => {
     setPreviewCalcError(null)
     setPreviewCalcResult(null)
     try {
+      const effectiveMode = (modalGrid.modeVal || selectedChart.axesMode || 'FAT_SNF') as RateAxesMode
       const res: any = await api.rateCharts.previewRate({
         milkCategory: selectedChart.milkCategory,
         fat: Number(previewFat),
-        snf: selectedChart.axesMode === 'FAT_ONLY' ? null : Number(previewSnf),
-        degreeValue: selectedChart.axesMode === 'FAT_SNF_DEGREE' ? Number(previewDegree) : null,
+        snf: effectiveMode === 'FAT_ONLY' ? null : Number(previewSnf),
+        degreeValue: effectiveMode === 'FAT_SNF_DEGREE' ? Number(previewDegree) : null,
         volume: Number(previewWeight) || 10,
         centerId: selectedChart.centerId || null,
+        versionId: selectedChart.versionId || null,
       })
       setPreviewCalcResult({
         ratePerLiter: res.data.ratePerLiter,
@@ -1360,6 +1459,17 @@ export const RateChartManagement: React.FC = () => {
                 Publish
               </ClayButton>
             )}
+
+            {lifecycle === 'ACTIVE' && canPublishRate && r.centerId && (
+              <ClayButton
+                variant="ghost"
+                size="sm"
+                onClick={() => deactivateMutation.mutate(r.chartId || r.id)}
+                isLoading={deactivateMutation.isPending}
+              >
+                Deactivate Override
+              </ClayButton>
+            )}
           </div>
         )
       },
@@ -1453,18 +1563,72 @@ export const RateChartManagement: React.FC = () => {
         />
       )}
 
+      {/* Active Axes Configuration Mismatch Remediation Banner */}
+      {mismatchedActiveCharts.length > 0 && (
+        <ClayAlert
+          type="danger"
+          title="Rate Chart Axes Mismatch Detected"
+          message={
+            <div className="space-y-2.5 text-xs">
+              {mismatchedActiveCharts.map(({ chart, chartAxes, expectedAxes }) => {
+                const scopeLabel = chart.centerId
+                  ? `Center: ${centers.find((c) => c.id === chart.centerId)?.name || chart.centerId}`
+                  : 'Dairy-Wide'
+                return (
+                  <div
+                    key={chart.chartId || chart.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-white/80 border border-red-200"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={15} className="text-red-600 shrink-0 mt-0.5" />
+                      <span>
+                        Active <strong>{chart.milkCategory}</strong> rate chart <strong>"{chart.title}"</strong> ({scopeLabel}) uses{' '}
+                        <strong>'{chartAxes}'</strong> axes, which mismatches dairy rate-matching configuration{' '}
+                        <strong>'{expectedAxes}'</strong>.
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 shrink-0">
+                      {canCreateRate && (
+                        <ClayButton
+                          variant="primary"
+                          size="sm"
+                          onClick={() => openQuickFixForMismatch(chart, expectedAxes)}
+                        >
+                          Fix: Create Matching {expectedAxes} Chart
+                        </ClayButton>
+                      )}
+                      {canPublishRate && chart.centerId && (
+                        <ClayButton
+                          variant="secondary"
+                          size="sm"
+                          isLoading={deactivateMutation.isPending}
+                          onClick={() => deactivateMutation.mutate(chart.chartId || chart.id)}
+                        >
+                          Deactivate Center Override
+                        </ClayButton>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          }
+        />
+      )}
+
       {/* Active Rate Charts Banner */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <ClayCard className="border-l-4 border-l-emerald-500 bg-gradient-to-br from-white to-[#ECFDF5]/30">
+        <ClayCard className={`border-l-4 ${cowChartMismatched ? 'border-l-red-500 bg-gradient-to-br from-white to-red-50/40' : 'border-l-emerald-500 bg-gradient-to-br from-white to-[#ECFDF5]/30'}`}>
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-center">
                 <CowVisual className="w-8 h-8" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-700">Live Cow Rate Chart</span>
                   {activeCowChart && <ClayBadge variant="cow">v{activeCowChart.version}</ClayBadge>}
+                  {cowChartMismatched && <ClayBadge variant="rejected">Axes Mismatch</ClayBadge>}
                 </div>
                 <h2 className="text-lg font-extrabold text-[#211B18]">{activeCowChart ? activeCowChart.title : 'Not Configured'}</h2>
                 <p className="text-xs text-[#817A75]">
@@ -1489,16 +1653,17 @@ export const RateChartManagement: React.FC = () => {
           </div>
         </ClayCard>
 
-        <ClayCard className="border-l-4 border-l-blue-500 bg-gradient-to-br from-white to-[#EFF6FF]/30">
+        <ClayCard className={`border-l-4 ${buffaloChartMismatched ? 'border-l-red-500 bg-gradient-to-br from-white to-red-50/40' : 'border-l-blue-500 bg-gradient-to-br from-white to-[#EFF6FF]/30'}`}>
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-center">
                 <BuffaloVisual className="w-8 h-8" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold uppercase tracking-wider text-blue-700">Live Buffalo Rate Chart</span>
                   {activeBuffaloChart && <ClayBadge variant="buffalo">v{activeBuffaloChart.version}</ClayBadge>}
+                  {buffaloChartMismatched && <ClayBadge variant="rejected">Axes Mismatch</ClayBadge>}
                 </div>
                 <h2 className="text-lg font-extrabold text-[#211B18]">{activeBuffaloChart ? activeBuffaloChart.title : 'Not Configured'}</h2>
                 <p className="text-xs text-[#817A75]">
@@ -1623,6 +1788,19 @@ export const RateChartManagement: React.FC = () => {
                 ]}
               />
             </div>
+
+            {effectiveManualMc && axesMode !== effectiveManualAxesMode && (
+              <ClayAlert
+                type="warning"
+                title="Axes Mode Mismatch"
+                message={`Selected axes mode '${axesMode}' does not match this scope's active measurement configuration '${effectiveManualAxesMode}'. Publishing this chart will block milk intake until they match.`}
+                action={
+                  <ClayButton variant="secondary" size="sm" onClick={() => setAxesMode(effectiveManualAxesMode)}>
+                    Use {effectiveManualAxesMode}
+                  </ClayButton>
+                }
+              />
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#FFF8F2] rounded-2xl border border-[#FFE9DC]">
               <div className="flex items-center gap-2">
@@ -2166,6 +2344,19 @@ export const RateChartManagement: React.FC = () => {
             />
           </div>
 
+          {effectiveAutoMc && autoAxesMode !== effectiveAutoAxesMode && (
+            <ClayAlert
+              type="warning"
+              title="Axes Mode Mismatch"
+              message={`Selected axes mode '${autoAxesMode}' does not match this scope's active measurement configuration '${effectiveAutoAxesMode}'. Publishing this chart will block milk intake until they match.`}
+              action={
+                <ClayButton variant="secondary" size="sm" onClick={() => setAutoAxesMode(effectiveAutoAxesMode)}>
+                  Use {effectiveAutoAxesMode}
+                </ClayButton>
+              }
+            />
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#FFF8F2] rounded-2xl border border-[#FFE9DC]">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-bold text-[#211B18]">Save Output As:</span>
@@ -2494,7 +2685,21 @@ export const RateChartManagement: React.FC = () => {
 
             {/* Live Authoritative Calculator Test */}
             <div className="p-3 bg-[#FCF8F5] rounded-xl border border-[#F1E7E0] space-y-2">
-              <p className="text-xs font-bold text-[#211B18]">Test Authoritative Rate Calculation (Active Chart + Global Policies)</p>
+              <p className="text-xs font-bold text-[#211B18]">
+                Test Rate Calculation (Selected Chart v{selectedChart.version} + Global Policies)
+              </p>
+              {(() => {
+                const expectedForChart = resolveExpectedAxesForScope(selectedChart.centerId)
+                const chartMode = (modalGrid.modeVal || selectedChart.axesMode || 'FAT_SNF') as RateAxesMode
+                if (expectedForChart && chartMode !== expectedForChart) {
+                  return (
+                    <p className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      Note: This chart uses '{chartMode}' axes, while the active dairy/center measurement config expects '{expectedForChart}'.
+                    </p>
+                  )
+                }
+                return null
+              })()}
               <div className="flex flex-wrap items-end gap-2">
                 <ClayInput label="Fat %" type="number" step="0.1" value={previewFat} onChange={(e) => setPreviewFat(e.target.value)} />
                 {modalGrid.modeVal !== 'FAT_ONLY' && (

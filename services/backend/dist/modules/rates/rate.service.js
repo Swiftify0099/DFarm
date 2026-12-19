@@ -19,27 +19,40 @@ export class RateService {
      * List rate charts with center scope, version counts, and active version info.
      */
     static async listRateCharts(organizationId, centerId, milkCategory) {
-        let sql = `
-      SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
-             rc.pricing_type, rc.is_active, rc.created_at,
-             CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope,
-             COUNT(rcv.id)::int as versions_count
-      FROM rate_charts rc
-      LEFT JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
-      WHERE rc.organization_id = $1
-    `;
+        const client = await getTenantRateDb(organizationId);
         const params = [organizationId];
+        let filterSql = '';
         if (centerId) {
             params.push(centerId);
-            sql += ` AND (rc.center_id = $${params.length} OR rc.center_id IS NULL)`;
+            filterSql += ` AND (rc.center_id = $${params.length} OR rc.center_id IS NULL)`;
         }
         if (milkCategory) {
             params.push(milkCategory);
-            sql += ` AND rc.milk_category = $${params.length}`;
+            filterSql += ` AND rc.milk_category = $${params.length}`;
         }
-        sql += ` GROUP BY rc.id ORDER BY rc.center_id NULLS FIRST, rc.name ASC;`;
-        const client = await getTenantRateDb(organizationId);
-        const res = await client.query(sql, params);
+        let res;
+        try {
+            res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
+                rc.pricing_type, rc.axes_mode, rc.is_active, rc.created_at,
+                CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope,
+                COUNT(rcv.id)::int as versions_count
+         FROM rate_charts rc
+         LEFT JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+         WHERE rc.organization_id = $1${filterSql}
+         GROUP BY rc.id ORDER BY rc.center_id NULLS FIRST, rc.name ASC;`, params);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
+                rc.pricing_type, NULL::varchar AS axes_mode, rc.is_active, rc.created_at,
+                CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope,
+                COUNT(rcv.id)::int as versions_count
+         FROM rate_charts rc
+         LEFT JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
+         WHERE rc.organization_id = $1${filterSql}
+         GROUP BY rc.id ORDER BY rc.center_id NULLS FIRST, rc.name ASC;`, params);
+        }
         return res.rows.map(r => ({
             id: r.id,
             organizationId: r.organization_id,
@@ -47,6 +60,7 @@ export class RateService {
             name: r.name,
             milkCategory: r.milk_category,
             pricingType: r.pricing_type,
+            ...(r.axes_mode ? { axesMode: r.axes_mode } : {}),
             centerScope: r.center_scope,
             isActive: r.is_active,
             createdAt: r.created_at.toISOString(),
@@ -58,11 +72,23 @@ export class RateService {
      */
     static async getRateChartById(rateChartId, organizationId) {
         const client = await getTenantRateDb(organizationId);
-        const res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
-              rc.pricing_type, rc.is_active, rc.created_at,
-              CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope
-       FROM rate_charts rc
-       WHERE rc.id = $1 AND rc.organization_id = $2;`, [rateChartId, organizationId]);
+        let res;
+        try {
+            res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
+                rc.pricing_type, rc.axes_mode, rc.is_active, rc.created_at,
+                CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope
+         FROM rate_charts rc
+         WHERE rc.id = $1 AND rc.organization_id = $2;`, [rateChartId, organizationId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            res = await client.query(`SELECT rc.id, rc.organization_id, rc.center_id, rc.name, rc.milk_category,
+                rc.pricing_type, NULL::varchar AS axes_mode, rc.is_active, rc.created_at,
+                CASE WHEN rc.center_id IS NULL THEN 'ORGANIZATION_WIDE' ELSE 'CENTER_SPECIFIC' END as center_scope
+         FROM rate_charts rc
+         WHERE rc.id = $1 AND rc.organization_id = $2;`, [rateChartId, organizationId]);
+        }
         if (res.rows.length === 0) {
             throw new AppError(`Rate chart ${rateChartId} not found`, 404, 'RATE_CHART_NOT_FOUND');
         }
@@ -74,6 +100,7 @@ export class RateService {
             name: r.name,
             milkCategory: r.milk_category,
             pricingType: r.pricing_type,
+            ...(r.axes_mode ? { axesMode: r.axes_mode } : {}),
             centerScope: r.center_scope,
             isActive: r.is_active,
             createdAt: r.created_at.toISOString(),
@@ -105,16 +132,37 @@ export class RateService {
             // Missing centerId must NEVER automatically become organization-wide scope
             throw new AppError('Missing centerId requires explicit centerScope: ORGANIZATION_WIDE', 400, 'INVALID_RATE_CHART_SCOPE');
         }
+        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, resolvedCenterId);
+        const resolvedAxesMode = dto.axesMode === 'FAT_ONLY' || dto.axesMode === 'FAT_SNF' || dto.axesMode === 'FAT_SNF_DEGREE'
+            ? dto.axesMode
+            : derivePricingAxesMode(measurementConfig);
         const client = await getTenantRateDb(organizationId);
-        const res = await client.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
-       VALUES ($1, $2, $3, $4, $5, TRUE)
-       RETURNING id, organization_id, center_id, name, milk_category, pricing_type, is_active, created_at;`, [
-            organizationId,
-            resolvedCenterId,
-            dto.name.trim(),
-            dto.milkCategory,
-            dto.pricingType || 'GRID',
-        ]);
+        let res;
+        try {
+            res = await client.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, axes_mode, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+         RETURNING id, organization_id, center_id, name, milk_category, pricing_type, axes_mode, is_active, created_at;`, [
+                organizationId,
+                resolvedCenterId,
+                dto.name.trim(),
+                dto.milkCategory,
+                dto.pricingType || 'GRID',
+                resolvedAxesMode,
+            ]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            res = await client.query(`INSERT INTO rate_charts (organization_id, center_id, name, milk_category, pricing_type, is_active)
+         VALUES ($1, $2, $3, $4, $5, TRUE)
+         RETURNING id, organization_id, center_id, name, milk_category, pricing_type, NULL::varchar AS axes_mode, is_active, created_at;`, [
+                organizationId,
+                resolvedCenterId,
+                dto.name.trim(),
+                dto.milkCategory,
+                dto.pricingType || 'GRID',
+            ]);
+        }
         const r = res.rows[0];
         // Audit log
         await client.query(`INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
@@ -123,7 +171,7 @@ export class RateService {
             resolvedCenterId,
             createdBy,
             r.id,
-            JSON.stringify({ name: r.name, milkCategory: r.milk_category, centerId: r.center_id }),
+            JSON.stringify({ name: r.name, milkCategory: r.milk_category, centerId: r.center_id, axesMode: r.axes_mode || resolvedAxesMode }),
         ]);
         return {
             id: r.id,
@@ -132,6 +180,7 @@ export class RateService {
             name: r.name,
             milkCategory: r.milk_category,
             pricingType: r.pricing_type,
+            axesMode: (r.axes_mode || resolvedAxesMode),
             centerScope: r.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
             isActive: r.is_active,
             createdAt: r.created_at.toISOString(),
@@ -238,31 +287,65 @@ export class RateService {
      * Create a new version for a rate chart. Starts in DRAFT status.
      */
     static async createRateChartVersion(rateChartId, organizationId, dto, createdBy) {
-        await this.getRateChartById(rateChartId, organizationId);
+        const chart = await this.getRateChartById(rateChartId, organizationId);
+        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
+        const resolvedAxesMode = dto.axesMode === 'FAT_ONLY' || dto.axesMode === 'FAT_SNF' || dto.axesMode === 'FAT_SNF_DEGREE'
+            ? dto.axesMode
+            : (chart.axesMode || derivePricingAxesMode(measurementConfig));
+        const formulaJson = JSON.stringify({ axesMode: resolvedAxesMode });
         const client = await getTenantRateDb(organizationId);
         // Calculate next version number
         const numRes = await client.query(`SELECT COALESCE(MAX(version_number), 0) + 1 as next_version
        FROM rate_chart_versions
        WHERE rate_chart_id = $1;`, [rateChartId]);
         const nextVersionNumber = numRes.rows[0].next_version;
-        const res = await client.query(`INSERT INTO rate_chart_versions (
-         rate_chart_id, version_number, status, effective_from, effective_to,
-         pricing_unit, measurement_unit, fat_min, fat_max, snf_min, snf_max,
-         is_approved, notes, created_at, updated_at
-       ) VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, FALSE, $11, NOW(), NOW())
-       RETURNING *;`, [
-            rateChartId,
-            nextVersionNumber,
-            dto.effectiveFrom,
-            dto.effectiveTo || null,
-            dto.pricingUnit || 'PER_KG',
-            dto.measurementUnit || 'KG',
-            dto.fatMin || null,
-            dto.fatMax || null,
-            dto.snfMin || null,
-            dto.snfMax || null,
-            dto.notes || null,
-        ]);
+        const snfMinVal = resolvedAxesMode === 'FAT_ONLY' ? null : (dto.snfMin ?? null);
+        const snfMaxVal = resolvedAxesMode === 'FAT_ONLY' ? null : (dto.snfMax ?? null);
+        let res;
+        try {
+            res = await client.query(`INSERT INTO rate_chart_versions (
+           rate_chart_id, version_number, status, effective_from, effective_to,
+           pricing_unit, measurement_unit, fat_min, fat_max, snf_min, snf_max,
+           axes_mode, formula_definition, is_approved, notes, created_at, updated_at
+         ) VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, FALSE, $13, NOW(), NOW())
+         RETURNING *;`, [
+                rateChartId,
+                nextVersionNumber,
+                dto.effectiveFrom,
+                dto.effectiveTo || null,
+                dto.pricingUnit || 'PER_KG',
+                dto.measurementUnit || 'KG',
+                dto.fatMin ?? null,
+                dto.fatMax ?? null,
+                snfMinVal,
+                snfMaxVal,
+                resolvedAxesMode,
+                formulaJson,
+                dto.notes || null,
+            ]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            res = await client.query(`INSERT INTO rate_chart_versions (
+           rate_chart_id, version_number, status, effective_from, effective_to,
+           pricing_unit, measurement_unit, fat_min, fat_max, snf_min, snf_max,
+           is_approved, notes, created_at, updated_at
+         ) VALUES ($1, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, $9, $10, FALSE, $11, NOW(), NOW())
+         RETURNING *;`, [
+                rateChartId,
+                nextVersionNumber,
+                dto.effectiveFrom,
+                dto.effectiveTo || null,
+                dto.pricingUnit || 'PER_KG',
+                dto.measurementUnit || 'KG',
+                dto.fatMin ?? null,
+                dto.fatMax ?? null,
+                snfMinVal,
+                snfMaxVal,
+                dto.notes || null,
+            ]);
+        }
         const r = res.rows[0];
         // Audit log
         await client.query(`INSERT INTO audit_logs (organization_id, user_id, action, entity_type, entity_id, new_values)
@@ -397,7 +480,11 @@ export class RateService {
         if (['PUBLISHED', 'SUPERSEDED', 'ARCHIVED'].includes(version.status)) {
             throw new AppError(`RATE_CHART_IMMUTABLE: Cannot modify cells in a ${version.status} rate chart version. Create a new version instead.`, 400, 'RATE_CHART_IMMUTABLE');
         }
-        const axesMode = (version.axes_mode || chart.axesMode || 'FAT_SNF');
+        let axesMode = (version.axes_mode || chart.axesMode);
+        if (!axesMode) {
+            const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
+            axesMode = derivePricingAxesMode(measurementConfig);
+        }
         // Validate cells using shared validation engine
         const validation = validateRateMatrix(cells, chart.milkCategory, axesMode);
         if (!validation.isValid) {
@@ -578,10 +665,19 @@ export class RateService {
      * enforces immutability, and emits sync event.
      */
     static async publishVersion(rateChartId, versionId, organizationId, publishedBy) {
-        await this.getRateChartById(rateChartId, organizationId);
+        const chart = await this.getRateChartById(rateChartId, organizationId);
         const client = await getTenantRateDb(organizationId);
-        const vCheck = await client.query(`SELECT id, status, submitted_by, approved_by, is_approved
-       FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2 LIMIT 1;`, [versionId, rateChartId]);
+        let vCheck;
+        try {
+            vCheck = await client.query(`SELECT id, status, submitted_by, approved_by, is_approved, axes_mode, formula_definition
+         FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2 LIMIT 1;`, [versionId, rateChartId]);
+        }
+        catch (err) {
+            if (!isMissingSchemaError(err))
+                throw err;
+            vCheck = await client.query(`SELECT id, status, submitted_by, approved_by, is_approved, NULL::varchar AS axes_mode, NULL::jsonb AS formula_definition
+         FROM rate_chart_versions WHERE id = $1 AND rate_chart_id = $2 LIMIT 1;`, [versionId, rateChartId]);
+        }
         if (vCheck.rows.length === 0) {
             throw new AppError(`Rate chart version ${versionId} not found`, 404, 'RATE_VERSION_NOT_FOUND');
         }
@@ -590,6 +686,22 @@ export class RateService {
             throw new AppError(`Version must be APPROVED before publishing (current status: ${ver.status}).`, 400, 'APPROVAL_REQUIRED_BEFORE_PUBLISH');
         }
         const rpcRes = await client.query(`SELECT public.publish_rate_chart_version($1, $2, $3) as result;`, [rateChartId, versionId, publishedBy]);
+        const desiredAxesMode = (ver.axes_mode || ver.formula_definition?.axesMode || chart.axesMode || null);
+        if (desiredAxesMode) {
+            await client
+                .query(`UPDATE rate_charts SET axes_mode = $2 WHERE id = $1;`, [rateChartId, desiredAxesMode])
+                .catch(() => { });
+        }
+        if (chart.centerId) {
+            await client
+                .query(`UPDATE rate_charts SET is_active = FALSE WHERE organization_id = $1 AND milk_category = $2 AND center_id = $3 AND id <> $4;`, [organizationId, chart.milkCategory, chart.centerId, rateChartId])
+                .catch(() => { });
+        }
+        else {
+            await client
+                .query(`UPDATE rate_charts SET is_active = FALSE WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NULL AND id <> $3;`, [organizationId, chart.milkCategory, rateChartId])
+                .catch(() => { });
+        }
         return rpcRes.rows[0].result;
     }
     static async getActiveRateVersion(centerId, organizationId, milkCategory, effectiveDate) {

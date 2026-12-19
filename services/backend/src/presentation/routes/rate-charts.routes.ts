@@ -10,6 +10,7 @@ import {
 } from '../../infrastructure/database/tenant-mirror.js';
 import { PostgresRateChartRepository } from '../../infrastructure/repositories/PostgresRateChartRepository.js';
 import { handleRateSync } from '../../modules/rates/rate.routes.js';
+import { RateChart } from '../../domain/entities/RateChart.js';
 import { financialPolicyResolutionService } from '../../domain/services/FinancialPolicyResolutionService.js';
 import { DomainError } from '../../domain/errors/index.js';
 import { authenticate } from '../middleware/authenticate.js';
@@ -939,8 +940,8 @@ router.post(
         const schemaCaps = await getRateSchemaCapabilities(tx);
         const existingChart = await tx.query(
           targetCenterId
-            ? `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id = $3 LIMIT 1;`
-            : `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NULL LIMIT 1;`,
+            ? `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id = $3 ORDER BY is_active DESC, created_at DESC LIMIT 1;`
+            : `SELECT id, pricing_type FROM rate_charts WHERE organization_id = $1 AND milk_category = $2 AND center_id IS NULL ORDER BY is_active DESC, created_at DESC LIMIT 1;`,
           targetCenterId ? [organizationId, milkCategory, targetCenterId] : [organizationId, milkCategory]
         );
 
@@ -1750,25 +1751,55 @@ router.post(
 
         if (isFutureEffective && effFromDate) {
           const capIso = new Date(effFromDate.getTime() - 1).toISOString();
-          await tx.query(
-            `UPDATE rate_chart_versions
-             SET effective_to = COALESCE(effective_to, $3::timestamptz), updated_at = NOW()
-             WHERE rate_chart_id = $1 AND id <> $2 AND status = 'PUBLISHED' AND effective_from < $4::timestamptz;`,
-            [targetChartId, versionRow.id, capIso, effFromDate.toISOString()]
-          ).catch(() => {});
-          await tx.query(
-            `UPDATE rate_chart_versions
-             SET status = 'SUPERSEDED', updated_at = NOW()
-             WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED') AND effective_from >= $3::timestamptz;`,
-            [targetChartId, versionRow.id, effFromDate.toISOString()]
-          ).catch(() => {});
+          try {
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET effective_to = COALESCE(effective_to, $3::timestamptz), updated_at = NOW()
+               WHERE rate_chart_id = $1 AND id <> $2 AND status = 'PUBLISHED' AND effective_from < $4::timestamptz;`,
+              [targetChartId, versionRow.id, capIso, effFromDate.toISOString()]
+            );
+          } catch (err: any) {
+            if (!isMissingSchemaError(err)) throw err;
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET effective_to = COALESCE(effective_to, $3::timestamptz)
+               WHERE rate_chart_id = $1 AND id <> $2 AND status = 'PUBLISHED' AND effective_from < $4::timestamptz;`,
+              [targetChartId, versionRow.id, capIso, effFromDate.toISOString()]
+            ).catch(() => {});
+          }
+          try {
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET status = 'SUPERSEDED', updated_at = NOW()
+               WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED') AND effective_from >= $3::timestamptz;`,
+              [targetChartId, versionRow.id, effFromDate.toISOString()]
+            );
+          } catch (err: any) {
+            if (!isMissingSchemaError(err)) throw err;
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET status = 'SUPERSEDED'
+               WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED') AND effective_from >= $3::timestamptz;`,
+              [targetChartId, versionRow.id, effFromDate.toISOString()]
+            ).catch(() => {});
+          }
         } else {
-          await tx.query(
-            `UPDATE rate_chart_versions
-             SET status = 'SUPERSEDED', updated_at = NOW()
-             WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED');`,
-            [targetChartId, versionRow.id]
-          ).catch(() => {});
+          try {
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET status = 'SUPERSEDED', updated_at = NOW()
+               WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED');`,
+              [targetChartId, versionRow.id]
+            );
+          } catch (err: any) {
+            if (!isMissingSchemaError(err)) throw err;
+            await tx.query(
+              `UPDATE rate_chart_versions
+               SET status = 'SUPERSEDED'
+               WHERE rate_chart_id = $1 AND id <> $2 AND status IN ('PUBLISHED', 'APPROVED');`,
+              [targetChartId, versionRow.id]
+            ).catch(() => {});
+          }
         }
 
         if (safePublisherId) {
@@ -1869,6 +1900,88 @@ router.post(
   }
 );
 
+// 3b. Deactivate an active rate chart (e.g. remove a stale center override shadowing org-wide chart)
+router.post(
+  '/:id/deactivate',
+  authenticate,
+  authorizePermission('PUBLISH_RATE_CHART', 'rate_charts:manage'),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const chartId = String(Array.isArray(req.params.id) ? req.params.id[0] : req.params.id || '').trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chartId)) {
+        res.status(400).json({ success: false, error: 'Valid rate chart UUID is required.' });
+        return;
+      }
+      const organizationId = resolveRateOrganizationId(req, res);
+      if (!organizationId) return;
+
+      const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim().slice(0, 300)
+        : 'Deactivated by dairy administrator';
+
+      const client = await getStrictRateTenantDb(organizationId);
+      const rawActorId = req.user?.userId || null;
+      const mirroredActor = rawActorId
+        ? await ensureStaffActorInTenantDb(client, organizationId, rawActorId)
+        : null;
+      const safeActorId = mirroredActor?.id || null;
+
+      const result = await client.withTransaction(async (tx) => {
+        const existing = await tx.query(
+          `SELECT id, organization_id, center_id, name, milk_category, is_active
+           FROM rate_charts WHERE id = $1 LIMIT 1;`,
+          [chartId]
+        );
+        if (existing.rows.length === 0) return { notFound: true as const };
+        const chart = existing.rows[0];
+        if (chart.organization_id !== organizationId) return { forbidden: true as const };
+
+        await tx.query(`UPDATE rate_charts SET is_active = FALSE WHERE id = $1;`, [chartId]);
+        await tx.query(
+          `INSERT INTO audit_logs (organization_id, center_id, user_id, action, entity_type, entity_id, new_values)
+           VALUES ($1, $2, $3, 'RATE_CHART_DEACTIVATED', 'RATE_CHART', $4, $5::jsonb);`,
+          [
+            organizationId,
+            chart.center_id || null,
+            safeActorId,
+            chartId,
+            JSON.stringify({ name: chart.name, milkCategory: chart.milk_category, centerId: chart.center_id || null, reason }),
+          ]
+        ).catch(() => {});
+
+        return {
+          notFound: false as const,
+          forbidden: false as const,
+          chart: {
+            id: chart.id,
+            name: chart.name,
+            milkCategory: chart.milk_category,
+            centerId: chart.center_id || null,
+            isActive: false,
+          },
+        };
+      });
+
+      if (result.notFound) {
+        res.status(404).json({ success: false, error: 'Rate chart not found.' });
+        return;
+      }
+      if (result.forbidden) {
+        res.status(403).json({ success: false, error: 'Cross-dairy rate chart deactivation blocked.' });
+        return;
+      }
+
+      res.json({
+        success: true,
+        message: `Rate chart "${result.chart.name}" deactivated.`,
+        data: result.chart,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // 4. Rate Preview Calculation Endpoint (Pure Calculation, Zero Financial Mutation)
 router.post(
   '/preview',
@@ -1879,7 +1992,7 @@ router.post(
       const organizationId = resolveRateOrganizationId(req, res);
       if (!organizationId) return;
 
-      const { milkCategory, fatPercentage, fat, snfPercentage, snf, degreeValue, clrDensity, weightLiters, volume, centerId, businessDate } = req.body || {};
+      const { milkCategory, fatPercentage, fat, snfPercentage, snf, degreeValue, clrDensity, weightLiters, volume, centerId, businessDate, versionId } = req.body || {};
 
       if (milkCategory !== 'COW' && milkCategory !== 'BUFFALO') {
         res.status(400).json({ success: false, code: 'INVALID_RATE_PREVIEW_INPUT', error: 'Explicit milkCategory (COW or BUFFALO) is required.' });
@@ -1930,6 +2043,136 @@ router.post(
 
       const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId || null);
       const expectedAxesMode = derivePricingAxesMode(measurementConfig);
+
+      const requestedVersionId =
+        typeof versionId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(versionId.trim())
+          ? versionId.trim()
+          : null;
+
+      if (requestedVersionId) {
+        const tenantDb = await getStrictRateTenantDb(organizationId);
+        let verRes;
+        try {
+          verRes = await tenantDb.query(
+            `SELECT rc.id AS chart_id, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type,
+                    rc.axes_mode AS chart_axes_mode, rc.is_active,
+                    rcv.id AS version_id, rcv.version_number, rcv.base_rate, rcv.base_fat, rcv.base_snf,
+                    rcv.fat_min, rcv.fat_max, rcv.snf_min, rcv.snf_max, rcv.degree_min, rcv.degree_max,
+                    rcv.axes_mode AS version_axes_mode, rcv.formula_definition, rcv.effective_from
+             FROM rate_chart_versions rcv
+             INNER JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+             WHERE rcv.id = $1 AND rc.organization_id = $2
+             LIMIT 1;`,
+            [requestedVersionId, organizationId]
+          );
+        } catch (err: any) {
+          if (!isMissingSchemaError(err)) throw err;
+          verRes = await tenantDb.query(
+            `SELECT rc.id AS chart_id, rc.organization_id, rc.center_id, rc.name, rc.milk_category, rc.pricing_type,
+                    NULL::varchar AS chart_axes_mode, rc.is_active,
+                    rcv.id AS version_id, rcv.version_number, rcv.base_rate, rcv.base_fat, rcv.base_snf,
+                    rcv.fat_min, rcv.fat_max, rcv.snf_min, rcv.snf_max,
+                    NULL::numeric AS degree_min, NULL::numeric AS degree_max,
+                    NULL::varchar AS version_axes_mode, rcv.formula_definition, rcv.effective_from
+             FROM rate_chart_versions rcv
+             INNER JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+             WHERE rcv.id = $1 AND rc.organization_id = $2
+             LIMIT 1;`,
+            [requestedVersionId, organizationId]
+          );
+        }
+
+        if (verRes.rows.length === 0) {
+          res.status(404).json({ success: false, code: 'RATE_VERSION_NOT_FOUND', error: 'Rate chart version not found.' });
+          return;
+        }
+
+        const vRow = verRes.rows[0];
+        const formula = vRow.formula_definition && typeof vRow.formula_definition === 'object' ? vRow.formula_definition : {};
+        let cellsRes;
+        try {
+          cellsRes = await tenantDb.query(
+            `SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
+             FROM rate_chart_cells WHERE rate_chart_version_id = $1;`,
+            [requestedVersionId]
+          );
+        } catch (err: any) {
+          if (!isMissingSchemaError(err)) throw err;
+          cellsRes = await tenantDb.query(
+            `SELECT fat_percentage, snf_percentage, NULL::numeric AS degree_percentage, rate_per_unit
+             FROM rate_chart_cells WHERE rate_chart_version_id = $1;`,
+            [requestedVersionId]
+          );
+        }
+
+        const resolvedAxesMode: PricingAxesMode =
+          (vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || 'FAT_SNF') as PricingAxesMode;
+        const previewChart = new RateChart({
+          id: vRow.chart_id,
+          organizationId: vRow.organization_id,
+          centerId: vRow.center_id || null,
+          name: vRow.name,
+          milkCategory: vRow.milk_category,
+          pricingType: vRow.pricing_type || 'GRID',
+          axesMode: resolvedAxesMode,
+          version: Number(vRow.version_number || 1),
+          versionId: vRow.version_id,
+          baseRatePerLiter: Number(vRow.base_rate || 0),
+          baseFat: vRow.base_fat != null ? Number(vRow.base_fat) : undefined,
+          baseSnf: vRow.base_snf != null ? Number(vRow.base_snf) : undefined,
+          baseDegree: formula.baseDegree != null ? Number(formula.baseDegree) : undefined,
+          fatFactor: formula.fatFactor != null ? Number(formula.fatFactor) : undefined,
+          snfFactor: formula.snfFactor != null ? Number(formula.snfFactor) : undefined,
+          degreeFactor: formula.degreeFactor != null ? Number(formula.degreeFactor) : undefined,
+          fatMin: vRow.fat_min != null ? Number(vRow.fat_min) : null,
+          fatMax: vRow.fat_max != null ? Number(vRow.fat_max) : null,
+          snfMin: vRow.snf_min != null ? Number(vRow.snf_min) : null,
+          snfMax: vRow.snf_max != null ? Number(vRow.snf_max) : null,
+          degreeMin: vRow.degree_min != null ? Number(vRow.degree_min) : null,
+          degreeMax: vRow.degree_max != null ? Number(vRow.degree_max) : null,
+          cells: cellsRes.rows.map((c: any) => ({
+            fat: Number(c.fat_percentage),
+            snf: c.snf_percentage != null ? Number(c.snf_percentage) : null,
+            degree: c.degree_percentage != null ? Number(c.degree_percentage) : null,
+            ratePerLiter: Number(c.rate_per_unit),
+          })),
+          isActive: Boolean(vRow.is_active),
+          effectiveFrom: vRow.effective_from ? new Date(vRow.effective_from).toISOString() : evalDate,
+        });
+
+        const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
+          rateChart: previewChart,
+          milkCategory: vRow.milk_category,
+          weightLiters: effVol,
+          fatPercentage: effFat,
+          snfPercentage: resolvedAxesMode === 'FAT_ONLY' ? null : effSnf,
+          degreeValue: resolvedAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null,
+          axesModeOverride: resolvedAxesMode,
+          businessDate: evalDate,
+        });
+
+        res.json({
+          success: true,
+          data: {
+            milkCategory: vRow.milk_category,
+            rateChartVersionId: previewChart.versionId,
+            rateChartVersion: previewChart.version,
+            axesMode: calculation.snapshot.axesMode,
+            expectedAxesMode,
+            configMismatch: resolvedAxesMode !== expectedAxesMode,
+            fatPercentage: effFat,
+            snfPercentage: resolvedAxesMode === 'FAT_ONLY' ? null : effSnf,
+            degreeValue: resolvedAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null,
+            weightLiters: effVol,
+            ratePerLiter: calculation.ratePerLiter,
+            totalAmount: calculation.totalAmount,
+            totalPayable: calculation.totalAmount,
+            snapshot: calculation.snapshot,
+            isPreview: true,
+          },
+        });
+        return;
+      }
 
       const activeChart = await rateChartRepo.getActiveRateChart(
         targetCenterId,

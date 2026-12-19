@@ -13,37 +13,50 @@ router.use(enforceEmployeeTenantMiddleware);
 // Lifecycle
 router.post(
   '/',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
   PayrollController.initiatePayrollRun
 );
 
 router.post(
   '/:id/calculate',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
   PayrollController.calculatePayrollRun
 );
 
 router.post(
   '/:id/approve',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
   PayrollController.approvePayrollRun
 );
 
 router.post(
   '/:id/finalize',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
   PayrollController.finalizePayrollRun
 );
 
 router.post(
   '/payments',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
   PayrollController.recordSalaryPayment
+);
+
+router.get(
+  '/payments',
+  requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
+    UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
+    UserRole.ACCOUNTANT,
+    UserRole.CENTER_MANAGER,
+  ]),
+  PayrollController.listSalaryPayments
 );
 
 router.get(
   '/',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.ACCOUNTANT,
@@ -59,8 +72,21 @@ router.get(
 );
 
 router.get(
+  '/:id/audits',
+  requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
+    UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
+    UserRole.ACCOUNTANT,
+    UserRole.CENTER_MANAGER,
+  ]),
+  PayrollController.listPayrollAudits
+);
+
+router.get(
   '/:id',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.ACCOUNTANT,

@@ -25,6 +25,10 @@ export declare class SalaryService {
      */
     static getSalaryStructure(employeeId: string, auth: AuthContext): Promise<EmployeeSalaryStructure | null>;
     /**
+     * 2b. Get full salary structure history (active + past) for an employee
+     */
+    static getSalaryHistory(employeeId: string, auth: AuthContext): Promise<EmployeeSalaryStructure[]>;
+    /**
      * 3. Create Employee Advance Request
      */
     static requestAdvance(data: {

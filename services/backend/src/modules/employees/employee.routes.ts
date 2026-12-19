@@ -14,13 +14,14 @@ router.use(enforceEmployeeTenantMiddleware);
 // Employee CRUD
 router.post(
   '/',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
   EmployeeController.createEmployee
 );
 
 router.get(
   '/',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -34,6 +35,7 @@ router.get(
 router.get(
   '/advances',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -44,13 +46,14 @@ router.get(
 
 router.post(
   '/advances/:advanceId/approve',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
   EmployeeController.approveAdvance
 );
 
 router.get(
   '/:id',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -62,34 +65,41 @@ router.get(
 
 router.put(
   '/:id',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
   EmployeeController.updateEmployee
+);
+
+router.delete(
+  '/:id',
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
+  EmployeeController.archiveEmployee
 );
 
 // Role Assignment (Only Dairy Owner / Dairy Admin)
 router.post(
   '/:id/role',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
   EmployeeController.assignRole
 );
 
 // Center Assignment
 router.post(
   '/:id/centers',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
   EmployeeController.assignCenter
 );
 
 // Salary Structures
 router.post(
   '/:id/salary-structure',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.ACCOUNTANT]),
   EmployeeController.createSalaryStructure
 );
 
 router.get(
   '/:id/salary-structure',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.ACCOUNTANT,
@@ -99,10 +109,23 @@ router.get(
   EmployeeController.getSalaryStructure
 );
 
+router.get(
+  '/:id/salary-history',
+  requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
+    UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
+    UserRole.ACCOUNTANT,
+    UserRole.CENTER_MANAGER,
+  ]),
+  EmployeeController.getSalaryHistory
+);
+
 // Employee Advance Request (per employee)
 router.post(
   '/:id/advances',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,

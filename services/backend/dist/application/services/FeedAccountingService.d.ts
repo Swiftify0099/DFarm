@@ -44,6 +44,7 @@ export declare function updateProductWacOnReceipt(tx: TxQueryClient, params: {
 export declare function computeFeedFinancialSummary(client: TxQueryClient, params: {
     organizationId: string;
     centerId?: string | null;
+    centerIds?: string[];
     fromDate?: string | null;
     toDate?: string | null;
 }): Promise<{
@@ -51,6 +52,9 @@ export declare function computeFeedFinancialSummary(client: TxQueryClient, param
     totalStockUnits: number;
     lowStockProductsCount: number;
     unknownCostProductsCount: number;
+    totalWastageUnits: number;
+    totalWastageCost: number;
+    unknownWastageCostCount: number;
     totalInventoryValueAtCost: number;
     totalInventoryRetailValue: number;
     expectedProfitOnCurrentStock: number;

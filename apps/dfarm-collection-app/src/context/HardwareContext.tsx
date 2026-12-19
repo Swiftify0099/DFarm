@@ -30,6 +30,8 @@ import {
   derivePricingAxesMode,
   getShiftScheduleContext,
   normalizeRfidUid,
+  validateScaleUnitCompatibility,
+  type AnalyzerModelTarget,
   type RfidLookupReason,
   type RfidScanLookupOutcome,
 } from '@dfarm/shared-types'
@@ -130,7 +132,7 @@ interface HardwareContextType {
   resetIntakeCycle: () => void
   connectScale: (baudRate?: number) => Promise<boolean>
   disconnectScale: () => Promise<void>
-  connectAnalyzer: (baudRate?: number) => Promise<boolean>
+  connectAnalyzer: (baudRate?: number | null, modelTarget?: AnalyzerModelTarget) => Promise<boolean>
   disconnectAnalyzer: () => Promise<void>
   connectRfidSerial: (baudRate?: number) => Promise<boolean>
   disconnectRfidSerial: () => Promise<void>
@@ -178,6 +180,8 @@ const defaultMeasurements: MilkMeasurements = {
   clrDensity: null,
   temperatureCelsius: null,
   weightLiters: 0,
+  measurementUnit: null,
+  expectedUnit: null,
   analyzerConnected: false,
   scaleConnected: false,
   scaleStable: false,
@@ -470,26 +474,38 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const rfidWedgeListening = rfidReaderDriver.isKeyboardWedgeListening()
     const nowIso = new Date().toISOString()
 
+    const scaleProtocol = scaleDriver.getProtocolSettings?.()
+    const scaleDiag = scaleDriver.getLastRejectedDiagnostic?.()
+    const analyzerProtocol = milkAnalyzerDriver.getProtocolSettings?.()
+    const analyzerDiag = milkAnalyzerDriver.getDiagnostics?.()
+    const analyzerModel = milkAnalyzerDriver.getModelTarget?.() || 'EKOMILK_ULTRA'
+
     setDevices([
       {
         id: 'DF-KIOSK-001',
         name: 'Intake Weighing Station',
         category: 'DIGITAL_SCALE',
         connectionType: 'WEB_SERIAL',
-        status: scaleConnected ? 'CONNECTED' : 'DISCONNECTED',
+        status: scaleConnected ? 'CONNECTED' : scaleDiag ? 'ERROR' : 'DISCONNECTED',
         portOrEndpoint: scaleConnected ? 'Web Serial Active' : 'Not Connected',
+        baudRate: scaleProtocol?.baudRate ?? undefined,
         lastPing: scaleConnected ? nowIso : '',
-        errorMessage: null,
+        errorMessage: scaleDiag?.detail || null,
       },
       {
         id: 'DF-ANALYZER-001',
-        name: 'Optical Milk Analyzer (Fat/SNF)',
+        name: `Optical Milk Analyzer (${analyzerModel})`,
         category: 'MILK_ANALYZER',
         connectionType: 'WEB_SERIAL',
-        status: analyzerConnected ? 'CONNECTED' : 'DISCONNECTED',
-        portOrEndpoint: analyzerConnected ? 'Web Serial Active' : 'Not Connected',
+        status: analyzerConnected ? 'CONNECTED' : analyzerDiag?.lastConnectionError ? 'ERROR' : 'DISCONNECTED',
+        portOrEndpoint: analyzerConnected
+          ? 'Web Serial Active'
+          : analyzerProtocol?.baudRate
+          ? 'Not Connected'
+          : 'Unconfigured (Select Baud Rate)',
+        baudRate: analyzerProtocol?.baudRate ?? undefined,
         lastPing: analyzerConnected ? nowIso : '',
-        errorMessage: null,
+        errorMessage: analyzerDiag?.lastConnectionError?.message || null,
       },
       {
         id: 'DF-RFID-001',
@@ -1434,10 +1450,37 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     })
 
     const unsubScale = scaleDriver.onReading((reading) => {
+      let rejectedByUnitGuard = false
       setMeasurements((prev) => {
-        const merged = {
+        const expectedUnit = prev.expectedUnit ?? (measurementConfigRef.current as any)?.measurementUnit ?? null
+        if (expectedUnit) {
+          const compat = validateScaleUnitCompatibility(reading.unit, expectedUnit)
+          if (!compat.compatible) {
+            rejectedByUnitGuard = true
+            return {
+              ...prev,
+              scaleConnected: true,
+              readingsValid: false,
+              validationErrors: Array.from(new Set([...prev.validationErrors, compat.message])),
+            }
+          }
+        } else if (prev.measurementUnit && prev.measurementUnit !== reading.unit && prev.weightLiters > 0) {
+          const compat = validateScaleUnitCompatibility(reading.unit, prev.measurementUnit)
+          if (!compat.compatible) {
+            rejectedByUnitGuard = true
+            return {
+              ...prev,
+              scaleConnected: true,
+              readingsValid: false,
+              validationErrors: Array.from(new Set([...prev.validationErrors, compat.message])),
+            }
+          }
+        }
+
+        const merged: MilkMeasurements = {
           ...prev,
-          weightLiters: reading.weight,
+          weightLiters: reading.normalizedValue ?? reading.weight,
+          measurementUnit: reading.normalizedUnit ?? reading.unit,
           scaleStable: reading.isStable,
           scaleConnected: true,
         }
@@ -1446,13 +1489,15 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         merged.validationErrors = errors
         return merged
       })
-      setMeasurementProvenance((prev) => ({
-        ...prev,
-        weightSource: 'MACHINE',
-        rawScaleFrame: reading.rawFrame,
-        scaleDeviceId: 'WEB_SERIAL_SCALE',
-      }))
-      collectionStateMachine.handleScaleReading(reading.weight, reading.isStable)
+      if (!rejectedByUnitGuard) {
+        setMeasurementProvenance((prev) => ({
+          ...prev,
+          weightSource: 'MACHINE',
+          rawScaleFrame: reading.rawFrame,
+          scaleDeviceId: 'WEB_SERIAL_SCALE',
+        }))
+        collectionStateMachine.handleScaleReading(reading.normalizedValue ?? reading.weight, reading.isStable)
+      }
     })
 
     const unsubAnalyzer = milkAnalyzerDriver.onReading((reading) => {
@@ -2022,8 +2067,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     await refreshDevices()
   }
 
-  const connectAnalyzer = async (baudRate = 19200): Promise<boolean> => {
-    const success = await milkAnalyzerDriver.connect(baudRate)
+  const connectAnalyzer = async (
+    baudRate?: number | null,
+    modelTarget?: AnalyzerModelTarget
+  ): Promise<boolean> => {
+    const success = await milkAnalyzerDriver.connect(baudRate, modelTarget)
     if (success) {
       setMeasurements((prev) => ({ ...prev, analyzerConnected: true }))
     }

@@ -129,69 +129,118 @@ export class AttendanceService {
     }
 
     // Center access check
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.role !== UserRole.DAIRY_OWNER && auth.role !== UserRole.DAIRY_ADMIN) {
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN
+    ) {
       if (!auth.centerIds.includes(data.centerId)) {
         throw new ForbiddenError('Actor does not have access to record attendance at this center', 'CENTER_ACCESS_DENIED');
       }
     }
 
-    let totalHours = 0;
-    let isLateArrival = false;
-    let isEarlyDeparture = false;
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      const existingRes = await client.query(
+        `SELECT * FROM employee_attendance
+         WHERE employee_id = $1 AND attendance_date = $2 AND shift_type = $3 AND organization_id = $4
+         LIMIT 1`,
+        [data.employeeId, data.attendanceDate, shiftType, organizationId]
+      );
 
-    if (data.checkInTime && data.checkOutTime) {
-      const inTime = new Date(data.checkInTime).getTime();
-      const outTime = new Date(data.checkOutTime).getTime();
-      if (outTime > inTime) {
+      if (existingRes.rows.length > 0) {
+        const existing = existingRes.rows[0];
+        const canCompleteCheckout =
+          Boolean(existing.check_in_time) &&
+          !existing.check_out_time &&
+          Boolean(data.checkOutTime);
+
+        if (!canCompleteCheckout) {
+          throw new ConflictError(
+            `Attendance is already recorded for employee on ${data.attendanceDate} (${shiftType}). Use the authorized manual correction workflow with an audit reason.`,
+            'DUPLICATE_ATTENDANCE_RECORD'
+          );
+        }
+
+        const inTime = new Date(existing.check_in_time).getTime();
+        const outTime = new Date(data.checkOutTime!).getTime();
+        if (outTime <= inTime) {
+          throw new BadRequestError('Check-out time must be after check-in time', 'INVALID_CHECKOUT_TIME');
+        }
+        const totalHours = Math.round(((outTime - inTime) / (1000 * 60 * 60)) * 100) / 100;
+        let updatedStatus = existing.status;
+        if (totalHours > 0 && totalHours < 4.0 && updatedStatus === AttendanceStatus.PRESENT) {
+          updatedStatus = AttendanceStatus.HALF_DAY;
+        }
+        const updRes = await client.query(
+          `UPDATE employee_attendance
+           SET check_out_time = $1,
+               total_hours = $2,
+               status = $3,
+               overtime_hours = GREATEST(overtime_hours, $4),
+               notes = COALESCE($5, notes),
+               updated_at = NOW()
+           WHERE id = $6 AND organization_id = $7
+           RETURNING *`,
+          [
+            data.checkOutTime,
+            totalHours,
+            updatedStatus,
+            data.overtimeHours || 0.0,
+            data.notes || null,
+            existing.id,
+            organizationId,
+          ]
+        );
+        return this.formatAttendance(updRes.rows[0]);
+      }
+
+      let totalHours = 0;
+      const isLateArrival = false;
+      const isEarlyDeparture = false;
+
+      if (data.checkInTime && data.checkOutTime) {
+        const inTime = new Date(data.checkInTime).getTime();
+        const outTime = new Date(data.checkOutTime).getTime();
+        if (outTime <= inTime) {
+          throw new BadRequestError('Check-out time must be after check-in time', 'INVALID_CHECKOUT_TIME');
+        }
         totalHours = Math.round(((outTime - inTime) / (1000 * 60 * 60)) * 100) / 100;
       }
-    }
 
-    // Status auto-computation if check-in present
-    let status = data.status || AttendanceStatus.PRESENT;
-    if (totalHours > 0 && totalHours < 4.0 && status === AttendanceStatus.PRESENT) {
-      status = AttendanceStatus.HALF_DAY;
-    }
+      // Status auto-computation if check-in/out total hours indicate half-day
+      let status = data.status || AttendanceStatus.PRESENT;
+      if (totalHours > 0 && totalHours < 4.0 && status === AttendanceStatus.PRESENT) {
+        status = AttendanceStatus.HALF_DAY;
+      }
 
-    const res = await queryEmployeeTenant(
-      auth,
-      `INSERT INTO employee_attendance (
-        organization_id, center_id, employee_id, attendance_date, shift_id, shift_type,
-        check_in_time, check_out_time, total_hours, status, is_late_arrival, is_early_departure,
-        overtime_hours, notes
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-      ON CONFLICT (employee_id, attendance_date, shift_type)
-      DO UPDATE SET
-        center_id = EXCLUDED.center_id,
-        shift_id = COALESCE(EXCLUDED.shift_id, employee_attendance.shift_id),
-        check_in_time = COALESCE(EXCLUDED.check_in_time, employee_attendance.check_in_time),
-        check_out_time = COALESCE(EXCLUDED.check_out_time, employee_attendance.check_out_time),
-        total_hours = EXCLUDED.total_hours,
-        status = EXCLUDED.status,
-        overtime_hours = EXCLUDED.overtime_hours,
-        notes = COALESCE(EXCLUDED.notes, employee_attendance.notes),
-        updated_at = NOW()
-      RETURNING *`,
-      [
-        auth.organizationId,
-        data.centerId,
-        data.employeeId,
-        data.attendanceDate,
-        data.shiftId || null,
-        shiftType,
-        data.checkInTime || null,
-        data.checkOutTime || null,
-        totalHours,
-        status,
-        isLateArrival,
-        isEarlyDeparture,
-        data.overtimeHours || 0.0,
-        data.notes || null,
-      ]
-    );
+      const res = await client.query(
+        `INSERT INTO employee_attendance (
+          organization_id, center_id, employee_id, attendance_date, shift_id, shift_type,
+          check_in_time, check_out_time, total_hours, status, is_late_arrival, is_early_departure,
+          overtime_hours, notes
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        RETURNING *`,
+        [
+          organizationId,
+          data.centerId,
+          data.employeeId,
+          data.attendanceDate,
+          data.shiftId || null,
+          shiftType,
+          data.checkInTime || null,
+          data.checkOutTime || null,
+          totalHours,
+          status,
+          isLateArrival,
+          isEarlyDeparture,
+          data.overtimeHours || 0.0,
+          data.notes || null,
+        ]
+      );
 
-    const row = res.rows[0];
-    return this.formatAttendance(row);
+      return this.formatAttendance(res.rows[0]);
+    });
   }
 
   /**
@@ -228,7 +277,12 @@ export class AttendanceService {
     const oldRow = curRes.rows[0];
 
     // Center access check
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.role !== UserRole.DAIRY_OWNER && auth.role !== UserRole.DAIRY_ADMIN) {
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN
+    ) {
       if (!auth.centerIds.includes(oldRow.center_id)) {
         throw new ForbiddenError('Actor does not have access to correct attendance at this center', 'CENTER_ACCESS_DENIED');
       }
@@ -334,7 +388,12 @@ export class AttendanceService {
       WHERE ea.organization_id = $1
     `;
 
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.role !== UserRole.DAIRY_OWNER && auth.role !== UserRole.DAIRY_ADMIN) {
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN
+    ) {
       params.push(auth.centerIds);
       query += ` AND ea.center_id = ANY($${params.length})`;
     } else if (filters.centerId) {
@@ -447,6 +506,7 @@ export class AttendanceService {
     // Only administrators or managers can approve leaves
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.CENTER_MANAGER
@@ -542,6 +602,7 @@ export class AttendanceService {
 
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN
     ) {
@@ -557,6 +618,46 @@ export class AttendanceService {
     query += ` GROUP BY e.id ORDER BY e.full_name ASC`;
     const res = await queryEmployeeTenant(auth, query, queryParams);
     return res.rows;
+  }
+
+  /**
+   * 7. Attendance Correction Audit History
+   */
+  public static async listAttendanceAudits(
+    attendanceId: string,
+    auth: AuthContext
+  ): Promise<
+    Array<{
+      id: string;
+      attendanceId: string;
+      action: string;
+      actorId: string;
+      oldValues: Record<string, unknown> | null;
+      newValues: Record<string, unknown> | null;
+      reason: string;
+      timestamp: string;
+    }>
+  > {
+    const res = await queryEmployeeTenant(
+      auth,
+      `SELECT eaa.id, eaa.attendance_id, eaa.action, eaa.actor_id,
+              eaa.old_values, eaa.new_values, eaa.reason, eaa.timestamp
+       FROM employee_attendance_audits eaa
+       JOIN employee_attendance ea ON ea.id = eaa.attendance_id
+       WHERE eaa.attendance_id = $1 AND ea.organization_id = $2
+       ORDER BY eaa.timestamp DESC`,
+      [attendanceId, auth.organizationId]
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      attendanceId: r.attendance_id,
+      action: r.action,
+      actorId: r.actor_id,
+      oldValues: r.old_values || null,
+      newValues: r.new_values || null,
+      reason: r.reason,
+      timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
+    }));
   }
 
   private static formatAttendance(row: any): EmployeeAttendance {

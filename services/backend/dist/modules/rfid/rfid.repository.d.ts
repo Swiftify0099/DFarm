@@ -21,9 +21,13 @@ export declare class RfidRepository {
         primaryCenterId: string;
     }) | null>;
     /**
+     * Check whether a card UUID is actively assigned to any customer within the organization.
+     */
+    static isCardActivelyAssigned(cardId: string, organizationId: string): Promise<boolean>;
+    /**
      * Find the current active card assignment for a given customer.
      */
-    static findActiveAssignmentByCustomerId(customerId: string): Promise<(RfidCardAssignment & {
+    static findActiveAssignmentByCustomerId(customerId: string, organizationId: string): Promise<(RfidCardAssignment & {
         cardUid: string;
         cardType: RfidTechnology;
     }) | null>;

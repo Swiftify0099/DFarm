@@ -14,6 +14,7 @@ export interface AuditLogInsertParams {
     deviceId: string;
 }
 export interface SupervisorRecordInsertParams {
+    organizationId: string;
     auditLogId: string;
     supervisorId: string;
     customerId: string;
@@ -35,7 +36,7 @@ export declare class IdentificationRepository {
     /**
      * Find an active customer with their card and registration info.
      */
-    static findActiveFaceEnrollment(customerId: string): Promise<{
+    static findActiveFaceEnrollment(customerId: string, organizationId: string): Promise<{
         id: string;
         status: string;
         modelVersionId: string;

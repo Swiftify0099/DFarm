@@ -82,6 +82,19 @@ export declare class AttendanceService {
         startDate: string;
         endDate: string;
     }, auth: AuthContext): Promise<any[]>;
+    /**
+     * 7. Attendance Correction Audit History
+     */
+    static listAttendanceAudits(attendanceId: string, auth: AuthContext): Promise<Array<{
+        id: string;
+        attendanceId: string;
+        action: string;
+        actorId: string;
+        oldValues: Record<string, unknown> | null;
+        newValues: Record<string, unknown> | null;
+        reason: string;
+        timestamp: string;
+    }>>;
     private static formatAttendance;
     private static formatLeave;
 }

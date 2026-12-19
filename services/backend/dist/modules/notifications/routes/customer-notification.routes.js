@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { authenticate } from '../../../middleware/authenticate.js';
+import { createStrictTenantMiddleware } from '../../shared/strict-tenant-context.js';
 import { CustomerNotificationController } from '../controllers/customer-notification.controller.js';
 export const customerNotificationRouter = Router();
 customerNotificationRouter.use(authenticate);
+customerNotificationRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 // 1. In-App Notification Inbox
 customerNotificationRouter.get('/:customerId/notifications', CustomerNotificationController.listNotifications);
 customerNotificationRouter.patch('/:customerId/notifications/read-all', CustomerNotificationController.markAllAsRead);

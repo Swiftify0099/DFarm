@@ -174,6 +174,7 @@ export interface RateChartReadItem {
   name: string;
   milkCategory: string;
   pricingType: string;
+  axesMode?: string;
   centerId: string | null;
   centerScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
   versionNumber: number | null;
@@ -569,6 +570,7 @@ export function parseRateChartsPayload(
     name: String(r?.name || r?.chartName || 'Rate Chart'),
     milkCategory: String(r?.milkCategory || r?.milk_category || 'COW').toUpperCase(),
     pricingType: String(r?.pricingType || r?.pricing_type || 'FAT_SNF_TABLE'),
+    ...(r?.axesMode || r?.axes_mode ? { axesMode: String(r?.axesMode || r?.axes_mode).toUpperCase() } : {}),
     centerId: r?.centerId || r?.center_id ? String(r?.centerId || r?.center_id) : null,
     centerScope:
       r?.centerId || r?.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',

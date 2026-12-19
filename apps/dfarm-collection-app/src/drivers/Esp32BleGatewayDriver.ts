@@ -147,7 +147,13 @@ export class Esp32BleGatewayDriver {
         deviceType: isScale ? 'SCALE' : 'ESP32_BLE',
         modelTarget: isScale ? 'DIGITAL_SCALE_RS232' : this.modelTarget,
         rawAscii: line,
-        protocolSettings: { baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none' },
+        protocolSettings: {
+          baudRate: null,
+          dataBits: 8,
+          stopBits: 1,
+          parity: 'none',
+          configurationSource: 'UNCONFIGURED',
+        },
         verifiedOnPhysicalHardware: false,
       })
       this.rawCaptures = [capture, ...this.rawCaptures].slice(0, 100)

@@ -13,13 +13,14 @@ router.use(enforceEmployeeTenantMiddleware);
 // Shifts
 router.post(
   '/shifts',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN]),
   AttendanceController.createShift
 );
 
 router.get(
   '/shifts',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -33,6 +34,7 @@ router.get(
 router.post(
   '/',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -44,6 +46,7 @@ router.post(
 router.put(
   '/:id/correct',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -53,8 +56,22 @@ router.put(
 );
 
 router.get(
+  '/:id/audits',
+  requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
+    UserRole.DAIRY_OWNER,
+    UserRole.DAIRY_ADMIN,
+    UserRole.CENTER_MANAGER,
+    UserRole.SUPERVISOR,
+    UserRole.ACCOUNTANT,
+  ]),
+  AttendanceController.listAttendanceAudits
+);
+
+router.get(
   '/',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -67,6 +84,7 @@ router.get(
 router.get(
   '/reports/summary',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -79,6 +97,7 @@ router.get(
 router.post(
   '/leaves',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,
@@ -91,13 +110,14 @@ router.post(
 
 router.put(
   '/leaves/:id/approve',
-  requireRole([UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
+  requireRole([UserRole.PRIMARY_DAIRY_ADMIN, UserRole.DAIRY_OWNER, UserRole.DAIRY_ADMIN, UserRole.CENTER_MANAGER]),
   AttendanceController.approveLeave
 );
 
 router.get(
   '/leaves',
   requireRole([
+    UserRole.PRIMARY_DAIRY_ADMIN,
     UserRole.DAIRY_OWNER,
     UserRole.DAIRY_ADMIN,
     UserRole.CENTER_MANAGER,

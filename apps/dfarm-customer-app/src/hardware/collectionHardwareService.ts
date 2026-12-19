@@ -35,12 +35,17 @@ import {
   type PrintExecutionResult,
   type ThermalPrinterProfile,
 } from '../../../../packages/shared-types/src/hardware/thermalPrinter';
+import {
+  defaultNativeHardwareTransport,
+  type NativeHardwareTransportDriver,
+} from './nativeAndroidTransport';
 
 export * from '../../../../packages/shared-types/src/hardware/ekomilkDecoder';
 export * from '../../../../packages/shared-types/src/hardware/esp32Bridge';
 export * from '../../../../packages/shared-types/src/hardware/scaleAdapter';
 export * from '../../../../packages/shared-types/src/hardware/rfidAdapter';
 export * from '../../../../packages/shared-types/src/hardware/thermalPrinter';
+export * from './nativeAndroidTransport';
 
 export interface NativeHardwareCapabilities {
   bleNativeModuleAvailable: boolean;
@@ -62,14 +67,17 @@ export interface CollectionHardwareSnapshot {
   printerStatus: ReturnType<EscPosThermalPrinterAdapter['getStatus']>;
 }
 
-export function detectExpoHardwareCapabilities(): NativeHardwareCapabilities {
+export function detectExpoHardwareCapabilities(
+  transport: NativeHardwareTransportDriver = defaultNativeHardwareTransport
+): NativeHardwareCapabilities {
   const hasWebBluetooth =
     typeof navigator !== 'undefined' &&
     Boolean((navigator as unknown as { bluetooth?: unknown }).bluetooth);
+  const nativeLinked = transport.isLinked();
   return {
-    bleNativeModuleAvailable: hasWebBluetooth,
-    usbSerialNativeModuleAvailable: false,
-    bluetoothPrinterNativeModuleAvailable: false,
+    bleNativeModuleAvailable: nativeLinked || hasWebBluetooth,
+    usbSerialNativeModuleAvailable: nativeLinked,
+    bluetoothPrinterNativeModuleAvailable: nativeLinked,
     cameraApiAvailable: true,
     verifiedPhysicalHardwareCount: 0,
     architectureChain: `EKOMILK_RS232 -> MAX3232 -> ESP32 (${ESP32_NORDIC_UART_PROFILE.serviceUuid}) -> BLE -> DDFARM`,

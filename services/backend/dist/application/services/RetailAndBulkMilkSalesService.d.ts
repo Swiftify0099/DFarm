@@ -88,6 +88,8 @@ export declare class RetailAndBulkMilkSalesService {
         shift?: 'MORNING' | 'EVENING';
         notes?: string | null;
         correctedFromSaleId?: string | null;
+        sourceTankId?: string | null;
+        sourceBatchId?: string | null;
     }): Promise<{
         sale: RetailMilkSaleDTO;
         isReplay: boolean;
@@ -252,6 +254,8 @@ export declare class RetailAndBulkMilkSalesService {
         driverPhone?: string | null;
         sealNumber?: string | null;
         notes?: string | null;
+        sourceTankId?: string | null;
+        sourceBatchId?: string | null;
     }): Promise<{
         dispatch: BulkMilkDispatchDTO;
         isReplay: boolean;

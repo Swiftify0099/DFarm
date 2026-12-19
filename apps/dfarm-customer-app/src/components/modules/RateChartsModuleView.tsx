@@ -88,6 +88,14 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
 
   const selectedVersionId = selectedChart?.versionId || null;
 
+  const mcQuery = useQuery({
+    queryKey: ['staff-mod-measurement-config', session?.dairyId, scopedCenterId || 'ORG_WIDE'],
+    enabled: Boolean(session?.token && session?.dairyId && !isOffline),
+    staleTime: 60_000,
+    queryFn: () => dairyBusinessService.getDairyMeasurementConfig(session!.dairyId!, scopedCenterId),
+  });
+  const effectiveAxesMode = mcQuery.data?.pricingAxesMode || 'FAT_SNF';
+
   const cellsQuery = useQuery({
     queryKey: ['phase6-rate-cells', session?.dairyId, selectedVersionId],
     enabled: Boolean(
@@ -111,7 +119,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       return dairyBusinessService.previewMilkRate({
         milkCategory: calcCategory,
         fatPercentage: fat,
-        snfPercentage: snf,
+        snfPercentage: effectiveAxesMode === 'FAT_ONLY' ? null : snf,
         weightLiters: qty,
         centerId: scopedCenterId,
       });
@@ -130,10 +138,16 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       const base = Number(draftBaseRate);
       if (draftTitle.trim().length < 3) throw new Error(t('opsRateChartNameLabel'));
       if (!Number.isFinite(base) || base <= 0) throw new Error(t('opsRateBaseRateLabel'));
+      const isFatOnly = effectiveAxesMode === 'FAT_ONLY';
       return dairyBusinessService.createRateChartDraft({
         title: draftTitle.trim(),
         milkCategory: draftCat,
+        axesMode: effectiveAxesMode,
         baseRatePerLiter: base,
+        baseFat: draftCat === 'BUFFALO' ? 6.0 : 3.5,
+        baseSnf: isFatOnly ? null : draftCat === 'BUFFALO' ? 9.0 : 8.5,
+        fatFactor: draftCat === 'BUFFALO' ? 5.5 : 4.2,
+        snfFactor: isFatOnly ? 0 : draftCat === 'BUFFALO' ? 2.1 : 1.8,
         centerId: scopedCenterId,
       });
     },
@@ -184,13 +198,22 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
   });
 
   const charts = rateChartsQuery.data || [];
+  const mismatchedCharts = charts.filter((c) => {
+    const status = String(c.versionStatus || '').toUpperCase();
+    return (c.isActive || status === 'ACTIVE' || status === 'PUBLISHED') && c.axesMode && c.axesMode !== effectiveAxesMode;
+  });
 
   return (
     <>
       <OfflineSensitiveNoticeBanner />
       <OperationFeedbackBanner
         successMessage={successMsg}
-        errorMessage={errorMsg}
+        errorMessage={
+          errorMsg ||
+          (mismatchedCharts.length > 0
+            ? `Active ${mismatchedCharts[0].milkCategory} rate chart uses '${mismatchedCharts[0].axesMode}' axes, which mismatches dairy rate-matching configuration '${effectiveAxesMode}'.`
+            : null)
+        }
         onDismiss={() => {
           setSuccessMsg(null);
           setErrorMsg(null);
@@ -344,14 +367,16 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
                 keyboardType="decimal-pad"
               />
             </View>
-            <View style={s.fieldHalf}>
-              <ClayInput
-                label={t('opsMilkSnfLabel')}
-                value={calcSnf}
-                onChangeText={setCalcSnf}
-                keyboardType="decimal-pad"
-              />
-            </View>
+            {effectiveAxesMode !== 'FAT_ONLY' ? (
+              <View style={s.fieldHalf}>
+                <ClayInput
+                  label={t('opsMilkSnfLabel')}
+                  value={calcSnf}
+                  onChangeText={setCalcSnf}
+                  keyboardType="decimal-pad"
+                />
+              </View>
+            ) : null}
             <View style={s.fieldHalf}>
               <ClayInput
                 label={t('opsMilkQuantityLitersLabel')}

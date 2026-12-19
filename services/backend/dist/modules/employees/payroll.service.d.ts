@@ -66,6 +66,31 @@ export declare class PayrollService {
      * 8. Get Payslip by ID
      */
     static getPayslipById(payslipId: string, auth: AuthContext): Promise<EmployeePayslip>;
+    /**
+     * 9. List Payroll Audit Logs for a Run
+     */
+    static listPayrollAuditLogs(payrollRunId: string, auth: AuthContext): Promise<Array<{
+        id: string;
+        entityType: string;
+        entityId: string;
+        action: string;
+        actorId: string;
+        previousState: string | null;
+        newState: string | null;
+        metadata: Record<string, unknown> | null;
+        timestamp: string;
+    }>>;
+    /**
+     * 10. List Salary Disbursement Payments
+     */
+    static listSalaryPayments(filters: {
+        payrollRunId?: string;
+        employeeId?: string;
+    }, auth: AuthContext): Promise<Array<EmployeeSalaryPayment & {
+        employeeName?: string;
+        employeeCode?: string;
+        payslipNumber?: string;
+    }>>;
     private static formatPayrollRun;
     private static formatPayslip;
 }

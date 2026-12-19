@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { IdentificationController } from './identification.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
+import { createStrictTenantMiddleware } from '../shared/strict-tenant-context.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { StartIdentificationSessionSchema, FaceIdentificationInputSchema, RfidIdentificationInputSchema, SupervisorVerificationInputSchema, } from '@dfarm/shared-validation';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ const SessionIdParamSchema = z.object({
 });
 export const identificationRouter = Router();
 identificationRouter.use(authenticate);
+identificationRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 // 1. Start Session
 identificationRouter.post('/session', validateRequest({ body: StartIdentificationSessionSchema }), IdentificationController.startSession);
 // 2. Query Session State

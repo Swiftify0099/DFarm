@@ -3,3 +3,4 @@ export * from './esp32Bridge.js';
 export * from './scaleAdapter.js';
 export * from './rfidAdapter.js';
 export * from './thermalPrinter.js';
+export * from './amcuAdapter.js';

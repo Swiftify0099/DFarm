@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { LedgerController } from './ledger.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole, requireCustomerOwnership } from '../../middleware/authorize.js';
+import { createStrictTenantMiddleware } from '../shared/strict-tenant-context.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
 import {
@@ -23,6 +24,7 @@ import {
 export const ledgerRouter: Router = Router();
 
 ledgerRouter.use(authenticate);
+ledgerRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 
 // Financial Reports (Must be registered before parameterized :customerId routes)
 ledgerRouter.get(
@@ -179,6 +181,7 @@ ledgerRouter.post(
 export const customerLedgerRouter: Router = Router({ mergeParams: true });
 
 customerLedgerRouter.use(authenticate);
+customerLedgerRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 
 customerLedgerRouter.get(
   '/:customerId/ledger',

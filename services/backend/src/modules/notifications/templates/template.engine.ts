@@ -1,5 +1,5 @@
 import { NotificationChannel, NotificationEventType } from '@dfarm/shared-types';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 
 export interface RenderedMessage {
   title: string;
@@ -251,17 +251,19 @@ export class TemplateEngine {
     let waTemplateName: string | null = null;
 
     if (orgId) {
-      const res = await query(
-        `SELECT title_template, body_template, whatsapp_template_name
-         FROM notification_templates
-         WHERE (organization_id = $1 OR organization_id IS NULL)
-           AND template_code = $2
-           AND channel = $3
-           AND language = $4
-           AND is_active = TRUE
-         ORDER BY organization_id NULLS LAST
-         LIMIT 1;`,
-        [orgId, eventType, channel, language]
+      const res = await withStrictOrgIdTransaction(orgId, async (client, cleanOrgId) =>
+        client.query(
+          `SELECT title_template, body_template, whatsapp_template_name
+           FROM notification_templates
+           WHERE (organization_id = $1 OR organization_id IS NULL)
+             AND template_code = $2
+             AND channel = $3
+             AND language = $4
+             AND is_active = TRUE
+           ORDER BY organization_id NULLS LAST
+           LIMIT 1;`,
+          [cleanOrgId, eventType, channel, language]
+        )
       );
 
       if (res.rows.length > 0) {

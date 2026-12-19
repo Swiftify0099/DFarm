@@ -19,6 +19,7 @@ export declare class RateService {
         centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
         centerId?: string | null;
         pricingType?: string;
+        axesMode?: PricingAxesMode;
         description?: string | null;
     }, createdBy: string): Promise<RateChartDTO>;
     /**
@@ -37,6 +38,7 @@ export declare class RateService {
         effectiveTo?: string | null;
         pricingUnit?: string;
         measurementUnit?: string;
+        axesMode?: PricingAxesMode;
         notes?: string | null;
         fatMin?: number | null;
         fatMax?: number | null;

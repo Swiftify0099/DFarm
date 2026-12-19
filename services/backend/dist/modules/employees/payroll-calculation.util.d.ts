@@ -23,6 +23,7 @@ export interface SalaryBreakdownResult {
     netSalary: number;
 }
 export declare function calculateEmployeeSalary(params: {
+    calculationBasis?: 'MONTHLY' | 'DAILY_WAGE' | 'HOURLY';
     baseSalary: number;
     hra: number;
     travelAllowance: number;
@@ -30,6 +31,7 @@ export declare function calculateEmployeeSalary(params: {
     medicalAllowance: number;
     overtimeHourlyRate: number;
     overtimeHours: number;
+    workedHours?: number;
     providentFund: number;
     tax: number;
     otherDeductions: number;

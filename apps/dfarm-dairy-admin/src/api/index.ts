@@ -28,6 +28,17 @@ import type {
   MilkQualityReading,
   MilkRateChart,
   CustomerLedgerEntry,
+  HrEmployee,
+  HrSalaryStructure,
+  HrAdvance,
+  HrShift,
+  HrAttendanceRecord,
+  HrAttendanceAudit,
+  HrLeaveRequest,
+  HrPayrollRun,
+  HrPayslip,
+  HrPayrollAuditLog,
+  HrSalaryPayment,
   DairyBill,
   FeedCategory,
   FeedProduct,
@@ -1417,6 +1428,12 @@ export const api = {
         body: JSON.stringify({ operatorName }),
       })
     },
+    deactivateChart: async (chartId: string, reason?: string) => {
+      return apiRequest(`/rate-charts/${encodeURIComponent(chartId)}/deactivate`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      })
+    },
     previewRate: async (params: {
       milkCategory: 'COW' | 'BUFFALO'
       fat: number
@@ -1424,6 +1441,7 @@ export const api = {
       degreeValue?: number | null
       volume?: number
       centerId?: string | null
+      versionId?: string | null
     }) => {
       return apiRequest('/rate-charts/preview', {
         method: 'POST',
@@ -1440,7 +1458,20 @@ export const api = {
       )
     },
     update: async (dairyId: string, payload: Record<string, any>) => {
-      return apiRequest<{ success: boolean; data: any }>(
+      return apiRequest<{
+        success: boolean
+        data: any
+        warnings?: string[]
+        mismatchedCharts?: Array<{
+          chartId: string
+          versionId?: string | null
+          name: string
+          milkCategory: string
+          centerId?: string | null
+          chartAxesMode: string
+          expectedAxesMode: string
+        }>
+      }>(
         `/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
         {
           method: 'PUT',
@@ -1916,6 +1947,24 @@ export const api = {
     getLocalSyncMeta: async (): Promise<{ lastProductsSyncAt?: string | null } | null> => {
       purgeLegacyDairyAdminIndexedDb()
       return null
+    },
+    recordAdjustment: async (payload: {
+      productId: string
+      centerId: string
+      adjustmentType: 'DAMAGED_WRITE_OFF' | 'STOCK_CORRECTION' | 'PHYSICAL_AUDIT_SURPLUS' | 'PHYSICAL_AUDIT_DEFICIT'
+      quantity: number
+      reason: string
+      idempotencyKey?: string
+    }) => {
+      return apiRequest<{ success: boolean; data: any }>('/feed/adjustments', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+    },
+    getReconciliation: async (centerId?: string) => {
+      const qs = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: { items: any[]; allReconciled: boolean } }>(`/feed/reconciliation${qs}`)
+      return res.data
     },
   },
 
@@ -2459,6 +2508,12 @@ export const api = {
         body: JSON.stringify(payload),
       })
     },
+    reverseOperatingExpense: async (expenseId: string) => {
+      return apiRequest<{ success: boolean; data: { id: string; status: string } }>(
+        `/reports/operating-expenses/${encodeURIComponent(expenseId)}/reverse`,
+        { method: 'POST', body: JSON.stringify({}) }
+      )
+    },
     downloadCsvExport: async (
       type: string,
       params?: { fromDate?: string; toDate?: string; shift?: string; milkCategory?: string; centerId?: string; locale?: string; granularity?: string },
@@ -2989,6 +3044,8 @@ export const api = {
       businessDate?: string
       shift?: 'MORNING' | 'EVENING'
       notes?: string
+      sourceTankId?: string | null
+      sourceBatchId?: string | null
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/sales/retail', {
         method: 'POST',
@@ -3062,6 +3119,8 @@ export const api = {
       driverPhone?: string
       sealNumber?: string
       notes?: string
+      sourceTankId?: string | null
+      sourceBatchId?: string | null
     }) => {
       const res = await apiRequest<{ success: boolean; data: any }>('/sales/bulk-dispatch', {
         method: 'POST',
@@ -3513,6 +3572,424 @@ export const api = {
       const res = await apiRequest<{ success: boolean; data: any }>(
         `/support/tickets/${encodeURIComponent(ticketId)}/close`,
         { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+  },
+
+  // D2 — Employee HR, Attendance, Salary & Payroll
+  hr: {
+    getAccessibleCenters: async (): Promise<{ id: string; code: string; name: string }[]> => {
+      try {
+        const res = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/staff/centers')
+        return Array.isArray(res.data) ? res.data : []
+      } catch (err: any) {
+        if (err?.status === 403 || err?.status === 404) {
+          const authCenters = await apiRequest<{ success: boolean; data: { id: string; code: string; name: string }[] }>('/auth/centers')
+          return Array.isArray(authCenters.data) ? authCenters.data : []
+        }
+        throw err
+      }
+    },
+    listEmployees: async (filters?: {
+      centerId?: string
+      department?: string
+      status?: string
+      search?: string
+      limit?: number
+      offset?: number
+    }): Promise<{ employees: HrEmployee[]; total: number }> => {
+      const params = new URLSearchParams()
+      if (filters?.centerId) params.set('centerId', filters.centerId)
+      if (filters?.department) params.set('department', filters.department)
+      if (filters?.status) params.set('status', filters.status)
+      if (filters?.search) params.set('search', filters.search)
+      if (filters?.limit) params.set('limit', String(filters.limit))
+      if (filters?.offset !== undefined) params.set('offset', String(filters.offset))
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: { employees: HrEmployee[]; total: number } }>(
+        `/employees${qs ? `?${qs}` : ''}`
+      )
+      return res.data || { employees: [], total: 0 }
+    },
+    getEmployee: async (id: string): Promise<HrEmployee> => {
+      const res = await apiRequest<{ success: boolean; data: HrEmployee }>(`/employees/${encodeURIComponent(id)}`)
+      return res.data
+    },
+    createEmployee: async (payload: Record<string, any>): Promise<HrEmployee> => {
+      const res = await apiRequest<{ success: boolean; data: HrEmployee }>('/employees', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    updateEmployee: async (id: string, payload: Record<string, any>): Promise<HrEmployee> => {
+      const res = await apiRequest<{ success: boolean; data: HrEmployee }>(`/employees/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    archiveEmployee: async (id: string, reason?: string): Promise<HrEmployee> => {
+      const res = await apiRequest<{ success: boolean; data: HrEmployee }>(`/employees/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ reason }),
+      })
+      return res.data
+    },
+    assignEmployeeCenter: async (id: string, centerId: string, isPrimary: boolean): Promise<void> => {
+      await apiRequest(`/employees/${encodeURIComponent(id)}/centers`, {
+        method: 'POST',
+        body: JSON.stringify({ centerId, isPrimary }),
+      })
+    },
+    getSalaryStructure: async (employeeId: string): Promise<HrSalaryStructure | null> => {
+      const res = await apiRequest<{ success: boolean; data: HrSalaryStructure | null }>(
+        `/employees/${encodeURIComponent(employeeId)}/salary-structure`
+      )
+      return res.data ?? null
+    },
+    getSalaryHistory: async (employeeId: string): Promise<HrSalaryStructure[]> => {
+      const res = await apiRequest<{ success: boolean; data: HrSalaryStructure[] }>(
+        `/employees/${encodeURIComponent(employeeId)}/salary-history`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createSalaryStructure: async (employeeId: string, payload: Record<string, any>): Promise<HrSalaryStructure> => {
+      const res = await apiRequest<{ success: boolean; data: HrSalaryStructure }>(
+        `/employees/${encodeURIComponent(employeeId)}/salary-structure`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, employeeId }),
+        }
+      )
+      return res.data
+    },
+    listAdvances: async (filters?: { employeeId?: string; status?: string }): Promise<HrAdvance[]> => {
+      const params = new URLSearchParams()
+      if (filters?.employeeId) params.set('employeeId', filters.employeeId)
+      if (filters?.status) params.set('status', filters.status)
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: HrAdvance[] }>(`/employees/advances${qs ? `?${qs}` : ''}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    requestAdvance: async (employeeId: string, payload: Record<string, any>): Promise<HrAdvance> => {
+      const res = await apiRequest<{ success: boolean; data: HrAdvance }>(
+        `/employees/${encodeURIComponent(employeeId)}/advances`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, employeeId }),
+        }
+      )
+      return res.data
+    },
+    approveAdvance: async (
+      advanceId: string,
+      payload: { action: 'APPROVE' | 'REJECT'; notes?: string }
+    ): Promise<HrAdvance> => {
+      const res = await apiRequest<{ success: boolean; data: HrAdvance }>(
+        `/employees/advances/${encodeURIComponent(advanceId)}/approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    listShifts: async (): Promise<HrShift[]> => {
+      const res = await apiRequest<{ success: boolean; data: HrShift[] }>('/attendance/shifts')
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createShift: async (payload: Record<string, any>): Promise<HrShift> => {
+      const res = await apiRequest<{ success: boolean; data: HrShift }>('/attendance/shifts', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    listAttendance: async (filters?: {
+      centerId?: string
+      employeeId?: string
+      startDate?: string
+      endDate?: string
+      status?: string
+      limit?: number
+      offset?: number
+    }): Promise<{ records: HrAttendanceRecord[]; total: number }> => {
+      const params = new URLSearchParams()
+      if (filters?.centerId) params.set('centerId', filters.centerId)
+      if (filters?.employeeId) params.set('employeeId', filters.employeeId)
+      if (filters?.startDate) params.set('startDate', filters.startDate)
+      if (filters?.endDate) params.set('endDate', filters.endDate)
+      if (filters?.status) params.set('status', filters.status)
+      if (filters?.limit) params.set('limit', String(filters.limit))
+      if (filters?.offset !== undefined) params.set('offset', String(filters.offset))
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: { records: HrAttendanceRecord[]; total: number } }>(
+        `/attendance${qs ? `?${qs}` : ''}`
+      )
+      return res.data || { records: [], total: 0 }
+    },
+    recordAttendance: async (payload: Record<string, any>): Promise<HrAttendanceRecord> => {
+      const res = await apiRequest<{ success: boolean; data: HrAttendanceRecord }>('/attendance', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    correctAttendance: async (attendanceId: string, payload: Record<string, any>): Promise<HrAttendanceRecord> => {
+      const res = await apiRequest<{ success: boolean; data: HrAttendanceRecord }>(
+        `/attendance/${encodeURIComponent(attendanceId)}/correct`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    listAttendanceAudits: async (attendanceId: string): Promise<HrAttendanceAudit[]> => {
+      const res = await apiRequest<{ success: boolean; data: HrAttendanceAudit[] }>(
+        `/attendance/${encodeURIComponent(attendanceId)}/audits`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getAttendanceReport: async (paramsObj: { centerId?: string; startDate: string; endDate: string }): Promise<any[]> => {
+      const params = new URLSearchParams()
+      if (paramsObj.centerId) params.set('centerId', paramsObj.centerId)
+      params.set('startDate', paramsObj.startDate)
+      params.set('endDate', paramsObj.endDate)
+      const res = await apiRequest<{ success: boolean; data: any[] }>(`/attendance/reports/summary?${params.toString()}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listLeaves: async (filters?: { employeeId?: string; status?: string }): Promise<HrLeaveRequest[]> => {
+      const params = new URLSearchParams()
+      if (filters?.employeeId) params.set('employeeId', filters.employeeId)
+      if (filters?.status) params.set('status', filters.status)
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: HrLeaveRequest[] }>(
+        `/attendance/leaves${qs ? `?${qs}` : ''}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createLeave: async (payload: Record<string, any>): Promise<HrLeaveRequest> => {
+      const res = await apiRequest<{ success: boolean; data: HrLeaveRequest }>('/attendance/leaves', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    approveLeave: async (
+      leaveId: string,
+      payload: { status: 'APPROVED' | 'REJECTED'; rejectionReason?: string }
+    ): Promise<HrLeaveRequest> => {
+      const res = await apiRequest<{ success: boolean; data: HrLeaveRequest }>(
+        `/attendance/leaves/${encodeURIComponent(leaveId)}/approve`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    listPayrollRuns: async (filters?: { centerId?: string; year?: number }): Promise<HrPayrollRun[]> => {
+      const params = new URLSearchParams()
+      if (filters?.centerId) params.set('centerId', filters.centerId)
+      if (filters?.year) params.set('year', String(filters.year))
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: HrPayrollRun[] }>(`/payroll${qs ? `?${qs}` : ''}`)
+      return Array.isArray(res.data) ? res.data : []
+    },
+    initiatePayrollRun: async (payload: { year: number; month: number; centerId?: string | null; notes?: string }): Promise<HrPayrollRun> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayrollRun }>('/payroll', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    calculatePayrollRun: async (runId: string): Promise<HrPayrollRun> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayrollRun }>(
+        `/payroll/${encodeURIComponent(runId)}/calculate`,
+        { method: 'POST', body: JSON.stringify({}) }
+      )
+      return res.data
+    },
+    approvePayrollRun: async (
+      runId: string,
+      payload: { action: 'APPROVE' | 'REJECT'; notes?: string }
+    ): Promise<HrPayrollRun> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayrollRun }>(
+        `/payroll/${encodeURIComponent(runId)}/approve`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    finalizePayrollRun: async (runId: string, notes?: string): Promise<HrPayrollRun> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayrollRun }>(
+        `/payroll/${encodeURIComponent(runId)}/finalize`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ notes }),
+        }
+      )
+      return res.data
+    },
+    getPayrollRunDetails: async (runId: string): Promise<{ run: HrPayrollRun; payslips: HrPayslip[] }> => {
+      const res = await apiRequest<{ success: boolean; data: { run: HrPayrollRun; payslips: HrPayslip[] } }>(
+        `/payroll/${encodeURIComponent(runId)}`
+      )
+      return res.data
+    },
+    getPayslip: async (payslipId: string): Promise<HrPayslip> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayslip }>(`/payroll/payslips/${encodeURIComponent(payslipId)}`)
+      return res.data
+    },
+    listPayrollAudits: async (runId: string): Promise<HrPayrollAuditLog[]> => {
+      const res = await apiRequest<{ success: boolean; data: HrPayrollAuditLog[] }>(
+        `/payroll/${encodeURIComponent(runId)}/audits`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    recordSalaryPayment: async (payload: {
+      payrollRunId: string
+      payslipId: string
+      employeeId: string
+      amount: number
+      paymentMethod: string
+      transactionId?: string
+      bankName?: string
+      bankAccountMask?: string
+      bankIfsc?: string
+      notes?: string
+    }): Promise<HrSalaryPayment> => {
+      const res = await apiRequest<{ success: boolean; data: HrSalaryPayment }>('/payroll/payments', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    listSalaryPayments: async (filters?: { payrollRunId?: string; employeeId?: string }): Promise<HrSalaryPayment[]> => {
+      const params = new URLSearchParams()
+      if (filters?.payrollRunId) params.set('payrollRunId', filters.payrollRunId)
+      if (filters?.employeeId) params.set('employeeId', filters.employeeId)
+      const qs = params.toString()
+      const res = await apiRequest<{ success: boolean; data: HrSalaryPayment[] }>(
+        `/payroll/payments${qs ? `?${qs}` : ''}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+  },
+
+  // D3 — Milk Tank/Batch Inventory & Reconciliation
+  milkInventory: {
+    listTanks: async (params?: { centerId?: string; unit?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.centerId) q.set('centerId', params.centerId)
+      if (params?.unit) q.set('unit', params.unit)
+      const qs = q.toString() ? `?${q.toString()}` : ''
+      const res = await apiRequest<{ success: boolean; data: import('@/types').MilkTankInventoryItem[] }>(
+        `/milk-inventory/tanks${qs}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    createTank: async (payload: {
+      centerId: string
+      tankCode: string
+      tankName: string
+      tankType: string
+      milkCategory: 'COW' | 'BUFFALO' | 'MIXED'
+      measurementUnit: 'LITERS' | 'KG'
+      capacityQuantity: number
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: import('@/types').MilkTankInventoryItem }>(
+        '/milk-inventory/tanks',
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    receiveFromCollections: async (
+      tankId: string,
+      payload: {
+        idempotencyKey: string
+        businessDate?: string
+        shiftType?: 'MORNING' | 'EVENING' | 'GENERAL'
+        temperatureCelsius?: number | null
+        notes?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/milk-inventory/tanks/${encodeURIComponent(tankId)}/receive`,
+        { method: 'POST', body: JSON.stringify(payload) }
+      )
+      return res.data
+    },
+    transferBetweenTanks: async (payload: {
+      idempotencyKey: string
+      sourceTankId: string
+      destinationTankId: string
+      sourceBatchId?: string | null
+      quantity: number
+      reason?: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/milk-inventory/transfers', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    recordWastageOrQuality: async (payload: {
+      idempotencyKey: string
+      tankId: string
+      batchId?: string | null
+      actionType: 'WASTAGE_LOSS' | 'QUALITY_HOLD' | 'QUALITY_RELEASE' | 'QUALITY_REJECT'
+      quantity: number
+      reason: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/milk-inventory/wastage-quality', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    verifyPhysicalStock: async (payload: {
+      idempotencyKey: string
+      tankId: string
+      physicalObservedQuantity: number
+      reason: string
+    }) => {
+      const res = await apiRequest<{ success: boolean; data: any }>('/milk-inventory/verify', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      return res.data
+    },
+    reverseMovement: async (movementId: string, reason: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/milk-inventory/movements/${encodeURIComponent(movementId)}/reverse`,
+        { method: 'POST', body: JSON.stringify({ reason }) }
+      )
+      return res.data
+    },
+    listBatches: async (tankId?: string) => {
+      const qs = tankId ? `?tankId=${encodeURIComponent(tankId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: import('@/types').MilkBatchInventoryItem[] }>(
+        `/milk-inventory/batches${qs}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    listMovements: async (tankId?: string) => {
+      const qs = tankId ? `?tankId=${encodeURIComponent(tankId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: import('@/types').MilkMovementInventoryItem[] }>(
+        `/milk-inventory/movements${qs}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
+    getReconciliation: async (centerId?: string) => {
+      const qs = centerId ? `?centerId=${encodeURIComponent(centerId)}` : ''
+      const res = await apiRequest<{ success: boolean; data: { tanks: any[]; allReconciled: boolean } }>(
+        `/milk-inventory/reconciliation${qs}`
       )
       return res.data
     },

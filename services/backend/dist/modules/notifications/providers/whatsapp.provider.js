@@ -2,7 +2,7 @@ import { NotificationChannel } from '@dfarm/shared-types';
 import { config } from '../../../config/env.js';
 import { normalizeE164Phone, maskPhoneNumber } from '../../../shared/utils/phone.js';
 import { logger } from '../../../shared/logger/index.js';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 export class WhatsAppBusinessProvider {
     channel = NotificationChannel.WHATSAPP;
     name = 'META_WHATSAPP_CLOUD';
@@ -158,13 +158,13 @@ export class WhatsAppBusinessProvider {
     }
     async recordMessage(msg) {
         try {
-            await query(`INSERT INTO whatsapp_messages (
-           organization_id, customer_id, notification_record_id,
-           wamid, phone_number, template_name, message_type,
-           status, payload, error_code, error_message, sent_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'TEMPLATE', $7, $8, $9, $10, NOW())
-         ON CONFLICT (wamid) DO NOTHING;`, [
-                msg.organizationId,
+            await withStrictOrgIdTransaction(msg.organizationId, async (client, orgId) => client.query(`INSERT INTO whatsapp_messages (
+             organization_id, customer_id, notification_record_id,
+             wamid, phone_number, template_name, message_type,
+             status, payload, error_code, error_message, sent_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, 'TEMPLATE', $7, $8, $9, $10, NOW())
+           ON CONFLICT (wamid) DO NOTHING;`, [
+                orgId,
                 msg.customerId,
                 msg.notificationRecordId || null,
                 msg.wamid || null,
@@ -174,7 +174,7 @@ export class WhatsAppBusinessProvider {
                 JSON.stringify(msg.payload || {}),
                 msg.errorCode || null,
                 msg.errorMessage || null,
-            ]);
+            ]));
         }
         catch (err) {
             logger.error({ error: err.message }, 'Failed to record whatsapp_message row');

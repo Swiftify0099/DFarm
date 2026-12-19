@@ -6,6 +6,7 @@ import {
   UserRole,
 } from '@dfarm/shared-types';
 import {
+  BadRequestError,
   NotFoundError,
   ForbiddenError,
   ConflictError,
@@ -161,6 +162,7 @@ export class EmployeeService {
         // Enforce admin permission for user creation
         if (
           auth.role !== UserRole.SUPER_ADMIN &&
+          auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
           auth.role !== UserRole.DAIRY_OWNER &&
           auth.role !== UserRole.DAIRY_ADMIN
         ) {
@@ -221,143 +223,179 @@ export class EmployeeService {
     },
     auth: AuthContext
   ): Promise<{ employees: Employee[]; total: number }> {
-    const params: unknown[] = [auth.organizationId];
-    let query = `
-      SELECT e.*, u.role as user_role,
-        COALESCE(
-          json_agg(DISTINCT eca.center_id) FILTER (WHERE eca.center_id IS NOT NULL),
-          '[]'::json
-        ) AS assigned_center_ids
-      FROM employees e
-      LEFT JOIN users u ON e.user_id = u.id
-      LEFT JOIN employee_center_assignments eca ON e.id = eca.employee_id
-      WHERE e.organization_id = $1
-    `;
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      const params: unknown[] = [organizationId];
+      let whereSql = ` WHERE e.organization_id = $1`;
 
-    // Center restriction for center-scoped actors
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.role !== UserRole.DAIRY_OWNER && auth.role !== UserRole.DAIRY_ADMIN) {
-      params.push(auth.centerIds);
-      query += ` AND (e.primary_center_id = ANY($${params.length}) OR eca.center_id = ANY($${params.length}))`;
-    } else if (filters.centerId) {
-      params.push(filters.centerId);
-      query += ` AND (e.primary_center_id = $${params.length} OR eca.center_id = $${params.length})`;
-    }
+      // Center restriction for center-scoped actors
+      if (
+        auth.role !== UserRole.SUPER_ADMIN &&
+        auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+        auth.role !== UserRole.DAIRY_OWNER &&
+        auth.role !== UserRole.DAIRY_ADMIN
+      ) {
+        params.push(auth.centerIds);
+        whereSql += ` AND (e.primary_center_id = ANY($${params.length}) OR EXISTS (
+          SELECT 1 FROM employee_center_assignments eca
+          WHERE eca.employee_id = e.id AND eca.center_id = ANY($${params.length})
+        ))`;
+      } else if (filters.centerId) {
+        params.push(filters.centerId);
+        whereSql += ` AND (e.primary_center_id = $${params.length} OR EXISTS (
+          SELECT 1 FROM employee_center_assignments eca
+          WHERE eca.employee_id = e.id AND eca.center_id = $${params.length}
+        ))`;
+      }
 
-    if (filters.department) {
-      params.push(filters.department);
-      query += ` AND e.department = $${params.length}`;
-    }
+      if (filters.department) {
+        params.push(filters.department);
+        whereSql += ` AND e.department = $${params.length}`;
+      }
 
-    if (filters.status) {
-      params.push(filters.status);
-      query += ` AND e.employment_status = $${params.length}`;
-    }
+      if (filters.status) {
+        params.push(filters.status);
+        whereSql += ` AND e.employment_status = $${params.length}`;
+      }
 
-    if (filters.search) {
-      params.push(`%${filters.search}%`);
-      query += ` AND (e.full_name ILIKE $${params.length} OR e.employee_code ILIKE $${params.length} OR e.mobile_number ILIKE $${params.length})`;
-    }
+      if (filters.search) {
+        params.push(`%${filters.search}%`);
+        whereSql += ` AND (e.full_name ILIKE $${params.length} OR e.employee_code ILIKE $${params.length} OR e.mobile_number ILIKE $${params.length})`;
+      }
 
-    query += ` GROUP BY e.id, u.role ORDER BY e.created_at DESC`;
+      const countRes = await client.query(
+        `SELECT COUNT(*)::int AS total FROM employees e${whereSql}`,
+        params
+      );
+      const total = countRes.rows[0]?.total || 0;
 
-    const countQuery = `SELECT COUNT(DISTINCT e.id)::int as total FROM (${query}) sub`;
-    const countRes = await queryEmployeeTenant(auth, countQuery, params);
-    const total = countRes.rows[0]?.total || 0;
+      const limit = Math.min(filters.limit || 50, 100);
+      const offset = filters.offset || 0;
+      const dataParams = [...params, limit, offset];
 
-    const limit = Math.min(filters.limit || 50, 100);
-    const offset = filters.offset || 0;
-    params.push(limit);
-    params.push(offset);
-    query += ` LIMIT $${params.length - 1} OFFSET $${params.length}`;
+      const res = await client.query(
+        `SELECT e.*, u.role AS user_role
+         FROM employees e
+         LEFT JOIN users u ON e.user_id = u.id
+         ${whereSql}
+         ORDER BY e.created_at DESC
+         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+        dataParams
+      );
 
-    const res = await queryEmployeeTenant(auth, query, params);
-    const employees = res.rows.map((row) => this.formatEmployee(row, row.assigned_center_ids));
+      const employeeIds = res.rows.map((r) => r.id);
+      const centersByEmployee = new Map<string, string[]>();
+      if (employeeIds.length > 0) {
+        const centerAssignRes = await client.query(
+          `SELECT eca.employee_id, eca.center_id
+           FROM employee_center_assignments eca
+           JOIN employees emp ON emp.id = eca.employee_id
+           WHERE emp.organization_id = $1 AND eca.employee_id = ANY($2)`,
+          [organizationId, employeeIds]
+        );
+        for (const row of centerAssignRes.rows) {
+          const list = centersByEmployee.get(row.employee_id) || [];
+          if (!list.includes(row.center_id)) {
+            list.push(row.center_id);
+          }
+          centersByEmployee.set(row.employee_id, list);
+        }
+      }
 
-    return { employees, total };
+      const employees = res.rows.map((row) =>
+        this.formatEmployee(row, centersByEmployee.get(row.id) || [])
+      );
+
+      return { employees, total };
+    });
   }
 
   /**
    * Get employee by ID
    */
   public static async getEmployeeById(id: string, auth: AuthContext): Promise<Employee> {
-    const res = await queryEmployeeTenant(
-      auth,
-      `SELECT e.*, u.role as user_role,
-        COALESCE(
-          json_agg(DISTINCT eca.center_id) FILTER (WHERE eca.center_id IS NOT NULL),
-          '[]'::json
-        ) AS assigned_center_ids
-       FROM employees e
-       LEFT JOIN users u ON e.user_id = u.id
-       LEFT JOIN employee_center_assignments eca ON e.id = eca.employee_id
-       WHERE e.id = $1 AND e.organization_id = $2
-       GROUP BY e.id, u.role`,
-      [id, auth.organizationId]
-    );
-
-    if (res.rows.length === 0) {
-      throw new NotFoundError(`Employee '${id}' not found`, 'EMPLOYEE_NOT_FOUND');
-    }
-
-    const row = res.rows[0];
-    const assignedCenters: string[] = row.assigned_center_ids || [];
-
-    // Center isolation check
-    if (auth.role !== UserRole.SUPER_ADMIN && auth.role !== UserRole.DAIRY_OWNER && auth.role !== UserRole.DAIRY_ADMIN) {
-      const hasAccess =
-        (row.primary_center_id && auth.centerIds.includes(row.primary_center_id)) ||
-        assignedCenters.some((c) => auth.centerIds.includes(c));
-
-      if (!hasAccess) {
-        throw new ForbiddenError('Actor does not have access to this employee center', 'CENTER_ACCESS_DENIED');
-      }
-    }
-
-    // Load active salary structure if actor is authorized
-    let salaryStructure;
-    if (
-      auth.role === UserRole.SUPER_ADMIN ||
-      auth.role === UserRole.DAIRY_OWNER ||
-      auth.role === UserRole.DAIRY_ADMIN ||
-      auth.role === UserRole.ACCOUNTANT ||
-      row.user_id === auth.userId
-    ) {
-      const salRes = await queryEmployeeTenant(
-        auth,
-        `SELECT * FROM employee_salary_structures WHERE employee_id = $1 AND organization_id = $2 AND is_active = TRUE LIMIT 1`,
-        [id, auth.organizationId]
+    return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      const res = await client.query(
+        `SELECT e.*, u.role AS user_role
+         FROM employees e
+         LEFT JOIN users u ON e.user_id = u.id
+         WHERE e.id = $1 AND e.organization_id = $2
+         LIMIT 1`,
+        [id, organizationId]
       );
-      if (salRes.rows.length > 0) {
-        const s = salRes.rows[0];
-        salaryStructure = {
-          id: s.id,
-          organizationId: s.organization_id,
-          employeeId: s.employee_id,
-          calculationBasis: s.calculation_basis,
-          baseSalary: parseFloat(s.base_salary),
-          hra: parseFloat(s.hra),
-          travelAllowance: parseFloat(s.travel_allowance),
-          specialAllowance: parseFloat(s.special_allowance),
-          medicalAllowance: parseFloat(s.medical_allowance),
-          grossSalary: parseFloat(s.gross_salary),
-          providentFundEmployee: parseFloat(s.provident_fund_employee),
-          professionalTax: parseFloat(s.professional_tax),
-          tdsTax: parseFloat(s.tds_tax),
-          otherDeductions: parseFloat(s.other_deductions),
-          overtimeHourlyRate: parseFloat(s.overtime_hourly_rate),
-          effectiveFrom: s.effective_from,
-          effectiveTo: s.effective_to,
-          isActive: s.is_active,
-          createdBy: s.created_by,
-          createdAt: s.created_at.toISOString(),
-          updatedAt: s.updated_at.toISOString(),
-        };
-      }
-    }
 
-    const employee = this.formatEmployee(row, assignedCenters);
-    employee.salaryStructure = salaryStructure;
-    return employee;
+      if (res.rows.length === 0) {
+        throw new NotFoundError(`Employee '${id}' not found`, 'EMPLOYEE_NOT_FOUND');
+      }
+
+      const row = res.rows[0];
+      const assignRes = await client.query(
+        `SELECT center_id FROM employee_center_assignments WHERE employee_id = $1`,
+        [id]
+      );
+      const assignedCenters: string[] = assignRes.rows.map((r) => r.center_id);
+
+      // Center isolation check
+      if (
+        auth.role !== UserRole.SUPER_ADMIN &&
+        auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+        auth.role !== UserRole.DAIRY_OWNER &&
+        auth.role !== UserRole.DAIRY_ADMIN
+      ) {
+        const hasAccess =
+          (row.primary_center_id && auth.centerIds.includes(row.primary_center_id)) ||
+          assignedCenters.some((c) => auth.centerIds.includes(c));
+
+        if (!hasAccess) {
+          throw new ForbiddenError('Actor does not have access to this employee center', 'CENTER_ACCESS_DENIED');
+        }
+      }
+
+      // Load active salary structure if actor is authorized
+      let salaryStructure;
+      if (
+        auth.role === UserRole.SUPER_ADMIN ||
+        auth.role === UserRole.PRIMARY_DAIRY_ADMIN ||
+        auth.role === UserRole.DAIRY_OWNER ||
+        auth.role === UserRole.DAIRY_ADMIN ||
+        auth.role === UserRole.ACCOUNTANT ||
+        row.user_id === auth.userId
+      ) {
+        const salRes = await client.query(
+          `SELECT * FROM employee_salary_structures WHERE employee_id = $1 AND organization_id = $2 AND is_active = TRUE LIMIT 1`,
+          [id, organizationId]
+        );
+        if (salRes.rows.length > 0) {
+          const s = salRes.rows[0];
+          salaryStructure = {
+            id: s.id,
+            organizationId: s.organization_id,
+            employeeId: s.employee_id,
+            calculationBasis: s.calculation_basis,
+            baseSalary: parseFloat(s.base_salary),
+            hra: parseFloat(s.hra),
+            travelAllowance: parseFloat(s.travel_allowance),
+            specialAllowance: parseFloat(s.special_allowance),
+            medicalAllowance: parseFloat(s.medical_allowance),
+            grossSalary: parseFloat(s.gross_salary),
+            providentFundEmployee: parseFloat(s.provident_fund_employee),
+            professionalTax: parseFloat(s.professional_tax),
+            tdsTax: parseFloat(s.tds_tax),
+            otherDeductions: parseFloat(s.other_deductions),
+            overtimeHourlyRate: parseFloat(s.overtime_hourly_rate),
+            effectiveFrom: s.effective_from,
+            effectiveTo: s.effective_to,
+            isActive: s.is_active,
+            createdBy: s.created_by,
+            createdAt: s.created_at.toISOString(),
+            updatedAt: s.updated_at.toISOString(),
+          };
+        }
+      }
+
+      const employee = this.formatEmployee(row, assignedCenters);
+      employee.salaryStructure = salaryStructure;
+      return employee;
+    });
   }
 
   /**
@@ -580,6 +618,7 @@ export class EmployeeService {
     // 1. Check actor authorization
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN
     ) {
@@ -709,6 +748,54 @@ export class EmployeeService {
         );
       }
     });
+  }
+
+  /**
+   * Safe employee archival (preserves historical payroll & attendance references).
+   */
+  public static async archiveEmployee(
+    id: string,
+    reason: string | undefined,
+    auth: AuthContext
+  ): Promise<Employee> {
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN &&
+      auth.role !== UserRole.CENTER_MANAGER
+    ) {
+      throw new ForbiddenError('Insufficient privileges to archive employee records', 'INSUFFICIENT_PRIVILEGES');
+    }
+
+    const existing = await this.getEmployeeById(id, auth);
+
+    await withEmployeeTenantTransaction(auth, async (client, organizationId) => {
+      await client.query(
+        `UPDATE employees
+         SET employment_status = 'INACTIVE',
+             termination_date = COALESCE(termination_date, CURRENT_DATE),
+             updated_by = $2,
+             updated_at = NOW()
+         WHERE id = $1 AND organization_id = $3`,
+        [id, auth.userId, organizationId]
+      );
+
+      await client.query(
+        `INSERT INTO payroll_audit_logs (
+          organization_id, entity_type, entity_id, action, actor_id, previous_state, new_state, metadata
+        ) VALUES ($1, 'EMPLOYEE', $2, 'ARCHIVED', $3, $4, 'INACTIVE', $5)`,
+        [
+          organizationId,
+          id,
+          auth.userId,
+          existing.employmentStatus,
+          JSON.stringify({ reason: reason?.trim() || 'Archived via HR directory' }),
+        ]
+      );
+    });
+
+    return this.getEmployeeById(id, auth);
   }
 
   private static formatEmployee(row: any, assignedCenters: string[] = []): Employee {

@@ -87,5 +87,28 @@ export class PayrollController {
             next(err);
         }
     }
+    static async listPayrollAudits(req, res, next) {
+        try {
+            const runId = req.params['id'];
+            const audits = await PayrollService.listPayrollAuditLogs(runId, req.auth);
+            ApiResponse.success(res, audits);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    static async listSalaryPayments(req, res, next) {
+        try {
+            const filters = {
+                payrollRunId: req.query['payrollRunId'],
+                employeeId: req.query['employeeId'],
+            };
+            const payments = await PayrollService.listSalaryPayments(filters, req.auth);
+            ApiResponse.success(res, payments);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
 }
 //# sourceMappingURL=payroll.controller.js.map

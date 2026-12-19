@@ -1,5 +1,5 @@
 import { NotificationChannel } from '@dfarm/shared-types';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 import { logger } from '../../../shared/logger/index.js';
 export class InAppNotificationProvider {
     channel = NotificationChannel.IN_APP;
@@ -9,12 +9,12 @@ export class InAppNotificationProvider {
         try {
             // Map event_type to valid check constraint type in customer_notifications if applicable
             const notifType = this.mapToCustomerNotificationType(record.eventType);
-            const res = await query(`INSERT INTO customer_notifications (
-           organization_id, customer_id, title, message,
-           notification_type, metadata, is_read, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, FALSE, NOW(), NOW())
-         RETURNING id;`, [
-                record.organizationId,
+            const res = await withStrictOrgIdTransaction(record.organizationId, async (client, orgId) => client.query(`INSERT INTO customer_notifications (
+             organization_id, customer_id, title, message,
+             notification_type, metadata, is_read, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, FALSE, NOW(), NOW())
+           RETURNING id;`, [
+                orgId,
                 record.customerId,
                 rendered.title,
                 rendered.body,
@@ -25,7 +25,7 @@ export class InAppNotificationProvider {
                     notificationRecordId: record.id,
                     ...variables,
                 }),
-            ]);
+            ]));
             const inboxId = res.rows[0]?.id;
             return {
                 success: true,
