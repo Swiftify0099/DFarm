@@ -152,7 +152,7 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
           <Pressable
             onPress={onPressProfile}
             accessibilityRole="button"
-            accessibilityLabel={t('tabMore')}
+            accessibilityLabel={t('tabProfile')}
             style={({ pressed }) => [styles.avatarPill, pressed && styles.pressed]}
           >
             <View style={styles.avatarCircle}>

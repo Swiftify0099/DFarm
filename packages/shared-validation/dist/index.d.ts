@@ -1947,7 +1947,14 @@ export declare function validateRateMatrix(cells: Array<{
     snfPercentage?: number | null;
     degreePercentage?: number | null;
     ratePerUnit: number;
-}>, category: MilkCategory, axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'): {
+}>, category: MilkCategory, axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE', boundsOverride?: {
+    fatMin?: number | null;
+    fatMax?: number | null;
+    snfMin?: number | null;
+    snfMax?: number | null;
+    degreeMin?: number | null;
+    degreeMax?: number | null;
+} | null): {
     isValid: boolean;
     totalCells: number;
     duplicateCells: Array<{
@@ -2009,6 +2016,8 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     fatMax?: number | null | undefined;
     snfMin?: number | null | undefined;
     snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
     fatEnabled?: boolean | undefined;
     fatRequired?: boolean | undefined;
     fatUsedForRate?: boolean | undefined;
@@ -2024,8 +2033,6 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     morningShiftEndHour?: number | undefined;
     eveningShiftStartHour?: number | undefined;
     eveningShiftEndHour?: number | undefined;
-    degreeMin?: number | null | undefined;
-    degreeMax?: number | null | undefined;
 }>;
 export declare const PayrollRunStatusSchema: z.ZodNativeEnum<typeof PayrollRunStatus>;
 export declare const PayslipPaymentStatusSchema: z.ZodNativeEnum<typeof PayslipPaymentStatus>;

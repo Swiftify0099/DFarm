@@ -2,11 +2,10 @@ import React from 'react';
 import { Tabs, Redirect } from 'expo-router';
 import { View, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from '../../design-system/theme';
-import { NavHomeIcon } from '../../assets/vectors/NavAssets';
+import { NavHomeIcon, NavProfileIcon } from '../../assets/vectors/NavAssets';
 import {
   AnalyticsBarIcon,
   BellIcon,
-  MoreDotsIcon,
   QrScanIcon,
 } from '../../assets/vectors/DashboardIcons';
 import { useAuth } from '../../features/auth/useAuth';
@@ -103,10 +102,10 @@ export default function StaffTabsLayout() {
       <Tabs.Screen
         name="more"
         options={{
-          title: t('tabMore'),
+          title: t('tabProfile'),
           tabBarIcon: ({ color, focused }) => (
             <View style={[styles.iconSlot, focused && styles.iconSlotFocused]}>
-              <MoreDotsIcon size={21} color={color ? String(color) : DFARM_COLORS.muted} />
+              <NavProfileIcon size={21} color={color ? String(color) : DFARM_COLORS.muted} />
             </View>
           ),
         }}

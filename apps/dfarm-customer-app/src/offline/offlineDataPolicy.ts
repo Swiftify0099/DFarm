@@ -300,6 +300,79 @@ export function getOfflineEntityPolicy(entityType: string): OfflineEntityPolicyR
   return OFFLINE_ENTITY_POLICY_MATRIX[norm] ?? null;
 }
 
+export interface EffectiveOfflineEntityDecision {
+  entityType: string;
+  tier: OfflineEntityPolicyTier | 'UNLISTED';
+  canReadCache: boolean;
+  canWriteProvisional: boolean;
+  reason: string;
+}
+
+/**
+ * Single unambiguous effective policy resolver combining storage encryption state,
+ * strict non-sensitive allowlist lock, and the 5-tier offline entity policy matrix.
+ */
+export function resolveEffectiveOfflineEntityPolicy(
+  entityType: string,
+  storage: {
+    isEncryptedAtRest: boolean;
+    strictNonSensitiveAllowlistEnforced?: boolean;
+  }
+): EffectiveOfflineEntityDecision {
+  const norm = String(entityType || '').trim().toUpperCase();
+  const rule = getOfflineEntityPolicy(norm);
+  if (!rule) {
+    return {
+      entityType: norm,
+      tier: 'UNLISTED',
+      canReadCache: false,
+      canWriteProvisional: false,
+      reason: `Entity "${norm}" has no approved offline policy.`,
+    };
+  }
+  if (rule.tier === 'PROHIBITED_LOCAL_PERSISTENCE') {
+    return {
+      entityType: norm,
+      tier: rule.tier,
+      canReadCache: false,
+      canWriteProvisional: false,
+      reason: rule.prohibitedReason || `${norm} is prohibited locally.`,
+    };
+  }
+  if (rule.tier === 'ONLINE_ONLY') {
+    return {
+      entityType: norm,
+      tier: rule.tier,
+      canReadCache: false,
+      canWriteProvisional: false,
+      reason: rule.prohibitedReason || `${norm} is strictly online-only.`,
+    };
+  }
+  const strictLock = storage.strictNonSensitiveAllowlistEnforced ?? !storage.isEncryptedAtRest;
+  const requiresEncryption = rule.requiresEncryptionAtRest || rule.tier !== 'SAFE_ENCRYPTED_STORAGE';
+  if (requiresEncryption && (!storage.isEncryptedAtRest || strictLock)) {
+    return {
+      entityType: norm,
+      tier: rule.tier,
+      canReadCache: false,
+      canWriteProvisional: false,
+      reason: !storage.isEncryptedAtRest
+        ? `Requires verified encrypted-at-rest storage (SQLCipher or AES-GCM).`
+        : `Blocked while strict non-sensitive allowlist lock is enabled.`,
+    };
+  }
+  return {
+    entityType: norm,
+    tier: rule.tier,
+    canReadCache: rule.allowLocalReadCache,
+    canWriteProvisional: rule.allowOfflineWrite,
+    reason:
+      rule.tier === 'PROVISIONAL_OFFLINE_WRITE'
+        ? 'Permitted as encrypted, scoped, idempotent PROVISIONAL_OFFLINE record pending server validation.'
+        : 'Permitted under encrypted-at-rest storage policy.',
+  };
+}
+
 export function assertOfflineEntityPolicy(params: {
   entityType: string;
   operation: 'READ_CACHE' | 'WRITE_PROVISIONAL';

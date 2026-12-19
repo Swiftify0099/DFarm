@@ -3,7 +3,7 @@ import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/rea
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import type { MilkRateChart, RateAxesMode } from '@/types'
-import { derivePricingAxesMode } from '@dfarm/shared-types'
+import { derivePricingAxesMode, getRateMatrixAxisBounds, type MeasurementBoundsOverride } from '@dfarm/shared-types'
 import {
   ClayCard,
   ClayButton,
@@ -75,20 +75,29 @@ function makeCellKey(fat: number, snf: number | null, degree: number | null): st
   return `${fat.toFixed(2)}|${snf === null ? 'NONE' : snf.toFixed(2)}|${degree === null ? 'NONE' : degree.toFixed(2)}`
 }
 
-function getMatrixAxisBounds(category: 'COW' | 'BUFFALO') {
+function getMatrixAxisBounds(category: 'COW' | 'BUFFALO', override?: MeasurementBoundsOverride | null) {
+  return getRateMatrixAxisBounds(category, override)
+}
+
+function extractBoundsOverride(mc: any): MeasurementBoundsOverride | null {
+  if (!mc || typeof mc !== 'object') return null
   return {
-    fat: category === 'COW' ? { min: 2.0, max: 8.5 } : { min: 4.0, max: 15.0 },
-    snf: category === 'COW' ? { min: 7.0, max: 11.0 } : { min: 7.5, max: 12.5 },
-    degree: { min: 15.0, max: 45.0 },
+    fatMin: mc.fatMin != null ? Number(mc.fatMin) : null,
+    fatMax: mc.fatMax != null ? Number(mc.fatMax) : null,
+    snfMin: mc.snfMin != null ? Number(mc.snfMin) : null,
+    snfMax: mc.snfMax != null ? Number(mc.snfMax) : null,
+    degreeMin: mc.degreeMin != null ? Number(mc.degreeMin) : null,
+    degreeMax: mc.degreeMax != null ? Number(mc.degreeMax) : null,
   }
 }
 
 function revalidateOcrRows(
   rows: EditableOcrCell[],
   milkCategory: 'COW' | 'BUFFALO',
-  axesMode: RateAxesMode
+  axesMode: RateAxesMode,
+  boundsOverride?: MeasurementBoundsOverride | null
 ): EditableOcrCell[] {
-  const bounds = getMatrixAxisBounds(milkCategory)
+  const bounds = getMatrixAxisBounds(milkCategory, boundsOverride)
   const coordCounts = new Map<string, number>()
 
   for (const row of rows) {
@@ -846,7 +855,8 @@ export const RateChartManagement: React.FC = () => {
         ratePerUnit: number
       }> = []
       const targetMode = ocrMeta?.axesMode || effectiveOcrAxesMode
-      const validatedRows = revalidateOcrRows(ocrCells, ocrMilkCategory, targetMode)
+      const ocrBoundsOverride = extractBoundsOverride(effectiveOcrMc)
+      const validatedRows = revalidateOcrRows(ocrCells, ocrMilkCategory, targetMode, ocrBoundsOverride)
       const blockingRow = validatedRows.find((r) => r.status === 'INVALID' || r.status === 'MISSING' || r.reasons.some((msg) => msg.includes('Duplicate')))
       if (blockingRow) {
         setOcrCells(validatedRows)
@@ -1213,16 +1223,21 @@ export const RateChartManagement: React.FC = () => {
         summary: d.summary,
       })
       setOcrCells(
-        d.cells.map((c) => ({
-          id: c.id,
-          fatPercentage: c.fatPercentage !== null ? String(c.fatPercentage) : '',
-          snfPercentage: c.snfPercentage !== null ? String(c.snfPercentage) : '',
-          degreePercentage: c.degreePercentage !== null ? String(c.degreePercentage) : '',
-          ratePerUnit: c.ratePerUnit !== null ? String(c.ratePerUnit) : '',
-          confidence: c.confidence,
-          status: c.status,
-          reasons: c.reasons || [],
-        }))
+        revalidateOcrRows(
+          d.cells.map((c) => ({
+            id: c.id,
+            fatPercentage: c.fatPercentage !== null ? String(c.fatPercentage) : '',
+            snfPercentage: c.snfPercentage !== null ? String(c.snfPercentage) : '',
+            degreePercentage: c.degreePercentage !== null ? String(c.degreePercentage) : '',
+            ratePerUnit: c.ratePerUnit !== null ? String(c.ratePerUnit) : '',
+            confidence: c.confidence,
+            status: c.status,
+            reasons: c.reasons || [],
+          })),
+          ocrMilkCategory,
+          d.axesMode,
+          extractBoundsOverride(effectiveOcrMc)
+        )
       )
     } catch (err: any) {
       const isInsufficientCredits = err?.code === 'VISION_OCR_INSUFFICIENT_CREDITS'
@@ -2015,7 +2030,20 @@ export const RateChartManagement: React.FC = () => {
               <ClaySelect
                 label="Milk Category"
                 value={ocrMilkCategory}
-                onChange={(e) => setOcrMilkCategory(e.target.value as 'COW' | 'BUFFALO')}
+                onChange={(e) => {
+                  const nextCat = e.target.value as 'COW' | 'BUFFALO'
+                  setOcrMilkCategory(nextCat)
+                  if (ocrCells.length > 0) {
+                    setOcrCells((prev) =>
+                      revalidateOcrRows(
+                        prev,
+                        nextCat,
+                        ocrMeta?.axesMode || effectiveOcrAxesMode,
+                        extractBoundsOverride(effectiveOcrMc)
+                      )
+                    )
+                  }
+                }}
                 options={[
                   { value: 'COW', label: 'Cow Milk' },
                   { value: 'BUFFALO', label: 'Buffalo Milk' },
@@ -2113,18 +2141,56 @@ export const RateChartManagement: React.FC = () => {
               </div>
             )}
 
-            {ocrMeta && (
+            {ocrMeta && (() => {
+              const ocrBounds = getMatrixAxisBounds(ocrMilkCategory, extractBoundsOverride(effectiveOcrMc))
+              const liveValid = ocrCells.filter((c) => c.status === 'VALID').length
+              const liveUncertain = ocrCells.filter((c) => c.status === 'UNCERTAIN').length
+              const liveBad = ocrCells.filter((c) => c.status === 'MISSING' || c.status === 'INVALID').length
+              const hasHighCowFat = ocrMilkCategory === 'COW' && ocrCells.some((c) => Number(c.fatPercentage) > 8.5)
+              return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#FFF5EE] border border-[#FFE9DC] text-xs">
-                  <span>
-                    Provider: <strong>{ocrMeta.provider}</strong> ({ocrMeta.modelId}) • Axes: <strong>{ocrMeta.axesMode}</strong>
-                  </span>
+                  <div className="space-y-0.5">
+                    <span>
+                      Provider: <strong>{ocrMeta.provider}</strong> ({ocrMeta.modelId}) • Axes: <strong>{ocrMeta.axesMode}</strong>
+                    </span>
+                    <p className="text-[11px] text-[#817A75]">
+                      Axes mode comes from your active <strong>Collection Measurement &amp; Rate Matching</strong> config (Degree = CLR Lactometer Degrees). Valid Fat range: {ocrBounds.fat.min}–{ocrBounds.fat.max}%
+                      {ocrMeta.axesMode !== 'FAT_ONLY' ? ` • SNF: ${ocrBounds.snf.min}–${ocrBounds.snf.max}%` : ''}
+                      {ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? ` • Degree: ${ocrBounds.degree.min}–${ocrBounds.degree.max} CLR` : ''}.
+                    </p>
+                  </div>
                   <div className="flex gap-2">
-                    <ClayBadge variant="approved">Valid: {ocrMeta.summary.validCount}</ClayBadge>
-                    <ClayBadge variant="warning">Uncertain: {ocrMeta.summary.uncertainCount}</ClayBadge>
-                    <ClayBadge variant="rejected">Missing/Invalid: {ocrMeta.summary.missingCount + ocrMeta.summary.invalidCount}</ClayBadge>
+                    <ClayBadge variant="approved">Valid: {liveValid}</ClayBadge>
+                    <ClayBadge variant="warning">Uncertain: {liveUncertain}</ClayBadge>
+                    <ClayBadge variant="rejected">Missing/Invalid: {liveBad}</ClayBadge>
                   </div>
                 </div>
+
+                {hasHighCowFat && (
+                  <ClayAlert
+                    type="info"
+                    title="High Fat % Detected for Cow Category"
+                    message={
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span>Some extracted rows exceed 8.5% Fat. If this rate card is for Buffalo milk, switch Milk Category before saving Draft.</span>
+                        <ClayButton
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setOcrMilkCategory('BUFFALO')
+                            setOcrCells((prev) =>
+                              revalidateOcrRows(prev, 'BUFFALO', ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
+                            )
+                          }}
+                        >
+                          Switch to Buffalo
+                        </ClayButton>
+                      </div>
+                    }
+                  />
+                )}
 
                 {ocrMeta.warnings.length > 0 && (
                   <ClayAlert
@@ -2151,6 +2217,7 @@ export const RateChartManagement: React.FC = () => {
                         {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && <th className="p-2 border border-[#F1E7E0]">Degree (CLR)</th>}
                         <th className="p-2 border border-[#F1E7E0]">Rate ₹/L</th>
                         <th className="p-2 border border-[#F1E7E0]">Notes / Issues</th>
+                        <th className="p-2 border border-[#F1E7E0]">Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2179,7 +2246,8 @@ export const RateChartManagement: React.FC = () => {
                                     revalidateOcrRows(
                                       prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value } : row)),
                                       ocrMilkCategory,
-                                      ocrMeta.axesMode
+                                      ocrMeta.axesMode,
+                                      extractBoundsOverride(effectiveOcrMc)
                                     )
                                   )
                                 }
@@ -2197,7 +2265,8 @@ export const RateChartManagement: React.FC = () => {
                                       revalidateOcrRows(
                                         prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value } : row)),
                                         ocrMilkCategory,
-                                        ocrMeta.axesMode
+                                        ocrMeta.axesMode,
+                                        extractBoundsOverride(effectiveOcrMc)
                                       )
                                     )
                                   }
@@ -2216,7 +2285,8 @@ export const RateChartManagement: React.FC = () => {
                                       revalidateOcrRows(
                                         prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value } : row)),
                                         ocrMilkCategory,
-                                        ocrMeta.axesMode
+                                        ocrMeta.axesMode,
+                                        extractBoundsOverride(effectiveOcrMc)
                                       )
                                     )
                                   }
@@ -2234,7 +2304,8 @@ export const RateChartManagement: React.FC = () => {
                                     revalidateOcrRows(
                                       prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value } : row)),
                                       ocrMilkCategory,
-                                      ocrMeta.axesMode
+                                      ocrMeta.axesMode,
+                                      extractBoundsOverride(effectiveOcrMc)
                                     )
                                   )
                                 }
@@ -2249,6 +2320,25 @@ export const RateChartManagement: React.FC = () => {
                               ) : (
                                 <span>Verified</span>
                               )}
+                            </td>
+                            <td className="p-1.5 border border-[#F1E7E0] text-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOcrCells((prev) =>
+                                    revalidateOcrRows(
+                                      prev.filter((_, i) => i !== idx),
+                                      ocrMilkCategory,
+                                      ocrMeta.axesMode,
+                                      extractBoundsOverride(effectiveOcrMc)
+                                    )
+                                  )
+                                }
+                                className="text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded hover:bg-rose-50"
+                                title="Remove row"
+                              >
+                                Remove
+                              </button>
                             </td>
                           </tr>
                         )
@@ -2271,7 +2361,8 @@ export const RateChartManagement: React.FC = () => {
                   </ClayButton>
                 </div>
               </div>
-            )}
+              )
+            })()}
           </div>
         </ClayCard>
       )}

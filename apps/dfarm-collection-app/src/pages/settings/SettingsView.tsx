@@ -63,11 +63,12 @@ export const SettingsView: React.FC = () => {
       perms.some((p) =>
         ['dairy:manage_config', 'collections:intake', 'devices:read', 'sessions:manage'].includes(p)
       ))
-  const canConfigureRates =
-    ['PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'SUPER_ADMIN'].includes(roleUpper) ||
-    perms.includes('PUBLISH_RATE_CHART') ||
-    perms.includes('CREATE_RATE_CHART') ||
-    perms.includes('rate_charts:manage')
+  const isAdminRole = ['PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'SUPER_ADMIN'].includes(roleUpper)
+  const canCreateRate = isAdminRole || perms.includes('CREATE_RATE_CHART') || perms.includes('rate_charts:manage')
+  const canSubmitRate = isAdminRole || perms.includes('SUBMIT_RATE_CHART') || perms.includes('rate_charts:manage')
+  const canApproveRate = isAdminRole || perms.includes('APPROVE_RATE_CHART') || perms.includes('rate_charts:manage')
+  const canPublishRate = isAdminRole || perms.includes('PUBLISH_RATE_CHART') || perms.includes('rate_charts:manage')
+  const canConfigureRates = canCreateRate
 
   const [showQuickRateForm, setShowQuickRateForm] = useState(false)
   const [cfgCategory, setCfgCategory] = useState<MilkCategory>('COW')
@@ -99,7 +100,7 @@ export const SettingsView: React.FC = () => {
     try {
       const isFatOnly = effectiveAxesMode === 'FAT_ONLY'
       const isDegree = effectiveAxesMode === 'FAT_SNF_DEGREE'
-      await ratesApi.configureAndPublishChart({
+      const payload = {
         title: `${cfgCategory === 'COW' ? 'Cow' : 'Buffalo'} ${effectiveAxesMode} Collection Rate`,
         milkCategory: cfgCategory,
         axesMode: effectiveAxesMode,
@@ -121,13 +122,24 @@ export const SettingsView: React.FC = () => {
         snfFactor: isFatOnly ? 0 : Number(cfgSnfFactor),
         ...(isDegree ? { degreeFactor: Number(cfgDegreeFactor) } : {}),
         effectiveDate: serverTimeContext?.businessDate,
-        changeNotes: `Configured and published (${effectiveAxesMode}) from Collection Terminal Settings`,
-      })
+        changeNotes: `Configured (${effectiveAxesMode}) from Collection Terminal Settings`,
+      }
+      const res =
+        canSubmitRate && canApproveRate && canPublishRate
+          ? await ratesApi.configureAndPublishChart(payload)
+          : await ratesApi.configureAndPublishChart(payload, {
+              canSubmit: canSubmitRate,
+              canApprove: canApproveRate,
+              canPublish: canPublishRate,
+            })
       await refreshRateCharts()
       setShowQuickRateForm(false)
       setCfgNotice({
         type: 'success',
-        text: `${cfgCategory} (${effectiveAxesMode}) milk rate chart published and synced to kiosk!`,
+        text:
+          res?.status === 'PUBLISHED' || (res as any)?.success === true
+            ? `${cfgCategory} (${effectiveAxesMode}) milk rate chart published and synced to kiosk!`
+            : res?.message || 'Rate chart draft submitted for approval.',
       })
     } catch (err: any) {
       setCfgNotice({

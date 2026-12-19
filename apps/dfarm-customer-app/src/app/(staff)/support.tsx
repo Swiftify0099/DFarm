@@ -22,7 +22,6 @@ import {
 import { resolveStaffDataScope } from '../../features/auth/unified/dataScope';
 import { canAccessRouteGroup } from '../../features/auth/unified/routeGuard';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
-import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 import {
   customerOperationsService,
@@ -122,11 +121,6 @@ export default function StaffSupportInboxScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ConnectedStaffShellHeader
-        title={t('staffSupportTitle')}
-        subtitle={session?.centerName || session?.dairyName || t('modSupportTitle')}
-      />
-
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <ClayHeader
           title={t('staffSupportTitle')}

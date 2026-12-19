@@ -480,13 +480,20 @@ export class RateService {
         if (['PUBLISHED', 'SUPERSEDED', 'ARCHIVED'].includes(version.status)) {
             throw new AppError(`RATE_CHART_IMMUTABLE: Cannot modify cells in a ${version.status} rate chart version. Create a new version instead.`, 400, 'RATE_CHART_IMMUTABLE');
         }
+        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
         let axesMode = (version.axes_mode || chart.axesMode);
         if (!axesMode) {
-            const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
             axesMode = derivePricingAxesMode(measurementConfig);
         }
         // Validate cells using shared validation engine
-        const validation = validateRateMatrix(cells, chart.milkCategory, axesMode);
+        const validation = validateRateMatrix(cells, chart.milkCategory, axesMode, {
+            fatMin: measurementConfig.fatMin,
+            fatMax: measurementConfig.fatMax,
+            snfMin: measurementConfig.snfMin,
+            snfMax: measurementConfig.snfMax,
+            degreeMin: measurementConfig.degreeMin,
+            degreeMax: measurementConfig.degreeMax,
+        });
         if (!validation.isValid) {
             throw new AppError(`Matrix validation failed: ${validation.errors.join('; ')}`, 400, 'MATRIX_VALIDATION_FAILED');
         }

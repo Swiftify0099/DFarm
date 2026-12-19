@@ -613,13 +613,23 @@ export const RatePreviewCalculationSchema = z.object({
  * Validates a rate matrix for duplicates, decimal precision, valid step, and range integrity.
  * Supports FAT_ONLY, FAT_SNF, and FAT_SNF_DEGREE axes modes.
  */
-export function validateRateMatrix(cells, category, axesMode = 'FAT_SNF') {
+export function validateRateMatrix(cells, category, axesMode = 'FAT_SNF', boundsOverride) {
     const errors = [];
     const seen = new Set();
     const duplicateCells = [];
-    const fatBounds = category === MilkCategory.COW ? { min: 2.0, max: 8.5 } : { min: 4.0, max: 15.0 };
-    const snfBounds = category === MilkCategory.COW ? { min: 7.0, max: 11.0 } : { min: 7.5, max: 12.5 };
-    const degreeBounds = { min: 15.0, max: 45.0 };
+    const isPos = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+    const fatBounds = {
+        min: isPos(boundsOverride?.fatMin) ? boundsOverride.fatMin : (category === MilkCategory.COW ? 1.5 : 3.5),
+        max: isPos(boundsOverride?.fatMax) ? boundsOverride.fatMax : 15.0,
+    };
+    const snfBounds = {
+        min: isPos(boundsOverride?.snfMin) ? boundsOverride.snfMin : 5.0,
+        max: isPos(boundsOverride?.snfMax) ? boundsOverride.snfMax : 13.0,
+    };
+    const degreeBounds = {
+        min: isPos(boundsOverride?.degreeMin) ? boundsOverride.degreeMin : 15.0,
+        max: isPos(boundsOverride?.degreeMax) ? boundsOverride.degreeMax : 45.0,
+    };
     for (const cell of cells) {
         const roundedFat = Math.round(cell.fatPercentage * 10) / 10;
         const hasSnf = cell.snfPercentage !== null && cell.snfPercentage !== undefined;

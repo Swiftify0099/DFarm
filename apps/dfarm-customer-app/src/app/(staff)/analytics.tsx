@@ -29,7 +29,6 @@ import {
   OfflineSensitiveNoticeBanner,
   useBusinessOnlineStatus,
 } from '../../components/BusinessOperationFeedback';
-import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
 import {
   ModuleErrorCard,
@@ -56,6 +55,10 @@ import {
   downloadAuthenticatedReportFile,
   type ExportFileFormat,
 } from '../../services/report-export.service';
+import {
+  ReportsHubView,
+  normalizeReportPreviewPayload,
+} from '../../components/modules/ReportsHubView';
 
 const RESTRICTED_REPORT_TITLE_KEY: Record<
   'milk-sales' | 'farmer-outstanding' | 'staff-activity' | 'device-health',
@@ -167,19 +170,10 @@ export default function StaffAnalyticsScreen() {
         ? null
         : gates.dataScope.verifiedCenterId;
       const data = await dairyBusinessService.getScopedReport(reportId, centerArg);
-      const count = Array.isArray(data?.rows)
-        ? data.rows.length
-        : Array.isArray(data?.items)
-        ? data.items.length
-        : Array.isArray(data)
-        ? data.length
-        : Number(data?.count ?? data?.totalCount ?? 0);
-      const summaryParts = [`Rows: ${count}`];
-      if (data?.totalRevenue != null) {
-        summaryParts.push(formatInrCurrency(Number(data.totalRevenue)));
-      } else if (data?.totalOutstanding != null) {
-        summaryParts.push(formatInrCurrency(Number(data.totalOutstanding)));
-      }
+      const parsed = normalizeReportPreviewPayload(data);
+      const summaryParts = parsed.kpis.length > 0
+        ? parsed.kpis.map((k) => `${k.label}: ${k.value}`)
+        : [`Rows: ${parsed.rowCount}`];
       setLoadedReports((prev) => ({
         ...prev,
         [reportId]: { summary: summaryParts.join(' · ') },
@@ -216,10 +210,6 @@ export default function StaffAnalyticsScreen() {
 
   const isWide = width >= 620;
   const maxContainerWidth = 960;
-  const dairyTitle = session?.dairyName || 'DFarm Cooperative';
-  const scopeSubtitle = session?.centerName
-    ? `${dairyTitle} · ${session.centerName}`
-    : dairyTitle;
 
   const navigateGuarded = (route: string) => {
     const decision = evaluateRouteAccess(session, route);
@@ -241,8 +231,6 @@ export default function StaffAnalyticsScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ConnectedStaffShellHeader title={t('analyticsTitle')} subtitle={scopeSubtitle} />
-
       <ScrollView
         contentContainerStyle={[styles.content, isWide && styles.contentWide]}
         showsVerticalScrollIndicator={false}
@@ -445,6 +433,8 @@ export default function StaffAnalyticsScreen() {
               })}
             </View>
           </ClayCard>
+
+          <ReportsHubView session={session} gates={gates} />
 
           <ClayCard variant="raised" style={styles.card}>
             <View style={styles.rowBetween}>

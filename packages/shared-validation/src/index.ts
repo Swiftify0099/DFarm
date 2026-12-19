@@ -737,7 +737,15 @@ export const RatePreviewCalculationSchema = z.object({
 export function validateRateMatrix(
   cells: Array<{ fatPercentage: number; snfPercentage?: number | null; degreePercentage?: number | null; ratePerUnit: number }>,
   category: MilkCategory,
-  axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' = 'FAT_SNF'
+  axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' = 'FAT_SNF',
+  boundsOverride?: {
+    fatMin?: number | null;
+    fatMax?: number | null;
+    snfMin?: number | null;
+    snfMax?: number | null;
+    degreeMin?: number | null;
+    degreeMax?: number | null;
+  } | null
 ): {
   isValid: boolean;
   totalCells: number;
@@ -748,9 +756,19 @@ export function validateRateMatrix(
   const seen = new Set<string>();
   const duplicateCells: Array<{ fat: number; snf: number | null; degree: number | null }> = [];
 
-  const fatBounds = category === MilkCategory.COW ? { min: 2.0, max: 8.5 } : { min: 4.0, max: 15.0 };
-  const snfBounds = category === MilkCategory.COW ? { min: 7.0, max: 11.0 } : { min: 7.5, max: 12.5 };
-  const degreeBounds = { min: 15.0, max: 45.0 };
+  const isPos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const fatBounds = {
+    min: isPos(boundsOverride?.fatMin) ? boundsOverride.fatMin : (category === MilkCategory.COW ? 1.5 : 3.5),
+    max: isPos(boundsOverride?.fatMax) ? boundsOverride.fatMax : 15.0,
+  };
+  const snfBounds = {
+    min: isPos(boundsOverride?.snfMin) ? boundsOverride.snfMin : 5.0,
+    max: isPos(boundsOverride?.snfMax) ? boundsOverride.snfMax : 13.0,
+  };
+  const degreeBounds = {
+    min: isPos(boundsOverride?.degreeMin) ? boundsOverride.degreeMin : 15.0,
+    max: isPos(boundsOverride?.degreeMax) ? boundsOverride.degreeMax : 45.0,
+  };
 
   for (const cell of cells) {
     const roundedFat = Math.round(cell.fatPercentage * 10) / 10;

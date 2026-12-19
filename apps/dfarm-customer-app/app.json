@@ -55,6 +55,13 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "DFarm requires photo library access to upload rate chart images for OCR extraction.",
+          "cameraPermission": "DFarm requires camera access to photograph rate charts for OCR extraction."
+        }
+      ],
+      [
         "expo-location",
         {
           "locationWhenInUsePermission": "DFarm needs your location to discover and connect with local dairy centers in your village/panchayat."

@@ -19,7 +19,6 @@ import {
 } from '../design-system';
 import { SecurityShieldSolidIcon } from '../assets/vectors/DashboardIcons';
 import { useBusinessOnlineStatus } from './BusinessOperationFeedback';
-import { ConnectedStaffShellHeader } from './UnifiedStaffShellHeader';
 import { renderStaffModuleIcon } from './StaffShellViews';
 import {
   canAdjustMilkCollection,
@@ -30,6 +29,7 @@ import {
   canCancelBills,
   canCloseShiftSession,
   canCreateRateChart,
+  canEditRateChart,
   canDisburseAdvances,
   canGenerateBills,
   canManageBonus,
@@ -190,6 +190,7 @@ function hasInteractiveModuleWriteAccess(
     case 'rate-charts':
       return (
         canCreateRateChart(perms) ||
+        canEditRateChart(perms) ||
         canSubmitRateChart(perms) ||
         canApproveRateChart(perms) ||
         canPublishRateChart(perms)
@@ -477,8 +478,6 @@ export const StaffModuleShellView: React.FC<StaffModuleShellViewProps> = ({ modu
 
   return (
     <View style={styles.root}>
-      <ConnectedStaffShellHeader title={titleText} subtitle={scopeSubtitle} />
-
       <ScrollView
         contentContainerStyle={[styles.scrollContent, isWide && styles.scrollContentWide]}
         showsVerticalScrollIndicator={false}

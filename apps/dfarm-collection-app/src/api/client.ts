@@ -1819,7 +1819,19 @@ export const ratesApi = {
     degreeFactor?: number | null
     effectiveDate?: string
     changeNotes?: string
-  }) => {
+  }, options?: {
+    canSubmit?: boolean
+    canApprove?: boolean
+    canPublish?: boolean
+  }): Promise<{
+    status: 'DRAFT_CREATED' | 'SUBMITTED_PENDING_APPROVAL' | 'APPROVED_PENDING_PUBLISH' | 'PUBLISHED'
+    versionId: string
+    message: string
+  }> => {
+    const canSubmit = options?.canSubmit ?? true
+    const canApprove = options?.canApprove ?? true
+    const canPublish = options?.canPublish ?? true
+
     const draftRes = await apiRequest<{ success: boolean; data: any }>('/rate-charts/draft', {
       method: 'POST',
       body: JSON.stringify(params),
@@ -1828,18 +1840,61 @@ export const ratesApi = {
     if (!versionId) {
       throw new Error('Backend did not return created rate chart versionId')
     }
+    if (!canSubmit) {
+      return {
+        status: 'DRAFT_CREATED',
+        versionId,
+        message: 'Rate chart draft created. Submit and approve it in Dairy Admin to publish.',
+      }
+    }
     await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/submit`, {
       method: 'POST',
       body: JSON.stringify({}),
     })
-    await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/approve`, {
+    if (!canApprove) {
+      return {
+        status: 'SUBMITTED_PENDING_APPROVAL',
+        versionId,
+        message: 'Rate chart submitted for checker approval. It is not active yet.',
+      }
+    }
+    try {
+      await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+    } catch (err: any) {
+      const code = String(err?.code || err?.data?.code || '')
+      const msg = String(err?.message || '')
+      if (
+        err?.status === 403 &&
+        (code === 'MAKER_CHECKER_SELF_APPROVAL_PROHIBITED' || /maker-checker/i.test(msg))
+      ) {
+        return {
+          status: 'SUBMITTED_PENDING_APPROVAL',
+          versionId,
+          message:
+            'Rate chart draft submitted. Another authorized checker must approve and publish it (maker-checker enforced).',
+        }
+      }
+      throw err
+    }
+    if (!canPublish) {
+      return {
+        status: 'APPROVED_PENDING_PUBLISH',
+        versionId,
+        message: 'Rate chart approved. An authorized publisher must activate it.',
+      }
+    }
+    await apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/activate`, {
       method: 'POST',
       body: JSON.stringify({}),
     })
-    return apiRequest(`/rate-charts/${encodeURIComponent(versionId)}/activate`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    })
+    return {
+      status: 'PUBLISHED',
+      versionId,
+      message: `${params.milkCategory} (${params.axesMode || 'FAT_SNF'}) rate chart published and confirmed by server.`,
+    }
   },
 }
 

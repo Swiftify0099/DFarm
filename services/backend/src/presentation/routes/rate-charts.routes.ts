@@ -26,6 +26,7 @@ import { validateRateMatrix } from '@dfarm/shared-validation';
 import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { visionOcrService } from '../../integrations/vision/VisionOcrProvider.js';
+import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 
 const router = Router();
 const rateChartRepo = new PostgresRateChartRepository();
@@ -783,7 +784,15 @@ router.post(
             ratePerUnit: c.rate,
           })),
           milkCategory,
-          axesMode
+          axesMode,
+          {
+            fatMin: measurementConfig.fatMin,
+            fatMax: measurementConfig.fatMax,
+            snfMin: measurementConfig.snfMin,
+            snfMax: measurementConfig.snfMax,
+            degreeMin: measurementConfig.degreeMin,
+            degreeMax: measurementConfig.degreeMax,
+          }
         );
         if (!matrixValidation.isValid) {
           res.status(400).json({
@@ -1267,6 +1276,7 @@ router.put(
           rate: Number(cell.ratePerUnit ?? cell.ratePerLiter ?? cell.rate),
         }));
         updatedCells = parsedCells;
+        const putMc = await dairyMeasurementConfigService.getActiveConfig(organizationId, ver.center_id || null);
         const validation = validateRateMatrix(
           parsedCells.map((c: any) => ({
             fatPercentage: c.fat,
@@ -1275,7 +1285,15 @@ router.put(
             ratePerUnit: c.rate,
           })),
           ver.milk_category,
-          nextAxesMode
+          nextAxesMode,
+          {
+            fatMin: putMc.fatMin,
+            fatMax: putMc.fatMax,
+            snfMin: putMc.snfMin,
+            snfMax: putMc.snfMax,
+            degreeMin: putMc.degreeMin,
+            degreeMax: putMc.degreeMax,
+          }
         );
         if (!validation.isValid) {
           res.status(400).json({
@@ -1859,6 +1877,8 @@ router.post(
           chartId: targetChartId,
           versionId: versionRow.id,
           versionNumber: versionRow.version_number,
+          centerId: versionRow.center_id || null,
+          milkCategory: versionRow.milk_category,
         };
       });
 
@@ -1882,6 +1902,28 @@ router.post(
         });
         return;
       }
+
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-RC-PUB-${activation.versionId}-${Date.now()}`,
+          eventType: 'RATE_CHART_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          centerId: activation.centerId || null,
+          entityId: activation.versionId,
+          aggregateVersion: Number(activation.versionNumber || 1),
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            action: 'PUBLISHED',
+            chartId: activation.chartId,
+            versionId: activation.versionId,
+            versionNumber: activation.versionNumber,
+            milkCategory: activation.milkCategory,
+            centerId: activation.centerId || null,
+          },
+        });
+      } catch {}
 
       res.json({
         success: true,
@@ -1970,6 +2012,27 @@ router.post(
         res.status(403).json({ success: false, error: 'Cross-dairy rate chart deactivation blocked.' });
         return;
       }
+
+      try {
+        realtimePublisher.broadcast({
+          eventId: `EVT-RC-DEACT-${result.chart.id}-${Date.now()}`,
+          eventType: 'RATE_CHART_UPDATED',
+          schemaVersion: 1,
+          organizationId,
+          centerId: result.chart.centerId || null,
+          entityId: result.chart.id,
+          aggregateVersion: 1,
+          occurredAt: new Date().toISOString(),
+          publishedAt: new Date().toISOString(),
+          payload: {
+            action: 'DEACTIVATED',
+            chartId: result.chart.id,
+            milkCategory: result.chart.milkCategory,
+            centerId: result.chart.centerId || null,
+            reason,
+          },
+        });
+      } catch {}
 
       res.json({
         success: true,

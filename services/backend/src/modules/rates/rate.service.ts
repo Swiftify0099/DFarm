@@ -661,14 +661,21 @@ export class RateService {
       );
     }
 
+    const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
     let axesMode: PricingAxesMode = (version.axes_mode || chart.axesMode) as PricingAxesMode;
     if (!axesMode) {
-      const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, chart.centerId || null);
       axesMode = derivePricingAxesMode(measurementConfig);
     }
 
     // Validate cells using shared validation engine
-    const validation = validateRateMatrix(cells, chart.milkCategory as MilkCategory, axesMode);
+    const validation = validateRateMatrix(cells, chart.milkCategory as MilkCategory, axesMode, {
+      fatMin: measurementConfig.fatMin,
+      fatMax: measurementConfig.fatMax,
+      snfMin: measurementConfig.snfMin,
+      snfMax: measurementConfig.snfMax,
+      degreeMin: measurementConfig.degreeMin,
+      degreeMax: measurementConfig.degreeMax,
+    });
     if (!validation.isValid) {
       throw new AppError(
         `Matrix validation failed: ${validation.errors.join('; ')}`,

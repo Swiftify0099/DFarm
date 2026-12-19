@@ -1,9 +1,11 @@
 const { getDefaultConfig } = require('expo/metro-config');
+const fs = require('fs');
 const path = require('path');
 
 // Monorepo root and app root configuration
 const projectRoot = __dirname;
 const monorepoRoot = path.resolve(projectRoot, '../..');
+const sharedTypesSrcDir = path.resolve(monorepoRoot, 'packages/shared-types/src');
 
 const config = getDefaultConfig(projectRoot);
 
@@ -51,6 +53,25 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       filePath: assetRegistryShimPath,
       type: 'sourceFile',
     };
+  }
+  // Resolve TypeScript NodeNext `.js` relative specifiers inside `packages/shared-types/src`
+  // (e.g. `./rounding.js` -> `./rounding.ts`) without breaking Node ESM builds.
+  if (
+    (moduleName.startsWith('./') || moduleName.startsWith('../')) &&
+    moduleName.endsWith('.js') &&
+    context.originModulePath &&
+    path.resolve(context.originModulePath).startsWith(sharedTypesSrcDir + path.sep)
+  ) {
+    const candidateTs = path.resolve(
+      path.dirname(context.originModulePath),
+      moduleName.slice(0, -3) + '.ts'
+    );
+    if (fs.existsSync(candidateTs)) {
+      return {
+        filePath: candidateTs,
+        type: 'sourceFile',
+      };
+    }
   }
   return context.resolveRequest(context, moduleName, platform);
 };

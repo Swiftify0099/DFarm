@@ -114,8 +114,12 @@ export async function downloadAuthenticatedReportFile(
     idempotent: true,
   });
 
-  if (await downloaded.canPreview({ mimeType })) {
-    await downloaded.preview({ title: filename, mimeType });
+  try {
+    if (await downloaded.canPreview({ mimeType })) {
+      await downloaded.preview({ title: filename, mimeType });
+    }
+  } catch {
+    // Device may not have a previewer installed for XLSX/CSV/PDF; file is already saved in cache.
   }
 
   return {

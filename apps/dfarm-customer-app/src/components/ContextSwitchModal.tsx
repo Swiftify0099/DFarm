@@ -62,7 +62,8 @@ export const ContextSwitchModal: React.FC<ContextSwitchModalProps> = ({ visible,
           const isCurrent =
             ctx.actorType === session?.actorType &&
             ctx.organizationId === session?.dairyId &&
-            ctx.role === session?.role;
+            ctx.role === session?.role &&
+            (ctx.centerId ?? null) === (session?.centerId ?? null);
           return (
             <Pressable
               key={ctx.contextId}
