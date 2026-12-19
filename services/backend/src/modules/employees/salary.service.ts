@@ -41,6 +41,7 @@ export class SalaryService {
     // Only Admin or Accountant can configure salary structures
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.ACCOUNTANT
@@ -111,6 +112,28 @@ export class SalaryService {
    * 2. Get active salary structure for employee
    */
   public static async getSalaryStructure(employeeId: string, auth: AuthContext): Promise<EmployeeSalaryStructure | null> {
+    const empRes = await queryEmployeeTenant(
+      auth,
+      'SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2 LIMIT 1',
+      [employeeId, auth.organizationId]
+    );
+    if (empRes.rows.length === 0) {
+      throw new NotFoundError(`Employee '${employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
+    }
+
+    // Role visibility check: only Admin, Accountant, or the Employee themselves
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN &&
+      auth.role !== UserRole.ACCOUNTANT
+    ) {
+      if (empRes.rows[0]?.user_id !== auth.userId) {
+        throw new ForbiddenError('Restricted salary visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
+      }
+    }
+
     const res = await queryEmployeeTenant(
       auth,
       `SELECT ess.* FROM employee_salary_structures ess
@@ -124,25 +147,45 @@ export class SalaryService {
       return null;
     }
 
-    // Role visibility check: only Admin, Accountant, or the Employee themselves
-    const row = res.rows[0];
-    if (
-      auth.role !== UserRole.SUPER_ADMIN &&
-      auth.role !== UserRole.DAIRY_OWNER &&
-      auth.role !== UserRole.DAIRY_ADMIN &&
-      auth.role !== UserRole.ACCOUNTANT
-    ) {
-      const empRes = await queryEmployeeTenant(
-        auth,
-        'SELECT user_id FROM employees WHERE id = $1 AND organization_id = $2',
-        [employeeId, auth.organizationId]
-      );
-      if (empRes.rows[0]?.user_id !== auth.userId) {
-        throw new ForbiddenError('Restricted salary visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
-      }
+    return this.formatSalaryStructure(res.rows[0]);
+  }
+
+  /**
+   * 2b. Get full salary structure history (active + past) for an employee
+   */
+  public static async getSalaryHistory(
+    employeeId: string,
+    auth: AuthContext
+  ): Promise<EmployeeSalaryStructure[]> {
+    const empRes = await queryEmployeeTenant(
+      auth,
+      'SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2 LIMIT 1',
+      [employeeId, auth.organizationId]
+    );
+    if (empRes.rows.length === 0) {
+      throw new NotFoundError(`Employee '${employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
     }
 
-    return this.formatSalaryStructure(row);
+    if (
+      auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+      auth.role !== UserRole.DAIRY_OWNER &&
+      auth.role !== UserRole.DAIRY_ADMIN &&
+      auth.role !== UserRole.ACCOUNTANT &&
+      empRes.rows[0]?.user_id !== auth.userId
+    ) {
+      throw new ForbiddenError('Restricted salary history visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
+    }
+
+    const res = await queryEmployeeTenant(
+      auth,
+      `SELECT ess.* FROM employee_salary_structures ess
+       WHERE ess.employee_id = $1 AND ess.organization_id = $2
+       ORDER BY ess.is_active DESC, ess.effective_from DESC, ess.created_at DESC`,
+      [employeeId, auth.organizationId]
+    );
+
+    return res.rows.map((r) => this.formatSalaryStructure(r));
   }
 
   /**
@@ -207,6 +250,7 @@ export class SalaryService {
   ): Promise<EmployeeAdvance> {
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN
     ) {

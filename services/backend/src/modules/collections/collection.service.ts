@@ -1,9 +1,13 @@
-import { pool } from '../../config/db.js';
 import { AppError, ValidationError, NotFoundError, ForbiddenError } from '../../shared/errors/app-error.js';
 import { MilkCategory, ReadingSource, Shift, NotificationEventType } from '@dfarm/shared-types';
 import { AuthContext } from '../../middleware/authenticate.js';
 import { NotificationService } from '../notifications/services/notification.service.js';
 import { logger } from '../../shared/logger/index.js';
+import {
+  assertValidStrictTenantContext,
+  queryModuleTenant,
+  withModuleTenantTransaction,
+} from '../shared/strict-tenant-context.js';
 
 export interface CreateSessionDTO {
   customerId: string;
@@ -69,7 +73,8 @@ export class CollectionService {
     const businessDate = dto.businessDate || new Date().toISOString().split('T')[0];
 
     try {
-      const rpcRes = await pool.query(
+      const rpcRes = await queryModuleTenant(
+        context,
         `SELECT public.create_milk_collection_session(
            $1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar,
            $6::varchar, $7::varchar, $8::uuid, $9::date, NULL
@@ -115,83 +120,85 @@ export class CollectionService {
    * Ingests Fat/SNF/Weight measurements into active session.
    */
   public static async recordMeasurements(sessionId: string, dto: RecordMeasurementsDTO, context: AuthContext) {
-    const sessionRes = await pool.query(
-      `SELECT cs.*, c.organization_id 
-       FROM collection_sessions cs
-       JOIN customers c ON c.id = cs.customer_id
-       WHERE cs.id = $1 AND c.organization_id = $2;`,
-      [sessionId, context.organizationId]
-    );
-
-    if (sessionRes.rows.length === 0) {
-      throw new NotFoundError(`Session '${sessionId}' not found`, 'SESSION_NOT_FOUND');
-    }
-
-    const session = sessionRes.rows[0];
-    if (['COMPLETED', 'CANCELLED', 'FAILED'].includes(session.session_state)) {
-      throw new AppError(`Cannot record measurements on session in state '${session.session_state}'`, 400, 'SESSION_ALREADY_CLOSED');
-    }
-
-    // Read biological validation bounds for center
-    const limitsRes = await pool.query(
-      `SELECT * FROM center_settings WHERE center_id = $1;`,
-      [session.center_id]
-    );
-    const limits = limitsRes.rows[0] || {
-      cow_fat_min: 2.8, cow_fat_max: 6.0, cow_snf_min: 7.8, cow_snf_max: 10.2,
-      buffalo_fat_min: 5.0, buffalo_fat_max: 12.0, buffalo_snf_min: 8.2, buffalo_snf_max: 11.5
-    };
-
-    if (dto.fatPercentage !== undefined) {
-      const isCow = session.selected_milk_category === 'COW';
-      const minFat = isCow ? limits.cow_fat_min : limits.buffalo_fat_min;
-      const maxFat = isCow ? limits.cow_fat_max : limits.buffalo_fat_max;
-      if (dto.fatPercentage < minFat || dto.fatPercentage > maxFat) {
-        throw new ValidationError(`Fat ${dto.fatPercentage}% is outside approved biological limits [${minFat} - ${maxFat}%] for ${session.selected_milk_category}`);
-      }
-    }
-
-    if (dto.snfPercentage !== undefined) {
-      const isCow = session.selected_milk_category === 'COW';
-      const minSnf = isCow ? limits.cow_snf_min : limits.buffalo_snf_min;
-      const maxSnf = isCow ? limits.cow_snf_max : limits.buffalo_snf_max;
-      if (dto.snfPercentage < minSnf || dto.snfPercentage > maxSnf) {
-        throw new ValidationError(`SNF ${dto.snfPercentage}% is outside approved biological limits [${minSnf} - ${maxSnf}%] for ${session.selected_milk_category}`);
-      }
-    }
-
-    if (dto.netWeight !== undefined) {
-      if (dto.netWeight <= 0) {
-        throw new ValidationError(`Net weight must be strictly positive (got ${dto.netWeight})`);
-      }
-    }
-
-    // Insert reading records if provided
-    if (dto.fatPercentage !== undefined && dto.snfPercentage !== undefined) {
-      await pool.query(
-        `INSERT INTO collection_quality_readings (session_id, fat_percentage, snf_percentage, density_clr, validation_status, reading_source)
-         VALUES ($1, $2, $3, $4, 'VALID', $5);`,
-        [sessionId, dto.fatPercentage, dto.snfPercentage, dto.clr || null, dto.source || 'MANUAL_ENTRY']
+    return withModuleTenantTransaction(context, async (client, cleanOrgId) => {
+      const sessionRes = await client.query(
+        `SELECT cs.*, c.organization_id 
+         FROM collection_sessions cs
+         JOIN customers c ON c.id = cs.customer_id
+         WHERE cs.id = $1 AND c.organization_id = $2;`,
+        [sessionId, cleanOrgId]
       );
-    }
 
-    if (dto.netWeight !== undefined) {
-      await pool.query(
-        `INSERT INTO collection_weight_readings (session_id, measured_weight, net_weight, validation_status, reading_source)
-         VALUES ($1, $2, $2, 'VALID', $3);`,
-        [sessionId, dto.netWeight, dto.source || 'MANUAL_ENTRY']
+      if (sessionRes.rows.length === 0) {
+        throw new NotFoundError(`Session '${sessionId}' not found`, 'SESSION_NOT_FOUND');
+      }
+
+      const session = sessionRes.rows[0];
+      if (['COMPLETED', 'CANCELLED', 'FAILED'].includes(session.session_state)) {
+        throw new AppError(`Cannot record measurements on session in state '${session.session_state}'`, 400, 'SESSION_ALREADY_CLOSED');
+      }
+
+      // Read biological validation bounds for center
+      const limitsRes = await client.query(
+        `SELECT * FROM center_settings WHERE center_id = $1;`,
+        [session.center_id]
       );
-    }
+      const limits = limitsRes.rows[0] || {
+        cow_fat_min: 2.8, cow_fat_max: 6.0, cow_snf_min: 7.8, cow_snf_max: 10.2,
+        buffalo_fat_min: 5.0, buffalo_fat_max: 12.0, buffalo_snf_min: 8.2, buffalo_snf_max: 11.5
+      };
 
-    const updateRes = await pool.query(
-      `UPDATE collection_sessions 
-       SET session_state = 'READY_FOR_REVIEW'
-       WHERE id = $1
-       RETURNING *;`,
-      [sessionId]
-    );
+      if (dto.fatPercentage !== undefined) {
+        const isCow = session.selected_milk_category === 'COW';
+        const minFat = isCow ? limits.cow_fat_min : limits.buffalo_fat_min;
+        const maxFat = isCow ? limits.cow_fat_max : limits.buffalo_fat_max;
+        if (dto.fatPercentage < minFat || dto.fatPercentage > maxFat) {
+          throw new ValidationError(`Fat ${dto.fatPercentage}% is outside approved biological limits [${minFat} - ${maxFat}%] for ${session.selected_milk_category}`);
+        }
+      }
 
-    return updateRes.rows[0];
+      if (dto.snfPercentage !== undefined) {
+        const isCow = session.selected_milk_category === 'COW';
+        const minSnf = isCow ? limits.cow_snf_min : limits.buffalo_snf_min;
+        const maxSnf = isCow ? limits.cow_snf_max : limits.buffalo_snf_max;
+        if (dto.snfPercentage < minSnf || dto.snfPercentage > maxSnf) {
+          throw new ValidationError(`SNF ${dto.snfPercentage}% is outside approved biological limits [${minSnf} - ${maxSnf}%] for ${session.selected_milk_category}`);
+        }
+      }
+
+      if (dto.netWeight !== undefined) {
+        if (dto.netWeight <= 0) {
+          throw new ValidationError(`Net weight must be strictly positive (got ${dto.netWeight})`);
+        }
+      }
+
+      // Insert reading records if provided
+      if (dto.fatPercentage !== undefined && dto.snfPercentage !== undefined) {
+        await client.query(
+          `INSERT INTO collection_quality_readings (session_id, fat_percentage, snf_percentage, density_clr, validation_status, reading_source)
+           VALUES ($1, $2, $3, $4, 'VALID', $5);`,
+          [sessionId, dto.fatPercentage, dto.snfPercentage, dto.clr || null, dto.source || 'MANUAL_ENTRY']
+        );
+      }
+
+      if (dto.netWeight !== undefined) {
+        await client.query(
+          `INSERT INTO collection_weight_readings (session_id, measured_weight, net_weight, validation_status, reading_source)
+           VALUES ($1, $2, $2, 'VALID', $3);`,
+          [sessionId, dto.netWeight, dto.source || 'MANUAL_ENTRY']
+        );
+      }
+
+      const updateRes = await client.query(
+        `UPDATE collection_sessions 
+         SET session_state = 'READY_FOR_REVIEW'
+         WHERE id = $1 AND organization_id = $2
+         RETURNING *;`,
+        [sessionId, cleanOrgId]
+      );
+
+      return updateRes.rows[0];
+    });
   }
 
   /**
@@ -215,34 +222,38 @@ export class CollectionService {
     const deviceId = dto.deviceId || 'BACKEND_API';
 
     try {
-      const rpcRes = await pool.query(
-        `SELECT public.complete_milk_collection_session(
-           $1::uuid, $2::uuid, $3::varchar, $4::numeric, $5::numeric,
-           $6::numeric, 'KG'::varchar, $7::varchar, $8::uuid, $9::varchar
-         ) as result;`,
-        [
-          sessionId,
-          context.userId,
-          deviceId,
-          dto.netWeight,
-          dto.fatPercentage,
-          snf,
-          source,
-          dto.clientIntakeUuid,
-          idempotencyKey,
-        ]
-      );
+      const rpcRes = await withModuleTenantTransaction(context, async (client, cleanOrgId) => {
+        const execRes = await client.query(
+          `SELECT public.complete_milk_collection_session(
+             $1::uuid, $2::uuid, $3::varchar, $4::numeric, $5::numeric,
+             $6::numeric, 'KG'::varchar, $7::varchar, $8::uuid, $9::varchar
+           ) as result;`,
+          [
+            sessionId,
+            context.userId,
+            deviceId,
+            dto.netWeight,
+            dto.fatPercentage,
+            snf,
+            source,
+            dto.clientIntakeUuid,
+            idempotencyKey,
+          ]
+        );
+        return { cleanOrgId, result: execRes.rows[0].result };
+      });
 
-      const res = rpcRes.rows[0].result;
+      const res = rpcRes.result;
 
       // Asynchronously dispatch durable notification event after transaction commit
       if (res.collectionId && !res.isIdempotentReplay) {
-        pool.query(
+        queryModuleTenant(
+          context,
           `SELECT cs.customer_id, cs.selected_milk_category, cs.shift, dc.name as center_name
            FROM collection_sessions cs
            JOIN dairy_centers dc ON dc.id = cs.center_id
-           WHERE cs.id = $1;`,
-          [sessionId]
+           WHERE cs.id = $1 AND dc.organization_id = $2;`,
+          [sessionId, rpcRes.cleanOrgId]
         ).then(sRes => {
           if (sRes.rows.length > 0) {
             const sess = sRes.rows[0];
@@ -250,7 +261,7 @@ export class CollectionService {
             const amount = Number(res.totalAmount) || 0;
             const rate = weight > 0 ? amount / weight : 0;
             NotificationService.enqueueNotification({
-              organizationId: context.organizationId,
+              organizationId: rpcRes.cleanOrgId,
               centerId: context.centerId,
               customerId: sess.customer_id,
               eventType: NotificationEventType.MILK_COLLECTION_COMPLETED,
@@ -297,7 +308,8 @@ export class CollectionService {
       throw new ValidationError('Cancellation reason is required (min 3 characters)');
     }
 
-    const rpcRes = await pool.query(
+    const rpcRes = await queryModuleTenant(
+      context,
       `SELECT public.cancel_milk_collection_session($1::uuid, $2::uuid, $3::text) as result;`,
       [sessionId, context.userId, reason.trim()]
     );
@@ -313,38 +325,46 @@ export class CollectionService {
       throw new ValidationError('Adjustment reason is required (min 5 characters)');
     }
 
-    // Find collection by sessionId
-    const colRes = await pool.query(
-      `SELECT id FROM milk_collections WHERE session_id = $1 LIMIT 1;`,
-      [sessionId]
-    );
+    return withModuleTenantTransaction(context, async (client, cleanOrgId) => {
+      // Find collection by sessionId
+      const colRes = await client.query(
+        `SELECT mc.id
+         FROM milk_collections mc
+         JOIN dairy_centers dc ON dc.id = mc.center_id
+         WHERE mc.session_id = $1 AND dc.organization_id = $2
+         LIMIT 1;`,
+        [sessionId, cleanOrgId]
+      );
 
-    const collectionId = colRes.rows.length > 0 ? colRes.rows[0].id : sessionId;
+      const collectionId = colRes.rows.length > 0 ? colRes.rows[0].id : sessionId;
 
-    const rpcRes = await pool.query(
-      `SELECT public.adjust_milk_collection(
-         $1::uuid, $2::uuid, $3::text, $4::varchar,
-         $5::numeric, $6::numeric, $7::numeric
-       ) as result;`,
-      [
-        collectionId,
-        context.userId,
-        dto.reason,
-        dto.adjustmentType,
-        dto.adjustedNetWeight || null,
-        dto.adjustedFatPercentage || null,
-        dto.adjustedSnfPercentage || null,
-      ]
-    );
+      const rpcRes = await client.query(
+        `SELECT public.adjust_milk_collection(
+           $1::uuid, $2::uuid, $3::text, $4::varchar,
+           $5::numeric, $6::numeric, $7::numeric
+         ) as result;`,
+        [
+          collectionId,
+          context.userId,
+          dto.reason,
+          dto.adjustmentType,
+          dto.adjustedNetWeight || null,
+          dto.adjustedFatPercentage || null,
+          dto.adjustedSnfPercentage || null,
+        ]
+      );
 
-    return rpcRes.rows[0].result;
+      return rpcRes.rows[0].result;
+    });
   }
 
   /**
    * Generates a 40-column thermal receipt slip text.
    */
   public static async getReceiptText(sessionId: string, _context: AuthContext): Promise<string> {
-    const res = await pool.query(
+    const cleanOrgId = await assertValidStrictTenantContext(_context);
+    const res = await queryModuleTenant(
+      _context,
       `SELECT cs.*, c.farmer_code, c.full_name, dc.name as center_name, u.full_name as operator_name,
               mc.net_weight, mc.fat_percentage, mc.snf_percentage, mc.applied_rate_per_unit, mc.total_amount
        FROM collection_sessions cs
@@ -352,8 +372,8 @@ export class CollectionService {
        JOIN dairy_centers dc ON dc.id = cs.center_id
        LEFT JOIN users u ON u.id = cs.operator_id
        LEFT JOIN milk_collections mc ON mc.session_id = cs.id
-       WHERE cs.id = $1;`,
-      [sessionId]
+       WHERE cs.id = $1 AND c.organization_id = $2;`,
+      [sessionId, cleanOrgId]
     );
 
     if (res.rows.length === 0) {
@@ -409,22 +429,24 @@ export class CollectionService {
   }
 
   public static async getShiftSummary(centerId: string, shift: Shift, date: string, _context: AuthContext) {
+    const orgId = await assertValidStrictTenantContext(_context);
     const params: any[] = [];
     let query: string;
 
     if (isValidUuid(centerId)) {
-      params.push(centerId.trim(), shift, date);
+      params.push(centerId.trim(), orgId, shift, date);
       query = `SELECT COUNT(mc.id) as total_collections,
                       COALESCE(SUM(mc.net_weight), 0) as total_weight,
                       COALESCE(AVG(mc.fat_percentage), 0) as avg_fat,
                       COALESCE(AVG(mc.snf_percentage), 0) as avg_snf,
                       COALESCE(SUM(mc.total_amount), 0) as total_amount
                FROM milk_collections mc
+               JOIN dairy_centers dc ON dc.id = mc.center_id
                WHERE mc.center_id = $1 
-                 AND mc.shift_type = $2
-                 AND mc.business_date = $3;`;
+                 AND dc.organization_id = $2
+                 AND mc.shift_type = $3
+                 AND mc.business_date = $4;`;
     } else {
-      const orgId = _context?.organizationId;
       params.push(orgId, shift, date);
       query = `SELECT COUNT(mc.id) as total_collections,
                       COALESCE(SUM(mc.net_weight), 0) as total_weight,
@@ -438,7 +460,7 @@ export class CollectionService {
                  AND mc.business_date = $3;`;
     }
 
-    const res = await pool.query(query, params);
+    const res = await queryModuleTenant(_context, query, params);
     const r = res.rows[0] || {};
     return {
       centerId: isValidUuid(centerId) ? centerId.trim() : null,
@@ -459,15 +481,13 @@ export class CollectionService {
     _context?: AuthContext,
     limit?: number
   ) {
-    const params: any[] = [];
-    const whereClauses: string[] = [];
+    const orgId = await assertValidStrictTenantContext(_context);
+    const params: any[] = [orgId];
+    const whereClauses: string[] = [`c.organization_id = $1`];
 
     if (isValidUuid(centerId)) {
       params.push(centerId!.trim());
       whereClauses.push(`cs.center_id = $${params.length}`);
-    } else if (_context?.organizationId && isValidUuid(_context.organizationId)) {
-      params.push(_context.organizationId);
-      whereClauses.push(`c.organization_id = $${params.length}`);
     }
 
     if (date && date.trim()) {
@@ -487,7 +507,7 @@ export class CollectionService {
       whereClauses.push(`cs.shift_type = $${params.length}`);
     }
 
-    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const whereSql = `WHERE ${whereClauses.join(' AND ')}`;
     const safeLimit = typeof limit === 'number' && limit > 0 ? Math.min(limit, 100) : 100;
 
     const query = `
@@ -503,7 +523,7 @@ export class CollectionService {
       LIMIT ${safeLimit};
     `;
 
-    const res = await pool.query(query, params);
+    const res = await queryModuleTenant(_context, query, params);
     return res.rows;
   }
 
@@ -519,6 +539,7 @@ export class CollectionService {
     },
     auth: AuthContext
   ) {
+    const cleanOrgId = await assertValidStrictTenantContext(auth, { rejectPlatformRoles: false });
     // Customer isolation check
     if (auth.actorType === 'CUSTOMER') {
       const allowedCustId = auth.customerProfile?.customerId || auth.userId;
@@ -533,7 +554,7 @@ export class CollectionService {
     const limit = Math.min(100, Math.max(1, filters.limit || 50));
     const offset = Math.max(0, filters.offset || 0);
 
-    const params: any[] = [customerId, auth.organizationId];
+    const params: any[] = [customerId, cleanOrgId];
     let query = `
       SELECT cs.id as session_id,
              mc.id as collection_id,
@@ -580,7 +601,8 @@ export class CollectionService {
     }
 
     // Count query
-    const countRes = await pool.query(
+    const countRes = await queryModuleTenant(
+      auth,
       `SELECT COUNT(*) FROM (${query}) q;`,
       params
     );
@@ -588,7 +610,7 @@ export class CollectionService {
     query += ` ORDER BY cs.business_date DESC, cs.completed_at DESC NULLS LAST LIMIT $${params.length + 1} OFFSET $${params.length + 2};`;
     params.push(limit, offset);
 
-    const res = await pool.query(query, params);
+    const res = await queryModuleTenant(auth, query, params);
 
     return {
       customerId,

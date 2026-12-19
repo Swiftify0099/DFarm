@@ -53,6 +53,7 @@ export interface SalaryBreakdownResult {
 }
 
 export function calculateEmployeeSalary(params: {
+  calculationBasis?: 'MONTHLY' | 'DAILY_WAGE' | 'HOURLY';
   baseSalary: number;
   hra: number;
   travelAllowance: number;
@@ -60,6 +61,7 @@ export function calculateEmployeeSalary(params: {
   medicalAllowance: number;
   overtimeHourlyRate: number;
   overtimeHours: number;
+  workedHours?: number;
   providentFund: number;
   tax: number;
   otherDeductions: number;
@@ -71,6 +73,7 @@ export function calculateEmployeeSalary(params: {
 }): SalaryBreakdownResult {
   const totalWorkingDays = params.totalWorkingDays > 0 ? params.totalWorkingDays : 30;
   const payableDays = Math.min(totalWorkingDays, params.presentDays + params.paidLeaveDays);
+  const basis = params.calculationBasis || 'MONTHLY';
 
   const baseSalaryP = toPaise(params.baseSalary);
   const hraP = toPaise(params.hra);
@@ -81,8 +84,18 @@ export function calculateEmployeeSalary(params: {
 
   // Pro-rata factor in 10000 basis points: (payableDays * 10000) / totalWorkingDays
   const factorBps = BigInt(Math.round((payableDays * 10000) / totalWorkingDays));
+  const payableDaysX100 = BigInt(Math.round(payableDays * 100));
 
-  const earnedBasicP = (baseSalaryP * factorBps) / 10000n;
+  let earnedBasicP: bigint;
+  if (basis === 'DAILY_WAGE') {
+    earnedBasicP = (baseSalaryP * payableDaysX100) / 100n;
+  } else if (basis === 'HOURLY') {
+    const workedX100 = BigInt(Math.round((params.workedHours ?? 0) * 100));
+    earnedBasicP = (baseSalaryP * workedX100) / 100n;
+  } else {
+    earnedBasicP = (baseSalaryP * factorBps) / 10000n;
+  }
+
   const earnedHraP = (hraP * factorBps) / 10000n;
   const earnedTravelP = (travelP * factorBps) / 10000n;
   const earnedSpecialP = (specialP * factorBps) / 10000n;

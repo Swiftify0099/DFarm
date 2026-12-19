@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import { authenticate } from '../../../middleware/authenticate.js';
 import { requireRole } from '../../../middleware/authorize.js';
+import { createStrictTenantMiddleware } from '../../shared/strict-tenant-context.js';
 import { UserRole } from '@dfarm/shared-types';
 import { NotificationController } from '../controllers/notification.controller.js';
 export const notificationRouter = Router();
 notificationRouter.use(authenticate);
+notificationRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 // Enqueue notification outbox event (Staff & Admin)
 notificationRouter.post('/enqueue', requireRole([
     UserRole.SUPER_ADMIN,

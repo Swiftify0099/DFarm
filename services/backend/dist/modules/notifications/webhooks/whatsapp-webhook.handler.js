@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { query } from '../../../db.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
 import { config } from '../../../config/env.js';
 import { logger } from '../../../shared/logger/index.js';
 import { BadRequestError } from '../../../shared/errors/app-error.js';
@@ -81,57 +82,70 @@ export class WhatsAppWebhookHandler {
                         continue;
                     // Event deduplication key
                     const eventKey = `wa_status_${wamid}_${status}`;
-                    // Check if already processed
-                    const existingEvent = await query(`SELECT id FROM provider_event_records WHERE provider = 'WHATSAPP_BUSINESS' AND event_id = $1;`, [eventKey]);
-                    if (existingEvent.rows.length > 0) {
-                        logger.info({ eventKey, wamid, status, recipientId }, 'Replayed WhatsApp webhook event acknowledged idempotently');
-                        return { processed: true, statusCount: 0, duplicate: true };
-                    }
-                    // Update WhatsApp Messages table
-                    let sqlUpdate = `UPDATE whatsapp_messages SET status = $1, updated_at = NOW()`;
-                    const params = [status.toUpperCase(), wamid];
-                    if (status === 'delivered') {
-                        sqlUpdate += `, delivered_at = COALESCE(delivered_at, $3)`;
-                        params.push(timestamp);
-                    }
-                    else if (status === 'read') {
-                        sqlUpdate += `, read_at = COALESCE(read_at, $3)`;
-                        params.push(timestamp);
-                    }
-                    else if (status === 'failed') {
-                        const errDetails = st?.errors?.[0];
-                        const errCode = errDetails?.code ? String(errDetails.code) : 'DELIVERY_FAILED';
-                        const errMsg = errDetails?.title || errDetails?.message || 'Message delivery failed';
-                        sqlUpdate += `, error_code = $3, error_message = $4`;
-                        params.push(errCode, errMsg);
-                    }
-                    sqlUpdate += ` WHERE wamid = $2 RETURNING notification_record_id, organization_id, customer_id;`;
-                    const updateRes = await query(sqlUpdate, params);
-                    if (updateRes.rows.length > 0) {
-                        const row = updateRes.rows[0];
-                        const notifRecordId = row.notification_record_id;
-                        // Sync status back to notification_records
-                        if (notifRecordId) {
-                            await query(`UPDATE notification_records
-                 SET status = $1::varchar,
-                     delivered_at = CASE WHEN $1::varchar IN ('DELIVERED', 'READ') THEN COALESCE(delivered_at, $2) ELSE delivered_at END,
-                     read_at = CASE WHEN $1::varchar = 'READ' THEN COALESCE(read_at, $2) ELSE read_at END,
-                     failure_reason = CASE WHEN $1::varchar = 'FAILED' THEN 'Delivery failed by WhatsApp recipient carrier' ELSE failure_reason END,
-                     updated_at = NOW()
-                 WHERE id = $3;`, [status.toUpperCase(), timestamp, notifRecordId]);
-                            // Record in notification delivery logs
-                            await query(`INSERT INTO notification_delivery_logs (
-                   notification_record_id, channel, provider,
-                   provider_message_id, status, response_payload, created_at
-                 ) VALUES ($1, 'WHATSAPP', 'META_WHATSAPP_CLOUD', $2, $3, $4, NOW());`, [notifRecordId, wamid, status.toUpperCase(), JSON.stringify(st)]);
+                    const activeOrgIds = await tenantDbManager.listActiveTenantOrganizationIds();
+                    for (const orgId of activeOrgIds) {
+                        const tenantOutcome = await withStrictOrgIdTransaction(orgId, async (client) => {
+                            // Locate owning tenant message first so webhook only touches the tenant that sent wamid
+                            const msgLookup = await client.query(`SELECT id FROM whatsapp_messages WHERE wamid = $1 LIMIT 1;`, [wamid]);
+                            if (msgLookup.rows.length === 0) {
+                                return 'NOT_IN_TENANT';
+                            }
+                            // Check idempotent replay inside the owning tenant DB
+                            const existingEvent = await client.query(`SELECT id FROM provider_event_records WHERE provider = 'WHATSAPP_BUSINESS' AND event_id = $1;`, [eventKey]);
+                            if (existingEvent.rows.length > 0) {
+                                return 'DUPLICATE';
+                            }
+                            let sqlUpdate = `UPDATE whatsapp_messages SET status = $1, updated_at = NOW()`;
+                            const params = [status.toUpperCase(), wamid, orgId];
+                            if (status === 'delivered') {
+                                sqlUpdate += `, delivered_at = COALESCE(delivered_at, $4)`;
+                                params.push(timestamp);
+                            }
+                            else if (status === 'read') {
+                                sqlUpdate += `, read_at = COALESCE(read_at, $4)`;
+                                params.push(timestamp);
+                            }
+                            else if (status === 'failed') {
+                                const errDetails = st?.errors?.[0];
+                                const errCode = errDetails?.code ? String(errDetails.code) : 'DELIVERY_FAILED';
+                                const errMsg = errDetails?.title || errDetails?.message || 'Message delivery failed';
+                                sqlUpdate += `, error_code = $4, error_message = $5`;
+                                params.push(errCode, errMsg);
+                            }
+                            sqlUpdate += ` WHERE wamid = $2 AND organization_id = $3 RETURNING notification_record_id, organization_id, customer_id;`;
+                            const updateRes = await client.query(sqlUpdate, params);
+                            if (updateRes.rows.length > 0) {
+                                const row = updateRes.rows[0];
+                                const notifRecordId = row.notification_record_id;
+                                if (notifRecordId) {
+                                    await client.query(`UPDATE notification_records
+                     SET status = $1::varchar,
+                         delivered_at = CASE WHEN $1::varchar IN ('DELIVERED', 'READ') THEN COALESCE(delivered_at, $2) ELSE delivered_at END,
+                         read_at = CASE WHEN $1::varchar = 'READ' THEN COALESCE(read_at, $2) ELSE read_at END,
+                         failure_reason = CASE WHEN $1::varchar = 'FAILED' THEN 'Delivery failed by WhatsApp recipient carrier' ELSE failure_reason END,
+                         updated_at = NOW()
+                     WHERE id = $3 AND organization_id = $4;`, [status.toUpperCase(), timestamp, notifRecordId, orgId]);
+                                    await client.query(`INSERT INTO notification_delivery_logs (
+                       notification_record_id, channel, provider,
+                       provider_message_id, status, response_payload, created_at
+                     ) VALUES ($1, 'WHATSAPP', 'META_WHATSAPP_CLOUD', $2, $3, $4, NOW());`, [notifRecordId, wamid, status.toUpperCase(), JSON.stringify(st)]);
+                                }
+                            }
+                            await client.query(`INSERT INTO provider_event_records (
+                   provider, event_id, event_type, raw_payload, processed_status, processed_at
+                 ) VALUES ('WHATSAPP_BUSINESS', $1, $2, $3, 'PROCESSED', NOW())
+                 ON CONFLICT (provider, event_id) DO NOTHING;`, [eventKey, `STATUS_${status.toUpperCase()}`, JSON.stringify(st)]);
+                            return 'PROCESSED';
+                        });
+                        if (tenantOutcome === 'DUPLICATE') {
+                            logger.info({ organizationId: orgId, eventKey, wamid, status, recipientId }, 'Replayed WhatsApp webhook event acknowledged idempotently');
+                            return { processed: true, statusCount: 0, duplicate: true };
+                        }
+                        if (tenantOutcome === 'PROCESSED') {
+                            statusCount++;
+                            break;
                         }
                     }
-                    // Record processed event to prevent replay attacks
-                    await query(`INSERT INTO provider_event_records (
-               provider, event_id, event_type, raw_payload, processed_status, processed_at
-             ) VALUES ('WHATSAPP_BUSINESS', $1, $2, $3, 'PROCESSED', NOW())
-             ON CONFLICT (provider, event_id) DO NOTHING;`, [eventKey, `STATUS_${status.toUpperCase()}`, JSON.stringify(st)]);
-                    statusCount++;
                 }
             }
         }

@@ -2,12 +2,14 @@ import { Router } from 'express';
 import { LedgerController } from './ledger.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole, requireCustomerOwnership } from '../../middleware/authorize.js';
+import { createStrictTenantMiddleware } from '../shared/strict-tenant-context.js';
 import { validateRequest } from '../../middleware/validate-request.js';
 import { UserRole } from '@dfarm/shared-types';
 import { CustomerLedgerQuerySchema, CustomerStatementQuerySchema, CreateAdvanceSchema, ApproveAdvanceSchema, RejectAdvanceSchema, RecoverAdvanceSchema, CreateDeductionSchema, CreateOpeningBalanceSchema, CreateAdjustmentSchema, ReconcileQuerySchema, LedgerAccountsQuerySchema, ReportFilterSchema, } from './ledger.schemas.js';
 // 1. Router for /api/v1/ledger
 export const ledgerRouter = Router();
 ledgerRouter.use(authenticate);
+ledgerRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 // Financial Reports (Must be registered before parameterized :customerId routes)
 ledgerRouter.get('/reports/balances', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER, UserRole.ACCOUNTANT]), validateRequest({ query: ReportFilterSchema }), LedgerController.getBalancesReport);
 ledgerRouter.get('/reports/daily-summary', requireRole([UserRole.SUPER_ADMIN, UserRole.DAIRY_OWNER, UserRole.CENTER_MANAGER, UserRole.ACCOUNTANT, UserRole.SUPERVISOR]), validateRequest({ query: ReportFilterSchema }), LedgerController.getDailySummaryReport);
@@ -47,6 +49,7 @@ ledgerRouter.post('/:customerId/adjustments', requireRole([UserRole.SUPER_ADMIN,
 // 2. Router for /api/v1/customers/:customerId/ledger* (Section 6 endpoints)
 export const customerLedgerRouter = Router({ mergeParams: true });
 customerLedgerRouter.use(authenticate);
+customerLedgerRouter.use(createStrictTenantMiddleware({ rejectPlatformRoles: true }));
 customerLedgerRouter.get('/:customerId/ledger', requireCustomerOwnership(req => req.params['customerId'], FINANCIAL_REPORT_ROLES), validateRequest({ query: CustomerLedgerQuerySchema }), LedgerController.getCustomerLedger);
 customerLedgerRouter.get('/:customerId/ledger/summary', requireCustomerOwnership(req => req.params['customerId']), LedgerController.getSummary);
 customerLedgerRouter.get('/:customerId/ledger/transactions', requireCustomerOwnership(req => req.params['customerId'], FINANCIAL_REPORT_ROLES), validateRequest({ query: CustomerLedgerQuerySchema }), LedgerController.getTransactions);

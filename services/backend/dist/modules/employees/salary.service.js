@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { pool } from '../../db.js';
+import { queryEmployeeTenant, withEmployeeTenantTransaction } from './employee-tenant-context.js';
 import { SalaryCalculationBasis, EmployeeAdvanceStatus, UserRole, } from '@dfarm/shared-types';
 import { NotFoundError, ForbiddenError, ConflictError, } from '../../shared/errors/app-error.js';
 import { toPaise, fromPaise } from './payroll-calculation.util.js';
@@ -10,12 +10,13 @@ export class SalaryService {
     static async createSalaryStructure(data, auth) {
         // Only Admin or Accountant can configure salary structures
         if (auth.role !== UserRole.SUPER_ADMIN &&
+            auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
             auth.role !== UserRole.DAIRY_OWNER &&
             auth.role !== UserRole.DAIRY_ADMIN &&
             auth.role !== UserRole.ACCOUNTANT) {
             throw new ForbiddenError('Insufficient privileges to manage salary structures', 'INSUFFICIENT_PRIVILEGES');
         }
-        const empRes = await pool.query('SELECT id FROM employees WHERE id = $1 AND organization_id = $2', [data.employeeId, auth.organizationId]);
+        const empRes = await queryEmployeeTenant(auth, 'SELECT id FROM employees WHERE id = $1 AND organization_id = $2', [data.employeeId, auth.organizationId]);
         if (empRes.rows.length === 0) {
             throw new NotFoundError(`Employee '${data.employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
         }
@@ -27,11 +28,9 @@ export class SalaryService {
         const medicalP = toPaise(data.medicalAllowance || 0);
         const grossP = baseP + hraP + travelP + specialP + medicalP;
         const grossSalary = fromPaise(grossP);
-        const client = await pool.connect();
-        try {
-            await client.query('BEGIN');
+        return withEmployeeTenantTransaction(auth, async (client, organizationId) => {
             // Deactivate current active salary structure
-            await client.query('UPDATE employee_salary_structures SET is_active = FALSE, effective_to = $1 WHERE employee_id = $2 AND is_active = TRUE', [data.effectiveFrom, data.employeeId]);
+            await client.query('UPDATE employee_salary_structures SET is_active = FALSE, effective_to = $1 WHERE employee_id = $2 AND organization_id = $3 AND is_active = TRUE', [data.effectiveFrom, data.employeeId, organizationId]);
             const res = await client.query(`INSERT INTO employee_salary_structures (
           organization_id, employee_id, calculation_basis, base_salary,
           hra, travel_allowance, special_allowance, medical_allowance, gross_salary,
@@ -40,7 +39,7 @@ export class SalaryService {
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, TRUE, $17
         ) RETURNING *`, [
-                auth.organizationId,
+                organizationId,
                 data.employeeId,
                 data.calculationBasis || SalaryCalculationBasis.MONTHLY,
                 data.baseSalary,
@@ -58,53 +57,69 @@ export class SalaryService {
                 data.effectiveTo || null,
                 auth.userId,
             ]);
-            await client.query('COMMIT');
             return this.formatSalaryStructure(res.rows[0]);
-        }
-        catch (err) {
-            await client.query('ROLLBACK');
-            throw err;
-        }
-        finally {
-            client.release();
-        }
+        });
     }
     /**
      * 2. Get active salary structure for employee
      */
     static async getSalaryStructure(employeeId, auth) {
-        const res = await pool.query(`SELECT ess.* FROM employee_salary_structures ess
-       JOIN employees e ON ess.employee_id = e.id
+        const empRes = await queryEmployeeTenant(auth, 'SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2 LIMIT 1', [employeeId, auth.organizationId]);
+        if (empRes.rows.length === 0) {
+            throw new NotFoundError(`Employee '${employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
+        }
+        // Role visibility check: only Admin, Accountant, or the Employee themselves
+        if (auth.role !== UserRole.SUPER_ADMIN &&
+            auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
+            auth.role !== UserRole.DAIRY_OWNER &&
+            auth.role !== UserRole.DAIRY_ADMIN &&
+            auth.role !== UserRole.ACCOUNTANT) {
+            if (empRes.rows[0]?.user_id !== auth.userId) {
+                throw new ForbiddenError('Restricted salary visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
+            }
+        }
+        const res = await queryEmployeeTenant(auth, `SELECT ess.* FROM employee_salary_structures ess
+       JOIN employees e ON ess.employee_id = e.id AND ess.organization_id = e.organization_id
        WHERE ess.employee_id = $1 AND ess.organization_id = $2 AND ess.is_active = TRUE
        LIMIT 1`, [employeeId, auth.organizationId]);
         if (res.rows.length === 0) {
             return null;
         }
-        // Role visibility check: only Admin, Accountant, or the Employee themselves
-        const row = res.rows[0];
+        return this.formatSalaryStructure(res.rows[0]);
+    }
+    /**
+     * 2b. Get full salary structure history (active + past) for an employee
+     */
+    static async getSalaryHistory(employeeId, auth) {
+        const empRes = await queryEmployeeTenant(auth, 'SELECT id, user_id FROM employees WHERE id = $1 AND organization_id = $2 LIMIT 1', [employeeId, auth.organizationId]);
+        if (empRes.rows.length === 0) {
+            throw new NotFoundError(`Employee '${employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
+        }
         if (auth.role !== UserRole.SUPER_ADMIN &&
+            auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
             auth.role !== UserRole.DAIRY_OWNER &&
             auth.role !== UserRole.DAIRY_ADMIN &&
-            auth.role !== UserRole.ACCOUNTANT) {
-            const empRes = await pool.query('SELECT user_id FROM employees WHERE id = $1', [employeeId]);
-            if (empRes.rows[0]?.user_id !== auth.userId) {
-                throw new ForbiddenError('Restricted salary visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
-            }
+            auth.role !== UserRole.ACCOUNTANT &&
+            empRes.rows[0]?.user_id !== auth.userId) {
+            throw new ForbiddenError('Restricted salary history visibility. Access denied.', 'RESTRICTED_SALARY_VIEW');
         }
-        return this.formatSalaryStructure(row);
+        const res = await queryEmployeeTenant(auth, `SELECT ess.* FROM employee_salary_structures ess
+       WHERE ess.employee_id = $1 AND ess.organization_id = $2
+       ORDER BY ess.is_active DESC, ess.effective_from DESC, ess.created_at DESC`, [employeeId, auth.organizationId]);
+        return res.rows.map((r) => this.formatSalaryStructure(r));
     }
     /**
      * 3. Create Employee Advance Request
      */
     static async requestAdvance(data, auth) {
-        const empRes = await pool.query('SELECT id, employee_code FROM employees WHERE id = $1 AND organization_id = $2', [data.employeeId, auth.organizationId]);
+        const empRes = await queryEmployeeTenant(auth, 'SELECT id, employee_code FROM employees WHERE id = $1 AND organization_id = $2', [data.employeeId, auth.organizationId]);
         if (empRes.rows.length === 0) {
             throw new NotFoundError(`Employee '${data.employeeId}' not found`, 'EMPLOYEE_NOT_FOUND');
         }
-        const countRes = await pool.query('SELECT COUNT(*)::int as count FROM employee_advances WHERE organization_id = $1', [auth.organizationId]);
+        const countRes = await queryEmployeeTenant(auth, 'SELECT COUNT(*)::int as count FROM employee_advances WHERE organization_id = $1', [auth.organizationId]);
         const uniqueSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
         const advanceNumber = `EADV-${new Date().getFullYear()}-${(countRes.rows[0].count + 1).toString().padStart(4, '0')}-${uniqueSuffix}`;
-        const res = await pool.query(`INSERT INTO employee_advances (
+        const res = await queryEmployeeTenant(auth, `INSERT INTO employee_advances (
         organization_id, employee_id, advance_number, amount, disbursed_amount,
         recovered_amount, remaining_balance, monthly_installment, status, reason, created_by
       ) VALUES ($1, $2, $3, $4, 0.00, 0.00, $4, $5, 'PENDING_APPROVAL', $6, $7)
@@ -126,11 +141,12 @@ export class SalaryService {
      */
     static async approveAdvance(advanceId, action, auth) {
         if (auth.role !== UserRole.SUPER_ADMIN &&
+            auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
             auth.role !== UserRole.DAIRY_OWNER &&
             auth.role !== UserRole.DAIRY_ADMIN) {
             throw new ForbiddenError('Only Dairy Owner or Admin can approve advances', 'INSUFFICIENT_PRIVILEGES');
         }
-        const curRes = await pool.query('SELECT * FROM employee_advances WHERE id = $1 AND organization_id = $2', [advanceId, auth.organizationId]);
+        const curRes = await queryEmployeeTenant(auth, 'SELECT * FROM employee_advances WHERE id = $1 AND organization_id = $2', [advanceId, auth.organizationId]);
         if (curRes.rows.length === 0) {
             throw new NotFoundError(`Advance '${advanceId}' not found`, 'ADVANCE_NOT_FOUND');
         }
@@ -146,15 +162,15 @@ export class SalaryService {
             ? (action.disbursedAmount || parseFloat(adv.amount))
             : 0.0;
         const newStatus = action.status === EmployeeAdvanceStatus.APPROVED ? EmployeeAdvanceStatus.ACTIVE : EmployeeAdvanceStatus.REJECTED;
-        const res = await pool.query(`UPDATE employee_advances SET
+        const res = await queryEmployeeTenant(auth, `UPDATE employee_advances SET
         status = $1,
         disbursed_amount = $2,
         remaining_balance = $2,
         approved_by = $3,
         approved_at = NOW(),
         updated_at = NOW()
-      WHERE id = $4
-      RETURNING *`, [newStatus, disbursed, auth.userId, advanceId]);
+      WHERE id = $4 AND organization_id = $5
+      RETURNING *`, [newStatus, disbursed, auth.userId, advanceId, auth.organizationId]);
         return this.formatAdvance(res.rows[0]);
     }
     /**
@@ -177,7 +193,7 @@ export class SalaryService {
             query += ` AND ea.status = $${params.length}`;
         }
         query += ' ORDER BY ea.created_at DESC';
-        const res = await pool.query(query, params);
+        const res = await queryEmployeeTenant(auth, query, params);
         return res.rows.map((r) => this.formatAdvance(r));
     }
     static formatSalaryStructure(row) {

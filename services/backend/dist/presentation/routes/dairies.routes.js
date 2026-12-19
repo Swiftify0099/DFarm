@@ -1257,7 +1257,82 @@ router.put('/:id/measurement-config', authenticate, authorizeRoles('SUPER_ADMIN'
             ...parsed.data,
             updatedBy: req.user?.userId || null,
         });
-        res.json({ success: true, data: saved });
+        const expectedAxesMode = saved.pricingAxesMode;
+        const mismatchedCharts = [];
+        const warnings = [];
+        try {
+            const tenantDb = await tenantDbManager.getStrictTenantDb(dairyId);
+            let activeRows = [];
+            try {
+                const chartRes = await tenantDb.query(centerId
+                    ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
+                        rcv.id AS version_id,
+                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+                 FROM rate_charts rc
+                 LEFT JOIN rate_chart_versions rcv
+                   ON rcv.rate_chart_id = rc.id AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+                 WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id = $2
+                 ORDER BY rcv.version_number DESC NULLS LAST;`
+                    : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
+                        rcv.id AS version_id,
+                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+                 FROM rate_charts rc
+                 LEFT JOIN rate_chart_versions rcv
+                   ON rcv.rate_chart_id = rc.id AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+                 WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id IS NULL
+                 ORDER BY rcv.version_number DESC NULLS LAST;`, centerId ? [dairyId, centerId] : [dairyId]);
+                activeRows = chartRes.rows || [];
+            }
+            catch (err) {
+                if (!isMissingSchemaError(err))
+                    throw err;
+                const fallbackRes = await tenantDb.query(centerId
+                    ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
+                        rcv.id AS version_id,
+                        COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+                 FROM rate_charts rc
+                 LEFT JOIN rate_chart_versions rcv
+                   ON rcv.rate_chart_id = rc.id AND rcv.is_approved = TRUE
+                 WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id = $2
+                 ORDER BY rcv.version_number DESC NULLS LAST;`
+                    : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
+                        rcv.id AS version_id,
+                        COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+                 FROM rate_charts rc
+                 LEFT JOIN rate_chart_versions rcv
+                   ON rcv.rate_chart_id = rc.id AND rcv.is_approved = TRUE
+                 WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id IS NULL
+                 ORDER BY rcv.version_number DESC NULLS LAST;`, centerId ? [dairyId, centerId] : [dairyId]);
+                activeRows = fallbackRes.rows || [];
+            }
+            const seenChartIds = new Set();
+            for (const row of activeRows) {
+                if (seenChartIds.has(row.chart_id))
+                    continue;
+                seenChartIds.add(row.chart_id);
+                const chartAxesMode = String(row.chart_axes_mode || 'FAT_SNF');
+                if (expectedAxesMode && chartAxesMode !== expectedAxesMode) {
+                    mismatchedCharts.push({
+                        chartId: row.chart_id,
+                        versionId: row.version_id || null,
+                        name: row.name,
+                        milkCategory: row.milk_category,
+                        centerId: row.center_id || null,
+                        chartAxesMode,
+                        expectedAxesMode,
+                    });
+                    warnings.push(`Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`);
+                }
+            }
+        }
+        catch {
+            // Non-fatal: tenant DB may not yet be provisioned during initial onboarding.
+        }
+        res.json({
+            success: true,
+            data: saved,
+            ...(mismatchedCharts.length > 0 ? { mismatchedCharts, warnings } : {}),
+        });
     }
     catch (err) {
         next(err);

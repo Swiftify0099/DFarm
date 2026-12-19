@@ -218,7 +218,10 @@ export class IdentificationService {
       }
 
       // Check active biometric enrollment & consent
-      const enrollment = await IdentificationRepository.findActiveFaceEnrollment(candidate.customerId);
+      const enrollment = await IdentificationRepository.findActiveFaceEnrollment(
+        candidate.customerId,
+        context.organizationId
+      );
       if (!enrollment || enrollment.status !== 'ACTIVE') {
         const auditLogId = await IdentificationRepository.recordAuditLog({
           organizationId: context.organizationId,
@@ -715,6 +718,7 @@ export class IdentificationService {
     });
 
     await IdentificationRepository.recordSupervisorVerification({
+      organizationId: context.organizationId,
       auditLogId,
       supervisorId,
       customerId: customer.id,

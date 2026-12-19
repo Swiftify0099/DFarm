@@ -41,18 +41,21 @@ function extractFirstNonEmptyString(values: unknown[]): string | undefined {
  * parameters and rejects if any supplied value contradicts `authoritativeOrgId`.
  */
 export function assertNoClientTenantOverride(req: Request, authoritativeOrgId: string): void {
+  const headers = req?.headers ?? {};
+  const body = (req as any)?.body ?? {};
+  const query = (req as any)?.query ?? {};
   const clientOrgHints = [
-    req.headers['x-organization-id'],
-    req.headers['x-dairy-id'],
-    req.headers['x-dairy-tenant-id'],
-    req.body?.organizationId,
-    req.body?.organization_id,
-    req.body?.targetOrganizationId,
-    req.body?.dairyId,
-    req.query?.['organizationId'],
-    req.query?.['organization_id'],
-    req.query?.['targetOrganizationId'],
-    req.query?.['dairyId'],
+    headers['x-organization-id'],
+    headers['x-dairy-id'],
+    headers['x-dairy-tenant-id'],
+    body?.organizationId,
+    body?.organization_id,
+    body?.targetOrganizationId,
+    body?.dairyId,
+    query?.['organizationId'],
+    query?.['organization_id'],
+    query?.['targetOrganizationId'],
+    query?.['dairyId'],
   ];
 
   for (const rawHint of clientOrgHints) {
@@ -154,7 +157,7 @@ export async function assertValidStrictTenantContext(
     );
   }
 
-  const orgStatus = String(orgRes.rows[0].status || '').toUpperCase();
+  const orgStatus = String(orgRes.rows[0]?.status || '').toUpperCase();
   if (orgStatus !== 'ACTIVE') {
     throw new ForbiddenError(
       `Tenant organization '${organizationId}' is ${orgStatus || 'DISABLED'}`,
@@ -204,7 +207,7 @@ export async function getStrictModuleTenantDbByOrgId(
       'INVALID_TENANT_CONTEXT'
     );
   }
-  const orgStatus = String(orgRes.rows[0].status || '').toUpperCase();
+  const orgStatus = String(orgRes.rows[0]?.status || '').toUpperCase();
   if (orgStatus !== 'ACTIVE') {
     throw new ForbiddenError(
       `Tenant organization '${cleanOrgId}' is ${orgStatus || 'DISABLED'}`,
@@ -293,7 +296,7 @@ export function createStrictTenantMiddleware(options: StrictTenantOptions = {}) 
     next: NextFunction
   ): Promise<void> {
     try {
-      const auth = req.auth;
+      const auth = req.auth || (req.user as any);
       const organizationId = await assertValidStrictTenantContext(auth, options);
       assertNoClientTenantOverride(req, organizationId);
       next();

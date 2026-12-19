@@ -275,6 +275,8 @@ export interface MilkMeasurements {
   clrDensity: number | null
   temperatureCelsius: number | null
   weightLiters: number
+  measurementUnit?: 'KG' | 'LITERS' | null
+  expectedUnit?: 'KG' | 'LITERS' | null
   analyzerConnected: boolean
   scaleConnected: boolean
   scaleStable: boolean

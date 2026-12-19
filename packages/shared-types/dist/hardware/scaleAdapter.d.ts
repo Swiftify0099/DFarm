@@ -62,6 +62,20 @@ export interface ScaleUnitCompatibilityResult {
  * Enforces strict KG vs LITERS separation: NEVER converts KG to LITERS or vice versa.
  */
 export declare function validateScaleUnitCompatibility(scaleUnit: ScaleMeasurementUnit, expectedUnit: 'KG' | 'LITERS'): ScaleUnitCompatibilityResult;
+/**
+ * Explicit supported-unit normalization layer.
+ * Preserves documented mass ('KG') and volume ('LITERS') units strictly separately.
+ * Never performs implicit KG-to-LITER conversions and never defaults unknown units to 'KG'.
+ */
+export declare function normalizeScaleUnit(rawUnit: string | undefined | null): ScaleMeasurementUnit;
+/**
+ * Resolves the dairy's expected collection measurement unit ('KG' or 'LITERS')
+ * from chart pricing unit or explicit dairy configuration without inventing defaults.
+ */
+export declare function resolveExpectedScaleUnit(input?: {
+    pricingUnit?: string | null;
+    measurementUnit?: string | null;
+} | null): 'KG' | 'LITERS' | null;
 export interface ScaleReaderTransport {
     connect(): Promise<void>;
     disconnect(): Promise<void>;

@@ -1,4 +1,4 @@
-import { pool } from '../../db.js';
+import crypto from 'node:crypto';
 import { tenantDbManager, type IDatabaseClient } from '../../infrastructure/database/TenantDatabaseManager.js';
 import {
   BillingCycleType,
@@ -24,8 +24,6 @@ import {
 import type { AuthContext } from '../../middleware/authenticate.js';
 import { PdfStatementGenerator } from './pdf-statement.generator.js';
 import { DurableStatementStorage } from './durable-statement-storage.js';
-import crypto from 'node:crypto';
-import type pg from 'pg';
 
 const round2 = (num: number): number => Math.round((num + Math.sign(num) * Number.EPSILON) * 100) / 100;
 
@@ -70,48 +68,24 @@ export class BillingService {
    */
   public static async getBillingDb(organizationId?: string | null): Promise<IDatabaseClient> {
     const cleanOrg = organizationId?.trim();
-    if (cleanOrg && tenantDbManager.isPlatformFederationDairy(cleanOrg)) {
-      throw new ForbiddenError(
-        'Billing operations are strictly isolated to individual dairy tenant databases',
-        'CONTROL_PLANE_TARGET_FORBIDDEN'
-      );
-    }
-
-    const isStrictRuntime =
-      process.env['NODE_ENV'] === 'production' || process.env['REQUIRE_REAL_POSTGRES'] === '1';
-    const hasTenantMapping = Boolean(cleanOrg && tenantDbManager.getTenantMapping(cleanOrg));
-
-    if (cleanOrg && (hasTenantMapping || isStrictRuntime)) {
-      return tenantDbManager.getStrictTenantDb(cleanOrg, {
-        bypassCache: true,
-        strictOperational: true,
-      });
-    }
-
-    if (isStrictRuntime) {
+    if (!cleanOrg) {
       throw new BadRequestError(
         'Operational dairy organizationId is required for isolated tenant billing',
         'TENANT_ORGANIZATION_REQUIRED'
       );
     }
 
-    return {
-      query: <T extends pg.QueryResultRow = any>(text: string, params?: any[]) => pool.query<T>(text, params),
-      withTransaction: async <T>(callback: (client: pg.PoolClient) => Promise<T>): Promise<T> => {
-        const client = await pool.connect();
-        try {
-          await client.query('BEGIN');
-          const res = await callback(client);
-          await client.query('COMMIT');
-          return res;
-        } catch (err) {
-          await client.query('ROLLBACK');
-          throw err;
-        } finally {
-          client.release();
-        }
-      },
-    };
+    if (tenantDbManager.isPlatformFederationDairy(cleanOrg)) {
+      throw new ForbiddenError(
+        'Billing operations are strictly isolated to individual dairy tenant databases',
+        'CONTROL_PLANE_TARGET_FORBIDDEN'
+      );
+    }
+
+    return tenantDbManager.getStrictTenantDb(cleanOrg, {
+      bypassCache: true,
+      strictOperational: true,
+    });
   }
 
   private static assertTenantAndCenterAccess(

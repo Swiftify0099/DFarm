@@ -4,6 +4,7 @@ import type {
   OutboxEventRecord,
   ScopedQueryFilter,
 } from './types';
+import { assertOfflineEntityPolicy, getOfflineEntityPolicy } from './offlineDataPolicy';
 
 /**
  * Storage database names.
@@ -323,10 +324,34 @@ export function assertPlaintextSafeStorage(
   assertNoSensitiveCredentialsInPayload(payload, path);
 
   const normalizedType = String(entityType || '').trim().toUpperCase();
+  const policyRule = getOfflineEntityPolicy(normalizedType);
   const enforceAllowlist =
     options.strictNonSensitiveAllowlistEnforced ?? !options.isEncryptedAtRest;
 
   if (options.isEncryptedAtRest && !enforceAllowlist) {
+    if (policyRule && (policyRule.tier === 'PROHIBITED_LOCAL_PERSISTENCE' || policyRule.tier === 'ONLINE_ONLY')) {
+      assertOfflineEntityPolicy({
+        entityType: normalizedType,
+        operation: 'WRITE_PROVISIONAL',
+        isEncryptedAtRest: true,
+        payload: payload && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)
+          : undefined,
+      });
+    }
+    if (policyRule && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const payloadObj = payload as Record<string, unknown>;
+      const opMode =
+        policyRule.tier === 'LIMITED_MINIMIZED_CACHE' || normalizedType === 'RATE_CHART'
+          ? 'READ_CACHE'
+          : 'WRITE_PROVISIONAL';
+      assertOfflineEntityPolicy({
+        entityType: normalizedType,
+        operation: opMode,
+        isEncryptedAtRest: true,
+        payload: payloadObj,
+      });
+    }
     return;
   }
 

@@ -23,6 +23,8 @@ export declare class DoveSmsService {
      * DLT Approved Template: "Your Verification Code for login is {OTP}. - Expertskill Technology."
      */
     sendLoginOtpSms(mobile: string, otp: string): Promise<SmsSendResult>;
+    sendTransactionalSms(mobile: string, message: string): Promise<SmsSendResult>;
+    private dispatchRawSms;
 }
 export declare const doveSmsService: DoveSmsService;
 //# sourceMappingURL=DoveSmsService.d.ts.map

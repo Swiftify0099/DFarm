@@ -541,6 +541,67 @@ export interface DairyOperatingExpense {
   createdAt?: string | null
 }
 
+export interface MilkTankInventoryItem {
+  id: string
+  organizationId: string
+  centerId: string
+  centerName?: string | null
+  tankCode: string
+  tankName: string
+  tankType: string
+  milkCategory: 'COW' | 'BUFFALO' | 'MIXED'
+  measurementUnit: 'LITERS' | 'KG'
+  capacityQuantity: number
+  currentQuantity: number
+  heldQuantity: number
+  availableQuantity: number
+  weightedAvgCostPerUnit: number
+  isActive: boolean
+}
+
+export interface MilkBatchInventoryItem {
+  id: string
+  centerId: string
+  tankId: string
+  tankCode?: string | null
+  tankName?: string | null
+  batchCode: string
+  milkCategory: string
+  measurementUnit: 'LITERS' | 'KG'
+  businessDate: string
+  shiftType: string
+  initialQuantity: number
+  availableQuantity: number
+  heldQuantity: number
+  usableQuantity: number
+  rejectedQuantity: number
+  dispatchedQuantity: number
+  wastageQuantity: number
+  unitCost: number
+  costBasisKnown: boolean
+  qualityStatus: 'CLEARED' | 'QUALITY_HOLD' | 'REJECTED' | 'EXHAUSTED'
+}
+
+export interface MilkMovementInventoryItem {
+  id: string
+  tankId: string
+  tankCode?: string | null
+  tankName?: string | null
+  batchId?: string | null
+  batchCode?: string | null
+  movementType: string
+  direction: string
+  quantity: number
+  measurementUnit: 'LITERS' | 'KG'
+  balanceAfter: number
+  unitCost: number
+  totalCostValue: number
+  varianceQuantity?: number | null
+  isReversed: boolean
+  reason?: string | null
+  occurredAt: string
+}
+
 export interface DairyProfitLossReport {
   period: {
     fromDate: string | null
@@ -552,8 +613,13 @@ export interface DairyProfitLossReport {
   incompleteReasons: string[]
   revenue: {
     milkSalesRevenue: number
+    rfidMilkSalesRevenue?: number
+    retailMilkSalesRevenue?: number
     milkSalesLiters: number
     milkSaleCount: number
+    bulkDispatchRevenue?: number
+    bulkDispatchLiters?: number
+    bulkDispatchCount?: number
     feedGrossSalesRevenue: number
     feedReturnsAmount: number
     feedNetSalesRevenue: number
@@ -562,15 +628,25 @@ export interface DairyProfitLossReport {
   directCosts: {
     milkProcurementCost: number
     milkProcurementLiters: number
+    milkProcurementLitersOnly?: number
+    milkProcurementKgOnly?: number
     milkCollectionCount: number
+    milkWastageLiters?: number
+    milkWastageKg?: number
+    milkWastageCost?: number
     feedCogs: number
+    feedWastageCost?: number
+    annualBonusExpense?: number
     feedCostBasisComplete: boolean
     totalDirectCosts: number
   }
+  bonusExpense?: number
   grossProfit: number
   operatingExpenses: {
     totalOperatingExpenses: number
     expenseCount: number
+    payrollRunCount?: number
+    payrollExpense?: number
     byCategory: Record<string, number>
   }
   netProfitLoss: number
@@ -1451,5 +1527,275 @@ export interface StationMonitoringItem {
   batteryLevel: number | null
   networkMode: string | null
   hardwareSerial: string | null
+}
+
+// D2 — Employee HR, Attendance, Salary & Payroll Types
+export type HrEmploymentStatus = 'ACTIVE' | 'ON_LEAVE' | 'SUSPENDED' | 'TERMINATED' | 'INACTIVE'
+export type HrEmploymentType = 'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'SEASONAL' | 'DAILY_WAGE'
+export type HrSalaryBasis = 'MONTHLY' | 'DAILY_WAGE' | 'HOURLY'
+export type HrAttendanceStatus = 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'ON_LEAVE' | 'HOLIDAY' | 'WEEK_OFF'
+export type HrShiftType = 'MORNING' | 'EVENING' | 'GENERAL' | 'NIGHT'
+export type HrLeaveType = 'CASUAL' | 'SICK' | 'EARNED' | 'UNPAID' | 'MATERNITY' | 'EMERGENCY'
+export type HrLeaveStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'
+export type HrPayrollRunStatus =
+  | 'DRAFT'
+  | 'CALCULATING'
+  | 'UNDER_REVIEW'
+  | 'APPROVED'
+  | 'FINALIZED'
+  | 'PAID'
+  | 'CANCELLED'
+export type HrSalaryPaymentMethod = 'BANK_TRANSFER' | 'CASH' | 'CHEQUE' | 'UPI'
+
+export interface HrSalaryStructure {
+  id: string
+  organizationId: string
+  employeeId: string
+  calculationBasis: HrSalaryBasis
+  baseSalary: number
+  hra: number
+  travelAllowance: number
+  specialAllowance: number
+  medicalAllowance: number
+  grossSalary: number
+  providentFundEmployee: number
+  professionalTax: number
+  tdsTax: number
+  otherDeductions: number
+  overtimeHourlyRate: number
+  effectiveFrom: string
+  effectiveTo?: string | null
+  isActive: boolean
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrEmployee {
+  id: string
+  organizationId: string
+  primaryCenterId?: string | null
+  userId?: string | null
+  employeeCode: string
+  firstName: string
+  lastName: string
+  fullName: string
+  mobileNumber: string
+  email?: string | null
+  nationalIdMask?: string | null
+  addressLine1?: string | null
+  addressLine2?: string | null
+  city?: string | null
+  state?: string | null
+  postalCode?: string | null
+  joiningDate: string
+  terminationDate?: string | null
+  employmentStatus: HrEmploymentStatus
+  employmentType: HrEmploymentType
+  designation: string
+  department: string
+  emergencyContactName?: string | null
+  emergencyContactPhone?: string | null
+  emergencyContactRelation?: string | null
+  emergencyContactApproved: boolean
+  bankName?: string | null
+  bankAccountNumberMask?: string | null
+  bankIfsc?: string | null
+  assignedCenterIds?: string[]
+  role?: AdminStaffRole
+  salaryStructure?: HrSalaryStructure
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrAdvance {
+  id: string
+  organizationId: string
+  employeeId: string
+  employeeName?: string
+  employeeCode?: string
+  advanceReference: string
+  amount: number
+  reason: string
+  disbursementDate: string
+  recoveryMode: 'ONE_TIME' | 'INSTALLMENTS' | 'MANUAL'
+  installmentsCount: number
+  monthlyInstallment: number
+  recoveredAmount: number
+  remainingBalance: number
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'ACTIVE' | 'CLOSED' | 'REJECTED' | 'CANCELLED'
+  requestedBy: string
+  approvedBy?: string | null
+  approvedAt?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrShift {
+  id: string
+  organizationId: string
+  code: string
+  name: string
+  startTime: string
+  endTime: string
+  gracePeriodMinutes: number
+  halfDayThresholdHours: number
+  fullDayThresholdHours: number
+  isActive: boolean
+}
+
+export interface HrAttendanceRecord {
+  id: string
+  organizationId: string
+  centerId: string
+  employeeId: string
+  employeeName?: string
+  employeeCode?: string
+  attendanceDate: string
+  shiftId?: string | null
+  shiftType: HrShiftType
+  checkInTime?: string | null
+  checkOutTime?: string | null
+  totalHours: number
+  status: HrAttendanceStatus
+  isLateArrival: boolean
+  isEarlyDeparture: boolean
+  overtimeHours: number
+  isManualCorrection: boolean
+  correctionReason?: string | null
+  correctedBy?: string | null
+  correctedAt?: string | null
+  notes?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrAttendanceAudit {
+  id: string
+  attendanceId: string
+  action: string
+  actorId: string
+  oldValues?: Record<string, any> | null
+  newValues?: Record<string, any> | null
+  reason: string
+  timestamp: string
+}
+
+export interface HrLeaveRequest {
+  id: string
+  organizationId: string
+  employeeId: string
+  employeeName?: string
+  employeeCode?: string
+  leaveType: HrLeaveType
+  startDate: string
+  endDate: string
+  daysCount: number
+  reason: string
+  status: HrLeaveStatus
+  approvedBy?: string | null
+  approvedAt?: string | null
+  rejectionReason?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrPayrollRun {
+  id: string
+  organizationId: string
+  centerId?: string | null
+  periodStart: string
+  periodEnd: string
+  year: number
+  month: number
+  status: HrPayrollRunStatus
+  totalEmployees: number
+  totalGrossSalary: number
+  totalAllowances: number
+  totalDeductions: number
+  totalAdvancesRecovered: number
+  totalNetSalary: number
+  initiatedBy: string
+  calculatedAt?: string | null
+  approvedBy?: string | null
+  approvedAt?: string | null
+  finalizedBy?: string | null
+  finalizedAt?: string | null
+  paidAt?: string | null
+  notes?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrPayslip {
+  id: string
+  payrollRunId: string
+  employeeId: string
+  payslipNumber: string
+  totalWorkingDays: number
+  presentDays: number
+  absentDays: number
+  paidLeaveDays: number
+  unpaidLeaveDays: number
+  overtimeHours: number
+  baseSalary: number
+  earnedBasic: number
+  hra: number
+  travelAllowance: number
+  specialAllowance: number
+  medicalAllowance: number
+  overtimeAmount: number
+  grossEarnings: number
+  pfDeduction: number
+  taxDeduction: number
+  advanceRecovery: number
+  otherDeductions: number
+  totalDeductions: number
+  netSalary: number
+  paymentStatus: 'PENDING' | 'PROCESSING' | 'PAID' | 'FAILED'
+  paymentMethod: HrSalaryPaymentMethod
+  employeeName?: string
+  employeeCode?: string
+  designation?: string
+  department?: string
+  bankName?: string | null
+  bankAccountNumberMask?: string | null
+  bankIfsc?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface HrPayrollAuditLog {
+  id: string
+  entityType: string
+  entityId: string
+  action: string
+  actorId: string
+  previousState?: string | null
+  newState?: string | null
+  metadata?: Record<string, any> | null
+  timestamp: string
+}
+
+export interface HrSalaryPayment {
+  id: string
+  organizationId: string
+  payrollRunId: string
+  payslipId: string
+  employeeId: string
+  paymentReference: string
+  amount: number
+  paymentMethod: HrSalaryPaymentMethod
+  transactionId?: string | null
+  bankName?: string | null
+  bankAccountMask?: string | null
+  bankIfsc?: string | null
+  status: string
+  disbursedAt: string
+  disbursedBy: string
+  notes?: string | null
+  employeeName?: string
+  employeeCode?: string
+  payslipNumber?: string
 }
 

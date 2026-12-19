@@ -62,6 +62,17 @@ export class EmployeeController {
     }
   }
 
+  public static async archiveEmployee(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const employeeId = req.params['id'] as string;
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+      const employee = await EmployeeService.archiveEmployee(employeeId, reason, req.auth!);
+      ApiResponse.success(res, employee);
+    } catch (err) {
+      next(err);
+    }
+  }
+
   public static async assignRole(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const employeeId = req.params['id'] as string;
@@ -118,6 +129,16 @@ export class EmployeeController {
       const employeeId = req.params['id'] as string;
       const structure = await SalaryService.getSalaryStructure(employeeId, req.auth!);
       ApiResponse.success(res, structure);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  public static async getSalaryHistory(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const employeeId = req.params['id'] as string;
+      const history = await SalaryService.getSalaryHistory(employeeId, req.auth!);
+      ApiResponse.success(res, history);
     } catch (err) {
       next(err);
     }

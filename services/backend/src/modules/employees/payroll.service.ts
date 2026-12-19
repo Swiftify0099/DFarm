@@ -37,6 +37,7 @@ export class PayrollService {
   ): Promise<PayrollRun> {
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.ACCOUNTANT
@@ -171,6 +172,7 @@ export class PayrollService {
         );
 
         const sal = salRes.rows[0] || {
+          calculation_basis: 'MONTHLY',
           base_salary: '0.00',
           hra: '0.00',
           travel_allowance: '0.00',
@@ -189,7 +191,8 @@ export class PayrollService {
              COUNT(CASE WHEN status = 'PRESENT' THEN 1 END)::int as full_present,
              COUNT(CASE WHEN status = 'HALF_DAY' THEN 1 END)::int as half_present,
              COUNT(CASE WHEN status = 'ABSENT' THEN 1 END)::int as absent,
-             COALESCE(SUM(overtime_hours), 0.00)::numeric as ot_hours
+             COALESCE(SUM(overtime_hours), 0.00)::numeric as ot_hours,
+             COALESCE(SUM(total_hours), 0.00)::numeric as worked_hours
            FROM employee_attendance
            WHERE employee_id = $1 AND organization_id = $4 AND attendance_date >= $2 AND attendance_date <= $3`,
           [emp.id, run.period_start, run.period_end, organizationId]
@@ -198,6 +201,7 @@ export class PayrollService {
         const att = attRes.rows[0];
         const presentDays = (att?.full_present || 0) + (att?.half_present || 0) * 0.5;
         const overtimeHours = parseFloat(att?.ot_hours || '0');
+        const workedHours = parseFloat(att?.worked_hours || '0');
 
         // Leaves in period
         const leaveRes = await client.query(
@@ -223,6 +227,7 @@ export class PayrollService {
 
         // Perform calculation (exact paise BigInt arithmetic inside calculateEmployeeSalary)
         const breakdown = calculateEmployeeSalary({
+          calculationBasis: sal.calculation_basis || 'MONTHLY',
           baseSalary: parseFloat(sal.base_salary),
           hra: parseFloat(sal.hra),
           travelAllowance: parseFloat(sal.travel_allowance),
@@ -230,6 +235,7 @@ export class PayrollService {
           medicalAllowance: parseFloat(sal.medical_allowance),
           overtimeHourlyRate: parseFloat(sal.overtime_hourly_rate),
           overtimeHours,
+          workedHours,
           providentFund: parseFloat(sal.provident_fund_employee),
           tax: parseFloat(sal.professional_tax) + parseFloat(sal.tds_tax),
           otherDeductions: parseFloat(sal.other_deductions),
@@ -355,6 +361,7 @@ export class PayrollService {
   ): Promise<PayrollRun> {
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN
     ) {
@@ -436,6 +443,7 @@ export class PayrollService {
   ): Promise<PayrollRun> {
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN
     ) {
@@ -557,6 +565,7 @@ export class PayrollService {
   ): Promise<EmployeeSalaryPayment> {
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.ACCOUNTANT
@@ -621,8 +630,8 @@ export class PayrollService {
 
       // Update payslip status to PAID
       await client.query(
-        "UPDATE employee_payslips SET payment_status = 'PAID', updated_at = NOW() WHERE id = $1 AND payroll_run_id = $2",
-        [data.payslipId, data.payrollRunId]
+        "UPDATE employee_payslips SET payment_status = 'PAID', payment_method = $3, updated_at = NOW() WHERE id = $1 AND payroll_run_id = $2",
+        [data.payslipId, data.payrollRunId, data.paymentMethod || SalaryPaymentMethod.BANK_TRANSFER]
       );
 
       // Check if all payslips in run are PAID
@@ -748,6 +757,7 @@ export class PayrollService {
     // Visibility restriction: Admin, Accountant, or employee themselves
     if (
       auth.role !== UserRole.SUPER_ADMIN &&
+      auth.role !== UserRole.PRIMARY_DAIRY_ADMIN &&
       auth.role !== UserRole.DAIRY_OWNER &&
       auth.role !== UserRole.DAIRY_ADMIN &&
       auth.role !== UserRole.ACCOUNTANT
@@ -758,6 +768,107 @@ export class PayrollService {
     }
 
     return this.formatPayslip(row);
+  }
+
+  /**
+   * 9. List Payroll Audit Logs for a Run
+   */
+  public static async listPayrollAuditLogs(
+    payrollRunId: string,
+    auth: AuthContext
+  ): Promise<Array<{
+    id: string;
+    entityType: string;
+    entityId: string;
+    action: string;
+    actorId: string;
+    previousState: string | null;
+    newState: string | null;
+    metadata: Record<string, unknown> | null;
+    timestamp: string;
+  }>> {
+    const runRes = await queryEmployeeTenant(
+      auth,
+      'SELECT id FROM payroll_runs WHERE id = $1 AND organization_id = $2',
+      [payrollRunId, auth.organizationId]
+    );
+    if (runRes.rows.length === 0) {
+      throw new NotFoundError(`Payroll run '${payrollRunId}' not found`, 'PAYROLL_RUN_NOT_FOUND');
+    }
+
+    const res = await queryEmployeeTenant(
+      auth,
+      `SELECT id, entity_type, entity_id, action, actor_id, previous_state, new_state, metadata, timestamp
+       FROM payroll_audit_logs
+       WHERE organization_id = $1 AND entity_id = $2
+       ORDER BY timestamp DESC`,
+      [auth.organizationId, payrollRunId]
+    );
+
+    return res.rows.map((r) => ({
+      id: r.id,
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      action: r.action,
+      actorId: r.actor_id,
+      previousState: r.previous_state,
+      newState: r.new_state,
+      metadata: r.metadata ?? null,
+      timestamp: r.timestamp instanceof Date ? r.timestamp.toISOString() : String(r.timestamp),
+    }));
+  }
+
+  /**
+   * 10. List Salary Disbursement Payments
+   */
+  public static async listSalaryPayments(
+    filters: { payrollRunId?: string; employeeId?: string },
+    auth: AuthContext
+  ): Promise<Array<EmployeeSalaryPayment & { employeeName?: string; employeeCode?: string; payslipNumber?: string }>> {
+    const params: unknown[] = [auth.organizationId];
+    let query = `
+      SELECT sp.*, e.full_name as employee_name, e.employee_code, ps.payslip_number
+      FROM employee_salary_payments sp
+      JOIN employees e ON sp.employee_id = e.id
+      JOIN employee_payslips ps ON sp.payslip_id = ps.id
+      WHERE sp.organization_id = $1 AND e.organization_id = $1
+    `;
+
+    if (filters.payrollRunId) {
+      params.push(filters.payrollRunId);
+      query += ` AND sp.payroll_run_id = $${params.length}`;
+    }
+
+    if (filters.employeeId) {
+      params.push(filters.employeeId);
+      query += ` AND sp.employee_id = $${params.length}`;
+    }
+
+    query += ' ORDER BY sp.disbursed_at DESC, sp.created_at DESC';
+
+    const res = await queryEmployeeTenant(auth, query, params);
+    return res.rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organization_id,
+      payrollRunId: row.payroll_run_id,
+      payslipId: row.payslip_id,
+      employeeId: row.employee_id,
+      paymentReference: row.payment_reference,
+      amount: parseFloat(row.amount),
+      paymentMethod: row.payment_method,
+      transactionId: row.transaction_id,
+      bankName: row.bank_name,
+      bankAccountMask: row.bank_account_number_mask ?? row.bank_account_mask ?? null,
+      bankIfsc: row.bank_ifsc,
+      status: row.status,
+      disbursedAt: row.disbursed_at instanceof Date ? row.disbursed_at.toISOString() : String(row.disbursed_at),
+      disbursedBy: row.disbursed_by,
+      notes: row.notes,
+      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+      employeeName: row.employee_name,
+      employeeCode: row.employee_code,
+      payslipNumber: row.payslip_number,
+    }));
   }
 
   private static formatPayrollRun(row: any): PayrollRun {

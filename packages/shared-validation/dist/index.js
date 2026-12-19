@@ -553,6 +553,7 @@ export const CreateRateChartSchema = z.object({
     centerScope: z.enum(['ORGANIZATION_WIDE', 'CENTER_SPECIFIC']).optional(),
     centerId: z.string().uuid('Center ID must be a valid UUID').optional().nullable(),
     pricingType: z.enum(['GRID', 'TOTAL_SOLIDS_FORMULA', 'TWO_AXIS_FORMULA']).default('GRID'),
+    axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional(),
     description: z.string().max(500).optional().nullable(),
 });
 export const CreateRateVersionSchema = z.object({
@@ -560,6 +561,7 @@ export const CreateRateVersionSchema = z.object({
     effectiveTo: z.string().datetime({ message: 'effectiveTo must be a valid ISO 8601 datetime' }).optional().nullable(),
     pricingUnit: z.enum(['PER_KG', 'PER_LITER']).default('PER_KG'),
     measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
+    axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional(),
     notes: z.string().max(500).optional().nullable(),
     fatMin: z.number().min(1.5).max(15.0).optional().nullable(),
     fatMax: z.number().min(1.5).max(15.0).optional().nullable(),
@@ -1120,6 +1122,8 @@ export const RetailMilkSaleCreateSchema = z
     businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     shift: z.enum(['MORNING', 'EVENING']).optional(),
     notes: z.string().trim().max(500).optional().nullable(),
+    sourceTankId: z.string().uuid().optional().nullable(),
+    sourceBatchId: z.string().uuid().optional().nullable(),
 })
     .superRefine((val, ctx) => {
     const hasItems = Array.isArray(val.items) && val.items.length > 0;
@@ -1248,6 +1252,8 @@ export const BulkDispatchCreateSchema = z.object({
     driverPhone: z.string().trim().max(25).optional().nullable(),
     sealNumber: z.string().trim().max(60).optional().nullable(),
     notes: z.string().trim().max(500).optional().nullable(),
+    sourceTankId: z.string().uuid().optional().nullable(),
+    sourceBatchId: z.string().uuid().optional().nullable(),
 });
 export const BulkDispatchReceiveSchema = z.object({
     acceptedQuantityLiters: z

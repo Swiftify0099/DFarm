@@ -23,7 +23,7 @@ export interface MobileOutboxAckResult {
     serverRecordId?: string | null;
     serverVersion?: number | null;
     serverSnapshot?: Record<string, unknown> | null;
-    conflictType?: 'STALE_VERSION' | 'SERVER_DELETED' | 'CONCURRENT_DEVICE_UPDATE' | 'DUPLICATE_CONFLICT' | 'CONTEXT_MISMATCH' | null;
+    conflictType?: 'STALE_VERSION' | 'SERVER_DELETED' | 'CONCURRENT_DEVICE_UPDATE' | 'RATE_OR_MEASUREMENT_CHANGED' | 'DUPLICATE_CONFLICT' | 'CONTEXT_MISMATCH' | null;
     errorCode?: string | null;
     errorMessage?: string | null;
 }

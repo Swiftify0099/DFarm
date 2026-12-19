@@ -51,6 +51,17 @@ export class EmployeeController {
             next(err);
         }
     }
+    static async archiveEmployee(req, res, next) {
+        try {
+            const employeeId = req.params['id'];
+            const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+            const employee = await EmployeeService.archiveEmployee(employeeId, reason, req.auth);
+            ApiResponse.success(res, employee);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
     static async assignRole(req, res, next) {
         try {
             const employeeId = req.params['id'];
@@ -76,7 +87,24 @@ export class EmployeeController {
     // Salary structures
     static async createSalaryStructure(req, res, next) {
         try {
-            const parsed = CreateSalaryStructureSchema.parse(req.body);
+            const pathEmployeeId = req.params['id'];
+            const bodyEmployeeId = typeof req.body?.employeeId === 'string' && req.body.employeeId.trim().length > 0
+                ? req.body.employeeId.trim()
+                : undefined;
+            if (bodyEmployeeId && bodyEmployeeId !== pathEmployeeId) {
+                res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'EMPLOYEE_ID_MISMATCH',
+                        message: 'Request body employeeId must match path employee id',
+                    },
+                });
+                return;
+            }
+            const parsed = CreateSalaryStructureSchema.parse({
+                ...req.body,
+                employeeId: pathEmployeeId,
+            });
             const structure = await SalaryService.createSalaryStructure(parsed, req.auth);
             ApiResponse.success(res, structure, 201);
         }
@@ -94,10 +122,37 @@ export class EmployeeController {
             next(err);
         }
     }
+    static async getSalaryHistory(req, res, next) {
+        try {
+            const employeeId = req.params['id'];
+            const history = await SalaryService.getSalaryHistory(employeeId, req.auth);
+            ApiResponse.success(res, history);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
     // Employee advances
     static async requestAdvance(req, res, next) {
         try {
-            const parsed = CreateEmployeeAdvanceSchema.parse(req.body);
+            const pathEmployeeId = req.params['id'];
+            const bodyEmployeeId = typeof req.body?.employeeId === 'string' && req.body.employeeId.trim().length > 0
+                ? req.body.employeeId.trim()
+                : undefined;
+            if (bodyEmployeeId && bodyEmployeeId !== pathEmployeeId) {
+                res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'EMPLOYEE_ID_MISMATCH',
+                        message: 'Request body employeeId must match path employee id',
+                    },
+                });
+                return;
+            }
+            const parsed = CreateEmployeeAdvanceSchema.parse({
+                ...req.body,
+                employeeId: pathEmployeeId,
+            });
             const advance = await SalaryService.requestAdvance(parsed, req.auth);
             ApiResponse.success(res, advance, 201);
         }

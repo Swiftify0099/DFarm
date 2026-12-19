@@ -95,6 +95,10 @@ export declare class EmployeeService {
      * Assign centers to an employee
      */
     static assignCenter(employeeId: string, centerId: string, isPrimary: boolean, auth: AuthContext): Promise<void>;
+    /**
+     * Safe employee archival (preserves historical payroll & attendance references).
+     */
+    static archiveEmployee(id: string, reason: string | undefined, auth: AuthContext): Promise<Employee>;
     private static formatEmployee;
 }
 //# sourceMappingURL=employee.service.d.ts.map

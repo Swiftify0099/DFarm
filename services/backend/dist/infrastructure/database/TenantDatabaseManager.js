@@ -1459,10 +1459,12 @@ export class TenantDatabaseManager {
             '010_devices_sync_and_audit.sql',
             '012_sync_engine_enhancements.sql',
             '014_feed_inventory_procurement_and_sales.sql',
+            '016_employee_management_attendance_and_payroll.sql',
             '018_milk_rate_management_system.sql',
             '020_automated_monthly_billing_and_settlements.sql',
             '021_customer_payouts_batches_and_reconciliation.sql',
             '022_customer_notifications.sql',
+            '023_notification_engine_push_and_whatsapp_automation.sql',
             '027_kiosk_shift_sessions_and_sface128_seed.sql',
             '028_dairy_location_coordinates_and_address.sql',
             '029_dairy_admin_activation_tokens.sql',
@@ -1494,6 +1496,8 @@ export class TenantDatabaseManager {
             '071_dairy_support_helpdesk.sql',
             '072_mobile_offline_outbox_idempotency.sql',
             '073_tenant_users_role_and_mobile_parity.sql',
+            '076_employee_payroll_and_rls_hardening.sql',
+            '077_milk_tank_batch_inventory.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

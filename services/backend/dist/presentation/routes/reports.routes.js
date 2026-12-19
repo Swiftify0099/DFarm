@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import { toScaledInt } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { getStrictPaymentTenantDb } from '../../modules/payments/tenant-payment-context.js';
 import { authenticate } from '../middleware/authenticate.js';
@@ -15,6 +16,14 @@ import { FARMER_DOCUMENT_TYPES, buildFarmerDocument, parseFarmerDocumentType, re
 import { buildAuditHistoryReport, buildBillingObligationsReport, buildCenterPerformanceReport, buildFarmerCollectionReport, buildPendingApprovalsReport, buildPeriodCollectionReport, buildRateChartsReport, buildRegistrationDirectoryReport, buildShiftSummaryReport, resolveReportContext, } from '../../application/services/reporting/ReportingService.js';
 import { adaptAdvancesToDocument, adaptBonusToDocument, adaptCashBankToDocument, adaptCollectionsToDocument, adaptDeviceHealthToDocument, adaptFeedToDocument, adaptMilkSalesToDocument, adaptOutstandingToDocument, adaptProfitLossToDocument, adaptStaffActivityToDocument, } from '../../application/services/reporting/ReportDocumentAdapters.js';
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function fromPaiseBigInt(paise) {
+    const neg = paise < 0n;
+    const abs = neg ? -paise : paise;
+    const whole = abs / 100n;
+    const frac = (abs % 100n).toString().padStart(2, '0');
+    return Number(`${neg ? '-' : ''}${whole}.${frac}`);
+}
 const ALLOWED_EXPENSE_CATEGORIES = new Set([
     'ELECTRICITY', 'RENT', 'SALARY_WAGES', 'MAINTENANCE',
     'TRANSPORT', 'PACKAGING', 'CHEMICALS_LAB', 'OTHER',
@@ -763,6 +772,31 @@ router.post('/operating-expenses', authenticate, authorizePermission('billing:ma
                 status: row.status,
             },
         });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/operating-expenses/:id/reverse', authenticate, authorizePermission('billing:manage', 'settings:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveAuthorizedOrgId(req, res);
+        if (!organizationId)
+            return;
+        const expenseId = String(req.params['id'] || '');
+        if (!UUID_RE.test(expenseId)) {
+            res.status(400).json({ success: false, error: 'Invalid expense id.' });
+            return;
+        }
+        const client = await getStrictPaymentTenantDb(organizationId);
+        const upd = await client.query(`UPDATE dairy_operating_expenses
+       SET status = 'REVERSED', updated_at = NOW()
+       WHERE id = $1 AND organization_id = $2 AND status = 'POSTED'
+       RETURNING *;`, [expenseId, organizationId]);
+        if (upd.rows.length === 0) {
+            res.status(404).json({ success: false, error: 'Posted operating expense not found or already reversed.' });
+            return;
+        }
+        res.json({ success: true, data: { id: upd.rows[0].id, status: upd.rows[0].status } });
     }
     catch (err) {
         next(err);
@@ -1963,14 +1997,43 @@ async function buildDairyProfitLossReport(client, opts) {
        AND a.payout_status = 'POSTED'
        ${bonusFilters.length > 0 ? `AND ${bonusFilters.join(' AND ')}` : ''};`, bonusParams);
     const bonusExpense = round2(Number(bonusRes.rows[0]?.total_bonus || 0));
-    // 3. Feed Financial Summary (Net Revenue, WAC COGS, Completeness)
+    // 3. Feed Financial Summary (Net Revenue, WAC COGS, Wastage, Completeness)
     const feedSummary = await computeFeedFinancialSummary(client, {
         organizationId,
         centerId,
+        centerIds: allowedCenterIds,
         fromDate,
         toDate,
     });
-    // 4. Operating Expenses
+    // 3b. Milk Inventory Wastage Cost in Period
+    const milkWasteParams = [organizationId];
+    const milkWasteFilters = [
+        `movement_type = 'WASTAGE_LOSS'`,
+        `COALESCE(is_reversed, FALSE) = FALSE`,
+    ];
+    appendScope('center_id', milkWasteParams, milkWasteFilters);
+    if (fromDate) {
+        milkWasteParams.push(fromDate);
+        milkWasteFilters.push(`occurred_at::date >= $${milkWasteParams.length}::date`);
+    }
+    if (toDate) {
+        milkWasteParams.push(toDate);
+        milkWasteFilters.push(`occurred_at::date <= $${milkWasteParams.length}::date`);
+    }
+    const milkWasteRes = await client.query(`SELECT
+       COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'LITERS' THEN quantity ELSE 0 END), 0) AS waste_liters,
+       COALESCE(SUM(CASE WHEN UPPER(measurement_unit) = 'KG' THEN quantity ELSE 0 END), 0) AS waste_kg,
+       COALESCE(SUM(total_cost_value), 0) AS waste_cost,
+       COALESCE(SUM(CASE WHEN cost_basis_known = FALSE THEN 1 ELSE 0 END), 0) AS unknown_waste_cost_count
+     FROM milk_inventory_movements
+     WHERE organization_id = $1
+       AND ${milkWasteFilters.join(' AND ')};`, milkWasteParams);
+    const mwRow = milkWasteRes.rows[0] || {};
+    const milkWastageLiters = round2(Number(mwRow.waste_liters || 0));
+    const milkWastageKg = round2(Number(mwRow.waste_kg || 0));
+    const milkWastageCost = round2(Number(mwRow.waste_cost || 0));
+    const milkWastageUnknownCostCount = Number(mwRow.unknown_waste_cost_count || 0);
+    // 4. Operating Expenses + Finalized/Paid Payroll Runs (Zero Double-Counting)
     const expParams = [organizationId];
     const expFilters = [`status = 'POSTED'`];
     appendScope('center_id', expParams, expFilters);
@@ -1989,14 +2052,45 @@ async function buildDairyProfitLossReport(client, opts) {
      GROUP BY category
      ORDER BY category ASC;`, expParams);
     const byCategory = {};
-    let totalOperatingExpenses = 0;
+    let opExPaise = 0n;
     let expenseCount = 0;
     for (const r of expRes.rows) {
-        const val = round2(Number(r.category_total || 0));
-        byCategory[r.category] = val;
-        totalOperatingExpenses = round2(totalOperatingExpenses + val);
+        const valPaise = toScaledInt(Number(r.category_total || 0), 2);
+        byCategory[r.category] = fromPaiseBigInt(valPaise);
+        opExPaise += valPaise;
         expenseCount += Number(r.entry_count || 0);
     }
+    // Finalized / Paid Employee Payroll Runs in period
+    const payRunParams = [organizationId];
+    const payRunFilters = [`status IN ('FINALIZED', 'PAID')`];
+    if (allowedCenterIds && allowedCenterIds.length > 0) {
+        const scopedPay = buildSqlInClause('center_id::text', allowedCenterIds, payRunParams);
+        payRunFilters.push(`(${scopedPay} OR center_id IS NULL)`);
+    }
+    else if (centerId) {
+        payRunParams.push(centerId);
+        payRunFilters.push(`(center_id = $${payRunParams.length} OR center_id IS NULL)`);
+    }
+    if (fromDate) {
+        payRunParams.push(fromDate);
+        payRunFilters.push(`period_end >= $${payRunParams.length}::date`);
+    }
+    if (toDate) {
+        payRunParams.push(toDate);
+        payRunFilters.push(`period_start <= $${payRunParams.length}::date`);
+    }
+    const payrollRes = await client.query(`SELECT COUNT(*)::int AS run_count, COALESCE(SUM(total_gross_salary), 0) AS payroll_gross
+     FROM payroll_runs
+     WHERE organization_id = $1
+       AND ${payRunFilters.join(' AND ')};`, payRunParams);
+    const payrollRunCount = Number(payrollRes.rows[0]?.run_count || 0);
+    const payrollPaise = toScaledInt(Number(payrollRes.rows[0]?.payroll_gross || 0), 2);
+    const payrollExpense = fromPaiseBigInt(payrollPaise);
+    if (payrollPaise > 0n) {
+        byCategory['EMPLOYEE_PAYROLL'] = payrollExpense;
+        opExPaise += payrollPaise;
+    }
+    const totalOperatingExpenses = fromPaiseBigInt(opExPaise);
     // 5. Farmer Payout Settlements & Payables (Balance Sheet / Cashflow Only)
     const payoutParams = [organizationId];
     const payoutFilters = [];
@@ -2044,19 +2138,32 @@ async function buildDairyProfitLossReport(client, opts) {
     const milkProcurementKgOnly = round2(Number(mp.total_kg_only || 0));
     const milkProcurementLiters = milkProcurementLitersOnly;
     const milkCollectionCount = Number(mp.collection_count || 0);
-    const totalOperatingRevenue = round2(milkSalesRevenue + bulkDispatchRevenue + feedSummary.netSalesRevenue);
-    const totalDirectCosts = round2(milkProcurementCost + feedSummary.totalCogs + bonusExpense);
-    const grossProfit = round2(totalOperatingRevenue - totalDirectCosts);
-    const netProfitLoss = round2(grossProfit - totalOperatingExpenses);
+    const revenuePaise = toScaledInt(milkSalesRevenue, 2) +
+        toScaledInt(bulkDispatchRevenue, 2) +
+        toScaledInt(feedSummary.netSalesRevenue, 2);
+    const directCostsPaise = toScaledInt(milkProcurementCost, 2) +
+        toScaledInt(feedSummary.totalCogs, 2) +
+        toScaledInt(feedSummary.totalWastageCost, 2) +
+        toScaledInt(milkWastageCost, 2) +
+        toScaledInt(bonusExpense, 2);
+    const grossProfitPaise = revenuePaise - directCostsPaise;
+    const netProfitLossPaise = grossProfitPaise - opExPaise;
+    const totalOperatingRevenue = fromPaiseBigInt(revenuePaise);
+    const totalDirectCosts = fromPaiseBigInt(directCostsPaise);
+    const grossProfit = fromPaiseBigInt(grossProfitPaise);
+    const netProfitLoss = fromPaiseBigInt(netProfitLossPaise);
     const incompleteReasons = [];
     if (!feedSummary.costBasisComplete) {
         incompleteReasons.push('Feed weighted average cost (WAC) basis is incomplete for one or more products or sales.');
     }
+    if (milkWastageUnknownCostCount > 0) {
+        incompleteReasons.push('One or more recorded milk wastage events lack an identifiable batch/tank cost basis.');
+    }
     if (milkCollectionCount > 0 && milkSaleCount === 0 && bulkDispatchCount === 0) {
         incompleteReasons.push('No retail milk sales or accepted bulk plant dispatches recorded for selected period.');
     }
-    if (expenseCount === 0) {
-        incompleteReasons.push('No operating overhead expenses have been posted for the selected period.');
+    if (expenseCount === 0 && payrollRunCount === 0) {
+        incompleteReasons.push('No operating overhead expenses or finalized payroll runs have been posted for the selected period.');
     }
     return {
         period: { fromDate, toDate, centerId },
@@ -2083,7 +2190,11 @@ async function buildDairyProfitLossReport(client, opts) {
             milkProcurementLitersOnly,
             milkProcurementKgOnly,
             milkCollectionCount,
+            milkWastageLiters,
+            milkWastageKg,
+            milkWastageCost,
             feedCogs: feedSummary.totalCogs,
+            feedWastageCost: feedSummary.totalWastageCost,
             annualBonusExpense: bonusExpense,
             feedCostBasisComplete: feedSummary.costBasisComplete,
             totalDirectCosts,
@@ -2093,6 +2204,8 @@ async function buildDairyProfitLossReport(client, opts) {
         operatingExpenses: {
             totalOperatingExpenses,
             expenseCount,
+            payrollRunCount,
+            payrollExpense,
             byCategory,
         },
         netProfitLoss,

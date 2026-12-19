@@ -1737,6 +1737,7 @@ export declare const CreateRateChartSchema: z.ZodObject<{
     centerScope: z.ZodOptional<z.ZodEnum<["ORGANIZATION_WIDE", "CENTER_SPECIFIC"]>>;
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     pricingType: z.ZodDefault<z.ZodEnum<["GRID", "TOTAL_SOLIDS_FORMULA", "TWO_AXIS_FORMULA"]>>;
+    axesMode: z.ZodOptional<z.ZodEnum<["FAT_ONLY", "FAT_SNF", "FAT_SNF_DEGREE"]>>;
     description: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     milkCategory: MilkCategory;
@@ -1745,6 +1746,7 @@ export declare const CreateRateChartSchema: z.ZodObject<{
     centerId?: string | null | undefined;
     description?: string | null | undefined;
     centerScope?: "ORGANIZATION_WIDE" | "CENTER_SPECIFIC" | undefined;
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
 }, {
     milkCategory: MilkCategory;
     name: string;
@@ -1752,12 +1754,14 @@ export declare const CreateRateChartSchema: z.ZodObject<{
     description?: string | null | undefined;
     centerScope?: "ORGANIZATION_WIDE" | "CENTER_SPECIFIC" | undefined;
     pricingType?: "GRID" | "TOTAL_SOLIDS_FORMULA" | "TWO_AXIS_FORMULA" | undefined;
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
 }>;
 export declare const CreateRateVersionSchema: z.ZodObject<{
     effectiveFrom: z.ZodString;
     effectiveTo: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     pricingUnit: z.ZodDefault<z.ZodEnum<["PER_KG", "PER_LITER"]>>;
     measurementUnit: z.ZodDefault<z.ZodEnum<["KG", "LITERS"]>>;
+    axesMode: z.ZodOptional<z.ZodEnum<["FAT_ONLY", "FAT_SNF", "FAT_SNF_DEGREE"]>>;
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     fatMin: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
     fatMax: z.ZodNullable<z.ZodOptional<z.ZodNumber>>;
@@ -1768,6 +1772,7 @@ export declare const CreateRateVersionSchema: z.ZodObject<{
     effectiveFrom: string;
     pricingUnit: "PER_KG" | "PER_LITER";
     notes?: string | null | undefined;
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
     effectiveTo?: string | null | undefined;
     fatMin?: number | null | undefined;
     fatMax?: number | null | undefined;
@@ -1777,6 +1782,7 @@ export declare const CreateRateVersionSchema: z.ZodObject<{
     effectiveFrom: string;
     measurementUnit?: "KG" | "LITERS" | undefined;
     notes?: string | null | undefined;
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
     effectiveTo?: string | null | undefined;
     pricingUnit?: "PER_KG" | "PER_LITER" | undefined;
     fatMin?: number | null | undefined;
@@ -3040,6 +3046,8 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
     businessDate: z.ZodOptional<z.ZodString>;
     shift: z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>;
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     idempotencyKey: string;
     discountAmount: number;
@@ -3074,6 +3082,8 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
         amount: number;
         paymentReference?: string | null | undefined;
     }[] | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
 }, {
     idempotencyKey: string;
     shift?: "MORNING" | "EVENING" | undefined;
@@ -3108,6 +3118,8 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
         amount: number;
         paymentReference?: string | null | undefined;
     }[] | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
 }>, {
     idempotencyKey: string;
     discountAmount: number;
@@ -3142,6 +3154,8 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
         amount: number;
         paymentReference?: string | null | undefined;
     }[] | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
 }, {
     idempotencyKey: string;
     shift?: "MORNING" | "EVENING" | undefined;
@@ -3176,6 +3190,8 @@ export declare const RetailMilkSaleCreateSchema: z.ZodEffects<z.ZodObject<{
         amount: number;
         paymentReference?: string | null | undefined;
     }[] | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
 }>;
 export declare const RetailMilkSalePaymentSchema: z.ZodObject<{
     amount: z.ZodEffects<z.ZodNumber, number, number>;
@@ -3295,6 +3311,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
         businessDate: z.ZodOptional<z.ZodString>;
         shift: z.ZodOptional<z.ZodEnum<["MORNING", "EVENING"]>>;
         notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+        sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     }, "strip", z.ZodTypeAny, {
         idempotencyKey: string;
         discountAmount: number;
@@ -3329,6 +3347,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     }, {
         idempotencyKey: string;
         shift?: "MORNING" | "EVENING" | undefined;
@@ -3363,6 +3383,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     }>, {
         idempotencyKey: string;
         discountAmount: number;
@@ -3397,6 +3419,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     }, {
         idempotencyKey: string;
         shift?: "MORNING" | "EVENING" | undefined;
@@ -3431,6 +3455,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     }>;
 }, "strip", z.ZodTypeAny, {
     reason: string;
@@ -3469,6 +3495,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     };
     refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
 }, {
@@ -3508,6 +3536,8 @@ export declare const RetailMilkSaleCorrectSchema: z.ZodObject<{
             amount: number;
             paymentReference?: string | null | undefined;
         }[] | undefined;
+        sourceTankId?: string | null | undefined;
+        sourceBatchId?: string | null | undefined;
     };
     refundMode?: "CASH" | "ONLINE" | "BANK_TRANSFER" | "UPI" | "CHEQUE" | "LEDGER_CREDIT" | undefined;
 }>;
@@ -3676,6 +3706,8 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     driverPhone: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     sealNumber: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     notes: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    sourceTankId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    sourceBatchId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
 }, "strip", z.ZodTypeAny, {
     milkCategory: "COW" | "BUFFALO" | "MIXED";
     idempotencyKey: string;
@@ -3689,6 +3721,8 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     notes?: string | null | undefined;
     ratePerLiter?: number | undefined;
     clrDensity?: number | null | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
     dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;
@@ -3710,6 +3744,8 @@ export declare const BulkDispatchCreateSchema: z.ZodObject<{
     notes?: string | null | undefined;
     ratePerLiter?: number | undefined;
     clrDensity?: number | null | undefined;
+    sourceTankId?: string | null | undefined;
+    sourceBatchId?: string | null | undefined;
     dispatchDate?: string | undefined;
     dispatchTime?: string | undefined;
     dispatchRateMode?: "MANUAL" | "BUYER_AGREEMENT" | "BUYER_DEFAULT" | undefined;

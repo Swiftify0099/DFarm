@@ -261,4 +261,24 @@ export class YuNetDetector {
   }
 }
 
+/**
+ * D6.2 — Single-target nearest-face matching selector.
+ * Selects ONLY the foreground face with the largest bounding-box area above confidence
+ * threshold so background bystanders are never matched accidentally.
+ */
+export function selectPrimaryNearestFace(
+  faces: YuNetFaceDetection[],
+  minConfidence = 0.65
+): YuNetFaceDetection | null {
+  const eligible = (faces || []).filter(
+    (f) => f && f.confidence >= minConfidence && f.boundingBox.width > 0 && f.boundingBox.height > 0
+  );
+  if (eligible.length === 0) return null;
+  return eligible.reduce((best, cur) => {
+    const bestArea = best.boundingBox.width * best.boundingBox.height;
+    const curArea = cur.boundingBox.width * cur.boundingBox.height;
+    return curArea > bestArea ? cur : best;
+  });
+}
+
 export const yuNetDetector = new YuNetDetector();

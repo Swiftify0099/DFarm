@@ -6,7 +6,7 @@ import { RfidRepository } from './rfid.repository.js';
 import { normalizeRfidUid } from '@dfarm/shared-validation';
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError, } from '../../shared/errors/app-error.js';
 import { UserRole, RfidTechnology, RfidCardStatus, } from '@dfarm/shared-types';
-import { pool } from '../../config/db.js';
+import { assertValidStrictTenantContext, queryModuleTenant, } from '../shared/strict-tenant-context.js';
 export class RfidService {
     /**
      * Assign an RFID card to a customer.
@@ -22,20 +22,18 @@ export class RfidService {
         if (!allowedRoles.includes(context.role)) {
             throw new ForbiddenError('Only Registration Officers, Center Managers, and Admins can assign RFID cards');
         }
-        // 2. Normalize Card UID
+        // 2. Validate strict operational tenant context
+        const orgId = await assertValidStrictTenantContext(context, { rejectPlatformRoles: true });
+        // 3. Normalize Card UID
         const normalizedUid = normalizeRfidUid(dto.cardUid);
-        // 3. Customer Existence & Organization Isolation Check
-        const custRes = await pool.query(`SELECT id, organization_id, primary_center_id, status, is_deleted, full_name
+        // 4. Customer Existence & Organization Isolation Check
+        const custRes = await queryModuleTenant(context, `SELECT id, organization_id, primary_center_id, status, is_deleted, full_name
        FROM customers
-       WHERE id = $1;`, [dto.customerId]);
+       WHERE id = $1 AND organization_id = $2;`, [dto.customerId, orgId]);
         if (custRes.rows.length === 0) {
             throw new NotFoundError(`Customer with UUID ${dto.customerId} does not exist`);
         }
         const customer = custRes.rows[0];
-        // Organization boundary enforcement
-        if (context.role !== UserRole.SUPER_ADMIN && customer.organization_id !== context.organizationId) {
-            throw new ForbiddenError('Access denied: Customer belongs to a different organization');
-        }
         // Deleted customer check
         if (customer.is_deleted) {
             throw new BadRequestError('Cannot assign RFID card to a soft-deleted customer. Restore customer first.');
@@ -47,13 +45,13 @@ export class RfidService {
                 throw new ForbiddenError(`User is not authorized for center ${centerId}`);
             }
         }
-        // 4. Policy Check: Customer must NOT have multiple active cards
-        const existingCustCard = await RfidRepository.findActiveAssignmentByCustomerId(dto.customerId);
+        // 5. Policy Check: Customer must NOT have multiple active cards
+        const existingCustCard = await RfidRepository.findActiveAssignmentByCustomerId(dto.customerId, orgId);
         if (existingCustCard) {
             throw new ConflictError(`Customer already holds an active card (UID: ${existingCustCard.cardUid}). Multiple active cards are prohibited. Use the replacement workflow instead.`);
         }
-        // 5. Card Uniqueness & Inventory Verification
-        const existingCard = await RfidRepository.findCardByUid(normalizedUid, customer.organization_id);
+        // 6. Card Uniqueness & Inventory Verification
+        const existingCard = await RfidRepository.findCardByUid(normalizedUid, orgId);
         let targetCardId;
         if (existingCard) {
             // Check card status
@@ -63,24 +61,24 @@ export class RfidService {
                 throw new BadRequestError(`RFID Card ${normalizedUid} is currently ${existingCard.status} and cannot be assigned`);
             }
             // Check if actively assigned to another customer
-            const activeAssign = await pool.query(`SELECT id, customer_id FROM rfid_card_assignments WHERE rfid_card_id = $1 AND is_active = TRUE;`, [existingCard.id]);
-            if (activeAssign.rows.length > 0) {
+            const isAssigned = await RfidRepository.isCardActivelyAssigned(existingCard.id, orgId);
+            if (isAssigned) {
                 throw new ConflictError(`RFID card ${normalizedUid} is already actively assigned to another customer`);
             }
             targetCardId = existingCard.id;
         }
         else {
             // Create card in inventory
-            const newCard = await RfidRepository.upsertCard(customer.organization_id, normalizedUid, dto.cardType || RfidTechnology.MIFARE_CLASSIC_1K);
+            const newCard = await RfidRepository.upsertCard(orgId, normalizedUid, dto.cardType || RfidTechnology.MIFARE_CLASSIC_1K);
             targetCardId = newCard.id;
         }
-        // 6. Create Assignment & update customer registration status
+        // 7. Create Assignment & update customer registration status
         const assignment = await RfidRepository.createAssignment({
             cardId: targetCardId,
             customerId: dto.customerId,
             centerId,
             assignedBy: context.userId,
-            organizationId: customer.organization_id,
+            organizationId: orgId,
         });
         return {
             id: assignment.id,
@@ -109,22 +107,20 @@ export class RfidService {
         if (!allowedRoles.includes(context.role)) {
             throw new ForbiddenError('Only Registration Officers, Center Managers, and Admins can replace RFID cards');
         }
+        const orgId = await assertValidStrictTenantContext(context, { rejectPlatformRoles: true });
         // 2. Customer verification
-        const custRes = await pool.query(`SELECT id, organization_id, primary_center_id, status, is_deleted
+        const custRes = await queryModuleTenant(context, `SELECT id, organization_id, primary_center_id, status, is_deleted
        FROM customers
-       WHERE id = $1;`, [dto.customerId]);
+       WHERE id = $1 AND organization_id = $2;`, [dto.customerId, orgId]);
         if (custRes.rows.length === 0) {
             throw new NotFoundError(`Customer with UUID ${dto.customerId} does not exist`);
         }
         const customer = custRes.rows[0];
-        if (context.role !== UserRole.SUPER_ADMIN && customer.organization_id !== context.organizationId) {
-            throw new ForbiddenError('Access denied: Customer belongs to a different organization');
-        }
         if (customer.is_deleted) {
             throw new BadRequestError('Cannot replace RFID card for a soft-deleted customer');
         }
         // 3. Check existing active assignment
-        const currentAssignment = await RfidRepository.findActiveAssignmentByCustomerId(dto.customerId);
+        const currentAssignment = await RfidRepository.findActiveAssignmentByCustomerId(dto.customerId, orgId);
         if (!currentAssignment) {
             throw new BadRequestError('Customer does not hold an active RFID card to replace. Use the initial assignment workflow.');
         }
@@ -134,7 +130,7 @@ export class RfidService {
             throw new BadRequestError('New card UID must be different from current card UID');
         }
         // 5. Ensure new card is available
-        const existingNewCard = await RfidRepository.findCardByUid(newUidNormalized, customer.organization_id);
+        const existingNewCard = await RfidRepository.findCardByUid(newUidNormalized, orgId);
         let targetNewCardId;
         if (existingNewCard) {
             if (existingNewCard.status === RfidCardStatus.BLOCKED ||
@@ -142,14 +138,14 @@ export class RfidService {
                 existingNewCard.status === RfidCardStatus.LOST) {
                 throw new BadRequestError(`Target RFID Card ${newUidNormalized} is currently ${existingNewCard.status} and cannot be assigned`);
             }
-            const activeAssign = await pool.query(`SELECT id FROM rfid_card_assignments WHERE rfid_card_id = $1 AND is_active = TRUE;`, [existingNewCard.id]);
-            if (activeAssign.rows.length > 0) {
+            const isAssigned = await RfidRepository.isCardActivelyAssigned(existingNewCard.id, orgId);
+            if (isAssigned) {
                 throw new ConflictError(`Target RFID card ${newUidNormalized} is already actively assigned to another customer`);
             }
             targetNewCardId = existingNewCard.id;
         }
         else {
-            const newCard = await RfidRepository.upsertCard(customer.organization_id, newUidNormalized, dto.cardType || RfidTechnology.MIFARE_CLASSIC_1K);
+            const newCard = await RfidRepository.upsertCard(orgId, newUidNormalized, dto.cardType || RfidTechnology.MIFARE_CLASSIC_1K);
             targetNewCardId = newCard.id;
         }
         // 6. Execute atomic replacement
@@ -165,7 +161,7 @@ export class RfidService {
             centerId,
             replacedBy: context.userId,
             revocationReason: `${reasonCategory}: ${justificationNotes}`,
-            organizationId: customer.organization_id,
+            organizationId: orgId,
             newOldCardStatus: oldCardStatus,
         });
         return {
@@ -198,7 +194,8 @@ export class RfidService {
         if (!allowedRoles.includes(context.role)) {
             throw new ForbiddenError('Unauthorized to revoke RFID cards');
         }
-        const card = await RfidRepository.findCardById(cardId, context.organizationId);
+        const orgId = await assertValidStrictTenantContext(context, { rejectPlatformRoles: true });
+        const card = await RfidRepository.findCardById(cardId, orgId);
         if (!card) {
             throw new NotFoundError(`RFID card ${cardId} not found`);
         }
@@ -207,7 +204,7 @@ export class RfidService {
             status: dto.status,
             reason: dto.reason,
             revokedBy: context.userId,
-            organizationId: context.organizationId,
+            organizationId: orgId,
         });
         return {
             cardId,
@@ -225,7 +222,8 @@ export class RfidService {
      * Get RFID status and history for a customer.
      */
     static async getCustomerRfidStatus(customerId, context) {
-        const status = await RfidRepository.getCustomerRfidStatus(customerId, context.organizationId);
+        const orgId = await assertValidStrictTenantContext(context, { rejectPlatformRoles: true });
+        const status = await RfidRepository.getCustomerRfidStatus(customerId, orgId);
         if (!status) {
             throw new NotFoundError(`Customer with UUID ${customerId} not found`);
         }

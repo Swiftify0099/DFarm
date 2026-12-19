@@ -3694,4 +3694,292 @@ router.get('/financial-summary', authenticate, authorizePermission('feed:read', 
   }
 });
 
+// 14. D3.3 Feed Wastage, Write-offs & Physical Stock Reconciliation
+router.post('/adjustments', authenticate, authorizePermission('feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const {
+      productId,
+      centerId,
+      adjustmentType,
+      quantity,
+      reason,
+      idempotencyKey: bodyIdempotencyKey,
+      organizationId: bodyOrganizationId,
+    } = req.body || {};
+    const organizationId = resolveStrictFeedOrgId(req, res, bodyOrganizationId);
+    if (!organizationId) return;
+
+    const cleanType = String(adjustmentType || '').trim().toUpperCase();
+    const allowedTypes = new Set([
+      'DAMAGED_WRITE_OFF',
+      'STOCK_CORRECTION',
+      'PHYSICAL_AUDIT_SURPLUS',
+      'PHYSICAL_AUDIT_DEFICIT',
+    ]);
+    if (!isValidUuid(productId) || !isValidUuid(centerId) || !allowedTypes.has(cleanType)) {
+      res.status(400).json({
+        success: false,
+        error: 'Valid productId, centerId, and adjustmentType are required.',
+      });
+      return;
+    }
+
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({ success: false, error: 'Adjustment quantity must be greater than 0.' });
+      return;
+    }
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+    if (cleanReason.length < 4) {
+      res.status(400).json({ success: false, error: 'Audit adjustment reason (min 4 chars) is required.' });
+      return;
+    }
+
+    const tenantDb = await getStrictPaymentTenantDb(organizationId);
+    const effectiveIdempKey =
+      typeof bodyIdempotencyKey === 'string' && bodyIdempotencyKey.trim().length > 0
+        ? buildBoundedIdempotencyKey(bodyIdempotencyKey.trim(), 'FEED-ADJ')
+        : `FEED-ADJ-${crypto.randomUUID()}`;
+
+    const direction: 'IN' | 'OUT' =
+      cleanType === 'PHYSICAL_AUDIT_SURPLUS' || cleanType === 'STOCK_CORRECTION'
+        ? (req.body?.direction === 'OUT' ? 'OUT' : cleanType === 'PHYSICAL_AUDIT_SURPLUS' ? 'IN' : 'IN')
+        : 'OUT';
+
+    const outcome = await tenantDb.withTransaction(async (tx) => {
+      await ensureAuthorizedSuperAdminInTenantDb(tx, organizationId, req.user as any);
+
+      const existing = await tx.query(
+        `SELECT * FROM inventory_adjustments WHERE organization_id = $1 AND idempotency_key = $2 LIMIT 1;`,
+        [organizationId, effectiveIdempKey]
+      );
+      if (existing.rows.length > 0) {
+        return { ok: true, isReplay: true, adjustment: existing.rows[0] } as const;
+      }
+
+      const prodRes = await tx.query(
+        `SELECT id, code, name, base_unit, weighted_avg_cost, default_purchase_price,
+                COALESCE(cost_basis_known, TRUE) AS cost_basis_known
+         FROM feed_products
+         WHERE id = $1 AND organization_id = $2
+         FOR UPDATE;`,
+        [productId, organizationId]
+      );
+      if (prodRes.rows.length === 0) {
+        return { ok: false, errorStatus: 404, error: 'Feed product not found.' } as const;
+      }
+      const product = prodRes.rows[0];
+
+      const invRes = await tx.query(
+        `SELECT id, current_stock
+         FROM center_product_inventory
+         WHERE organization_id = $1 AND center_id = $2 AND product_id = $3
+         FOR UPDATE;`,
+        [organizationId, centerId, productId]
+      );
+      const currStock = Number(invRes.rows[0]?.current_stock || 0);
+      if (direction === 'OUT' && currStock < qty) {
+        return {
+          ok: false,
+          errorStatus: 409,
+          error: `Insufficient feed stock (${currStock}) for ${cleanType} of ${qty}; negative stock blocked.`,
+        } as const;
+      }
+
+      const nextStock = direction === 'IN' ? currStock + qty : currStock - qty;
+      if (invRes.rows.length > 0) {
+        await tx.query(
+          `UPDATE center_product_inventory
+           SET current_stock = $1, last_movement_at = NOW(), updated_at = NOW()
+           WHERE id = $2;`,
+          [nextStock, invRes.rows[0].id]
+        );
+      } else {
+        await tx.query(
+          `INSERT INTO center_product_inventory (organization_id, center_id, product_id, current_stock, last_movement_at, updated_at)
+           VALUES ($1, $2, $3, $4, NOW(), NOW());`,
+          [organizationId, centerId, productId, nextStock]
+        );
+      }
+
+      const unitCost = product.cost_basis_known
+        ? round4(Number(product.weighted_avg_cost || product.default_purchase_price || 0))
+        : null;
+      const adjId = crypto.randomUUID();
+      const movType = cleanType === 'DAMAGED_WRITE_OFF' ? 'DAMAGED_WRITE_OFF' : 'STOCK_CORRECTION';
+      const qtyDelta = direction === 'IN' ? qty : -qty;
+
+      const movRes = await tx.query(
+        `INSERT INTO stock_movements (
+           organization_id, center_id, product_id, movement_type, direction,
+           quantity, quantity_delta, base_unit, balance_after, unit_cost,
+           reference_transaction_type, reference_id, actor_id, idempotency_key, notes
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           $6, $7, $8, $9, $10,
+           'INVENTORY_ADJUSTMENT', $11, $12, $13, $14
+         ) RETURNING id;`,
+        [
+          organizationId,
+          centerId,
+          productId,
+          movType,
+          direction,
+          qty,
+          qtyDelta,
+          product.base_unit || 'BAG',
+          nextStock,
+          unitCost,
+          adjId,
+          req.user!.userId,
+          `${effectiveIdempKey}:MOV`,
+          cleanReason,
+        ]
+      );
+
+      const adjRes = await tx.query(
+        `INSERT INTO inventory_adjustments (
+           id, organization_id, center_id, product_id, adjustment_type,
+           quantity, direction, reason, approved_by, stock_movement_id, idempotency_key
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING *;`,
+        [
+          adjId,
+          organizationId,
+          centerId,
+          productId,
+          cleanType,
+          qty,
+          direction,
+          cleanReason,
+          req.user!.userId,
+          movRes.rows[0].id,
+          effectiveIdempKey,
+        ]
+      );
+
+      return {
+        ok: true,
+        isReplay: false,
+        adjustment: adjRes.rows[0],
+        newStock: nextStock,
+        unitCost,
+      } as const;
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.errorStatus).json({ success: false, error: outcome.error });
+      return;
+    }
+
+    res.status(outcome.isReplay ? 200 : 201).json({
+      success: true,
+      isIdempotentReplay: outcome.isReplay,
+      data: outcome,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/reconciliation', authenticate, authorizePermission('feed:read', 'feed:manage'), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const organizationId = resolveStrictFeedOrgId(req, res);
+    if (!organizationId) return;
+    const centerId = req.query['centerId'] as string | undefined;
+
+    const client = await getStrictPaymentTenantDb(organizationId);
+    const params: any[] = [organizationId];
+    let centerFilter = '';
+    if (centerId && isValidUuid(centerId)) {
+      params.push(centerId);
+      centerFilter = `AND cpi.center_id = $${params.length}`;
+    }
+
+    const invRes = await client.query(
+      `SELECT cpi.center_id, cpi.product_id, cpi.current_stock, fp.code, fp.name, fp.base_unit,
+              fp.weighted_avg_cost, COALESCE(fp.cost_basis_known, TRUE) AS cost_basis_known
+       FROM center_product_inventory cpi
+       JOIN feed_products fp ON fp.id = cpi.product_id AND fp.organization_id = cpi.organization_id
+       WHERE cpi.organization_id = $1 ${centerFilter}
+       ORDER BY fp.name ASC;`,
+      params
+    );
+
+    const movRes = await client.query(
+      `SELECT center_id, product_id, movement_type, direction, quantity, quantity_delta
+       FROM stock_movements
+       WHERE organization_id = $1;`,
+      [organizationId]
+    );
+
+    const movTotals = new Map<
+      string,
+      { receipts: number; sold: number; returnsIn: number; writeOffs: number; correctionsNet: number; ledgerNet: number }
+    >();
+    for (const m of movRes.rows) {
+      const key = `${m.center_id}:${m.product_id}`;
+      const agg = movTotals.get(key) || {
+        receipts: 0,
+        sold: 0,
+        returnsIn: 0,
+        writeOffs: 0,
+        correctionsNet: 0,
+        ledgerNet: 0,
+      };
+      const q = Number(m.quantity || 0);
+      const delta = Number(m.quantity_delta ?? (m.direction === 'IN' ? q : -q));
+      agg.ledgerNet += delta;
+      if (m.movement_type === 'PURCHASE_RECEIPT') agg.receipts += q;
+      else if (m.movement_type === 'CUSTOMER_SALE') agg.sold += q;
+      else if (m.movement_type === 'CUSTOMER_RETURN' && m.direction === 'IN') agg.returnsIn += q;
+      else if (m.movement_type === 'DAMAGED_WRITE_OFF') agg.writeOffs += q;
+      else agg.correctionsNet += delta;
+      movTotals.set(key, agg);
+    }
+
+    const items = invRes.rows.map((row) => {
+      const agg = movTotals.get(`${row.center_id}:${row.product_id}`) || {
+        receipts: 0,
+        sold: 0,
+        returnsIn: 0,
+        writeOffs: 0,
+        correctionsNet: 0,
+        ledgerNet: 0,
+      };
+      const currentStock = Number(row.current_stock || 0);
+      const ledgerStock = Number(agg.ledgerNet.toFixed(3));
+      const variance = Number((currentStock - ledgerStock).toFixed(3));
+      return {
+        centerId: row.center_id,
+        productId: row.product_id,
+        productCode: row.code,
+        productName: row.name,
+        baseUnit: row.base_unit,
+        weightedAvgCost: Number(row.weighted_avg_cost || 0),
+        costBasisKnown: Boolean(row.cost_basis_known),
+        receipts: Number(agg.receipts.toFixed(3)),
+        sold: Number(agg.sold.toFixed(3)),
+        returnsIn: Number(agg.returnsIn.toFixed(3)),
+        writeOffs: Number(agg.writeOffs.toFixed(3)),
+        correctionsNet: Number(agg.correctionsNet.toFixed(3)),
+        ledgerExpectedStock: ledgerStock,
+        currentStock,
+        variance,
+        isReconciled: Math.abs(variance) < 0.001,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        items,
+        allReconciled: items.every((i) => i.isReconciled),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export const feedRoutes = router;

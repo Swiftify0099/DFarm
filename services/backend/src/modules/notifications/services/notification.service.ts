@@ -4,16 +4,20 @@ import {
   NotificationStatus,
   type SendNotificationDTO,
 } from '@dfarm/shared-types';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { logger } from '../../../shared/logger/index.js';
 import { maskPhoneNumber, normalizeE164Phone } from '../../../shared/utils/phone.js';
 import { TemplateEngine } from '../templates/template.engine.js';
 import { NotificationProviderFactory } from '../providers/provider.factory.js';
 import { ConsentService } from './consent.service.js';
 import { DeviceTokenService } from './device-token.service.js';
-import { NotFoundError } from '../../../shared/errors/app-error.js';
+import { NotFoundError, UnauthorizedError } from '../../../shared/errors/app-error.js';
 
 export class NotificationService {
+  private static runOrgQuery(organizationId: string, text: string, params?: any[]) {
+    return withStrictOrgIdTransaction(organizationId, (client) => client.query(text, params));
+  }
   /**
    * Enqueues and dispatches an event-driven notification through the durable outbox.
    * Transactionally checks idempotency, customer consent, recipient validity, and renders templates.
@@ -32,7 +36,8 @@ export class NotificationService {
     } = dto;
 
     // 1. Fetch authoritative Customer record
-    const custRes = await query(
+    const custRes = await this.runOrgQuery(
+      organizationId,
       `SELECT c.id, c.organization_id, c.primary_center_id, c.full_name, c.normalized_mobile_number, c.farmer_code
        FROM customers c
        WHERE c.id = $1 AND c.organization_id = $2;`,
@@ -70,7 +75,8 @@ export class NotificationService {
 
     for (const channel of targetChannels) {
       // 4. Check Idempotency by (organization_id, event_id, channel)
-      const existing = await query(
+      const existing = await this.runOrgQuery(
+        organizationId,
         `SELECT * FROM notification_records
          WHERE organization_id = $1 AND event_id = $2 AND channel = $3;`,
         [organizationId, eventId, channel]
@@ -94,7 +100,8 @@ export class NotificationService {
           'Customer has opted out of notifications for this channel'
         );
 
-        const outRes = await query(
+        const outRes = await this.runOrgQuery(
+          organizationId,
           `INSERT INTO notification_records (
              organization_id, center_id, customer_id, event_type,
              event_id, idempotency_key, channel, recipient_phone,
@@ -123,7 +130,7 @@ export class NotificationService {
       let recipientPhone: string | null = null;
       let recipientToken: string | null = null;
 
-      if (channel === NotificationChannel.WHATSAPP) {
+      if (channel === NotificationChannel.WHATSAPP || channel === NotificationChannel.SMS) {
         try {
           recipientPhone = normalizeE164Phone(customerPhone);
         } catch (phoneErr: any) {
@@ -131,7 +138,8 @@ export class NotificationService {
             { customerId, phone: customerPhone },
             'Invalid recipient phone number format for WhatsApp delivery'
           );
-          const failRes = await query(
+          const failRes = await this.runOrgQuery(
+            organizationId,
             `INSERT INTO notification_records (
                organization_id, center_id, customer_id, event_type,
                event_id, idempotency_key, channel, recipient_phone,
@@ -157,7 +165,7 @@ export class NotificationService {
           continue;
         }
       } else if (channel === NotificationChannel.PUSH) {
-        const tokens = await DeviceTokenService.getActiveTokens(customerId);
+        const tokens = await DeviceTokenService.getActiveTokens(customerId, organizationId);
         recipientToken = (tokens.length > 0 && tokens[0]) ? tokens[0] : null;
       }
 
@@ -174,7 +182,8 @@ export class NotificationService {
       const body = customBody || rendered.body;
 
       // 8. Insert Notification Record in Outbox (Initial PENDING status)
-      const insertRes = await query(
+      const insertRes = await this.runOrgQuery(
+        organizationId,
         `INSERT INTO notification_records (
            organization_id, center_id, customer_id, event_type,
            event_id, idempotency_key, channel, recipient_phone,
@@ -227,7 +236,8 @@ export class NotificationService {
     const result = await provider.send(record, rendered, variables);
 
     // Record Delivery Log
-    await query(
+    await this.runOrgQuery(
+      record.organizationId,
       `INSERT INTO notification_delivery_logs (
          notification_record_id, channel, provider, provider_message_id,
          status, response_code, response_payload, error_message, latency_ms, created_at
@@ -273,7 +283,8 @@ export class NotificationService {
       }
     }
 
-    const updatedRes = await query(
+    const updatedRes = await this.runOrgQuery(
+      record.organizationId,
       `UPDATE notification_records
        SET status = $1,
            retry_count = retry_count + $2,
@@ -282,50 +293,64 @@ export class NotificationService {
            delivered_at = CASE WHEN $4::boolean = TRUE THEN NOW() ELSE delivered_at END,
            failure_reason = $5,
            updated_at = NOW()
-       WHERE id = $6
+       WHERE id = $6 AND organization_id = $7
        RETURNING *;`,
-      [finalStatus, retryIncrement, nextRetry, isDelivered, failureReason, record.id]
+      [finalStatus, retryIncrement, nextRetry, isDelivered, failureReason, record.id, record.organizationId]
     );
 
     return this.mapRowToRecord(updatedRes.rows[0]);
   }
 
   /**
-   * Executes scheduled retry for pending notifications with exponential backoff.
+   * Executes scheduled retry for pending notifications with exponential backoff
+   * across a specific tenant or all active tenant databases.
    */
-  public static async processRetries(limit = 20): Promise<{ processed: number; succeeded: number; failed: number }> {
-    const res = await query(
-      `SELECT * FROM notification_records
-       WHERE status = 'PENDING'
-         AND (next_retry_at IS NULL OR next_retry_at <= NOW())
-         AND retry_count < max_retries
-       ORDER BY created_at ASC
-       LIMIT $1;`,
-      [limit]
-    );
+  public static async processRetries(
+    limit = 20,
+    organizationId?: string
+  ): Promise<{ processed: number; succeeded: number; failed: number }> {
+    const targetOrgIds = organizationId
+      ? [organizationId]
+      : await tenantDbManager.listActiveTenantOrganizationIds();
 
-    let succeeded = 0;
-    let failed = 0;
+    let totalProcessed = 0;
+    let totalSucceeded = 0;
+    let totalFailed = 0;
 
-    for (const row of res.rows) {
-      const record = this.mapRowToRecord(row);
-      const rendered = await TemplateEngine.render(
-        record.eventType,
-        record.channel,
-        'mr',
-        record.metadata || {},
-        record.organizationId
+    for (const orgId of targetOrgIds) {
+      const res = await this.runOrgQuery(
+        orgId,
+        `SELECT * FROM notification_records
+         WHERE organization_id = $2
+           AND status = 'PENDING'
+           AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+           AND retry_count < max_retries
+         ORDER BY created_at ASC
+         LIMIT $1;`,
+        [limit, orgId]
       );
 
-      const updated = await this.dispatchToProvider(record, rendered, record.metadata || {});
-      if (updated.status === NotificationStatus.SENT || updated.status === NotificationStatus.DELIVERED) {
-        succeeded++;
-      } else {
-        failed++;
+      for (const row of res.rows) {
+        const record = this.mapRowToRecord(row);
+        const rendered = await TemplateEngine.render(
+          record.eventType,
+          record.channel,
+          'mr',
+          record.metadata || {},
+          record.organizationId
+        );
+
+        const updated = await this.dispatchToProvider(record, rendered, record.metadata || {});
+        if (updated.status === NotificationStatus.SENT || updated.status === NotificationStatus.DELIVERED) {
+          totalSucceeded++;
+        } else {
+          totalFailed++;
+        }
+        totalProcessed++;
       }
     }
 
-    return { processed: res.rows.length, succeeded, failed };
+    return { processed: totalProcessed, succeeded: totalSucceeded, failed: totalFailed };
   }
 
   /**
@@ -355,10 +380,11 @@ export class NotificationService {
     sql += ` ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2};`;
     params.push(limit, offset);
 
-    const res = await query(sql, params);
+    const res = await this.runOrgQuery(organizationId, sql, params);
 
     // Count unread
-    const unreadRes = await query(
+    const unreadRes = await this.runOrgQuery(
+      organizationId,
       `SELECT COUNT(*)::int as count FROM notification_records
        WHERE customer_id = $1 AND organization_id = $2 AND status <> 'READ';`,
       [customerId, organizationId]
@@ -375,15 +401,24 @@ export class NotificationService {
   /**
    * Marks a specific notification as read.
    */
-  public static async markAsRead(notificationId: string, customerId: string): Promise<NotificationRecord> {
-    const res = await query(
+  public static async markAsRead(
+    notificationId: string,
+    customerId: string,
+    organizationId: string
+  ): Promise<NotificationRecord> {
+    if (!organizationId || !organizationId.trim()) {
+      throw new UnauthorizedError('Organization context is required');
+    }
+
+    const res = await this.runOrgQuery(
+      organizationId,
       `UPDATE notification_records
        SET status = 'READ',
            read_at = NOW(),
            updated_at = NOW()
-       WHERE id = $1 AND customer_id = $2
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3
        RETURNING *;`,
-      [notificationId, customerId]
+      [notificationId, customerId, organizationId]
     );
 
     if (res.rows.length === 0) {
@@ -391,11 +426,12 @@ export class NotificationService {
     }
 
     // Also update customer_notifications if linked
-    await query(
+    await this.runOrgQuery(
+      organizationId,
       `UPDATE customer_notifications
        SET is_read = TRUE, read_at = NOW(), updated_at = NOW()
-       WHERE customer_id = $1 AND (metadata->>'notificationRecordId')::uuid = $2;`,
-      [customerId, notificationId]
+       WHERE customer_id = $1 AND organization_id = $3 AND (metadata->>'notificationRecordId')::uuid = $2;`,
+      [customerId, notificationId, organizationId]
     ).catch(() => {});
 
     return this.mapRowToRecord(res.rows[0]);
@@ -405,7 +441,8 @@ export class NotificationService {
    * Marks all notifications as read for a customer.
    */
   public static async markAllAsRead(customerId: string, organizationId: string): Promise<number> {
-    const res = await query(
+    const res = await this.runOrgQuery(
+      organizationId,
       `UPDATE notification_records
        SET status = 'READ',
            read_at = NOW(),
@@ -416,11 +453,12 @@ export class NotificationService {
     );
 
     // Also update customer_notifications
-    await query(
+    await this.runOrgQuery(
+      organizationId,
       `UPDATE customer_notifications
        SET is_read = TRUE, read_at = NOW(), updated_at = NOW()
-       WHERE customer_id = $1 AND is_read = FALSE;`,
-      [customerId]
+       WHERE customer_id = $1 AND organization_id = $2 AND is_read = FALSE;`,
+      [customerId, organizationId]
     ).catch(() => {});
 
     return res.rows.length;
@@ -429,10 +467,21 @@ export class NotificationService {
   /**
    * Retrieves underlying transaction receipt data linked to notification.
    */
-  public static async getNotificationReceipt(notificationId: string, customerId: string): Promise<any> {
-    const res = await query(
-      `SELECT metadata, event_type, created_at FROM notification_records WHERE id = $1 AND customer_id = $2;`,
-      [notificationId, customerId]
+  public static async getNotificationReceipt(
+    notificationId: string,
+    customerId: string,
+    organizationId: string
+  ): Promise<any> {
+    if (!organizationId || !organizationId.trim()) {
+      throw new UnauthorizedError('Organization context is required');
+    }
+
+    const res = await this.runOrgQuery(
+      organizationId,
+      `SELECT metadata, event_type, created_at
+       FROM notification_records
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3;`,
+      [notificationId, customerId, organizationId]
     );
 
     if (res.rows.length === 0) {

@@ -1,5 +1,6 @@
 import { NotificationChannel, type NotificationRecord, type SendNotificationDTO } from '@dfarm/shared-types';
 export declare class NotificationService {
+    private static runOrgQuery;
     /**
      * Enqueues and dispatches an event-driven notification through the durable outbox.
      * Transactionally checks idempotency, customer consent, recipient validity, and renders templates.
@@ -15,9 +16,10 @@ export declare class NotificationService {
         language: 'mr' | 'en';
     }, variables?: Record<string, unknown>): Promise<NotificationRecord>;
     /**
-     * Executes scheduled retry for pending notifications with exponential backoff.
+     * Executes scheduled retry for pending notifications with exponential backoff
+     * across a specific tenant or all active tenant databases.
      */
-    static processRetries(limit?: number): Promise<{
+    static processRetries(limit?: number, organizationId?: string): Promise<{
         processed: number;
         succeeded: number;
         failed: number;
@@ -39,7 +41,7 @@ export declare class NotificationService {
     /**
      * Marks a specific notification as read.
      */
-    static markAsRead(notificationId: string, customerId: string): Promise<NotificationRecord>;
+    static markAsRead(notificationId: string, customerId: string, organizationId: string): Promise<NotificationRecord>;
     /**
      * Marks all notifications as read for a customer.
      */
@@ -47,7 +49,7 @@ export declare class NotificationService {
     /**
      * Retrieves underlying transaction receipt data linked to notification.
      */
-    static getNotificationReceipt(notificationId: string, customerId: string): Promise<any>;
+    static getNotificationReceipt(notificationId: string, customerId: string, organizationId: string): Promise<any>;
     private static mapRowToRecord;
 }
 //# sourceMappingURL=notification.service.d.ts.map

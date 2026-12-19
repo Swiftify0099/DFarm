@@ -21,18 +21,28 @@ const DAIRY_WIDE_LEDGER_ROLES = new Set([
 ]);
 async function assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId) {
     const callerRole = String(req.user?.role || '').trim().toUpperCase();
-    if (!req.user?.centerId || DAIRY_WIDE_LEDGER_ROLES.has(callerRole) || callerRole === 'FARMER_CUSTOMER') {
+    if (callerRole === 'FARMER_CUSTOMER') {
         return true;
     }
     const client = await tenantDbManager.getStrictTenantDb(organizationId);
-    const custRes = await client.query(`SELECT primary_center_id FROM customers WHERE id = $1 AND organization_id = $2 LIMIT 1;`, [customerId, organizationId]);
-    if (custRes.rows.length > 0 && custRes.rows[0].primary_center_id && custRes.rows[0].primary_center_id !== req.user.centerId) {
-        res.status(403).json({
+    const custRes = await client.query(`SELECT primary_center_id FROM customers WHERE (id = $1 OR global_customer_id = $1) AND organization_id = $2 AND is_deleted = FALSE LIMIT 1;`, [customerId, organizationId]);
+    if (custRes.rows.length === 0) {
+        res.status(404).json({
             success: false,
-            code: 'CROSS_CENTER_ACCESS_DENIED',
-            error: 'Cross-center customer ledger access blocked.',
+            code: 'CUSTOMER_NOT_FOUND',
+            error: 'Customer not found in the authenticated dairy organization.',
         });
         return false;
+    }
+    if (req.user?.centerId && !DAIRY_WIDE_LEDGER_ROLES.has(callerRole)) {
+        if (custRes.rows[0].primary_center_id && custRes.rows[0].primary_center_id !== req.user.centerId) {
+            res.status(403).json({
+                success: false,
+                code: 'CROSS_CENTER_ACCESS_DENIED',
+                error: 'Cross-center customer ledger access blocked.',
+            });
+            return false;
+        }
     }
     return true;
 }
@@ -56,19 +66,26 @@ const handleGetBalanceSummary = async (req, res, next) => {
             res.status(400).json({ success: false, error: 'customerId is required' });
             return;
         }
+        const actorRole = String(req.user?.role || '').trim().toUpperCase();
+        if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+            res.status(403).json({
+                success: false,
+                error: 'Platform roles cannot access dairy operational ledger workflows.',
+            });
+            return;
+        }
         const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
             req.headers['x-dairy-id'] ||
             req.headers['x-organization-id'] ||
-            req.query['organizationId'];
-        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            req.query['organizationId'] ||
+            req.query['targetOrganizationId'];
+        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
             res.status(403).json({ success: false, error: 'Cross-dairy ledger access blocked.' });
             return;
         }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (requestedOrgId || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId) {
-            res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+        const organizationId = req.user?.organizationId;
+        if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+            res.status(403).json({ success: false, error: 'Isolated operational dairy organizationId is required.' });
             return;
         }
         const allowedCenter = await assertCustomerCenterAccessIfRestricted(req, res, organizationId, customerId);
@@ -100,19 +117,26 @@ router.get('/entries', authenticate, authorizePermission('passbook:view_own', 'l
         else {
             customerId = req.query['customerId'] || undefined;
         }
+        const actorRole = String(req.user?.role || '').trim().toUpperCase();
+        if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+            res.status(403).json({
+                success: false,
+                error: 'Platform roles cannot query dairy operational ledger entries.',
+            });
+            return;
+        }
         const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
             req.headers['x-dairy-id'] ||
             req.headers['x-organization-id'] ||
-            req.query['organizationId'];
-        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            req.query['organizationId'] ||
+            req.query['targetOrganizationId'];
+        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
             res.status(403).json({ success: false, error: 'Cross-dairy ledger entries query blocked.' });
             return;
         }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (requestedOrgId || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId) {
-            res.status(400).json({ success: false, error: 'Dairy context (organizationId) is required' });
+        const organizationId = req.user?.organizationId;
+        if (!organizationId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+            res.status(403).json({ success: false, error: 'Isolated operational dairy organizationId is required.' });
             return;
         }
         if (customerId) {
@@ -201,19 +225,26 @@ router.post('/adjustment', authenticate, authorizePermission('billing:manage'), 
             });
             return;
         }
+        const actorRole = String(req.user?.role || '').trim().toUpperCase();
+        if (actorRole === 'SUPER_ADMIN' || actorRole === 'PLATFORM_OPERATOR') {
+            res.status(403).json({
+                success: false,
+                error: 'Platform roles cannot post dairy operational ledger adjustments.',
+            });
+            return;
+        }
         const requestedOrgId = req.headers['x-dairy-tenant-id'] ||
             req.headers['x-dairy-id'] ||
             req.headers['x-organization-id'] ||
-            req.body?.organizationId;
-        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId && req.user?.role !== 'SUPER_ADMIN') {
+            req.body?.organizationId ||
+            req.body?.targetOrganizationId;
+        if (requestedOrgId && req.user?.organizationId && requestedOrgId !== req.user.organizationId) {
             res.status(403).json({ success: false, error: 'Cross-dairy ledger adjustment blocked.' });
             return;
         }
-        const organizationId = req.user?.role === 'SUPER_ADMIN'
-            ? (requestedOrgId || req.user?.organizationId)
-            : req.user?.organizationId;
-        if (!organizationId || !req.user?.userId) {
-            res.status(400).json({ success: false, error: 'Authenticated dairy organization and operator context are required.' });
+        const organizationId = req.user?.organizationId;
+        if (!organizationId || !req.user?.userId || tenantDbManager.isPlatformFederationDairy(organizationId)) {
+            res.status(403).json({ success: false, error: 'Authenticated isolated dairy organization and operator context are required.' });
             return;
         }
         const client = await tenantDbManager.getStrictTenantDb(organizationId);

@@ -27,7 +27,7 @@ export const DairyProfilePage: React.FC = () => {
   const dairyId = user?.dairyId || ''
 
   const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES' | 'MEASUREMENTS'>('PROFILE')
-  const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'danger'; message: string; actionHref?: string; actionLabel?: string } | null>(null)
   const [selectedMcCenterId, setSelectedMcCenterId] = useState<string>('')
   const [mcDraft, setMcDraft] = useState<{
     fatEnabled: boolean
@@ -52,7 +52,7 @@ export const DairyProfilePage: React.FC = () => {
   })
 
   const { data: measurementResp } = useQuery({
-    queryKey: ['dairyMeasurementConfig', dairyId, selectedMcCenterId || 'ORG_WIDE'],
+    queryKey: ['dairyProfileMeasurementConfig', dairyId, selectedMcCenterId || 'ORG_WIDE'],
     enabled: Boolean(dairyId),
     queryFn: () => api.measurementConfig.get(dairyId, selectedMcCenterId || null),
   })
@@ -102,15 +102,32 @@ export const DairyProfilePage: React.FC = () => {
       })
     },
     onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['dairyProfileMeasurementConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['rateChartMeasurementConfig'] })
       queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
       setMcDraft(null)
       const scopeLabel = selectedMcCenterId
         ? centers.find((c) => c.id === selectedMcCenterId)?.name || 'Selected Center'
         : 'Organization-Wide'
-      setNotice({
-        type: 'success',
-        message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${res.data?.pricingAxesMode || derivedAxesMode}). Collection kiosks sync automatically on refresh.`,
-      })
+      const savedAxes = res.data?.pricingAxesMode || derivedAxesMode
+      const mismatched = Array.isArray(res?.mismatchedCharts) ? res.mismatchedCharts : []
+      if (mismatched.length > 0) {
+        const summary = mismatched
+          .map((m) => `${m.milkCategory} "${m.name}" (${m.chartAxesMode})`)
+          .join(', ')
+        setNotice({
+          type: 'warning',
+          message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${savedAxes}). Action required: active rate chart(s) mismatch '${savedAxes}' — ${summary}. Milk intake and rate previews will stay blocked until you publish matching '${savedAxes}' rate chart(s).`,
+          actionHref: '/rate-charts',
+          actionLabel: 'Fix in Rate Charts',
+        })
+      } else {
+        setNotice({
+          type: 'success',
+          message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${savedAxes}). Collection kiosks sync automatically on refresh.`,
+        })
+      }
     },
     onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed updating measurement configuration' }),
   })
@@ -278,9 +295,16 @@ export const DairyProfilePage: React.FC = () => {
           type={notice.type}
           message={notice.message}
           action={
-            <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3">
+              {notice.actionHref && notice.actionLabel && (
+                <a href={notice.actionHref} className="text-xs font-extrabold underline text-[#FF6A00] whitespace-nowrap">
+                  {notice.actionLabel}
+                </a>
+              )}
+              <button onClick={() => setNotice(null)} className="text-xs underline font-bold cursor-pointer">
+                Dismiss
+              </button>
+            </div>
           }
         />
       )}

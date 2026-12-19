@@ -8,6 +8,7 @@ export declare class AttendanceController {
     static createLeave(req: Request, res: Response, next: NextFunction): Promise<void>;
     static approveLeave(req: Request, res: Response, next: NextFunction): Promise<void>;
     static listLeaves(req: Request, res: Response, next: NextFunction): Promise<void>;
+    static listAttendanceAudits(req: Request, res: Response, next: NextFunction): Promise<void>;
     static getAttendanceReport(req: Request, res: Response, next: NextFunction): Promise<void>;
 }
 //# sourceMappingURL=attendance.controller.d.ts.map

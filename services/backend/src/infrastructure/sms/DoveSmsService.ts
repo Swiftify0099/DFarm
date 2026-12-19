@@ -48,6 +48,14 @@ export class DoveSmsService {
    * DLT Approved Template: "Your Verification Code for login is {OTP}. - Expertskill Technology."
    */
   public async sendLoginOtpSms(mobile: string, otp: string): Promise<SmsSendResult> {
+    return this.dispatchRawSms(mobile, this.template.replace('{OTP}', otp));
+  }
+
+  public async sendTransactionalSms(mobile: string, message: string): Promise<SmsSendResult> {
+    return this.dispatchRawSms(mobile, message);
+  }
+
+  private async dispatchRawSms(mobile: string, textMessage: string): Promise<SmsSendResult> {
     const isProduction = config.NODE_ENV === 'production' || process.env['NODE_ENV'] === 'production';
     const effectiveKey = process.env['DOVE_SMS_AUTHKEY'] || this.authKey;
     if (
@@ -68,7 +76,6 @@ export class DoveSmsService {
     }
 
     const normalizedMobile = this.normalizeMobile(mobile);
-    const textMessage = this.template.replace('{OTP}', otp);
 
     const queryParams = new URLSearchParams({
       user: this.username,

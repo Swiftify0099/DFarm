@@ -1,3 +1,4 @@
+import { normalizeScaleUnit, } from './hardware/scaleAdapter.js';
 export function getAnalyzerCalibrationCapabilities(modelTarget = 'EKOMILK_ULTRA') {
     return [
         {
@@ -34,10 +35,11 @@ export function createRawCaptureRecord(params) {
         deviceType: params.deviceType,
         modelTarget: params.modelTarget,
         protocolSettings: {
-            baudRate: params.protocolSettings?.baudRate ?? 9600,
+            baudRate: params.protocolSettings?.baudRate ?? null,
             dataBits: params.protocolSettings?.dataBits ?? 8,
             stopBits: params.protocolSettings?.stopBits ?? 1,
             parity: params.protocolSettings?.parity ?? 'none',
+            configurationSource: params.protocolSettings?.configurationSource,
         },
         rawAscii: clean,
         rawHex: stringToHex(clean),
@@ -161,39 +163,74 @@ export function parseScaleFrameWithGuards(rawFrame, options) {
     const isDuplicate = Boolean(options?.previousFrame &&
         options.previousFrame.rawFrame.trim() === trimmed &&
         nowMs - options.previousFrame.capturedAtMs <= (options?.duplicateWindowMs ?? 1500));
-    const mStd = trimmed.match(/^(ST|US|OL)\s*,\s*[A-Z0-9]+\s*,\s*([+-]?\d+\.?\d*)\s*,\s*(KG|L)/i);
-    const mCompact = trimmed.match(/^=\s*([+-]?\d+\.?\d*)\s*\((KG|L)\)/i);
+    const mStd = trimmed.match(/^(ST|US|OL)\s*,\s*[A-Z0-9]+\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*([A-Za-z]+)$/i);
+    const mCompact = trimmed.match(/^=\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*\(\s*([A-Za-z]+)\s*\)$/i);
+    const mSimple = trimmed.match(/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*([A-Za-z]+)(?:\s+(ST|US))?$/i);
     let weight = 0;
-    let unit = 'KG';
+    let unit = 'UNKNOWN';
+    let rawUnitToken = null;
     let isStable = false;
     let isOverload = false;
     let malformedReason = null;
-    if (mStd && mStd[1] && mStd[2] && mStd[3]) {
+    if (/[^\x20-\x7E\r\n\t]/.test(rawFrame)) {
+        malformedReason = 'Non-printable binary bytes detected in scale frame';
+    }
+    else if (mStd && mStd[1] && mStd[2] && mStd[3]) {
         const flag = mStd[1].toUpperCase();
         weight = Number.parseFloat(mStd[2]);
-        unit = mStd[3].toUpperCase() === 'L' ? 'L' : 'KG';
+        rawUnitToken = mStd[3];
+        unit = normalizeScaleUnit(rawUnitToken);
         isStable = flag === 'ST';
         isOverload = flag === 'OL';
-        if (isOverload)
+        if (unit === 'UNKNOWN')
+            malformedReason = `Unsupported or ambiguous scale unit token: ${rawUnitToken}`;
+        else if (!Number.isFinite(weight) || weight < 0)
+            malformedReason = 'Scale weight cannot be negative or non-finite';
+        else if (isOverload)
             malformedReason = 'Scale overload detected (OL)';
         else if (!isStable)
             malformedReason = 'Weight reading is unstable (US)';
     }
     else if (mCompact && mCompact[1] && mCompact[2]) {
         weight = Number.parseFloat(mCompact[1]);
-        unit = mCompact[2].toUpperCase() === 'L' ? 'L' : 'KG';
+        rawUnitToken = mCompact[2];
+        unit = normalizeScaleUnit(rawUnitToken);
         isStable = true;
+        if (unit === 'UNKNOWN')
+            malformedReason = `Unsupported or ambiguous scale unit token: ${rawUnitToken}`;
+        else if (!Number.isFinite(weight) || weight < 0)
+            malformedReason = 'Scale weight cannot be negative or non-finite';
+    }
+    else if (mSimple && mSimple[1] && mSimple[2]) {
+        weight = Number.parseFloat(mSimple[1]);
+        rawUnitToken = mSimple[2];
+        unit = normalizeScaleUnit(rawUnitToken);
+        const flag = mSimple[3]?.toUpperCase();
+        isStable = flag !== 'US';
+        if (unit === 'UNKNOWN')
+            malformedReason = `Unsupported or ambiguous scale unit token: ${rawUnitToken}`;
+        else if (!Number.isFinite(weight) || weight < 0)
+            malformedReason = 'Scale weight cannot be negative or non-finite';
+        else if (!isStable)
+            malformedReason = 'Weight reading is unstable (US)';
     }
     else {
-        malformedReason = 'Unrecognized scale frame format';
+        malformedReason = 'Unrecognized scale frame format or missing unit';
     }
-    const netWeight = Math.max(0, Number((weight - tare).toFixed(3)));
-    const isValid = malformedReason === null && !isDuplicate && Number.isFinite(netWeight) && netWeight > 0;
+    const rawNet = Number.isFinite(weight) && weight >= 0 ? Number((weight - tare).toFixed(3)) : -1;
+    if (!malformedReason && rawNet < 0) {
+        malformedReason = 'Net weight after tare cannot be negative';
+    }
+    const netWeight = rawNet >= 0 ? rawNet : 0;
+    const isValid = malformedReason === null && !isDuplicate && unit !== 'UNKNOWN' && Number.isFinite(netWeight) && netWeight > 0;
     return {
-        weight: Number.isFinite(weight) ? weight : 0,
+        weight: Number.isFinite(weight) && weight >= 0 ? weight : 0,
         tareWeight: tare,
         netWeight,
+        normalizedValue: isValid ? netWeight : null,
         unit,
+        normalizedUnit: unit,
+        rawUnitToken,
         isStable,
         isOverload,
         isDuplicate,

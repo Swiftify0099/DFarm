@@ -1,13 +1,17 @@
 import { NotificationChannel, NotificationStatus, } from '@dfarm/shared-types';
-import { query } from '../../../db.js';
+import { withStrictOrgIdTransaction } from '../../shared/strict-tenant-context.js';
+import { tenantDbManager } from '../../../infrastructure/database/TenantDatabaseManager.js';
 import { logger } from '../../../shared/logger/index.js';
 import { maskPhoneNumber, normalizeE164Phone } from '../../../shared/utils/phone.js';
 import { TemplateEngine } from '../templates/template.engine.js';
 import { NotificationProviderFactory } from '../providers/provider.factory.js';
 import { ConsentService } from './consent.service.js';
 import { DeviceTokenService } from './device-token.service.js';
-import { NotFoundError } from '../../../shared/errors/app-error.js';
+import { NotFoundError, UnauthorizedError } from '../../../shared/errors/app-error.js';
 export class NotificationService {
+    static runOrgQuery(organizationId, text, params) {
+        return withStrictOrgIdTransaction(organizationId, (client) => client.query(text, params));
+    }
     /**
      * Enqueues and dispatches an event-driven notification through the durable outbox.
      * Transactionally checks idempotency, customer consent, recipient validity, and renders templates.
@@ -15,7 +19,7 @@ export class NotificationService {
     static async enqueueNotification(dto) {
         const { organizationId, customerId, eventType, eventId, idempotencyKey, customTitle, customBody, metadata = {}, forceLanguage, } = dto;
         // 1. Fetch authoritative Customer record
-        const custRes = await query(`SELECT c.id, c.organization_id, c.primary_center_id, c.full_name, c.normalized_mobile_number, c.farmer_code
+        const custRes = await this.runOrgQuery(organizationId, `SELECT c.id, c.organization_id, c.primary_center_id, c.full_name, c.normalized_mobile_number, c.farmer_code
        FROM customers c
        WHERE c.id = $1 AND c.organization_id = $2;`, [customerId, organizationId]);
         if (custRes.rows.length === 0) {
@@ -43,7 +47,7 @@ export class NotificationService {
         };
         for (const channel of targetChannels) {
             // 4. Check Idempotency by (organization_id, event_id, channel)
-            const existing = await query(`SELECT * FROM notification_records
+            const existing = await this.runOrgQuery(organizationId, `SELECT * FROM notification_records
          WHERE organization_id = $1 AND event_id = $2 AND channel = $3;`, [organizationId, eventId, channel]);
             if (existing.rows.length > 0) {
                 const row = existing.rows[0];
@@ -55,7 +59,7 @@ export class NotificationService {
             const hasConsent = await ConsentService.isConsentGranted(customerId, channel, organizationId);
             if (!hasConsent) {
                 logger.info({ customerId, channel, eventType }, 'Customer has opted out of notifications for this channel');
-                const outRes = await query(`INSERT INTO notification_records (
+                const outRes = await this.runOrgQuery(organizationId, `INSERT INTO notification_records (
              organization_id, center_id, customer_id, event_type,
              event_id, idempotency_key, channel, recipient_phone,
              title, body, metadata, status, created_at, updated_at
@@ -79,13 +83,13 @@ export class NotificationService {
             // 6. Recipient preparation & format validation
             let recipientPhone = null;
             let recipientToken = null;
-            if (channel === NotificationChannel.WHATSAPP) {
+            if (channel === NotificationChannel.WHATSAPP || channel === NotificationChannel.SMS) {
                 try {
                     recipientPhone = normalizeE164Phone(customerPhone);
                 }
                 catch (phoneErr) {
                     logger.warn({ customerId, phone: customerPhone }, 'Invalid recipient phone number format for WhatsApp delivery');
-                    const failRes = await query(`INSERT INTO notification_records (
+                    const failRes = await this.runOrgQuery(organizationId, `INSERT INTO notification_records (
                organization_id, center_id, customer_id, event_type,
                event_id, idempotency_key, channel, recipient_phone,
                title, body, metadata, status, failure_reason, created_at, updated_at
@@ -109,7 +113,7 @@ export class NotificationService {
                 }
             }
             else if (channel === NotificationChannel.PUSH) {
-                const tokens = await DeviceTokenService.getActiveTokens(customerId);
+                const tokens = await DeviceTokenService.getActiveTokens(customerId, organizationId);
                 recipientToken = (tokens.length > 0 && tokens[0]) ? tokens[0] : null;
             }
             // 7. Render Template
@@ -117,7 +121,7 @@ export class NotificationService {
             const title = customTitle || rendered.title;
             const body = customBody || rendered.body;
             // 8. Insert Notification Record in Outbox (Initial PENDING status)
-            const insertRes = await query(`INSERT INTO notification_records (
+            const insertRes = await this.runOrgQuery(organizationId, `INSERT INTO notification_records (
            organization_id, center_id, customer_id, event_type,
            event_id, idempotency_key, channel, recipient_phone,
            recipient_token, title, body, metadata, status,
@@ -153,7 +157,7 @@ export class NotificationService {
         logger.info({ recordId: record.id, channel: record.channel, recipient: maskedPhone }, 'Dispatching notification through provider');
         const result = await provider.send(record, rendered, variables);
         // Record Delivery Log
-        await query(`INSERT INTO notification_delivery_logs (
+        await this.runOrgQuery(record.organizationId, `INSERT INTO notification_delivery_logs (
          notification_record_id, channel, provider, provider_message_id,
          status, response_code, response_payload, error_message, latency_ms, created_at
        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW());`, [
@@ -196,7 +200,7 @@ export class NotificationService {
                 failureReason = `Exhausted ${record.maxRetries} delivery retries. Final error: ${result.errorMessage}`;
             }
         }
-        const updatedRes = await query(`UPDATE notification_records
+        const updatedRes = await this.runOrgQuery(record.organizationId, `UPDATE notification_records
        SET status = $1,
            retry_count = retry_count + $2,
            next_retry_at = $3,
@@ -204,34 +208,43 @@ export class NotificationService {
            delivered_at = CASE WHEN $4::boolean = TRUE THEN NOW() ELSE delivered_at END,
            failure_reason = $5,
            updated_at = NOW()
-       WHERE id = $6
-       RETURNING *;`, [finalStatus, retryIncrement, nextRetry, isDelivered, failureReason, record.id]);
+       WHERE id = $6 AND organization_id = $7
+       RETURNING *;`, [finalStatus, retryIncrement, nextRetry, isDelivered, failureReason, record.id, record.organizationId]);
         return this.mapRowToRecord(updatedRes.rows[0]);
     }
     /**
-     * Executes scheduled retry for pending notifications with exponential backoff.
+     * Executes scheduled retry for pending notifications with exponential backoff
+     * across a specific tenant or all active tenant databases.
      */
-    static async processRetries(limit = 20) {
-        const res = await query(`SELECT * FROM notification_records
-       WHERE status = 'PENDING'
-         AND (next_retry_at IS NULL OR next_retry_at <= NOW())
-         AND retry_count < max_retries
-       ORDER BY created_at ASC
-       LIMIT $1;`, [limit]);
-        let succeeded = 0;
-        let failed = 0;
-        for (const row of res.rows) {
-            const record = this.mapRowToRecord(row);
-            const rendered = await TemplateEngine.render(record.eventType, record.channel, 'mr', record.metadata || {}, record.organizationId);
-            const updated = await this.dispatchToProvider(record, rendered, record.metadata || {});
-            if (updated.status === NotificationStatus.SENT || updated.status === NotificationStatus.DELIVERED) {
-                succeeded++;
-            }
-            else {
-                failed++;
+    static async processRetries(limit = 20, organizationId) {
+        const targetOrgIds = organizationId
+            ? [organizationId]
+            : await tenantDbManager.listActiveTenantOrganizationIds();
+        let totalProcessed = 0;
+        let totalSucceeded = 0;
+        let totalFailed = 0;
+        for (const orgId of targetOrgIds) {
+            const res = await this.runOrgQuery(orgId, `SELECT * FROM notification_records
+         WHERE organization_id = $2
+           AND status = 'PENDING'
+           AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+           AND retry_count < max_retries
+         ORDER BY created_at ASC
+         LIMIT $1;`, [limit, orgId]);
+            for (const row of res.rows) {
+                const record = this.mapRowToRecord(row);
+                const rendered = await TemplateEngine.render(record.eventType, record.channel, 'mr', record.metadata || {}, record.organizationId);
+                const updated = await this.dispatchToProvider(record, rendered, record.metadata || {});
+                if (updated.status === NotificationStatus.SENT || updated.status === NotificationStatus.DELIVERED) {
+                    totalSucceeded++;
+                }
+                else {
+                    totalFailed++;
+                }
+                totalProcessed++;
             }
         }
-        return { processed: res.rows.length, succeeded, failed };
+        return { processed: totalProcessed, succeeded: totalSucceeded, failed: totalFailed };
     }
     /**
      * Lists customer notification inbox records.
@@ -251,9 +264,9 @@ export class NotificationService {
         }
         sql += ` ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2};`;
         params.push(limit, offset);
-        const res = await query(sql, params);
+        const res = await this.runOrgQuery(organizationId, sql, params);
         // Count unread
-        const unreadRes = await query(`SELECT COUNT(*)::int as count FROM notification_records
+        const unreadRes = await this.runOrgQuery(organizationId, `SELECT COUNT(*)::int as count FROM notification_records
        WHERE customer_id = $1 AND organization_id = $2 AND status <> 'READ';`, [customerId, organizationId]);
         return {
             notifications: res.rows.map(r => this.mapRowToRecord(r)),
@@ -265,43 +278,51 @@ export class NotificationService {
     /**
      * Marks a specific notification as read.
      */
-    static async markAsRead(notificationId, customerId) {
-        const res = await query(`UPDATE notification_records
+    static async markAsRead(notificationId, customerId, organizationId) {
+        if (!organizationId || !organizationId.trim()) {
+            throw new UnauthorizedError('Organization context is required');
+        }
+        const res = await this.runOrgQuery(organizationId, `UPDATE notification_records
        SET status = 'READ',
            read_at = NOW(),
            updated_at = NOW()
-       WHERE id = $1 AND customer_id = $2
-       RETURNING *;`, [notificationId, customerId]);
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3
+       RETURNING *;`, [notificationId, customerId, organizationId]);
         if (res.rows.length === 0) {
             throw new NotFoundError(`Notification '${notificationId}' not found for customer`);
         }
         // Also update customer_notifications if linked
-        await query(`UPDATE customer_notifications
+        await this.runOrgQuery(organizationId, `UPDATE customer_notifications
        SET is_read = TRUE, read_at = NOW(), updated_at = NOW()
-       WHERE customer_id = $1 AND (metadata->>'notificationRecordId')::uuid = $2;`, [customerId, notificationId]).catch(() => { });
+       WHERE customer_id = $1 AND organization_id = $3 AND (metadata->>'notificationRecordId')::uuid = $2;`, [customerId, notificationId, organizationId]).catch(() => { });
         return this.mapRowToRecord(res.rows[0]);
     }
     /**
      * Marks all notifications as read for a customer.
      */
     static async markAllAsRead(customerId, organizationId) {
-        const res = await query(`UPDATE notification_records
+        const res = await this.runOrgQuery(organizationId, `UPDATE notification_records
        SET status = 'READ',
            read_at = NOW(),
            updated_at = NOW()
        WHERE customer_id = $1 AND organization_id = $2 AND status <> 'READ'
        RETURNING id;`, [customerId, organizationId]);
         // Also update customer_notifications
-        await query(`UPDATE customer_notifications
+        await this.runOrgQuery(organizationId, `UPDATE customer_notifications
        SET is_read = TRUE, read_at = NOW(), updated_at = NOW()
-       WHERE customer_id = $1 AND is_read = FALSE;`, [customerId]).catch(() => { });
+       WHERE customer_id = $1 AND organization_id = $2 AND is_read = FALSE;`, [customerId, organizationId]).catch(() => { });
         return res.rows.length;
     }
     /**
      * Retrieves underlying transaction receipt data linked to notification.
      */
-    static async getNotificationReceipt(notificationId, customerId) {
-        const res = await query(`SELECT metadata, event_type, created_at FROM notification_records WHERE id = $1 AND customer_id = $2;`, [notificationId, customerId]);
+    static async getNotificationReceipt(notificationId, customerId, organizationId) {
+        if (!organizationId || !organizationId.trim()) {
+            throw new UnauthorizedError('Organization context is required');
+        }
+        const res = await this.runOrgQuery(organizationId, `SELECT metadata, event_type, created_at
+       FROM notification_records
+       WHERE id = $1 AND customer_id = $2 AND organization_id = $3;`, [notificationId, customerId, organizationId]);
         if (res.rows.length === 0) {
             throw new NotFoundError(`Notification '${notificationId}' not found`);
         }

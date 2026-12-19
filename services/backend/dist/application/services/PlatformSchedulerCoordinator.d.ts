@@ -1,0 +1,50 @@
+export interface ScheduledJobRunStatus {
+    jobName: string;
+    lockMode: 'PG_ADVISORY_LOCK' | 'LOCAL_SINGLE_FLIGHT';
+    lastRunAt: string | null;
+    lastSuccessAt: string | null;
+    lastError: string | null;
+    failureCount: number;
+    lastSummary: Record<string, unknown> | null;
+}
+export interface DairyOperationsSweepSummary {
+    dairiesScanned: number;
+    centersEvaluated: number;
+    lowStockAlertsDetected: number;
+    staleOfflineFailuresDetected: number;
+    helpdeskSlaWarningsRecorded: number;
+    helpdeskSlaBreachesRecorded: number;
+    errors: number;
+    sampleCenterLocalDates: Array<{
+        centerId: string;
+        timezone: string;
+        localDate: string;
+    }>;
+}
+export declare class PlatformSchedulerCoordinator {
+    private deletionTimer;
+    private retryTimer;
+    private opsTimer;
+    private readonly activePromises;
+    private readonly statuses;
+    start(options?: {
+        deletionIntervalMs?: number;
+        retryIntervalMs?: number;
+        opsIntervalMs?: number;
+    }): void;
+    stop(): void;
+    getHealthSnapshot(): Record<string, ScheduledJobRunStatus>;
+    private runWithDistributedLock;
+    runAccountDeletionSweepOnce(now?: Date): Promise<{
+        escalatedCount: number;
+        escalatedReferenceCodes: string[];
+    }>;
+    runNotificationRetrySweepOnce(limit?: number): Promise<{
+        processed: number;
+        succeeded: number;
+        failed: number;
+    }>;
+    runDairyOperationsSweepOnce(now?: Date): Promise<DairyOperationsSweepSummary>;
+}
+export declare const platformSchedulerCoordinator: PlatformSchedulerCoordinator;
+//# sourceMappingURL=PlatformSchedulerCoordinator.d.ts.map

@@ -213,6 +213,9 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
     if (!activeRateChart) {
       canSubmit = false
       lockReason = `No active rate chart synced for ${measurements.milkCategory} (${effectiveAxesMode}, ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}). Connect to internet or ask Dairy Admin to publish & sync a matching ${measurements.milkCategory} chart.`
+    } else if (activeRateChart.axesMode && activeRateChart.axesMode !== effectiveAxesMode) {
+      canSubmit = false
+      lockReason = `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${effectiveAxesMode}'. Ask Dairy Admin to publish a matching '${effectiveAxesMode}' chart in Rate Charts or Settings.`
     } else if (!rateCalc.isValid) {
       canSubmit = false
       lockReason = rateCalc.error || `Invalid rate for ${measurements.milkCategory} Fat ${measurements.fat}% / SNF ${measurements.snf}%.`

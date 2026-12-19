@@ -1,6 +1,8 @@
 import { AttendanceService } from './attendance.service.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
+import { resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import { CreateShiftSchema, RecordAttendanceSchema, AttendanceCorrectionSchema, CreateLeaveRequestSchema, ApproveLeaveSchema, } from '@dfarm/shared-validation';
+import { formatDateInTimeZone } from '@dfarm/shared-types';
 export class AttendanceController {
     // Shifts
     static async createShift(req, res, next) {
@@ -98,12 +100,24 @@ export class AttendanceController {
         }
     }
     // Reports
+    static async listAttendanceAudits(req, res, next) {
+        try {
+            const attendanceId = req.params['id'];
+            const audits = await AttendanceService.listAttendanceAudits(attendanceId, req.auth);
+            ApiResponse.success(res, audits);
+        }
+        catch (err) {
+            next(err);
+        }
+    }
     static async getAttendanceReport(req, res, next) {
         try {
+            const tz = await resolveDairyTimezone(req.auth?.organizationId, req.query['centerId'] || undefined);
+            const localToday = formatDateInTimeZone(new Date(), tz);
             const params = {
                 centerId: req.query['centerId'],
-                startDate: req.query['startDate'] || new Date().toISOString().split('T')[0],
-                endDate: req.query['endDate'] || new Date().toISOString().split('T')[0],
+                startDate: req.query['startDate'] || localToday,
+                endDate: req.query['endDate'] || localToday,
             };
             const report = await AttendanceService.getAttendanceReport(params, req.auth);
             ApiResponse.success(res, report);

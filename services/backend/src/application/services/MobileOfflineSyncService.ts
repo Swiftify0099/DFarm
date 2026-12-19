@@ -48,12 +48,20 @@ export interface MobileOutboxAckResult {
     | 'STALE_VERSION'
     | 'SERVER_DELETED'
     | 'CONCURRENT_DEVICE_UPDATE'
+    | 'RATE_OR_MEASUREMENT_CHANGED'
     | 'DUPLICATE_CONFLICT'
     | 'CONTEXT_MISMATCH'
     | null;
   errorCode?: string | null;
   errorMessage?: string | null;
 }
+
+const PROHIBITED_OR_ONLINE_ONLY_AGGREGATES = new Set([
+  'BIOMETRIC_DATA',
+  'BILL_PAYMENT',
+  'PAYMENT',
+  'BULK_DISPATCH',
+]);
 
 const ALLOWED_SYNC_AGGREGATE_TYPES = new Set([
   'OFFLINE_DIAGNOSTIC_PING',
@@ -62,6 +70,9 @@ const ALLOWED_SYNC_AGGREGATE_TYPES = new Set([
   'PROFILE_PREFERENCE_DRAFT',
   'FARMER_DRAFT_NOTE',
   'STAFF_SHIFT_CHECKLIST_DRAFT',
+  'MILK_COLLECTION',
+  'RETAIL_SALE',
+  'ADVANCE',
 ]);
 
 const ALLOWED_PAYLOAD_KEYS_BY_ENTITY: Record<string, ReadonlySet<string>> = {
@@ -131,6 +142,44 @@ const ALLOWED_PAYLOAD_KEYS_BY_ENTITY: Record<string, ReadonlySet<string>> = {
     'note',
     'summary',
     'recordedAt',
+  ]),
+  MILK_COLLECTION: new Set([
+    'collectionId',
+    'customerId',
+    'centerId',
+    'milkCategory',
+    'measurementUnit',
+    'netWeight',
+    'fatPercentage',
+    'snfPercentage',
+    'rateChartVersion',
+    'appliedRatePerUnit',
+    'businessDate',
+    'shiftType',
+    'provisionalStatus',
+  ]),
+  RETAIL_SALE: new Set([
+    'saleId',
+    'centerId',
+    'customerId',
+    'milkCategory',
+    'measurementUnit',
+    'quantity',
+    'unitRate',
+    'paymentMode',
+    'businessDate',
+    'provisionalStatus',
+    'paymentSettlementVerified',
+    'externallyConfirmed',
+  ]),
+  ADVANCE: new Set([
+    'advanceId',
+    'customerId',
+    'centerId',
+    'amount',
+    'reason',
+    'requestDate',
+    'provisionalStatus',
   ]),
 };
 
@@ -690,6 +739,19 @@ export class MobileOfflineSyncService {
     event: IncomingOutboxEventInput
   ): MobileOutboxAckResult | null {
     const aggregateUpper = String(event.aggregateType || '').trim().toUpperCase();
+    if (PROHIBITED_OR_ONLINE_ONLY_AGGREGATES.has(aggregateUpper)) {
+      return {
+        eventId: event.eventId,
+        idempotencyKey: event.idempotencyKey,
+        status: 'REJECTED_VALIDATION',
+        errorCode:
+          aggregateUpper === 'BIOMETRIC_DATA'
+            ? 'BIOMETRIC_OFFLINE_SYNC_PROHIBITED'
+            : 'ONLINE_ONLY_OPERATION_PROHIBITED',
+        errorMessage: `Aggregate type "${aggregateUpper}" cannot be accepted through offline outbox sync.`,
+      };
+    }
+
     if (!ALLOWED_SYNC_AGGREGATE_TYPES.has(aggregateUpper)) {
       return {
         eventId: event.eventId,
@@ -697,6 +759,21 @@ export class MobileOfflineSyncService {
         status: 'REJECTED_VALIDATION',
         errorCode: 'UNSUPPORTED_OFFLINE_AGGREGATE_TYPE',
         errorMessage: `Aggregate type "${aggregateUpper}" is not enabled for generic mobile outbox sync`,
+      };
+    }
+
+    const isProvisionalBusinessWrite =
+      aggregateUpper === 'MILK_COLLECTION' ||
+      aggregateUpper === 'RETAIL_SALE' ||
+      aggregateUpper === 'ADVANCE';
+
+    if (isProvisionalBusinessWrite && event.actorType !== 'STAFF') {
+      return {
+        eventId: event.eventId,
+        idempotencyKey: event.idempotencyKey,
+        status: 'REJECTED_AUTH',
+        errorCode: 'PROVISIONAL_WRITE_STAFF_REQUIRED',
+        errorMessage: `Only authenticated dairy staff can submit provisional offline ${aggregateUpper} records`,
       };
     }
 
@@ -728,9 +805,41 @@ export class MobileOfflineSyncService {
       }
 
       const allowedKeys = ALLOWED_PAYLOAD_KEYS_BY_ENTITY[aggregateUpper];
+
+      if (aggregateUpper === 'RETAIL_SALE') {
+        const payMode = String(p.paymentMode || '').trim().toUpperCase();
+        if (
+          p.externallyConfirmed === true ||
+          payMode === 'UPI' ||
+          payMode === 'ONLINE' ||
+          payMode === 'BANK_TRANSFER'
+        ) {
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_VALIDATION',
+            errorCode: 'OFFLINE_EXTERNAL_PAYMENT_CONFIRMATION_PROHIBITED',
+            errorMessage: 'Offline retail sale cannot assert verified external bank/UPI confirmation',
+          };
+        }
+      }
+
+      if (aggregateUpper === 'MILK_COLLECTION') {
+        const unit = String(p.measurementUnit || '').trim().toUpperCase();
+        if (unit !== 'KG' && unit !== 'LITERS') {
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'REJECTED_VALIDATION',
+            errorCode: 'INVALID_COLLECTION_MEASUREMENT_UNIT',
+            errorMessage: 'Offline MILK_COLLECTION requires explicit KG or LITERS measurementUnit',
+          };
+        }
+      }
+
       for (const [k, v] of Object.entries(p)) {
         const normKey = k.toLowerCase().replace(/[\s_-]/g, '');
-        if (FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS.has(normKey)) {
+        if (!isProvisionalBusinessWrite && FORBIDDEN_PLAINTEXT_PII_OR_FINANCIAL_KEYS.has(normKey)) {
           return {
             eventId: event.eventId,
             idempotencyKey: event.idempotencyKey,
@@ -1103,6 +1212,43 @@ export class MobileOfflineSyncService {
           errorCode: conflictType,
           errorMessage: `Expected serverVersion ${event.expectedServerVersion} does not match current serverVersion ${existingServerVersion}`,
         };
+      }
+
+      // 3b. D4.4 Provisional business validation against server measurement unit / rate changes
+      const aggUpper = event.aggregateType.toUpperCase();
+      if (aggUpper === 'MILK_COLLECTION' && authorizedCenterId) {
+        const centerCfgRes = await txDb.query<Record<string, unknown>>(
+          `SELECT cs.weight_measurement_unit
+           FROM center_settings cs
+           JOIN dairy_centers dc ON dc.id = cs.center_id
+           WHERE cs.center_id = $1 AND dc.organization_id = $2
+           LIMIT 1;`,
+          [authorizedCenterId, organizationId]
+        );
+        const serverModeRaw = String(centerCfgRes.rows[0]?.weight_measurement_unit || '').toUpperCase();
+        const serverUnit = serverModeRaw.includes('KG') ? 'KG' : serverModeRaw.includes('LITER') ? 'LITERS' : null;
+        const offlineUnit = String(event.payload?.measurementUnit || '').toUpperCase();
+        if (serverUnit && offlineUnit && serverUnit !== offlineUnit) {
+          await txDb.query(
+            `UPDATE mobile_offline_outbox_receipts
+             SET status = 'CONFLICT', conflict_code = 'RATE_OR_MEASUREMENT_CHANGED',
+                 conflict_details = $2::jsonb, error_code = 'RATE_OR_MEASUREMENT_CHANGED',
+                 error_message = 'Center measurement unit changed while device was offline',
+                 updated_at = NOW()
+             WHERE id = $1;`,
+            [receiptId, JSON.stringify({ serverMeasurementUnit: serverUnit, offlineUnit })]
+          );
+          return {
+            eventId: event.eventId,
+            idempotencyKey: event.idempotencyKey,
+            status: 'CONFLICT',
+            conflictType: 'RATE_OR_MEASUREMENT_CHANGED',
+            serverVersion: existingServerVersion,
+            serverSnapshot: { serverMeasurementUnit: serverUnit },
+            errorCode: 'RATE_OR_MEASUREMENT_CHANGED',
+            errorMessage: `Center measurement mode changed to ${serverUnit}; offline capture (${offlineUnit}) requires supervisor review.`,
+          };
+        }
       }
 
       // 4. Persist versioned server entity & finalize APPLIED receipt

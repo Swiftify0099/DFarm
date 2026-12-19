@@ -4,6 +4,7 @@ import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
 import { useTranslation } from '@/i18n/I18nContext'
 import { DocumentPrintModal, type CanonicalReportDocumentView } from '@/components/common/DocumentPrintModal'
+import { MilkTankInventoryTab } from './MilkTankInventoryTab'
 import {
   ClayAlert,
   ClayBadge,
@@ -23,7 +24,7 @@ export const MilkSalesAndDispatch: React.FC = () => {
   const { user } = useAuth()
   const { lang, t } = useTranslation()
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
-  const [activeTab, setActiveTab] = useState<'RETAIL' | 'BULK' | 'BUYERS'>('RETAIL')
+  const [activeTab, setActiveTab] = useState<'RETAIL' | 'BULK' | 'BUYERS' | 'TANK_INVENTORY'>('RETAIL')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
   const [printDoc, setPrintDoc] = useState<CanonicalReportDocumentView | null>(null)
 
@@ -36,6 +37,7 @@ export const MilkSalesAndDispatch: React.FC = () => {
   const [rCustomerId, setRCustomerId] = useState('')
   const [rBuyerName, setRBuyerName] = useState('Walk-in Customer')
   const [rRef, setRRef] = useState('')
+  const [rTankId, setRTankId] = useState('')
 
   // Return modal
   const [returnSale, setReturnSale] = useState<any | null>(null)
@@ -57,6 +59,7 @@ export const MilkSalesAndDispatch: React.FC = () => {
   const [dRate, setDRate] = useState('')
   const [dTanker, setDTanker] = useState('')
   const [dDriver, setDDriver] = useState('')
+  const [dTankId, setDTankId] = useState('')
 
   // Accept / Settle modal
   const [selectedDispatch, setSelectedDispatch] = useState<any | null>(null)
@@ -94,6 +97,11 @@ export const MilkSalesAndDispatch: React.FC = () => {
     queryFn: () => api.milkSales.getSalesRates(),
   })
 
+  const { data: milkTanks = [] } = useQuery({
+    queryKey: ['milkInventoryTanks'],
+    queryFn: () => api.milkInventory.listTanks(),
+  })
+
   const createRetailMutation = useMutation({
     mutationFn: () =>
       api.milkSales.createRetail({
@@ -106,9 +114,12 @@ export const MilkSalesAndDispatch: React.FC = () => {
         buyerName: rBuyerName.trim() || 'Walk-in Customer',
         paymentReference: rRef.trim() || undefined,
         businessDate: todayIso,
+        sourceTankId: rTankId || null,
       }),
     onSuccess: (sale) => {
       queryClient.invalidateQueries({ queryKey: ['retailMilkSales'] })
+      queryClient.invalidateQueries({ queryKey: ['milkInventoryTanks'] })
+      queryClient.invalidateQueries({ queryKey: ['milkInventoryMovements'] })
       setShowRetailModal(false)
       setRQty('')
       setNotice({ type: 'success', message: `Retail sale ${sale.saleCode} recorded (₹${Number(sale.grossAmount).toFixed(2)}).` })
@@ -162,9 +173,12 @@ export const MilkSalesAndDispatch: React.FC = () => {
         dispatchDate: todayIso,
         tankerNumber: dTanker.trim() || undefined,
         driverName: dDriver.trim() || undefined,
+        sourceTankId: dTankId || null,
       }),
     onSuccess: (d) => {
       queryClient.invalidateQueries({ queryKey: ['bulkDispatches'] })
+      queryClient.invalidateQueries({ queryKey: ['milkInventoryTanks'] })
+      queryClient.invalidateQueries({ queryKey: ['milkInventoryMovements'] })
       setShowDispatchModal(false)
       setDQty('')
       setNotice({ type: 'success', message: `Bulk challan ${d.challanNumber} created.` })
@@ -370,6 +384,9 @@ export const MilkSalesAndDispatch: React.FC = () => {
         <ClayButton size="sm" variant={activeTab === 'BUYERS' ? 'primary' : 'ghost'} onClick={() => setActiveTab('BUYERS')} leftIcon={<Building2 size={14} />}>
           Plants &amp; Unions ({buyers.length})
         </ClayButton>
+        <ClayButton size="sm" variant={activeTab === 'TANK_INVENTORY' ? 'primary' : 'ghost'} onClick={() => setActiveTab('TANK_INVENTORY')} leftIcon={<PlusCircle size={14} />}>
+          Tank &amp; Batch Inventory ({milkTanks.length})
+        </ClayButton>
       </div>
 
       {activeTab === 'RETAIL' && (
@@ -404,6 +421,8 @@ export const MilkSalesAndDispatch: React.FC = () => {
           )}
         </ClayCard>
       )}
+
+      {activeTab === 'TANK_INVENTORY' && <MilkTankInventoryTab />}
 
       {/* Retail Sale Modal */}
       <ClayModal isOpen={showRetailModal} onClose={() => setShowRetailModal(false)} title="Record Retail Milk Sale">
@@ -445,6 +464,20 @@ export const MilkSalesAndDispatch: React.FC = () => {
             <ClayInput label="Buyer Name" value={rBuyerName} onChange={(e) => setRBuyerName(e.target.value)} />
           )}
           <ClayInput label="Payment Reference (Optional)" value={rRef} onChange={(e) => setRRef(e.target.value)} />
+          {milkTanks.length > 0 && (
+            <ClaySelect
+              label="Source Tank (Optional Inventory Deduction)"
+              value={rTankId}
+              onChange={(e) => setRTankId(e.target.value)}
+              options={[
+                { label: 'No tank deduction (Direct Counter)', value: '' },
+                ...milkTanks.filter((tk) => tk.measurementUnit === 'LITERS').map((tk) => ({
+                  label: `${tk.tankCode} — ${tk.availableQuantity.toFixed(2)} L available`,
+                  value: tk.id,
+                })),
+              ]}
+            />
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <ClayButton variant="ghost" type="button" onClick={() => setShowRetailModal(false)}>Cancel</ClayButton>
             <ClayButton variant="primary" type="submit" isLoading={createRetailMutation.isPending}>Save Sale</ClayButton>
@@ -509,6 +542,20 @@ export const MilkSalesAndDispatch: React.FC = () => {
             <ClayInput label="Tanker Number" value={dTanker} onChange={(e) => setDTanker(e.target.value)} />
             <ClayInput label="Driver Name" value={dDriver} onChange={(e) => setDDriver(e.target.value)} />
           </div>
+          {milkTanks.length > 0 && (
+            <ClaySelect
+              label="Source Tank / Silo (Optional Inventory Deduction)"
+              value={dTankId}
+              onChange={(e) => setDTankId(e.target.value)}
+              options={[
+                { label: 'Do not deduct tank stock', value: '' },
+                ...milkTanks.filter((tk) => tk.measurementUnit === 'LITERS').map((tk) => ({
+                  label: `${tk.tankCode} — ${tk.availableQuantity.toFixed(2)} L available`,
+                  value: tk.id,
+                })),
+              ]}
+            />
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <ClayButton variant="ghost" type="button" onClick={() => setShowDispatchModal(false)}>Cancel</ClayButton>
             <ClayButton variant="primary" type="submit" isLoading={createDispatchMutation.isPending}>Issue Challan</ClayButton>

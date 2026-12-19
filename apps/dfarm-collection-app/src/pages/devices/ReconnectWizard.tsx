@@ -1,5 +1,6 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import type { HardwareDevice } from '@/types'
+import type { AnalyzerModelTarget } from '@dfarm/shared-types'
 import { ClayModal, ClayButton, ClayBadge } from '@/components/ui'
 import { RefreshCw, CheckCircle2, AlertCircle, Cpu, Cable } from 'lucide-react'
 import { useHardware } from '@/context/HardwareContext'
@@ -21,6 +22,23 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
   const [isPinging, setIsPinging] = useState(false)
   const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [isConnectingSerial, setIsConnectingSerial] = useState(false)
+  const [selectedBaudRate, setSelectedBaudRate] = useState<string>('')
+  const [selectedAnalyzerModel, setSelectedAnalyzerModel] = useState<AnalyzerModelTarget>('EKOMILK_ULTRA')
+
+  useEffect(() => {
+    if (!device) return
+    if (device.baudRate) {
+      setSelectedBaudRate(String(device.baudRate))
+    } else if (device.category === 'DIGITAL_SCALE') {
+      setSelectedBaudRate('4800')
+    } else if (device.category === 'RFID_READER') {
+      setSelectedBaudRate('9600')
+    } else {
+      // Milk analyzers (e.g. EKOMILK Ultra) require explicit verified operator baud selection
+      setSelectedBaudRate('')
+    }
+    setPingResult(null)
+  }, [device?.id, device?.category, device?.baudRate])
 
   if (!device) return null
 
@@ -46,15 +64,24 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
   }
 
   const handleConnectSerialPort = async () => {
+    const parsedBaud = selectedBaudRate ? Number.parseInt(selectedBaudRate, 10) : NaN
+    if (device.category === 'MILK_ANALYZER' && (!Number.isFinite(parsedBaud) || parsedBaud <= 0)) {
+      setPingResult({
+        ok: false,
+        message: 'OEM RS232 baud rate is unverified for EKOMILK analyzers. Select a verified baud rate explicitly before connecting.',
+      })
+      return
+    }
+
     setIsConnectingSerial(true)
     try {
       let ok = false
       if (device.category === 'DIGITAL_SCALE') {
-        ok = await connectScale(device.baudRate || 4800)
+        ok = await connectScale(Number.isFinite(parsedBaud) && parsedBaud > 0 ? parsedBaud : device.baudRate || 4800)
       } else if (device.category === 'MILK_ANALYZER') {
-        ok = await connectAnalyzer(device.baudRate || 19200)
+        ok = await connectAnalyzer(parsedBaud, selectedAnalyzerModel)
       } else if (device.category === 'RFID_READER') {
-        ok = await connectRfidSerial(device.baudRate || 9600)
+        ok = await connectRfidSerial(Number.isFinite(parsedBaud) && parsedBaud > 0 ? parsedBaud : device.baudRate || 9600)
       }
 
       if (ok) {
@@ -66,7 +93,7 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
       } else {
         setPingResult({
           ok: false,
-          message: 'Serial port selection was cancelled or permission denied.',
+          message: device.errorMessage || 'Serial port selection was cancelled, permission denied, or serial settings were rejected.',
         })
       }
     } catch (err: any) {
@@ -99,9 +126,56 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
           <div className="flex justify-between items-center">
             <span className="text-text-muted">Baud Rate / Protocol:</span>
             <span className="font-mono font-semibold text-text-primary">
-              {device.baudRate ? `${device.baudRate} Baud` : 'Native USB / WASM'}
+              {selectedBaudRate
+                ? `${selectedBaudRate} Baud`
+                : device.baudRate
+                ? `${device.baudRate} Baud`
+                : device.connectionType === 'WEB_SERIAL'
+                ? 'Unconfigured (Operator Selection Required)'
+                : 'Native USB / WASM'}
             </span>
           </div>
+
+          {device.connectionType === 'WEB_SERIAL' && (
+            <div className="pt-2 border-t border-border-subtle space-y-2">
+              {device.category === 'MILK_ANALYZER' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-text-muted mb-1">
+                    Analyzer Model Target
+                  </label>
+                  <select
+                    value={selectedAnalyzerModel}
+                    onChange={(e) => setSelectedAnalyzerModel(e.target.value as AnalyzerModelTarget)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-border-subtle bg-white text-xs text-text-primary"
+                  >
+                    <option value="EKOMILK_ULTRA">EKOMILK Ultra (Protocol Unverified — Bench Verification Pending)</option>
+                    <option value="MILKANA_KAM98_2A">MILKANA KAM98-2A (Protocol Unverified — Bench Verification Pending)</option>
+                    <option value="GENERIC_ASCII">Generic Labeled ASCII (FAT=... SNF=... CLR=...)</option>
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-text-muted mb-1">
+                  Operator-Verified Serial Baud Rate (bps)
+                </label>
+                <select
+                  value={selectedBaudRate}
+                  onChange={(e) => setSelectedBaudRate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-border-subtle bg-white text-xs font-mono text-text-primary"
+                >
+                  <option value="">-- Select verified baud rate --</option>
+                  <option value="1200">1200</option>
+                  <option value="2400">2400</option>
+                  <option value="4800">4800</option>
+                  <option value="9600">9600</option>
+                  <option value="19200">19200</option>
+                  <option value="38400">38400</option>
+                  <option value="115200">115200</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           <div className="flex justify-between items-center">
             <span className="text-text-muted">Last Reported Reading:</span>

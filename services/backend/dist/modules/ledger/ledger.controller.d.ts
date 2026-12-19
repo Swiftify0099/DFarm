@@ -1,11 +1,11 @@
 import type { Request, Response, NextFunction } from 'express';
 export declare class LedgerController {
     /**
-     * GET /api/v1/ledger/entries (Farmer Passbook Stream)
+     * GET /api/v1/ledger/entries (Farmer Passbook Stream - Strict Tenant Scoped)
      */
     static getFarmerPassbookEntries(req: Request, res: Response, next: NextFunction): Promise<Response | void>;
     /**
-     * GET /api/v1/ledger/summary (Farmer Khata Summary)
+     * GET /api/v1/ledger/summary (Farmer Khata Summary - Strict Tenant Scoped)
      */
     static getMySummary(req: Request, res: Response, next: NextFunction): Promise<Response | void>;
     /**
