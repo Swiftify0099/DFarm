@@ -176,11 +176,24 @@ export interface RateChartReadItem {
   pricingType: string;
   axesMode?: string;
   centerId: string | null;
+  centerName?: string | null;
   centerScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
   versionNumber: number | null;
   versionStatus: string;
   baseRate: number | null;
+  baseFat?: number | null;
+  baseSnf?: number | null;
+  baseDegree?: number | null;
+  fatFactor?: number | null;
+  snfFactor?: number | null;
+  degreeFactor?: number | null;
   effectiveFrom: string | null;
+  effectiveTo?: string | null;
+  notes?: string | null;
+  submittedBy?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  publishedAt?: string | null;
   isActive: boolean;
 }
 
@@ -572,6 +585,7 @@ export function parseRateChartsPayload(
     pricingType: String(r?.pricingType || r?.pricing_type || 'FAT_SNF_TABLE'),
     ...(r?.axesMode || r?.axes_mode ? { axesMode: String(r?.axesMode || r?.axes_mode).toUpperCase() } : {}),
     centerId: r?.centerId || r?.center_id ? String(r?.centerId || r?.center_id) : null,
+    centerName: r?.centerName || r?.center_name ? String(r?.centerName || r?.center_name) : null,
     centerScope:
       r?.centerId || r?.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
     versionNumber:
@@ -587,10 +601,43 @@ export function parseRateChartsPayload(
       r?.baseRate != null || r?.base_rate != null
         ? toFiniteNumber(r?.baseRate ?? r?.base_rate)
         : null,
+    baseFat:
+      r?.baseFat != null || r?.base_fat != null
+        ? toFiniteNumber(r?.baseFat ?? r?.base_fat)
+        : null,
+    baseSnf:
+      r?.baseSnf != null || r?.base_snf != null
+        ? toFiniteNumber(r?.baseSnf ?? r?.base_snf)
+        : null,
+    baseDegree:
+      r?.baseDegree != null || r?.base_degree != null
+        ? toFiniteNumber(r?.baseDegree ?? r?.base_degree)
+        : null,
+    fatFactor:
+      r?.fatFactor != null || r?.fat_factor != null
+        ? toFiniteNumber(r?.fatFactor ?? r?.fat_factor)
+        : null,
+    snfFactor:
+      r?.snfFactor != null || r?.snf_factor != null
+        ? toFiniteNumber(r?.snfFactor ?? r?.snf_factor)
+        : null,
+    degreeFactor:
+      r?.degreeFactor != null || r?.degree_factor != null
+        ? toFiniteNumber(r?.degreeFactor ?? r?.degree_factor)
+        : null,
     effectiveFrom:
       r?.effectiveFrom || r?.effective_from
         ? String(r?.effectiveFrom || r?.effective_from)
         : null,
+    effectiveTo:
+      r?.effectiveTo || r?.effective_to
+        ? String(r?.effectiveTo || r?.effective_to)
+        : null,
+    notes: r?.changeNotes || r?.notes ? String(r?.changeNotes || r?.notes) : null,
+    submittedBy: r?.submittedBy || r?.submitted_by ? String(r?.submittedBy || r?.submitted_by) : null,
+    approvedBy: r?.approvedBy || r?.approved_by ? String(r?.approvedBy || r?.approved_by) : null,
+    approvedAt: r?.approvedAt || r?.approved_at ? String(r?.approvedAt || r?.approved_at) : null,
+    publishedAt: r?.publishedAt || r?.published_at ? String(r?.publishedAt || r?.published_at) : null,
     isActive: Boolean(r?.isActive ?? r?.is_active ?? true),
   }));
 
@@ -714,7 +761,9 @@ export function useStaffModuleData(
   const activeSessionQuery = useQuery<ActiveSessionOverview>({
     queryKey: ['staff-mod-active-session', session?.dairyId, gates.dataScope.verifiedCenterId],
     enabled: gates.canQueryActiveSession,
-    staleTime: 20_000,
+    staleTime: 15_000,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
     queryFn: async () => {
       const url = centerQuerySuffix
         ? `/collections/sessions/active?${centerQuerySuffix}`

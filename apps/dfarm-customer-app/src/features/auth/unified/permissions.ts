@@ -1490,6 +1490,10 @@ export function canCreateRateChart(perms: readonly string[] | undefined | null):
   return hasEffectivePermission(perms, ['CREATE_RATE_CHART', 'rate_charts:manage']);
 }
 
+export function canEditRateChart(perms: readonly string[] | undefined | null): boolean {
+  return hasEffectivePermission(perms, ['EDIT_RATE_CHART', 'rate_charts:manage']);
+}
+
 export function canSubmitRateChart(perms: readonly string[] | undefined | null): boolean {
   return hasEffectivePermission(perms, ['SUBMIT_RATE_CHART', 'rate_charts:manage']);
 }

@@ -33,6 +33,18 @@ export interface ActiveSessionOverview {
   activeSession: StaffShiftSessionSummary | null;
   activeSessionAmount: number;
   nextWindowLabel: string | null;
+  serverTime?: string | null;
+  timezone?: string | null;
+  businessDate?: string | null;
+  scheduledShift?: 'MORNING' | 'EVENING' | null;
+  morningShiftStartHour?: number | null;
+  morningShiftEndHour?: number | null;
+  eveningShiftStartHour?: number | null;
+  eveningShiftEndHour?: number | null;
+  nextShift?: 'MORNING' | 'EVENING' | null;
+  nextWindowStartIso?: string | null;
+  autoClosedSessionCode?: string | null;
+  lastCheckedAtIso?: string | null;
 }
 
 export interface CashBankBookOverview {
@@ -152,6 +164,10 @@ export function parseActiveSessionPayload(raw: any): ActiveSessionOverview {
     typeof schedule.nextWindowLabel === 'string' && schedule.nextWindowLabel.trim()
       ? schedule.nextWindowLabel.trim()
       : null;
+  const scheduledShift =
+    schedule.shift === 'MORNING' || schedule.shift === 'EVENING' ? schedule.shift : null;
+  const nextShift =
+    schedule.nextShift === 'MORNING' || schedule.nextShift === 'EVENING' ? schedule.nextShift : null;
 
   return {
     isCollectionOpen: Boolean(
@@ -160,6 +176,34 @@ export function parseActiveSessionPayload(raw: any): ActiveSessionOverview {
     activeSession: parsedSession,
     activeSessionAmount,
     nextWindowLabel: nextWindow,
+    serverTime: typeof schedule.serverTime === 'string' ? schedule.serverTime : null,
+    timezone:
+      typeof schedule.timezone === 'string'
+        ? schedule.timezone
+        : typeof sessionRow?.timezone === 'string'
+        ? sessionRow.timezone
+        : null,
+    businessDate:
+      typeof schedule.businessDate === 'string'
+        ? schedule.businessDate
+        : parsedSession?.date || null,
+    scheduledShift,
+    morningShiftStartHour:
+      typeof schedule.morningShiftStartHour === 'number' ? schedule.morningShiftStartHour : null,
+    morningShiftEndHour:
+      typeof schedule.morningShiftEndHour === 'number' ? schedule.morningShiftEndHour : null,
+    eveningShiftStartHour:
+      typeof schedule.eveningShiftStartHour === 'number' ? schedule.eveningShiftStartHour : null,
+    eveningShiftEndHour:
+      typeof schedule.eveningShiftEndHour === 'number' ? schedule.eveningShiftEndHour : null,
+    nextShift,
+    nextWindowStartIso:
+      typeof schedule.nextWindowStartIso === 'string' ? schedule.nextWindowStartIso : null,
+    autoClosedSessionCode:
+      typeof root?.autoClosedSessionCode === 'string' && root.autoClosedSessionCode.trim()
+        ? root.autoClosedSessionCode.trim()
+        : null,
+    lastCheckedAtIso: new Date().toISOString(),
   };
 }
 

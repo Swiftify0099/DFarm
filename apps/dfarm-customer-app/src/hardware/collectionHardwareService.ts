@@ -51,7 +51,9 @@ export interface NativeHardwareCapabilities {
   bleNativeModuleAvailable: boolean;
   usbSerialNativeModuleAvailable: boolean;
   bluetoothPrinterNativeModuleAvailable: boolean;
+  nativeTransportLinked: boolean;
   cameraApiAvailable: boolean;
+  faceRecognitionModelAvailable: boolean;
   verifiedPhysicalHardwareCount: 0;
   architectureChain: string;
 }
@@ -78,7 +80,9 @@ export function detectExpoHardwareCapabilities(
     bleNativeModuleAvailable: nativeLinked || hasWebBluetooth,
     usbSerialNativeModuleAvailable: nativeLinked,
     bluetoothPrinterNativeModuleAvailable: nativeLinked,
+    nativeTransportLinked: nativeLinked,
     cameraApiAvailable: true,
+    faceRecognitionModelAvailable: false,
     verifiedPhysicalHardwareCount: 0,
     architectureChain: `EKOMILK_RS232 -> MAX3232 -> ESP32 (${ESP32_NORDIC_UART_PROFILE.serviceUuid}) -> BLE -> DDFARM`,
   };
@@ -226,6 +230,44 @@ export class ExpoHardwareSessionOrchestrator {
     if (signature) {
       this.submittedSignatures.add(signature);
     }
+  }
+
+  /**
+   * Clears active per-attempt sensor readings so stale measurements from a previous
+   * farmer can never cross into a new farmer's collection attempt.
+   */
+  public clearAttemptReadings(): void {
+    this.latestAnalyzerFrame = null;
+    this.lastRejectedAnalyzerFrame = null;
+    this.latestScaleReading = null;
+    this.lastRejectedScaleFrame = null;
+    this.latestRfidScan = null;
+  }
+
+  /**
+   * Returns the latest scale reading ONLY if it was received within `maxAgeMs`.
+   */
+  public getFreshScaleReading(
+    maxAgeMs = 60_000,
+    nowMs = Date.now()
+  ): ScaleDecodedReading | null {
+    const r = this.latestScaleReading;
+    if (!r || !Number.isFinite(r.receivedAtMs)) return null;
+    if (nowMs - r.receivedAtMs > maxAgeMs) return null;
+    return r;
+  }
+
+  /**
+   * Returns the latest analyzer frame ONLY if it was received within `maxAgeMs`.
+   */
+  public getFreshAnalyzerFrame(
+    maxAgeMs = 60_000,
+    nowMs = Date.now()
+  ): EkomilkDecodedFrame | null {
+    const f = this.latestAnalyzerFrame;
+    if (!f || !Number.isFinite(f.receivedAtMs)) return null;
+    if (nowMs - f.receivedAtMs > maxAgeMs) return null;
+    return f;
   }
 
   public async printCommittedCollectionReceipt(

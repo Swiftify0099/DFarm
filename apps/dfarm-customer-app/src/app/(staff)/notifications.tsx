@@ -12,7 +12,6 @@ import {
   ClayEmptyState,
 } from '../../design-system';
 import { BellIcon, SupportTileIcon } from '../../assets/vectors/DashboardIcons';
-import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { useAuth } from '../../features/auth/useAuth';
 import { useMobileDevices } from '../../features/devices/useMobileDevices';
 import {
@@ -59,8 +58,6 @@ export default function StaffNotificationsScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ConnectedStaffShellHeader />
-
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}

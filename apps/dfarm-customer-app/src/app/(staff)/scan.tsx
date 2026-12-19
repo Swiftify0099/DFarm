@@ -20,7 +20,6 @@ import {
   OfflineSensitiveNoticeBanner,
   useBusinessOnlineStatus,
 } from '../../components/BusinessOperationFeedback';
-import { ConnectedStaffShellHeader } from '../../components/UnifiedStaffShellHeader';
 import { StaffAccessDeniedView } from '../../components/StaffShellViews';
 import { useAuth } from '../../features/auth/useAuth';
 import {
@@ -70,8 +69,6 @@ export default function StaffScanActionScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ConnectedStaffShellHeader />
-
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <ClayCard variant="forest" style={styles.heroCard}>
           <View style={styles.heroRow}>

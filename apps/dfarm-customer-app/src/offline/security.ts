@@ -16,8 +16,15 @@ export const OFFLINE_INDEXEDDB_NAME = 'ddfarm_customer_offline_v1';
 export const LEGACY_COLLECTION_PWA_DB_NAME = 'dfarm_collection_local_db';
 
 /**
- * Business entities explicitly disabled from local offline persistence in Phase 5.7
- * until Phase 6 business integration is separately authorized.
+ * Sensitive business entities blocked whenever local storage is NOT verified as
+ * encrypted at rest (`isEncryptedAtRest === false`) OR when `strictNonSensitiveAllowlistEnforced === true`.
+ *
+ * When verified encryption is active and the strict allowlist lock is lifted
+ * (`isEncryptedAtRest === true && strictNonSensitiveAllowlistEnforced === false`),
+ * effective access is governed strictly by the single 5-tier policy in `offlineDataPolicy.ts`:
+ * - Encrypted read cache allowed: `RATE_CHART`, minimized `CUSTOMER_PROFILE`/`STAFF_PROFILE`/etc.
+ * - Encrypted provisional outbox writes allowed: `MILK_COLLECTION`, `RETAIL_SALE`, `ADVANCE`.
+ * - Always blocked (even encrypted): `BILL_PAYMENT`, `PAYMENT`, `BULK_DISPATCH`, `BIOMETRIC_DATA`.
  */
 export const PHASE6_DISABLED_BUSINESS_ENTITIES = new Set([
   'CUSTOMER_PROFILE',
@@ -359,7 +366,7 @@ export function assertPlaintextSafeStorage(
     if (options.isEncryptedAtRest || PHASE6_DISABLED_BUSINESS_ENTITIES.has(normalizedType)) {
       throw new Error(
         options.isEncryptedAtRest
-          ? `SECURITY_PHASE6_ENTITY_DISABLED_IN_PHASE5: Entity type "${normalizedType}" remains blocked until Phase 6 offline business integration`
+          ? `SECURITY_PHASE6_ENTITY_DISABLED_IN_PHASE5: Entity type "${normalizedType}" is blocked while strict non-sensitive allowlist mode is active. Use verified encrypted policy mode (offlineDataPolicy.ts) for approved entities.`
           : `SECURITY_PLAINTEXT_ENTITY_DISALLOWED: Entity type "${normalizedType}" cannot be persisted without verified at-rest encryption`
       );
     }

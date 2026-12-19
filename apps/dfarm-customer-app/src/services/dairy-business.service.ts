@@ -33,13 +33,26 @@ export interface CustomerDetailProfile {
 export interface DairyMeasurementConfigSummary {
   organizationId: string;
   centerId: string | null;
+  versionNumber: number;
   pricingAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
   fatEnabled: boolean;
   fatRequired: boolean;
+  fatUsedForRate: boolean;
   snfEnabled: boolean;
   snfRequired: boolean;
+  snfUsedForRate: boolean;
   degreeEnabled: boolean;
   degreeRequired: boolean;
+  degreeUsedForRate: boolean;
+  degreeFieldMeaning: string;
+  degreeUnit: 'CLR';
+  measurementUnit: 'KG' | 'LITERS';
+  fatMin: number | null;
+  fatMax: number | null;
+  snfMin: number | null;
+  snfMax: number | null;
+  degreeMin: number | null;
+  degreeMax: number | null;
   morningShiftStartHour: number;
   morningShiftEndHour: number;
   eveningShiftStartHour: number;
@@ -49,6 +62,7 @@ export interface DairyMeasurementConfigSummary {
 
 export interface MilkRatePreviewResult {
   milkCategory: 'COW' | 'BUFFALO';
+  rateChartId?: string | null;
   rateChartVersionId: string | null;
   rateChartVersion: number | null;
   axesMode: string;
@@ -58,6 +72,8 @@ export interface MilkRatePreviewResult {
   weightLiters: number;
   ratePerLiter: number;
   totalAmount: number;
+  calculationRule?: string | null;
+  roundingMode?: string | null;
 }
 
 export interface MilkIntakeCommitResult {
@@ -68,6 +84,11 @@ export interface MilkIntakeCommitResult {
   farmerName: string;
   totalAmount: number;
   appliedRatePerLiter: number;
+  rateChartVersion?: number | null;
+  axesMode?: string | null;
+  measurementUnit?: 'KG' | 'LITERS' | null;
+  shift?: string | null;
+  collectedAt?: string | null;
   customerBalanceAfter: number | null;
   isIdempotentReplay: boolean;
 }
@@ -332,9 +353,12 @@ export const dairyBusinessService = {
       { params: centerId ? { centerId } : undefined }
     );
     const cfg = res.data?.data?.activeConfig ?? res.data?.data ?? {};
+    const rawUnit = String(cfg.measurementUnit ?? cfg.defaultMeasurementUnit ?? 'LITERS').trim().toUpperCase();
+    const measurementUnit: 'KG' | 'LITERS' = rawUnit === 'KG' ? 'KG' : 'LITERS';
     return {
       organizationId: String(cfg.organizationId || dairyId),
       centerId: cfg.centerId ? String(cfg.centerId) : centerId || null,
+      versionNumber: Number(cfg.versionNumber ?? 1),
       pricingAxesMode:
         cfg.pricingAxesMode === 'FAT_ONLY' ||
         cfg.pricingAxesMode === 'FAT_SNF' ||
@@ -343,10 +367,22 @@ export const dairyBusinessService = {
           : 'FAT_SNF',
       fatEnabled: Boolean(cfg.fatEnabled ?? true),
       fatRequired: Boolean(cfg.fatRequired ?? true),
+      fatUsedForRate: Boolean(cfg.fatUsedForRate ?? true),
       snfEnabled: Boolean(cfg.snfEnabled ?? true),
       snfRequired: Boolean(cfg.snfRequired ?? true),
+      snfUsedForRate: Boolean(cfg.snfUsedForRate ?? (cfg.pricingAxesMode !== 'FAT_ONLY')),
       degreeEnabled: Boolean(cfg.degreeEnabled ?? false),
       degreeRequired: Boolean(cfg.degreeRequired ?? false),
+      degreeUsedForRate: Boolean(cfg.degreeUsedForRate ?? (cfg.pricingAxesMode === 'FAT_SNF_DEGREE')),
+      degreeFieldMeaning: String(cfg.degreeFieldMeaning || 'CLR_LACTOMETER_DEGREE'),
+      degreeUnit: 'CLR',
+      measurementUnit,
+      fatMin: cfg.fatMin != null ? Number(cfg.fatMin) : null,
+      fatMax: cfg.fatMax != null ? Number(cfg.fatMax) : null,
+      snfMin: cfg.snfMin != null ? Number(cfg.snfMin) : null,
+      snfMax: cfg.snfMax != null ? Number(cfg.snfMax) : null,
+      degreeMin: cfg.degreeMin != null ? Number(cfg.degreeMin) : 15,
+      degreeMax: cfg.degreeMax != null ? Number(cfg.degreeMax) : 45,
       morningShiftStartHour: Number(cfg.morningShiftStartHour ?? 5),
       morningShiftEndHour: Number(cfg.morningShiftEndHour ?? 12),
       eveningShiftStartHour: Number(cfg.eveningShiftStartHour ?? 16),
@@ -411,6 +447,7 @@ export const dairyBusinessService = {
     const d = res.data?.data ?? res.data ?? {};
     return {
       milkCategory: payload.milkCategory,
+      rateChartId: d.rateChartId ? String(d.rateChartId) : null,
       rateChartVersionId: d.rateChartVersionId ? String(d.rateChartVersionId) : null,
       rateChartVersion: d.rateChartVersion != null ? Number(d.rateChartVersion) : null,
       axesMode: String(d.axesMode || 'FAT_SNF'),
@@ -420,6 +457,8 @@ export const dairyBusinessService = {
       weightLiters: Number(d.weightLiters ?? payload.weightLiters),
       ratePerLiter: Number(d.ratePerLiter ?? 0),
       totalAmount: Number(d.totalAmount ?? d.totalPayable ?? 0),
+      calculationRule: d.calculationRule ? String(d.calculationRule) : null,
+      roundingMode: d.roundingMode ? String(d.roundingMode) : null,
     };
   },
 
@@ -432,6 +471,9 @@ export const dairyBusinessService = {
     fatPercentage: number;
     snfPercentage?: number | null;
     degreeValue?: number | null;
+    measurementUnit?: 'KG' | 'LITERS';
+    measurementSource?: 'MACHINE' | 'MANUAL' | 'MANUAL_OVERRIDE';
+    overrideReason?: string | null;
     identificationMethod?: 'MANUAL_SEARCH' | 'RFID_CARD' | 'FACE_RECOGNITION';
     idempotencyKey?: string;
   }): Promise<MilkIntakeCommitResult> {
@@ -452,12 +494,16 @@ export const dairyBusinessService = {
         ...(payload.degreeValue !== undefined && payload.degreeValue !== null
           ? { degreeValue: payload.degreeValue }
           : {}),
+        ...(payload.measurementUnit ? { measurementUnit: payload.measurementUnit } : {}),
+        ...(payload.measurementSource ? { readingSource: payload.measurementSource === 'MACHINE' ? 'HARDWARE_INTERFACE' : 'MANUAL_ENTRY' } : {}),
+        ...(payload.overrideReason?.trim() ? { overrideReason: payload.overrideReason.trim() } : {}),
         identificationMethod: payload.identificationMethod || 'MANUAL_SEARCH',
         idempotencyKey: key,
       },
       { headers: { 'Idempotency-Key': key, 'X-Idempotency-Key': key } }
     );
     const txn = res.data?.data ?? {};
+    const rawUnit = String(txn.measurementUnit ?? payload.measurementUnit ?? 'LITERS').trim().toUpperCase();
     return {
       collectionId: String(txn.id || res.data?.collectionId || ''),
       receiptNumber: String(res.data?.receiptNumber || txn.receiptNumber || txn.transactionCode || ''),
@@ -466,6 +512,12 @@ export const dairyBusinessService = {
       farmerName: String(res.data?.farmerName || ''),
       totalAmount: Number(txn.totalAmount ?? 0),
       appliedRatePerLiter: Number(txn.appliedRatePerLiter ?? txn.appliedRate ?? 0),
+      rateChartVersion:
+        txn.rateChartVersion != null ? Number(txn.rateChartVersion) : null,
+      axesMode: txn.axesMode ? String(txn.axesMode) : null,
+      measurementUnit: rawUnit === 'KG' ? 'KG' : 'LITERS',
+      shift: txn.shift || txn.shiftType ? String(txn.shift || txn.shiftType) : null,
+      collectedAt: txn.collectedAt || txn.createdAt ? String(txn.collectedAt || txn.createdAt) : null,
       customerBalanceAfter:
         res.data?.customerBalanceAfter != null ? Number(res.data.customerBalanceAfter) : null,
       isIdempotentReplay: Boolean(res.data?.isIdempotentReplay),
@@ -1113,34 +1165,167 @@ export const dairyBusinessService = {
     }));
   },
 
+  async listRateChartsWithMeta(): Promise<{
+    charts: any[];
+    meta: { canSelfApprove: boolean; otherCheckersCount: number };
+  }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>('/rate-charts');
+    return {
+      charts: Array.isArray(res.data?.data) ? res.data.data : [],
+      meta: res.data?.meta || { canSelfApprove: false, otherCheckersCount: 1 },
+    };
+  },
+
   async createRateChartDraft(payload: {
     title: string;
     milkCategory: 'COW' | 'BUFFALO';
     axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
-    baseRatePerLiter: number;
+    pricingType?: 'GRID' | 'TWO_AXIS_FORMULA' | 'FORMULA';
+    baseRatePerLiter?: number;
     baseFat?: number;
     baseSnf?: number | null;
     baseDegree?: number | null;
     fatFactor?: number;
     snfFactor?: number | null;
     degreeFactor?: number | null;
+    minFat?: number;
+    maxFat?: number;
+    fatStep?: number;
+    minSnf?: number | null;
+    maxSnf?: number | null;
+    snfStep?: number;
+    minDegree?: number | null;
+    maxDegree?: number | null;
+    degreeStep?: number;
+    minFloorRate?: number | null;
+    effectiveDate?: string;
+    changeNotes?: string;
     centerId?: string | null;
-  }): Promise<{ message: string }> {
+    cells?: Array<{
+      fatPercentage: number;
+      snfPercentage?: number | null;
+      degreePercentage?: number | null;
+      ratePerUnit: number;
+    }>;
+    ocrSourceMetadata?: Record<string, unknown> | null;
+  }): Promise<{ message: string; versionId?: string; chartId?: string }> {
     assertOnlineForSensitiveBusinessAction();
     const res = await apiClient.post<any>('/rate-charts/draft', {
       title: payload.title.trim(),
       milkCategory: payload.milkCategory,
       ...(payload.axesMode ? { axesMode: payload.axesMode } : {}),
-      baseRatePerLiter: payload.baseRatePerLiter,
+      ...(payload.pricingType ? { pricingType: payload.pricingType } : {}),
+      ...(payload.baseRatePerLiter !== undefined ? { baseRatePerLiter: payload.baseRatePerLiter } : {}),
       ...(payload.baseFat !== undefined ? { baseFat: payload.baseFat } : {}),
       ...(payload.baseSnf !== undefined ? { baseSnf: payload.baseSnf } : {}),
       ...(payload.baseDegree !== undefined ? { baseDegree: payload.baseDegree } : {}),
       ...(payload.fatFactor !== undefined ? { fatFactor: payload.fatFactor } : {}),
       ...(payload.snfFactor !== undefined ? { snfFactor: payload.snfFactor } : {}),
       ...(payload.degreeFactor !== undefined ? { degreeFactor: payload.degreeFactor } : {}),
+      ...(payload.minFat !== undefined ? { minFat: payload.minFat } : {}),
+      ...(payload.maxFat !== undefined ? { maxFat: payload.maxFat } : {}),
+      ...(payload.fatStep !== undefined ? { fatStep: payload.fatStep } : {}),
+      ...(payload.minSnf !== undefined ? { minSnf: payload.minSnf } : {}),
+      ...(payload.maxSnf !== undefined ? { maxSnf: payload.maxSnf } : {}),
+      ...(payload.snfStep !== undefined ? { snfStep: payload.snfStep } : {}),
+      ...(payload.minDegree !== undefined ? { minDegree: payload.minDegree } : {}),
+      ...(payload.maxDegree !== undefined ? { maxDegree: payload.maxDegree } : {}),
+      ...(payload.degreeStep !== undefined ? { degreeStep: payload.degreeStep } : {}),
+      ...(payload.minFloorRate !== undefined && payload.minFloorRate !== null
+        ? { minFloorRate: payload.minFloorRate }
+        : {}),
+      ...(payload.effectiveDate ? { effectiveDate: payload.effectiveDate } : {}),
+      ...(payload.changeNotes?.trim() ? { changeNotes: payload.changeNotes.trim() } : {}),
       ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      ...(payload.cells ? { cells: payload.cells } : {}),
+      ...(payload.ocrSourceMetadata ? { ocrSourceMetadata: payload.ocrSourceMetadata } : {}),
     });
-    return { message: String(res.data?.message || 'Rate chart draft created.') };
+    const d = res.data?.data ?? {};
+    return {
+      message: String(res.data?.message || 'Rate chart draft created.'),
+      versionId: d.versionId || d.id ? String(d.versionId || d.id) : undefined,
+      chartId: d.chartId ? String(d.chartId) : undefined,
+    };
+  },
+
+  async updateRateChartDraft(
+    versionId: string,
+    payload: {
+      title?: string;
+      axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+      baseRatePerLiter?: number;
+      baseFat?: number;
+      baseSnf?: number | null;
+      baseDegree?: number | null;
+      fatFactor?: number;
+      snfFactor?: number | null;
+      degreeFactor?: number | null;
+      effectiveDate?: string;
+      changeNotes?: string;
+      cells?: Array<{
+        fatPercentage: number;
+        snfPercentage?: number | null;
+        degreePercentage?: number | null;
+        ratePerUnit: number;
+      }>;
+    }
+  ): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.put<any>(
+      `/rate-charts/${encodeURIComponent(versionId)}`,
+      payload
+    );
+    return { message: String(res.data?.message || 'Rate chart draft updated.') };
+  },
+
+  async deactivateRateChart(chartId: string, reason?: string): Promise<{ message: string }> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/rate-charts/${encodeURIComponent(chartId)}/deactivate`,
+      reason?.trim() ? { reason: reason.trim() } : {}
+    );
+    return { message: String(res.data?.message || 'Rate chart deactivated.') };
+  },
+
+  async extractRateChartOcr(payload: {
+    fileBase64: string;
+    mimeType: string;
+    fileName?: string;
+    milkCategory: 'COW' | 'BUFFALO';
+    axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+    targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+    centerId?: string | null;
+  }): Promise<{
+    provider: string;
+    modelId: string;
+    axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+    warnings: string[];
+    cells: Array<{
+      fatPercentage: number | null;
+      snfPercentage: number | null;
+      degreePercentage: number | null;
+      ratePerUnit: number | null;
+      confidence: number | null;
+      status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID';
+      reasons: string[];
+    }>;
+  }> {
+    assertOnlineForSensitiveBusinessAction();
+    const resolvedTargetAxes = payload.targetAxesMode || payload.axesMode;
+    const res = await apiClient.post<any>('/rate-charts/ocr-extract', {
+      ...payload,
+      ...(resolvedTargetAxes ? { targetAxesMode: resolvedTargetAxes } : {}),
+    });
+    const d = res.data?.data ?? res.data ?? {};
+    return {
+      provider: String(d.provider || 'UNKNOWN'),
+      modelId: String(d.modelId || 'UNKNOWN'),
+      axesMode:
+        d.axesMode === 'FAT_ONLY' || d.axesMode === 'FAT_SNF_DEGREE' ? d.axesMode : 'FAT_SNF',
+      warnings: Array.isArray(d.warnings) ? d.warnings.map(String) : [],
+      cells: Array.isArray(d.cells) ? d.cells : [],
+    };
   },
 
   async submitRateChartVersion(versionId: string): Promise<{ message: string }> {

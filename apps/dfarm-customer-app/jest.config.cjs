@@ -4,6 +4,7 @@ module.exports = {
   roots: ['<rootDir>/src/test'],
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
+    '^(\\.{1,2}/.*)\\.js$': '$1',
   },
   transform: {
     '^.+\\.tsx?$': [

@@ -43,6 +43,12 @@ export const DairyProfilePage: React.FC = () => {
     morningShiftEndHour: number
     eveningShiftStartHour: number
     eveningShiftEndHour: number
+    fatMin?: number | null
+    fatMax?: number | null
+    snfMin?: number | null
+    snfMax?: number | null
+    degreeMin?: number | null
+    degreeMax?: number | null
   } | null>(null)
 
   const { data: centers = [] } = useQuery({
@@ -99,6 +105,12 @@ export const DairyProfilePage: React.FC = () => {
         morningShiftEndHour: Number(activeMc.morningShiftEndHour),
         eveningShiftStartHour: Number(activeMc.eveningShiftStartHour ?? 16),
         eveningShiftEndHour: Number(activeMc.eveningShiftEndHour ?? 23),
+        fatMin: activeMc.fatMin != null && String(activeMc.fatMin) !== '' ? Number(activeMc.fatMin) : null,
+        fatMax: activeMc.fatMax != null && String(activeMc.fatMax) !== '' ? Number(activeMc.fatMax) : null,
+        snfMin: activeMc.snfMin != null && String(activeMc.snfMin) !== '' ? Number(activeMc.snfMin) : null,
+        snfMax: activeMc.snfMax != null && String(activeMc.snfMax) !== '' ? Number(activeMc.snfMax) : null,
+        degreeMin: activeMc.degreeMin != null && String(activeMc.degreeMin) !== '' ? Number(activeMc.degreeMin) : 15,
+        degreeMax: activeMc.degreeMax != null && String(activeMc.degreeMax) !== '' ? Number(activeMc.degreeMax) : 45,
       })
     },
     onSuccess: (res) => {
@@ -606,6 +618,74 @@ export const DairyProfilePage: React.FC = () => {
                 value={activeMc.eveningShiftEndHour ?? 23}
                 onChange={(e) => setMcDraft({ ...activeMc, eveningShiftEndHour: Number(e.target.value) })}
               />
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-[#F1E7E0]">
+              <p className="text-xs font-bold text-[#211B18]">
+                Validation Bounds for Collection &amp; Rate Chart OCR (optional — leave blank for platform defaults)
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
+                <ClayInput
+                  label="Fat Min %"
+                  type="number"
+                  step="0.1"
+                  min={1.0}
+                  max={15.0}
+                  placeholder="1.5"
+                  value={activeMc.fatMin ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, fatMin: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+                <ClayInput
+                  label="Fat Max %"
+                  type="number"
+                  step="0.1"
+                  min={1.0}
+                  max={15.0}
+                  placeholder="15.0"
+                  value={activeMc.fatMax ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, fatMax: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+                <ClayInput
+                  label="SNF Min %"
+                  type="number"
+                  step="0.1"
+                  min={4.0}
+                  max={15.0}
+                  placeholder="5.0"
+                  value={activeMc.snfMin ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, snfMin: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+                <ClayInput
+                  label="SNF Max %"
+                  type="number"
+                  step="0.1"
+                  min={4.0}
+                  max={15.0}
+                  placeholder="13.0"
+                  value={activeMc.snfMax ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, snfMax: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+                <ClayInput
+                  label="Min CLR"
+                  type="number"
+                  step="0.5"
+                  min={10.0}
+                  max={50.0}
+                  placeholder="15.0"
+                  value={activeMc.degreeMin ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, degreeMin: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+                <ClayInput
+                  label="Max CLR"
+                  type="number"
+                  step="0.5"
+                  min={10.0}
+                  max={50.0}
+                  placeholder="45.0"
+                  value={activeMc.degreeMax ?? ''}
+                  onChange={(e) => setMcDraft({ ...activeMc, degreeMax: e.target.value === '' ? null : Number(e.target.value) })}
+                />
+              </div>
             </div>
 
             <div className="flex justify-end pt-2">
