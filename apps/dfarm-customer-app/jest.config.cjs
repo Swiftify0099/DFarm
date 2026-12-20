@@ -5,7 +5,7 @@ module.exports = {
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^(\\.{1,2}/.*)\\.js$': '$1',
-    '\\.(jpg|jpeg|png|gif|webp|svg)$': '<rootDir>/src/test/__mocks__/fileMock.js',
+    '\\.(jpg|jpeg|png|gif|webp|svg|mp4|webm)$': '<rootDir>/src/test/__mocks__/fileMock.js',
   },
   transform: {
     '^.+\\.tsx?$': [

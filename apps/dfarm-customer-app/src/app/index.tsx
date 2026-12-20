@@ -36,7 +36,7 @@ export default function Index() {
   return (
     <DFarmSplashScreen
       isLoading={isLoadingSession}
-      minDurationMs={1800}
+      minDurationMs={3200}
       onFinish={handleAnimationFinish}
     />
   );
