@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup } from '@testing-library/react'
 import {
   KAM98_2A_CAPTURED_FIXTURE_29_DIGIT,
   decodeKam98FixedWidthFrame,
@@ -242,16 +242,14 @@ describe('Phase 9 — MeasurementPanel ESP32 BLE UI Integration', () => {
     }
   }
 
-  it('shows verified live KAM98-2A channels (read-only Water/Protein) and triggers applyEsp32AnalyzerReading', () => {
+  it('shows verified live KAM98-2A channels (read-only Water/Protein) as auto-applied with no Use Analyzer Reading button', () => {
     const decoded = decodeKam98FixedWidthFrame(KAM98_2A_CAPTURED_FIXTURE_29_DIGIT, {
       requireMarkers: false,
       receivedAtMs: Date.now(),
     })
     const frame = decoded.frames[0]!
-    const applyFn = vi.fn(() => ({ applied: true }))
 
     mockHardware.value = buildBaseHardwareMock({
-      applyEsp32AnalyzerReading: applyFn,
       esp32GatewayState: {
         status: 'CONNECTED',
         deviceId: 'ble-id-1',
@@ -280,19 +278,16 @@ describe('Phase 9 — MeasurementPanel ESP32 BLE UI Integration', () => {
     render(<MeasurementPanel />)
     expect(screen.getByText('EKOMILK KAM98-2A (ESP32 BLE)')).toBeTruthy()
     expect(screen.getByText('VERIFIED_REGISTERED')).toBeTruthy()
+    expect(screen.getByText('LIVE • AUTO-APPLIED')).toBeTruthy()
     expect(screen.getByText('4.5%')).toBeTruthy()
     expect(screen.getByText('9.6%')).toBeTruthy()
     expect(screen.getByText('33.18')).toBeTruthy()
     expect(screen.getByText(/Water \(RO\)/)).toBeTruthy()
     expect(screen.getByText(/Protein \(RO\)/)).toBeTruthy()
-
-    const applyBtn = screen.getByRole('button', { name: /Use Analyzer Reading/i })
-    expect((applyBtn as HTMLButtonElement).disabled).toBe(false)
-    fireEvent.click(applyBtn)
-    expect(applyFn).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: /Use Analyzer Reading/i })).toBeNull()
   })
 
-  it('disables Use Analyzer Reading for UNREGISTERED_DEVICE preview and water diagnostic zero frames', () => {
+  it('keeps UNREGISTERED_DEVICE preview and water diagnostic zero frames read-only without any apply button', () => {
     const decoded = decodeKam98FixedWidthFrame(KAM98_2A_CAPTURED_FIXTURE_29_DIGIT, {
       requireMarkers: false,
       receivedAtMs: Date.now(),
@@ -336,8 +331,7 @@ describe('Phase 9 — MeasurementPanel ESP32 BLE UI Integration', () => {
     render(<MeasurementPanel />)
     expect(screen.getByText(/READ-ONLY PREVIEW • UNREGISTERED/i)).toBeTruthy()
     expect(screen.getByText(/POST \/api\/v1\/devices\/register/i)).toBeTruthy()
-    const applyBtn = screen.getByRole('button', { name: /Use Analyzer Reading/i })
-    expect((applyBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /Use Analyzer Reading/i })).toBeNull()
 
     cleanup()
 
@@ -374,7 +368,7 @@ describe('Phase 9 — MeasurementPanel ESP32 BLE UI Integration', () => {
 
     render(<MeasurementPanel />)
     expect(screen.getByText(/Diagnostic only \(not suitable for normal milk collection\)/i)).toBeTruthy()
-    const waterApplyBtn = screen.getByRole('button', { name: /Use Analyzer Reading/i })
-    expect((waterApplyBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('DIAGNOSTIC ONLY')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Use Analyzer Reading/i })).toBeNull()
   })
 })

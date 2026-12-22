@@ -14,7 +14,6 @@ import {
   Edit3,
   Bluetooth,
   BluetoothOff,
-  CheckCircle2,
   ShieldAlert,
 } from 'lucide-react'
 import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat, derivePricingAxesMode, evaluateEkomilkMilkCollectionSuitability } from '@dfarm/shared-types'
@@ -35,9 +34,7 @@ export const MeasurementPanel: React.FC = () => {
     connectEsp32Analyzer,
     disconnectEsp32Analyzer,
     refreshEsp32TrustRegistry,
-    applyEsp32AnalyzerReading,
   } = useHardware()
-  const [bleApplyFeedback, setBleApplyFeedback] = useState<{ ok: boolean; message: string } | null>(null)
 
   const axesMode = derivePricingAxesMode(measurementConfig)
   const snfEnabled = Boolean(measurementConfig.snfEnabled)
@@ -311,7 +308,7 @@ export const MeasurementPanel: React.FC = () => {
         const isFreshFrame = Boolean(
           displayFrame && Date.now() - displayFrame.receivedAtMs <= 60_000
         )
-        const canApplyBleReading = Boolean(
+        const isLiveAutoApplied = Boolean(
           isTrustedFrame && isFreshFrame && suitability?.suitableForCollection
         )
         const bleBadgeClass = bleConnected
@@ -321,23 +318,7 @@ export const MeasurementPanel: React.FC = () => {
             : 'bg-amber-50 text-amber-800 border-amber-200'
 
         const handleBleConnectClick = async () => {
-          setBleApplyFeedback(null)
           await connectEsp32Analyzer()
-        }
-
-        const handleBleApplyClick = () => {
-          const res = applyEsp32AnalyzerReading()
-          if (res.applied) {
-            setBleApplyFeedback({
-              ok: true,
-              message: 'Applied fresh EKOMILK analyzer reading to collection fields (source: MACHINE).',
-            })
-          } else {
-            setBleApplyFeedback({
-              ok: false,
-              message: res.reason || 'Unable to apply analyzer reading.',
-            })
-          }
         }
 
         return (
@@ -437,73 +418,58 @@ export const MeasurementPanel: React.FC = () => {
               )}
 
             {displayFrame && (
-              <div className="rounded-xl border border-dfarm-border bg-white p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                      {isTrustedFrame ? 'MACHINE • VERIFIED' : 'READ-ONLY PREVIEW • UNREGISTERED'}
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-dfarm-border text-dfarm-text-secondary">
-                      {displayFrame.isStable ? 'STABLE' : 'UNCONFIRMED'}
-                    </span>
+              <div className="rounded-xl border border-dfarm-border bg-white p-2.5 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full border ${
+                      isLiveAutoApplied
+                        ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                        : 'text-amber-800 bg-amber-50 border-amber-200'
+                    }`}
+                  >
+                    {isLiveAutoApplied
+                      ? 'LIVE • AUTO-APPLIED'
+                      : isTrustedFrame
+                        ? 'DIAGNOSTIC ONLY'
+                        : 'READ-ONLY PREVIEW • UNREGISTERED'}
+                  </span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-dfarm-border text-dfarm-text-secondary">
+                    {displayFrame.isStable ? 'STABLE' : 'UNCONFIRMED'}
+                  </span>
+                  <span className="text-[10px] font-mono text-dfarm-text-muted">
+                    {new Date(displayFrame.receivedAtMs).toLocaleTimeString()}
+                  </span>
+                  {esp32GatewayState.lastRawFrameStatus && (
                     <span className="text-[10px] font-mono text-dfarm-text-muted">
-                      {new Date(displayFrame.receivedAtMs).toLocaleTimeString()}
+                      • {esp32GatewayState.lastRawFrameStatus}
                     </span>
-                    {esp32GatewayState.lastRawFrameStatus && (
-                      <span className="text-[10px] font-mono text-dfarm-text-muted">
-                        • {esp32GatewayState.lastRawFrameStatus}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-dfarm-text">
-                    <span>
-                      FAT <strong>{displayFrame.channels.fat.rawToken ?? 'N/A'}%</strong>
-                    </span>
-                    <span>
-                      SNF <strong>{displayFrame.channels.snf.rawToken ?? 'N/A'}%</strong>
-                    </span>
-                    <span>
-                      CLR <strong>{displayFrame.channels.clr.rawToken ?? 'N/A'}</strong>
-                    </span>
-                    <span className="text-dfarm-text-secondary">
-                      Water (RO) <strong>{displayFrame.channels.addedWater.rawToken ?? 'N/A'}%</strong>
-                    </span>
-                    <span className="text-dfarm-text-secondary">
-                      Protein (RO) <strong>{displayFrame.channels.protein.rawToken ?? 'N/A'}%</strong>
-                    </span>
-                  </div>
-
-                  {suitability && !suitability.suitableForCollection && (
-                    <div className="text-[11px] text-amber-800">
-                      Diagnostic only (not suitable for normal milk collection):{' '}
-                      {suitability.reasons.join(' ')}
-                    </div>
                   )}
                 </div>
 
-                <ClayButton
-                  variant="primary"
-                  size="sm"
-                  onClick={handleBleApplyClick}
-                  disabled={!canApplyBleReading}
-                  className="min-h-[36px] text-xs px-3 shrink-0"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                  Use Analyzer Reading
-                </ClayButton>
-              </div>
-            )}
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-dfarm-text">
+                  <span>
+                    FAT <strong>{displayFrame.channels.fat.rawToken ?? 'N/A'}%</strong>
+                  </span>
+                  <span>
+                    SNF <strong>{displayFrame.channels.snf.rawToken ?? 'N/A'}%</strong>
+                  </span>
+                  <span>
+                    CLR <strong>{displayFrame.channels.clr.rawToken ?? 'N/A'}</strong>
+                  </span>
+                  <span className="text-dfarm-text-secondary">
+                    Water (RO) <strong>{displayFrame.channels.addedWater.rawToken ?? 'N/A'}%</strong>
+                  </span>
+                  <span className="text-dfarm-text-secondary">
+                    Protein (RO) <strong>{displayFrame.channels.protein.rawToken ?? 'N/A'}%</strong>
+                  </span>
+                </div>
 
-            {bleApplyFeedback && (
-              <div
-                className={`text-[11px] rounded-xl px-2.5 py-1.5 border ${
-                  bleApplyFeedback.ok
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-amber-50 border-amber-200 text-amber-900'
-                }`}
-              >
-                {bleApplyFeedback.message}
+                {suitability && !suitability.suitableForCollection && (
+                  <div className="text-[11px] text-amber-800">
+                    Diagnostic only (not suitable for normal milk collection):{' '}
+                    {suitability.reasons.join(' ')}
+                  </div>
+                )}
               </div>
             )}
           </div>

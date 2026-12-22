@@ -156,7 +156,7 @@ export const DeviceManagement: React.FC = () => {
       setNotice({
         type: 'success',
         message: isEsp32Bridge
-          ? `ESP32 bridge '${data.deviceIdentifier}' registered. Click "Check Registry" in Collection Web or reconnect in Customer Mobile.`
+          ? `ESP32 bridge '${data.deviceIdentifier}' registered. Click "Check Registry" in Collection Web or reconnect in Customer Mobile to receive live readings.`
           : `Station '${data.deviceIdentifier}' provisioned. Copy the one-time token into the Collection Kiosk.`,
       })
     },
@@ -593,7 +593,7 @@ export const DeviceManagement: React.FC = () => {
           <div className="space-y-4 text-left">
             {provisionResult.deviceIdentifier.toUpperCase().startsWith('DFARM-ESP32-') ? (
               <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs leading-relaxed">
-                <strong>ESP32 Bridge Ready:</strong> <span className="font-mono">{provisionResult.deviceIdentifier}</span> is now registered for this collection center. No token needs to be pasted into ESP32 firmware — click <strong>Check Registry</strong> in the Collection Web App (or refresh devices in Customer Mobile) to unlock <strong>Use Analyzer Reading</strong>.
+                <strong>ESP32 Bridge Ready:</strong> <span className="font-mono">{provisionResult.deviceIdentifier}</span> is now registered for this collection center. No token needs to be pasted into ESP32 firmware — click <strong>Check Registry</strong> in the Collection Web App (or refresh devices in Customer Mobile) to start live auto-populated readings.
               </div>
             ) : (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
