@@ -524,18 +524,27 @@ static void initBleNus() {
     return;
   }
 
-  // ESP32 Arduino 4.x automatically attaches CCCD (0x2902) for Notify characteristics.
+  // ESP32 Arduino 4.x validates properties strictly: ReadOpen requires BLEProperty::Read,
+  // so a Notify-only characteristic MUST use BLEPermission::None (CCCD 0x2902 is auto-attached).
   txCharacteristic = nusService.createCharacteristic(
     BLEUUID(NUS_TX_CHAR_UUID),
     BLEProperty::Notify,
-    BLEPermission::ReadOpen
+    BLEPermission::None
   );
+  if (!txCharacteristic) {
+    Serial.println(F("ERROR: Failed creating Nordic UART TX characteristic (6e400003)."));
+    return;
+  }
 
   rxCharacteristic = nusService.createCharacteristic(
     BLEUUID(NUS_RX_CHAR_UUID),
     BLEProperty::Write | BLEProperty::WriteNR,
     BLEPermission::WriteOpen
   );
+  if (!rxCharacteristic) {
+    Serial.println(F("ERROR: Failed creating Nordic UART RX characteristic (6e400002)."));
+    return;
+  }
   rxCharacteristic.onWrite([](BLECharacteristic& chr, const BLEConnInfo& /*conn*/) {
     // READ-ONLY PHASE: Do NOT forward any received BLE bytes to AnalyzerSerial (GPIO17).
     size_t len = 0;
@@ -560,6 +569,8 @@ static void initBleNus() {
     return;
   }
 
+  Serial.printf("BLE NUS TX ready: %s\n", NUS_TX_CHAR_UUID);
+  Serial.printf("BLE NUS RX ready: %s\n", NUS_RX_CHAR_UUID);
   Serial.printf("BLE NUS advertising started (ESP32 4.x API). Name=%s Service=%s\n",
                 BLE_DEVICE_NAME, NUS_SERVICE_UUID);
 }

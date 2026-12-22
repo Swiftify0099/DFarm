@@ -15,6 +15,8 @@ import {
   canReadCustomerDirectory,
   canReadRateCharts,
   canRecordMilkIntake,
+  hasEffectivePermission,
+  normalizeRoleKey,
 } from '../../features/auth/unified/permissions';
 import { createOperationIdempotencyKey } from '../../features/business/queryLifecycle';
 import {
@@ -104,6 +106,10 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const canLookupRfid = canLookupRfidCards(perms);
   const canSearchFarmers = canReadCustomerDirectory(perms);
   const canPreviewRate = canReadRateCharts(perms) || canIntake;
+  const normRole = normalizeRoleKey(session?.role);
+  const canManageDevices =
+    hasEffectivePermission(perms, 'devices:manage') ||
+    ['DAIRY_OWNER', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'CENTER_MANAGER'].includes(normRole);
 
   // Authoritative realtime subscription for SESSION_OPENED / SESSION_CLOSED / COLLECTION_* events.
   // Never closes a server session locally.
@@ -571,6 +577,34 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     await sharedCollectionHardwareOrchestrator.disconnectEkomilkBridge();
     setAppliedRawProvenance(null);
   };
+
+  const registerBridgeMutation = useMutation({
+    mutationFn: (params: { bridgeDeviceId: string; firmwareVersion?: string | null }) => {
+      if (!gates.dataScope.verifiedCenterId) {
+        throw new Error(
+          'Select a specific center or register this bridge inside Profile -> Hardware Diagnostics.'
+        );
+      }
+      return dairyBusinessService.registerKioskDevice({
+        centerId: gates.dataScope.verifiedCenterId,
+        deviceIdentifier: params.bridgeDeviceId,
+        deviceType: 'COUNTER_TERMINAL',
+        appVersion: params.firmwareVersion || 'dfarm-ekomilk-kam98-ble-1.0.0',
+      });
+    },
+    onSuccess: async (res) => {
+      setErrorMsg(null);
+      setSuccessMsg(
+        `ESP32 bridge ${res.deviceIdentifier} registered. Wait for the next fresh reading to apply it.`
+      );
+      await qc.invalidateQueries({ queryKey: ['phase9-registered-devices'] });
+      await registeredDevicesQuery.refetch();
+    },
+    onError: (err: any) => {
+      setSuccessMsg(null);
+      setErrorMsg(err?.message || 'Failed to register ESP32 bridge.');
+    },
+  });
 
   // Automatically calculate live server rate when online and measurements are valid.
   // When offline, no preview call is made; the server applies the live rate upon sync.
@@ -1072,13 +1106,46 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
               <Text style={s.rowMeta}>Status / Error: {hwSnapshot.bleError}</Text>
             ) : null}
             {hwSnapshot.esp32.trustStatus === 'UNREGISTERED_DEVICE' ? (
-              <Text style={s.rowMeta}>
-                Diagnostic preview only. Register Bridge ID{' '}
-                {hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
-                  hwSnapshot.esp32.bridgeDeviceId ||
-                  '(from ESP32 Serial Monitor)'}{' '}
-                via POST /api/v1/devices/register for this dairy center before applying readings.
-              </Text>
+              <View style={s.actionRow}>
+                <Text style={s.rowMeta}>
+                  Diagnostic preview only. Bridge ID{' '}
+                  {hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                    hwSnapshot.esp32.bridgeDeviceId ||
+                    '(from ESP32 Serial Monitor)'}{' '}
+                  must be registered for this dairy center before applying readings.
+                </Text>
+                {canManageDevices &&
+                gates.dataScope.verifiedCenterId &&
+                (hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                  hwSnapshot.esp32.bridgeDeviceId) ? (
+                  <ClayButton
+                    title={
+                      registerBridgeMutation.isPending
+                        ? 'Registering...'
+                        : 'Register This ESP32'
+                    }
+                    variant="primary"
+                    size="sm"
+                    disabled={isOffline || registerBridgeMutation.isPending}
+                    loading={registerBridgeMutation.isPending}
+                    onPress={() =>
+                      registerBridgeMutation.mutate({
+                        bridgeDeviceId:
+                          hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                          hwSnapshot.esp32.bridgeDeviceId ||
+                          '',
+                        firmwareVersion:
+                          hwSnapshot.latestDiagnosticPreview?.firmwareVersion ||
+                          hwSnapshot.esp32.firmwareVersion,
+                      })
+                    }
+                  />
+                ) : (
+                  <Text style={s.rowMeta}>
+                    Ask a Dairy Admin or Center Manager to register it via Devices &amp; Hardware.
+                  </Text>
+                )}
+              </View>
             ) : null}
 
             <View style={s.actionRow}>

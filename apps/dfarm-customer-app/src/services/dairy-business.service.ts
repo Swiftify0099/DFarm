@@ -1772,6 +1772,48 @@ export const dairyBusinessService = {
     }));
   },
 
+  async registerKioskDevice(payload: {
+    centerId: string;
+    deviceIdentifier: string;
+    deviceType?: 'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR';
+    appVersion?: string;
+  }): Promise<{
+    deviceId: string;
+    deviceIdentifier: string;
+    organizationId: string;
+    centerId: string;
+    deviceType: string;
+    status: string;
+    registeredAt?: string;
+  }> {
+    assertOnlineForSensitiveBusinessAction();
+    const cleanIdentifier = payload.deviceIdentifier.trim();
+    if (cleanIdentifier.length < 3 || cleanIdentifier.length > 100) {
+      throw new Error('Device Identifier must be between 3 and 100 characters.');
+    }
+    const res = await apiClient.post<any>('/devices/register', {
+      centerId: payload.centerId,
+      deviceIdentifier: cleanIdentifier,
+      deviceType: payload.deviceType || 'COUNTER_TERMINAL',
+      appVersion:
+        payload.appVersion?.trim() ||
+        (cleanIdentifier.toUpperCase().startsWith('DFARM-ESP32-')
+          ? 'dfarm-ekomilk-kam98-ble-1.0.0'
+          : '1.0.0'),
+    });
+    const data = res.data?.data ?? res.data;
+    // Do NOT persist or expose one-time raw station tokens in mobile client state unless explicitly needed.
+    return {
+      deviceId: String(data?.deviceId || ''),
+      deviceIdentifier: String(data?.deviceIdentifier || cleanIdentifier),
+      organizationId: String(data?.organizationId || ''),
+      centerId: String(data?.centerId || payload.centerId),
+      deviceType: String(data?.deviceType || payload.deviceType || 'COUNTER_TERMINAL'),
+      status: String(data?.status || 'ACTIVE'),
+      registeredAt: data?.registeredAt ? String(data.registeredAt) : undefined,
+    };
+  },
+
   async revokeKioskDevice(payload: {
     deviceId?: string;
     deviceIdentifier?: string;
