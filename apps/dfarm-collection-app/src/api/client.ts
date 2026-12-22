@@ -2226,3 +2226,46 @@ export const syncApi = {
     return res.data
   },
 }
+
+export const devicesApi = {
+  listRegisteredDevices: async (
+    centerId?: string | null
+  ): Promise<
+    Array<{
+      id: string
+      deviceId: string
+      deviceName: string
+      organizationId: string
+      centerId: string | null
+      status: string
+      firmwareVersion: string | null
+      revoked: boolean
+      paired: boolean
+    }>
+  > => {
+    const { dairyId, centerId: storedCenterId } = getStoredOperatorAuth()
+    const targetCenter =
+      centerId !== undefined
+        ? centerId
+        : storedCenterId && storedCenterId !== SYNTHETIC_FALLBACK_CENTER_ID
+          ? storedCenterId
+          : null
+    const qs = targetCenter ? `?centerId=${encodeURIComponent(targetCenter)}` : ''
+    const res = await apiRequest<{ success: boolean; data: any[] }>(`/devices${qs}`)
+    const rows = Array.isArray(res.data) ? res.data : []
+    return rows.map((d: any) => {
+      const status = String(d.status || 'UNKNOWN').toUpperCase()
+      return {
+        id: String(d.id || d.deviceId || ''),
+        deviceId: String(d.deviceId || ''),
+        deviceName: String(d.deviceName || d.deviceId || 'Device'),
+        organizationId: String(d.dairyId || dairyId || ''),
+        centerId: d.centerId ? String(d.centerId) : null,
+        status,
+        firmwareVersion: d.firmwareVersion ? String(d.firmwareVersion) : null,
+        revoked: status === 'REVOKED' || status === 'BLOCKED',
+        paired: !['REVOKED', 'BLOCKED', 'PENDING', 'UNPAIRED', 'DECOMMISSIONED'].includes(status),
+      }
+    })
+  },
+}

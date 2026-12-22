@@ -1,10 +1,19 @@
 /**
- * D6.1 — Native Android Hardware Transport Bridge (TypeScript Client Contract)
+ * D6.1 / Phase 9 — Native Android Hardware Transport Bridge (TypeScript Client Contract)
  *
  * Connects React Native JS orchestrators to `DfarmHardwareTransportModule` (Kotlin)
- * when running on Android, or fails closed cleanly with structured error codes
- * when running on Web/Node/unlinked runtimes without fabricating availability.
+ * when running on Android, including the full BLE GATT notification subscription
+ * lifecycle (`dfarmBleDataFrame` & `dfarmHardwareState`), base64-to-Uint8Array decoding,
+ * duplicate-subscription prevention, and cleanup.
+ *
+ * Fails closed cleanly with structured error codes when running on Web/Node/unlinked
+ * runtimes without fabricating availability or using Classic SPP for analyzer traffic.
  */
+import {
+  ESP32_NORDIC_UART_PROFILE,
+  type Esp32BleDiscoveredDevice,
+  type Esp32BleTransport,
+} from '../../../../packages/shared-types/src/hardware/esp32Bridge';
 
 export interface NativeTransportCapabilityReport {
   bleNativeModuleAvailable: boolean;
@@ -30,6 +39,27 @@ export interface BleScanDeviceDescriptor {
   address: string;
   name: string;
   rssi: number;
+  serviceUuids?: string[];
+}
+
+export interface BleDataFrameEvent {
+  address: string;
+  bytes: Uint8Array;
+  rawBase64: string;
+}
+
+export interface BleHardwareStateEvent {
+  state: 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR' | 'MTU_CHANGED' | string;
+  address: string;
+  status?: number;
+  mtu?: number;
+}
+
+export interface BleEventEmitterLike {
+  addListener(
+    eventName: string,
+    listener: (payload: any) => void
+  ): { remove: () => void };
 }
 
 export interface NativeHardwareTransportDriver {
@@ -43,33 +73,105 @@ export interface NativeHardwareTransportDriver {
     txCharUuid: string
   ): Promise<{ connected: boolean; address: string }>;
   disconnectBleDevice(): Promise<boolean>;
+  subscribeBleEvents(handlers: {
+    onDataFrame: (evt: BleDataFrameEvent) => void;
+    onStateChange?: (evt: BleHardwareStateEvent) => void;
+  }): () => void;
   printEscPosBluetooth(
     address: string,
     base64EscPosPayload: string
   ): Promise<{ printed: boolean; bytesWritten: number; verifiedOnPhysicalHardware: boolean }>;
 }
 
-function resolveReactNativeDfarmModule(): any | null {
+const BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Dependency-free Base64 decoder that works identically in Hermes, V8, Node, and Jest.
+ */
+export function decodeBase64ToBytes(base64Input: string): Uint8Array {
+  const clean = base64Input.replace(/[^A-Za-z0-9+/=]/g, '');
+  if (!clean) return new Uint8Array(0);
+
+  if (typeof atob === 'function') {
+    const binary = atob(clean);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i) & 0xff;
+    }
+    return out;
+  }
+
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const outputLen = Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+  const out = new Uint8Array(outputLen);
+  let outIdx = 0;
+
+  for (let i = 0; i < clean.length; i += 4) {
+    const c1 = BASE64_ALPHABET.indexOf(clean.charAt(i));
+    const c2 = BASE64_ALPHABET.indexOf(clean.charAt(i + 1));
+    const ch3 = clean.charAt(i + 2);
+    const ch4 = clean.charAt(i + 3);
+    const c3 = ch3 === '=' ? 0 : BASE64_ALPHABET.indexOf(ch3);
+    const c4 = ch4 === '=' ? 0 : BASE64_ALPHABET.indexOf(ch4);
+    if (c1 < 0 || c2 < 0 || c3 < 0 || c4 < 0) {
+      throw new Error('INVALID_BASE64_BLE_PAYLOAD');
+    }
+    const triple = (c1 << 18) | (c2 << 12) | (c3 << 6) | c4;
+    if (outIdx < outputLen) out[outIdx++] = (triple >> 16) & 0xff;
+    if (ch3 !== '=' && outIdx < outputLen) out[outIdx++] = (triple >> 8) & 0xff;
+    if (ch4 !== '=' && outIdx < outputLen) out[outIdx++] = triple & 0xff;
+  }
+
+  return out;
+}
+
+function resolveReactNativeRuntime(): { module: any | null; NativeEventEmitter: any | null } {
   try {
     // Only resolve in React Native runtime when NativeModules exists; never fail in Node/Web Jest.
     if (typeof navigator !== 'undefined' && navigator.product === 'ReactNative') {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const rn = require('react-native');
-      return rn?.NativeModules?.DfarmHardwareTransport ?? null;
+      return {
+        module: rn?.NativeModules?.DfarmHardwareTransport ?? null,
+        NativeEventEmitter: rn?.NativeEventEmitter ?? null,
+      };
     }
   } catch {
     // Fall through cleanly when react-native is not loaded (Web/Jest)
   }
-  return null;
+  return { module: null, NativeEventEmitter: null };
 }
 
 export class AndroidNativeHardwareTransport implements NativeHardwareTransportDriver {
-  constructor(private readonly nativeModuleOverride?: any) {}
+  private emitterInstance: BleEventEmitterLike | null = null;
+  private activeEmitterCleanup: (() => void) | null = null;
+
+  constructor(
+    private readonly nativeModuleOverride?: any,
+    private readonly eventEmitterOverride?: BleEventEmitterLike | null
+  ) {}
 
   private getModule(): any | null {
     return this.nativeModuleOverride !== undefined
       ? this.nativeModuleOverride
-      : resolveReactNativeDfarmModule();
+      : resolveReactNativeRuntime().module;
+  }
+
+  private getEventEmitter(): BleEventEmitterLike | null {
+    if (this.eventEmitterOverride !== undefined) {
+      return this.eventEmitterOverride;
+    }
+    if (this.emitterInstance) {
+      return this.emitterInstance;
+    }
+    const runtime = resolveReactNativeRuntime();
+    const mod = this.getModule();
+    if (mod && typeof runtime.NativeEventEmitter === 'function') {
+      this.emitterInstance = new runtime.NativeEventEmitter(mod);
+      return this.emitterInstance;
+    }
+    return null;
   }
 
   public isLinked(): boolean {
@@ -128,9 +230,80 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
   }
 
   public async disconnectBleDevice(): Promise<boolean> {
+    if (this.activeEmitterCleanup) {
+      this.activeEmitterCleanup();
+      this.activeEmitterCleanup = null;
+    }
     const mod = this.getModule();
     if (!mod) return true;
     return mod.disconnectBleDevice();
+  }
+
+  public subscribeBleEvents(handlers: {
+    onDataFrame: (evt: BleDataFrameEvent) => void;
+    onStateChange?: (evt: BleHardwareStateEvent) => void;
+  }): () => void {
+    const emitter = this.getEventEmitter();
+    if (!emitter) {
+      throw new Error(
+        'NATIVE_EVENT_EMITTER_UNAVAILABLE: Cannot subscribe to BLE notifications because NativeEventEmitter is unavailable.'
+      );
+    }
+
+    // Prevent duplicate subscriptions if caller reconnects without unsubscribing first.
+    if (this.activeEmitterCleanup) {
+      this.activeEmitterCleanup();
+      this.activeEmitterCleanup = null;
+    }
+
+    const dataSub = emitter.addListener('dfarmBleDataFrame', (rawEvt: any) => {
+      const address = typeof rawEvt?.address === 'string' ? rawEvt.address.trim() : '';
+      const rawBase64 =
+        typeof rawEvt?.base64Payload === 'string' ? rawEvt.base64Payload : '';
+      if (!rawBase64) return;
+      try {
+        const bytes = decodeBase64ToBytes(rawBase64);
+        handlers.onDataFrame({ address, bytes, rawBase64 });
+      } catch {
+        handlers.onStateChange?.({
+          state: 'ERROR',
+          address,
+        });
+      }
+    });
+
+    const stateSub = emitter.addListener('dfarmHardwareState', (rawEvt: any) => {
+      const state = typeof rawEvt?.state === 'string' ? rawEvt.state : 'UNKNOWN';
+      const address = typeof rawEvt?.address === 'string' ? rawEvt.address.trim() : '';
+      handlers.onStateChange?.({
+        state,
+        address,
+        status: typeof rawEvt?.status === 'number' ? rawEvt.status : undefined,
+        mtu: typeof rawEvt?.mtu === 'number' ? rawEvt.mtu : undefined,
+      });
+    });
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        dataSub?.remove?.();
+      } catch {
+        // ignore listener cleanup error
+      }
+      try {
+        stateSub?.remove?.();
+      } catch {
+        // ignore listener cleanup error
+      }
+      if (this.activeEmitterCleanup === cleanup) {
+        this.activeEmitterCleanup = null;
+      }
+    };
+
+    this.activeEmitterCleanup = cleanup;
+    return cleanup;
   }
 
   public async printEscPosBluetooth(
@@ -143,6 +316,112 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
     }
     return mod.printEscPosBluetooth(address, base64EscPosPayload);
   }
+}
+
+/**
+ * Adapts `NativeHardwareTransportDriver` to the canonical shared `Esp32BleTransport` contract
+ * using the Nordic UART Service (NUS) UUIDs. Never uses Classic SPP sockets for analyzer data.
+ */
+export function createAndroidEsp32BleTransport(
+  driver: NativeHardwareTransportDriver
+): Esp32BleTransport {
+  const nusServiceLower = ESP32_NORDIC_UART_PROFILE.serviceUuid.toLowerCase();
+  let activeUnsubscribe: (() => void) | null = null;
+
+  return {
+    async scanForBridges(timeoutMs = 6000): Promise<Esp32BleDiscoveredDevice[]> {
+      const raw = await driver.scanBleGattDevices(timeoutMs);
+      const mapped = raw.map((dev) => ({
+        deviceId: dev.address,
+        name: dev.name || null,
+        rssiDbm: typeof dev.rssi === 'number' ? dev.rssi : null,
+        serviceUuids: Array.isArray(dev.serviceUuids)
+          ? dev.serviceUuids.map((u) => String(u).toLowerCase())
+          : [],
+      }));
+      // Sort Nordic UART advertisers first while keeping unnamed ESP32 devices selectable.
+      return mapped.sort((a, b) => {
+        const aNus = a.serviceUuids.includes(nusServiceLower) ? 1 : 0;
+        const bNus = b.serviceUuids.includes(nusServiceLower) ? 1 : 0;
+        if (aNus !== bNus) return bNus - aNus;
+        return (b.rssiDbm ?? -999) - (a.rssiDbm ?? -999);
+      });
+    },
+
+    async connect(deviceId: string): Promise<void> {
+      const res = await driver.connectBleGattDevice(
+        deviceId,
+        ESP32_NORDIC_UART_PROFILE.serviceUuid,
+        ESP32_NORDIC_UART_PROFILE.txCharacteristicUuid
+      );
+      if (!res?.connected) {
+        throw new Error(`BLE_CONNECT_FAILED: Failed connecting to BLE device ${deviceId}.`);
+      }
+    },
+
+    async disconnect(): Promise<void> {
+      if (activeUnsubscribe) {
+        activeUnsubscribe();
+        activeUnsubscribe = null;
+      }
+      await driver.disconnectBleDevice();
+    },
+
+    async sendCommand(): Promise<void> {
+      throw new Error(
+        'BLE_READ_ONLY_PHASE: Analyzer UART is strictly read-only; no commands may be transmitted in Phase 9.'
+      );
+    },
+
+    subscribeNotifications(
+      deviceId: string,
+      onChunk: (chunk: Uint8Array | string) => void,
+      onDisconnect?: (reason?: string) => void
+    ): () => void {
+      if (activeUnsubscribe) {
+        activeUnsubscribe();
+        activeUnsubscribe = null;
+      }
+      const targetAddrLower = deviceId.trim().toLowerCase();
+
+      const unsub = driver.subscribeBleEvents({
+        onDataFrame: (evt) => {
+          if (evt.address && evt.address.toLowerCase() !== targetAddrLower) {
+            return;
+          }
+          onChunk(evt.bytes);
+        },
+        onStateChange: (evt) => {
+          if (evt.address && evt.address.toLowerCase() !== targetAddrLower) {
+            return;
+          }
+          if (evt.state === 'DISCONNECTED') {
+            unsub();
+            onDisconnect?.('BLE GATT disconnected');
+          } else if (evt.state === 'ERROR') {
+            unsub();
+            onDisconnect?.(
+              evt.status !== undefined
+                ? `BLE GATT error (status=${evt.status})`
+                : 'BLE GATT error'
+            );
+          }
+        },
+      });
+
+      let released = false;
+      const wrapped = () => {
+        if (released) return;
+        released = true;
+        unsub();
+        if (activeUnsubscribe === wrapped) {
+          activeUnsubscribe = null;
+        }
+      };
+      activeUnsubscribe = wrapped;
+      return wrapped;
+    },
+  };
 }
 
 export const defaultNativeHardwareTransport = new AndroidNativeHardwareTransport();

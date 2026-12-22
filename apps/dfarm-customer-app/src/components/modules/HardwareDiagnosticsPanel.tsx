@@ -106,14 +106,29 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
     <ClayCard variant="raised" style={s.sectionCard}>
       <View style={s.rowBetween}>
         <Text style={[s.sectionTitle, localStyles.titleFlex]}>{t('modHwTitle')}</Text>
-        <ClayBadge label={t('modHwBridgeTrustUnverified')} variant="brass" />
+        <ClayBadge
+          label={
+            localSnap.esp32.connectionState === 'CONNECTED' &&
+            localSnap.esp32.trustStatus === 'VERIFIED_REGISTERED'
+              ? `BLE: VERIFIED (${localSnap.esp32.bridgeDeviceId || 'ESP32'})`
+              : localSnap.esp32.connectionState === 'CONNECTED'
+                ? `BLE: ${localSnap.esp32.trustStatus}`
+                : t('modHwBridgeTrustUnverified')
+          }
+          variant={
+            localSnap.esp32.connectionState === 'CONNECTED' &&
+            localSnap.esp32.trustStatus === 'VERIFIED_REGISTERED'
+              ? 'forest'
+              : 'brass'
+          }
+        />
       </View>
 
       <Text style={s.hintBody}>{t('modHwNoNativeHardwareNote')}</Text>
       <View style={localStyles.metaBox}>
         <Text style={[s.rowMeta, localStyles.metaText]}>{capabilities.architectureChain}</Text>
         <Text style={[s.rowMeta, localStyles.metaText]}>
-          BLE: {capabilities.bleNativeModuleAvailable ? 'Web/API' : t('modHwAnalyzerUnavailableValue')} · USB: {t('modHwAnalyzerUnavailableValue')} · ESP32 CRC: {localSnap.esp32.crcFailureCount}
+          BLE: {capabilities.nativeTransportLinked ? `Native Linked (${localSnap.esp32.connectionState})` : capabilities.bleNativeModuleAvailable ? 'Web/API' : t('modHwAnalyzerUnavailableValue')} · USB: {capabilities.usbSerialNativeModuleAvailable ? 'Native Linked' : t('modHwAnalyzerUnavailableValue')} · ESP32 CRC Failures: {localSnap.esp32.crcFailureCount}
         </Text>
       </View>
 

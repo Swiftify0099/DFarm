@@ -12,8 +12,12 @@ import {
   FlaskConical,
   ClipboardList,
   Edit3,
+  Bluetooth,
+  BluetoothOff,
+  CheckCircle2,
+  ShieldAlert,
 } from 'lucide-react'
-import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat, derivePricingAxesMode } from '@dfarm/shared-types'
+import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat, derivePricingAxesMode, evaluateEkomilkMilkCollectionSuitability } from '@dfarm/shared-types'
 
 export const MeasurementPanel: React.FC = () => {
   const {
@@ -27,7 +31,13 @@ export const MeasurementPanel: React.FC = () => {
     rateSyncStatus,
     collectionWorkflowState,
     activeAttempt,
+    esp32GatewayState,
+    connectEsp32Analyzer,
+    disconnectEsp32Analyzer,
+    refreshEsp32TrustRegistry,
+    applyEsp32AnalyzerReading,
   } = useHardware()
+  const [bleApplyFeedback, setBleApplyFeedback] = useState<{ ok: boolean; message: string } | null>(null)
 
   const axesMode = derivePricingAxesMode(measurementConfig)
   const snfEnabled = Boolean(measurementConfig.snfEnabled)
@@ -285,6 +295,220 @@ export const MeasurementPanel: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* EKOMILK KAM98-2A ESP32 BLE GATT Integration Bar */}
+      {(() => {
+        if (!esp32GatewayState) return null
+        const bleConnected = esp32GatewayState.status === 'CONNECTED'
+        const displayFrame =
+          esp32GatewayState.latestFrame || esp32GatewayState.diagnosticPreview?.frame || null
+        const isTrustedFrame =
+          Boolean(esp32GatewayState.latestFrame) &&
+          esp32GatewayState.trustStatus === 'VERIFIED_REGISTERED'
+        const suitability = displayFrame
+          ? evaluateEkomilkMilkCollectionSuitability(displayFrame)
+          : null
+        const isFreshFrame = Boolean(
+          displayFrame && Date.now() - displayFrame.receivedAtMs <= 60_000
+        )
+        const canApplyBleReading = Boolean(
+          isTrustedFrame && isFreshFrame && suitability?.suitableForCollection
+        )
+        const bleBadgeClass = bleConnected
+          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : esp32GatewayState.status === 'REVOKED' || esp32GatewayState.status === 'ERROR'
+            ? 'bg-rose-50 text-rose-700 border-rose-200'
+            : 'bg-amber-50 text-amber-800 border-amber-200'
+
+        const handleBleConnectClick = async () => {
+          setBleApplyFeedback(null)
+          await connectEsp32Analyzer()
+        }
+
+        const handleBleApplyClick = () => {
+          const res = applyEsp32AnalyzerReading()
+          if (res.applied) {
+            setBleApplyFeedback({
+              ok: true,
+              message: 'Applied fresh EKOMILK analyzer reading to collection fields (source: MACHINE).',
+            })
+          } else {
+            setBleApplyFeedback({
+              ok: false,
+              message: res.reason || 'Unable to apply analyzer reading.',
+            })
+          }
+        }
+
+        return (
+          <div className="rounded-2xl border border-dfarm-border bg-dfarm-surface-alt/70 p-3 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-dfarm-text">
+                  <Bluetooth className="w-3.5 h-3.5 text-dfarm-orange shrink-0" />
+                  <span>EKOMILK KAM98-2A (ESP32 BLE)</span>
+                </div>
+                <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${bleBadgeClass}`}>
+                  {esp32GatewayState.status}
+                </span>
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border border-dfarm-border bg-white text-dfarm-text-secondary">
+                  {esp32GatewayState.trustStatus}
+                </span>
+                {esp32GatewayState.deviceName && (
+                  <span className="text-[11px] font-mono text-dfarm-text-secondary truncate max-w-[180px]">
+                    {esp32GatewayState.deviceName}
+                  </span>
+                )}
+                {esp32GatewayState.firmwareVersion && (
+                  <span className="text-[10px] font-mono text-dfarm-text-muted">
+                    FW {esp32GatewayState.firmwareVersion}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {esp32GatewayState.trustStatus === 'UNREGISTERED_DEVICE' && (
+                  <ClayButton
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void refreshEsp32TrustRegistry()}
+                    className="min-h-[34px] text-[11px] px-2.5"
+                  >
+                    <RefreshCw className="w-3 h-3 mr-1" />
+                    Check Registry
+                  </ClayButton>
+                )}
+                {bleConnected ? (
+                  <ClayButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void disconnectEsp32Analyzer()}
+                    className="min-h-[34px] text-[11px] px-2.5"
+                  >
+                    <BluetoothOff className="w-3 h-3 mr-1" />
+                    Disconnect BLE
+                  </ClayButton>
+                ) : (
+                  <ClayButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleBleConnectClick()}
+                    disabled={!esp32GatewayState.isSupported || !esp32GatewayState.isSecureContext}
+                    className="min-h-[34px] text-[11px] px-2.5"
+                  >
+                    <Bluetooth className="w-3 h-3 mr-1" />
+                    {esp32GatewayState.status === 'CONNECTING'
+                      ? 'Selecting BLE...'
+                      : 'Connect ESP32 / Milk Analyzer'}
+                  </ClayButton>
+                )}
+              </div>
+            </div>
+
+            {esp32GatewayState.unsupportedReason && (
+              <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>{esp32GatewayState.unsupportedReason}</span>
+              </div>
+            )}
+
+            {esp32GatewayState.trustStatus === 'UNREGISTERED_DEVICE' && (
+              <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Read-only diagnostic preview: ESP32 bridge{' '}
+                  <strong className="font-mono">
+                    {esp32GatewayState.diagnosticPreview?.bridgeDeviceId ||
+                      esp32GatewayState.bridgeDeviceId ||
+                      'unknown'}
+                  </strong>{' '}
+                  is not registered for this dairy center. Register it via{' '}
+                  <code className="font-mono">POST /api/v1/devices/register</code> before applying readings.
+                </span>
+              </div>
+            )}
+
+            {esp32GatewayState.lastError &&
+              esp32GatewayState.trustStatus !== 'UNREGISTERED_DEVICE' && (
+                <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{esp32GatewayState.lastError}</span>
+                </div>
+              )}
+
+            {displayFrame && (
+              <div className="rounded-xl border border-dfarm-border bg-white p-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      {isTrustedFrame ? 'MACHINE • VERIFIED' : 'READ-ONLY PREVIEW • UNREGISTERED'}
+                    </span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-dfarm-border text-dfarm-text-secondary">
+                      {displayFrame.isStable ? 'STABLE' : 'UNCONFIRMED'}
+                    </span>
+                    <span className="text-[10px] font-mono text-dfarm-text-muted">
+                      {new Date(displayFrame.receivedAtMs).toLocaleTimeString()}
+                    </span>
+                    {esp32GatewayState.lastRawFrameStatus && (
+                      <span className="text-[10px] font-mono text-dfarm-text-muted">
+                        • {esp32GatewayState.lastRawFrameStatus}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-dfarm-text">
+                    <span>
+                      FAT <strong>{displayFrame.channels.fat.rawToken ?? 'N/A'}%</strong>
+                    </span>
+                    <span>
+                      SNF <strong>{displayFrame.channels.snf.rawToken ?? 'N/A'}%</strong>
+                    </span>
+                    <span>
+                      CLR <strong>{displayFrame.channels.clr.rawToken ?? 'N/A'}</strong>
+                    </span>
+                    <span className="text-dfarm-text-secondary">
+                      Water (RO) <strong>{displayFrame.channels.addedWater.rawToken ?? 'N/A'}%</strong>
+                    </span>
+                    <span className="text-dfarm-text-secondary">
+                      Protein (RO) <strong>{displayFrame.channels.protein.rawToken ?? 'N/A'}%</strong>
+                    </span>
+                  </div>
+
+                  {suitability && !suitability.suitableForCollection && (
+                    <div className="text-[11px] text-amber-800">
+                      Diagnostic only (not suitable for normal milk collection):{' '}
+                      {suitability.reasons.join(' ')}
+                    </div>
+                  )}
+                </div>
+
+                <ClayButton
+                  variant="primary"
+                  size="sm"
+                  onClick={handleBleApplyClick}
+                  disabled={!canApplyBleReading}
+                  className="min-h-[36px] text-xs px-3 shrink-0"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                  Use Analyzer Reading
+                </ClayButton>
+              </div>
+            )}
+
+            {bleApplyFeedback && (
+              <div
+                className={`text-[11px] rounded-xl px-2.5 py-1.5 border ${
+                  bleApplyFeedback.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                {bleApplyFeedback.message}
+              </div>
+            )}
+          </div>
+        )
+      })()}
 
       {/* Dynamic Responsive Grid: adapts cleanly for FAT_ONLY (2), FAT_SNF (3), or FAT_SNF_DEGREE (4) */}
       <div className={`grid ${gridColsClass}`}>

@@ -193,10 +193,20 @@ class DfarmHardwareTransportModule(
       override fun onScanResult(callbackType: Int, result: ScanResult) {
         val dev = result.device ?: return
         val addr = dev.address ?: return
+        val serviceUuids = Arguments.createArray()
+        result.scanRecord?.serviceUuids?.forEach { parcelUuid ->
+          serviceUuids.pushString(parcelUuid.uuid.toString().lowercase())
+        }
+        val resolvedName = if (hasBleConnectPermission()) {
+          dev.name ?: result.scanRecord?.deviceName ?: "Unnamed BLE"
+        } else {
+          result.scanRecord?.deviceName ?: "Unnamed BLE"
+        }
         val entry = Arguments.createMap().apply {
           putString("address", addr)
-          putString("name", if (hasBleConnectPermission()) (dev.name ?: "Unnamed BLE") else "Unnamed BLE")
+          putString("name", resolvedName)
           putInt("rssi", result.rssi)
+          putArray("serviceUuids", serviceUuids)
         }
         found[addr] = entry
       }
@@ -324,14 +334,24 @@ class DfarmHardwareTransportModule(
         gatt.setCharacteristicNotification(txChar, true)
         val descriptor = txChar.getDescriptor(CCCD_UUID)
         if (descriptor != null) {
-          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+          val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == 0
           } else {
             @Suppress("DEPRECATION")
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             @Suppress("DEPRECATION")
             gatt.writeDescriptor(descriptor)
           }
+          if (!started && !settled) {
+            settled = true
+            disconnectBleInternal()
+            promise.reject("GATT_CCCD_WRITE_FAILED", "Failed to enable BLE TX notifications on device.")
+          }
+          return
+        }
+        try {
+          gatt.requestMtu(247)
+        } catch (_: Exception) {
         }
         if (!settled) {
           settled = true
@@ -341,6 +361,44 @@ class DfarmHardwareTransportModule(
           }
           promise.resolve(res)
         }
+      }
+
+      override fun onDescriptorWrite(
+        gatt: BluetoothGatt,
+        descriptor: BluetoothGattDescriptor,
+        status: Int
+      ) {
+        if (descriptor.uuid != CCCD_UUID) return
+        if (status != BluetoothGatt.GATT_SUCCESS) {
+          if (!settled) {
+            settled = true
+            disconnectBleInternal()
+            promise.reject("GATT_CCCD_WRITE_FAILED", "CCCD notification enable failed with status=$status")
+          }
+          return
+        }
+        try {
+          gatt.requestMtu(247)
+        } catch (_: Exception) {
+        }
+        if (!settled) {
+          settled = true
+          val res = Arguments.createMap().apply {
+            putBoolean("connected", true)
+            putString("address", cleanAddress)
+          }
+          promise.resolve(res)
+        }
+      }
+
+      override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+        val evt = Arguments.createMap().apply {
+          putString("state", "MTU_CHANGED")
+          putString("address", cleanAddress)
+          putInt("mtu", mtu)
+          putInt("status", status)
+        }
+        emitEvent("dfarmHardwareState", evt)
       }
 
       override fun onCharacteristicChanged(
@@ -369,6 +427,11 @@ class DfarmHardwareTransportModule(
     }
 
     try {
+      val connectingEvt = Arguments.createMap().apply {
+        putString("state", "CONNECTING")
+        putString("address", cleanAddress)
+      }
+      emitEvent("dfarmHardwareState", connectingEvt)
       activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         device.connectGatt(reactCtx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
       } else {

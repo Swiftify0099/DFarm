@@ -1,0 +1,83 @@
+# DFarm EKOMILK KAM98-2A — ESP32 BLE NUS Bridge Firmware
+
+- **Firmware Version:** `dfarm-ekomilk-kam98-ble-1.0.0`
+- **Target Board:** Original `ESP32-WROOM-32 DevKit` (Bluedroid BLE capable)
+- **Analyzer:** EKOMILK Ultra / MILKANA KAM98-2A (`2400 8N1`, read-only)
+- **Level Shifter:** HW-044 MAX3232 (RS232 DB9 to 3.3V TTL)
+- **Transport:** Bluetooth Low Energy GATT — Nordic UART Service (NUS)
+- **Envelope:** `Esp32BridgeEnvelopeV1` (newline-delimited JSON with CRC-16/CCITT-FALSE)
+
+> **Safety Notice:** Analyzer UART is strictly **read-only**. This firmware never writes bytes to `GPIO17` / `Serial2` and never sends calibration or EEPROM commands. Do NOT connect RS232 DB9 pins directly to ESP32 GPIOs — always pass through the MAX3232 module.
+
+## 1. Exact Wiring (HW-044 MAX3232 → ESP32-WROOM-32)
+
+| MAX3232 Pin | ESP32-WROOM-32 Pin | Direction / Notes |
+| --- | --- | --- |
+| `VCC` | `3V3` | 3.3V power (matches ESP32 logic level) |
+| `GND` | `GND` | Common ground |
+| `RXD` | `GPIO16` (`RX2`) | TTL data from analyzer → ESP32 |
+| `TXD` | `GPIO17` (`TX2`) | Reserved / NOT written in this phase |
+
+Keep the verified DB9 RS232 cable wiring between the EKOMILK KAM98-2A and the MAX3232 RS232 side unchanged.
+
+## 2. Nordic UART Service (BLE GATT) UUIDs
+
+| Role | UUID | Properties |
+| --- | --- | --- |
+| Service (advertised) | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | Primary service |
+| RX Characteristic | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `WRITE`, `WRITE_NR` (ignored in read-only phase) |
+| TX Characteristic | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `NOTIFY` + CCCD `0x2902` |
+
+- Advertised device name: `DDFarm-EKOMILK`
+- Notifications are automatically chunked to `clamp(peerMTU - 3, 20, 180)` bytes with 15 ms pacing so long JSON envelopes survive default 23-byte ATT MTUs cleanly.
+- Advertising restarts automatically after disconnect.
+
+## 3. Bridge Envelope Protocol (`Esp32BridgeEnvelopeV1`)
+
+Each line terminated by `\n` contains one JSON envelope:
+
+```json
+{"v":1,"msgType":"RAW_SERIAL_FRAME","bridgeDeviceId":"DFARM-ESP32-AABBCCDDEEFF","sourceHardware":"EKOMILK_RS232_MAX3232","sequence":1001,"sentAtMs":42500,"firmwareVersion":"dfarm-ekomilk-kam98-ble-1.0.0","baudRate":2400,"encoding":"UTF8_ASCII","payload":"04500960331800000000000004728","crc16Ccitt":"XXXX"}
+```
+
+- `crc16Ccitt` is **CRC-16/CCITT-FALSE** (`poly=0x1021`, `init=0xFFFF`) encoded as 4 uppercase hex characters over:
+  ```text
+  v|msgType|bridgeDeviceId|sourceHardware|sequence|sentAtMs|encoding|payload
+  ```
+- `bridgeDeviceId` is derived deterministically from the ESP32 EFuse MAC (`DFARM-ESP32-XXXXXXXXXXXX`) and printed at boot. To override it at compile time, pass `-DDFARM_BRIDGE_DEVICE_ID="YOUR_ID"`.
+- `sequence` persists its boot base in NVS (`Preferences` namespace `dfarm-ekm`), advancing by `+1000` on every reboot to preserve strict replay protection across power cycles.
+- Zero-SNF frames (e.g., water diagnostics) are forwarded verbatim; biological suitability checks happen in DFarm's shared decoder and collection validation layers.
+- Identical consecutive frames are throttled to at most **2 confirmation sends** (1500 ms apart) so the shared DFarm decoder achieves `CONSECUTIVE_MATCH` stability without flooding BLE.
+
+## 4. Optional Classic SPP Debug Mode
+
+`DFARM_ENABLE_CLASSIC_SPP_DEBUG` defaults to `0` (disabled). BLE NUS is the canonical production transport for both DFarm Android and DFarm Collection Web. Dual-mode Classic SPP + BLE increases heap/IRAM consumption and may destabilize Bluedroid. Only define `#define DFARM_ENABLE_CLASSIC_SPP_DEBUG 1` temporarily for bench testing with Android Serial Bluetooth Terminal (and never treat Classic SPP as a BLE connection).
+
+## 5. Arduino IDE 2.x Build & Flash Instructions
+
+1. Install **Arduino IDE 2.x** and add the Espressif ESP32 board package via Boards Manager (`esp32 by Espressif Systems`).
+2. Open `hardware/esp32/dfarm-ekomilk-kam98/dfarm-ekomilk-kam98.ino`.
+3. Select **Board:** `ESP32 Dev Module` (original ESP32-WROOM-32, not S2/S3/C3).
+4. Recommended settings:
+   - Upload Speed: `921600` (or `115200` if flaky USB cable)
+   - Partition Scheme: `Default 4MB with spiffs` (or `Huge APP` if temporarily enabling Classic SPP debug)
+   - Core Debug Level: `None`
+5. Click **Verify / Upload**, then open Serial Monitor at **115200 baud**.
+6. Record the printed `Bridge Device ID` (e.g., `DFARM-ESP32-...`).
+
+## 6. Device Registration (Trust Requirement)
+
+DFarm **never** allows an unregistered ESP32 reading to be applied to a financial milk collection transaction. After flashing:
+
+1. Register the printed `Bridge Device ID` with the authorized dairy and center via `POST /api/v1/devices/register` (using a `DAIRY_OWNER`, `DAIRY_ADMIN`, or `CENTER_MANAGER` session).
+2. Unregistered devices may still show a read-only CRC-verified diagnostic preview labeled `UNREGISTERED_DEVICE`.
+3. Revoked devices are immediately blocked by both backend and client trust checks.
+
+## 7. Hardware Bench Verification Procedure
+
+1. Power ESP32 via USB and confirm boot banner at `115200` baud prints `Bridge Device ID`, `Firmware Version`, and `BLE NUS advertising started`.
+2. Run a milk sample test on EKOMILK KAM98-2A. Verify Serial Monitor prints `TX ENVELOPE:` with `"msgType":"RAW_SERIAL_FRAME"` and the exact 29-digit `"payload"`.
+3. Run a water diagnostic test. Confirm the ESP32 forwards the 29-digit frame verbatim (including zeros) and DFarm marks it unsuitable for normal milk collection.
+4. Pair from **DFarm Customer Android App** → Staff Milk Collection → Connect Milk Analyzer. Confirm live values match the EKOMILK LCD.
+5. Disconnect Android, then connect from **DFarm Collection Web App** (Chrome/Edge over HTTPS or `localhost`) → MeasurementPanel → Connect ESP32 / Milk Analyzer. Confirm identical values match the LCD. (Note: a single ESP32 peripheral normally accepts one active BLE GATT central connection at a time.)
+6. Test disconnect/reconnect: unplug power or turn off Bluetooth briefly, verify app shows `DISCONNECTED` / `RECONNECTING`, reconnect, confirm fresh readings resume cleanly.

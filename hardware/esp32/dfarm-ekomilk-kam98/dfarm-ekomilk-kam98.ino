@@ -1,0 +1,650 @@
+/*
+  DFarm Phase 9 — EKOMILK Ultra / MILKANA KAM98-2A BLE NUS Bridge Firmware
+  Target Hardware:
+    - Original ESP32-WROOM-32 DevKit (Arduino-ESP32 core, Bluedroid BLE)
+    - HW-044 MAX3232 RS232-to-TTL converter (3.3V supply)
+    - EKOMILK Ultra / MILKANA KAM98-2A (DB9 RS232, 2400 8N1, read-only)
+
+  Wiring (HW-044 MAX3232 TTL side -> ESP32-WROOM-32):
+    MAX3232 VCC -> ESP32 3V3
+    MAX3232 GND -> ESP32 GND
+    MAX3232 RXD -> ESP32 GPIO16 (RX2)
+    MAX3232 TXD -> ESP32 GPIO17 (TX2)   [NOT WRITTEN — read-only phase]
+
+  READ-ONLY SAFETY GUARANTEE:
+    This firmware NEVER transmits any bytes to the physical EKOMILK analyzer.
+    Calibration, EEPROM writes, and analyzer commands are strictly out of scope.
+
+  Canonical Transport (Nordic UART Service BLE GATT):
+    Service UUID : 6e400001-b5a3-f393-e0a9-e50e24dcca9e
+    RX Char UUID : 6e400002-b5a3-f393-e0a9-e50e24dcca9e  (Write / Write NR)
+    TX Char UUID : 6e400003-b5a3-f393-e0a9-e50e24dcca9e  (Notify + CCCD 0x2902)
+
+  Bridge Envelope Contract (Esp32BridgeEnvelopeV1, newline-terminated NDJSON):
+    CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over:
+      v|msgType|bridgeDeviceId|sourceHardware|sequence|sentAtMs|encoding|payload
+    For analyzer frames:
+      msgType        = "RAW_SERIAL_FRAME"
+      sourceHardware = "EKOMILK_RS232_MAX3232"
+      encoding       = "UTF8_ASCII"
+      payload        = exact 29 ASCII digits captured between '(' and ')'
+
+  NOTE ON WATER DIAGNOSTIC SAMPLES:
+    Zero-SNF diagnostic readings (e.g., water tests) are NOT rejected by this
+    bridge. Exact 29 ASCII digits are forwarded verbatim so the shared DFarm
+    decoder preserves measured zeros and lets collection rules gate transactions.
+
+  OPTIONAL CLASSIC SPP DEBUG MODE:
+    BLE NUS is the canonical production transport for both DFarm Android and
+    DFarm Collection Web. Dual-mode Classic SPP + BLE uses extra heap/IRAM and
+    can be unstable on tight builds; leave DFARM_ENABLE_CLASSIC_SPP_DEBUG=0
+    for production. Set to 1 ONLY for bench Serial Bluetooth Terminal debugging.
+*/
+
+#include <Arduino.h>
+#include <Preferences.h>
+#include <esp_system.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#if __has_include(<BLE2902.h>)
+#define DFARM_BLE_LEGACY_API 1
+#include <BLE2902.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#else
+#define DFARM_BLE_LEGACY_API 0
+#include <BLE.h>
+#endif
+
+#ifndef DFARM_ENABLE_CLASSIC_SPP_DEBUG
+#define DFARM_ENABLE_CLASSIC_SPP_DEBUG 0
+#endif
+
+#if DFARM_ENABLE_CLASSIC_SPP_DEBUG
+#if !defined(CONFIG_BT_ENABLED) || !defined(CONFIG_BLUEDROID_ENABLED) || !defined(CONFIG_BT_SPP_ENABLED)
+#error "Classic SPP debug requires original ESP32-WROOM-32 with Bluedroid SPP enabled."
+#endif
+#include <BluetoothSerial.h>
+#endif
+
+// ---------------- Firmware & Bridge Identity ----------------
+static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.0.0";
+static constexpr char BLE_DEVICE_NAME[] = "DDFarm-EKOMILK";
+static constexpr char SOURCE_HARDWARE[] = "EKOMILK_RS232_MAX3232";
+static constexpr char ENCODING_ASCII[] = "UTF8_ASCII";
+
+// Optional override: define DFARM_BRIDGE_DEVICE_ID at compile time to pin a custom ID.
+// Otherwise a stable unique ID is derived from the ESP32 base EFuse MAC address.
+#ifdef DFARM_BRIDGE_DEVICE_ID
+static constexpr char CONFIGURED_BRIDGE_DEVICE_ID[] = DFARM_BRIDGE_DEVICE_ID;
+#else
+static constexpr char CONFIGURED_BRIDGE_DEVICE_ID[] = "";
+#endif
+
+// ---------------- Nordic UART Service (NUS) UUIDs ----------------
+static constexpr char NUS_SERVICE_UUID[] = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+static constexpr char NUS_RX_CHAR_UUID[] = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+static constexpr char NUS_TX_CHAR_UUID[] = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+// ---------------- Hardware Serial Configuration ----------------
+static constexpr int ANALYZER_RX_PIN = 16;  // ESP32 RX2 <- MAX3232 RXD
+static constexpr int ANALYZER_TX_PIN = 17;  // ESP32 TX2 (unused — read-only)
+static constexpr uint32_t ANALYZER_BAUD = 2400;
+static constexpr uint32_t USB_DEBUG_BAUD = 115200;
+
+// ---------------- Captured KAM98-2A Frame Configuration ----------------
+static constexpr size_t KAM98_PAYLOAD_LENGTH = 29;
+static constexpr size_t FRAME_BUFFER_SIZE = 48;
+static constexpr uint32_t FRAME_TIMEOUT_MS = 3000;
+static constexpr uint32_t HEARTBEAT_INTERVAL_MS = 15000;
+static constexpr uint32_t DUPLICATE_CONFIRM_INTERVAL_MS = 1500;
+static constexpr uint8_t MAX_CONFIRMATIONS_PER_IDENTICAL_FRAME = 2;
+static constexpr uint32_t SEQ_PERSIST_STEP = 1000;
+static constexpr size_t BLE_MIN_CHUNK_BYTES = 20;
+static constexpr size_t BLE_MAX_CHUNK_BYTES = 180;
+static constexpr uint32_t BLE_CHUNK_DELAY_MS = 15;
+
+// ---------------- Runtime State ----------------
+static HardwareSerial AnalyzerSerial(2);
+static Preferences seqPrefs;
+#if DFARM_ENABLE_CLASSIC_SPP_DEBUG
+static BluetoothSerial SerialBT;
+#endif
+
+#if DFARM_BLE_LEGACY_API
+static BLEServer* bleServer = nullptr;
+static BLECharacteristic* txCharacteristic = nullptr;
+static BLECharacteristic* rxCharacteristic = nullptr;
+#else
+static BLEServer bleServer;
+static BLECharacteristic txCharacteristic;
+static BLECharacteristic rxCharacteristic;
+static volatile uint16_t activePeerMtu = 23;
+#endif
+
+static volatile bool bleClientConnected = false;
+static volatile uint16_t activeConnId = 0;
+static volatile bool shouldRestartAdvertising = false;
+static volatile bool clientJustConnected = false;
+
+static char bridgeDeviceId[40] = {0};
+static uint32_t sequenceCounter = 0;
+static uint32_t lastHeartbeatAtMs = 0;
+
+static char frameBuffer[FRAME_BUFFER_SIZE];
+static size_t frameLength = 0;
+static bool collectingFrame = false;
+static bool frameOverflowed = false;
+static uint32_t lastFrameByteAtMs = 0;
+
+static char lastForwardedPayload[KAM98_PAYLOAD_LENGTH + 1] = {0};
+static uint32_t lastForwardedAtMs = 0;
+static uint8_t identicalForwardCount = 0;
+
+static uint32_t totalBytesReceived = 0;
+static uint32_t validFramesReceived = 0;
+static uint32_t rejectedFramesCount = 0;
+static uint32_t envelopesSentCount = 0;
+
+// ---------------- Helpers ----------------
+static void initBridgeDeviceId() {
+  if (CONFIGURED_BRIDGE_DEVICE_ID[0] != '\0') {
+    strncpy(bridgeDeviceId, CONFIGURED_BRIDGE_DEVICE_ID, sizeof(bridgeDeviceId) - 1);
+    bridgeDeviceId[sizeof(bridgeDeviceId) - 1] = '\0';
+    return;
+  }
+  const uint64_t mac = ESP.getEfuseMac();
+  // Format stable per-chip identifier matching standard 48-bit MAC hex ordering
+  snprintf(
+    bridgeDeviceId,
+    sizeof(bridgeDeviceId),
+    "DFARM-ESP32-%02X%02X%02X%02X%02X%02X",
+    static_cast<unsigned>((mac >> 0) & 0xFF),
+    static_cast<unsigned>((mac >> 8) & 0xFF),
+    static_cast<unsigned>((mac >> 16) & 0xFF),
+    static_cast<unsigned>((mac >> 24) & 0xFF),
+    static_cast<unsigned>((mac >> 32) & 0xFF),
+    static_cast<unsigned>((mac >> 40) & 0xFF)
+  );
+}
+
+static void initMonotonicSequenceCounter() {
+  // Advance base by SEQ_PERSIST_STEP each boot so sequence remains strictly monotonic
+  // across ESP32 power cycles without wearing flash on every frame.
+  if (seqPrefs.begin("dfarm-ekm", false)) {
+    const uint32_t storedBase = seqPrefs.getULong("seqBase", 0);
+    const uint32_t nextBase = storedBase + SEQ_PERSIST_STEP;
+    seqPrefs.putULong("seqBase", nextBase);
+    seqPrefs.end();
+    sequenceCounter = storedBase;
+  } else {
+    sequenceCounter = 0;
+  }
+}
+
+static uint32_t nextSequence() {
+  ++sequenceCounter;
+  return sequenceCounter;
+}
+
+static bool isAllAsciiDigits(const char* value, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    if (value[i] < '0' || value[i] > '9') return false;
+  }
+  return true;
+}
+
+/**
+ * Exact CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF).
+ * Matches @dfarm/shared-types computeCrc16Ccitt() bit-for-bit.
+ */
+static uint16_t computeCrc16CcittFalse(const char* data, size_t len) {
+  uint16_t crc = 0xFFFFU;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= static_cast<uint16_t>(static_cast<uint8_t>(data[i])) << 8;
+    for (uint8_t bit = 0; bit < 8; ++bit) {
+      if ((crc & 0x8000U) != 0U) {
+        crc = static_cast<uint16_t>((crc << 1) ^ 0x1021U);
+      } else {
+        crc = static_cast<uint16_t>(crc << 1);
+      }
+    }
+  }
+  return crc;
+}
+
+static size_t resolveSafeBleChunkSize() {
+#if DFARM_BLE_LEGACY_API
+  if (!bleServer || !bleClientConnected) return BLE_MIN_CHUNK_BYTES;
+  const uint16_t peerMtu = bleServer->getPeerMTU(activeConnId);
+#else
+  if (!bleClientConnected) return BLE_MIN_CHUNK_BYTES;
+  const uint16_t peerMtu = activePeerMtu;
+#endif
+  if (peerMtu <= 23) return BLE_MIN_CHUNK_BYTES;
+  const size_t usable = static_cast<size_t>(peerMtu - 3);
+  if (usable < BLE_MIN_CHUNK_BYTES) return BLE_MIN_CHUNK_BYTES;
+  if (usable > BLE_MAX_CHUNK_BYTES) return BLE_MAX_CHUNK_BYTES;
+  return usable;
+}
+
+static void sendBleNotificationChunked(const char* text, size_t len) {
+#if DFARM_BLE_LEGACY_API
+  if (!bleClientConnected || !txCharacteristic || len == 0) return;
+#else
+  if (!bleClientConnected || !txCharacteristic || len == 0 || txCharacteristic.getSubscribedCount() == 0) return;
+#endif
+
+  const size_t chunkSize = resolveSafeBleChunkSize();
+  size_t offset = 0;
+  while (offset < len && bleClientConnected) {
+    size_t remaining = len - offset;
+    size_t sendLen = remaining > chunkSize ? chunkSize : remaining;
+#if DFARM_BLE_LEGACY_API
+    txCharacteristic->setValue(
+      reinterpret_cast<uint8_t*>(const_cast<char*>(text + offset)),
+      sendLen
+    );
+    txCharacteristic->notify();
+#else
+    txCharacteristic.setValue(
+      reinterpret_cast<const uint8_t*>(text + offset),
+      sendLen
+    );
+    txCharacteristic.notify();
+#endif
+    offset += sendLen;
+    if (offset < len) {
+      delay(BLE_CHUNK_DELAY_MS);
+    }
+  }
+}
+
+static void publishEnvelope(const char* msgType, const char* payload) {
+  const uint32_t seq = nextSequence();
+  const unsigned long sentAtMs = millis();
+
+  // Canonical CRC input matches buildCanonicalBridgeCrcInput() in esp32Bridge.ts:
+  // v|msgType|bridgeDeviceId|sourceHardware|sequence|sentAtMs|encoding|payload
+  char crcInput[256];
+  const int crcInputLen = snprintf(
+    crcInput,
+    sizeof(crcInput),
+    "1|%s|%s|%s|%lu|%lu|%s|%s",
+    msgType,
+    bridgeDeviceId,
+    SOURCE_HARDWARE,
+    static_cast<unsigned long>(seq),
+    sentAtMs,
+    ENCODING_ASCII,
+    payload
+  );
+  if (crcInputLen <= 0 || static_cast<size_t>(crcInputLen) >= sizeof(crcInput)) {
+    Serial.println(F("ERROR: Canonical CRC input buffer overflow; envelope dropped."));
+    return;
+  }
+
+  const uint16_t crc = computeCrc16CcittFalse(crcInput, static_cast<size_t>(crcInputLen));
+
+  // Newline-terminated Esp32BridgeEnvelopeV1 JSON frame (pure ASCII, no alteration of payload)
+  char json[480];
+  const int jsonLen = snprintf(
+    json,
+    sizeof(json),
+    "{\"v\":1,\"msgType\":\"%s\",\"bridgeDeviceId\":\"%s\","
+    "\"sourceHardware\":\"%s\",\"sequence\":%lu,\"sentAtMs\":%lu,"
+    "\"firmwareVersion\":\"%s\",\"baudRate\":%lu,\"encoding\":\"%s\","
+    "\"payload\":\"%s\",\"crc16Ccitt\":\"%04X\"}\n",
+    msgType,
+    bridgeDeviceId,
+    SOURCE_HARDWARE,
+    static_cast<unsigned long>(seq),
+    sentAtMs,
+    FIRMWARE_VERSION,
+    static_cast<unsigned long>(ANALYZER_BAUD),
+    ENCODING_ASCII,
+    payload,
+    static_cast<unsigned>(crc)
+  );
+  if (jsonLen <= 0 || static_cast<size_t>(jsonLen) >= sizeof(json)) {
+    Serial.println(F("ERROR: JSON envelope buffer overflow; envelope dropped."));
+    return;
+  }
+
+  Serial.print(F("TX ENVELOPE: "));
+  Serial.print(json);
+
+#if DFARM_ENABLE_CLASSIC_SPP_DEBUG
+  if (SerialBT.hasClient()) {
+    SerialBT.print(json);
+  }
+#endif
+
+  if (bleClientConnected) {
+    sendBleNotificationChunked(json, static_cast<size_t>(jsonLen));
+    ++envelopesSentCount;
+  }
+}
+
+static void handleCompletedAnalyzerFrame() {
+  frameBuffer[frameLength] = '\0';
+
+  if (frameOverflowed || frameLength != KAM98_PAYLOAD_LENGTH) {
+    ++rejectedFramesCount;
+    Serial.printf(
+      "REJECTED FRAME (invalid length=%u, expected=%u): (%s)\n",
+      static_cast<unsigned>(frameLength),
+      static_cast<unsigned>(KAM98_PAYLOAD_LENGTH),
+      frameBuffer
+    );
+    return;
+  }
+
+  if (!isAllAsciiDigits(frameBuffer, KAM98_PAYLOAD_LENGTH)) {
+    ++rejectedFramesCount;
+    Serial.printf("REJECTED FRAME (non-digit payload): (%s)\n", frameBuffer);
+    return;
+  }
+
+  ++validFramesReceived;
+  const uint32_t nowMs = millis();
+  const bool sameAsLast = (strcmp(frameBuffer, lastForwardedPayload) == 0);
+
+  if (sameAsLast) {
+    // Allow up to 2 spaced confirmation sends so the shared decoder reaches
+    // CONSECUTIVE_MATCH stability (count=2) without flooding BLE notifications.
+    if (identicalForwardCount >= MAX_CONFIRMATIONS_PER_IDENTICAL_FRAME) {
+      return;
+    }
+    if ((nowMs - lastForwardedAtMs) < DUPLICATE_CONFIRM_INTERVAL_MS) {
+      return;
+    }
+    ++identicalForwardCount;
+  } else {
+    strncpy(lastForwardedPayload, frameBuffer, KAM98_PAYLOAD_LENGTH);
+    lastForwardedPayload[KAM98_PAYLOAD_LENGTH] = '\0';
+    identicalForwardCount = 1;
+  }
+
+  lastForwardedAtMs = nowMs;
+  publishEnvelope("RAW_SERIAL_FRAME", frameBuffer);
+}
+
+static void pollAnalyzerUart() {
+  while (AnalyzerSerial.available() > 0) {
+    const int incoming = AnalyzerSerial.read();
+    if (incoming < 0) break;
+
+    ++totalBytesReceived;
+    const char ch = static_cast<char>(incoming);
+    lastFrameByteAtMs = millis();
+
+    if (ch == '(') {
+      collectingFrame = true;
+      frameOverflowed = false;
+      frameLength = 0;
+      frameBuffer[0] = '\0';
+      continue;
+    }
+
+    if (!collectingFrame) {
+      continue;
+    }
+
+    if (ch == ')') {
+      collectingFrame = false;
+      handleCompletedAnalyzerFrame();
+      frameLength = 0;
+      frameOverflowed = false;
+      continue;
+    }
+
+    if (frameLength < FRAME_BUFFER_SIZE - 1) {
+      frameBuffer[frameLength++] = ch;
+    } else {
+      frameOverflowed = true;
+    }
+  }
+
+  if (collectingFrame && (millis() - lastFrameByteAtMs > FRAME_TIMEOUT_MS)) {
+    ++rejectedFramesCount;
+    Serial.println(F("WARNING: Incomplete KAM98-2A frame timed out; discarded."));
+    collectingFrame = false;
+    frameOverflowed = false;
+    frameLength = 0;
+  }
+}
+
+// ---------------- BLE Callbacks & Init ----------------
+#if DFARM_BLE_LEGACY_API
+class DfarmBleServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer* server) override {
+    bleClientConnected = true;
+    activeConnId = server->getConnId();
+    clientJustConnected = true;
+    Serial.printf("BLE client connected (connId=%u).\n", static_cast<unsigned>(activeConnId));
+  }
+
+  void onDisconnect(BLEServer* /*server*/) override {
+    bleClientConnected = false;
+    shouldRestartAdvertising = true;
+    Serial.println(F("BLE client disconnected; scheduling re-advertising."));
+  }
+};
+
+class DfarmBleRxCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* pCharacteristic) override {
+    // READ-ONLY PHASE: Do NOT forward any received BLE bytes to AnalyzerSerial (GPIO17).
+    const size_t len = pCharacteristic->getLength();
+    if (len == 0) return;
+    Serial.printf("BLE RX ignored (%u bytes — analyzer UART is strictly read-only).\n",
+                  static_cast<unsigned>(len));
+  }
+};
+
+static void initBleNus() {
+  BLEDevice::init(BLE_DEVICE_NAME);
+  BLEDevice::setMTU(247);
+
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new DfarmBleServerCallbacks());
+
+  BLEService* nusService = bleServer->createService(NUS_SERVICE_UUID);
+
+  txCharacteristic = nusService->createCharacteristic(
+    NUS_TX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_NOTIFY
+  );
+  txCharacteristic->addDescriptor(new BLE2902());
+
+  rxCharacteristic = nusService->createCharacteristic(
+    NUS_RX_CHAR_UUID,
+    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+  );
+  rxCharacteristic->setCallbacks(new DfarmBleRxCallbacks());
+
+  nusService->start();
+
+  BLEAdvertising* advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(NUS_SERVICE_UUID);
+  advertising->setScanResponse(true);
+  advertising->setMinPreferred(0x06);  // iOS/Android connection parameter hint
+  advertising->setMinPreferred(0x12);
+  BLEDevice::startAdvertising();
+
+  Serial.printf("BLE NUS advertising started (legacy core API). Name=%s Service=%s\n",
+                BLE_DEVICE_NAME, NUS_SERVICE_UUID);
+}
+
+static void restartBleAdvertising() {
+  BLEDevice::startAdvertising();
+}
+#else
+static void initBleNus() {
+  BTStatus initStatus = BLE.begin(BLE_DEVICE_NAME);
+  if (!initStatus) {
+    Serial.printf("ERROR: BLE.begin failed (%s)\n", initStatus.toString());
+    return;
+  }
+  BLE.setMTU(247);
+
+  bleServer = BLE.createServer();
+  if (!bleServer) {
+    Serial.println(F("ERROR: BLE.createServer failed."));
+    return;
+  }
+
+  bleServer.onConnect([](BLEServer& /*s*/, const BLEConnInfo& conn) {
+    bleClientConnected = true;
+    activePeerMtu = conn.getMTU();
+    clientJustConnected = true;
+    Serial.printf("BLE client connected: %s (MTU %u)\n",
+                  conn.getAddress().toString().c_str(),
+                  static_cast<unsigned>(activePeerMtu));
+  });
+
+  bleServer.onMtuChanged([](BLEServer& /*s*/, const BLEConnInfo& /*conn*/, uint16_t mtu) {
+    activePeerMtu = mtu;
+    Serial.printf("BLE MTU updated: %u\n", static_cast<unsigned>(mtu));
+  });
+
+  bleServer.onDisconnect([](BLEServer& /*s*/, const BLEConnInfo& /*conn*/, uint8_t reason) {
+    bleClientConnected = false;
+    activePeerMtu = 23;
+    shouldRestartAdvertising = true;
+    Serial.printf("BLE client disconnected (reason=0x%02X); scheduling re-advertising.\n", reason);
+  });
+
+  BLEService nusService = bleServer.createService(BLEUUID(NUS_SERVICE_UUID));
+  if (!nusService) {
+    Serial.println(F("ERROR: Failed creating Nordic UART service."));
+    return;
+  }
+
+  // ESP32 Arduino 4.x automatically attaches CCCD (0x2902) for Notify characteristics.
+  txCharacteristic = nusService.createCharacteristic(
+    BLEUUID(NUS_TX_CHAR_UUID),
+    BLEProperty::Notify,
+    BLEPermission::ReadOpen
+  );
+
+  rxCharacteristic = nusService.createCharacteristic(
+    BLEUUID(NUS_RX_CHAR_UUID),
+    BLEProperty::Write | BLEProperty::WriteNR,
+    BLEPermission::WriteOpen
+  );
+  rxCharacteristic.onWrite([](BLECharacteristic& chr, const BLEConnInfo& /*conn*/) {
+    // READ-ONLY PHASE: Do NOT forward any received BLE bytes to AnalyzerSerial (GPIO17).
+    size_t len = 0;
+    (void)chr.getValue(&len);
+    if (len == 0) return;
+    Serial.printf("BLE RX ignored (%u bytes — analyzer UART is strictly read-only).\n",
+                  static_cast<unsigned>(len));
+  });
+
+  BTStatus startStatus = bleServer.start();
+  if (!startStatus) {
+    Serial.printf("ERROR: BLE server.start failed (%s)\n", startStatus.toString());
+    return;
+  }
+
+  BLEAdvertising adv = BLE.getAdvertising();
+  adv.addServiceUUID(BLEUUID(NUS_SERVICE_UUID));
+  adv.setScanResponse(true);
+  BTStatus advStatus = adv.start();
+  if (!advStatus) {
+    Serial.printf("ERROR: BLE advertising.start failed (%s)\n", advStatus.toString());
+    return;
+  }
+
+  Serial.printf("BLE NUS advertising started (ESP32 4.x API). Name=%s Service=%s\n",
+                BLE_DEVICE_NAME, NUS_SERVICE_UUID);
+}
+
+static void restartBleAdvertising() {
+  BLE.startAdvertising();
+}
+#endif
+
+void setup() {
+  Serial.begin(USB_DEBUG_BAUD);
+  delay(400);
+
+  initBridgeDeviceId();
+  initMonotonicSequenceCounter();
+
+  Serial.println();
+  Serial.println(F("================================================="));
+  Serial.println(F("DFarm EKOMILK KAM98-2A BLE NUS Bridge Firmware"));
+  Serial.printf("Firmware Version : %s\n", FIRMWARE_VERSION);
+  Serial.printf("Bridge Device ID : %s\n", bridgeDeviceId);
+  Serial.printf("Source Hardware  : %s\n", SOURCE_HARDWARE);
+  Serial.printf("Analyzer UART2   : 2400 8N1 (RX=GPIO%d, TX=GPIO%d READ-ONLY)\n",
+                ANALYZER_RX_PIN, ANALYZER_TX_PIN);
+  Serial.printf("Initial Sequence : %lu\n", static_cast<unsigned long>(sequenceCounter));
+  Serial.println(F("Calibration Mode : DISABLED (read-only phase)"));
+  Serial.println(F("================================================="));
+
+  // Preserve verified analyzer UART configuration (2400 8N1 on GPIO16/17).
+  // No bytes are ever written to AnalyzerSerial during this phase.
+  AnalyzerSerial.begin(ANALYZER_BAUD, SERIAL_8N1, ANALYZER_RX_PIN, ANALYZER_TX_PIN);
+
+#if DFARM_ENABLE_CLASSIC_SPP_DEBUG
+  Serial.println(F("WARNING: Classic SPP debug enabled (dual-mode memory intensive)."));
+  SerialBT.begin(BLE_DEVICE_NAME);
+#endif
+
+  initBleNus();
+  lastHeartbeatAtMs = millis();
+  Serial.println(F("Ready. Waiting for EKOMILK '(' + 29 digits + ')' frames..."));
+}
+
+void loop() {
+  pollAnalyzerUart();
+
+  if (shouldRestartAdvertising && !bleClientConnected) {
+    delay(150);
+    restartBleAdvertising();
+    shouldRestartAdvertising = false;
+    Serial.println(F("BLE advertising restarted."));
+  }
+
+  if (clientJustConnected && bleClientConnected) {
+#if DFARM_BLE_LEGACY_API
+    clientJustConnected = false;
+    identicalForwardCount = 0;
+    lastHeartbeatAtMs = millis();
+    publishEnvelope("HEARTBEAT", "OK");
+#else
+    // Wait until the BLE central finishes subscribing to TX CCCD before sending heartbeat.
+    if (txCharacteristic && txCharacteristic.getSubscribedCount() > 0) {
+      clientJustConnected = false;
+      identicalForwardCount = 0;
+      lastHeartbeatAtMs = millis();
+      publishEnvelope("HEARTBEAT", "OK");
+    }
+#endif
+  }
+
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastHeartbeatAtMs) >= HEARTBEAT_INTERVAL_MS) {
+    lastHeartbeatAtMs = nowMs;
+    Serial.printf(
+      "STATUS | bytes=%lu valid=%lu rejected=%lu ble=%s sent=%lu seq=%lu\n",
+      static_cast<unsigned long>(totalBytesReceived),
+      static_cast<unsigned long>(validFramesReceived),
+      static_cast<unsigned long>(rejectedFramesCount),
+      bleClientConnected ? "CONNECTED" : "ADVERTISING",
+      static_cast<unsigned long>(envelopesSentCount),
+      static_cast<unsigned long>(sequenceCounter)
+    );
+    if (bleClientConnected) {
+      publishEnvelope("HEARTBEAT", "OK");
+    }
+  }
+
+  delay(2);
+}
