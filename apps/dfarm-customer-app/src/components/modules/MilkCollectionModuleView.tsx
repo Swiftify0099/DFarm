@@ -36,8 +36,11 @@ import {
   useStaffRealtimeStore,
 } from '../../features/realtime/useStaffRealtimeSync';
 import {
+  ESP32_NORDIC_UART_PROFILE,
+  evaluateEkomilkMilkCollectionSuitability,
   sharedCollectionHardwareOrchestrator,
   type AuthoritativeCollectionReceiptPayload,
+  type CollectionHardwareSnapshot,
 } from '../../hardware/collectionHardwareService';
 import { apiClient } from '../../services/api-client';
 import {
@@ -156,6 +159,65 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     }) | null>(null);
   const [receiptPrintedOnce, setReceiptPrintedOnce] = useState(false);
   const [receiptPrintNote, setReceiptPrintNote] = useState<string | null>(null);
+  const [hwSnapshot, setHwSnapshot] = useState<CollectionHardwareSnapshot>(() =>
+    sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot()
+  );
+  const [showBlePicker, setShowBlePicker] = useState(false);
+  const [appliedRawProvenance, setAppliedRawProvenance] = useState<{
+    rawFrameText: string;
+    bridgeDeviceId: string | null;
+    firmwareVersion: string | null;
+    receivedAtMs: number;
+  } | null>(null);
+  const prevScopeRef = useRef<string>(`${session?.dairyId || ''}|${gates.dataScope.verifiedCenterId || ''}`);
+
+  // Subscribe to live ESP32 BLE / EKOMILK hardware updates with strict cleanup.
+  useEffect(() => {
+    const syncSnap = () => setHwSnapshot(sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot());
+    syncSnap();
+    return sharedCollectionHardwareOrchestrator.subscribe(syncSnap);
+  }, []);
+
+  // Keep orchestrator tenant/center scope aligned and never carry readings across centers/dairies.
+  const registeredDevicesQuery = useQuery({
+    queryKey: ['phase9-registered-devices', session?.dairyId, gates.dataScope.verifiedCenterId],
+    enabled: Boolean(session?.token && session?.dairyId && gates.moduleAllowed && !isOffline),
+    staleTime: 30_000,
+    retry: false,
+    queryFn: () =>
+      dairyBusinessService
+        .listRegisteredKioskDevices(gates.dataScope.verifiedCenterId)
+        .catch(() => []),
+  });
+
+  useEffect(() => {
+    const nextScope = `${session?.dairyId || ''}|${gates.dataScope.verifiedCenterId || ''}`;
+    const registeredBridges = (registeredDevicesQuery.data || []).map((d) => ({
+      deviceId: d.deviceId,
+      organizationId: session?.dairyId || '',
+      centerId: d.centerId ?? null,
+      revoked: d.status === 'REVOKED' || d.status === 'BLOCKED',
+      paired: !['REVOKED', 'BLOCKED', 'PENDING', 'UNPAIRED', 'DECOMMISSIONED'].includes(d.status),
+      firmwareVersion: d.firmwareVersion ?? null,
+    }));
+    sharedCollectionHardwareOrchestrator.syncTenantContext({
+      organizationId: session?.dairyId || null,
+      centerId: gates.dataScope.verifiedCenterId || null,
+      ...(registeredDevicesQuery.data ? { registeredBridges } : {}),
+    });
+    if (prevScopeRef.current !== nextScope) {
+      prevScopeRef.current = nextScope;
+      setAppliedRawProvenance(null);
+      setSelectedFarmer(null);
+      setQtyText('');
+      setFatText('');
+      setSnfText('');
+      setDegreeText('');
+      setMeasurementSource('MANUAL');
+      setOverrideReason('');
+      setPreviewResult(null);
+    }
+  }, [session?.dairyId, gates.dataScope.verifiedCenterId, registeredDevicesQuery.data]);
 
   // Refresh authoritative session state on screen focus
   useSafeFocusEffect(
@@ -311,6 +373,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     setPreviewResult(null);
     setAutoRateError(null);
     setIsAutoCalculatingRate(false);
+    setAppliedRawProvenance(null);
     setIntakeAttemptKey(createOperationIdempotencyKey('COLL-IN'));
     sharedCollectionHardwareOrchestrator.clearAttemptReadings();
   };
@@ -428,9 +491,25 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     const freshAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
       HARDWARE_READING_MAX_AGE_MS
     );
+    const diagSnap = sharedCollectionHardwareOrchestrator.getDiagnosticsSnapshot();
     if (!freshScale && !freshAnalyzer) {
-      setErrorMsg('No fresh hardware reading received in the last 60 seconds.');
+      if (diagSnap.latestDiagnosticPreview) {
+        setErrorMsg(
+          `Analyzer device ${diagSnap.latestDiagnosticPreview.bridgeDeviceId} is ${diagSnap.latestDiagnosticPreview.trustStatus}. Register and pair this ESP32 in the dairy device registry before applying readings to collection.`
+        );
+        return;
+      }
+      setErrorMsg('No fresh trusted hardware reading received in the last 60 seconds.');
       return;
+    }
+    if (freshAnalyzer) {
+      const suitability = evaluateEkomilkMilkCollectionSuitability(freshAnalyzer);
+      if (!suitability.suitableForCollection) {
+        setErrorMsg(
+          `Sample preserved for diagnostics only and blocked for milk collection: ${suitability.reasons.join(' ')}`
+        );
+        return;
+      }
     }
     if (
       freshScale &&
@@ -455,11 +534,42 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       if (cfg?.degreeEnabled && freshAnalyzer.channels.clr.value !== null) {
         setDegreeText(String(freshAnalyzer.channels.clr.value));
       }
+      setAppliedRawProvenance({
+        rawFrameText: freshAnalyzer.rawFrameText,
+        bridgeDeviceId: diagSnap.esp32.bridgeDeviceId,
+        firmwareVersion: diagSnap.esp32.firmwareVersion,
+        receivedAtMs: freshAnalyzer.receivedAtMs,
+      });
     }
     setMeasurementSource('MACHINE');
     setOverrideReason('');
     setErrorMsg(null);
     invalidatePreviewAndKey();
+  };
+
+  const handleScanEkomilkBle = async () => {
+    setShowBlePicker(true);
+    setErrorMsg(null);
+    try {
+      await sharedCollectionHardwareOrchestrator.scanForEkomilkBridges(6000);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to scan for Bluetooth analyzers.');
+    }
+  };
+
+  const handleConnectEkomilkBle = async (deviceId: string, deviceName: string | null) => {
+    setErrorMsg(null);
+    try {
+      await sharedCollectionHardwareOrchestrator.connectEkomilkBridge(deviceId, deviceName);
+      setShowBlePicker(false);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to connect to EKOMILK Bluetooth bridge.');
+    }
+  };
+
+  const handleDisconnectEkomilkBle = async () => {
+    await sharedCollectionHardwareOrchestrator.disconnectEkomilkBridge();
+    setAppliedRawProvenance(null);
   };
 
   // Automatically calculate live server rate when online and measurements are valid.
@@ -732,6 +842,16 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const freshAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
     HARDWARE_READING_MAX_AGE_MS
   );
+  const displayAnalyzerFrame = freshAnalyzer || hwSnapshot.latestDiagnosticPreview?.frame || null;
+  const displayAnalyzerIsTrusted = Boolean(freshAnalyzer);
+  const displayAnalyzerSuitability = displayAnalyzerFrame
+    ? evaluateEkomilkMilkCollectionSuitability(displayAnalyzerFrame)
+    : null;
+  const canApplyLiveReading = Boolean(
+    freshScale || (freshAnalyzer && displayAnalyzerSuitability?.suitableForCollection)
+  );
+  const bleConnected = hwSnapshot.esp32.connectionState === 'CONNECTED';
+  const nusServiceLower = ESP32_NORDIC_UART_PROFILE.serviceUuid.toLowerCase();
 
   const handleManualFieldEdit = (setter: (v: string) => void, value: string) => {
     setter(value);
@@ -910,14 +1030,191 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
             ))}
           </View>
 
+          {/* EKOMILK KAM98-2A Bluetooth BLE Analyzer Control & Live Reading */}
+          <View style={s.previewBox}>
+            <View style={s.rowBetween}>
+              <Text style={s.subTitle}>EKOMILK KAM98-2A (BLE)</Text>
+              <ClayBadge
+                label={hwSnapshot.esp32.connectionState}
+                variant={
+                  bleConnected
+                    ? 'success'
+                    : hwSnapshot.esp32.connectionState === 'REVOKED' ||
+                        hwSnapshot.esp32.connectionState === 'ERROR'
+                      ? 'error'
+                      : 'brass'
+                }
+              />
+            </View>
+            <Text style={s.rowMeta}>
+              Trust: {hwSnapshot.esp32.trustStatus}
+              {hwSnapshot.esp32.firmwareVersion
+                ? ` · FW: ${hwSnapshot.esp32.firmwareVersion}`
+                : ''}
+              {hwSnapshot.esp32.rssiDbm !== null
+                ? ` · Signal: ${hwSnapshot.esp32.rssiDbm} dBm`
+                : ''}
+            </Text>
+            {hwSnapshot.activeBleDeviceName ? (
+              <Text style={s.rowMeta}>
+                Device: {hwSnapshot.activeBleDeviceName}
+                {hwSnapshot.esp32.bridgeDeviceId
+                  ? ` (${hwSnapshot.esp32.bridgeDeviceId})`
+                  : ''}
+              </Text>
+            ) : null}
+            {!hwSnapshot.capabilities.nativeTransportLinked ? (
+              <Text style={s.rowMeta}>
+                Native Android BLE module not linked in this runtime. Build/install the DFarm Android dev client to pair ESP32 BLE.
+              </Text>
+            ) : null}
+            {hwSnapshot.bleError ? (
+              <Text style={s.rowMeta}>Status / Error: {hwSnapshot.bleError}</Text>
+            ) : null}
+            {hwSnapshot.esp32.trustStatus === 'UNREGISTERED_DEVICE' ? (
+              <Text style={s.rowMeta}>
+                Diagnostic preview only. Register Bridge ID{' '}
+                {hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                  hwSnapshot.esp32.bridgeDeviceId ||
+                  '(from ESP32 Serial Monitor)'}{' '}
+                via POST /api/v1/devices/register for this dairy center before applying readings.
+              </Text>
+            ) : null}
+
+            <View style={s.actionRow}>
+              {bleConnected ? (
+                <ClayButton
+                  title="Disconnect Analyzer"
+                  variant="outline"
+                  size="sm"
+                  onPress={() => void handleDisconnectEkomilkBle()}
+                />
+              ) : (
+                <ClayButton
+                  title={
+                    hwSnapshot.isScanningBle
+                      ? 'Scanning BLE...'
+                      : hwSnapshot.isConnectingBle
+                        ? 'Connecting...'
+                        : 'Connect Milk Analyzer'
+                  }
+                  variant="secondary"
+                  size="sm"
+                  disabled={
+                    !hwSnapshot.capabilities.nativeTransportLinked ||
+                    hwSnapshot.isScanningBle ||
+                    hwSnapshot.isConnectingBle
+                  }
+                  onPress={() => void handleScanEkomilkBle()}
+                />
+              )}
+              {hwSnapshot.lastRejectedAnalyzerFrame ? (
+                <Text style={s.rowMeta}>
+                  Last rejected frame: {hwSnapshot.lastRejectedAnalyzerFrame.reasonCode}
+                </Text>
+              ) : null}
+            </View>
+
+            {showBlePicker && !bleConnected ? (
+              <View style={s.fieldRow}>
+                {hwSnapshot.discoveredBridges.length === 0 ? (
+                  <Text style={s.rowMeta}>
+                    {hwSnapshot.isScanningBle
+                      ? 'Searching for DDFarm-EKOMILK (Nordic UART BLE)...'
+                      : 'No BLE devices discovered. Ensure ESP32 BLE firmware is powered and Bluetooth permissions are granted.'}
+                  </Text>
+                ) : (
+                  hwSnapshot.discoveredBridges.map((dev) => {
+                    const isNus = dev.serviceUuids.includes(nusServiceLower);
+                    return (
+                      <Pressable
+                        key={dev.deviceId}
+                        disabled={hwSnapshot.isConnectingBle}
+                        onPress={() => void handleConnectEkomilkBle(dev.deviceId, dev.name)}
+                        style={s.listRow}
+                      >
+                        <View style={s.listRowMain}>
+                          <Text style={s.rowTitle}>
+                            {dev.name || 'Unnamed BLE'} ({dev.deviceId})
+                          </Text>
+                          <Text style={s.rowMeta}>
+                            {isNus ? 'Nordic UART Service' : 'BLE Device'}
+                            {dev.rssiDbm !== null ? ` · ${dev.rssiDbm} dBm` : ''}
+                          </Text>
+                        </View>
+                        <ClayBadge
+                          label={isNus ? 'NUS BLE' : 'Select'}
+                          variant={isNus ? 'forest' : 'neutral'}
+                        />
+                      </Pressable>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+
+            {displayAnalyzerFrame ? (
+              <View style={s.previewBox}>
+                <View style={s.rowBetween}>
+                  <Text style={s.previewText}>
+                    {displayAnalyzerIsTrusted
+                      ? 'Live Reading (MACHINE)'
+                      : 'Read-Only Preview (UNREGISTERED)'}
+                  </Text>
+                  <ClayBadge
+                    label={
+                      displayAnalyzerFrame.isStable ? 'STABLE' : 'UNCONFIRMED'
+                    }
+                    variant={
+                      displayAnalyzerFrame.isStable && displayAnalyzerIsTrusted
+                        ? 'success'
+                        : 'brass'
+                    }
+                  />
+                </View>
+                <Text style={s.rowMeta}>
+                  FAT:{' '}
+                  {displayAnalyzerFrame.channels.fat.rawToken ??
+                    t('modHwAnalyzerUnavailableValue')}
+                  % · SNF:{' '}
+                  {displayAnalyzerFrame.channels.snf.rawToken ??
+                    t('modHwAnalyzerUnavailableValue')}
+                  % · CLR:{' '}
+                  {displayAnalyzerFrame.channels.clr.rawToken ??
+                    t('modHwAnalyzerUnavailableValue')}
+                </Text>
+                <Text style={s.rowMeta}>
+                  Water (read-only):{' '}
+                  {displayAnalyzerFrame.channels.addedWater.rawToken ??
+                    t('modHwAnalyzerUnavailableValue')}
+                  % · Protein (read-only):{' '}
+                  {displayAnalyzerFrame.channels.protein.rawToken ??
+                    t('modHwAnalyzerUnavailableValue')}
+                  %
+                </Text>
+                <Text style={s.rowMeta}>
+                  Time: {formatShortTime(new Date(displayAnalyzerFrame.receivedAtMs).toISOString())}
+                  {' · '}Raw: {displayAnalyzerFrame.rawFrameText}
+                </Text>
+                {displayAnalyzerSuitability &&
+                !displayAnalyzerSuitability.suitableForCollection ? (
+                  <Text style={s.rowMeta}>
+                    Diagnostic only (blocked for milk collection):{' '}
+                    {displayAnalyzerSuitability.reasons.join(' ')}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+
           <View style={s.rowBetween}>
             <ClayBadge
               label={`Source: ${measurementSource}`}
               variant={measurementSource === 'MACHINE' ? 'success' : measurementSource === 'MANUAL_OVERRIDE' ? 'brass' : 'neutral'}
             />
-            {freshScale || freshAnalyzer ? (
+            {canApplyLiveReading ? (
               <ClayButton
-                title="Use Live Reading"
+                title="Use Analyzer Reading"
                 variant="outline"
                 size="sm"
                 disabled={intakeMutation.isPending}
@@ -925,6 +1222,13 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
               />
             ) : null}
           </View>
+          {appliedRawProvenance ? (
+            <Text style={s.rowMeta}>
+              Applied provenance: {appliedRawProvenance.bridgeDeviceId || 'ESP32 BLE'} · Raw{' '}
+              {appliedRawProvenance.rawFrameText} ·{' '}
+              {formatShortTime(new Date(appliedRawProvenance.receivedAtMs).toISOString())}
+            </Text>
+          ) : null}
 
           <View style={s.fieldRow}>
             <View style={s.fieldHalf}>

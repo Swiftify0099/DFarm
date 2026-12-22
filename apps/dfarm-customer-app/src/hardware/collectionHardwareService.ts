@@ -7,14 +7,21 @@
  */
 import {
   EkomilkStreamDecoder,
+  evaluateEkomilkMilkCollectionSuitability,
+  type EkomilkCollectionSuitability,
   type EkomilkDecodedFrame,
+  type EkomilkDecoderProfileId,
   type EkomilkRejectedFrame,
 } from '../../../../packages/shared-types/src/hardware/ekomilkDecoder';
 import {
   ESP32_NORDIC_UART_PROFILE,
   Esp32BridgeClientCoordinator,
+  type Esp32BleDiscoveredDevice,
   type Esp32BridgeDiagnosticsSnapshot,
+  type Esp32BridgeEnvelopeV1,
   type Esp32BridgeTrustContext,
+  type Esp32BridgeVerificationResult,
+  type Esp32DeviceTrustStatus,
   type Esp32RegisteredBridgeRecord,
 } from '../../../../packages/shared-types/src/hardware/esp32Bridge';
 import {
@@ -36,6 +43,7 @@ import {
   type ThermalPrinterProfile,
 } from '../../../../packages/shared-types/src/hardware/thermalPrinter';
 import {
+  createAndroidEsp32BleTransport,
   defaultNativeHardwareTransport,
   type NativeHardwareTransportDriver,
 } from './nativeAndroidTransport';
@@ -58,10 +66,27 @@ export interface NativeHardwareCapabilities {
   architectureChain: string;
 }
 
+export interface DiagnosticAnalyzerPreview {
+  bridgeDeviceId: string;
+  firmwareVersion: string | null;
+  trustStatus: Esp32DeviceTrustStatus;
+  rejectionReason: string | null;
+  frame: EkomilkDecodedFrame;
+  suitability: EkomilkCollectionSuitability;
+  receivedAtMs: number;
+}
+
 export interface CollectionHardwareSnapshot {
   capabilities: NativeHardwareCapabilities;
   esp32: Esp32BridgeDiagnosticsSnapshot;
+  activeBleDeviceName: string | null;
+  discoveredBridges: Esp32BleDiscoveredDevice[];
+  isScanningBle: boolean;
+  isConnectingBle: boolean;
+  bleError: string | null;
   latestAnalyzerFrame: EkomilkDecodedFrame | null;
+  latestAnalyzerSuitability: EkomilkCollectionSuitability | null;
+  latestDiagnosticPreview: DiagnosticAnalyzerPreview | null;
   lastRejectedAnalyzerFrame: EkomilkRejectedFrame | null;
   latestScaleReading: ScaleDecodedReading | null;
   lastRejectedScaleFrame: ScaleRejectedFrame | null;
@@ -90,12 +115,26 @@ export function detectExpoHardwareCapabilities(
 
 export class ExpoHardwareSessionOrchestrator {
   public readonly analyzerDecoder: EkomilkStreamDecoder;
+  public readonly kam98Decoder: EkomilkStreamDecoder;
   public readonly esp32Bridge: Esp32BridgeClientCoordinator;
   public readonly scaleAdapter: ScaleStreamAdapter;
   public readonly rfidAdapter: RfidScanAdapter;
   public readonly printerAdapter: EscPosThermalPrinterAdapter;
 
+  private readonly nativeTransport: NativeHardwareTransportDriver;
+  private readonly listeners = new Set<() => void>();
+
+  private activeOrganizationId: string | null = null;
+  private activeCenterId: string | null = null;
+  private activeBleDeviceName: string | null = null;
+  private discoveredBridges: Esp32BleDiscoveredDevice[] = [];
+  private isScanningBle = false;
+  private isConnectingBle = false;
+  private bleError: string | null = null;
+  private lastDiagnosticSeqByDevice: Record<string, number> = {};
+
   private latestAnalyzerFrame: EkomilkDecodedFrame | null = null;
+  private latestDiagnosticPreview: DiagnosticAnalyzerPreview | null = null;
   private lastRejectedAnalyzerFrame: EkomilkRejectedFrame | null = null;
   private latestScaleReading: ScaleDecodedReading | null = null;
   private lastRejectedScaleFrame: ScaleRejectedFrame | null = null;
@@ -106,21 +145,35 @@ export class ExpoHardwareSessionOrchestrator {
     registeredBridges?: Esp32RegisteredBridgeRecord[];
     organizationId?: string | null;
     centerId?: string | null;
+    nativeTransport?: NativeHardwareTransportDriver;
+    analyzerProfile?: EkomilkDecoderProfileId;
   } = {}) {
+    this.nativeTransport = options.nativeTransport ?? defaultNativeHardwareTransport;
+    this.activeOrganizationId = options.organizationId ?? null;
+    this.activeCenterId = options.centerId ?? null;
+
     const trustContext: Esp32BridgeTrustContext = {
-      activeOrganizationId: options.organizationId ?? null,
-      activeCenterId: options.centerId ?? null,
+      activeOrganizationId: this.activeOrganizationId,
+      activeCenterId: this.activeCenterId,
       registeredDevices: options.registeredBridges ?? [],
       requireCrc: true,
       requirePairedRegistration: true,
     };
 
     this.analyzerDecoder = new EkomilkStreamDecoder({
-      profile: 'DOCUMENTED_KEY_VALUE_ASCII',
+      profile: options.analyzerProfile ?? 'DOCUMENTED_KEY_VALUE_ASCII',
       checksumMode: 'AUTO_WHEN_PRESENT',
       stabilityRequiredCount: 2,
     });
-    this.esp32Bridge = new Esp32BridgeClientCoordinator(trustContext);
+    this.kam98Decoder = new EkomilkStreamDecoder({
+      profile: 'KAM98_2A_CAPTURED_29_DIGIT_ASCII',
+      checksumMode: 'NONE',
+      framingMode: 'PARENTHESES',
+      stabilityRequiredCount: 2,
+    });
+
+    const bleTransport = createAndroidEsp32BleTransport(this.nativeTransport);
+    this.esp32Bridge = new Esp32BridgeClientCoordinator(trustContext, bleTransport);
     this.scaleAdapter = new ScaleStreamAdapter({
       profile: 'GENERIC_ASCII_KEY_VALUE',
       requireExplicitUnit: false,
@@ -132,16 +185,191 @@ export class ExpoHardwareSessionOrchestrator {
     this.printerAdapter = new EscPosThermalPrinterAdapter(null);
   }
 
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChange(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // isolate UI listener failures
+      }
+    }
+  }
+
   public syncTenantContext(params: {
     organizationId: string | null;
     centerId: string | null;
     registeredBridges?: Esp32RegisteredBridgeRecord[];
   }): void {
+    const scopeChanged =
+      this.activeOrganizationId !== params.organizationId ||
+      this.activeCenterId !== params.centerId;
+    this.activeOrganizationId = params.organizationId;
+    this.activeCenterId = params.centerId;
+
     this.esp32Bridge.updateTrustContext({
       activeOrganizationId: params.organizationId,
       activeCenterId: params.centerId,
       ...(params.registeredBridges ? { registeredDevices: params.registeredBridges } : {}),
     });
+
+    if (scopeChanged) {
+      this.clearAttemptReadings();
+    } else {
+      this.emitChange();
+    }
+  }
+
+  public async scanForEkomilkBridges(timeoutMs = 6000): Promise<Esp32BleDiscoveredDevice[]> {
+    this.isScanningBle = true;
+    this.bleError = null;
+    this.emitChange();
+    try {
+      const found = await this.esp32Bridge.scanForBridges(timeoutMs);
+      this.discoveredBridges = found;
+      return found;
+    } catch (err: any) {
+      this.bleError = err?.message || 'BLE scan failed.';
+      throw err;
+    } finally {
+      this.isScanningBle = false;
+      this.emitChange();
+    }
+  }
+
+  public async connectEkomilkBridge(deviceId: string, deviceName?: string | null): Promise<void> {
+    this.isConnectingBle = true;
+    this.bleError = null;
+    this.activeBleDeviceName = deviceName ?? deviceId;
+    this.kam98Decoder.reset();
+    this.latestAnalyzerFrame = null;
+    this.latestDiagnosticPreview = null;
+    this.lastRejectedAnalyzerFrame = null;
+    this.emitChange();
+
+    try {
+      await this.esp32Bridge.connectToBridge(
+        deviceId,
+        (verified) => this.handleVerifiedBridgeEnvelope(verified),
+        (rejected) => this.handleRejectedBridgeEnvelope(rejected)
+      );
+      this.bleError = null;
+    } catch (err: any) {
+      this.bleError = err?.message || 'Failed to connect to ESP32 BLE analyzer.';
+      throw err;
+    } finally {
+      this.isConnectingBle = false;
+      this.emitChange();
+    }
+  }
+
+  public async disconnectEkomilkBridge(): Promise<void> {
+    try {
+      await this.esp32Bridge.disconnect();
+    } finally {
+      this.activeBleDeviceName = null;
+      this.kam98Decoder.reset();
+      this.latestAnalyzerFrame = null;
+      this.latestDiagnosticPreview = null;
+      this.lastRejectedAnalyzerFrame = null;
+      this.emitChange();
+    }
+  }
+
+  private handleVerifiedBridgeEnvelope(result: Esp32BridgeVerificationResult): void {
+    const env = result.envelope;
+    if (!env || env.sourceHardware !== 'EKOMILK_RS232_MAX3232') {
+      this.emitChange();
+      return;
+    }
+    if (env.msgType !== 'RAW_SERIAL_FRAME' && env.msgType !== 'TELEMETRY_MEASUREMENT') {
+      this.emitChange();
+      return;
+    }
+
+    const decoded =
+      env.msgType === 'RAW_SERIAL_FRAME'
+        ? this.kam98Decoder.decodeExactPayload(env.payload, Date.now())
+        : this.analyzerDecoder.push(`${env.payload}\n`, Date.now());
+
+    if (decoded.frames.length > 0) {
+      this.latestAnalyzerFrame = decoded.frames[decoded.frames.length - 1] ?? null;
+      this.latestDiagnosticPreview = null;
+      this.lastRejectedAnalyzerFrame = null;
+    }
+    if (decoded.rejected.length > 0) {
+      this.lastRejectedAnalyzerFrame = decoded.rejected[decoded.rejected.length - 1] ?? null;
+    }
+    this.emitChange();
+  }
+
+  private handleRejectedBridgeEnvelope(result: Esp32BridgeVerificationResult): void {
+    const env = result.envelope;
+    this.bleError = result.rejectionReason;
+
+    // Allow read-only diagnostic preview ONLY when CRC-16 passed and only registration is missing.
+    // Revoked, CRC-failed, malformed, or wrong-tenant/center frames are NEVER previewed as live readings.
+    if (
+      env &&
+      result.trustStatus === 'UNREGISTERED_DEVICE' &&
+      env.sourceHardware === 'EKOMILK_RS232_MAX3232' &&
+      env.msgType === 'RAW_SERIAL_FRAME'
+    ) {
+      const prevDiagSeq = this.lastDiagnosticSeqByDevice[env.bridgeDeviceId] ?? -1;
+      if (env.sequence > prevDiagSeq) {
+        this.lastDiagnosticSeqByDevice[env.bridgeDeviceId] = env.sequence;
+        const decoded = this.kam98Decoder.decodeExactPayload(env.payload, Date.now());
+        if (decoded.frames.length > 0) {
+          const frame = decoded.frames[decoded.frames.length - 1]!;
+          this.latestDiagnosticPreview = {
+            bridgeDeviceId: env.bridgeDeviceId,
+            firmwareVersion: env.firmwareVersion ?? null,
+            trustStatus: result.trustStatus,
+            rejectionReason: result.rejectionReason,
+            frame,
+            suitability: evaluateEkomilkMilkCollectionSuitability(frame),
+            receivedAtMs: frame.receivedAtMs,
+          };
+        }
+        if (decoded.rejected.length > 0) {
+          this.lastRejectedAnalyzerFrame = decoded.rejected[decoded.rejected.length - 1] ?? null;
+        }
+      }
+    } else if (
+      result.trustStatus === 'REVOKED_DEVICE' ||
+      result.trustStatus === 'ORGANIZATION_MISMATCH' ||
+      result.trustStatus === 'CENTER_MISMATCH'
+    ) {
+      this.latestAnalyzerFrame = null;
+      this.latestDiagnosticPreview = null;
+    }
+
+    this.emitChange();
+  }
+
+  /**
+   * Convenience method for direct unit/integration testing of a verified bridge envelope payload.
+   */
+  public ingestVerifiedBridgeEnvelope(envelope: Esp32BridgeEnvelopeV1): {
+    frames: EkomilkDecodedFrame[];
+    rejected: EkomilkRejectedFrame[];
+  } {
+    const decoded = this.kam98Decoder.decodeExactPayload(envelope.payload, Date.now());
+    if (decoded.frames.length > 0) {
+      this.latestAnalyzerFrame = decoded.frames[decoded.frames.length - 1] ?? null;
+      this.latestDiagnosticPreview = null;
+    }
+    if (decoded.rejected.length > 0) {
+      this.lastRejectedAnalyzerFrame = decoded.rejected[decoded.rejected.length - 1] ?? null;
+    }
+    this.emitChange();
+    return { frames: decoded.frames, rejected: decoded.rejected };
   }
 
   public ingestAnalyzerSerialChunk(chunk: string | Uint8Array): {
@@ -155,6 +383,7 @@ export class ExpoHardwareSessionOrchestrator {
     if (res.rejected.length > 0) {
       this.lastRejectedAnalyzerFrame = res.rejected[res.rejected.length - 1] ?? null;
     }
+    this.emitChange();
     return {
       frames: res.frames,
       rejected: res.rejected,
@@ -187,6 +416,7 @@ export class ExpoHardwareSessionOrchestrator {
     if (res.rejected.length > 0) {
       this.lastRejectedScaleFrame = res.rejected[res.rejected.length - 1] ?? null;
     }
+    this.emitChange();
     return {
       readings: res.readings,
       rejected: res.rejected,
@@ -198,6 +428,7 @@ export class ExpoHardwareSessionOrchestrator {
     const res = this.rfidAdapter.ingestCompleteScan(rawUid);
     if (res.event && !res.event.isDuplicateTap) {
       this.latestRfidScan = res.event;
+      this.emitChange();
     }
     return res;
   }
@@ -238,10 +469,13 @@ export class ExpoHardwareSessionOrchestrator {
    */
   public clearAttemptReadings(): void {
     this.latestAnalyzerFrame = null;
+    this.latestDiagnosticPreview = null;
     this.lastRejectedAnalyzerFrame = null;
     this.latestScaleReading = null;
     this.lastRejectedScaleFrame = null;
     this.latestRfidScan = null;
+    this.kam98Decoder.reset();
+    this.emitChange();
   }
 
   /**
@@ -258,7 +492,8 @@ export class ExpoHardwareSessionOrchestrator {
   }
 
   /**
-   * Returns the latest analyzer frame ONLY if it was received within `maxAgeMs`.
+   * Returns the latest TRUSTED analyzer frame ONLY if it was received within `maxAgeMs`.
+   * Unregistered or revoked diagnostic previews are NEVER returned here.
    */
   public getFreshAnalyzerFrame(
     maxAgeMs = 60_000,
@@ -319,9 +554,18 @@ export class ExpoHardwareSessionOrchestrator {
 
   public getDiagnosticsSnapshot(): CollectionHardwareSnapshot {
     return {
-      capabilities: detectExpoHardwareCapabilities(),
+      capabilities: detectExpoHardwareCapabilities(this.nativeTransport),
       esp32: this.esp32Bridge.getDiagnostics(),
+      activeBleDeviceName: this.activeBleDeviceName,
+      discoveredBridges: [...this.discoveredBridges],
+      isScanningBle: this.isScanningBle,
+      isConnectingBle: this.isConnectingBle,
+      bleError: this.bleError,
       latestAnalyzerFrame: this.latestAnalyzerFrame,
+      latestAnalyzerSuitability: this.latestAnalyzerFrame
+        ? evaluateEkomilkMilkCollectionSuitability(this.latestAnalyzerFrame)
+        : null,
+      latestDiagnosticPreview: this.latestDiagnosticPreview,
       lastRejectedAnalyzerFrame: this.lastRejectedAnalyzerFrame,
       latestScaleReading: this.latestScaleReading,
       lastRejectedScaleFrame: this.lastRejectedScaleFrame,
@@ -363,7 +607,8 @@ export class ExpoHardwareSessionOrchestrator {
               ? 'STABLE'
               : 'UNSTABLE'
             : 'UNKNOWN',
-          protocolProfile: snap.latestAnalyzerFrame?.protocolProfile ?? 'DOCUMENTED_KEY_VALUE_ASCII',
+          protocolProfile:
+            snap.latestAnalyzerFrame?.protocolProfile ?? 'KAM98_2A_CAPTURED_29_DIGIT_ASCII',
           lastReadingAt: snap.latestAnalyzerFrame
             ? new Date(snap.latestAnalyzerFrame.receivedAtMs).toISOString()
             : null,

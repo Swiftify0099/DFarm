@@ -41,6 +41,7 @@ import { stationCredentialStore } from '@/services/device-crypto'
 import {
   sessionsApi,
   customersApi,
+  devicesApi,
   identityApi,
   ratesApi,
   rfidApi,
@@ -62,8 +63,11 @@ import {
   rfidReaderDriver,
   scaleDriver,
   milkAnalyzerDriver,
+  esp32BleGatewayDriver,
   thermalPrinterDriver,
 } from '@/drivers'
+import type { Esp32GatewaySnapshot } from '@/drivers/Esp32BleGatewayDriver'
+import { evaluateEkomilkMilkCollectionSuitability } from '@dfarm/shared-types'
 import { type EnrolledFaceTemplate } from '@/face-ai'
 import { collectionStateMachine } from '@/services/CollectionStateMachine'
 import { useOptionalAuth } from '@/context/AuthContext'
@@ -134,6 +138,11 @@ interface HardwareContextType {
   disconnectScale: () => Promise<void>
   connectAnalyzer: (baudRate?: number | null, modelTarget?: AnalyzerModelTarget) => Promise<boolean>
   disconnectAnalyzer: () => Promise<void>
+  esp32GatewayState: Esp32GatewaySnapshot
+  connectEsp32Analyzer: () => Promise<boolean>
+  disconnectEsp32Analyzer: () => Promise<void>
+  refreshEsp32TrustRegistry: () => Promise<void>
+  applyEsp32AnalyzerReading: () => { applied: boolean; reason?: string }
   connectRfidSerial: (baudRate?: number) => Promise<boolean>
   disconnectRfidSerial: () => Promise<void>
   rateCharts: Record<MilkCategory, RateChartCacheItem | null>
@@ -287,6 +296,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [activeDairyDebitCard, setActiveDairyDebitCard] = useState<DairyDebitCardSession | null>(null)
   const [measurements, setMeasurements] = useState<MilkMeasurements>(defaultMeasurements)
   const [measurementProvenance, setMeasurementProvenance] = useState<MeasurementProvenanceDTO>(defaultProvenance)
+  const [esp32GatewayState, setEsp32GatewayState] = useState<Esp32GatewaySnapshot>(() =>
+    esp32BleGatewayDriver.getSnapshot()
+  )
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0)
   const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(navigator.onLine)
   const [syncStatus, setSyncStatus] = useState<SyncEngineStatus>(syncEngine.getStatus())
@@ -470,6 +482,8 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const refreshDevices = useCallback(async () => {
     const scaleConnected = scaleDriver.isConnected()
     const analyzerConnected = milkAnalyzerDriver.isConnected()
+    const esp32Snap = esp32BleGatewayDriver.getSnapshot?.()
+    const esp32Connected = esp32Snap?.status === 'CONNECTED'
     const rfidSerialConnected = rfidReaderDriver.isConnected()
     const rfidWedgeListening = rfidReaderDriver.isKeyboardWedgeListening()
     const nowIso = new Date().toISOString()
@@ -520,6 +534,24 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : 'Not Connected',
         lastPing: rfidSerialConnected ? nowIso : '',
         errorMessage: null,
+      },
+      {
+        id: 'DF-ESP32-BLE-001',
+        name: 'EKOMILK KAM98-2A (ESP32 BLE)',
+        category: 'MILK_ANALYZER',
+        connectionType: 'WEB_SERIAL',
+        status: esp32Connected ? 'CONNECTED' : esp32Snap?.status === 'ERROR' || esp32Snap?.status === 'REVOKED' ? 'ERROR' : 'DISCONNECTED',
+        portOrEndpoint: esp32Connected
+          ? `BLE NUS (${esp32Snap?.deviceName || esp32Snap?.bridgeDeviceId || 'Connected'})`
+          : esp32Snap?.isSupported
+            ? 'Web Bluetooth Ready (2400 8N1)'
+            : 'Web Bluetooth Unavailable',
+        baudRate: 2400,
+        lastPing: esp32Connected ? nowIso : '',
+        lastReading: esp32Snap?.latestFrame?.rawFrameText
+          ? `RAW ${esp32Snap.latestFrame.rawFrameText}`
+          : undefined,
+        errorMessage: esp32Snap?.lastError || null,
       },
       {
         id: 'DF-CLOUD-001',
@@ -1325,6 +1357,12 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setRfidState(defaultRfidState)
     setRfidErrorReason(null)
     setRfidErrorMessage(null)
+    esp32BleGatewayDriver.clearLatestFrame?.()
+    esp32BleGatewayDriver.updateTrustContext?.({
+      activeOrganizationId: null,
+      activeCenterId: null,
+      registeredDevices: [],
+    })
     serverClockOffsetMsRef.current = 0
     lastObservedScheduleWindowRef.current = null
     lastSessionRefreshAtRef.current = 0
@@ -1528,11 +1566,25 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     })
 
+    const unsubEsp32 =
+      typeof esp32BleGatewayDriver.onSnapshot === 'function'
+        ? esp32BleGatewayDriver.onSnapshot((snap) => {
+            setEsp32GatewayState(snap)
+            setMeasurements((prev) => {
+              const connected = milkAnalyzerDriver.isConnected() || snap.status === 'CONNECTED'
+              if (prev.analyzerConnected === connected) return prev
+              return { ...prev, analyzerConnected: connected }
+            })
+            refreshDevices()
+          })
+        : () => {}
+
     return () => {
       rfidReaderDriver.stopKeyboardListener()
       unsubRfid()
       unsubScale()
       unsubAnalyzer()
+      unsubEsp32()
       unsubSync()
       unsubSyncCompleted()
       unsubNetwork()
@@ -1705,6 +1757,35 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         .then(() => refreshOfflineCount())
         .catch((err) => console.warn('[HardwareContext] Post-auth sync resume failed:', err))
     }
+
+    // Keep ESP32 BLE trust registry strictly bound to active dairy/center.
+    esp32BleGatewayDriver.updateTrustContext?.({
+      activeOrganizationId: dairyId,
+      activeCenterId: centerId || null,
+      registeredDevices: [],
+    })
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      devicesApi
+        .listRegisteredDevices(centerId || undefined)
+        .then((rows) => {
+          if (currentScopeKeyRef.current !== scopeKey) return
+          esp32BleGatewayDriver.updateTrustContext?.({
+            activeOrganizationId: dairyId,
+            activeCenterId: centerId || null,
+            registeredDevices: rows.map((r) => ({
+              deviceId: r.deviceId,
+              organizationId: r.organizationId || dairyId,
+              centerId: r.centerId,
+              revoked: r.revoked,
+              paired: r.paired,
+              firmwareVersion: r.firmwareVersion,
+            })),
+          })
+        })
+        .catch(() => {
+          // Fail closed with empty registered list when registry cannot be fetched
+        })
+    }
   }, [resolvedAuthScope, clearTenantMemoryState, refreshOfflineCount])
 
   // Safe Update Guard: Keep active milk collection, customer matching, RFID processing,
@@ -1857,18 +1938,21 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     resetFaceState()
     resetRfidState()
     milkAnalyzerDriver.clearLastReading()
+    esp32BleGatewayDriver.clearLatestFrame?.()
     voiceAnnouncer.resetAnnouncer()
     collectionStateMachine.cancelCollection('Cycle reset')
+    const anyAnalyzerConnected =
+      milkAnalyzerDriver.isConnected() || esp32BleGatewayDriver.getSnapshot?.()?.status === 'CONNECTED'
     setMeasurementProvenance({
       ...defaultProvenance,
       weightSource: scaleDriver.isConnected() ? 'MACHINE' : 'MANUAL',
-      fatSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
-      snfSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
-      clrSource: milkAnalyzerDriver.isConnected() ? 'MACHINE' : 'MANUAL',
+      fatSource: anyAnalyzerConnected ? 'MACHINE' : 'MANUAL',
+      snfSource: anyAnalyzerConnected ? 'MACHINE' : 'MANUAL',
+      clrSource: anyAnalyzerConnected ? 'MACHINE' : 'MANUAL',
     })
     setMeasurements({
       ...defaultMeasurements,
-      analyzerConnected: milkAnalyzerDriver.isConnected(),
+      analyzerConnected: anyAnalyzerConnected,
       scaleConnected: scaleDriver.isConnected(),
     })
   }
@@ -1879,6 +1963,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH' = 'FACE_YUNET_SFACE'
     ) => {
       setActiveDairyDebitCard(null)
+      esp32BleGatewayDriver.clearLatestFrame?.()
       const res = collectionStateMachine.matchCustomer(customer, method)
       if (res.success) {
         if (method === 'FACE_YUNET_SFACE') {
@@ -2081,9 +2166,111 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const disconnectAnalyzer = async (): Promise<void> => {
     await milkAnalyzerDriver.disconnect()
-    setMeasurements((prev) => ({ ...prev, analyzerConnected: false }))
+    const esp32Connected = esp32BleGatewayDriver.getSnapshot?.()?.status === 'CONNECTED'
+    setMeasurements((prev) => ({ ...prev, analyzerConnected: Boolean(esp32Connected) }))
     await refreshDevices()
   }
+
+  const refreshEsp32TrustRegistry = useCallback(async (): Promise<void> => {
+    const { dairyId, centerId } = getStoredOperatorAuth()
+    const cleanCenter =
+      centerId && centerId.trim() !== SYNTHETIC_FALLBACK_CENTER_ID ? centerId.trim() : null
+    if (!dairyId) return
+    try {
+      const rows = await devicesApi.listRegisteredDevices(cleanCenter)
+      esp32BleGatewayDriver.updateTrustContext?.({
+        activeOrganizationId: dairyId,
+        activeCenterId: cleanCenter,
+        registeredDevices: rows.map((r) => ({
+          deviceId: r.deviceId,
+          organizationId: r.organizationId || dairyId,
+          centerId: r.centerId,
+          revoked: r.revoked,
+          paired: r.paired,
+          firmwareVersion: r.firmwareVersion,
+        })),
+      })
+    } catch {
+      // Retain fail-closed trust state when registry request fails
+    }
+  }, [])
+
+  const connectEsp32Analyzer = async (): Promise<boolean> => {
+    // Invoke navigator.bluetooth.requestDevice() directly inside the click gesture;
+    // never await a network request beforehand (expires Chrome user activation and
+    // blocks the BLE picker when Render resets/sleeps).
+    void refreshEsp32TrustRegistry()
+    const ok = await esp32BleGatewayDriver.connect()
+    await refreshDevices()
+    if (ok) {
+      void refreshEsp32TrustRegistry()
+    }
+    return ok
+  }
+
+  const disconnectEsp32Analyzer = async (): Promise<void> => {
+    await esp32BleGatewayDriver.disconnect()
+    const serialConnected = milkAnalyzerDriver.isConnected()
+    setMeasurements((prev) => ({ ...prev, analyzerConnected: serialConnected }))
+    await refreshDevices()
+  }
+
+  const applyEsp32AnalyzerReading = useCallback((): { applied: boolean; reason?: string } => {
+    const snap = esp32BleGatewayDriver.getSnapshot?.()
+    if (!snap) return { applied: false, reason: 'ESP32 BLE gateway unavailable.' }
+    const freshFrame = esp32BleGatewayDriver.getFreshFrame?.(60_000)
+    if (!freshFrame) {
+      if (snap.diagnosticPreview) {
+        return {
+          applied: false,
+          reason: `Device ${snap.diagnosticPreview.bridgeDeviceId} is ${snap.diagnosticPreview.trustStatus}. Register and pair it for this dairy center before applying readings.`,
+        }
+      }
+      return {
+        applied: false,
+        reason: 'No fresh verified analyzer reading received in the last 60 seconds.',
+      }
+    }
+    const suitability = evaluateEkomilkMilkCollectionSuitability(freshFrame)
+    if (!suitability.suitableForCollection) {
+      return {
+        applied: false,
+        reason: `Diagnostic sample blocked for normal milk collection: ${suitability.reasons.join(' ')}`,
+      }
+    }
+    const mc = measurementConfigRef.current
+    const updates: Partial<MilkMeasurements> = {
+      analyzerConnected: true,
+    }
+    const provUpdates: Partial<MeasurementProvenanceDTO> = {
+      rawAnalyzerFrame: freshFrame.rawFrameText,
+      analyzerDeviceId: snap.bridgeDeviceId || 'ESP32_BLE',
+      manualOverride: false,
+      overrideReason: null,
+    }
+    if (freshFrame.channels.fat.status === 'MEASURED' && freshFrame.channels.fat.value !== null) {
+      updates.fat = freshFrame.channels.fat.value
+      provUpdates.fatSource = 'MACHINE'
+    }
+    if (
+      mc.snfEnabled &&
+      freshFrame.channels.snf.status === 'MEASURED' &&
+      freshFrame.channels.snf.value !== null
+    ) {
+      updates.snf = freshFrame.channels.snf.value
+      provUpdates.snfSource = 'MACHINE'
+    }
+    if (
+      mc.degreeEnabled &&
+      freshFrame.channels.clr.status === 'MEASURED' &&
+      freshFrame.channels.clr.value !== null
+    ) {
+      updates.clrDensity = freshFrame.channels.clr.value
+      provUpdates.clrSource = 'MACHINE'
+    }
+    updateMeasurements(updates, provUpdates)
+    return { applied: true }
+  }, [])
 
   const connectRfidSerial = async (baudRate = 9600): Promise<boolean> => {
     const ok = await rfidReaderDriver.connectSerial(baudRate)
@@ -2170,6 +2357,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         disconnectScale,
         connectAnalyzer,
         disconnectAnalyzer,
+        esp32GatewayState,
+        connectEsp32Analyzer,
+        disconnectEsp32Analyzer,
+        refreshEsp32TrustRegistry,
+        applyEsp32AnalyzerReading,
         connectRfidSerial,
         disconnectRfidSerial,
         rateCharts,

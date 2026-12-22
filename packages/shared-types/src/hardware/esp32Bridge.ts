@@ -555,6 +555,39 @@ export class Esp32BridgeClientCoordinator {
     this.transport = transport;
   }
 
+  public isTransportAttached(): boolean {
+    return this.transport !== null;
+  }
+
+  public setTransport(transport: Esp32BleTransport | null): void {
+    this.transport = transport;
+  }
+
+  public async scanForBridges(timeoutMs?: number): Promise<Esp32BleDiscoveredDevice[]> {
+    if (!this.transport) {
+      this.connectionState = 'ERROR';
+      this.lastErrorCode = 'BLE_TRANSPORT_UNAVAILABLE';
+      this.lastErrorDetail =
+        'No physical BLE transport module is installed on this build.';
+      throw new Error(this.lastErrorDetail);
+    }
+    this.connectionState = 'SCANNING';
+    this.lastErrorCode = null;
+    this.lastErrorDetail = null;
+    try {
+      const devices = await this.transport.scanForBridges(timeoutMs);
+      if (this.connectionState === 'SCANNING') {
+        this.connectionState = 'DISCONNECTED';
+      }
+      return devices;
+    } catch (err: any) {
+      this.connectionState = 'ERROR';
+      this.lastErrorCode = 'BLE_SCAN_FAILED';
+      this.lastErrorDetail = err?.message || 'BLE scan failed.';
+      throw err;
+    }
+  }
+
   public updateTrustContext(next: Partial<Esp32BridgeTrustContext>): void {
     this.trustContext = { ...this.trustContext, ...next };
     if (this.bridgeDeviceId) {

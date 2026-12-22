@@ -146,6 +146,9 @@ export declare class Esp32BridgeClientCoordinator {
     private transport;
     private unsubscribeFn;
     constructor(trustContext: Esp32BridgeTrustContext, transport?: Esp32BleTransport | null);
+    isTransportAttached(): boolean;
+    setTransport(transport: Esp32BleTransport | null): void;
+    scanForBridges(timeoutMs?: number): Promise<Esp32BleDiscoveredDevice[]>;
     updateTrustContext(next: Partial<Esp32BridgeTrustContext>): void;
     getDiagnostics(): Esp32BridgeDiagnosticsSnapshot;
     connectToBridge(deviceId: string, onVerifiedEnvelope?: (result: Esp32BridgeVerificationResult) => void, onRejectedEnvelope?: (result: Esp32BridgeVerificationResult) => void): Promise<void>;

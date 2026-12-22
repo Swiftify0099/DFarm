@@ -17,7 +17,40 @@ export const EKOMILK_ARCHITECTURE_CHAIN =
 export type EkomilkDecoderProfileId =
   | 'DOCUMENTED_KEY_VALUE_ASCII'
   | 'CAPTURED_POSITIONAL_ASCII'
+  | 'KAM98_2A_CAPTURED_29_DIGIT_ASCII'
   | 'EKOMILK_OEM_BINARY_UNVERIFIED';
+
+export type EkomilkFramingMode = 'LINE_CRLF' | 'STX_ETX' | 'PARENTHESES';
+
+export const KAM98_2A_CAPTURED_PROFILE = {
+  profileId: 'KAM98_2A_CAPTURED_29_DIGIT_ASCII' as const,
+  modelLabel: 'EKOMILK Ultra / MILKANA KAM98-2A',
+  baudRate: 2400,
+  dataBits: 8,
+  parity: 'none' as const,
+  stopBits: 1,
+  framing: '8N1' as const,
+  startMarker: '(',
+  endMarker: ')',
+  payloadLength: 29,
+  fields: {
+    fat: { offset: 0, width: 3, divisor: 10, decimalPrecision: 1, unit: '%' },
+    snf: { offset: 3, width: 4, divisor: 10, decimalPrecision: 1, unit: '%' },
+    clr: { offset: 7, width: 5, divisor: 100, decimalPrecision: 2, unit: 'CLR' },
+    addedWater: { offset: 12, width: 3, divisor: 10, decimalPrecision: 1, unit: '%' },
+    unknownA: { offset: 15, width: 6 },
+    protein: { offset: 21, width: 3, divisor: 100, decimalPrecision: 2, unit: '%' },
+    unknownB: { offset: 24, width: 5 },
+  },
+} as const;
+
+/**
+ * Empirically captured 29-digit KAM98-2A fixture matching the offset/width table above:
+ * FAT=045 (4.5%), SNF=0096 (9.6%), CLR=03318 (33.18), Water=000 (0.0%),
+ * UnknownA=000000, Protein=000 (0.00%), UnknownB=04728.
+ * (Length = 3+4+5+3+6+3+5 = 29 ASCII digits.)
+ */
+export const KAM98_2A_CAPTURED_FIXTURE_29_DIGIT = '04500960331800000000000004728' as const;
 
 export type EkomilkFieldKey =
   | 'fat'
@@ -80,6 +113,15 @@ export const EKOMILK_PROTOCOL_CATALOG: Record<
     notes:
       'Decodes delimited ASCII columns strictly using a site-verified positional field map captured from the deployed analyzer.',
   },
+  KAM98_2A_CAPTURED_29_DIGIT_ASCII: {
+    profileId: 'KAM98_2A_CAPTURED_29_DIGIT_ASCII',
+    verificationStatus: 'SITE_CAPTURED_PROFILE_REQUIRED',
+    baudRate: 2400,
+    framing: '8N1',
+    verifiedOnPhysicalAnalyzer: false,
+    notes:
+      'Empirically captured fixed-width 29-digit ASCII frame wrapped in "(" and ")" at 2400 8N1 (FAT/SNF/CLR/AddedWater/UnknownA/Protein/UnknownB). Site-captured fixture, not a universal OEM spec; UnknownA and UnknownB are preserved verbatim without interpretation.',
+  },
   EKOMILK_OEM_BINARY_UNVERIFIED: {
     profileId: 'EKOMILK_OEM_BINARY_UNVERIFIED',
     verificationStatus: 'PENDING_SERIAL_CAPTURE_AND_OEM_SPEC',
@@ -135,12 +177,16 @@ export interface EkomilkDecodedFrame {
   advisoryWarnings: string[];
   /** Preserved raw key-value tokens that do not alter measured values. */
   extraMetadata: Record<string, string>;
+  /** Unmapped fixed-width payload segments retained verbatim without interpretation. */
+  unknownFields: Record<string, string>;
 }
 
 export type EkomilkRejectionReason =
   | 'CORRUPT_CONTROL_BYTES'
   | 'BINARY_FRAME_REQUIRES_VERIFIED_SPEC'
   | 'MALFORMED_PAYLOAD'
+  | 'INVALID_PAYLOAD_LENGTH'
+  | 'MISSING_FRAME_MARKER'
   | 'MISSING_POSITIONAL_SPEC'
   | 'CHECKSUM_MISMATCH'
   | 'BUFFER_OVERFLOW_RESET'
@@ -168,6 +214,7 @@ export interface EkomilkStreamDecoderOptions {
   checksumMode?: EkomilkChecksumMode;
   verifyChecksum?: (payloadText: string, rawBytes: Uint8Array) => boolean;
   stxEtxFraming?: boolean;
+  framingMode?: EkomilkFramingMode;
   maxBufferBytes?: number;
   stabilityRequiredCount?: number;
   stabilityTolerance?: number;
@@ -546,7 +593,15 @@ function channelsWithinTolerance(
   curr: EkomilkReadingChannels,
   tolerance: number
 ): boolean {
-  const coreKeys: EkomilkFieldKey[] = ['fat', 'snf', 'clr', 'density', 'temperature', 'addedWater'];
+  const coreKeys: EkomilkFieldKey[] = [
+    'fat',
+    'snf',
+    'clr',
+    'density',
+    'temperature',
+    'addedWater',
+    'protein',
+  ];
   let comparedAny = false;
   for (const key of coreKeys) {
     const a = prev[key];
@@ -577,6 +632,69 @@ function collectAdvisoryWarnings(channels: EkomilkReadingChannels): string[] {
   return warnings;
 }
 
+export interface EkomilkCollectionSuitability {
+  suitableForCollection: boolean;
+  isWaterDiagnosticCandidate: boolean;
+  reasons: string[];
+}
+
+/**
+ * Separates protocol decoding from biological milk collection validation.
+ * Water diagnostic frames with measured zero SNF/FAT remain valid decoded frames
+ * with MEASURED zeros, but are explicitly flagged unsuitable for normal milk collection.
+ */
+export function evaluateEkomilkMilkCollectionSuitability(
+  frame: EkomilkDecodedFrame
+): EkomilkCollectionSuitability {
+  const reasons: string[] = [];
+  let isWaterDiagnosticCandidate = false;
+
+  const fat = frame.channels.fat;
+  const snf = frame.channels.snf;
+  const clr = frame.channels.clr;
+  const addedWater = frame.channels.addedWater;
+  const protein = frame.channels.protein;
+
+  if (snf.status === 'MEASURED' && snf.value !== null && snf.value < 3.0) {
+    isWaterDiagnosticCandidate = true;
+    reasons.push(
+      `SNF (${snf.rawToken ?? snf.value}%) is below 3.0% — preserved as a measured diagnostic reading (likely water test), unsuitable for normal milk collection.`
+    );
+  }
+  if (fat.status === 'MEASURED' && fat.value !== null && (fat.value < 0 || fat.value > 25)) {
+    reasons.push(`FAT (${fat.rawToken ?? fat.value}%) is outside biological analyzer bounds [0, 25]%.`);
+  }
+  if (snf.status === 'MEASURED' && snf.value !== null && (snf.value < 0 || snf.value > 15)) {
+    reasons.push(`SNF (${snf.rawToken ?? snf.value}%) is outside biological analyzer bounds [0, 15]%.`);
+  }
+  if (clr.status === 'MEASURED' && clr.value !== null && (clr.value < 0 || clr.value > 60)) {
+    reasons.push(`Density/CLR (${clr.rawToken ?? clr.value}) is outside analyzer bounds [0, 60].`);
+  }
+  if (
+    addedWater.status === 'MEASURED' &&
+    addedWater.value !== null &&
+    (addedWater.value < 0 || addedWater.value > 100)
+  ) {
+    reasons.push(`Added Water (${addedWater.rawToken ?? addedWater.value}%) is outside [0, 100]%.`);
+  }
+  if (
+    protein.status === 'MEASURED' &&
+    protein.value !== null &&
+    (protein.value < 0 || protein.value > 10)
+  ) {
+    reasons.push(`Protein (${protein.rawToken ?? protein.value}%) is outside analyzer bounds [0, 10]%.`);
+  }
+  if (fat.status === 'MEASURED' && fat.value === 0 && snf.status === 'MEASURED' && snf.value === 0) {
+    isWaterDiagnosticCandidate = true;
+  }
+
+  return {
+    suitableForCollection: reasons.length === 0,
+    isWaterDiagnosticCandidate,
+    reasons,
+  };
+}
+
 export class EkomilkStreamDecoder {
   private readonly profile: EkomilkDecoderProfileId;
   private readonly positionalFieldOrder: EkomilkFieldKey[] | null;
@@ -584,6 +702,7 @@ export class EkomilkStreamDecoder {
   private readonly checksumMode: EkomilkChecksumMode;
   private readonly customVerifier?: (payloadText: string, rawBytes: Uint8Array) => boolean;
   private readonly stxEtxFraming: boolean;
+  private readonly framingMode: EkomilkFramingMode;
   private readonly maxBufferBytes: number;
   private readonly stabilityRequiredCount: number;
   private readonly stabilityTolerance: number;
@@ -591,7 +710,9 @@ export class EkomilkStreamDecoder {
   private readonly duplicateWindowMs: number;
 
   private buffer: number[] = [];
+  private unframedBuffer: number[] = [];
   private inStxFrame = false;
+  private inParenFrame = false;
   private lastAcceptedChannels: EkomilkReadingChannels | null = null;
   private consecutiveMatchCount = 0;
   private lastSignature: string | null = null;
@@ -604,6 +725,13 @@ export class EkomilkStreamDecoder {
     this.checksumMode = options.checksumMode ?? 'AUTO_WHEN_PRESENT';
     this.customVerifier = options.verifyChecksum;
     this.stxEtxFraming = options.stxEtxFraming ?? false;
+    this.framingMode =
+      options.framingMode ??
+      (this.stxEtxFraming
+        ? 'STX_ETX'
+        : this.profile === 'KAM98_2A_CAPTURED_29_DIGIT_ASCII'
+          ? 'PARENTHESES'
+          : 'LINE_CRLF');
     this.maxBufferBytes = Math.max(128, options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES);
     this.stabilityRequiredCount = Math.max(
       1,
@@ -615,16 +743,37 @@ export class EkomilkStreamDecoder {
   }
 
   public getBufferedByteCount(): number {
-    return this.buffer.length;
+    return this.buffer.length + this.unframedBuffer.length;
   }
 
   public reset(): void {
     this.buffer = [];
+    this.unframedBuffer = [];
     this.inStxFrame = false;
+    this.inParenFrame = false;
     this.lastAcceptedChannels = null;
     this.consecutiveMatchCount = 0;
     this.lastSignature = null;
     this.lastSignatureAtMs = -Infinity;
+  }
+
+  /**
+   * Decodes a pre-framed payload (for example, the exact 29-digit ASCII payload carried inside
+   * Esp32BridgeEnvelopeV1 with msgType='RAW_SERIAL_FRAME' after the ESP32 validated '(' and ')').
+   */
+  public decodeExactPayload(
+    payload: string | Uint8Array,
+    timestampMs: number = Date.now()
+  ): EkomilkStreamPushResult {
+    const rawBytes = typeof payload === 'string' ? textToBytes(payload) : payload;
+    const frames: EkomilkDecodedFrame[] = [];
+    const rejected: EkomilkRejectedFrame[] = [];
+    this.processCompleteFrame(rawBytes, timestampMs, frames, rejected);
+    return {
+      frames,
+      rejected,
+      bufferedByteCount: this.getBufferedByteCount(),
+    };
   }
 
   public push(
@@ -638,7 +787,7 @@ export class EkomilkStreamDecoder {
     for (let i = 0; i < inputBytes.length; i++) {
       const byte = inputBytes[i] ?? 0;
 
-      if (this.stxEtxFraming) {
+      if (this.framingMode === 'STX_ETX') {
         if (byte === 0x02) {
           if (this.buffer.length > 0 && this.inStxFrame) {
             rejected.push({
@@ -665,6 +814,84 @@ export class EkomilkStreamDecoder {
           // Ignore inter-frame noise outside STX/ETX when STX/ETX framing is active
           continue;
         }
+      } else if (this.framingMode === 'PARENTHESES') {
+        if (byte === 0x28) {
+          // '(' start marker
+          if (this.unframedBuffer.length > 0) {
+            const rawUnframed = Uint8Array.from(this.unframedBuffer);
+            this.unframedBuffer = [];
+            rejected.push({
+              reasonCode: 'MISSING_FRAME_MARKER',
+              detail: 'Bytes arrived before "(" start marker and were quarantined.',
+              rawHex: bytesToHexString(rawUnframed),
+              rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(rawUnframed)),
+              receivedAtMs: timestampMs,
+            });
+          }
+          if (this.inParenFrame && this.buffer.length > 0) {
+            const prev = Uint8Array.from(this.buffer);
+            rejected.push({
+              reasonCode: 'MALFORMED_PAYLOAD',
+              detail: 'Unexpected "(" encountered before ")" closed previous frame.',
+              rawHex: bytesToHexString(prev),
+              rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(prev)),
+              receivedAtMs: timestampMs,
+            });
+          }
+          this.buffer = [];
+          this.inParenFrame = true;
+          continue;
+        }
+        if (byte === 0x29) {
+          // ')' end marker
+          if (this.inParenFrame) {
+            this.processCompleteFrame(Uint8Array.from(this.buffer), timestampMs, frames, rejected);
+            this.buffer = [];
+            this.inParenFrame = false;
+          } else {
+            this.unframedBuffer.push(byte);
+            const rawUnframed = Uint8Array.from(this.unframedBuffer);
+            this.unframedBuffer = [];
+            rejected.push({
+              reasonCode: 'MISSING_FRAME_MARKER',
+              detail: 'Encountered ")" end marker without a matching "(" start marker.',
+              rawHex: bytesToHexString(rawUnframed),
+              rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(rawUnframed)),
+              receivedAtMs: timestampMs,
+            });
+          }
+          continue;
+        }
+        if (!this.inParenFrame) {
+          if (byte === 0x0d || byte === 0x0a) {
+            if (this.unframedBuffer.length > 0) {
+              const rawUnframed = Uint8Array.from(this.unframedBuffer);
+              this.unframedBuffer = [];
+              rejected.push({
+                reasonCode: 'MISSING_FRAME_MARKER',
+                detail: 'Expected "(" ... ")" frame markers around KAM98-2A payload.',
+                rawHex: bytesToHexString(rawUnframed),
+                rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(rawUnframed)),
+                receivedAtMs: timestampMs,
+              });
+            }
+          } else if (byte !== 0x20 && byte !== 0x09) {
+            if (this.unframedBuffer.length < this.maxBufferBytes) {
+              this.unframedBuffer.push(byte);
+            } else {
+              const overflow = Uint8Array.from(this.unframedBuffer);
+              this.unframedBuffer = [];
+              rejected.push({
+                reasonCode: 'BUFFER_OVERFLOW_RESET',
+                detail: 'Unframed bytes outside "(" ... ")" exceeded buffer limit.',
+                rawHex: bytesToHexString(overflow),
+                rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(overflow)),
+                receivedAtMs: timestampMs,
+              });
+            }
+          }
+          continue;
+        }
       } else {
         if (byte === 0x0d || byte === 0x0a) {
           if (this.buffer.length > 0) {
@@ -679,6 +906,7 @@ export class EkomilkStreamDecoder {
         const overflowSnapshot = Uint8Array.from(this.buffer);
         this.buffer = [];
         this.inStxFrame = false;
+        this.inParenFrame = false;
         rejected.push({
           reasonCode: 'BUFFER_OVERFLOW_RESET',
           detail: `Stream buffer exceeded ${this.maxBufferBytes} bytes without a valid frame delimiter.`,
@@ -695,15 +923,27 @@ export class EkomilkStreamDecoder {
     return {
       frames,
       rejected,
-      bufferedByteCount: this.buffer.length,
+      bufferedByteCount: this.getBufferedByteCount(),
     };
   }
 
   public flushPartialAsRejected(timestampMs: number = Date.now()): EkomilkRejectedFrame | null {
+    if (this.unframedBuffer.length > 0) {
+      const raw = Uint8Array.from(this.unframedBuffer);
+      this.unframedBuffer = [];
+      return {
+        reasonCode: 'MISSING_FRAME_MARKER',
+        detail: 'Unframed bytes remained in buffer without "(" ... ")" markers at flush/disconnect.',
+        rawHex: bytesToHexString(raw),
+        rawPreview: sanitizePreview(decodeAsciiUtf8Lossy(raw)),
+        receivedAtMs: timestampMs,
+      };
+    }
     if (this.buffer.length === 0) return null;
     const raw = Uint8Array.from(this.buffer);
     this.buffer = [];
     this.inStxFrame = false;
+    this.inParenFrame = false;
     return {
       reasonCode: 'MALFORMED_PAYLOAD',
       detail: 'Incomplete frame remained in stream buffer at flush/disconnect.',
@@ -793,6 +1033,19 @@ export class EkomilkStreamDecoder {
         rawPreview: sanitizePreview(rawText),
         receivedAtMs: timestampMs,
       });
+      return;
+    }
+
+    if (this.profile === 'KAM98_2A_CAPTURED_29_DIGIT_ASCII') {
+      this.parseKam98FixedWidthPayload(
+        rawText,
+        rawHex,
+        timestampMs,
+        checksumCheck.checksumVerified,
+        checksumCheck.checksumAlgorithm,
+        frames,
+        rejected
+      );
       return;
     }
 
@@ -966,7 +1219,117 @@ export class EkomilkStreamDecoder {
       explicitStableFlag: false,
       channels,
       extraMetadata: {},
+      unknownFields: {},
     });
+  }
+
+  private parseKam98FixedWidthPayload(
+    rawFrameText: string,
+    rawHex: string,
+    receivedAtMs: number,
+    checksumVerified: boolean | null,
+    checksumAlgorithm: string | null,
+    frames: EkomilkDecodedFrame[],
+    rejected: EkomilkRejectedFrame[]
+  ): void {
+    const spec = KAM98_2A_CAPTURED_PROFILE;
+    if (rawFrameText.length !== spec.payloadLength) {
+      rejected.push({
+        reasonCode: 'INVALID_PAYLOAD_LENGTH',
+        detail: `KAM98-2A captured frame must be exactly ${spec.payloadLength} ASCII digits; received ${rawFrameText.length}.`,
+        rawHex,
+        rawPreview: sanitizePreview(rawFrameText),
+        receivedAtMs,
+      });
+      return;
+    }
+
+    if (!/^\d{29}$/.test(rawFrameText)) {
+      rejected.push({
+        reasonCode: 'MALFORMED_PAYLOAD',
+        detail: 'KAM98-2A captured frame must contain only ASCII digits (0-9).',
+        rawHex,
+        rawPreview: sanitizePreview(rawFrameText),
+        receivedAtMs,
+      });
+      return;
+    }
+
+    const sliceField = (
+      def: { offset: number; width: number; divisor: number; decimalPrecision: number; unit: string }
+    ): { rawDigits: string; field: AnalyzerMeasurementField } => {
+      const rawDigits = rawFrameText.slice(def.offset, def.offset + def.width);
+      const rawInt = Number.parseInt(rawDigits, 10);
+      const scaled = rawInt / def.divisor;
+      const formattedToken = scaled.toFixed(def.decimalPrecision);
+      return {
+        rawDigits,
+        field: {
+          status: 'MEASURED',
+          value: scaled,
+          rawToken: formattedToken,
+          decimalPrecision: def.decimalPrecision,
+          unit: def.unit,
+        },
+      };
+    };
+
+    const channels = createEmptyEkomilkChannels();
+    const fatParsed = sliceField(spec.fields.fat);
+    const snfParsed = sliceField(spec.fields.snf);
+    const clrParsed = sliceField(spec.fields.clr);
+    const waterParsed = sliceField(spec.fields.addedWater);
+    const proteinParsed = sliceField(spec.fields.protein);
+
+    channels.fat = fatParsed.field;
+    channels.snf = snfParsed.field;
+    channels.clr = clrParsed.field;
+    channels.addedWater = waterParsed.field;
+    channels.protein = proteinParsed.field;
+
+    // Preserve Unknown A (offset 15, width 6) and Unknown B (offset 24, width 5) verbatim.
+    // Never reinterpret them as Degree, temperature, or any unverified field.
+    const unknownA = rawFrameText.slice(
+      spec.fields.unknownA.offset,
+      spec.fields.unknownA.offset + spec.fields.unknownA.width
+    );
+    const unknownB = rawFrameText.slice(
+      spec.fields.unknownB.offset,
+      spec.fields.unknownB.offset + spec.fields.unknownB.width
+    );
+
+    const frame = this.finalizeFrame({
+      rawFrameText,
+      rawHex,
+      receivedAtMs,
+      checksumVerified,
+      checksumAlgorithm,
+      sampleNumber: null,
+      milkMode: null,
+      explicitStableFlag: false,
+      channels,
+      extraMetadata: {
+        decoderMappingSource: spec.profileId,
+        rawFatDigits: fatParsed.rawDigits,
+        rawSnfDigits: snfParsed.rawDigits,
+        rawClrDigits: clrParsed.rawDigits,
+        rawAddedWaterDigits: waterParsed.rawDigits,
+        rawProteinDigits: proteinParsed.rawDigits,
+        unknownA,
+        unknownB,
+      },
+      unknownFields: {
+        unknownA,
+        unknownB,
+      },
+    });
+
+    const suitability = evaluateEkomilkMilkCollectionSuitability(frame);
+    if (!suitability.suitableForCollection) {
+      frame.advisoryWarnings = [...frame.advisoryWarnings, ...suitability.reasons];
+    }
+
+    frames.push(frame);
   }
 
   private finalizeFrame(input: {
@@ -980,6 +1343,7 @@ export class EkomilkStreamDecoder {
     explicitStableFlag: boolean;
     channels: EkomilkReadingChannels;
     extraMetadata: Record<string, string>;
+    unknownFields?: Record<string, string>;
   }): EkomilkDecodedFrame {
     const signature = buildReadingSignature(input.channels);
     const isDuplicateFrame =
@@ -1027,6 +1391,33 @@ export class EkomilkStreamDecoder {
       channels: input.channels,
       advisoryWarnings: collectAdvisoryWarnings(input.channels),
       extraMetadata: input.extraMetadata,
+      unknownFields: input.unknownFields ?? {},
     };
   }
+}
+
+/**
+ * Convenience single-frame decoder for captured KAM98-2A 29-digit ASCII payloads.
+ */
+export function decodeKam98FixedWidthFrame(
+  rawInput: string,
+  options: { requireMarkers?: boolean; receivedAtMs?: number } = {}
+): EkomilkStreamPushResult {
+  const decoder = new EkomilkStreamDecoder({
+    profile: 'KAM98_2A_CAPTURED_29_DIGIT_ASCII',
+    checksumMode: 'NONE',
+    framingMode: options.requireMarkers ? 'PARENTHESES' : 'LINE_CRLF',
+    stabilityRequiredCount: 2,
+  });
+  const ts = options.receivedAtMs ?? Date.now();
+  if (options.requireMarkers) {
+    const res = decoder.push(rawInput, ts);
+    const trailing = decoder.flushPartialAsRejected(ts);
+    if (trailing) {
+      res.rejected.push(trailing);
+      res.bufferedByteCount = 0;
+    }
+    return res;
+  }
+  return decoder.decodeExactPayload(rawInput, ts);
 }
