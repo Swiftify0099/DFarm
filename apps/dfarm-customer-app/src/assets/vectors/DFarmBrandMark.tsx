@@ -1,55 +1,41 @@
 import React from 'react';
+import { Image, ImageStyle, StyleProp } from 'react-native';
 import Svg, { Path, Circle, Defs, LinearGradient, Stop, SvgProps } from 'react-native-svg';
 import { DFARM_COLORS } from '../../design-system/theme';
+
+const DDFARM_LOGO_HEADER_ASSET = require('../../../assets/branding/ddfarm-logo-header.png');
 
 export interface VectorIconProps extends SvgProps {
   size?: number;
   color?: string;
 }
 
+export interface DDFarmEmblemIconProps {
+  size?: number;
+  style?: StyleProp<ImageStyle>;
+  accessibilityLabel?: string;
+  testID?: string;
+}
+
 /**
- * DDFarm circular/droplet emblem matching the Owner Command Center reference header:
- * Forest green pasture drop with warm brass crest and crisp white dairy cow silhouette.
+ * DDFarm standalone brand emblem matching the target header reference:
+ * Leaf-green-bordered ivory squircle with Holstein cow, green agricultural hills,
+ * and dark forest-green dairy barn silhouette.
  */
-export const DDFarmEmblemIcon: React.FC<VectorIconProps> = ({
-  size = 42,
-  ...props
+export const DDFarmEmblemIcon: React.FC<DDFarmEmblemIconProps> = ({
+  size = 48,
+  style,
+  accessibilityLabel = 'DDFarm logo',
+  testID,
 }) => {
-  const height = Math.round(size * 1.12);
   return (
-    <Svg width={size} height={height} viewBox="0 0 48 54" fill="none" {...props}>
-      <Defs>
-        <LinearGradient id="ddfarmCrestGrad" x1="24" y1="2" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor="#E6C265" />
-          <Stop offset="100%" stopColor="#C6A66A" />
-        </LinearGradient>
-        <LinearGradient id="ddfarmBodyGrad" x1="24" y1="14" x2="24" y2="52" gradientUnits="userSpaceOnUse">
-          <Stop offset="0%" stopColor={DFARM_COLORS.evergreen} />
-          <Stop offset="100%" stopColor={DFARM_COLORS.forest} />
-        </LinearGradient>
-      </Defs>
-      {/* Golden drop crest */}
-      <Path
-        d="M24 2 C24 2 9 18 9 31 C9 41.5 15.7 50 24 50 C32.3 50 39 41.5 39 31 C39 18 24 2 24 2 Z"
-        fill="url(#ddfarmCrestGrad)"
-      />
-      {/* Forest green lower drop */}
-      <Path
-        d="M6.5 30.5 C6.5 21 15 17 24 17 C33 17 41.5 21 41.5 30.5 C41.5 41.5 33.8 51 24 51 C14.2 51 6.5 41.5 6.5 30.5 Z"
-        fill="url(#ddfarmBodyGrad)"
-        stroke="#FFFFFF"
-        strokeWidth="1.5"
-      />
-      {/* Stylized white cow head + body silhouette */}
-      <Path
-        d="M15 35 C15 30 18.5 27 24 27 C29.5 27 33 30 33 35 L31.5 42.5 H28.5 L28 38.5 H20 L19.5 42.5 H16.5 Z"
-        fill="#FFFFFF"
-      />
-      <Path d="M18 27 C16 24.5 14.5 25.5 15.5 28 Z" fill="#FFFFFF" />
-      <Path d="M30 27 C32 24.5 33.5 25.5 32.5 28 Z" fill="#FFFFFF" />
-      <Circle cx="21.5" cy="32" r="1.1" fill={DFARM_COLORS.forest} />
-      <Circle cx="26.5" cy="32" r="1.1" fill={DFARM_COLORS.forest} />
-    </Svg>
+    <Image
+      testID={testID}
+      source={DDFARM_LOGO_HEADER_ASSET}
+      resizeMode="contain"
+      accessibilityLabel={accessibilityLabel}
+      style={[{ width: size, height: size }, style]}
+    />
   );
 };
 

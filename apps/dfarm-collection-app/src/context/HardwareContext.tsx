@@ -407,6 +407,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const bootstrappedScopeRef = useRef<string | null>(null)
   const currentScopeKeyRef = useRef<string | null>(null)
   const pendingAuthResumeRef = useRef<boolean>(false)
+  const lastAutoAppliedEsp32KeyRef = useRef<string | null>(null)
   const serverClockOffsetMsRef = useRef<number>(0)
   const lastObservedScheduleWindowRef = useRef<string | null>(null)
   const lastSessionRefreshAtRef = useRef<number>(0)
@@ -1360,6 +1361,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setRfidState(defaultRfidState)
     setRfidErrorReason(null)
     setRfidErrorMessage(null)
+    lastAutoAppliedEsp32KeyRef.current = null
     esp32BleGatewayDriver.clearLatestFrame?.()
     esp32BleGatewayDriver.updateTrustContext?.({
       activeOrganizationId: null,
@@ -1579,6 +1581,65 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               return { ...prev, analyzerConnected: connected }
             })
             refreshDevices()
+
+            // Automatically populate verified, fresh, biologically suitable live readings
+            // without requiring a manual "Use Analyzer Reading" click.
+            const liveFrame = snap.latestFrame
+            if (
+              snap.status === 'CONNECTED' &&
+              snap.trustStatus === 'VERIFIED_REGISTERED' &&
+              liveFrame &&
+              Date.now() - liveFrame.receivedAtMs <= 60_000
+            ) {
+              const suitability = evaluateEkomilkMilkCollectionSuitability(liveFrame)
+              const frameKey = `${snap.bridgeDeviceId || 'ESP32_BLE'}:${liveFrame.receivedAtMs}:${liveFrame.readingSignature}`
+              if (suitability.suitableForCollection && lastAutoAppliedEsp32KeyRef.current !== frameKey) {
+                lastAutoAppliedEsp32KeyRef.current = frameKey
+                const mc = measurementConfigRef.current
+                const updates: Partial<MilkMeasurements> = { analyzerConnected: true }
+                const provUpdates: Partial<MeasurementProvenanceDTO> = {
+                  rawAnalyzerFrame: liveFrame.rawFrameText,
+                  analyzerDeviceId: snap.bridgeDeviceId || 'ESP32_BLE',
+                  manualOverride: false,
+                  overrideReason: null,
+                }
+                if (liveFrame.channels.fat.status === 'MEASURED' && liveFrame.channels.fat.value !== null) {
+                  updates.fat = liveFrame.channels.fat.value
+                  provUpdates.fatSource = 'MACHINE'
+                }
+                if (
+                  mc.snfEnabled &&
+                  liveFrame.channels.snf.status === 'MEASURED' &&
+                  liveFrame.channels.snf.value !== null
+                ) {
+                  updates.snf = liveFrame.channels.snf.value
+                  provUpdates.snfSource = 'MACHINE'
+                }
+                if (
+                  mc.degreeEnabled &&
+                  liveFrame.channels.clr.status === 'MEASURED' &&
+                  liveFrame.channels.clr.value !== null
+                ) {
+                  updates.clrDensity = liveFrame.channels.clr.value
+                  provUpdates.clrSource = 'MACHINE'
+                }
+                setMeasurements((prev) => {
+                  const merged = { ...prev, ...updates }
+                  const { valid, errors } = validateMeasurementFields(merged, mc)
+                  merged.readingsValid = valid
+                  merged.validationErrors = errors
+                  if (updates.fat !== undefined || updates.snf !== undefined) {
+                    collectionStateMachine.handleAnalyzerReading(
+                      updates.fat ?? merged.fat,
+                      updates.snf ?? merged.snf,
+                      updates.clrDensity ?? merged.clrDensity
+                    )
+                  }
+                  return merged
+                })
+                setMeasurementProvenance((prev) => ({ ...prev, ...provUpdates }))
+              }
+            }
           })
         : () => {}
 
@@ -1941,6 +2002,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     resetFaceState()
     resetRfidState()
     milkAnalyzerDriver.clearLastReading()
+    lastAutoAppliedEsp32KeyRef.current = null
     esp32BleGatewayDriver.clearLatestFrame?.()
     voiceAnnouncer.resetAnnouncer()
     collectionStateMachine.cancelCollection('Cycle reset')
@@ -1966,6 +2028,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: 'FACE_YUNET_SFACE' | 'RFID_TAG' | 'MANUAL_SEARCH' = 'FACE_YUNET_SFACE'
     ) => {
       setActiveDairyDebitCard(null)
+      lastAutoAppliedEsp32KeyRef.current = null
       esp32BleGatewayDriver.clearLatestFrame?.()
       const res = collectionStateMachine.matchCustomer(customer, method)
       if (res.success) {
@@ -2212,6 +2275,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }
 
   const disconnectEsp32Analyzer = async (): Promise<void> => {
+    lastAutoAppliedEsp32KeyRef.current = null
     await esp32BleGatewayDriver.disconnect()
     const serialConnected = milkAnalyzerDriver.isConnected()
     setMeasurements((prev) => ({ ...prev, analyzerConnected: serialConnected }))
