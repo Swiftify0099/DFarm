@@ -8,7 +8,7 @@ import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
 import { offlineSessionAuthService } from '../../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
-import { MilkCategory, derivePricingAxesMode, validateMeasurementInputsAgainstConfig, } from '@dfarm/shared-types';
+import { MilkCategory, validateMeasurementInputsAgainstConfig, } from '@dfarm/shared-types';
 export class BulkCollectionSyncUseCase {
     customerRepo;
     sessionRepo;
@@ -629,15 +629,11 @@ export class BulkCollectionSyncUseCase {
                     }
                 }
                 // 4. Resolve Live Server Rate (if captured offline without rate) or Validate Historical Rate Version
-                const expectedAxesMode = derivePricingAxesMode(measurementConfig);
                 const itemSnapshot = item.appliedRateSnapshot ?? null;
-                const pricingDegree = measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
-                    ? rawDegree
-                    : null;
                 let rateValidation;
                 if (hasOfflineRateMissing) {
                     try {
-                        const liveCalc = await RateService.calculateRate(customer.centerId || session.centerId, orgId, milkCategory === 'BUFFALO' ? MilkCategory.BUFFALO : MilkCategory.COW, rawFat, rawSnf, rawWeight, undefined, businessDate, item.measurementUnit, pricingDegree);
+                        const liveCalc = await RateService.calculateRate(customer.centerId || session.centerId, orgId, milkCategory === 'BUFFALO' ? MilkCategory.BUFFALO : MilkCategory.COW, rawFat, rawSnf, rawWeight, undefined, businessDate, item.measurementUnit, rawDegree);
                         rateValidation = {
                             isValid: true,
                             rateChartVersionId: liveCalc.rateVersionId || '',
@@ -669,8 +665,9 @@ export class BulkCollectionSyncUseCase {
                         milkCategory,
                         fat: rawFat,
                         snf: rawSnf,
-                        degree: pricingDegree,
-                        axesMode: expectedAxesMode,
+                        degree: rawDegree,
+                        axesMode: itemSnapshot?.axesMode || undefined,
+                        measurementConfig,
                         weightLiters: rawWeight,
                         ratePerLiter: rawRate,
                         totalAmount: rawTotal,

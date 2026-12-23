@@ -20,6 +20,7 @@ import {
   formatDateInTimeZone,
   roundHalfUp,
   derivePricingAxesMode,
+  validateChartAxesAgainstMeasurementConfig,
   type PricingAxesMode,
 } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
@@ -631,17 +632,25 @@ router.post(
         typeof centerId === 'string' && centerId.trim() ? centerId.trim() : null
       );
 
-      const extracted = await visionOcrService.extractRateMatrix({
-        fileBase64: String(fileBase64),
-        mimeType: String(mimeType),
-        fileName: typeof fileName === 'string' ? fileName : undefined,
-        milkCategoryHint: milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW',
-        targetAxesMode:
-          targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
-            ? targetAxesMode
-            : derivePricingAxesMode(measurementConfig),
-        measurementConfig,
-      });
+      const routeTimeoutOverride =
+        Boolean(process.env['RENDER']) && !process.env['VISION_OCR_TIMEOUT_MS']
+          ? { timeoutMs: 85000 }
+          : undefined;
+
+      const extracted = await visionOcrService.extractRateMatrix(
+        {
+          fileBase64: String(fileBase64),
+          mimeType: String(mimeType),
+          fileName: typeof fileName === 'string' ? fileName : undefined,
+          milkCategoryHint: milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW',
+          targetAxesMode:
+            targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
+              ? targetAxesMode
+              : derivePricingAxesMode(measurementConfig),
+          measurementConfig,
+        },
+        routeTimeoutOverride
+      );
 
       res.json({
         success: true,
@@ -1722,7 +1731,71 @@ router.post(
         if (desiredPricingType) {
           await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
         }
-        const desiredAxesMode = versionRow.axes_mode || formula?.axesMode || null;
+        const desiredAxesMode: PricingAxesMode = (versionRow.axes_mode || formula?.axesMode || 'FAT_SNF') as PricingAxesMode;
+        const activeMc = await dairyMeasurementConfigService.getActiveConfig(
+          organizationId,
+          versionRow.center_id || null
+        );
+        const axesCompat = validateChartAxesAgainstMeasurementConfig(desiredAxesMode, activeMc);
+        if (!axesCompat.isCompatible) {
+          return {
+            axesIncompatible: true as const,
+            axesError: `Cannot publish ${versionRow.milk_category} rate chart with '${desiredAxesMode}' axes: ${axesCompat.reason}`,
+          };
+        }
+
+        const isFormulaType =
+          desiredPricingType === 'FORMULA' ||
+          desiredPricingType === 'TWO_AXIS_FORMULA' ||
+          desiredPricingType === 'TOTAL_SOLIDS_FORMULA';
+        if (isFormulaType && formula) {
+          const fFactor = Number(formula.fatFactor);
+          const sFactor = desiredAxesMode === 'FAT_ONLY' ? 0 : Number(formula.snfFactor ?? 0);
+          if (!Number.isFinite(fFactor) || fFactor <= 0 || !Number.isFinite(sFactor) || sFactor < 0) {
+            return {
+              invalidFormula: true as const,
+              formulaError: 'Cannot publish formula chart: fatFactor must be > 0 and snfFactor must be >= 0.',
+            };
+          }
+          if (desiredAxesMode === 'FAT_SNF_DEGREE') {
+            const bDeg = Number(formula.baseDegree);
+            const dFactor = Number(formula.degreeFactor);
+            if (!Number.isFinite(bDeg) || bDeg < 10 || bDeg > 50 || !Number.isFinite(dFactor) || dFactor <= 0) {
+              return {
+                invalidFormula: true as const,
+                formulaError: 'Cannot publish FAT_SNF_DEGREE formula chart: baseDegree (10-50 CLR) and degreeFactor (> 0) are required.',
+              };
+            }
+          }
+        } else if (desiredPricingType === 'GRID' || !isFormulaType) {
+          const dupCheck = await tx.query(
+            schemaCaps.hasCellDegreePercentage
+              ? `SELECT fat_percentage, snf_percentage, degree_percentage, COUNT(*)::int AS cnt
+                 FROM rate_chart_cells
+                 WHERE rate_chart_version_id = $1
+                 GROUP BY fat_percentage, snf_percentage, degree_percentage
+                 HAVING COUNT(*) > 1
+                 LIMIT 1;`
+              : `SELECT fat_percentage, snf_percentage, NULL::numeric AS degree_percentage, COUNT(*)::int AS cnt
+                 FROM rate_chart_cells
+                 WHERE rate_chart_version_id = $1
+                 GROUP BY fat_percentage, snf_percentage
+                 HAVING COUNT(*) > 1
+                 LIMIT 1;`,
+            [versionRow.id]
+          ).catch(() => ({ rows: [] as any[] }));
+          if (dupCheck.rows.length > 0) {
+            const d = dupCheck.rows[0];
+            return {
+              duplicateCells: true as const,
+              duplicateError: `Cannot publish rate chart: duplicate cell coordinate found at Fat=${d.fat_percentage}%, SNF=${d.snf_percentage ?? 'N/A'}%, Degree=${d.degree_percentage ?? 'N/A'}.`,
+            };
+          }
+        }
+
+        if (desiredPricingType) {
+          await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
+        }
         if (desiredAxesMode && schemaCaps.hasChartAxesMode) {
           await tx.query(`UPDATE rate_charts SET axes_mode = $2 WHERE id = $1;`, [targetChartId, desiredAxesMode]);
         }
@@ -1874,6 +1947,9 @@ router.post(
           forbidden: false as const,
           noVersion: false as const,
           approvalRequired: false as const,
+          axesIncompatible: false as const,
+          invalidFormula: false as const,
+          duplicateCells: false as const,
           chartId: targetChartId,
           versionId: versionRow.id,
           versionNumber: versionRow.version_number,
@@ -1899,6 +1975,30 @@ router.post(
           success: false,
           code: 'APPROVAL_REQUIRED_BEFORE_PUBLISH',
           error: `Rate chart version must be submitted and approved by a checker before publishing (current status: ${activation.currentStatus}).`,
+        });
+        return;
+      }
+      if (activation.axesIncompatible) {
+        res.status(400).json({
+          success: false,
+          code: 'RATE_AXES_CONFIG_MISMATCH',
+          error: activation.axesError,
+        });
+        return;
+      }
+      if (activation.invalidFormula) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_FORMULA_PARAMETERS',
+          error: activation.formulaError,
+        });
+        return;
+      }
+      if (activation.duplicateCells) {
+        res.status(400).json({
+          success: false,
+          code: 'DUPLICATE_RATE_CELL',
+          error: activation.duplicateError,
         });
         return;
       }
@@ -2220,6 +2320,8 @@ router.post(
           businessDate: evalDate,
         });
 
+        const versionCompat = validateChartAxesAgainstMeasurementConfig(resolvedAxesMode, measurementConfig);
+
         res.json({
           success: true,
           data: {
@@ -2228,7 +2330,8 @@ router.post(
             rateChartVersion: previewChart.version,
             axesMode: calculation.snapshot.axesMode,
             expectedAxesMode,
-            configMismatch: resolvedAxesMode !== expectedAxesMode,
+            configMismatch: !versionCompat.isCompatible,
+            compatibilityReason: versionCompat.reason ?? null,
             fatPercentage: effFat,
             snfPercentage: resolvedAxesMode === 'FAT_ONLY' ? null : effSnf,
             degreeValue: resolvedAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null,
@@ -2250,23 +2353,28 @@ router.post(
         evalDate
       );
 
-      if (activeChart.axesMode && activeChart.axesMode !== expectedAxesMode) {
+      const chartAxesMode = activeChart.axesMode || expectedAxesMode;
+      const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, measurementConfig);
+      if (!compat.isCompatible) {
         res.status(400).json({
           success: false,
           code: 'RATE_AXES_CONFIG_MISMATCH',
-          error: `Active ${milkCategory} rate chart uses '${activeChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`,
+          error: `Active ${milkCategory} rate chart uses '${chartAxesMode}' axes, which is incompatible with dairy measurement configuration: ${compat.reason}`,
         });
         return;
       }
+
+      const previewSnf = chartAxesMode === 'FAT_ONLY' ? null : effSnf;
+      const previewDegree = chartAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null;
 
       const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
         rateChart: activeChart,
         milkCategory,
         weightLiters: effVol,
         fatPercentage: effFat,
-        snfPercentage: effSnf,
-        degreeValue: effDegree,
-        axesModeOverride: expectedAxesMode,
+        snfPercentage: previewSnf,
+        degreeValue: previewDegree,
+        axesModeOverride: chartAxesMode,
         businessDate: evalDate,
       });
 
@@ -2278,8 +2386,8 @@ router.post(
           rateChartVersion: activeChart.version,
           axesMode: calculation.snapshot.axesMode,
           fatPercentage: effFat,
-          snfPercentage: effSnf,
-          degreeValue: effDegree,
+          snfPercentage: previewSnf,
+          degreeValue: previewDegree,
           weightLiters: effVol,
           ratePerLiter: calculation.ratePerLiter,
           totalAmount: calculation.totalAmount,

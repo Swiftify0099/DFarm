@@ -1306,6 +1306,29 @@ export const api = {
           modelId: string
           milkCategory: 'COW' | 'BUFFALO'
           axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          detectedMilkCategory?: 'COW' | 'BUFFALO' | null
+          detectedAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          targetMilkCategory?: 'COW' | 'BUFFALO'
+          targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          categoryMismatch?: boolean
+          axesMismatch?: boolean
+          sourceDocumentTitle?: string | null
+          printedEffectiveDate?: string | null
+          matrixCompleteness?: {
+            axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+            actualCellCount: number
+            expectedCellCount: number
+            fatValues: number[]
+            snfValues: number[]
+            degreeValues: number[]
+            inferredFatStep: number | null
+            inferredSnfStep: number | null
+            inferredDegreeStep: number | null
+            duplicateCount: number
+            missingCount: number
+            missingCoordinatesSample: string[]
+            isComplete: boolean
+          }
           warnings: string[]
           cells: Array<{
             id: string

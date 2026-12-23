@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import type { CustomerIdentity, DairyMilkSaleQueueItem, MilkCategory, CollectionTransaction } from '@/types'
-import { DEFAULT_DAIRY_TIMEZONE, derivePricingAxesMode, formatDateInTimeZone } from '@dfarm/shared-types'
+import { DEFAULT_DAIRY_TIMEZONE, derivePricingAxesMode, formatDateInTimeZone, validateChartAxesAgainstMeasurementConfig } from '@dfarm/shared-types'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
 import { ratesApi, salesApi } from '@/api/client'
@@ -89,6 +89,10 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const activeSalesRate = dairySalesRates?.[measurements.milkCategory] || null
 
   const effectiveAxesMode = derivePricingAxesMode(measurementConfig)
+  const activeChartAxesMode = activeRateChart?.axesMode || effectiveAxesMode
+  const activeChartCompat = activeRateChart?.axesMode
+    ? validateChartAxesAgainstMeasurementConfig(activeRateChart.axesMode, measurementConfig)
+    : { isCompatible: true }
   const effectiveSnfInput =
     measurementConfig.snfEnabled && measurements.snf > 0 ? measurements.snf : null
   const effectiveDegreeInput =
@@ -96,7 +100,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       ? measurements.clrDensity
       : null
   const pricingDegreeInput =
-    measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
+    activeChartAxesMode === 'FAT_SNF_DEGREE'
       ? effectiveDegreeInput
       : null
 
@@ -203,19 +207,19 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       measurementConfig.snfMax ?? (measurements.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
     const isSnfMandatory = Boolean(
       measurementConfig.snfEnabled &&
-        (measurementConfig.snfRequired || measurementConfig.snfUsedForRate)
+        (measurementConfig.snfRequired || activeChartAxesMode === 'FAT_SNF' || activeChartAxesMode === 'FAT_SNF_DEGREE')
     )
     const isDegreeMandatory = Boolean(
       measurementConfig.degreeEnabled &&
-        (measurementConfig.degreeRequired || measurementConfig.degreeUsedForRate)
+        (measurementConfig.degreeRequired || activeChartAxesMode === 'FAT_SNF_DEGREE')
     )
 
     if (!activeRateChart) {
       canSubmit = false
       lockReason = `No active rate chart synced for ${measurements.milkCategory} (${effectiveAxesMode}, ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}). Connect to internet or ask Dairy Admin to publish & sync a matching ${measurements.milkCategory} chart.`
-    } else if (activeRateChart.axesMode && activeRateChart.axesMode !== effectiveAxesMode) {
+    } else if (!activeChartCompat.isCompatible) {
       canSubmit = false
-      lockReason = `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${effectiveAxesMode}'. Ask Dairy Admin to publish a matching '${effectiveAxesMode}' chart in Rate Charts or Settings.`
+      lockReason = `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which is incompatible with measurement configuration: ${activeChartCompat.reason}`
     } else if (!rateCalc.isValid) {
       canSubmit = false
       lockReason = rateCalc.error || `Invalid rate for ${measurements.milkCategory} Fat ${measurements.fat}% / SNF ${measurements.snf}%.`

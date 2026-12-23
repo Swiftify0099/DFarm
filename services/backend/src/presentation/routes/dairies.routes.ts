@@ -24,7 +24,12 @@ import {
 } from '../../shared/errors/postgres-error.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { DairyMeasurementConfigSchema } from '@dfarm/shared-validation';
-import { DEFAULT_DAIRY_MEASUREMENT_CONFIG, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
+import {
+  DEFAULT_DAIRY_MEASUREMENT_CONFIG,
+  DEFAULT_DAIRY_TIMEZONE,
+  validateChartAxesAgainstMeasurementConfig,
+  type PricingAxesMode,
+} from '@dfarm/shared-types';
 
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
@@ -1559,8 +1564,9 @@ router.put(
         for (const row of activeRows) {
           if (seenChartIds.has(row.chart_id)) continue;
           seenChartIds.add(row.chart_id);
-          const chartAxesMode = String(row.chart_axes_mode || 'FAT_SNF');
-          if (expectedAxesMode && chartAxesMode !== expectedAxesMode) {
+          const chartAxesMode = String(row.chart_axes_mode || 'FAT_SNF') as PricingAxesMode;
+          const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, saved);
+          if (!compat.isCompatible) {
             mismatchedCharts.push({
               chartId: row.chart_id,
               versionId: row.version_id || null,
@@ -1571,7 +1577,7 @@ router.put(
               expectedAxesMode,
             });
             warnings.push(
-              `Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`
+              `Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}' (${compat.reason}).`
             );
           }
         }

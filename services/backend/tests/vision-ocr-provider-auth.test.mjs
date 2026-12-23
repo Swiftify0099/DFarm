@@ -717,4 +717,76 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
       (err) => err.code === 'VISION_OCR_TIMEOUT' && err.statusCode === 504 && /25ms/.test(err.message)
     );
   });
+
+  it('bounds Attempt 2 retry timeout to remaining total budget and maps >10MB OCR payloads to HTTP 413 DOCUMENT_TOO_LARGE', async () => {
+    const attemptTimeoutMs = [];
+    const customClient = {
+      name: 'OPENAI_COMPATIBLE',
+      async extractStructuredTable(params) {
+        attemptTimeoutMs.push(params.config.timeoutMs);
+        if (attemptTimeoutMs.length === 1) {
+          return { rawContent: 'not valid json', modelId: 'qwen/qwen3.7-flash', finishReason: 'stop' };
+        }
+        return {
+          rawContent: JSON.stringify({
+            milkCategory: 'COW',
+            axesMode: 'FAT_SNF',
+            warnings: [],
+            rows: [{ fat: 4.0, snf: 8.5, degree: null, ratePerLiter: 42.0, confidence: 0.99, rawText: null }],
+          }),
+          modelId: 'qwen/qwen3.7-flash',
+          finishReason: 'stop',
+        };
+      },
+    };
+
+    const budgetService = new VisionOcrService({ client: customClient });
+    const recovered = await budgetService.extractRateMatrix(
+      { fileBase64: SAMPLE_PNG_BASE64, mimeType: 'image/png', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      {
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://api.bazaarlink.ai/v1',
+        apiKey: 'sk-bl-budget-test',
+        modelId: 'qwen/qwen3.7-flash',
+        timeoutMs: 85000,
+      }
+    );
+    assert.equal(recovered.cells.length, 1);
+    assert.equal(attemptTimeoutMs.length, 2);
+    assert.equal(attemptTimeoutMs[0], 85000);
+    assert.ok(attemptTimeoutMs[1] <= 85000 && attemptTimeoutMs[1] >= 80000);
+
+    // 10.5 MB decoded image encoded as ~14 MB base64 passes express.json(16mb) and returns structured 413 DOCUMENT_TOO_LARGE
+    const adminToken = tokenService.signToken({
+      userId: tenant.adminId,
+      organizationId: tenant.orgId,
+      centerId: tenant.centerAId,
+      role: 'PRIMARY_DAIRY_ADMIN',
+      actorType: 'STAFF',
+      fullName: 'Test Primary Admin',
+      phoneNumber: tenant.adminPhone,
+    });
+    const oversizedBase64 = Buffer.alloc(10.5 * 1024 * 1024, 65).toString('base64');
+    const tooLargeResp = await withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI_COMPATIBLE',
+        VISION_OCR_BASE_URL: 'https://api.bazaarlink.ai/v1',
+        VISION_OCR_API_KEY: 'sk-bl-oversize-test',
+        VISION_OCR_MODEL_ID: 'qwen/qwen3.7-flash',
+      },
+      () =>
+        api
+          .post('/api/v1/rate-charts/ocr-extract')
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send({
+            fileBase64: `data:image/png;base64,${oversizedBase64}`,
+            mimeType: 'image/png',
+            fileName: 'huge-photo.png',
+            milkCategory: 'COW',
+          })
+    );
+    assert.equal(tooLargeResp.status, 413);
+    assert.equal(tooLargeResp.body.success, false);
+    assert.equal(tooLargeResp.body.error.code, 'DOCUMENT_TOO_LARGE');
+  });
 });

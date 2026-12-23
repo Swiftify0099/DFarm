@@ -1966,9 +1966,9 @@ export declare function validateRateMatrix(cells: Array<{
 };
 export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
-    fatEnabled: z.ZodDefault<z.ZodBoolean>;
-    fatRequired: z.ZodDefault<z.ZodBoolean>;
-    fatUsedForRate: z.ZodDefault<z.ZodBoolean>;
+    fatEnabled: z.ZodEffects<z.ZodDefault<z.ZodBoolean>, boolean, boolean | undefined>;
+    fatRequired: z.ZodEffects<z.ZodDefault<z.ZodBoolean>, boolean, boolean | undefined>;
+    fatUsedForRate: z.ZodEffects<z.ZodDefault<z.ZodBoolean>, boolean, boolean | undefined>;
     snfEnabled: z.ZodDefault<z.ZodBoolean>;
     snfRequired: z.ZodDefault<z.ZodBoolean>;
     snfUsedForRate: z.ZodDefault<z.ZodBoolean>;

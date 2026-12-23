@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import {
+  analyzeRateMatrixCompleteness,
   derivePricingAxesMode,
+  detectMilkCategoryFromDocumentText,
   type DairyMeasurementConfigDTO,
   type MilkCategory,
   type PricingAxesMode,
+  type RateMatrixCompletenessSummary,
 } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
 import { defaultPdfPageRenderer, type PdfPageRenderer } from './PdfPageRenderer.js';
@@ -48,6 +51,15 @@ export interface VisionOcrExtractionResult {
   modelId: string;
   milkCategory: MilkCategory | 'COW' | 'BUFFALO';
   axesMode: PricingAxesMode;
+  detectedMilkCategory?: 'COW' | 'BUFFALO' | null;
+  detectedAxesMode?: PricingAxesMode;
+  targetMilkCategory?: 'COW' | 'BUFFALO';
+  targetAxesMode?: PricingAxesMode;
+  categoryMismatch?: boolean;
+  axesMismatch?: boolean;
+  sourceDocumentTitle?: string | null;
+  printedEffectiveDate?: string | null;
+  matrixCompleteness?: RateMatrixCompletenessSummary;
   warnings: string[];
   cells: ExtractedRateMatrixCell[];
   summary: {
@@ -122,6 +134,8 @@ const RawOcrRowSchema = z.object({
 const RawOcrPayloadSchema = z.object({
   milkCategory: z.enum(['COW', 'BUFFALO']).nullable().optional(),
   axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).nullable().optional(),
+  documentTitle: z.string().nullable().optional(),
+  effectiveDate: z.string().nullable().optional(),
   warnings: z.array(z.string()).optional(),
   rows: z.array(RawOcrRowSchema).min(1, 'Vision model returned no rate table rows'),
 });
@@ -136,6 +150,8 @@ const RawCompactMatrixNoteSchema = z.object({
 const RawCompactMatrixPayloadSchema = z.object({
   milkCategory: z.enum(['COW', 'BUFFALO']).nullable().optional(),
   axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).nullable().optional(),
+  documentTitle: z.string().nullable().optional(),
+  effectiveDate: z.string().nullable().optional(),
   warnings: z.array(z.string()).optional(),
   snfValues: z.array(z.number().nullable()).optional(),
   fatRows: z.array(z.array(z.number().nullable())).min(1, 'Vision model returned no rate table rows'),
@@ -312,6 +328,8 @@ export function expandVisionOcrCandidate(
       data: {
         milkCategory: matrix.milkCategory ?? null,
         axesMode: matrix.axesMode ?? null,
+        documentTitle: matrix.documentTitle ?? null,
+        effectiveDate: matrix.effectiveDate ?? null,
         warnings,
         rows: expandedRows,
       },
@@ -1235,6 +1253,8 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
                       type: ['string', 'null'],
                       enum: ['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE', null],
                     },
+                    documentTitle: { type: ['string', 'null'] },
+                    effectiveDate: { type: ['string', 'null'] },
                     warnings: { type: 'array', items: { type: 'string' } },
                     snfValues: { type: 'array', items: { type: ['number', 'null'] } },
                     fatRows: {
@@ -1259,7 +1279,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
                       },
                     },
                   },
-                  required: ['milkCategory', 'axesMode', 'warnings', 'snfValues', 'fatRows', 'cellNotes'],
+                  required: ['milkCategory', 'axesMode', 'documentTitle', 'effectiveDate', 'warnings', 'snfValues', 'fatRows', 'cellNotes'],
                 },
               },
             }
@@ -1277,6 +1297,8 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
                       type: ['string', 'null'],
                       enum: ['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE', null],
                     },
+                    documentTitle: { type: ['string', 'null'] },
+                    effectiveDate: { type: ['string', 'null'] },
                     warnings: { type: 'array', items: { type: 'string' } },
                     rows: {
                       type: 'array',
@@ -1295,7 +1317,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
                       },
                     },
                   },
-                  required: ['milkCategory', 'axesMode', 'warnings', 'rows'],
+                  required: ['milkCategory', 'axesMode', 'documentTitle', 'effectiveDate', 'warnings', 'rows'],
                 },
               },
             };
@@ -1779,8 +1801,11 @@ export class VisionOcrService {
       return [
         `Extract the dairy milk procurement rate table from this ${isPdf ? (imageDataUrls ? 'multi-page PDF (rendered as ordered page images)' : 'PDF') : 'image'} (${mimeType}).`,
         pageCountNote,
-        `Target Dairy Configuration: milkCategory=${milkCategory}, axesMode=${axesMode}.`,
-        `Preserve the requested milkCategory ("${milkCategory}") and pricing axesMode ("${axesMode}") in the output.`,
+        `Target Dairy Hint (DO NOT OVERWRITE SOURCE): milkCategoryHint=${milkCategory}, targetAxesMode=${axesMode}.`,
+        'Document category & axes detection (CRITICAL — DO NOT FORCE TARGET HINT):',
+        '- Read the printed header/title verbatim (including Marathi/Hindi/English titles such as "म्हैस दूध दरपत्रक" = BUFFALO and "गाय दूध दरपत्रक" = COW). Set milkCategory to the DOCUMENT\'s actual milk category (never overwrite BUFFALO with COW hint).',
+        '- If the document has a printed title or effective date, include them in optional documentTitle and effectiveDate fields (YYYY-MM-DD when clearly readable).',
+        '- Detect the DOCUMENT\'s actual axesMode from printed headers: FAT_SNF if only FAT and SNF are printed (do NOT invent Degree/CLR values), FAT_ONLY if only FAT is printed, FAT_SNF_DEGREE only if CLR/Degree is explicitly printed.',
         mappingRule,
         'Table axis orientation rules (CRITICAL — DO NOT TRANSPOSE):',
         '- Inspect printed row labels and column headers literally (including English and regional headers such as "FAT"/"फॅट" vs "SNF"/"एस.एन.एफ." vs "CLR"/"Degree").',
@@ -1817,6 +1842,7 @@ export class VisionOcrService {
       ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(baseMaxTokens * 2, 32768))
       : baseMaxTokens;
 
+    const startedAt = Date.now();
     const runAttempt = async (options: {
       attemptNumber: 1 | 2;
       promptText: string;
@@ -1824,14 +1850,19 @@ export class VisionOcrService {
       streamMode: boolean;
       outputLayout: 'rows' | 'compact_matrix';
       maxTokensOverride: number;
+      timeoutMsOverride?: number;
     }) => {
+      const attemptConfig =
+        options.timeoutMsOverride !== undefined
+          ? { ...config, timeoutMs: options.timeoutMsOverride }
+          : config;
       const providerResp = await client.extractStructuredTable({
         documentDataUrl,
         imageDataUrls,
         isPdf,
         fileName: safeFileName,
         prompt: options.promptText,
-        config,
+        config: attemptConfig,
         responseFormatMode: options.responseFormatMode,
         streamMode: options.streamMode,
         outputLayout: options.outputLayout,
@@ -1875,6 +1906,12 @@ export class VisionOcrService {
         throw firstErr;
       }
 
+      const elapsedMs = Date.now() - startedAt;
+      const remainingTimeoutMs = config.timeoutMs - elapsedMs;
+      if (config.timeoutMs >= 5000 && remainingTimeoutMs < 5000) {
+        throw firstErr;
+      }
+
       retryUsed = true;
       recoveredFromCode = firstErr instanceof AppError ? firstErr.code : 'VISION_OCR_INVALID_JSON';
       const escalateTokens = recoveredFromCode === 'VISION_OCR_TRUNCATED_RESPONSE' ? retryMaxTokens : baseMaxTokens;
@@ -1891,6 +1928,7 @@ export class VisionOcrService {
           streamMode: false,
           outputLayout: retryOutputLayout,
           maxTokensOverride: escalateTokens,
+          timeoutMsOverride: config.timeoutMs >= 5000 ? remainingTimeoutMs : config.timeoutMs,
         });
       } catch (retryErr) {
         if (retryErr instanceof AppError) {
@@ -1938,12 +1976,60 @@ export class VisionOcrService {
     const modelFlaggedAmbiguousAxis = warnings.some((w) =>
       /AXIS_ORIENTATION_AMBIGUOUS|transpos|ambiguous\s+ax/i.test(w)
     );
-    if (input.milkCategoryHint && payload.milkCategory && payload.milkCategory !== input.milkCategoryHint) {
+
+    // Detect source document milk category (Marathi/Hindi/English title takes priority over target UI hint!)
+    const sourceDocumentTitle = sanitizeSafeDiagnosticField(payload.documentTitle, 200) || null;
+    const printedEffectiveDate = sanitizeSafeDiagnosticField(payload.effectiveDate, 40) || null;
+    const warningJoined = warnings.join(' ');
+    const titleDetectedCategory =
+      detectMilkCategoryFromDocumentText(sourceDocumentTitle) ||
+      detectMilkCategoryFromDocumentText(warningJoined);
+    const detectedMilkCategory: 'COW' | 'BUFFALO' | null =
+      titleDetectedCategory || (payload.milkCategory === 'COW' || payload.milkCategory === 'BUFFALO' ? payload.milkCategory : null);
+
+    // Infer source document axes honestly from extracted cells so a 2D FAT_SNF chart is NEVER forced into FAT_SNF_DEGREE
+    const hasAnyNonNullDegree = payload.rows.some((r) => typeof r.degree === 'number' && Number.isFinite(r.degree));
+    const hasAnyNonNullSnf = payload.rows.some((r) => typeof r.snf === 'number' && Number.isFinite(r.snf));
+    const detectedAxesMode: PricingAxesMode = hasAnyNonNullDegree
+      ? 'FAT_SNF_DEGREE'
+      : hasAnyNonNullSnf
+        ? 'FAT_SNF'
+        : payload.axesMode === 'FAT_ONLY'
+          ? 'FAT_ONLY'
+          : axesMode;
+
+    const categoryMismatch = Boolean(
+      input.milkCategoryHint && detectedMilkCategory && detectedMilkCategory !== input.milkCategoryHint
+    );
+    const axesMismatch = Boolean(
+      input.targetAxesMode && detectedAxesMode !== input.targetAxesMode
+    );
+
+    // When a 2D source document lacks Degree (e.g. FAT_SNF BUFFALO chart uploaded under COW FAT_SNF_DEGREE),
+    // validate extracted cells against the source chart's actual axes rather than falsely marking every cell invalid.
+    const validationAxesMode: PricingAxesMode =
+      !hasAnyNonNullDegree && hasAnyNonNullSnf && axesMode === 'FAT_SNF_DEGREE'
+        ? 'FAT_SNF'
+        : axesMode;
+    const validationMilkCategory: 'COW' | 'BUFFALO' = detectedMilkCategory || milkCategory;
+
+    if (categoryMismatch && detectedMilkCategory) {
+      warnings.push(
+        `SOURCE_CATEGORY_MISMATCH: Document appears to be ${detectedMilkCategory} milk (title/model detection), while target selection is ${input.milkCategoryHint}. Verify and switch category before saving Draft.`
+      );
+      warnings.push(
+        `Model reported milkCategory=${detectedMilkCategory}; preserved requested milkCategory=${input.milkCategoryHint}.`
+      );
+    } else if (input.milkCategoryHint && payload.milkCategory && payload.milkCategory !== input.milkCategoryHint) {
       warnings.push(
         `Model reported milkCategory=${payload.milkCategory}; preserved requested milkCategory=${input.milkCategoryHint}.`
       );
     }
-    if (input.targetAxesMode && payload.axesMode && payload.axesMode !== input.targetAxesMode) {
+    if (axesMismatch) {
+      warnings.push(
+        `SOURCE_AXES_MISMATCH: Source document contains ${detectedAxesMode} axes, while target selection is ${input.targetAxesMode}. Do not invent missing Degree/SNF columns; verify before saving Draft.`
+      );
+    } else if (input.targetAxesMode && payload.axesMode && payload.axesMode !== input.targetAxesMode) {
       warnings.push(
         `Model reported axesMode=${payload.axesMode}; preserved requested axesMode=${input.targetAxesMode}.`
       );
@@ -1951,7 +2037,7 @@ export class VisionOcrService {
 
     // Heuristic non-mutating check for transposed FAT/SNF columns/rows (never swap silently)
     let heuristicAxisSuspect = false;
-    if (axesMode !== 'FAT_ONLY') {
+    if (validationAxesMode !== 'FAT_ONLY') {
       const pairedRows = payload.rows.filter(
         (r) =>
           typeof r.fat === 'number' &&
@@ -1960,7 +2046,7 @@ export class VisionOcrService {
           Number.isFinite(r.snf)
       );
       if (pairedRows.length >= 3) {
-        if (milkCategory === 'COW') {
+        if (validationMilkCategory === 'COW') {
           const allSwappedCow = pairedRows.every((r) => (r.fat as number) >= 7.0 && (r.snf as number) <= 6.5);
           if (allSwappedCow) {
             heuristicAxisSuspect = true;
@@ -1999,13 +2085,13 @@ export class VisionOcrService {
 
       const fat = row.fat !== undefined && row.fat !== null && Number.isFinite(row.fat) ? Number(row.fat.toFixed(2)) : null;
       const snf =
-        axesMode === 'FAT_ONLY'
+        validationAxesMode === 'FAT_ONLY'
           ? null
           : row.snf !== undefined && row.snf !== null && Number.isFinite(row.snf)
             ? Number(row.snf.toFixed(2))
             : null;
       const degree =
-        axesMode === 'FAT_SNF_DEGREE'
+        validationAxesMode === 'FAT_SNF_DEGREE'
           ? row.degree !== undefined && row.degree !== null && Number.isFinite(row.degree)
             ? Number(row.degree.toFixed(2))
             : null
@@ -2021,10 +2107,10 @@ export class VisionOcrService {
 
       const isPlausibleTransposedAxisRow =
         axisOrientationUncertain &&
-        axesMode !== 'FAT_ONLY' &&
+        validationAxesMode !== 'FAT_ONLY' &&
         fat !== null &&
         snf !== null &&
-        (milkCategory === 'COW'
+        (validationMilkCategory === 'COW'
           ? snf >= 1.0 && snf <= 6.5 && fat >= 7.0 && fat <= snfMaxBound
           : snf >= 4.0 && snf < 7.5 && fat >= 7.5 && fat <= snfMaxBound);
 
@@ -2036,7 +2122,7 @@ export class VisionOcrService {
         reasons.push(`Fat ${fat}% outside allowed range [${fatMinBound}..${fatMaxBound}]`);
       }
 
-      if (axesMode !== 'FAT_ONLY') {
+      if (validationAxesMode !== 'FAT_ONLY') {
         if (snf === null) {
           status = 'INVALID';
           reasons.push('Missing SNF axis value');
@@ -2051,7 +2137,7 @@ export class VisionOcrService {
         }
       }
 
-      if (axesMode === 'FAT_SNF_DEGREE') {
+      if (validationAxesMode === 'FAT_SNF_DEGREE') {
         if (degree === null) {
           status = 'INVALID';
           reasons.push('Missing Degree (CLR) axis value');
@@ -2069,7 +2155,7 @@ export class VisionOcrService {
         reasons.push(`Rate ${rate} must be > 0 and <= 500`);
       }
 
-      if (fat !== null && (axesMode === 'FAT_ONLY' || snf !== null) && (axesMode !== 'FAT_SNF_DEGREE' || degree !== null)) {
+      if (fat !== null && (validationAxesMode === 'FAT_ONLY' || snf !== null) && (validationAxesMode !== 'FAT_SNF_DEGREE' || degree !== null)) {
         const key = `${fat.toFixed(2)}|${snf !== null ? snf.toFixed(2) : 'NONE'}|${degree !== null ? degree.toFixed(2) : 'NONE'}`;
         if (seenKeys.has(key)) {
           status = 'UNCERTAIN';
@@ -2101,6 +2187,18 @@ export class VisionOcrService {
       });
     });
 
+    const matrixCompleteness = analyzeRateMatrixCompleteness(cells, validationAxesMode);
+    if (matrixCompleteness.missingCount > 0) {
+      warnings.push(
+        `MATRIX_INCOMPLETE: Expected ${matrixCompleteness.expectedCellCount} cell(s) (${matrixCompleteness.fatValues.length} Fat${validationAxesMode !== 'FAT_ONLY' ? ` × ${matrixCompleteness.snfValues.length} SNF` : ''}${validationAxesMode === 'FAT_SNF_DEGREE' ? ` × ${matrixCompleteness.degreeValues.length} Degree` : ''}), got ${matrixCompleteness.actualCellCount} (${matrixCompleteness.missingCount} missing). Verify before saving Draft.`
+      );
+    }
+    if (matrixCompleteness.duplicateCount > 0) {
+      warnings.push(
+        `MATRIX_DUPLICATES: Detected ${matrixCompleteness.duplicateCount} duplicate coordinate(s); resolve before saving Draft.`
+      );
+    }
+
     const summary = {
       totalExtracted: cells.length,
       validCount: cells.filter((c) => c.status === 'VALID').length,
@@ -2118,8 +2216,17 @@ export class VisionOcrService {
     return {
       provider: config.provider,
       modelId: resolvedModelId,
-      milkCategory: input.milkCategoryHint || (payload.milkCategory as 'COW' | 'BUFFALO' | null) || 'COW',
+      milkCategory: input.milkCategoryHint || (detectedMilkCategory ?? 'COW'),
       axesMode,
+      detectedMilkCategory,
+      detectedAxesMode,
+      targetMilkCategory: milkCategory,
+      targetAxesMode: input.targetAxesMode ?? axesMode,
+      categoryMismatch,
+      axesMismatch,
+      sourceDocumentTitle,
+      printedEffectiveDate,
+      matrixCompleteness,
       warnings,
       cells,
       summary,

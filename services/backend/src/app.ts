@@ -30,7 +30,7 @@ export function createApp(): Express {
   }));
   app.use(cors(corsOptions));
   app.use(express.json({
-    limit: '10mb',
+    limit: '16mb',
     verify: (req: any, _res, buf) => {
       req.rawBody = buf;
     },

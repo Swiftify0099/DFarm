@@ -105,10 +105,58 @@ export function derivePricingAxesMode(config: Pick<
   return 'FAT_ONLY';
 }
 
+export interface ChartAxesCompatibilityResult {
+  isCompatible: boolean;
+  requiredField?: 'FAT' | 'SNF' | 'DEGREE';
+  reason?: string;
+}
+
+/**
+ * Category-aware compatibility check between a milk category's active rate chart axes
+ * and the global measurement capture configuration.
+ *
+ * Allows COW (`FAT_SNF_DEGREE`) and BUFFALO (`FAT_SNF`) charts to coexist whenever
+ * the global capture config enables Fat, SNF, and Degree — while failing closed if
+ * an active chart requires a measurement that is disabled.
+ */
+export function validateChartAxesAgainstMeasurementConfig(
+  chartAxesMode: PricingAxesMode,
+  config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'>
+): ChartAxesCompatibilityResult {
+  if (config.fatEnabled === false) {
+    return {
+      isCompatible: false,
+      requiredField: 'FAT',
+      reason: `Rate chart '${chartAxesMode}' requires Fat %, which is disabled in measurement configuration.`,
+    };
+  }
+  if ((chartAxesMode === 'FAT_SNF' || chartAxesMode === 'FAT_SNF_DEGREE') && !config.snfEnabled) {
+    return {
+      isCompatible: false,
+      requiredField: 'SNF',
+      reason: `Rate chart '${chartAxesMode}' requires SNF %, which is disabled in measurement configuration.`,
+    };
+  }
+  if (chartAxesMode === 'FAT_SNF_DEGREE' && !config.degreeEnabled) {
+    return {
+      isCompatible: false,
+      requiredField: 'DEGREE',
+      reason: `Rate chart 'FAT_SNF_DEGREE' requires Degree (CLR), which is disabled in measurement configuration.`,
+    };
+  }
+  return { isCompatible: true };
+}
+
 export function validateMeasurementConfigDefinition(cfg: Partial<DairyMeasurementConfigDTO>): string[] {
   const errors: string[] = [];
   if (cfg.fatEnabled === false) {
     errors.push('Fat measurement must remain enabled for milk collection.');
+  }
+  if (cfg.fatRequired === false) {
+    errors.push('Fat measurement must remain required for milk collection.');
+  }
+  if (cfg.fatUsedForRate === false) {
+    errors.push('Fat measurement must remain used for rate calculation.');
   }
   if (cfg.fatRequired && !cfg.fatEnabled) {
     errors.push('fatRequired cannot be true when fatEnabled is false.');
@@ -212,8 +260,14 @@ export function validateMeasurementInputsAgainstConfig(params: {
   fatPercentage?: number | null;
   snfPercentage?: number | null;
   degreeValue?: number | null;
+  /**
+   * Optional active rate chart axes for the selected milk category.
+   * When provided, required pricing axes follow the category's approved chart
+   * (e.g. COW=FAT_SNF_DEGREE while BUFFALO=FAT_SNF) instead of forcing global degreeUsedForRate.
+   */
+  chartAxesMode?: PricingAxesMode;
 }): MeasurementValidationOutput {
-  const { config, milkCategory } = params;
+  const { config, milkCategory, chartAxesMode } = params;
   const errors: string[] = [];
   let errorCode: string | undefined;
 
@@ -264,17 +318,32 @@ export function validateMeasurementInputsAgainstConfig(params: {
   }
 
   // Required / used-for-rate field enforcement
+  const snfNeededForRate = chartAxesMode
+    ? chartAxesMode === 'FAT_SNF' || chartAxesMode === 'FAT_SNF_DEGREE'
+    : config.snfUsedForRate;
+  const degNeededForRate = chartAxesMode
+    ? chartAxesMode === 'FAT_SNF_DEGREE'
+    : config.degreeUsedForRate;
+
   if ((config.fatRequired || config.fatUsedForRate) && fatRaw === null) {
     errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
     errors.push('Fat % is required by this dairy configuration.');
   }
-  if ((config.snfRequired || config.snfUsedForRate) && snfRaw === null) {
+  if ((config.snfRequired || snfNeededForRate) && snfRaw === null) {
     errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
-    errors.push('SNF % is required by this dairy configuration.');
+    errors.push(
+      chartAxesMode && !config.snfRequired
+        ? `SNF % is required by the active ${milkCategory} '${chartAxesMode}' rate chart.`
+        : 'SNF % is required by this dairy configuration.'
+    );
   }
-  if ((config.degreeRequired || config.degreeUsedForRate) && degRaw === null) {
+  if ((config.degreeRequired || degNeededForRate) && degRaw === null) {
     errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
-    errors.push('Degree (CLR) is required by this dairy configuration.');
+    errors.push(
+      chartAxesMode && !config.degreeRequired
+        ? `Degree (CLR) is required by the active ${milkCategory} '${chartAxesMode}' rate chart.`
+        : 'Degree (CLR) is required by this dairy configuration.'
+    );
   }
 
   // Biological / configured range checks

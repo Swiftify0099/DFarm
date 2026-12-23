@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode } from '@dfarm/shared-types';
+import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode, type RateMatrixCompletenessSummary } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
 import { type PdfPageRenderer } from './PdfPageRenderer.js';
 export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL';
@@ -37,6 +37,15 @@ export interface VisionOcrExtractionResult {
     modelId: string;
     milkCategory: MilkCategory | 'COW' | 'BUFFALO';
     axesMode: PricingAxesMode;
+    detectedMilkCategory?: 'COW' | 'BUFFALO' | null;
+    detectedAxesMode?: PricingAxesMode;
+    targetMilkCategory?: 'COW' | 'BUFFALO';
+    targetAxesMode?: PricingAxesMode;
+    categoryMismatch?: boolean;
+    axesMismatch?: boolean;
+    sourceDocumentTitle?: string | null;
+    printedEffectiveDate?: string | null;
+    matrixCompleteness?: RateMatrixCompletenessSummary;
     warnings: string[];
     cells: ExtractedRateMatrixCell[];
     summary: {
@@ -100,6 +109,8 @@ declare const RawOcrPayloadSchema: z.ZodObject<{
         FAT_SNF: "FAT_SNF";
         FAT_SNF_DEGREE: "FAT_SNF_DEGREE";
     }>>>;
+    documentTitle: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    effectiveDate: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     warnings: z.ZodOptional<z.ZodArray<z.ZodString>>;
     rows: z.ZodArray<z.ZodObject<{
         fat: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;

@@ -19,7 +19,7 @@ import { DomainError } from '../../domain/errors/index.js';
 import { classifyPostgresError, extractMissingColumnDiagnostics, isMissingSchemaError, sanitizePostgresLogMessage, } from '../../shared/errors/postgres-error.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { DairyMeasurementConfigSchema } from '@dfarm/shared-validation';
-import { DEFAULT_DAIRY_MEASUREMENT_CONFIG, DEFAULT_DAIRY_TIMEZONE } from '@dfarm/shared-types';
+import { DEFAULT_DAIRY_MEASUREMENT_CONFIG, DEFAULT_DAIRY_TIMEZONE, validateChartAxesAgainstMeasurementConfig, } from '@dfarm/shared-types';
 const router = Router();
 const getNearbyDairies = new GetNearbyDairiesUseCase();
 const PLATFORM_FEDERATION_ORG_ID = '00000000-0000-0000-0000-000000000001';
@@ -1311,7 +1311,8 @@ router.put('/:id/measurement-config', authenticate, authorizeRoles('SUPER_ADMIN'
                     continue;
                 seenChartIds.add(row.chart_id);
                 const chartAxesMode = String(row.chart_axes_mode || 'FAT_SNF');
-                if (expectedAxesMode && chartAxesMode !== expectedAxesMode) {
+                const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, saved);
+                if (!compat.isCompatible) {
                     mismatchedCharts.push({
                         chartId: row.chart_id,
                         versionId: row.version_id || null,
@@ -1321,7 +1322,7 @@ router.put('/:id/measurement-config', authenticate, authorizeRoles('SUPER_ADMIN'
                         chartAxesMode,
                         expectedAxesMode,
                     });
-                    warnings.push(`Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`);
+                    warnings.push(`Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}' (${compat.reason}).`);
                 }
             }
         }

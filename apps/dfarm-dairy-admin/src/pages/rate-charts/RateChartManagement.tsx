@@ -2,8 +2,16 @@ import React, { useMemo, useState } from 'react'
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
+import { prepareOcrFilePayload } from '@/utils/ocrImage'
 import type { MilkRateChart, RateAxesMode } from '@/types'
-import { derivePricingAxesMode, getRateMatrixAxisBounds, type MeasurementBoundsOverride } from '@dfarm/shared-types'
+import {
+  derivePricingAxesMode,
+  getRateMatrixAxisBounds,
+  validateChartAxesAgainstMeasurementConfig,
+  analyzeRateMatrixCompleteness,
+  type MeasurementBoundsOverride,
+  type RateMatrixCompletenessSummary,
+} from '@dfarm/shared-types'
 import {
   ClayCard,
   ClayButton,
@@ -257,6 +265,15 @@ export const RateChartManagement: React.FC = () => {
     provider: string
     modelId: string
     axesMode: RateAxesMode
+    detectedMilkCategory?: 'COW' | 'BUFFALO' | null
+    detectedAxesMode?: RateAxesMode | null
+    targetMilkCategory?: 'COW' | 'BUFFALO'
+    targetAxesMode?: RateAxesMode
+    categoryMismatch?: boolean
+    axesMismatch?: boolean
+    sourceDocumentTitle?: string | null
+    printedEffectiveDate?: string | null
+    matrixCompleteness?: RateMatrixCompletenessSummary
     warnings: string[]
     summary: {
       totalExtracted: number
@@ -267,6 +284,7 @@ export const RateChartManagement: React.FC = () => {
     }
   } | null>(null)
   const [ocrCells, setOcrCells] = useState<EditableOcrCell[]>([])
+  const [ocrConfirmed, setOcrConfirmed] = useState(false)
 
   // Automatic Rate Chart Builder state
   const [autoTitle, setAutoTitle] = useState('')
@@ -394,8 +412,12 @@ export const RateChartManagement: React.FC = () => {
     return map
   }, [activeCenterIds, activeCenterMcQueries])
 
+  const resolveConfigForScope = (centerId?: string | null): any | null => {
+    return (centerId && centerMcMap.get(centerId)) || mcResp || null
+  }
+
   const resolveExpectedAxesForScope = (centerId?: string | null): RateAxesMode | null => {
-    const cfg = (centerId && centerMcMap.get(centerId)) || mcResp
+    const cfg = resolveConfigForScope(centerId)
     if (!cfg) return null
     return ((cfg.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(cfg))
   }
@@ -404,12 +426,18 @@ export const RateChartManagement: React.FC = () => {
     return charts
       .filter((c) => c.status === 'ACTIVE')
       .map((c) => {
+        const cfg = resolveConfigForScope(c.centerId)
         const expected = resolveExpectedAxesForScope(c.centerId)
         const chartAxes = (c.axesMode || 'FAT_SNF') as RateAxesMode
-        if (!expected || chartAxes === expected) return null
-        return { chart: c, chartAxes, expectedAxes: expected }
+        if (!cfg || !expected) return null
+        const compat = validateChartAxesAgainstMeasurementConfig(chartAxes, cfg)
+        if (compat.isCompatible) return null
+        return { chart: c, chartAxes, expectedAxes: expected, reason: compat.reason }
       })
-      .filter((item): item is { chart: MilkRateChart; chartAxes: RateAxesMode; expectedAxes: RateAxesMode } => item !== null)
+      .filter(
+        (item): item is { chart: MilkRateChart; chartAxes: RateAxesMode; expectedAxes: RateAxesMode; reason: string | undefined } =>
+          item !== null
+      )
   }, [charts, centerMcMap, mcResp])
 
   const filteredCharts = useMemo(() => {
@@ -436,14 +464,17 @@ export const RateChartManagement: React.FC = () => {
 
   const activeCowChart = resolveEffectiveLiveChart('COW')
   const activeBuffaloChart = resolveEffectiveLiveChart('BUFFALO')
-  const orgExpectedAxesMode = resolveExpectedAxesForScope(filterCenterId || null)
-  const activeCowExpectedAxes = activeCowChart ? resolveExpectedAxesForScope(activeCowChart.centerId) : orgExpectedAxesMode
-  const activeBuffaloExpectedAxes = activeBuffaloChart ? resolveExpectedAxesForScope(activeBuffaloChart.centerId) : orgExpectedAxesMode
+  const activeCowCfg = activeCowChart ? resolveConfigForScope(activeCowChart.centerId) : resolveConfigForScope(filterCenterId || null)
+  const activeBuffaloCfg = activeBuffaloChart ? resolveConfigForScope(activeBuffaloChart.centerId) : resolveConfigForScope(filterCenterId || null)
   const cowChartMismatched = Boolean(
-    activeCowChart && activeCowExpectedAxes && ((activeCowChart.axesMode || 'FAT_SNF') as RateAxesMode) !== activeCowExpectedAxes
+    activeCowChart &&
+      activeCowCfg &&
+      !validateChartAxesAgainstMeasurementConfig((activeCowChart.axesMode || 'FAT_SNF') as RateAxesMode, activeCowCfg).isCompatible
   )
   const buffaloChartMismatched = Boolean(
-    activeBuffaloChart && activeBuffaloExpectedAxes && ((activeBuffaloChart.axesMode || 'FAT_SNF') as RateAxesMode) !== activeBuffaloExpectedAxes
+    activeBuffaloChart &&
+      activeBuffaloCfg &&
+      !validateChartAxesAgainstMeasurementConfig((activeBuffaloChart.axesMode || 'FAT_SNF') as RateAxesMode, activeBuffaloCfg).isCompatible
   )
 
   const { data: modalCellsData, isLoading: loadingModalCells } = useQuery({
@@ -848,6 +879,9 @@ export const RateChartManagement: React.FC = () => {
 
   const saveOcrDraftMutation = useMutation({
     mutationFn: () => {
+      if (!ocrConfirmed) {
+        throw new Error('Explicit human verification is required before saving OCR draft. Confirm category, axes, effective date, and rate cells first.')
+      }
       const validCells: Array<{
         fatPercentage: number
         snfPercentage?: number | null
@@ -901,7 +935,7 @@ export const RateChartManagement: React.FC = () => {
           changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}`,
           centerId: ocrTargetCenterId || null,
           cells: validCells,
-          ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName } : null,
+          ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName, humanConfirmed: true } : null,
         },
         user?.fullName || 'Dairy Admin'
       )
@@ -914,6 +948,7 @@ export const RateChartManagement: React.FC = () => {
       })
       setOcrCells([])
       setOcrMeta(null)
+      setOcrConfirmed(false)
       setMode('EXISTING')
     },
     onError: (err: any) => {
@@ -1242,10 +1277,20 @@ export const RateChartManagement: React.FC = () => {
         centerId: ocrTargetCenterId || undefined,
       })
       const d = resp.data
+      setOcrConfirmed(false)
       setOcrMeta({
         provider: d.provider,
         modelId: d.modelId,
         axesMode: d.axesMode,
+        detectedMilkCategory: d.detectedMilkCategory ?? null,
+        detectedAxesMode: d.detectedAxesMode ?? null,
+        targetMilkCategory: d.targetMilkCategory ?? ocrMilkCategory,
+        targetAxesMode: d.targetAxesMode ?? resolvedTargetAxesMode,
+        categoryMismatch: Boolean(d.categoryMismatch),
+        axesMismatch: Boolean(d.axesMismatch),
+        sourceDocumentTitle: d.sourceDocumentTitle ?? null,
+        printedEffectiveDate: d.printedEffectiveDate ?? null,
+        matrixCompleteness: d.matrixCompleteness,
         warnings: d.warnings || [],
         summary: d.summary,
       })
@@ -1269,6 +1314,15 @@ export const RateChartManagement: React.FC = () => {
     } catch (err: any) {
       const isInsufficientCredits = err?.code === 'VISION_OCR_INSUFFICIENT_CREDITS'
       const isQuotaExceeded = err?.code === 'VISION_OCR_QUOTA_EXCEEDED'
+      const rawMessage = String(err?.message || '').trim()
+      const isNetworkFailure =
+        err?.code === 'NETWORK_ERROR' ||
+        err?.code === 'OFFLINE_ACTION_BLOCKED' ||
+        err?.code === 'PROXY_UPSTREAM_UNAVAILABLE' ||
+        err instanceof TypeError ||
+        /^(failed to fetch|load failed|networkerror)/i.test(rawMessage)
+      const resolvedCode =
+        err?.code || (isNetworkFailure ? 'OCR_NETWORK_ERROR' : 'OCR_REQUEST_FAILED')
       const remedyHint =
         (isInsufficientCredits || isQuotaExceeded) && err?.details?.metadata?.remedy_hint
           ? ` (${err.details.metadata.remedy_hint})`
@@ -1282,9 +1336,13 @@ export const RateChartManagement: React.FC = () => {
       const retryAfterHint = retryAfterTrimmed
         ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
         : ''
-      const formattedMessage = `${err?.message || 'Vision OCR extraction failed. Check backend Vision provider configuration.'}${remedyHint}${retryAfterHint}`
+      const baseMessage =
+        isNetworkFailure && /^(failed to fetch|load failed|networkerror)/i.test(rawMessage)
+          ? 'Could not complete Vision OCR request (network connection dropped, gateway timed out, CORS blocked, or backend server is waking up/offline).'
+          : rawMessage || 'Vision OCR extraction failed. Check backend Vision provider configuration.'
+      const formattedMessage = `${baseMessage}${remedyHint}${retryAfterHint}`
       setOcrError({
-        code: err?.code,
+        code: resolvedCode,
         message: formattedMessage,
         details: err?.details,
       })
@@ -1300,25 +1358,23 @@ export const RateChartManagement: React.FC = () => {
   const handleOcrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    setNotice(null)
+    setOcrError(null)
     setOcrFileName(file.name)
+    setOcrLoading(true)
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result || ''))
-        reader.onerror = () => reject(new Error('Failed reading selected file'))
-        reader.readAsDataURL(file)
-      })
-      const mimeType =
-        file.type || (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png')
+      const prepared = await prepareOcrFilePayload(file)
       await executeOcrExtraction({
-        fileBase64: dataUrl,
-        mimeType,
-        fileName: file.name,
+        fileBase64: prepared.fileBase64,
+        mimeType: prepared.mimeType,
+        fileName: prepared.fileName,
       })
     } catch (err: any) {
+      setOcrLoading(false)
       setOcrError({
-        code: 'FILE_READ_FAILED',
+        code: err?.code || 'FILE_READ_FAILED',
         message: err?.message || 'Failed reading selected file',
+        details: err?.details,
       })
       setNotice({
         type: 'danger',
@@ -1393,22 +1449,38 @@ export const RateChartManagement: React.FC = () => {
     {
       key: 'title',
       header: 'Rate Chart Version',
-      render: (r) => (
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[#FFF5EE] flex items-center justify-center border border-[#FFE9DC]">
-            {r.milkCategory === 'COW' ? <CowVisual className="w-5 h-5" /> : <BuffaloVisual className="w-5 h-5" />}
+      render: (r) => {
+        const chartAxes = (r.axesMode || 'FAT_SNF') as RateAxesMode
+        const cfg = resolveConfigForScope(r.centerId)
+        const compat = cfg ? validateChartAxesAgainstMeasurementConfig(chartAxes, cfg) : { isCompatible: true }
+        const rangeParts: string[] = []
+        if (r.minFat != null && r.maxFat != null) rangeParts.push(`Fat ${Number(r.minFat).toFixed(1)}-${Number(r.maxFat).toFixed(1)}%`)
+        if (chartAxes !== 'FAT_ONLY' && r.minSnf != null && r.maxSnf != null) rangeParts.push(`SNF ${Number(r.minSnf).toFixed(1)}-${Number(r.maxSnf).toFixed(1)}%`)
+        if (chartAxes === 'FAT_SNF_DEGREE' && r.minDegree != null && r.maxDegree != null) rangeParts.push(`CLR ${Number(r.minDegree).toFixed(1)}-${Number(r.maxDegree).toFixed(1)}`)
+        return (
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#FFF5EE] flex items-center justify-center border border-[#FFE9DC]">
+              {r.milkCategory === 'COW' ? <CowVisual className="w-5 h-5" /> : <BuffaloVisual className="w-5 h-5" />}
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="font-bold text-[#211B18] text-sm">
+                  {r.title} <span className="font-mono text-xs text-[#817A75]">(v{r.version})</span>
+                </p>
+                {!compat.isCompatible && <ClayBadge variant="rejected">Config Mismatch</ClayBadge>}
+                {compat.isCompatible && r.status === 'ACTIVE' && <ClayBadge variant="approved">Compatible</ClayBadge>}
+              </div>
+              <p className="text-[11px] text-[#817A75] font-medium">
+                {r.milkCategory} • {chartAxes} • {r.pricingType || 'GRID'} •{' '}
+                {r.centerId ? `Center: ${centers.find((c) => c.id === r.centerId)?.name || r.centerId}` : 'Organization-Wide'} • Eff: {r.effectiveDate}
+              </p>
+              {rangeParts.length > 0 && (
+                <p className="text-[10px] font-mono text-[#817A75]">{rangeParts.join(' • ')}</p>
+              )}
+            </div>
           </div>
-          <div>
-            <p className="font-bold text-[#211B18] text-sm">
-              {r.title} <span className="font-mono text-xs text-[#817A75]">(v{r.version})</span>
-            </p>
-            <p className="text-[11px] text-[#817A75] font-medium">
-              {r.milkCategory} • {r.axesMode || 'FAT_SNF'} • {r.pricingType || 'GRID'} •{' '}
-              {r.centerId ? `Center Override` : 'Dairy-Wide'} • Eff: {r.effectiveDate}
-            </p>
-          </div>
-        </div>
-      ),
+        )
+      },
     },
     {
       key: 'baseRate',
@@ -1612,7 +1684,7 @@ export const RateChartManagement: React.FC = () => {
           title="Rate Chart Axes Mismatch Detected"
           message={
             <div className="space-y-2.5 text-xs">
-              {mismatchedActiveCharts.map(({ chart, chartAxes, expectedAxes }) => {
+              {mismatchedActiveCharts.map(({ chart, chartAxes, expectedAxes, reason }) => {
                 const scopeLabel = chart.centerId
                   ? `Center: ${centers.find((c) => c.id === chart.centerId)?.name || chart.centerId}`
                   : 'Dairy-Wide'
@@ -1625,8 +1697,8 @@ export const RateChartManagement: React.FC = () => {
                       <AlertTriangle size={15} className="text-red-600 shrink-0 mt-0.5" />
                       <span>
                         Active <strong>{chart.milkCategory}</strong> rate chart <strong>"{chart.title}"</strong> ({scopeLabel}) uses{' '}
-                        <strong>'{chartAxes}'</strong> axes, which mismatches dairy rate-matching configuration{' '}
-                        <strong>'{expectedAxes}'</strong>.
+                        <strong>'{chartAxes}'</strong> axes, which is incompatible with measurement configuration (
+                        <strong>'{expectedAxes}'</strong>). {reason || ''}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5 shrink-0">
@@ -1716,9 +1788,19 @@ export const RateChartManagement: React.FC = () => {
                 <h2 className="text-lg font-extrabold text-[#211B18]">{activeCowChart ? activeCowChart.title : 'Not Configured'}</h2>
                 <p className="text-xs text-[#817A75]">
                   {activeCowChart
-                    ? `${activeCowChart.pricingType} • ${activeCowChart.axesMode || 'FAT_SNF'} • ${activeCowChart.cellCount ?? 0} cells`
+                    ? `${activeCowChart.pricingType} • ${activeCowChart.axesMode || 'FAT_SNF'} • ${activeCowChart.cellCount ?? 0} cells • ${activeCowChart.centerId ? 'Center Override' : 'Org-Wide'} • Eff: ${activeCowChart.effectiveDate}`
                     : 'Create and publish a Cow rate chart'}
                 </p>
+                {activeCowChart && (
+                  <p className="text-[11px] font-mono text-[#817A75]">
+                    {[
+                      activeCowChart.minFat != null && activeCowChart.maxFat != null ? `Fat ${Number(activeCowChart.minFat).toFixed(1)}-${Number(activeCowChart.maxFat).toFixed(1)}%` : null,
+                      (activeCowChart.axesMode || 'FAT_SNF') !== 'FAT_ONLY' && activeCowChart.minSnf != null && activeCowChart.maxSnf != null ? `SNF ${Number(activeCowChart.minSnf).toFixed(1)}-${Number(activeCowChart.maxSnf).toFixed(1)}%` : null,
+                      (activeCowChart.axesMode || 'FAT_SNF') === 'FAT_SNF_DEGREE' && activeCowChart.minDegree != null && activeCowChart.maxDegree != null ? `CLR ${Number(activeCowChart.minDegree).toFixed(1)}-${Number(activeCowChart.maxDegree).toFixed(1)}` : null,
+                    ].filter(Boolean).join(' • ') || 'Formula / dynamic bounds'}
+                    {cowChartMismatched ? ' • Incompatible with capture config' : ' • Compatible'}
+                  </p>
+                )}
               </div>
             </div>
             {activeCowChart && (
@@ -1751,9 +1833,19 @@ export const RateChartManagement: React.FC = () => {
                 <h2 className="text-lg font-extrabold text-[#211B18]">{activeBuffaloChart ? activeBuffaloChart.title : 'Not Configured'}</h2>
                 <p className="text-xs text-[#817A75]">
                   {activeBuffaloChart
-                    ? `${activeBuffaloChart.pricingType} • ${activeBuffaloChart.axesMode || 'FAT_SNF'} • ${activeBuffaloChart.cellCount ?? 0} cells`
+                    ? `${activeBuffaloChart.pricingType} • ${activeBuffaloChart.axesMode || 'FAT_SNF'} • ${activeBuffaloChart.cellCount ?? 0} cells • ${activeBuffaloChart.centerId ? 'Center Override' : 'Org-Wide'} • Eff: ${activeBuffaloChart.effectiveDate}`
                     : 'Create and publish a Buffalo rate chart'}
                 </p>
+                {activeBuffaloChart && (
+                  <p className="text-[11px] font-mono text-[#817A75]">
+                    {[
+                      activeBuffaloChart.minFat != null && activeBuffaloChart.maxFat != null ? `Fat ${Number(activeBuffaloChart.minFat).toFixed(1)}-${Number(activeBuffaloChart.maxFat).toFixed(1)}%` : null,
+                      (activeBuffaloChart.axesMode || 'FAT_SNF') !== 'FAT_ONLY' && activeBuffaloChart.minSnf != null && activeBuffaloChart.maxSnf != null ? `SNF ${Number(activeBuffaloChart.minSnf).toFixed(1)}-${Number(activeBuffaloChart.maxSnf).toFixed(1)}%` : null,
+                      (activeBuffaloChart.axesMode || 'FAT_SNF') === 'FAT_SNF_DEGREE' && activeBuffaloChart.minDegree != null && activeBuffaloChart.maxDegree != null ? `CLR ${Number(activeBuffaloChart.minDegree).toFixed(1)}-${Number(activeBuffaloChart.maxDegree).toFixed(1)}` : null,
+                    ].filter(Boolean).join(' • ') || 'Formula / dynamic bounds'}
+                    {buffaloChartMismatched ? ' • Incompatible with capture config' : ' • Compatible'}
+                  </p>
+                )}
               </div>
             </div>
             {activeBuffaloChart && (
@@ -1872,11 +1964,14 @@ export const RateChartManagement: React.FC = () => {
               />
             </div>
 
-            {effectiveManualMc && axesMode !== effectiveManualAxesMode && (
+            {effectiveManualMc && !validateChartAxesAgainstMeasurementConfig(axesMode, effectiveManualMc).isCompatible && (
               <ClayAlert
                 type="warning"
-                title="Axes Mode Mismatch"
-                message={`Selected axes mode '${axesMode}' does not match this scope's active measurement configuration '${effectiveManualAxesMode}'. Publishing this chart will block milk intake until they match.`}
+                title="Axes Mode Incompatible with Capture Config"
+                message={
+                  validateChartAxesAgainstMeasurementConfig(axesMode, effectiveManualMc).reason ||
+                  `Selected axes mode '${axesMode}' requires measurements disabled in '${effectiveManualAxesMode}' config.`
+                }
                 action={
                   <ClayButton variant="secondary" size="sm" onClick={() => setAxesMode(effectiveManualAxesMode)}>
                     Use {effectiveManualAxesMode}
@@ -2202,6 +2297,19 @@ export const RateChartManagement: React.FC = () => {
                         Dense rate charts can exceed one OCR output limit. Crop the image into smaller FAT/SNF sections, retry OCR, or use <strong>Enter Matrix Manually Instead</strong> / Automatic Builder.
                       </p>
                     )}
+                    {(ocrError.code === 'NETWORK_ERROR' ||
+                      ocrError.code === 'OCR_NETWORK_ERROR' ||
+                      ocrError.code === 'PROXY_UPSTREAM_UNAVAILABLE' ||
+                      ocrError.code === 'VISION_OCR_TIMEOUT') && (
+                      <p className="text-[11px] text-rose-800">
+                        If the backend is waking up on Render Free Tier or timed out processing a dense photo, wait 10–20 seconds and click <strong>Retry OCR Extraction</strong>, crop into a smaller image, or use <strong>Enter Matrix Manually Instead</strong>.
+                      </p>
+                    )}
+                    {ocrError.code === 'DOCUMENT_TOO_LARGE' && (
+                      <p className="text-[11px] text-rose-800">
+                        Reduce the file size or crop the rate chart table tightly around the numbers and upload again.
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -2235,18 +2343,41 @@ export const RateChartManagement: React.FC = () => {
               const liveValid = ocrCells.filter((c) => c.status === 'VALID').length
               const liveUncertain = ocrCells.filter((c) => c.status === 'UNCERTAIN').length
               const liveBad = ocrCells.filter((c) => c.status === 'MISSING' || c.status === 'INVALID').length
+              const liveCompleteness = analyzeRateMatrixCompleteness(
+                ocrCells
+                  .filter((c) => c.fatPercentage.trim() !== '')
+                  .map((c) => ({
+                    fatPercentage: Number(c.fatPercentage),
+                    snfPercentage: ocrMeta.axesMode === 'FAT_ONLY' ? null : (c.snfPercentage.trim() ? Number(c.snfPercentage) : null),
+                    degreePercentage: ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? (c.degreePercentage.trim() ? Number(c.degreePercentage) : null) : null,
+                  }))
+                  .filter((c) => Number.isFinite(c.fatPercentage)),
+                ocrMeta.axesMode
+              )
+              const catMismatchNow = Boolean(ocrMeta.detectedMilkCategory && ocrMeta.detectedMilkCategory !== ocrMilkCategory)
+              const axesMismatchNow = Boolean(ocrMeta.targetAxesMode && ocrMeta.axesMode !== ocrMeta.targetAxesMode)
               const hasHighCowFat = ocrMilkCategory === 'COW' && ocrCells.some((c) => Number(c.fatPercentage) > 8.5)
+              const ocrAxesCompat = effectiveOcrMc
+                ? validateChartAxesAgainstMeasurementConfig(ocrMeta.axesMode, effectiveOcrMc)
+                : { isCompatible: true }
               return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#FFF5EE] border border-[#FFE9DC] text-xs">
                   <div className="space-y-0.5">
                     <span>
-                      Provider: <strong>{ocrMeta.provider}</strong> ({ocrMeta.modelId}) • Axes: <strong>{ocrMeta.axesMode}</strong>
+                      Provider: <strong>{ocrMeta.provider}</strong> ({ocrMeta.modelId}) • Draft Axes: <strong>{ocrMeta.axesMode}</strong>
+                      {ocrMeta.sourceDocumentTitle ? ` • Title: "${ocrMeta.sourceDocumentTitle}"` : ''}
                     </span>
                     <p className="text-[11px] text-[#817A75]">
-                      Axes mode comes from your active <strong>Collection Measurement &amp; Rate Matching</strong> config (Degree = CLR Lactometer Degrees). Valid Fat range: {ocrBounds.fat.min}–{ocrBounds.fat.max}%
+                      Detected Source Category: <strong>{ocrMeta.detectedMilkCategory || 'Unknown (confirm manually)'}</strong> • Detected Axes: <strong>{ocrMeta.detectedAxesMode || ocrMeta.axesMode}</strong>
+                      {ocrMeta.printedEffectiveDate ? ` • Printed Effective Date: ${ocrMeta.printedEffectiveDate}` : ''}
+                    </p>
+                    <p className="text-[11px] text-[#817A75]">
+                      Valid Fat range: {ocrBounds.fat.min}–{ocrBounds.fat.max}%
                       {ocrMeta.axesMode !== 'FAT_ONLY' ? ` • SNF: ${ocrBounds.snf.min}–${ocrBounds.snf.max}%` : ''}
-                      {ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? ` • Degree: ${ocrBounds.degree.min}–${ocrBounds.degree.max} CLR` : ''}.
+                      {ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? ` • Degree: ${ocrBounds.degree.min}–${ocrBounds.degree.max} CLR` : ''} • Matrix Completeness: <strong>{liveCompleteness.actualCellCount}/{liveCompleteness.expectedCellCount}</strong> cells
+                      {liveCompleteness.missingCount > 0 ? ` (${liveCompleteness.missingCount} missing)` : ''}
+                      {liveCompleteness.duplicateCount > 0 ? ` (${liveCompleteness.duplicateCount} duplicate)` : ''}
                     </p>
                   </div>
                   <div className="flex gap-2">
@@ -2255,6 +2386,137 @@ export const RateChartManagement: React.FC = () => {
                     <ClayBadge variant="rejected">Missing/Invalid: {liveBad}</ClayBadge>
                   </div>
                 </div>
+
+                {/* Editable Review Controls: Separate Source Chart Category/Axes from Target Collection Config */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-3 rounded-2xl bg-white border border-[#F1E7E0]">
+                  <ClaySelect
+                    label="Reviewed Draft Milk Category"
+                    value={ocrMilkCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as 'COW' | 'BUFFALO'
+                      setOcrMilkCategory(nextCat)
+                      setOcrConfirmed(false)
+                      setOcrCells((prev) =>
+                        revalidateOcrRows(prev, nextCat, ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
+                      )
+                    }}
+                    options={[
+                      { value: 'COW', label: 'Cow Milk' },
+                      { value: 'BUFFALO', label: 'Buffalo Milk' },
+                    ]}
+                  />
+                  <ClaySelect
+                    label="Reviewed Draft Pricing Axes"
+                    value={ocrMeta.axesMode}
+                    onChange={(e) => {
+                      const nextAxes = e.target.value as RateAxesMode
+                      setOcrConfirmed(false)
+                      setOcrMeta((prev) => (prev ? { ...prev, axesMode: nextAxes } : prev))
+                      setOcrCells((prev) =>
+                        revalidateOcrRows(prev, ocrMilkCategory, nextAxes, extractBoundsOverride(effectiveOcrMc))
+                      )
+                    }}
+                    options={[
+                      { value: 'FAT_ONLY', label: 'FAT_ONLY (1-Axis)' },
+                      { value: 'FAT_SNF', label: 'FAT_SNF (2-Axis)' },
+                      { value: 'FAT_SNF_DEGREE', label: 'FAT_SNF_DEGREE (3-Axis CLR)' },
+                    ]}
+                  />
+                  <div className="flex flex-col justify-end gap-1.5 text-xs">
+                    {ocrMeta.printedEffectiveDate && ocrMeta.printedEffectiveDate !== ocrEffectiveDate && (
+                      <ClayButton
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setOcrEffectiveDate(ocrMeta.printedEffectiveDate!)
+                          setOcrConfirmed(false)
+                        }}
+                      >
+                        Use Detected Date ({ocrMeta.printedEffectiveDate})
+                      </ClayButton>
+                    )}
+                    <ClayBadge variant={ocrAxesCompat.isCompatible ? 'approved' : 'rejected'}>
+                      {ocrAxesCompat.isCompatible ? 'Compatible with Capture Config' : 'Capture Config Disabled Field'}
+                    </ClayBadge>
+                  </div>
+                </div>
+
+                {catMismatchNow && ocrMeta.detectedMilkCategory && (
+                  <ClayAlert
+                    type="warning"
+                    title="Source Milk Category Mismatch"
+                    message={
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span>
+                          Document title/content indicates <strong>{ocrMeta.detectedMilkCategory}</strong> milk, but your selected target category is <strong>{ocrMilkCategory}</strong>.
+                        </span>
+                        <ClayButton
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          onClick={() => {
+                            const targetCat = ocrMeta.detectedMilkCategory!
+                            setOcrMilkCategory(targetCat)
+                            setOcrConfirmed(false)
+                            setOcrCells((prev) =>
+                              revalidateOcrRows(prev, targetCat, ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
+                            )
+                          }}
+                        >
+                          Use Detected Category ({ocrMeta.detectedMilkCategory})
+                        </ClayButton>
+                      </div>
+                    }
+                  />
+                )}
+
+                {axesMismatchNow && (
+                  <ClayAlert
+                    type="info"
+                    title="Source Document Axes Differ from Target Measurement Config"
+                    message={
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span>
+                          Detected chart uses <strong>{ocrMeta.axesMode}</strong>, whereas target scope config derives <strong>{ocrMeta.targetAxesMode}</strong>. Category-specific charts (e.g. COW FAT_SNF_DEGREE and BUFFALO FAT_SNF) can coexist safely when required inputs are enabled.
+                        </span>
+                        {ocrMeta.detectedAxesMode && ocrMeta.axesMode !== ocrMeta.detectedAxesMode && (
+                          <ClayButton
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              const targetAxes = ocrMeta.detectedAxesMode!
+                              setOcrConfirmed(false)
+                              setOcrMeta((prev) => (prev ? { ...prev, axesMode: targetAxes } : prev))
+                              setOcrCells((prev) =>
+                                revalidateOcrRows(prev, ocrMilkCategory, targetAxes, extractBoundsOverride(effectiveOcrMc))
+                              )
+                            }}
+                          >
+                            Use Detected Axes ({ocrMeta.detectedAxesMode})
+                          </ClayButton>
+                        )}
+                      </div>
+                    }
+                  />
+                )}
+
+                {!ocrAxesCompat.isCompatible && (
+                  <ClayAlert
+                    type="danger"
+                    title="Draft Axes Incompatible with Capture Configuration"
+                    message={ocrAxesCompat.reason || 'Enable the required measurement field in Dairy Measurement Configuration before publishing this chart.'}
+                  />
+                )}
+
+                {liveCompleteness.expectedCellCount > 0 && !liveCompleteness.isComplete && (
+                  <ClayAlert
+                    type="warning"
+                    title="Incomplete or Duplicate Matrix Grid"
+                    message={`Extracted ${liveCompleteness.actualCellCount} unique cell(s) out of ${liveCompleteness.expectedCellCount} expected (${liveCompleteness.missingCount} missing, ${liveCompleteness.duplicateCount} duplicate). Review carefully before confirming.`}
+                  />
+                )}
 
                 {hasHighCowFat && (
                   <ClayAlert
@@ -2436,6 +2698,18 @@ export const RateChartManagement: React.FC = () => {
                   </table>
                 </div>
 
+                <label className="flex items-start gap-2 p-3 rounded-xl bg-[#FCF8F5] border border-[#E6DDD6] text-xs text-[#211B18] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ocrConfirmed}
+                    onChange={(e) => setOcrConfirmed(e.target.checked)}
+                    className="mt-0.5 rounded accent-[#FF6A00]"
+                  />
+                  <span>
+                    I have visually verified the milk category (<strong>{ocrMilkCategory}</strong>), pricing axes (<strong>{ocrMeta.axesMode}</strong>), effective date (<strong>{ocrEffectiveDate}</strong>), and extracted rate cells against the source chart. Save as <strong>DRAFT</strong> only (never auto-published).
+                  </span>
+                </label>
+
                 <div className="flex justify-end gap-2 pt-2">
                   <ClayButton variant="ghost" onClick={() => setMode('EXISTING')}>
                     Cancel
@@ -2443,6 +2717,7 @@ export const RateChartManagement: React.FC = () => {
                   <ClayButton
                     variant="primary"
                     isLoading={saveOcrDraftMutation.isPending}
+                    disabled={!ocrConfirmed || ocrCells.length === 0}
                     onClick={() => saveOcrDraftMutation.mutate()}
                     leftIcon={<CheckCircle2 size={15} />}
                   >
@@ -2530,11 +2805,14 @@ export const RateChartManagement: React.FC = () => {
             />
           </div>
 
-          {effectiveAutoMc && autoAxesMode !== effectiveAutoAxesMode && (
+          {effectiveAutoMc && !validateChartAxesAgainstMeasurementConfig(autoAxesMode, effectiveAutoMc).isCompatible && (
             <ClayAlert
               type="warning"
-              title="Axes Mode Mismatch"
-              message={`Selected axes mode '${autoAxesMode}' does not match this scope's active measurement configuration '${effectiveAutoAxesMode}'. Publishing this chart will block milk intake until they match.`}
+              title="Axes Mode Incompatible with Capture Config"
+              message={
+                validateChartAxesAgainstMeasurementConfig(autoAxesMode, effectiveAutoMc).reason ||
+                `Selected axes mode '${autoAxesMode}' requires measurements disabled in '${effectiveAutoAxesMode}' config.`
+              }
               action={
                 <ClayButton variant="secondary" size="sm" onClick={() => setAutoAxesMode(effectiveAutoAxesMode)}>
                   Use {effectiveAutoAxesMode}
@@ -2891,12 +3169,13 @@ export const RateChartManagement: React.FC = () => {
                 Test Rate Calculation (Selected Chart v{selectedChart.version} + Global Policies)
               </p>
               {(() => {
-                const expectedForChart = resolveExpectedAxesForScope(selectedChart.centerId)
+                const cfgForChart = resolveConfigForScope(selectedChart.centerId)
                 const chartMode = (modalGrid.modeVal || selectedChart.axesMode || 'FAT_SNF') as RateAxesMode
-                if (expectedForChart && chartMode !== expectedForChart) {
+                const compat = cfgForChart ? validateChartAxesAgainstMeasurementConfig(chartMode, cfgForChart) : { isCompatible: true }
+                if (!compat.isCompatible) {
                   return (
                     <p className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                      Note: This chart uses '{chartMode}' axes, while the active dairy/center measurement config expects '{expectedForChart}'.
+                      Note: This chart uses '{chartMode}' axes, which is incompatible with the active dairy/center measurement config: {compat.reason}
                     </p>
                   )
                 }

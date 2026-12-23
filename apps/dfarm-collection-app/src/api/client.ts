@@ -31,6 +31,7 @@ import {
   formatDateInTimeZone,
   getShiftScheduleContext,
   normalizeRfidUid,
+  validateChartAxesAgainstMeasurementConfig,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
   type CustomerParticipationSummaryDTO,
@@ -1353,13 +1354,17 @@ export const ratesApi = {
       ? derivePricingAxesMode(options.measurementConfig)
       : chart.axesMode
 
-    if (chart.axesMode && configAxesMode && chart.axesMode !== configAxesMode) {
-      return {
-        ratePerLiter: 0,
-        totalAmount: 0,
-        version: chart.version,
-        isValid: false,
-        error: `Rate chart axes mode (${chart.axesMode}) mismatches dairy configuration (${configAxesMode}). Re-sync rate charts or update configuration.`,
+    const effectiveChartAxesMode = chart.axesMode || configAxesMode || 'FAT_SNF'
+    if (options?.measurementConfig && chart.axesMode) {
+      const compat = validateChartAxesAgainstMeasurementConfig(chart.axesMode, options.measurementConfig)
+      if (!compat.isCompatible) {
+        return {
+          ratePerLiter: 0,
+          totalAmount: 0,
+          version: chart.version,
+          isValid: false,
+          error: `Rate chart axes mode (${chart.axesMode}) is incompatible with measurement configuration: ${compat.reason}`,
+        }
       }
     }
 
@@ -1425,9 +1430,9 @@ export const ratesApi = {
       milkCategory,
       weightLiters,
       fatPercentage: fat,
-      snfPercentage: snf,
-      degreeValue: options?.degreeValue ?? null,
-      axesModeOverride: configAxesMode,
+      snfPercentage: effectiveChartAxesMode === 'FAT_ONLY' ? null : snf,
+      degreeValue: effectiveChartAxesMode === 'FAT_SNF_DEGREE' ? (options?.degreeValue ?? null) : null,
+      axesModeOverride: effectiveChartAxesMode,
       globalPolicy: chart.globalPolicySnapshot ?? null,
     })
 

@@ -651,10 +651,28 @@ export const authorizedFetch = async (
   const { _retriedAfterRefresh = false, ...fetchOptions } = options
   const headers = createHeaders(fetchOptions.headers)
 
-  const res = await fetch(url, {
-    ...fetchOptions,
-    headers,
-  })
+  let res: Response
+  try {
+    res = await fetch(url, {
+      ...fetchOptions,
+      headers,
+    })
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || err instanceof ApiError) {
+      throw err
+    }
+    const rawMsg = String(err?.message || 'Failed to fetch')
+    throw new ApiError(
+      `Unable to reach the backend API (${baseUrl}${cleanEndpoint}): ${rawMsg}. Check your internet connection, confirm the backend server is awake/running, or verify image size and proxy/CORS settings.`,
+      'NETWORK_ERROR',
+      503,
+      {
+        targetUrl: url,
+        endpoint: cleanEndpoint,
+        originalError: rawMsg,
+      }
+    )
+  }
 
   if (res.status === 401 && !_retriedAfterRefresh && !PUBLIC_AUTH_ENDPOINTS.has(endpointPath)) {
     const refreshResult = await refreshDairyAdminAccessToken()

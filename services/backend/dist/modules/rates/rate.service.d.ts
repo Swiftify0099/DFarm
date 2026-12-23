@@ -1,4 +1,4 @@
-import { MilkCategory, RateSyncResponseDTO, CenterScope, type PricingAxesMode } from '@dfarm/shared-types';
+import { MilkCategory, RateSyncResponseDTO, CenterScope, type PricingAxesMode, type DairyMeasurementConfigDTO } from '@dfarm/shared-types';
 import { type PricingCalculationSnapshot } from '../../domain/services/FinancialPolicyResolutionService.js';
 import type { RateChartDTO, RateChartVersionDTO, RateCalculationResultDTO } from '@dfarm/shared-types';
 export declare class RateService {
@@ -20,6 +20,7 @@ export declare class RateService {
         centerId?: string | null;
         pricingType?: string;
         axesMode?: PricingAxesMode;
+        measurementConfig?: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'> | null;
         description?: string | null;
     }, createdBy: string): Promise<RateChartDTO>;
     /**
@@ -39,6 +40,7 @@ export declare class RateService {
         pricingUnit?: string;
         measurementUnit?: string;
         axesMode?: PricingAxesMode;
+        measurementConfig?: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'> | null;
         notes?: string | null;
         fatMin?: number | null;
         fatMax?: number | null;
@@ -140,6 +142,7 @@ export declare class RateService {
         snf: number | null;
         degree?: number | null;
         axesMode?: PricingAxesMode;
+        measurementConfig?: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'> | null;
         weightLiters: number;
         ratePerLiter: number;
         totalAmount: number;

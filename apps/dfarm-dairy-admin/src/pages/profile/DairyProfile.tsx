@@ -92,9 +92,9 @@ export const DairyProfilePage: React.FC = () => {
       if (!dairyId) throw new Error('Dairy ID required')
       return api.measurementConfig.update(dairyId, {
         centerId: selectedMcCenterId || null,
-        fatEnabled: activeMc.fatEnabled,
-        fatRequired: activeMc.fatRequired,
-        fatUsedForRate: activeMc.fatUsedForRate,
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
         snfEnabled: activeMc.snfEnabled,
         snfRequired: activeMc.snfRequired,
         snfUsedForRate: activeMc.snfUsedForRate,
@@ -526,7 +526,7 @@ export const DairyProfilePage: React.FC = () => {
               <div>
                 <h3 className="text-sm font-bold text-[#211B18]">Collection Measurement, Rate Matching &amp; Shift Windows</h3>
                 <p className="text-[11px] text-[#817A75]">
-                  Degree uses CLR Lactometer Degrees (never substituted for Specific Gravity). Changes create a new immutable config version.
+                  Global settings control which readings may be captured. Each milk category&apos;s active approved rate chart defines its own pricing axes (e.g. COW = FAT_SNF_DEGREE, BUFFALO = FAT_SNF). Degree uses CLR Lactometer Degrees.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -554,10 +554,10 @@ export const DairyProfilePage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
-                <strong className="block text-[#211B18]">Fat %</strong>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatEnabled} disabled /> Enabled</label>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatRequired} disabled /> Required</label>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={activeMc.fatUsedForRate} disabled /> Used for Rate</label>
+                <strong className="block text-[#211B18]">Fat % (Compulsory)</strong>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Enabled</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Required</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Used for Rate</label>
               </div>
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
                 <strong className="block text-[#211B18]">SNF %</strong>

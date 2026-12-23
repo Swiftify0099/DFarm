@@ -15,7 +15,6 @@ import { offlineSessionAuthService } from '../../../infrastructure/security/Offl
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
 import {
   MilkCategory,
-  derivePricingAxesMode,
   validateMeasurementInputsAgainstConfig,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
@@ -696,12 +695,7 @@ export class BulkCollectionSyncUseCase {
         }
 
         // 4. Resolve Live Server Rate (if captured offline without rate) or Validate Historical Rate Version
-        const expectedAxesMode = derivePricingAxesMode(measurementConfig);
         const itemSnapshot = (item as any).appliedRateSnapshot ?? null;
-        const pricingDegree =
-          measurementConfig.degreeEnabled && measurementConfig.degreeUsedForRate
-            ? rawDegree
-            : null;
         let rateValidation: {
           isValid: boolean;
           rateChartVersionId: string;
@@ -724,7 +718,7 @@ export class BulkCollectionSyncUseCase {
               undefined,
               businessDate,
               (item as any).measurementUnit,
-              pricingDegree
+              rawDegree
             );
             rateValidation = {
               isValid: true,
@@ -755,8 +749,9 @@ export class BulkCollectionSyncUseCase {
             milkCategory,
             fat: rawFat,
             snf: rawSnf,
-            degree: pricingDegree,
-            axesMode: expectedAxesMode,
+            degree: rawDegree,
+            axesMode: itemSnapshot?.axesMode || undefined,
+            measurementConfig,
             weightLiters: rawWeight,
             ratePerLiter: rawRate,
             totalAmount: rawTotal,

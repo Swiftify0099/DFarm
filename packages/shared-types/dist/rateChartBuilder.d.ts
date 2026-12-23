@@ -97,4 +97,37 @@ export declare function revalidateEditableRateRows(rows: EditableRateMatrixCell[
         duplicateCount: number;
     };
 };
+export interface RateMatrixCompletenessSummary {
+    axesMode: PricingAxesMode;
+    actualCellCount: number;
+    expectedCellCount: number;
+    fatValues: number[];
+    snfValues: number[];
+    degreeValues: number[];
+    inferredFatStep: number | null;
+    inferredSnfStep: number | null;
+    inferredDegreeStep: number | null;
+    duplicateCount: number;
+    missingCount: number;
+    missingCoordinatesSample: string[];
+    isComplete: boolean;
+}
+/**
+ * Deterministic matrix completeness analyzer for OCR review & publish validation.
+ * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), duplicates, and missing coordinates
+ * without ever inventing or interpolating missing values.
+ */
+export declare function analyzeRateMatrixCompleteness(cells: Array<{
+    fatPercentage?: number | null;
+    snfPercentage?: number | null;
+    degreePercentage?: number | null;
+    fat?: number | null;
+    snf?: number | null;
+    degree?: number | null;
+}>, axesMode: PricingAxesMode, maxSample?: number): RateMatrixCompletenessSummary;
+/**
+ * Detects milk category from printed document title/text across Marathi, Hindi, and English.
+ * Returns null if neither or both categories are ambiguously detected.
+ */
+export declare function detectMilkCategoryFromDocumentText(text?: string | null): 'COW' | 'BUFFALO' | null;
 //# sourceMappingURL=rateChartBuilder.d.ts.map

@@ -115,4 +115,4 @@ services:
       - key: VISION_OCR_MODEL_ID
         value: "qwen/qwen3.7-flash"
       - key: VISION_OCR_TIMEOUT_MS
-        value: "120000"
+        value: "85000"

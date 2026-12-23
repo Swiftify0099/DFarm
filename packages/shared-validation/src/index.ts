@@ -828,9 +828,9 @@ export function validateRateMatrix(
 
 export const DairyMeasurementConfigSchema = z.object({
   centerId: z.string().uuid().optional().nullable(),
-  fatEnabled: z.boolean().default(true),
-  fatRequired: z.boolean().default(true),
-  fatUsedForRate: z.boolean().default(true),
+  fatEnabled: z.boolean().default(true).refine((v) => v === true, 'Fat measurement must remain enabled.'),
+  fatRequired: z.boolean().default(true).refine((v) => v === true, 'Fat measurement must remain required.'),
+  fatUsedForRate: z.boolean().default(true).refine((v) => v === true, 'Fat measurement must remain used for rate calculation.'),
   snfEnabled: z.boolean().default(true),
   snfRequired: z.boolean().default(true),
   snfUsedForRate: z.boolean().default(true),

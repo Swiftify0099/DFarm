@@ -47,6 +47,20 @@ export interface DairyMeasurementConfigDTO {
 }
 export declare const DEFAULT_DAIRY_MEASUREMENT_CONFIG: Omit<DairyMeasurementConfigDTO, 'organizationId'>;
 export declare function derivePricingAxesMode(config: Pick<DairyMeasurementConfigDTO, 'fatUsedForRate' | 'snfUsedForRate' | 'degreeUsedForRate' | 'snfEnabled' | 'degreeEnabled'>): PricingAxesMode;
+export interface ChartAxesCompatibilityResult {
+    isCompatible: boolean;
+    requiredField?: 'FAT' | 'SNF' | 'DEGREE';
+    reason?: string;
+}
+/**
+ * Category-aware compatibility check between a milk category's active rate chart axes
+ * and the global measurement capture configuration.
+ *
+ * Allows COW (`FAT_SNF_DEGREE`) and BUFFALO (`FAT_SNF`) charts to coexist whenever
+ * the global capture config enables Fat, SNF, and Degree — while failing closed if
+ * an active chart requires a measurement that is disabled.
+ */
+export declare function validateChartAxesAgainstMeasurementConfig(chartAxesMode: PricingAxesMode, config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'>): ChartAxesCompatibilityResult;
 export declare function validateMeasurementConfigDefinition(cfg: Partial<DairyMeasurementConfigDTO>): string[];
 export interface MeasurementValidationOutput {
     isValid: boolean;
@@ -70,5 +84,11 @@ export declare function validateMeasurementInputsAgainstConfig(params: {
     fatPercentage?: number | null;
     snfPercentage?: number | null;
     degreeValue?: number | null;
+    /**
+     * Optional active rate chart axes for the selected milk category.
+     * When provided, required pricing axes follow the category's approved chart
+     * (e.g. COW=FAT_SNF_DEGREE while BUFFALO=FAT_SNF) instead of forcing global degreeUsedForRate.
+     */
+    chartAxesMode?: PricingAxesMode;
 }): MeasurementValidationOutput;
 //# sourceMappingURL=measurement.d.ts.map

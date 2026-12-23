@@ -259,4 +259,116 @@ export function revalidateEditableRateRows(rows, milkCategory, axesMode, boundsO
         },
     };
 }
+function inferMinPositiveStep(sortedValues) {
+    let minStep = null;
+    for (let i = 1; i < sortedValues.length; i++) {
+        const diff = roundHalfUp(sortedValues[i] - sortedValues[i - 1], 2);
+        if (diff > 0 && (minStep === null || diff < minStep)) {
+            minStep = diff;
+        }
+    }
+    return minStep;
+}
+/**
+ * Deterministic matrix completeness analyzer for OCR review & publish validation.
+ * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), duplicates, and missing coordinates
+ * without ever inventing or interpolating missing values.
+ */
+export function analyzeRateMatrixCompleteness(cells, axesMode, maxSample = 20) {
+    const fatSet = new Set();
+    const snfSet = new Set();
+    const degSet = new Set();
+    const coordCounts = new Map();
+    for (const c of cells) {
+        const fRaw = c.fatPercentage !== undefined ? c.fatPercentage : c.fat;
+        const sRaw = c.snfPercentage !== undefined ? c.snfPercentage : c.snf;
+        const dRaw = c.degreePercentage !== undefined ? c.degreePercentage : c.degree;
+        const f = fRaw !== null && fRaw !== undefined && Number.isFinite(Number(fRaw)) ? roundHalfUp(Number(fRaw), 1) : null;
+        const s = axesMode === 'FAT_ONLY'
+            ? null
+            : sRaw !== null && sRaw !== undefined && Number.isFinite(Number(sRaw))
+                ? roundHalfUp(Number(sRaw), 1)
+                : null;
+        const d = axesMode !== 'FAT_SNF_DEGREE'
+            ? null
+            : dRaw !== null && dRaw !== undefined && Number.isFinite(Number(dRaw))
+                ? roundHalfUp(Number(dRaw), 1)
+                : null;
+        if (f !== null)
+            fatSet.add(f);
+        if (s !== null)
+            snfSet.add(s);
+        if (d !== null)
+            degSet.add(d);
+        if (f !== null && (axesMode === 'FAT_ONLY' || s !== null) && (axesMode !== 'FAT_SNF_DEGREE' || d !== null)) {
+            const k = `${f.toFixed(1)}|${s !== null ? s.toFixed(1) : 'NA'}|${d !== null ? d.toFixed(1) : 'NA'}`;
+            coordCounts.set(k, (coordCounts.get(k) || 0) + 1);
+        }
+    }
+    const fatValues = Array.from(fatSet).sort((a, b) => a - b);
+    const snfValues = Array.from(snfSet).sort((a, b) => a - b);
+    const degreeValues = Array.from(degSet).sort((a, b) => a - b);
+    let duplicateCount = 0;
+    for (const count of coordCounts.values()) {
+        if (count > 1)
+            duplicateCount += count - 1;
+    }
+    const expectedFatSeries = fatValues.length > 0 ? fatValues : [];
+    const expectedSnfSeries = axesMode === 'FAT_ONLY' ? [null] : snfValues;
+    const expectedDegSeries = axesMode === 'FAT_SNF_DEGREE' ? degreeValues : [null];
+    const expectedCellCount = expectedFatSeries.length * expectedSnfSeries.length * expectedDegSeries.length;
+    let missingCount = 0;
+    const missingCoordinatesSample = [];
+    for (const d of expectedDegSeries) {
+        for (const f of expectedFatSeries) {
+            for (const s of expectedSnfSeries) {
+                const k = `${f.toFixed(1)}|${s !== null ? s.toFixed(1) : 'NA'}|${d !== null ? d.toFixed(1) : 'NA'}`;
+                if (!coordCounts.has(k)) {
+                    missingCount += 1;
+                    if (missingCoordinatesSample.length < maxSample) {
+                        const label = axesMode === 'FAT_ONLY'
+                            ? `Fat=${f.toFixed(1)}%`
+                            : axesMode === 'FAT_SNF_DEGREE'
+                                ? `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%,Deg=${d.toFixed(1)}`
+                                : `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%`;
+                        missingCoordinatesSample.push(label);
+                    }
+                }
+            }
+        }
+    }
+    return {
+        axesMode,
+        actualCellCount: cells.length,
+        expectedCellCount,
+        fatValues,
+        snfValues,
+        degreeValues,
+        inferredFatStep: inferMinPositiveStep(fatValues),
+        inferredSnfStep: axesMode === 'FAT_ONLY' ? null : inferMinPositiveStep(snfValues),
+        inferredDegreeStep: axesMode === 'FAT_SNF_DEGREE' ? inferMinPositiveStep(degreeValues) : null,
+        duplicateCount,
+        missingCount,
+        missingCoordinatesSample,
+        isComplete: expectedCellCount > 0 && missingCount === 0 && duplicateCount === 0,
+    };
+}
+/**
+ * Detects milk category from printed document title/text across Marathi, Hindi, and English.
+ * Returns null if neither or both categories are ambiguously detected.
+ */
+export function detectMilkCategoryFromDocumentText(text) {
+    if (!text || typeof text !== 'string')
+        return null;
+    const normalized = text.trim().toLowerCase();
+    if (!normalized)
+        return null;
+    const isBuffalo = /म्हैस|म्हशी|म्हशीचे|म्हशीच्या|भैंस|buffalo/i.test(normalized);
+    const isCow = /गाय|गाई|गाईचे|गायीचे|गाईच्या|\bcow\b/i.test(normalized);
+    if (isBuffalo && !isCow)
+        return 'BUFFALO';
+    if (isCow && !isBuffalo)
+        return 'COW';
+    return null;
+}
 //# sourceMappingURL=rateChartBuilder.js.map

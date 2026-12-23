@@ -21,7 +21,16 @@ export function errorHandler(
     return _next(err);
   }
 
-  // 0. Body-parser JSON parse error
+  // 0. Body-parser payload size & JSON parse errors
+  if ((err as any)?.type === 'entity.too.large' || (err as any)?.status === 413 || (err as any)?.statusCode === 413) {
+    logger.warn({ reqId: req.id, url: req.originalUrl, message: err.message }, 'Request payload exceeded body limit');
+    return ApiResponse.error(
+      res,
+      'DOCUMENT_TOO_LARGE',
+      'Uploaded payload exceeds the maximum server limit. Crop or compress the image/PDF and retry.',
+      413
+    );
+  }
   if (err instanceof SyntaxError && 'status' in err && (err as any).status === 400) {
     logger.warn({ reqId: req.id, url: req.originalUrl, message: err.message }, 'Malformed JSON in request body');
     return ApiResponse.error(res, 'BAD_REQUEST', 'Malformed JSON in request body', 400);

@@ -4,7 +4,7 @@
 // ==============================================================================
 import { AppError } from '../../shared/errors/app-error.js';
 import { isMissingSchemaError } from '../../shared/errors/postgres-error.js';
-import { formatDateInTimeZone, derivePricingAxesMode, validateMeasurementInputsAgainstConfig, toPaiseHalfUp, } from '@dfarm/shared-types';
+import { formatDateInTimeZone, derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, validateMeasurementInputsAgainstConfig, toPaiseHalfUp, } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { financialPolicyResolutionService, } from '../../domain/services/FinancialPolicyResolutionService.js';
@@ -758,17 +758,6 @@ export class RateService {
         const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, centerId);
         const normalizedSnf = snf !== undefined && snf !== null ? Number(snf) : null;
         const normalizedDegree = degree !== undefined && degree !== null ? Number(degree) : null;
-        const configValidation = validateMeasurementInputsAgainstConfig({
-            config: measurementConfig,
-            milkCategory,
-            weightLiters: netWeight,
-            fatPercentage: fat,
-            snfPercentage: normalizedSnf,
-            degreeValue: normalizedDegree,
-        });
-        if (!configValidation.isValid) {
-            throw new AppError(configValidation.errors.join('; ') || 'Invalid measurement inputs for dairy configuration', 400, configValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION');
-        }
         const client = await getTenantRateDb(organizationId);
         let version;
         if (overrideVersionId) {
@@ -793,9 +782,22 @@ export class RateService {
         }
         const cells = await this.queryRateCellsWithFallback(client, version.id || version.version_id);
         const rateChart = this.buildRateChartEntity(version, cells);
-        const expectedAxesMode = derivePricingAxesMode(measurementConfig);
-        if (rateChart.axesMode && rateChart.axesMode !== expectedAxesMode) {
-            throw new AppError(`Active ${milkCategory} rate chart uses '${rateChart.axesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}'.`, 400, 'RATE_AXES_CONFIG_MISMATCH');
+        const chartAxesMode = rateChart.axesMode || derivePricingAxesMode(measurementConfig);
+        const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, measurementConfig);
+        if (!compat.isCompatible) {
+            throw new AppError(`Active ${milkCategory} rate chart uses '${chartAxesMode}' axes, which is incompatible with measurement configuration: ${compat.reason}`, 400, 'RATE_AXES_CONFIG_MISMATCH');
+        }
+        const configValidation = validateMeasurementInputsAgainstConfig({
+            config: measurementConfig,
+            milkCategory,
+            weightLiters: netWeight,
+            fatPercentage: fat,
+            snfPercentage: normalizedSnf,
+            degreeValue: normalizedDegree,
+            chartAxesMode,
+        });
+        if (!configValidation.isValid) {
+            throw new AppError(configValidation.errors.join('; ') || 'Invalid measurement inputs for dairy configuration', 400, configValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION');
         }
         const dairyTz = await resolveDairyTimezone(organizationId, centerId);
         const cleanDate = businessDate && /^\d{4}-\d{2}-\d{2}/.test(businessDate)
@@ -806,9 +808,9 @@ export class RateService {
             milkCategory,
             weightLiters: netWeight,
             fatPercentage: fat,
-            snfPercentage: normalizedSnf,
-            degreeValue: normalizedDegree,
-            axesModeOverride: expectedAxesMode,
+            snfPercentage: chartAxesMode === 'FAT_ONLY' ? null : normalizedSnf,
+            degreeValue: chartAxesMode === 'FAT_SNF_DEGREE' ? normalizedDegree : null,
+            axesModeOverride: chartAxesMode,
             businessDate: cleanDate,
         });
         return {
@@ -1193,7 +1195,22 @@ export class RateService {
         }
         const cells = await this.queryRateCellsWithFallback(client, version.id);
         const rateChart = this.buildRateChartEntity(version, cells);
-        if (params.axesMode && rateChart.axesMode && rateChart.axesMode !== params.axesMode) {
+        const chartAxesMode = rateChart.axesMode || params.axesMode || 'FAT_SNF';
+        if (params.measurementConfig) {
+            const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, params.measurementConfig);
+            if (!compat.isCompatible) {
+                return {
+                    isValid: false,
+                    rateChartVersionId: version.id,
+                    versionNumber: version.version_number,
+                    authoritativeRate: 0,
+                    authoritativeTotal: 0,
+                    errorCode: 'RATE_AXES_CONFIG_MISMATCH',
+                    errorMessage: `Rate chart axes '${chartAxesMode}' conflict with measurement configuration: ${compat.reason}`,
+                };
+            }
+        }
+        else if (params.axesMode && rateChart.axesMode && rateChart.axesMode !== params.axesMode) {
             return {
                 isValid: false,
                 rateChartVersionId: version.id,
@@ -1226,9 +1243,9 @@ export class RateService {
                 milkCategory: params.milkCategory,
                 weightLiters: params.weightLiters,
                 fatPercentage: params.fat,
-                snfPercentage: params.snf,
-                degreeValue: params.degree ?? null,
-                axesModeOverride: params.axesMode,
+                snfPercentage: chartAxesMode === 'FAT_ONLY' ? null : params.snf,
+                degreeValue: chartAxesMode === 'FAT_SNF_DEGREE' ? (params.degree ?? null) : null,
+                axesModeOverride: chartAxesMode,
                 businessDate: params.businessDate,
                 pinnedGlobalPolicy,
             });

@@ -102,8 +102,8 @@ export default defineConfig(({ mode }) => {
     target: proxyTarget,
     changeOrigin: true,
     secure: proxyTarget.startsWith('https://'),
-    timeout: 60000,
-    proxyTimeout: 60000,
+    timeout: 180000,
+    proxyTimeout: 180000,
     configure: (proxy) => {
       proxy.on('error', (err, req, res) => {
         const code = (err as NodeJS.ErrnoException)?.code || err.message

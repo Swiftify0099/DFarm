@@ -328,6 +328,26 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       ),
   });
 
+  const activeRateChartsQuery = useQuery({
+    queryKey: ['phase6-intake-active-charts', session?.dairyId, gates.dataScope.verifiedCenterId],
+    enabled: Boolean(
+      session?.token &&
+        session?.dairyId &&
+        gates.moduleAllowed &&
+        gates.canQueryRateCharts &&
+        !isOffline
+    ),
+    staleTime: 60_000,
+    queryFn: async () => {
+      try {
+        const res = await dairyBusinessService.listRateChartsWithMeta();
+        return Array.isArray(res.charts) ? res.charts : [];
+      } catch {
+        return [];
+      }
+    },
+  });
+
   const farmerPickerQuery = useQuery({
     queryKey: [
       'phase6-intake-farmers',
@@ -397,6 +417,30 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const cfg = measurementConfigQuery.data;
   const effectiveUnit: 'KG' | 'LITERS' = cfg?.measurementUnit || 'LITERS';
   const effectiveAxesMode = cfg?.pricingAxesMode || 'FAT_SNF';
+
+  const activeChartForCategory = useMemo(() => {
+    const list = activeRateChartsQuery.data || [];
+    const verifiedCid = gates.dataScope.verifiedCenterId;
+    const isActiveForCat = (c: any) => {
+      const cat = String(c.milkCategory || '').toUpperCase();
+      const status = String(c.versionStatus || c.status || '').toUpperCase();
+      return cat === milkCategory && (c.isActive || status === 'ACTIVE' || status === 'PUBLISHED');
+    };
+    if (verifiedCid) {
+      const centerMatch = list.find(
+        (c: any) => isActiveForCat(c) && c.centerId && String(c.centerId).toLowerCase() === verifiedCid.toLowerCase()
+      );
+      if (centerMatch) return centerMatch;
+    }
+    return list.find((c: any) => isActiveForCat(c) && !c.centerId) || null;
+  }, [activeRateChartsQuery.data, gates.dataScope.verifiedCenterId, milkCategory]);
+
+  const activeChartAxesModeForCategory: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | undefined =
+    activeChartForCategory?.axesMode === 'FAT_ONLY' ||
+    activeChartForCategory?.axesMode === 'FAT_SNF' ||
+    activeChartForCategory?.axesMode === 'FAT_SNF_DEGREE'
+      ? activeChartForCategory.axesMode
+      : undefined;
 
   const rfidLookupMutation = useMutation({
     mutationFn: () => dairyBusinessService.lookupRfidCard(rfidUid),
@@ -468,6 +512,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         fatPercentage: fat,
         snfPercentage: snf,
         degreeValue: degree,
+        chartAxesMode: activeChartAxesModeForCategory,
       });
       if (!check.isValid) {
         throw new Error(check.errors.join(' '));
@@ -491,7 +536,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       throw new Error(t('opsMilkDegreeLabel'));
     }
     return { qty, fat, snf, degree };
-  }, [cfg, degreeText, fatText, milkCategory, qtyText, snfText, t]);
+  }, [activeChartAxesModeForCategory, cfg, degreeText, fatText, milkCategory, qtyText, snfText, t]);
 
   const applyFreshHardwareReading = () => {
     const freshScale = sharedCollectionHardwareOrchestrator.getFreshScaleReading(
@@ -1340,22 +1385,27 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 editable={!intakeMutation.isPending}
               />
             </View>
-            {cfg?.fatEnabled !== false ? (
-              <View style={s.fieldHalf}>
-                <ClayInput
-                  label={`${t('opsMilkFatLabel')}${cfg?.fatRequired || cfg?.fatUsedForRate ? ' *' : ''}`}
-                  value={fatText}
-                  onChangeText={(v) => handleManualFieldEdit(setFatText, v)}
-                  keyboardType="decimal-pad"
-                  placeholder="4.2"
-                  editable={!intakeMutation.isPending}
-                />
-              </View>
-            ) : null}
+            <View style={s.fieldHalf}>
+              <ClayInput
+                label={`${t('opsMilkFatLabel')} *`}
+                value={fatText}
+                onChangeText={(v) => handleManualFieldEdit(setFatText, v)}
+                keyboardType="decimal-pad"
+                placeholder="4.2"
+                editable={!intakeMutation.isPending}
+              />
+            </View>
             {cfg?.snfEnabled !== false ? (
               <View style={s.fieldHalf}>
                 <ClayInput
-                  label={`${t('opsMilkSnfLabel')}${cfg?.snfRequired || cfg?.snfUsedForRate ? ' *' : ''}`}
+                  label={`${t('opsMilkSnfLabel')}${
+                    cfg?.snfRequired ||
+                    (activeChartAxesModeForCategory
+                      ? activeChartAxesModeForCategory !== 'FAT_ONLY'
+                      : cfg?.snfUsedForRate)
+                      ? ' *'
+                      : ''
+                  }`}
                   value={snfText}
                   onChangeText={(v) => handleManualFieldEdit(setSnfText, v)}
                   keyboardType="decimal-pad"
@@ -1367,7 +1417,14 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
             {cfg?.degreeEnabled ? (
               <View style={s.fieldHalf}>
                 <ClayInput
-                  label={`${t('opsMilkDegreeLabel')} (CLR)${cfg?.degreeRequired || cfg?.degreeUsedForRate ? ' *' : ''}`}
+                  label={`${t('opsMilkDegreeLabel')} (CLR)${
+                    cfg?.degreeRequired ||
+                    (activeChartAxesModeForCategory
+                      ? activeChartAxesModeForCategory === 'FAT_SNF_DEGREE'
+                      : cfg?.degreeUsedForRate)
+                      ? ' *'
+                      : ''
+                  }`}
                   value={degreeText}
                   onChangeText={(v) => handleManualFieldEdit(setDegreeText, v)}
                   keyboardType="decimal-pad"

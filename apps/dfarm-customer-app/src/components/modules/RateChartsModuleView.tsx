@@ -10,6 +10,7 @@ import {
   type EditableRateMatrixCell,
   type MeasurementBoundsOverride,
 } from '../../../../../packages/shared-types/src/rateChartBuilder';
+import { validateChartAxesAgainstMeasurementConfig } from '../../../../../packages/shared-types/src/measurement';
 import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
 import {
   OfflineSensitiveNoticeBanner,
@@ -255,11 +256,13 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
 
   const mismatchedCharts = charts.filter((c) => {
     const status = String(c.versionStatus || '').toUpperCase();
-    return (
-      (c.isActive || status === 'ACTIVE' || status === 'PUBLISHED') &&
-      c.axesMode &&
-      c.axesMode !== effectiveAxesMode
-    );
+    if (!(c.isActive || status === 'ACTIVE' || status === 'PUBLISHED') || !c.axesMode) {
+      return false;
+    }
+    if (mcQuery.data) {
+      return !validateChartAxesAgainstMeasurementConfig(c.axesMode as AxesMode, mcQuery.data).isCompatible;
+    }
+    return c.axesMode !== effectiveAxesMode;
   });
 
   // Paginated matrix viewer with degree slices
