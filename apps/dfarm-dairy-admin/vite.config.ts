@@ -98,34 +98,57 @@ export default defineConfig(({ mode }) => {
     .trim()
     .replace(/\/+$/, '')
 
+  const sendProxyUnavailable = (req: any, res: any, code: string) => {
+    console.warn(`[vite-proxy] ${req?.method || 'REQ'} ${req?.url || ''} -> ${proxyTarget} failed (${code})`)
+    if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded) {
+      res.writeHead(502, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: {
+            code: 'PROXY_UPSTREAM_UNAVAILABLE',
+            message: `Upstream API (${proxyTarget}) closed or reset the connection (${code}). If using Render Free Tier, the backend may be waking up or restarting — please retry.`,
+          },
+        })
+      )
+    }
+  }
+
   const apiProxyConfig: ProxyOptions = {
     target: proxyTarget,
     changeOrigin: true,
     secure: proxyTarget.startsWith('https://'),
-    timeout: 180000,
-    proxyTimeout: 180000,
+    timeout: 240000,
+    proxyTimeout: 240000,
     configure: (proxy) => {
+      proxy.on('proxyReq', (proxyReq, req) => {
+        req.setTimeout(240000)
+        proxyReq.setTimeout(240000)
+      })
       proxy.on('error', (err, req, res) => {
         const code = (err as NodeJS.ErrnoException)?.code || err.message
-        console.warn(`[vite-proxy] ${req?.method || 'REQ'} ${req?.url || ''} -> ${proxyTarget} failed (${code})`)
-        if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded) {
-          res.writeHead(502, { 'Content-Type': 'application/json' })
-          res.end(
-            JSON.stringify({
-              success: false,
-              error: {
-                code: 'PROXY_UPSTREAM_UNAVAILABLE',
-                message: `Upstream API (${proxyTarget}) closed or reset the connection (${code}). If using Render Free Tier, the backend may be waking up or restarting — please retry.`,
-              },
-            })
-          )
-        }
+        sendProxyUnavailable(req, res, code)
+      })
+      proxy.on('econnreset', (err, req, res) => {
+        const code = (err as NodeJS.ErrnoException)?.code || err?.message || 'ECONNRESET'
+        sendProxyUnavailable(req, res, code)
       })
     },
   }
 
+  const longRequestTimeoutPlugin: Plugin = {
+    name: 'dfarm-long-request-timeout',
+    configureServer(server) {
+      const httpSrv = server.httpServer as { setTimeout?: (ms: number) => void; requestTimeout?: number } | null
+      if (httpSrv) {
+        if (typeof httpSrv.setTimeout === 'function') httpSrv.setTimeout(240000)
+        if ('requestTimeout' in httpSrv) httpSrv.requestTimeout = 240000
+      }
+    },
+  }
+
   return {
-    plugins: [react(), tailwindcss(), inlineCriticalCssPlugin(), cloudflareSpaFallbackPlugin()],
+    plugins: [react(), tailwindcss(), inlineCriticalCssPlugin(), cloudflareSpaFallbackPlugin(), longRequestTimeoutPlugin],
     server: {
       port: 5174,
       proxy: {

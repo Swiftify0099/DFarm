@@ -777,7 +777,7 @@ export class OpenAICompatibleVisionClient {
         this.fetchImpl = fetchImpl;
     }
     async extractStructuredTable(params) {
-        const { documentDataUrl, imageDataUrls, isPdf, fileName, prompt, config, responseFormatMode = 'json_schema', streamMode = true, outputLayout = 'rows', maxTokensOverride, } = params;
+        const { documentDataUrl, imageDataUrls, isPdf, fileName, prompt, config, responseFormatMode = 'json_schema', streamMode = true, outputLayout = 'rows', maxTokensOverride, omitReasoningOverrides = false, } = params;
         const resolvedMaxTokens = (() => {
             const raw = maxTokensOverride ?? config.maxTokens ?? DEFAULT_VISION_OCR_MAX_TOKENS;
             return Number.isFinite(raw) && raw > 0
@@ -938,6 +938,17 @@ export class OpenAICompatibleVisionClient {
         if (useOpenRouterOptions) {
             requestBody['provider'] = { require_parameters: true };
         }
+        if (useBazaarLink &&
+            !omitReasoningOverrides &&
+            !/deepseek[-/]r1|:thinking$/i.test(config.modelId)) {
+            // BazaarLink reasoning models such as qwen/qwen3.7-flash have reasoning.default_enabled=true.
+            // Disable hidden thinking tokens for deterministic OCR extraction so latency stays ~5-15s instead of 70s+.
+            requestBody['include_reasoning'] = false;
+            requestBody['reasoning'] = { exclude: true };
+            if (/qwen/i.test(config.modelId)) {
+                requestBody['enable_thinking'] = false;
+            }
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), config.timeoutMs);
         try {
@@ -994,6 +1005,19 @@ export class OpenAICompatibleVisionClient {
                     .join('')
                 : rawChoiceContent;
             if (typeof extractedText !== 'string' || !extractedText.trim()) {
+                if (finishReason === 'length') {
+                    throw new AppError(`Vision OCR response was truncated at max_tokens=${resolvedMaxTokens} before producing JSON content (finish_reason=length). Crop the image into smaller FAT/SNF sections, retry, or enter rows manually.`, 502, 'VISION_OCR_TRUNCATED_RESPONSE', {
+                        provider: config.provider,
+                        modelId: sanitizeSafeDiagnosticField(json?.model || config.modelId, 120),
+                        finishReason,
+                        contentLength: 0,
+                        truncated: true,
+                        streamed: false,
+                        responseFormatUsed: responseFormatMode,
+                        outputLayoutUsed: outputLayout,
+                        maxTokensUsed: resolvedMaxTokens,
+                    });
+                }
                 throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', {
                     provider: config.provider,
                     modelId: sanitizeSafeDiagnosticField(json?.model || config.modelId, 120),
@@ -1133,6 +1157,15 @@ export class OpenAICompatibleVisionClient {
         }
         const rawContent = contentChunks.join('');
         if (!rawContent.trim()) {
+            if (resolvedFinishReason === 'length') {
+                throw new AppError('Vision OCR stream ended with finish_reason=length before emitting JSON content (likely exhausted tokens during reasoning). Crop the image into smaller sections, retry, or enter rows manually.', 502, 'VISION_OCR_TRUNCATED_RESPONSE', {
+                    modelId: sanitizeSafeDiagnosticField(resolvedModelId, 120),
+                    finishReason: resolvedFinishReason,
+                    contentLength: 0,
+                    truncated: true,
+                    streamed: true,
+                });
+            }
             throw new AppError('Vision OCR provider returned an empty response payload.', 502, 'VISION_OCR_EMPTY_RESPONSE', {
                 modelId: sanitizeSafeDiagnosticField(resolvedModelId, 120),
                 finishReason: resolvedFinishReason,
@@ -1326,14 +1359,16 @@ export class VisionOcrService {
                 err.code === 'VISION_OCR_TRUNCATED_RESPONSE' ||
                 err.code === 'VISION_OCR_EMPTY_RESPONSE' ||
                 (err.code === 'VISION_OCR_PROVIDER_ERROR' &&
-                    err.details?.upstreamStatus === 400 &&
-                    primaryOutputLayout === 'compact_matrix'));
+                    err.details?.upstreamStatus === 400));
         const baseMaxTokens = config.maxTokens ?? DEFAULT_VISION_OCR_MAX_TOKENS;
         const canEscalateMaxTokens = !isOpenAiBaseUrl(config.apiBaseUrl);
         const retryMaxTokens = canEscalateMaxTokens
             ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(baseMaxTokens * 2, 32768))
             : baseMaxTokens;
         const startedAt = Date.now();
+        const attempt1TimeoutMs = config.timeoutMs >= 30000
+            ? Math.min(config.timeoutMs, Math.max(30000, Math.floor(config.timeoutMs * 0.6)))
+            : config.timeoutMs;
         const runAttempt = async (options) => {
             const attemptConfig = options.timeoutMsOverride !== undefined
                 ? { ...config, timeoutMs: options.timeoutMsOverride }
@@ -1349,6 +1384,7 @@ export class VisionOcrService {
                 streamMode: options.streamMode,
                 outputLayout: options.outputLayout,
                 maxTokensOverride: options.maxTokensOverride,
+                omitReasoningOverrides: options.omitReasoningOverrides,
             });
             const resolvedModel = providerResp.modelId || config.modelId;
             const parsedResult = parseVisionOcrJsonContent(providerResp.rawContent, {
@@ -1378,6 +1414,7 @@ export class VisionOcrService {
                 streamMode: true,
                 outputLayout: primaryOutputLayout,
                 maxTokensOverride: baseMaxTokens,
+                timeoutMsOverride: attempt1TimeoutMs,
             });
         }
         catch (firstErr) {
@@ -1405,6 +1442,7 @@ export class VisionOcrService {
                     outputLayout: retryOutputLayout,
                     maxTokensOverride: escalateTokens,
                     timeoutMsOverride: config.timeoutMs >= 5000 ? remainingTimeoutMs : config.timeoutMs,
+                    omitReasoningOverrides: recoveredFromCode === 'VISION_OCR_PROVIDER_ERROR',
                 });
             }
             catch (retryErr) {

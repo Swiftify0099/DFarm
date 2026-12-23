@@ -94,6 +94,7 @@ export interface VisionExtractTableParams {
     streamMode?: boolean;
     outputLayout?: 'rows' | 'compact_matrix';
     maxTokensOverride?: number;
+    omitReasoningOverrides?: boolean;
 }
 export interface VisionProviderClient {
     readonly name: VisionProviderType;

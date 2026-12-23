@@ -753,8 +753,129 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     );
     assert.equal(recovered.cells.length, 1);
     assert.equal(attemptTimeoutMs.length, 2);
-    assert.equal(attemptTimeoutMs[0], 85000);
+    assert.equal(attemptTimeoutMs[0], 51000);
     assert.ok(attemptTimeoutMs[1] <= 85000 && attemptTimeoutMs[1] >= 80000);
+
+    // BazaarLink Qwen3.7 Flash disables default thinking on Attempt 1, maps SSE finish_reason=length empty content to TRUNCATED_RESPONSE,
+    // and strips optional reasoning overrides if Attempt 1 gets HTTP 400
+    const bazaarCalls = [];
+    const bazaarService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        bazaarCalls.push(JSON.parse(init.body));
+        if (bazaarCalls.length === 1) {
+          return {
+            ok: false,
+            status: 400,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            text: async () => JSON.stringify({ error: { message: 'Unsupported parameter' } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    milkCategory: 'COW',
+                    axesMode: 'FAT_SNF',
+                    warnings: [],
+                    snfValues: [8.5],
+                    fatRows: [[4.0, 42.5]],
+                    cellNotes: [],
+                  }),
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    const bazaarOk = await bazaarService.extractRateMatrix(
+      { fileBase64: SAMPLE_PNG_BASE64, mimeType: 'image/png', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      {
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://api.bazaarlink.ai/v1',
+        apiKey: 'sk-bl-thinking-off-test',
+        modelId: 'qwen/qwen3.7-flash',
+      }
+    );
+    assert.equal(bazaarOk.cells[0].ratePerUnit, 42.5);
+    assert.equal(bazaarCalls.length, 2);
+    assert.equal(bazaarCalls[0].include_reasoning, false);
+    assert.deepEqual(bazaarCalls[0].reasoning, { exclude: true });
+    assert.equal(bazaarCalls[0].enable_thinking, false);
+    assert.equal(bazaarCalls[1].include_reasoning, undefined);
+    assert.equal(bazaarCalls[1].reasoning, undefined);
+    assert.equal(bazaarCalls[1].enable_thinking, undefined);
+
+    // SSE stream with empty content + finish_reason='length' throws VISION_OCR_TRUNCATED_RESPONSE and triggers Attempt 2
+    const sseLengthCalls = [];
+    const sseLengthService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        sseLengthCalls.push(JSON.parse(init.body));
+        if (sseLengthCalls.length === 1) {
+          const encoder = new TextEncoder();
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/event-stream' }),
+            body: new ReadableStream({
+              start(ctrl) {
+                ctrl.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      model: 'qwen/qwen3.7-flash',
+                      choices: [{ delta: { reasoning: 'thinking...' }, finish_reason: 'length' }],
+                    })}\n\ndata: [DONE]\n\n`
+                  )
+                );
+                ctrl.close();
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: {
+                  content: JSON.stringify({
+                    milkCategory: 'COW',
+                    axesMode: 'FAT_SNF',
+                    warnings: [],
+                    snfValues: [8.5],
+                    fatRows: [[4.0, 43.0]],
+                    cellNotes: [],
+                  }),
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    const sseRecovered = await sseLengthService.extractRateMatrix(
+      { fileBase64: SAMPLE_PNG_BASE64, mimeType: 'image/png', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      {
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://api.bazaarlink.ai/v1',
+        apiKey: 'sk-bl-sse-length-test',
+        modelId: 'qwen/qwen3.7-flash',
+      }
+    );
+    assert.equal(sseLengthCalls.length, 2);
+    assert.equal(sseRecovered.cells[0].ratePerUnit, 43.0);
+    assert.ok(sseRecovered.warnings.some((w) => /VISION_OCR_TRUNCATED_RESPONSE/.test(w)));
 
     // 10.5 MB decoded image encoded as ~14 MB base64 passes express.json(16mb) and returns structured 413 DOCUMENT_TOO_LARGE
     const adminToken = tokenService.signToken({

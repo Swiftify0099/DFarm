@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
+import { getApiBaseUrl } from '@/api/client'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import { prepareOcrFilePayload } from '@/utils/ocrImage'
 import type { MilkRateChart, RateAxesMode } from '@/types'
@@ -379,6 +380,17 @@ export const RateChartManagement: React.FC = () => {
       setAutoAxesMode(effectiveAutoAxesMode)
     }
   }, [effectiveAutoMc, effectiveAutoAxesMode, editingDraftId])
+
+  // Warm up backend/Render Free Tier as soon as Vision OCR mode opens so file upload doesn't hit a sleeping container
+  React.useEffect(() => {
+    if (mode !== 'VISION_OCR') return
+    if ((import.meta as any).env?.MODE === 'test') return
+    try {
+      void fetch(`${getApiBaseUrl()}/health/live`, { method: 'GET' }).catch(() => {})
+    } catch {
+      // ignore warm-up errors
+    }
+  }, [mode])
 
   const charts = rateResponse?.charts || []
   const checkerMeta = rateResponse?.meta || { canSelfApprove: false, otherCheckersCount: 1 }
