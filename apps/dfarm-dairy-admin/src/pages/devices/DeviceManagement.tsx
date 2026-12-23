@@ -59,11 +59,13 @@ export const DeviceManagement: React.FC = () => {
   const [blockingStation, setBlockingStation] = useState<StationMonitoringItem | null>(null)
   const [unblockingStation, setUnblockingStation] = useState<StationMonitoringItem | null>(null)
 
-  // Modal state for station registration / re-authorization
+  // Modal state for station / ESP32 bridge registration / re-authorization
   const [isProvisionModalOpen, setIsProvisionModalOpen] = useState(false)
   const [provisionDeviceIdentifier, setProvisionDeviceIdentifier] = useState('KIOSK_MAIN')
   const [provisionCenterId, setProvisionCenterId] = useState('')
   const [provisionDeviceType, setProvisionDeviceType] = useState<'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR'>('COUNTER_TERMINAL')
+  const [provisionAppVersion, setProvisionAppVersion] = useState('1.0.0')
+  const [provisionError, setProvisionError] = useState<string | null>(null)
   const [provisionResult, setProvisionResult] = useState<{
     deviceIdentifier: string
     centerId: string
@@ -133,45 +135,59 @@ export const DeviceManagement: React.FC = () => {
     },
   })
 
-  // Register / Re-authorize Station Mutation
+  // Register / Re-authorize Station or ESP32 Bridge Mutation
   const registerMutation = useMutation({
     mutationFn: (payload: {
       centerId: string
       deviceIdentifier: string
       deviceType: 'COUNTER_TERMINAL' | 'REGISTRATION_TABLET' | 'MOBILE_COLLECTOR'
+      appVersion?: string
     }) => api.devices.register(payload),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['dairyAdminStations'] })
       queryClient.invalidateQueries({ queryKey: ['dairyAdminMetrics'] })
+      setProvisionError(null)
       setProvisionResult({
         deviceIdentifier: data.deviceIdentifier,
         centerId: data.centerId,
         token: data.token,
       })
+      const isEsp32Bridge = data.deviceIdentifier.toUpperCase().startsWith('DFARM-ESP32-')
       setNotice({
         type: 'success',
-        message: `Station '${data.deviceIdentifier}' provisioned. Copy the one-time token into the Collection Kiosk.`,
+        message: isEsp32Bridge
+          ? `ESP32 bridge '${data.deviceIdentifier}' registered. Click "Check Registry" in Collection Web or reconnect in Customer Mobile to receive live readings.`
+          : `Station '${data.deviceIdentifier}' provisioned. Copy the one-time token into the Collection Kiosk.`,
       })
     },
     onError: (err: any) => {
-      setNotice({ type: 'danger', message: err.message || 'Failed to register station' })
+      const msg = err.message || 'Failed to register device'
+      setProvisionError(msg)
+      setNotice({ type: 'danger', message: msg })
     },
   })
 
-  const openProvisionModal = (prefill?: { deviceIdentifier?: string; centerId?: string }) => {
+  const openProvisionModal = (prefill?: {
+    deviceIdentifier?: string
+    centerId?: string
+    appVersion?: string
+  }) => {
     setProvisionResult(null)
+    setProvisionError(null)
     setCopiedField(null)
-    setProvisionDeviceIdentifier(prefill?.deviceIdentifier || 'KIOSK_MAIN')
-    setProvisionCenterId(
-      prefill?.centerId ||
-        (selectedCenterId !== 'ALL' ? selectedCenterId : centers[0]?.id || '')
-    )
+    setProvisionDeviceIdentifier(prefill?.deviceIdentifier || '')
+    const fallbackCenter = scope.isOrganizationWide
+      ? (selectedCenterId !== 'ALL' ? selectedCenterId : centers[0]?.id || '')
+      : (scope.effectiveCenterId || scope.assignedCenterIds[0] || '')
+    setProvisionCenterId(prefill?.centerId || fallbackCenter)
     setProvisionDeviceType('COUNTER_TERMINAL')
+    setProvisionAppVersion(prefill?.appVersion || '1.0.0')
     setIsProvisionModalOpen(true)
   }
 
   const closeProvisionModal = () => {
     setProvisionResult(null)
+    setProvisionError(null)
     setCopiedField(null)
     setIsProvisionModalOpen(false)
   }
@@ -444,7 +460,7 @@ export const DeviceManagement: React.FC = () => {
             onClick={() => openProvisionModal()}
             leftIcon={<Plus size={14} />}
           >
-            Register / Authorize Station
+            Register Device / ESP32
           </ClayButton>
           <ClayButton
             variant="secondary"
@@ -559,19 +575,31 @@ export const DeviceManagement: React.FC = () => {
         />
       </ClayCard>
 
-      {/* Register / Re-authorize Station Modal */}
+      {/* Register / Re-authorize Station or ESP32 Bridge Modal */}
       <ClayModal
         isOpen={isProvisionModalOpen}
         onClose={closeProvisionModal}
-        title={provisionResult ? 'One-Time Station Provisioning Credentials' : 'Register / Authorize Collection Station'}
-        subtitle="Authorized Dairy Admin provisioning via POST /api/v1/devices/register"
+        title={
+          provisionResult
+            ? provisionResult.deviceIdentifier.toUpperCase().startsWith('DFARM-ESP32-')
+              ? 'ESP32 Bridge Registered Successfully'
+              : 'One-Time Station Provisioning Credentials'
+            : 'Register Device / ESP32 BLE Bridge'
+        }
+        subtitle="Authorized Dairy Admin registration via POST /api/v1/devices/register"
         maxWidth="lg"
       >
         {provisionResult ? (
           <div className="space-y-4 text-left">
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
-              <strong>One-Time Security Credential:</strong> Copy these credentials into the Collection Kiosk&apos;s Station Commissioning screen now. The raw token is stored only as a cryptographic hash on the server and will not be displayed again after closing this dialog.
-            </div>
+            {provisionResult.deviceIdentifier.toUpperCase().startsWith('DFARM-ESP32-') ? (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs leading-relaxed">
+                <strong>ESP32 Bridge Ready:</strong> <span className="font-mono">{provisionResult.deviceIdentifier}</span> is now registered for this collection center. No token needs to be pasted into ESP32 firmware — click <strong>Check Registry</strong> in the Collection Web App (or refresh devices in Customer Mobile) to start live auto-populated readings.
+              </div>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs leading-relaxed">
+                <strong>One-Time Security Credential:</strong> Copy these credentials into the Collection Kiosk&apos;s Station Commissioning screen now. The raw token is stored only as a cryptographic hash on the server and will not be displayed again after closing this dialog.
+              </div>
+            )}
 
             <div className="space-y-3">
               <div>
@@ -631,24 +659,38 @@ export const DeviceManagement: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              if (!provisionCenterId) {
-                setNotice({ type: 'danger', message: 'Select a collection center before registering a station.' })
+              const cleanId = provisionDeviceIdentifier.trim()
+              if (cleanId.length < 3 || cleanId.length > 100) {
+                setProvisionError('Device Identifier must be between 3 and 100 characters.')
                 return
               }
+              if (!provisionCenterId) {
+                setProvisionError('Select a collection center before registering a device.')
+                return
+              }
+              setProvisionError(null)
+              const resolvedVersion =
+                provisionAppVersion.trim() ||
+                (cleanId.toUpperCase().startsWith('DFARM-ESP32-')
+                  ? 'dfarm-ekomilk-kam98-ble-1.0.0'
+                  : '1.0.0')
               registerMutation.mutate({
                 centerId: provisionCenterId,
-                deviceIdentifier: provisionDeviceIdentifier,
+                deviceIdentifier: cleanId,
                 deviceType: provisionDeviceType,
+                appVersion: resolvedVersion,
               })
             }}
             className="space-y-4 text-left"
           >
+            {provisionError && <ClayAlert type="danger" message={provisionError} />}
+
             <ClayInput
-              label="Station Device Identifier"
+              label="Device Identifier / ESP32 Bridge ID"
               value={provisionDeviceIdentifier}
               onChange={(e) => setProvisionDeviceIdentifier(e.target.value)}
-              placeholder="e.g. KIOSK_MAIN"
-              hint="Must match the station identifier used on the Collection Kiosk (e.g. KIOSK_MAIN)."
+              placeholder="e.g. DFARM-ESP32-704BCA8F2580 or KIOSK_MAIN"
+              hint="Enter the exact Bridge Device ID shown in the ESP32 Serial Monitor / BLE warning, or a kiosk ID like KIOSK_MAIN."
               required
             />
 
@@ -657,8 +699,8 @@ export const DeviceManagement: React.FC = () => {
               value={provisionCenterId}
               onChange={(e) => setProvisionCenterId(e.target.value)}
               options={
-                centers.length > 0
-                  ? centers.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
+                authorizedCenters.length > 0
+                  ? authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
                   : [{ label: 'No active centers available', value: '' }]
               }
             />
@@ -668,10 +710,18 @@ export const DeviceManagement: React.FC = () => {
               value={provisionDeviceType}
               onChange={(e) => setProvisionDeviceType(e.target.value as any)}
               options={[
-                { label: 'Counter Terminal (Collection Kiosk)', value: 'COUNTER_TERMINAL' },
+                { label: 'Counter Terminal (Collection Kiosk / ESP32 Bridge)', value: 'COUNTER_TERMINAL' },
                 { label: 'Registration Tablet', value: 'REGISTRATION_TABLET' },
                 { label: 'Mobile Collector', value: 'MOBILE_COLLECTOR' },
               ]}
+            />
+
+            <ClayInput
+              label="Firmware / App Version (Optional)"
+              value={provisionAppVersion}
+              onChange={(e) => setProvisionAppVersion(e.target.value)}
+              placeholder="e.g. dfarm-ekomilk-kam98-ble-1.0.0"
+              hint="Recorded in device diagnostics metadata."
             />
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F1E7E0]">
@@ -684,7 +734,7 @@ export const DeviceManagement: React.FC = () => {
                 size="sm"
                 disabled={registerMutation.isPending || !provisionCenterId || provisionDeviceIdentifier.trim().length < 3}
               >
-                {registerMutation.isPending ? 'Provisioning...' : 'Issue Station Credentials'}
+                {registerMutation.isPending ? 'Registering...' : 'Register Device'}
               </ClayButton>
             </div>
           </form>

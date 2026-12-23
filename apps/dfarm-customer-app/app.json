@@ -44,9 +44,10 @@
           "image": "./assets/branding/splash.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#FFF5EE"
+          "backgroundColor": "#0E3327"
         }
       ],
+      "expo-video",
       [
         "expo-camera",
         {

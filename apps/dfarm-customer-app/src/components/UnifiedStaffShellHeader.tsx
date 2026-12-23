@@ -1,6 +1,19 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import {
+  View,
+  Text,
+  Image,
+  StyleSheet,
+  Pressable,
+  useWindowDimensions,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import Svg, {
+  Defs,
+  LinearGradient,
+  Stop,
+  Path,
+} from 'react-native-svg';
 import {
   DFARM_COLORS,
   DFARM_RADIUS,
@@ -26,6 +39,11 @@ import {
 import { getRoleDisplayTranslationKey } from '../features/auth/unified/permissions';
 import { useCustomerTranslation } from '../features/i18n/useCustomerLanguage';
 import { ContextSwitchModal } from './ContextSwitchModal';
+
+const HEADER_SUNRISE_BARN_BG = require('../../assets/branding/header-sunrise-barn-bg.jpg');
+const HEADER_CREAM_BASE = '#F8F8EE';
+const HEADER_DEEP_FOREST = '#023C1C';
+const HEADER_TAGLINE_INK = '#3A5342';
 
 export interface UnifiedStaffShellHeaderProps {
   title?: string;
@@ -88,6 +106,17 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
   onPressSwitchContext,
 }) => {
   const { t } = useCustomerTranslation();
+  const { width } = useWindowDimensions();
+  const isCompact = width > 0 && width < 345;
+  const isStandardNarrow = width >= 345 && width < 395;
+  const isWide = width >= 620;
+
+  const logoSize = isWide ? 52 : isCompact ? 38 : isStandardNarrow ? 44 : 48;
+  const bellSize = isWide ? 42 : isCompact ? 34 : isStandardNarrow ? 38 : 40;
+  const bellIconSize = isWide ? 22 : isCompact ? 18 : 20;
+  const avatarSize = isWide ? 34 : isCompact ? 26 : isStandardNarrow ? 30 : 32;
+  const headerPadH = isWide ? 20 : isCompact ? 10 : isStandardNarrow ? 12 : 14;
+
   const roleLabel = t(getRoleDisplayTranslationKey(role));
   const initials = getUserInitials(fullName || roleLabel);
   const checkedClock = formatCheckedTime(lastCheckedAt);
@@ -116,50 +145,194 @@ export const UnifiedStaffShellHeader: React.FC<UnifiedStaffShellHeaderProps> = (
 
   return (
     <View style={styles.wrapper}>
-      {/* Brand Bar */}
-      <View style={styles.brandRow}>
-        <View style={styles.brandLeft}>
-          <View style={styles.logoTile}>
-            <DDFarmEmblemIcon size={30} />
-          </View>
-          <View style={styles.brandCopy}>
-            <Text style={styles.brandTitle} numberOfLines={2}>
-              {title || t('appBrandName')}
-            </Text>
-            <Text style={styles.brandTagline} numberOfLines={2}>
-              {subtitle || t('staffBrandTagline')}
-            </Text>
-          </View>
+      {/* Brand Bar with Soft Sunrise Barn Backdrop & Flowing Green Waves */}
+      <View style={styles.brandSurface}>
+        {/* Faded morning dairy barn background aligned to right side */}
+        <Image
+          source={HEADER_SUNRISE_BARN_BG}
+          resizeMode="cover"
+          accessible={false}
+          style={styles.brandBgImage}
+        />
+
+        {/* Soft airy editorial cream veil + readability wash + flowing green waves */}
+        <View pointerEvents="none" style={styles.brandWaveOverlay}>
+          <Svg
+            width="100%"
+            height="100%"
+            viewBox="0 0 1000 200"
+            preserveAspectRatio="none"
+          >
+            <Defs>
+              <LinearGradient id="headerLeftCreamWash" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor={HEADER_CREAM_BASE} stopOpacity="1" />
+                <Stop offset="38%" stopColor={HEADER_CREAM_BASE} stopOpacity="0.98" />
+                <Stop offset="54%" stopColor={HEADER_CREAM_BASE} stopOpacity="0.80" />
+                <Stop offset="70%" stopColor={HEADER_CREAM_BASE} stopOpacity="0.34" />
+                <Stop offset="86%" stopColor="#F5F6EC" stopOpacity="0.22" />
+                <Stop offset="100%" stopColor="#F2F4E6" stopOpacity="0.28" />
+              </LinearGradient>
+              <LinearGradient id="headerSageRibbonGrad" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor="#D3DF9A" />
+                <Stop offset="48%" stopColor="#BCD17C" />
+                <Stop offset="78%" stopColor="#94BA62" />
+                <Stop offset="100%" stopColor="#72A34C" />
+              </LinearGradient>
+              <LinearGradient id="headerForestWaveGrad" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor="#266435" />
+                <Stop offset="32%" stopColor="#1B5627" />
+                <Stop offset="72%" stopColor="#2B6A33" />
+                <Stop offset="100%" stopColor="#4A8A43" />
+              </LinearGradient>
+              <LinearGradient id="headerGoldWaveStroke" x1="0" y1="0" x2="1" y2="0">
+                <Stop offset="0%" stopColor="#E4DA7B" stopOpacity="0" />
+                <Stop offset="28%" stopColor="#EAE089" stopOpacity="0.78" />
+                <Stop offset="75%" stopColor="#DCE282" stopOpacity="0.92" />
+                <Stop offset="100%" stopColor="#C1DA6E" stopOpacity="0.62" />
+              </LinearGradient>
+            </Defs>
+
+            {/* Left cream atmospheric fade protecting wordmark & tagline legibility */}
+            <Path d="M0 0 H1000 V200 H0 Z" fill="url(#headerLeftCreamWash)" />
+
+            {/* Soft top sheen hairline */}
+            <Path d="M0 0 H1000 V4 H0 Z" fill="rgba(255, 255, 255, 0.62)" />
+
+            {/* Back sage-lime curved hill ribbon kept low beneath text, sweeping up behind profile pill */}
+            <Path
+              d="M0 172 C130 165, 255 156, 425 172 C600 189, 745 193, 868 158 C930 140, 970 112, 1000 84 V200 H0 Z"
+              fill="url(#headerSageRibbonGrad)"
+              opacity="0.94"
+            />
+
+            {/* Primary deep forest-green sweeping wave ribbon */}
+            <Path
+              d="M0 188 C78 160, 180 156, 312 174 C462 195, 628 198, 794 178 C888 166, 950 142, 1000 110 V200 H0 Z"
+              fill="url(#headerForestWaveGrad)"
+            />
+
+            {/* Champagne-lime highlight curve sweeping up along right edge */}
+            <Path
+              d="M655 195 C780 187, 898 164, 1000 114"
+              stroke="url(#headerGoldWaveStroke)"
+              strokeWidth="4"
+              fill="none"
+            />
+
+            {/* Lower right secondary fresh-green accent wedge */}
+            <Path
+              d="M726 200 C848 189, 935 164, 1000 130 V200 Z"
+              fill="#5D9A49"
+              opacity="0.88"
+            />
+          </Svg>
         </View>
 
-        <View style={styles.brandActions}>
-          <Pressable
-            onPress={onPressNotifications}
-            accessibilityRole="button"
-            accessibilityLabel={t('tabNotifications')}
-            style={({ pressed }) => [styles.bellBtn, pressed && styles.pressed]}
-          >
-            <BellIcon size={21} color={DFARM_COLORS.forest} />
-            {unreadNotifications > 0 && (
-              <View style={styles.bellBadge}>
-                <Text style={styles.bellBadgeText}>
-                  {unreadNotifications > 99 ? '99+' : String(unreadNotifications)}
+        {/* Foreground Header Content */}
+        <View
+          style={[
+            styles.brandRow,
+            {
+              paddingHorizontal: headerPadH,
+              paddingTop: isCompact ? 7 : 9,
+              paddingBottom: isCompact ? 15 : 17,
+              gap: isCompact ? 6 : 10,
+            },
+          ]}
+        >
+          <View style={[styles.brandLeft, { gap: isCompact ? 6 : 9 }]}>
+            <DDFarmEmblemIcon
+              testID="ddfarm-header-logo"
+              size={logoSize}
+            />
+            <View
+              style={[
+                styles.brandDivider,
+                { height: Math.round(logoSize * 0.72) },
+              ]}
+            />
+            <View style={styles.brandCopy}>
+              <Text
+                style={[
+                  styles.brandTitle,
+                  isWide && styles.brandTitleWide,
+                  isCompact && styles.brandTitleCompact,
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                {title || t('appBrandName')}
+              </Text>
+              <Text
+                style={[
+                  styles.brandTagline,
+                  isWide && styles.brandTaglineWide,
+                  isStandardNarrow && styles.brandTaglineNarrow,
+                  isCompact && styles.brandTaglineCompact,
+                ]}
+                numberOfLines={2}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                {subtitle || t('staffBrandTagline')}
+              </Text>
+            </View>
+          </View>
+
+          <View style={[styles.brandActions, { gap: isCompact ? 6 : 8 }]}>
+            <Pressable
+              onPress={onPressNotifications}
+              accessibilityRole="button"
+              accessibilityLabel={t('tabNotifications')}
+              style={({ pressed }) => [
+                styles.bellBtn,
+                { width: bellSize, height: bellSize },
+                pressed && styles.pressed,
+              ]}
+            >
+              <BellIcon size={bellIconSize} color={HEADER_DEEP_FOREST} />
+              {unreadNotifications > 0 && (
+                <View style={styles.bellBadge}>
+                  <Text style={styles.bellBadgeText}>
+                    {unreadNotifications > 99 ? '99+' : String(unreadNotifications)}
+                  </Text>
+                </View>
+              )}
+            </Pressable>
+
+            <Pressable
+              onPress={onPressProfile}
+              accessibilityRole="button"
+              accessibilityLabel={t('tabProfile')}
+              style={({ pressed }) => [
+                styles.avatarPill,
+                isCompact && styles.avatarPillCompact,
+                pressed && styles.pressed,
+              ]}
+            >
+              <View
+                style={[
+                  styles.avatarCircle,
+                  {
+                    width: avatarSize,
+                    height: avatarSize,
+                    borderRadius: avatarSize / 2,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.avatarInitials,
+                    isCompact && styles.avatarInitialsCompact,
+                  ]}
+                >
+                  {initials}
                 </Text>
               </View>
-            )}
-          </Pressable>
-
-          <Pressable
-            onPress={onPressProfile}
-            accessibilityRole="button"
-            accessibilityLabel={t('tabProfile')}
-            style={({ pressed }) => [styles.avatarPill, pressed && styles.pressed]}
-          >
-            <View style={styles.avatarCircle}>
-              <Text style={styles.avatarInitials}>{initials}</Text>
-            </View>
-            <ChevronRightIcon size={14} color={DFARM_COLORS.forest} />
-          </Pressable>
+              <ChevronRightIcon size={isCompact ? 13 : 15} color={HEADER_DEEP_FOREST} />
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -303,18 +476,45 @@ export const ConnectedStaffShellHeader: React.FC<ConnectedStaffShellHeaderProps>
 
 const styles = StyleSheet.create({
   wrapper: {
-    backgroundColor: DFARM_COLORS.paper,
+    backgroundColor: HEADER_CREAM_BASE,
     borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
-    ...DFARM_SHADOWS.subtleTile,
+    borderBottomColor: '#255E31',
+    shadowColor: '#173A22',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  brandSurface: {
+    position: 'relative',
+    backgroundColor: HEADER_CREAM_BASE,
+    overflow: 'hidden',
+  },
+  brandBgImage: {
+    position: 'absolute',
+    top: -10,
+    bottom: -6,
+    right: -12,
+    width: '78%',
+    height: '122%',
+    opacity: 0.72,
+  },
+  brandWaveOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   brandRow: {
+    position: 'relative',
+    zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 15,
     gap: 10,
   },
   brandLeft: {
@@ -324,15 +524,11 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  logoTile: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    backgroundColor: DFARM_COLORS.sageSoft,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.sage,
-    alignItems: 'center',
-    justifyContent: 'center',
+  brandDivider: {
+    width: 1,
+    height: 34,
+    backgroundColor: 'rgba(130, 145, 120, 0.45)',
+    flexShrink: 0,
   },
   brandCopy: {
     flex: 1,
@@ -340,32 +536,61 @@ const styles = StyleSheet.create({
   },
   brandTitle: {
     ...DFARM_TYPOGRAPHY.h2,
-    fontSize: 20,
-    lineHeight: 23,
-    color: DFARM_COLORS.forest,
-    fontWeight: '800',
-    letterSpacing: -0.3,
+    fontSize: 23,
+    lineHeight: 25,
+    color: HEADER_DEEP_FOREST,
+    fontWeight: '900',
+    letterSpacing: -0.5,
+  },
+  brandTitleWide: {
+    fontSize: 25,
+    lineHeight: 27,
+  },
+  brandTitleCompact: {
+    fontSize: 19,
+    lineHeight: 21,
   },
   brandTagline: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
+    fontSize: 10.5,
+    lineHeight: 13,
+    fontWeight: '600',
+    color: HEADER_TAGLINE_INK,
     marginTop: 1,
+  },
+  brandTaglineNarrow: {
+    fontSize: 9.2,
+    lineHeight: 11.5,
+  },
+  brandTaglineWide: {
+    fontSize: 12,
+    lineHeight: 15,
+  },
+  brandTaglineCompact: {
+    fontSize: 8.5,
+    lineHeight: 10.5,
   },
   brandActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
   },
   bellBtn: {
     width: 40,
     height: 40,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.ivory,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    backgroundColor: 'rgba(239, 246, 223, 0.90)',
+    borderWidth: 1.25,
+    borderColor: '#CBD8B3',
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    shadowColor: '#1B3D24',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 2,
   },
   bellBadge: {
     position: 'absolute',
@@ -376,7 +601,7 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     backgroundColor: DFARM_COLORS.error,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.paper,
+    borderColor: '#F8F8EE',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
@@ -392,24 +617,38 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingVertical: 4,
     paddingLeft: 4,
-    paddingRight: 8,
+    paddingRight: 10,
     borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.ivory,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    backgroundColor: 'rgba(238, 243, 224, 0.88)',
+    borderWidth: 1.25,
+    borderColor: '#CEDBB8',
+    shadowColor: '#1B3D24',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 3,
+    elevation: 2,
+  },
+  avatarPillCompact: {
+    paddingVertical: 3,
+    paddingLeft: 3,
+    paddingRight: 7,
+    gap: 3,
   },
   avatarCircle: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: DFARM_COLORS.forest,
+    backgroundColor: HEADER_DEEP_FOREST,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInitials: {
     fontSize: 12,
     fontWeight: '800',
-    color: DFARM_COLORS.brassPale,
+    color: '#FFFFFF',
+  },
+  avatarInitialsCompact: {
+    fontSize: 10.5,
   },
   contextStrip: {
     paddingHorizontal: 16,

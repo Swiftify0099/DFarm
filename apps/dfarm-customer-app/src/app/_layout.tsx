@@ -112,7 +112,13 @@ export default function RootLayout() {
               animation: 'slide_from_right',
             }}
           >
-            <Stack.Screen name="index" options={{ animation: 'fade' }} />
+            <Stack.Screen
+              name="index"
+              options={{
+                animation: 'fade',
+                contentStyle: { backgroundColor: '#0E3327' },
+              }}
+            />
             <Stack.Screen name="(auth)/unified-login" />
             <Stack.Screen name="(auth)/unified-verify-otp" />
             <Stack.Screen name="(auth)/account-context" />

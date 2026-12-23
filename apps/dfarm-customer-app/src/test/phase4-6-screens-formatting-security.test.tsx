@@ -71,6 +71,7 @@ jest.mock('react-native', () => {
   return {
     View: makeHost('rn-view'),
     Text: makeHost('rn-text'),
+    Image: makeHost('rn-image'),
     TextInput: makeHost('rn-text-input'),
     Pressable: makeHost('rn-pressable'),
     ScrollView: makeHost('rn-scroll-view'),

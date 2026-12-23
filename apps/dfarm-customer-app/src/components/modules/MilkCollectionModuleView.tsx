@@ -15,6 +15,8 @@ import {
   canReadCustomerDirectory,
   canReadRateCharts,
   canRecordMilkIntake,
+  hasEffectivePermission,
+  normalizeRoleKey,
 } from '../../features/auth/unified/permissions';
 import { createOperationIdempotencyKey } from '../../features/business/queryLifecycle';
 import {
@@ -104,6 +106,10 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const canLookupRfid = canLookupRfidCards(perms);
   const canSearchFarmers = canReadCustomerDirectory(perms);
   const canPreviewRate = canReadRateCharts(perms) || canIntake;
+  const normRole = normalizeRoleKey(session?.role);
+  const canManageDevices =
+    hasEffectivePermission(perms, 'devices:manage') ||
+    ['DAIRY_OWNER', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_ADMIN', 'CENTER_MANAGER'].includes(normRole);
 
   // Authoritative realtime subscription for SESSION_OPENED / SESSION_CLOSED / COLLECTION_* events.
   // Never closes a server session locally.
@@ -170,6 +176,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     receivedAtMs: number;
   } | null>(null);
   const prevScopeRef = useRef<string>(`${session?.dairyId || ''}|${gates.dataScope.verifiedCenterId || ''}`);
+  const lastAutoAppliedFrameKeyRef = useRef<string | null>(null);
 
   // Subscribe to live ESP32 BLE / EKOMILK hardware updates with strict cleanup.
   useEffect(() => {
@@ -207,6 +214,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     });
     if (prevScopeRef.current !== nextScope) {
       prevScopeRef.current = nextScope;
+      lastAutoAppliedFrameKeyRef.current = null;
       setAppliedRawProvenance(null);
       setSelectedFarmer(null);
       setQtyText('');
@@ -373,6 +381,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     setPreviewResult(null);
     setAutoRateError(null);
     setIsAutoCalculatingRate(false);
+    lastAutoAppliedFrameKeyRef.current = null;
     setAppliedRawProvenance(null);
     setIntakeAttemptKey(createOperationIdempotencyKey('COLL-IN'));
     sharedCollectionHardwareOrchestrator.clearAttemptReadings();
@@ -568,9 +577,38 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   };
 
   const handleDisconnectEkomilkBle = async () => {
+    lastAutoAppliedFrameKeyRef.current = null;
     await sharedCollectionHardwareOrchestrator.disconnectEkomilkBridge();
     setAppliedRawProvenance(null);
   };
+
+  const registerBridgeMutation = useMutation({
+    mutationFn: (params: { bridgeDeviceId: string; firmwareVersion?: string | null }) => {
+      if (!gates.dataScope.verifiedCenterId) {
+        throw new Error(
+          'Select a specific center or register this bridge inside Profile -> Hardware Diagnostics.'
+        );
+      }
+      return dairyBusinessService.registerKioskDevice({
+        centerId: gates.dataScope.verifiedCenterId,
+        deviceIdentifier: params.bridgeDeviceId,
+        deviceType: 'COUNTER_TERMINAL',
+        appVersion: params.firmwareVersion || 'dfarm-ekomilk-kam98-ble-1.0.0',
+      });
+    },
+    onSuccess: async (res) => {
+      setErrorMsg(null);
+      setSuccessMsg(
+        `ESP32 bridge ${res.deviceIdentifier} registered. Wait for the next fresh reading to apply it.`
+      );
+      await qc.invalidateQueries({ queryKey: ['phase9-registered-devices'] });
+      await registeredDevicesQuery.refetch();
+    },
+    onError: (err: any) => {
+      setSuccessMsg(null);
+      setErrorMsg(err?.message || 'Failed to register ESP32 bridge.');
+    },
+  });
 
   // Automatically calculate live server rate when online and measurements are valid.
   // When offline, no preview call is made; the server applies the live rate upon sync.
@@ -836,9 +874,6 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   });
 
   const txns = transactionsQuery.data || [];
-  const freshScale = sharedCollectionHardwareOrchestrator.getFreshScaleReading(
-    HARDWARE_READING_MAX_AGE_MS
-  );
   const freshAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
     HARDWARE_READING_MAX_AGE_MS
   );
@@ -847,11 +882,51 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   const displayAnalyzerSuitability = displayAnalyzerFrame
     ? evaluateEkomilkMilkCollectionSuitability(displayAnalyzerFrame)
     : null;
-  const canApplyLiveReading = Boolean(
-    freshScale || (freshAnalyzer && displayAnalyzerSuitability?.suitableForCollection)
-  );
   const bleConnected = hwSnapshot.esp32.connectionState === 'CONNECTED';
   const nusServiceLower = ESP32_NORDIC_UART_PROFILE.serviceUuid.toLowerCase();
+
+  // Automatically populate live verified, fresh, biologically suitable analyzer readings
+  // without requiring a manual "Use Analyzer Reading" button click.
+  useEffect(() => {
+    if (intakeMutation.isPending) return;
+    const liveAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
+      HARDWARE_READING_MAX_AGE_MS
+    );
+    if (!liveAnalyzer) return;
+    const suitability = evaluateEkomilkMilkCollectionSuitability(liveAnalyzer);
+    if (!suitability.suitableForCollection) return;
+
+    const frameKey = `${hwSnapshot.esp32.bridgeDeviceId || 'ANALYZER'}:${liveAnalyzer.receivedAtMs}:${liveAnalyzer.readingSignature}`;
+    if (lastAutoAppliedFrameKeyRef.current === frameKey) return;
+    lastAutoAppliedFrameKeyRef.current = frameKey;
+
+    if (liveAnalyzer.channels.fat.value !== null) {
+      setFatText(String(liveAnalyzer.channels.fat.value));
+    }
+    if (cfg?.snfEnabled !== false && liveAnalyzer.channels.snf.value !== null) {
+      setSnfText(String(liveAnalyzer.channels.snf.value));
+    }
+    if (cfg?.degreeEnabled && liveAnalyzer.channels.clr.value !== null) {
+      setDegreeText(String(liveAnalyzer.channels.clr.value));
+    }
+    setAppliedRawProvenance({
+      rawFrameText: liveAnalyzer.rawFrameText,
+      bridgeDeviceId: hwSnapshot.esp32.bridgeDeviceId,
+      firmwareVersion: hwSnapshot.esp32.firmwareVersion,
+      receivedAtMs: liveAnalyzer.receivedAtMs,
+    });
+    setMeasurementSource('MACHINE');
+    setOverrideReason('');
+    setErrorMsg(null);
+    invalidatePreviewAndKey();
+  }, [
+    cfg?.degreeEnabled,
+    cfg?.snfEnabled,
+    hwSnapshot.esp32.bridgeDeviceId,
+    hwSnapshot.esp32.firmwareVersion,
+    hwSnapshot.latestAnalyzerFrame,
+    intakeMutation.isPending,
+  ]);
 
   const handleManualFieldEdit = (setter: (v: string) => void, value: string) => {
     setter(value);
@@ -1072,13 +1147,46 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
               <Text style={s.rowMeta}>Status / Error: {hwSnapshot.bleError}</Text>
             ) : null}
             {hwSnapshot.esp32.trustStatus === 'UNREGISTERED_DEVICE' ? (
-              <Text style={s.rowMeta}>
-                Diagnostic preview only. Register Bridge ID{' '}
-                {hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
-                  hwSnapshot.esp32.bridgeDeviceId ||
-                  '(from ESP32 Serial Monitor)'}{' '}
-                via POST /api/v1/devices/register for this dairy center before applying readings.
-              </Text>
+              <View style={s.actionRow}>
+                <Text style={s.rowMeta}>
+                  Diagnostic preview only. Bridge ID{' '}
+                  {hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                    hwSnapshot.esp32.bridgeDeviceId ||
+                    '(from ESP32 Serial Monitor)'}{' '}
+                  must be registered for this dairy center before applying readings.
+                </Text>
+                {canManageDevices &&
+                gates.dataScope.verifiedCenterId &&
+                (hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                  hwSnapshot.esp32.bridgeDeviceId) ? (
+                  <ClayButton
+                    title={
+                      registerBridgeMutation.isPending
+                        ? 'Registering...'
+                        : 'Register This ESP32'
+                    }
+                    variant="primary"
+                    size="sm"
+                    disabled={isOffline || registerBridgeMutation.isPending}
+                    loading={registerBridgeMutation.isPending}
+                    onPress={() =>
+                      registerBridgeMutation.mutate({
+                        bridgeDeviceId:
+                          hwSnapshot.latestDiagnosticPreview?.bridgeDeviceId ||
+                          hwSnapshot.esp32.bridgeDeviceId ||
+                          '',
+                        firmwareVersion:
+                          hwSnapshot.latestDiagnosticPreview?.firmwareVersion ||
+                          hwSnapshot.esp32.firmwareVersion,
+                      })
+                    }
+                  />
+                ) : (
+                  <Text style={s.rowMeta}>
+                    Ask a Dairy Admin or Center Manager to register it via Devices &amp; Hardware.
+                  </Text>
+                )}
+              </View>
             ) : null}
 
             <View style={s.actionRow}>
@@ -1212,15 +1320,6 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
               label={`Source: ${measurementSource}`}
               variant={measurementSource === 'MACHINE' ? 'success' : measurementSource === 'MANUAL_OVERRIDE' ? 'brass' : 'neutral'}
             />
-            {canApplyLiveReading ? (
-              <ClayButton
-                title="Use Analyzer Reading"
-                variant="outline"
-                size="sm"
-                disabled={intakeMutation.isPending}
-                onPress={applyFreshHardwareReading}
-              />
-            ) : null}
           </View>
           {appliedRawProvenance ? (
             <Text style={s.rowMeta}>
