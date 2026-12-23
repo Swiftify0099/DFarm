@@ -22,6 +22,7 @@ import {
 } from '../../hardware/collectionHardwareService';
 import { dairyBusinessService } from '../../services/dairy-business.service';
 import { extractApiErrorMessage } from '../../utils/apiError';
+import { EkomilkCalibrationSection } from './EkomilkCalibrationSection';
 import { moduleSharedStyles as s } from './moduleStyles';
 
 export interface HardwareDiagnosticsPanelProps {
@@ -103,6 +104,7 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
   const devices = devicesQuery.data || [];
 
   return (
+    <>
     <ClayCard variant="raised" style={s.sectionCard}>
       <View style={s.rowBetween}>
         <Text style={[s.sectionTitle, localStyles.titleFlex]}>{t('modHwTitle')}</Text>
@@ -234,6 +236,8 @@ export const HardwareDiagnosticsPanel: React.FC<HardwareDiagnosticsPanelProps> =
         </View>
       )}
     </ClayCard>
+    <EkomilkCalibrationSection session={session} devices={devices} />
+    </>
   );
 };
 

@@ -59,7 +59,7 @@ const EXPECTED_ALLOWED_LATIN_TOKENS = new Set([
   'YUNET', 'SFACE', 'INT', 'OPENCV', 'BLUETOOTH', 'PIN', 'ID', 'NFC', 'USB', 'WIFI',
   'ADMIN', 'MOBILE', 'AM', 'PM', 'AI', 'EN', 'MR', 'KN', 'DB', 'SYNC', 'UI', 'SIM', 'OS',
   'FPS', 'MS', 'FAQ', 'LANGUAGE', 'PRIMARY', 'SECONDARY', 'INVITE', 'CODE', 'SBIN',
-  'SBI', 'ANDROID', 'IOS', 'YYYY', 'MM', 'COSINE', 'SIMILARITY',
+  'SBI', 'ANDROID', 'IOS', 'YYYY', 'MM', 'COSINE', 'SIMILARITY', 'EKOMILK', 'RS', 'UART', 'GPIO',
 ]);
 
 function extractPlaceholders(value: string): string[] {

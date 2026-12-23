@@ -32,6 +32,8 @@ import {
   normalizeRfidUid,
   validateScaleUnitCompatibility,
   type AnalyzerModelTarget,
+  type EkomilkKeypadCommandResult,
+  type EkomilkKeypadKey,
   type RfidLookupReason,
   type RfidScanLookupOutcome,
 } from '@dfarm/shared-types'
@@ -143,6 +145,7 @@ interface HardwareContextType {
   disconnectEsp32Analyzer: () => Promise<void>
   refreshEsp32TrustRegistry: () => Promise<void>
   applyEsp32AnalyzerReading: () => { applied: boolean; reason?: string }
+  sendEsp32KeypadCommand: (key: EkomilkKeypadKey) => Promise<EkomilkKeypadCommandResult>
   connectRfidSerial: (baudRate?: number) => Promise<boolean>
   disconnectRfidSerial: () => Promise<void>
   rateCharts: Record<MilkCategory, RateChartCacheItem | null>
@@ -2215,6 +2218,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     await refreshDevices()
   }
 
+  const sendEsp32KeypadCommand = useCallback(
+    async (key: EkomilkKeypadKey): Promise<EkomilkKeypadCommandResult> => {
+      return esp32BleGatewayDriver.sendKeypadCommand(key)
+    },
+    []
+  )
+
   const applyEsp32AnalyzerReading = useCallback((): { applied: boolean; reason?: string } => {
     const snap = esp32BleGatewayDriver.getSnapshot?.()
     if (!snap) return { applied: false, reason: 'ESP32 BLE gateway unavailable.' }
@@ -2362,6 +2372,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         disconnectEsp32Analyzer,
         refreshEsp32TrustRegistry,
         applyEsp32AnalyzerReading,
+        sendEsp32KeypadCommand,
         connectRfidSerial,
         disconnectRfidSerial,
         rateCharts,

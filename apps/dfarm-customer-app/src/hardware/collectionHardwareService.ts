@@ -14,6 +14,13 @@ import {
   type EkomilkRejectedFrame,
 } from '../../../../packages/shared-types/src/hardware/ekomilkDecoder';
 import {
+  EkomilkKeypadCommandTracker,
+  isKeypadDiagnosticEnvelope,
+  type EkomilkKeypadCommandResult,
+  type EkomilkKeypadKey,
+  type EkomilkKeypadStateSnapshot,
+} from '../../../../packages/shared-types/src/hardware/ekomilkKeypad';
+import {
   ESP32_NORDIC_UART_PROFILE,
   Esp32BridgeClientCoordinator,
   type Esp32BleDiscoveredDevice,
@@ -49,6 +56,7 @@ import {
 } from './nativeAndroidTransport';
 
 export * from '../../../../packages/shared-types/src/hardware/ekomilkDecoder';
+export * from '../../../../packages/shared-types/src/hardware/ekomilkKeypad';
 export * from '../../../../packages/shared-types/src/hardware/esp32Bridge';
 export * from '../../../../packages/shared-types/src/hardware/scaleAdapter';
 export * from '../../../../packages/shared-types/src/hardware/rfidAdapter';
@@ -79,6 +87,7 @@ export interface DiagnosticAnalyzerPreview {
 export interface CollectionHardwareSnapshot {
   capabilities: NativeHardwareCapabilities;
   esp32: Esp32BridgeDiagnosticsSnapshot;
+  keypad: EkomilkKeypadStateSnapshot;
   activeBleDeviceName: string | null;
   discoveredBridges: Esp32BleDiscoveredDevice[];
   isScanningBle: boolean;
@@ -122,6 +131,8 @@ export class ExpoHardwareSessionOrchestrator {
   public readonly printerAdapter: EscPosThermalPrinterAdapter;
 
   private readonly nativeTransport: NativeHardwareTransportDriver;
+  private readonly bleTransport;
+  private readonly keypadTracker: EkomilkKeypadCommandTracker;
   private readonly listeners = new Set<() => void>();
 
   private activeOrganizationId: string | null = null;
@@ -172,8 +183,9 @@ export class ExpoHardwareSessionOrchestrator {
       stabilityRequiredCount: 2,
     });
 
-    const bleTransport = createAndroidEsp32BleTransport(this.nativeTransport);
-    this.esp32Bridge = new Esp32BridgeClientCoordinator(trustContext, bleTransport);
+    this.bleTransport = createAndroidEsp32BleTransport(this.nativeTransport);
+    this.esp32Bridge = new Esp32BridgeClientCoordinator(trustContext, this.bleTransport);
+    this.keypadTracker = new EkomilkKeypadCommandTracker(() => this.emitChange());
     this.scaleAdapter = new ScaleStreamAdapter({
       profile: 'GENERIC_ASCII_KEY_VALUE',
       requireExplicitUnit: false,
@@ -257,10 +269,15 @@ export class ExpoHardwareSessionOrchestrator {
       await this.esp32Bridge.connectToBridge(
         deviceId,
         (verified) => this.handleVerifiedBridgeEnvelope(verified),
-        (rejected) => this.handleRejectedBridgeEnvelope(rejected)
+        (rejected) => this.handleRejectedBridgeEnvelope(rejected),
+        (reason) => {
+          this.keypadTracker.cancelPending('DISCONNECTED', reason);
+          this.emitChange();
+        }
       );
       this.bleError = null;
     } catch (err: any) {
+      this.keypadTracker.cancelPending('DISCONNECTED', err?.message || 'BLE connection failed.');
       this.bleError = err?.message || 'Failed to connect to ESP32 BLE analyzer.';
       throw err;
     } finally {
@@ -270,6 +287,7 @@ export class ExpoHardwareSessionOrchestrator {
   }
 
   public async disconnectEkomilkBridge(): Promise<void> {
+    this.keypadTracker.cancelPending('DISCONNECTED', 'BLE bridge disconnected.');
     try {
       await this.esp32Bridge.disconnect();
     } finally {
@@ -282,9 +300,52 @@ export class ExpoHardwareSessionOrchestrator {
     }
   }
 
+  public async sendEkomilkKeypadCommand(
+    key: EkomilkKeypadKey,
+    options?: { timeoutMs?: number; nowMs?: number }
+  ): Promise<EkomilkKeypadCommandResult> {
+    const snap = this.esp32Bridge.getDiagnostics();
+    const isConnected = snap.connectionState === 'CONNECTED' && Boolean(snap.bridgeDeviceId);
+    if (snap.connectionState === 'REVOKED' || snap.trustStatus === 'REVOKED_DEVICE') {
+      return {
+        ok: false,
+        status: 'REJECTED',
+        commandId: null,
+        key,
+        ackAtMs: null,
+        error: 'Bridge device is revoked; keypad control blocked.',
+      };
+    }
+    const targetDeviceId = snap.bridgeDeviceId ?? '';
+    return this.keypadTracker.execute({
+      key,
+      isConnected,
+      timeoutMs: options?.timeoutMs,
+      nowMs: options?.nowMs,
+      writeCommand: (wireCommand) => this.bleTransport.sendCommand(targetDeviceId, wireCommand),
+    });
+  }
+
+  public handleAppBackground(): void {
+    this.keypadTracker.cancelPending(
+      'DISCONNECTED',
+      'Pending keypad command cleared because app moved to background.'
+    );
+  }
+
   private handleVerifiedBridgeEnvelope(result: Esp32BridgeVerificationResult): void {
     const env = result.envelope;
-    if (!env || env.sourceHardware !== 'EKOMILK_RS232_MAX3232') {
+    if (!env) {
+      this.emitChange();
+      return;
+    }
+    // Strictly isolate KEY_ACK / KEY_ERR keypad diagnostics from milk readings.
+    if (isKeypadDiagnosticEnvelope(env)) {
+      this.keypadTracker.handleDiagnosticPayload(env.payload, Date.now());
+      this.emitChange();
+      return;
+    }
+    if (env.sourceHardware !== 'EKOMILK_RS232_MAX3232') {
       this.emitChange();
       return;
     }
@@ -346,6 +407,7 @@ export class ExpoHardwareSessionOrchestrator {
       result.trustStatus === 'ORGANIZATION_MISMATCH' ||
       result.trustStatus === 'CENTER_MISMATCH'
     ) {
+      this.keypadTracker.cancelPending('REJECTED', result.rejectionReason ?? 'Trust boundary rejected device.');
       this.latestAnalyzerFrame = null;
       this.latestDiagnosticPreview = null;
     }
@@ -556,6 +618,7 @@ export class ExpoHardwareSessionOrchestrator {
     return {
       capabilities: detectExpoHardwareCapabilities(this.nativeTransport),
       esp32: this.esp32Bridge.getDiagnostics(),
+      keypad: this.keypadTracker.getState(),
       activeBleDeviceName: this.activeBleDeviceName,
       discoveredBridges: [...this.discoveredBridges],
       isScanningBle: this.isScanningBle,

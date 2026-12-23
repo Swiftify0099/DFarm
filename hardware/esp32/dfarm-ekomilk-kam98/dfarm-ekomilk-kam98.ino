@@ -11,9 +11,17 @@
     MAX3232 RXD -> ESP32 GPIO16 (RX2)
     MAX3232 TXD -> ESP32 GPIO17 (TX2)   [NOT WRITTEN — read-only phase]
 
-  READ-ONLY SAFETY GUARANTEE:
-    This firmware NEVER transmits any bytes to the physical EKOMILK analyzer.
-    Calibration, EEPROM writes, and analyzer commands are strictly out of scope.
+  Separate Keypad GPIO Outputs (active HIGH, 250ms non-blocking pulse, auto-LOW):
+    MODE -> ESP32 GPIO25
+    UP   -> ESP32 GPIO26
+    DOWN -> ESP32 GPIO27
+    OK   -> ESP32 GPIO32
+
+  READ-ONLY ANALYZER UART SAFETY GUARANTEE:
+    This firmware NEVER transmits any bytes to the physical EKOMILK analyzer
+    over AnalyzerSerial (GPIO17 / Serial2). Calibration, EEPROM writes, and
+    undocumented OEM serial commands are strictly prohibited. The BLE RX
+    keypad channel ONLY drives the four isolated keypad GPIOs above.
 
   Canonical Transport (Nordic UART Service BLE GATT):
     Service UUID : 6e400001-b5a3-f393-e0a9-e50e24dcca9e
@@ -47,6 +55,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "keypad_protocol.h"
 
 #if __has_include(<BLE2902.h>)
 #define DFARM_BLE_LEGACY_API 1
@@ -71,7 +80,9 @@
 #endif
 
 // ---------------- Firmware & Bridge Identity ----------------
-static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.0.0";
+static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.1.0";
+static constexpr char FIRMWARE_CAPABILITIES[] = "KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32";
+static constexpr char FIRMWARE_KEYPAD_BUILD[] = "keypad-v1-250ms-nonblocking";
 static constexpr char BLE_DEVICE_NAME[] = "DDFarm-EKOMILK";
 static constexpr char SOURCE_HARDWARE[] = "EKOMILK_RS232_MAX3232";
 static constexpr char ENCODING_ASCII[] = "UTF8_ASCII";
@@ -148,6 +159,73 @@ static uint32_t totalBytesReceived = 0;
 static uint32_t validFramesReceived = 0;
 static uint32_t rejectedFramesCount = 0;
 static uint32_t envelopesSentCount = 0;
+
+// ---------------- Isolated Keypad GPIO Runtime State ----------------
+static portMUX_TYPE keypadMux = portMUX_INITIALIZER_UNLOCKED;
+static dfarm_keypad::KeypadControllerState keypadController;
+static char keypadRxStaging[dfarm_keypad::MAX_COMMAND_BYTES + 2] = {0};
+static size_t keypadRxStagingLen = 0;
+static bool keypadRxPending = false;
+static bool keypadRxOverflowed = false;
+static bool keypadRxBusyDrop = false;
+static uint32_t keypadAckSentCount = 0;
+static uint32_t keypadRejectedCount = 0;
+static uint32_t lastKeypadErrEmitAtMs = 0;
+static constexpr uint32_t KEYPAD_ERR_THROTTLE_MS = 200;
+
+static void forceAllKeypadPinsLow() {
+  digitalWrite(dfarm_keypad::GPIO_MODE, LOW);
+  digitalWrite(dfarm_keypad::GPIO_UP, LOW);
+  digitalWrite(dfarm_keypad::GPIO_DOWN, LOW);
+  digitalWrite(dfarm_keypad::GPIO_OK, LOW);
+}
+
+static void initKeypadGpiosSafeLow() {
+  // Drive output latch LOW before enabling OUTPUT direction to prevent boot glitches.
+  forceAllKeypadPinsLow();
+  pinMode(dfarm_keypad::GPIO_MODE, OUTPUT);
+  pinMode(dfarm_keypad::GPIO_UP, OUTPUT);
+  pinMode(dfarm_keypad::GPIO_DOWN, OUTPUT);
+  pinMode(dfarm_keypad::GPIO_OK, OUTPUT);
+  forceAllKeypadPinsLow();
+}
+
+static void safeResetKeypadState() {
+  portENTER_CRITICAL(&keypadMux);
+  keypadRxPending = false;
+  keypadRxOverflowed = false;
+  keypadRxBusyDrop = false;
+  keypadRxStagingLen = 0;
+  keypadRxStaging[0] = '\0';
+  portEXIT_CRITICAL(&keypadMux);
+  keypadController.abortPulse();
+  forceAllKeypadPinsLow();
+}
+
+// Called from BLE RX callback context: NO delay(), NO GPIO writes, NO AnalyzerSerial access.
+static void enqueueKeypadRxBytes(const uint8_t* data, size_t len) {
+  if (data == nullptr || len == 0) return;
+  portENTER_CRITICAL(&keypadMux);
+  if (keypadRxPending || keypadController.pulsing) {
+    keypadRxBusyDrop = true;
+    portEXIT_CRITICAL(&keypadMux);
+    return;
+  }
+  if (len > dfarm_keypad::MAX_COMMAND_BYTES + 2) {
+    keypadRxOverflowed = true;
+    keypadRxPending = true;
+    keypadRxStagingLen = 0;
+    keypadRxStaging[0] = '\0';
+    portEXIT_CRITICAL(&keypadMux);
+    return;
+  }
+  memcpy(keypadRxStaging, data, len);
+  keypadRxStagingLen = len;
+  keypadRxStaging[len] = '\0';
+  keypadRxOverflowed = false;
+  keypadRxPending = true;
+  portEXIT_CRITICAL(&keypadMux);
+}
 
 // ---------------- Helpers ----------------
 static void initBridgeDeviceId() {
@@ -418,6 +496,118 @@ static void pollAnalyzerUart() {
   }
 }
 
+static void emitKeypadErrorThrottled(
+  uint32_t commandId,
+  dfarm_keypad::KeypadKey key,
+  dfarm_keypad::ParseError err
+) {
+  ++keypadRejectedCount;
+  const uint32_t nowMs = millis();
+  if ((nowMs - lastKeypadErrEmitAtMs) < KEYPAD_ERR_THROTTLE_MS) {
+    return;
+  }
+  lastKeypadErrEmitAtMs = nowMs;
+  char errPayload[96];
+  const int n = dfarm_keypad::formatErrorPayload(errPayload, sizeof(errPayload), commandId, key, err);
+  if (n > 0 && static_cast<size_t>(n) < sizeof(errPayload)) {
+    Serial.printf("KEYPAD REJECT: %s\n", errPayload);
+    publishEnvelope("DIAGNOSTICS", errPayload);
+  }
+}
+
+static void pollKeypadController() {
+  const uint32_t nowMs = millis();
+
+  // 1. Check active pulse completion (non-blocking overflow-safe millis() subtraction).
+  const dfarm_keypad::CompletionEvent completed = keypadController.poll(nowMs);
+  if (completed.ready) {
+    digitalWrite(completed.gpioPin, LOW);
+    forceAllKeypadPinsLow();
+    ++keypadAckSentCount;
+    char ackPayload[64];
+    const int n = dfarm_keypad::formatAckPayload(
+      ackPayload,
+      sizeof(ackPayload),
+      completed.commandId,
+      completed.key
+    );
+    if (n > 0 && static_cast<size_t>(n) < sizeof(ackPayload)) {
+      Serial.printf("KEYPAD ACK: %s (GPIO%d -> LOW)\n", ackPayload, completed.gpioPin);
+      publishEnvelope("DIAGNOSTICS", ackPayload);
+    }
+  }
+
+  // 2. Check if any command was rejected as busy in the BLE RX callback.
+  bool hadBusyDrop = false;
+  portENTER_CRITICAL(&keypadMux);
+  if (keypadRxBusyDrop) {
+    hadBusyDrop = true;
+    keypadRxBusyDrop = false;
+  }
+  portEXIT_CRITICAL(&keypadMux);
+  if (hadBusyDrop) {
+    emitKeypadErrorThrottled(0U, dfarm_keypad::KeypadKey::NONE, dfarm_keypad::ParseError::BUSY);
+  }
+
+  // 3. Dequeue one staged RX command (if any) without blocking BLE callbacks.
+  bool hasPending = false;
+  bool overflowed = false;
+  char localCmd[dfarm_keypad::MAX_COMMAND_BYTES + 3] = {0};
+  size_t localLen = 0;
+
+  portENTER_CRITICAL(&keypadMux);
+  if (keypadRxPending) {
+    hasPending = true;
+    overflowed = keypadRxOverflowed;
+    localLen = keypadRxStagingLen;
+    if (!overflowed && localLen > 0) {
+      memcpy(localCmd, keypadRxStaging, localLen);
+      localCmd[localLen] = '\0';
+    }
+    keypadRxPending = false;
+    keypadRxOverflowed = false;
+    keypadRxStagingLen = 0;
+    keypadRxStaging[0] = '\0';
+  }
+  portEXIT_CRITICAL(&keypadMux);
+
+  if (!hasPending) return;
+
+  if (overflowed) {
+    emitKeypadErrorThrottled(0U, dfarm_keypad::KeypadKey::NONE, dfarm_keypad::ParseError::OVERFLOW_CMD);
+    return;
+  }
+
+  const dfarm_keypad::ParsedCommand parsed = dfarm_keypad::parseCommand(localCmd, localLen);
+  if (parsed.error != dfarm_keypad::ParseError::NONE) {
+    emitKeypadErrorThrottled(parsed.commandId, parsed.key, parsed.error);
+    return;
+  }
+
+  int targetPin = -1;
+  const dfarm_keypad::ParseError startErr = keypadController.beginPulse(
+    parsed.commandId,
+    parsed.key,
+    millis(),
+    &targetPin
+  );
+  if (startErr != dfarm_keypad::ParseError::NONE || targetPin < 0) {
+    emitKeypadErrorThrottled(parsed.commandId, parsed.key, startErr);
+    return;
+  }
+
+  // Ensure all other keypad pins stay LOW before driving the selected GPIO HIGH.
+  forceAllKeypadPinsLow();
+  digitalWrite(targetPin, HIGH);
+  Serial.printf(
+    "KEYPAD PULSE START: id=%lu key=%s GPIO%d=HIGH (%lums)\n",
+    static_cast<unsigned long>(parsed.commandId),
+    dfarm_keypad::keyToName(parsed.key),
+    targetPin,
+    static_cast<unsigned long>(dfarm_keypad::PULSE_DURATION_MS)
+  );
+}
+
 // ---------------- BLE Callbacks & Init ----------------
 #if DFARM_BLE_LEGACY_API
 class DfarmBleServerCallbacks : public BLEServerCallbacks {
@@ -431,17 +621,19 @@ class DfarmBleServerCallbacks : public BLEServerCallbacks {
   void onDisconnect(BLEServer* /*server*/) override {
     bleClientConnected = false;
     shouldRestartAdvertising = true;
-    Serial.println(F("BLE client disconnected; scheduling re-advertising."));
+    safeResetKeypadState();
+    Serial.println(F("BLE client disconnected; keypad reset LOW, scheduling re-advertising."));
   }
 };
 
 class DfarmBleRxCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* pCharacteristic) override {
-    // READ-ONLY PHASE: Do NOT forward any received BLE bytes to AnalyzerSerial (GPIO17).
+    // STRICT ISOLATION: Never forward BLE RX bytes to AnalyzerSerial (GPIO17).
+    // Only validated KEY|<commandId>|<keyName> commands trigger keypad GPIOs in loop().
     const size_t len = pCharacteristic->getLength();
-    if (len == 0) return;
-    Serial.printf("BLE RX ignored (%u bytes — analyzer UART is strictly read-only).\n",
-                  static_cast<unsigned>(len));
+    const uint8_t* data = pCharacteristic->getData();
+    if (len == 0 || data == nullptr) return;
+    enqueueKeypadRxBytes(data, len);
   }
 };
 
@@ -515,7 +707,8 @@ static void initBleNus() {
     bleClientConnected = false;
     activePeerMtu = 23;
     shouldRestartAdvertising = true;
-    Serial.printf("BLE client disconnected (reason=0x%02X); scheduling re-advertising.\n", reason);
+    safeResetKeypadState();
+    Serial.printf("BLE client disconnected (reason=0x%02X); keypad reset LOW, scheduling re-advertising.\n", reason);
   });
 
   BLEService nusService = bleServer.createService(BLEUUID(NUS_SERVICE_UUID));
@@ -524,25 +717,34 @@ static void initBleNus() {
     return;
   }
 
-  // ESP32 Arduino 4.x automatically attaches CCCD (0x2902) for Notify characteristics.
+  // ESP32 Arduino 4.x validates properties strictly: ReadOpen requires BLEProperty::Read,
+  // so a Notify-only characteristic MUST use BLEPermission::None (CCCD 0x2902 is auto-attached).
   txCharacteristic = nusService.createCharacteristic(
     BLEUUID(NUS_TX_CHAR_UUID),
     BLEProperty::Notify,
-    BLEPermission::ReadOpen
+    BLEPermission::None
   );
+  if (!txCharacteristic) {
+    Serial.println(F("ERROR: Failed creating Nordic UART TX characteristic (6e400003)."));
+    return;
+  }
 
   rxCharacteristic = nusService.createCharacteristic(
     BLEUUID(NUS_RX_CHAR_UUID),
     BLEProperty::Write | BLEProperty::WriteNR,
     BLEPermission::WriteOpen
   );
+  if (!rxCharacteristic) {
+    Serial.println(F("ERROR: Failed creating Nordic UART RX characteristic (6e400002)."));
+    return;
+  }
   rxCharacteristic.onWrite([](BLECharacteristic& chr, const BLEConnInfo& /*conn*/) {
-    // READ-ONLY PHASE: Do NOT forward any received BLE bytes to AnalyzerSerial (GPIO17).
+    // STRICT ISOLATION: Never forward BLE RX bytes to AnalyzerSerial (GPIO17).
+    // Only validated KEY|<commandId>|<keyName> commands trigger keypad GPIOs in loop().
     size_t len = 0;
-    (void)chr.getValue(&len);
-    if (len == 0) return;
-    Serial.printf("BLE RX ignored (%u bytes — analyzer UART is strictly read-only).\n",
-                  static_cast<unsigned>(len));
+    const uint8_t* data = chr.getValue(&len);
+    if (len == 0 || data == nullptr) return;
+    enqueueKeypadRxBytes(data, len);
   });
 
   BTStatus startStatus = bleServer.start();
@@ -560,6 +762,8 @@ static void initBleNus() {
     return;
   }
 
+  Serial.printf("BLE NUS TX ready: %s\n", NUS_TX_CHAR_UUID);
+  Serial.printf("BLE NUS RX ready: %s\n", NUS_RX_CHAR_UUID);
   Serial.printf("BLE NUS advertising started (ESP32 4.x API). Name=%s Service=%s\n",
                 BLE_DEVICE_NAME, NUS_SERVICE_UUID);
 }
@@ -570,6 +774,10 @@ static void restartBleAdvertising() {
 #endif
 
 void setup() {
+  // Force every keypad output LOW immediately on boot before serial/BLE init.
+  initKeypadGpiosSafeLow();
+  safeResetKeypadState();
+
   Serial.begin(USB_DEBUG_BAUD);
   delay(400);
 
@@ -580,16 +788,24 @@ void setup() {
   Serial.println(F("================================================="));
   Serial.println(F("DFarm EKOMILK KAM98-2A BLE NUS Bridge Firmware"));
   Serial.printf("Firmware Version : %s\n", FIRMWARE_VERSION);
+  Serial.printf("Capabilities     : %s\n", FIRMWARE_CAPABILITIES);
+  Serial.printf("Keypad Build     : %s\n", FIRMWARE_KEYPAD_BUILD);
   Serial.printf("Bridge Device ID : %s\n", bridgeDeviceId);
   Serial.printf("Source Hardware  : %s\n", SOURCE_HARDWARE);
   Serial.printf("Analyzer UART2   : 2400 8N1 (RX=GPIO%d, TX=GPIO%d READ-ONLY)\n",
                 ANALYZER_RX_PIN, ANALYZER_TX_PIN);
+  Serial.printf("Keypad GPIOs     : MODE=%d UP=%d DOWN=%d OK=%d (ACTIVE HIGH %lums, auto-LOW)\n",
+                dfarm_keypad::GPIO_MODE,
+                dfarm_keypad::GPIO_UP,
+                dfarm_keypad::GPIO_DOWN,
+                dfarm_keypad::GPIO_OK,
+                static_cast<unsigned long>(dfarm_keypad::PULSE_DURATION_MS));
   Serial.printf("Initial Sequence : %lu\n", static_cast<unsigned long>(sequenceCounter));
-  Serial.println(F("Calibration Mode : DISABLED (read-only phase)"));
+  Serial.println(F("UART Calibration : DISABLED (GPIO17 strictly read-only)"));
   Serial.println(F("================================================="));
 
   // Preserve verified analyzer UART configuration (2400 8N1 on GPIO16/17).
-  // No bytes are ever written to AnalyzerSerial during this phase.
+  // No bytes are ever written to AnalyzerSerial.
   AnalyzerSerial.begin(ANALYZER_BAUD, SERIAL_8N1, ANALYZER_RX_PIN, ANALYZER_TX_PIN);
 
 #if DFARM_ENABLE_CLASSIC_SPP_DEBUG
@@ -599,13 +815,15 @@ void setup() {
 
   initBleNus();
   lastHeartbeatAtMs = millis();
-  Serial.println(F("Ready. Waiting for EKOMILK '(' + 29 digits + ')' frames..."));
+  Serial.println(F("Ready. Waiting for EKOMILK '(' + 29 digits + ')' frames & KEY|<id>|<key> commands..."));
 }
 
 void loop() {
   pollAnalyzerUart();
+  pollKeypadController();
 
   if (shouldRestartAdvertising && !bleClientConnected) {
+    safeResetKeypadState();
     delay(150);
     restartBleAdvertising();
     shouldRestartAdvertising = false;
@@ -618,6 +836,7 @@ void loop() {
     identicalForwardCount = 0;
     lastHeartbeatAtMs = millis();
     publishEnvelope("HEARTBEAT", "OK");
+    publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32|keypad-v1-250ms-nonblocking");
 #else
     // Wait until the BLE central finishes subscribing to TX CCCD before sending heartbeat.
     if (txCharacteristic && txCharacteristic.getSubscribedCount() > 0) {
@@ -625,6 +844,7 @@ void loop() {
       identicalForwardCount = 0;
       lastHeartbeatAtMs = millis();
       publishEnvelope("HEARTBEAT", "OK");
+      publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32|keypad-v1-250ms-nonblocking");
     }
 #endif
   }
@@ -633,13 +853,15 @@ void loop() {
   if ((nowMs - lastHeartbeatAtMs) >= HEARTBEAT_INTERVAL_MS) {
     lastHeartbeatAtMs = nowMs;
     Serial.printf(
-      "STATUS | bytes=%lu valid=%lu rejected=%lu ble=%s sent=%lu seq=%lu\n",
+      "STATUS | bytes=%lu valid=%lu rejected=%lu ble=%s sent=%lu seq=%lu keyAck=%lu keyRej=%lu\n",
       static_cast<unsigned long>(totalBytesReceived),
       static_cast<unsigned long>(validFramesReceived),
       static_cast<unsigned long>(rejectedFramesCount),
       bleClientConnected ? "CONNECTED" : "ADVERTISING",
       static_cast<unsigned long>(envelopesSentCount),
-      static_cast<unsigned long>(sequenceCounter)
+      static_cast<unsigned long>(sequenceCounter),
+      static_cast<unsigned long>(keypadAckSentCount),
+      static_cast<unsigned long>(keypadRejectedCount)
     );
     if (bleClientConnected) {
       publishEnvelope("HEARTBEAT", "OK");

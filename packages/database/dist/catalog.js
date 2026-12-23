@@ -85,6 +85,7 @@ export const MIGRATION_MANIFEST = [
     { version: '075', filename: '075_account_deletion_rls_privilege_hardening.sql', target: MigrationTarget.CONTROL_PLANE, description: 'Additive RLS & least-privilege ACL hardening for account_deletion_requests and immutable account_deletion_audit_events' },
     { version: '076', filename: '076_employee_payroll_and_rls_hardening.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'D1.4 RLS enablement and current_app_org_id() tenant session policies for 016 employee/attendance/payroll tables and identification/RFID tables' },
     { version: '077', filename: '077_milk_tank_batch_inventory.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'D3 milk tanks, traceable batches, immutable milk_inventory_movements ledger, collection allocations, and dispatch/retail links' },
+    { version: '078', filename: '078_ekomilk_machine_calibration_vault.sql', target: MigrationTarget.TENANT_OPERATIONAL, description: 'EKOMILK machine-scoped encrypted calibration passcode vault, Developer Mode attestation state, fixed-point hundredths adjustment metadata, and secret-free calibration audit trail' },
 ];
 export const MIGRATION_FILES = MIGRATION_MANIFEST
     .filter(m => m.target !== MigrationTarget.MANUAL_REVIEW_REQUIRED)

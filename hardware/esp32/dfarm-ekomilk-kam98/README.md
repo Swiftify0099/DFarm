@@ -1,32 +1,45 @@
 # DFarm EKOMILK KAM98-2A — ESP32 BLE NUS Bridge Firmware
 
-- **Firmware Version:** `dfarm-ekomilk-kam98-ble-1.0.0`
+- **Firmware Version:** `dfarm-ekomilk-kam98-ble-1.1.0`
+- **Capabilities:** `KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32` (`keypad-v1-250ms-nonblocking`)
 - **Target Board:** Original `ESP32-WROOM-32 DevKit` (Bluedroid BLE capable)
 - **Analyzer:** EKOMILK Ultra / MILKANA KAM98-2A (`2400 8N1`, read-only)
 - **Level Shifter:** HW-044 MAX3232 (RS232 DB9 to 3.3V TTL)
 - **Transport:** Bluetooth Low Energy GATT — Nordic UART Service (NUS)
 - **Envelope:** `Esp32BridgeEnvelopeV1` (newline-delimited JSON with CRC-16/CCITT-FALSE)
 
-> **Safety Notice:** Analyzer UART is strictly **read-only**. This firmware never writes bytes to `GPIO17` / `Serial2` and never sends calibration or EEPROM commands. Do NOT connect RS232 DB9 pins directly to ESP32 GPIOs — always pass through the MAX3232 module.
+> **Safety Notice:** Analyzer UART is strictly **read-only**. This firmware never writes bytes to `GPIO17` / `Serial2` and never sends calibration or EEPROM commands over RS232. Keypad GPIO control is completely isolated on `GPIO25`, `GPIO26`, `GPIO27`, and `GPIO32`. Do NOT connect RS232 DB9 pins directly to ESP32 GPIOs — always pass through the MAX3232 module.
 
-## 1. Exact Wiring (HW-044 MAX3232 → ESP32-WROOM-32)
+## 1. Exact Wiring (HW-044 MAX3232 & Keypad → ESP32-WROOM-32)
 
 | MAX3232 Pin | ESP32-WROOM-32 Pin | Direction / Notes |
 | --- | --- | --- |
 | `VCC` | `3V3` | 3.3V power (matches ESP32 logic level) |
 | `GND` | `GND` | Common ground |
 | `RXD` | `GPIO16` (`RX2`) | TTL data from analyzer → ESP32 |
-| `TXD` | `GPIO17` (`TX2`) | Reserved / NOT written in this phase |
+| `TXD` | `GPIO17` (`TX2`) | Reserved / NOT written (strictly read-only) |
 
-Keep the verified DB9 RS232 cable wiring between the EKOMILK KAM98-2A and the MAX3232 RS232 side unchanged.
+| Keypad Button | ESP32-WROOM-32 Pin | Behavior |
+| --- | --- | --- |
+| `MODE` | `GPIO25` | Active HIGH 250 ms pulse, auto-LOW |
+| `UP` | `GPIO26` | Active HIGH 250 ms pulse, auto-LOW |
+| `DOWN` | `GPIO27` | Active HIGH 250 ms pulse, auto-LOW |
+| `OK` | `GPIO32` | Active HIGH 250 ms pulse, auto-LOW |
 
 ## 2. Nordic UART Service (BLE GATT) UUIDs
 
 | Role | UUID | Properties |
 | --- | --- | --- |
 | Service (advertised) | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | Primary service |
-| RX Characteristic | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `WRITE`, `WRITE_NR` (ignored in read-only phase) |
-| TX Characteristic | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `NOTIFY` + CCCD `0x2902` |
+| RX Characteristic | `6e400002-b5a3-f393-e0a9-e50e24dcca9e` | `WRITE`, `WRITE_NR` (`KEY\|<commandId>\|<keyName>` only) |
+| TX Characteristic | `6e400003-b5a3-f393-e0a9-e50e24dcca9e` | `NOTIFY` + CCCD `0x2902` (`BLEPermission::None` on ESP32 4.x) |
+
+### Keypad Control Wire Contract
+- Command on RX: `KEY|<commandId>|<keyName>` where `<commandId>` is a strictly increasing uint32 (`1..4294967295`) and `<keyName>` is `MODE`, `UP`, `DOWN`, or `OK`.
+- ACK on TX (`msgType: "DIAGNOSTICS"`): `KEY_ACK|<commandId>|<keyName>|PULSED` (CRC-16/CCITT-FALSE protected).
+- Rejection on TX (`msgType: "DIAGNOSTICS"`): `KEY_ERR|<commandId|0>|<keyName|NONE>|<REASON>` (`MALFORMED`, `INVALID_ID`, `INVALID_KEY`, `BUSY`, `DUPLICATE_OR_REPLAY`, `OVERFLOW`).
+- Only one pulse may execute at a time using a non-blocking `millis()` state machine in `loop()` (`keypad_protocol.h`). All keypad pins are forced `LOW` on boot and disconnect.
+- No OEM passcodes or automatic calibration menu sequences are embedded in firmware.
 
 - Advertised device name: `DDFarm-EKOMILK`
 - Notifications are automatically chunked to `clamp(peerMTU - 3, 20, 180)` bytes with 15 ms pacing so long JSON envelopes survive default 23-byte ATT MTUs cleanly.

@@ -626,7 +626,8 @@ export class Esp32BridgeClientCoordinator {
   public async connectToBridge(
     deviceId: string,
     onVerifiedEnvelope?: (result: Esp32BridgeVerificationResult) => void,
-    onRejectedEnvelope?: (result: Esp32BridgeVerificationResult) => void
+    onRejectedEnvelope?: (result: Esp32BridgeVerificationResult) => void,
+    onConnectionLost?: (reason: string) => void
   ): Promise<void> {
     if (!this.transport) {
       this.connectionState = 'ERROR';
@@ -670,7 +671,9 @@ export class Esp32BridgeClientCoordinator {
         }
       },
       (reason) => {
-        this.markConnectionLost(reason ?? 'BLE link dropped');
+        const msg = reason ?? 'BLE link dropped';
+        this.markConnectionLost(msg);
+        onConnectionLost?.(msg);
       }
     );
   }

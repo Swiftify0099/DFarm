@@ -18,6 +18,7 @@ import {
   ConfirmationModal,
 } from '@/components/ui'
 import { IotMachineVisual } from '@/assets/illustrations'
+import { EkomilkCalibrationPanel } from '@/components/devices/EkomilkCalibrationPanel'
 import {
   Cpu,
   RefreshCw,
@@ -558,6 +559,9 @@ export const DeviceManagement: React.FC = () => {
           emptyMessage="No collection stations match the selected filters."
         />
       </ClayCard>
+
+      {/* EKOMILK Machine Calibration & Keypad Control (Owner / Admin only) */}
+      <EkomilkCalibrationPanel stations={stations} isOnline={isOnline} />
 
       {/* Register / Re-authorize Station Modal */}
       <ClayModal

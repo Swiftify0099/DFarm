@@ -6,6 +6,10 @@ import { authorizePermission, authorizeRoles } from '../middleware/authorize.js'
 import { resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 import { DeviceRegistryService } from '../../modules/sync/device-registry.service.js';
+import {
+  CALIBRATION_AUTHORIZED_ROLES,
+  deviceCalibrationService,
+} from '../../application/services/DeviceCalibrationService.js';
 import { ApiResponse } from '../../shared/response/api-response.js';
 
 const router = Router();
@@ -943,6 +947,196 @@ router.get(
     next(err);
   }
 });
+
+// ============================================================================
+// 4B. EKOMILK MACHINE CALIBRATION VAULT, DEVELOPER MODE & KEYPAD AUDIT
+// Restricted strictly to SUPER_ADMIN, PRIMARY_DAIRY_ADMIN, DAIRY_OWNER, DAIRY_ADMIN.
+// Never returns plaintext or encrypted passcode values.
+// ============================================================================
+function extractCalibrationActor(req: Request) {
+  return {
+    userId: req.user!.userId,
+    role: req.user!.role,
+    fullName: req.user?.fullName ?? null,
+    organizationId: req.user?.organizationId ?? null,
+    centerIds: req.user?.centerIds ?? [],
+  };
+}
+
+function extractRequestedOrgId(req: Request): string | null {
+  const val =
+    (req.headers['x-dairy-tenant-id'] as string) ||
+    (req.headers['x-organization-id'] as string) ||
+    (req.headers['x-dairy-id'] as string) ||
+    (req.body?.organizationId as string) ||
+    (req.query['organizationId'] as string) ||
+    '';
+  return val.trim() || null;
+}
+
+const CALIBRATION_ROLE_LIST = Array.from(CALIBRATION_AUTHORIZED_ROLES);
+
+router.get(
+  '/:id/calibration/config',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.getCalibrationConfig({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+      });
+      ApiResponse.success(res, data, 200);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.put(
+  '/:id/calibration/passcodes',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.updatePasscodes({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        slots: req.body?.slots,
+        firmwareVersion: req.body?.firmwareVersion,
+      });
+      ApiResponse.success(res, data, 200);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/calibration/developer-mode',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.updateDeveloperModeState({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        action: req.body?.action,
+        displayConfirmation: req.body?.displayConfirmation,
+        note: req.body?.note,
+      });
+      ApiResponse.success(res, data, 200);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/calibration/adjustments',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.requestCalibrationAdjustment({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        deltaHundredths: req.body?.deltaHundredths,
+        beforeHundredths: req.body?.beforeHundredths,
+        channel: req.body?.channel,
+        notes: req.body?.notes,
+      });
+      ApiResponse.success(res, data, 201);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/calibration/adjustments/:auditId/confirm',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.confirmCalibrationAdjustment({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        auditId: String(req.params.auditId || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        afterHundredths: req.body?.afterHundredths,
+        displayConfirmed: req.body?.displayConfirmed,
+        notes: req.body?.notes,
+      });
+      ApiResponse.success(res, data, 200);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/calibration/auto-sequence',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    try {
+      await deviceCalibrationService.rejectAutoSequence({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/:id/calibration/keypad-audit',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.recordKeypadAudit({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        commandId: req.body?.commandId,
+        keyName: req.body?.keyName,
+        outcome: req.body?.outcome,
+        firmwareVersion: req.body?.firmwareVersion,
+        note: req.body?.note,
+      });
+      ApiResponse.success(res, data, 201);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/:id/calibration/audit',
+  authenticate,
+  authorizeRoles(...CALIBRATION_ROLE_LIST),
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const data = await deviceCalibrationService.listAuditHistory({
+        actor: extractCalibrationActor(req),
+        deviceId: String(req.params.id || ''),
+        requestedOrgId: extractRequestedOrgId(req),
+        limit: req.query['limit'] ? Number(req.query['limit']) : 50,
+      });
+      ApiResponse.success(res, data, 200);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.post(
   '/:id/diagnostics',

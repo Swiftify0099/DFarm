@@ -421,7 +421,7 @@ export class Esp32BridgeClientCoordinator {
             lastErrorDetail: this.lastErrorDetail,
         };
     }
-    async connectToBridge(deviceId, onVerifiedEnvelope, onRejectedEnvelope) {
+    async connectToBridge(deviceId, onVerifiedEnvelope, onRejectedEnvelope, onConnectionLost) {
         if (!this.transport) {
             this.connectionState = 'ERROR';
             this.lastErrorCode = 'BLE_TRANSPORT_UNAVAILABLE';
@@ -457,7 +457,9 @@ export class Esp32BridgeClientCoordinator {
                 }
             }
         }, (reason) => {
-            this.markConnectionLost(reason ?? 'BLE link dropped');
+            const msg = reason ?? 'BLE link dropped';
+            this.markConnectionLost(msg);
+            onConnectionLost?.(msg);
         });
     }
     async disconnect() {

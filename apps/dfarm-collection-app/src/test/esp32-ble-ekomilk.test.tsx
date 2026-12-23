@@ -10,6 +10,7 @@ import {
 } from '@dfarm/shared-types'
 import {
   Esp32BleGatewayDriver,
+  NUS_RX_CHAR_UUID,
   NUS_SERVICE_UUID,
   NUS_TX_CHAR_UUID,
 } from '@/drivers/Esp32BleGatewayDriver'
@@ -54,7 +55,116 @@ describe('Phase 9 — Collection Web ESP32 BLE GATT Gateway Driver', () => {
 
   it('uses the canonical Nordic UART Service UUIDs', () => {
     expect(NUS_SERVICE_UUID).toBe('6e400001-b5a3-f393-e0a9-e50e24dcca9e')
+    expect(NUS_RX_CHAR_UUID).toBe('6e400002-b5a3-f393-e0a9-e50e24dcca9e')
     expect(NUS_TX_CHAR_UUID).toBe('6e400003-b5a3-f393-e0a9-e50e24dcca9e')
+  })
+
+  it('discovers RX/TX characteristics, writes KEY|<id>|<key>, matches KEY_ACK without polluting measurements, and handles busy/timeout/disconnect', async () => {
+    const written: string[] = []
+    const txListeners = new Set<(evt: any) => void>()
+    const disconnectListeners = new Set<() => void>()
+    const fakeRxChar = {
+      writeValueWithResponse: vi.fn(async (bytes: Uint8Array) => {
+        written.push(new TextDecoder().decode(bytes))
+      }),
+    }
+    const fakeTxChar = {
+      startNotifications: vi.fn(async () => {}),
+      addEventListener: vi.fn((_evt: string, fn: any) => txListeners.add(fn)),
+      removeEventListener: vi.fn((_evt: string, fn: any) => txListeners.delete(fn)),
+    }
+    const fakeService = {
+      getCharacteristic: vi.fn(async (uuid: string) => {
+        if (uuid === NUS_TX_CHAR_UUID) return fakeTxChar
+        if (uuid === NUS_RX_CHAR_UUID) return fakeRxChar
+        throw new Error(`Unexpected UUID ${uuid}`)
+      }),
+    }
+    const fakeDevice = {
+      id: 'ble-dev-1',
+      name: 'DDFarm-EKOMILK',
+      gatt: {
+        connected: true,
+        connect: vi.fn(async () => ({
+          getPrimaryService: vi.fn(async () => fakeService),
+        })),
+        disconnect: vi.fn(() => {
+          fakeDevice.gatt.connected = false
+        }),
+      },
+      addEventListener: vi.fn((_evt: string, fn: any) => disconnectListeners.add(fn)),
+      removeEventListener: vi.fn((_evt: string, fn: any) => disconnectListeners.delete(fn)),
+    }
+
+    const origBluetooth = (navigator as any).bluetooth
+    const origSecure = window.isSecureContext
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    })
+    Object.defineProperty(navigator, 'bluetooth', {
+      configurable: true,
+      value: { requestDevice: vi.fn(async () => fakeDevice) },
+    })
+
+    const framesReceived: any[] = []
+    driver.onDecodedFrame((f) => framesReceived.push(f))
+
+    try {
+      const ok = await driver.connect()
+      expect(ok).toBe(true)
+      expect(driver.getSnapshot().rxCharacteristicReady).toBe(true)
+
+      // 1. Send MODE command and verify BUSY while pending
+      const pMode = driver.sendKeypadCommand('MODE', { timeoutMs: 1500, nowMs: 1_790_000_000_000 })
+      await vi.waitFor(() => expect(written).toHaveLength(1))
+      const match = /^KEY\|(\d+)\|MODE$/.exec(written[0]!)
+      expect(match).not.toBeNull()
+      const cmdId = Number(match![1])
+
+      const busyRes = await driver.sendKeypadCommand('UP')
+      expect(busyRes.ok).toBe(false)
+      expect(busyRes.status).toBe('BUSY')
+
+      // 2. Deliver matching CRC-verified KEY_ACK diagnostic envelope
+      const ackEnv = signEsp32BridgeEnvelope({
+        v: 1,
+        msgType: 'DIAGNOSTICS',
+        bridgeDeviceId: 'DFARM-ESP32-112233445566',
+        sourceHardware: 'EKOMILK_RS232_MAX3232',
+        sequence: 100,
+        sentAtMs: 9999,
+        firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.1.0',
+        encoding: 'UTF8_ASCII',
+        payload: `KEY_ACK|${cmdId}|MODE|PULSED`,
+      })
+      const encodedAck = new TextEncoder().encode(`${JSON.stringify(ackEnv)}\n`)
+      driver.ingestChunk(encodedAck, 1_790_000_000_300)
+
+      const res = await pMode
+      expect(res.ok).toBe(true)
+      expect(res.status).toBe('ACK_SUCCESS')
+      expect(res.commandId).toBe(cmdId)
+      expect(framesReceived).toHaveLength(0) // KEY_ACK never treated as milk reading!
+      expect(driver.getFreshFrame()).toBeNull()
+
+      // 3. Timeout when no ACK arrives
+      const timeoutRes = await driver.sendKeypadCommand('DOWN', { timeoutMs: 500 })
+      expect(timeoutRes.ok).toBe(false)
+      expect(timeoutRes.status).toBe('TIMEOUT')
+
+      // 4. Disconnect settles pending command cleanly
+      const pPending = driver.sendKeypadCommand('OK', { timeoutMs: 5000 })
+      await vi.waitFor(() => expect(written).toHaveLength(3))
+      await driver.disconnect()
+      const discRes = await pPending
+      expect(discRes.ok).toBe(false)
+      expect(discRes.status).toBe('DISCONNECTED')
+      expect(driver.getSnapshot().rxCharacteristicReady).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: origSecure })
+      Object.defineProperty(navigator, 'bluetooth', { configurable: true, value: origBluetooth })
+    }
   })
 
   it('reassembles split 20-byte BLE notifications, verifies CRC & registration, and decodes KAM98-2A 29-digit frames identically', () => {

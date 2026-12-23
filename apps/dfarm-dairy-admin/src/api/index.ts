@@ -2245,6 +2245,112 @@ export const api = {
       }
       return res.data
     },
+    getCalibrationConfig: async (deviceId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/config`
+      )
+      return res.data
+    },
+    updateCalibrationPasscodes: async (
+      deviceId: string,
+      payload: {
+        slots: Array<{ slot: 1 | 2 | 3; value?: string; clear?: boolean }>
+        firmwareVersion?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/passcodes`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    updateDeveloperMode: async (
+      deviceId: string,
+      payload: {
+        action: 'CONFIRM_ON' | 'CONFIRM_OFF' | 'CLEAR_CONFIRMATION'
+        displayConfirmation?: boolean
+        note?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/developer-mode`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    requestCalibrationAdjustment: async (
+      deviceId: string,
+      payload: {
+        deltaHundredths: 10 | -10
+        beforeHundredths?: number | null
+        channel?: string
+        notes?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/adjustments`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    confirmCalibrationAdjustment: async (
+      deviceId: string,
+      auditId: string,
+      payload: {
+        afterHundredths: number
+        displayConfirmed: boolean
+        notes?: string
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/adjustments/${encodeURIComponent(auditId)}/confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    attemptAutoSequence: async (deviceId: string) => {
+      return apiRequest<{ success: boolean; errorCode?: string; error?: string }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/auto-sequence`,
+        { method: 'POST', body: JSON.stringify({}) }
+      )
+    },
+    recordKeypadAudit: async (
+      deviceId: string,
+      payload: {
+        commandId: number | null
+        keyName: 'MODE' | 'UP' | 'DOWN' | 'OK'
+        outcome: string
+        firmwareVersion?: string | null
+        note?: string | null
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/keypad-audit`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    getCalibrationAudit: async (deviceId: string, limit = 50) => {
+      const res = await apiRequest<{ success: boolean; data: any[] }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/audit?limit=${encodeURIComponent(String(limit))}`
+      )
+      return Array.isArray(res.data) ? res.data : []
+    },
   },
 
   // Centers

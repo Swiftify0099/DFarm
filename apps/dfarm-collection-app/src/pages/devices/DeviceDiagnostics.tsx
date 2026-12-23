@@ -1,6 +1,14 @@
 import React, { useState } from 'react'
+import {
+  EKOMILK_KEYPAD_GPIO_MAP,
+  EKOMILK_KEYPAD_KEYS,
+  HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+  normalizeRoleKey,
+  type EkomilkKeypadKey,
+} from '@dfarm/shared-types'
 import type { HardwareDevice } from '@/types'
 import { useHardware } from '@/context/HardwareContext'
+import { useOptionalAuth } from '@/context/AuthContext'
 import { ClayCard, ClayButton, ClayBadge } from '@/components/ui'
 import { MachineHealthBar } from '@/components/layout/MachineHealthBar'
 import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
@@ -21,11 +29,32 @@ import {
 } from 'lucide-react'
 
 export const DeviceDiagnostics: React.FC = () => {
-  const { devices, refreshDevices } = useHardware()
+  const {
+    devices,
+    refreshDevices,
+    esp32GatewayState,
+    connectEsp32Analyzer,
+    disconnectEsp32Analyzer,
+    sendEsp32KeypadCommand,
+  } = useHardware()
+  const auth = useOptionalAuth()
+  const roleKey = normalizeRoleKey(auth?.operator?.role)
+  const canUseKeypad = ['SUPER_ADMIN', 'PRIMARY_DAIRY_ADMIN', 'DAIRY_OWNER', 'DAIRY_ADMIN'].includes(roleKey)
   const [selectedDevice, setSelectedDevice] = useState<HardwareDevice | null>(null)
   const [isWizardOpen, setIsWizardOpen] = useState(false)
   const [isCameraConfigOpen, setIsCameraConfigOpen] = useState(false)
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [keypadNotice, setKeypadNotice] = useState<string | null>(null)
+
+  const handleKeypadPress = async (key: EkomilkKeypadKey) => {
+    setKeypadNotice(null)
+    const res = await sendEsp32KeypadCommand(key)
+    if (res.ok) {
+      setKeypadNotice(`KEY_ACK verified: ${key} (GPIO${EKOMILK_KEYPAD_GPIO_MAP[key]}) pulsed 250ms (#${res.commandId}).`)
+    } else {
+      setKeypadNotice(`${res.status}: ${res.error || 'Command rejected or timed out.'}`)
+    }
+  }
 
   const handleRefreshAll = async () => {
     setIsRefreshing(true)
@@ -165,6 +194,68 @@ export const DeviceDiagnostics: React.FC = () => {
           )
         })}
       </div>
+
+      {/* EKOMILK BLE Keypad Control (Owner / Admin only; strictly separate from RS232 UART) */}
+      {canUseKeypad && esp32GatewayState && (
+        <ClayCard className="p-5 bg-cream space-y-3 border border-border-subtle">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-text-primary">
+                EKOMILK KAM98-2A BLE Keypad Control
+              </h3>
+              <p className="text-[11px] text-text-muted">
+                FW: {esp32GatewayState.firmwareVersion || 'Unknown'} • Status: {esp32GatewayState.status} • {HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <ClayBadge
+                variant={esp32GatewayState.keypadState?.status === 'ACK_SUCCESS' ? 'success' : esp32GatewayState.keypadState?.pending ? 'warning' : 'danger'}
+                size="sm"
+              >
+                {esp32GatewayState.keypadState?.status || 'IDLE'}
+              </ClayBadge>
+              {esp32GatewayState.status === 'CONNECTED' ? (
+                <ClayButton variant="secondary" size="sm" onClick={() => void disconnectEsp32Analyzer()}>
+                  Disconnect BLE
+                </ClayButton>
+              ) : (
+                <ClayButton
+                  variant="primary"
+                  size="sm"
+                  disabled={!esp32GatewayState.isSupported || !esp32GatewayState.isSecureContext}
+                  onClick={() => void connectEsp32Analyzer()}
+                >
+                  Connect ESP32 BLE
+                </ClayButton>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {EKOMILK_KEYPAD_KEYS.map((key) => (
+              <ClayButton
+                key={key}
+                variant="outline"
+                size="sm"
+                disabled={
+                  esp32GatewayState.status !== 'CONNECTED' ||
+                  !esp32GatewayState.rxCharacteristicReady ||
+                  Boolean(esp32GatewayState.keypadState?.pending)
+                }
+                onClick={() => void handleKeypadPress(key)}
+              >
+                {key} (GPIO{EKOMILK_KEYPAD_GPIO_MAP[key]})
+              </ClayButton>
+            ))}
+          </div>
+
+          {keypadNotice && (
+            <p className="text-xs font-mono text-text-primary bg-peach/30 border border-border-subtle rounded-xl px-3 py-2">
+              {keypadNotice}
+            </p>
+          )}
+        </ClayCard>
+      )}
 
       {/* Build & Service Worker Diagnostics */}
       <PwaDiagnosticsCard />

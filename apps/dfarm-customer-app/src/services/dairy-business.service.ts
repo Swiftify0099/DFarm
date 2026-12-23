@@ -1801,6 +1801,116 @@ export const dairyBusinessService = {
     return res.data?.data ?? res.data;
   },
 
+  async getDeviceCalibrationConfig(deviceId: string): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/config`
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async updateDeviceCalibrationPasscodes(
+    deviceId: string,
+    payload: {
+      slots: Array<{ slot: 1 | 2 | 3; value?: string; clear?: boolean }>;
+      firmwareVersion?: string;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.put<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/passcodes`,
+      payload
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async updateDeviceDeveloperMode(
+    deviceId: string,
+    payload: {
+      action: 'CONFIRM_ON' | 'CONFIRM_OFF' | 'CLEAR_CONFIRMATION';
+      displayConfirmation?: boolean;
+      note?: string;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/developer-mode`,
+      payload
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async requestDeviceCalibrationAdjustment(
+    deviceId: string,
+    payload: {
+      deltaHundredths: 10 | -10;
+      beforeHundredths?: number | null;
+      channel?: string;
+      notes?: string;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/adjustments`,
+      payload
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async confirmDeviceCalibrationAdjustment(
+    deviceId: string,
+    auditId: string,
+    payload: {
+      afterHundredths: number;
+      displayConfirmed: boolean;
+      notes?: string;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/adjustments/${encodeURIComponent(auditId)}/confirm`,
+      payload
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async attemptDeviceAutoSequence(deviceId: string): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/auto-sequence`,
+      {}
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async recordDeviceKeypadAudit(
+    deviceId: string,
+    payload: {
+      commandId: number | null;
+      keyName: 'MODE' | 'UP' | 'DOWN' | 'OK';
+      outcome: string;
+      firmwareVersion?: string | null;
+      note?: string | null;
+    }
+  ): Promise<any> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.post<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/keypad-audit`,
+      payload
+    );
+    return res.data?.data ?? res.data;
+  },
+
+  async listDeviceCalibrationAudit(deviceId: string, limit = 50): Promise<any[]> {
+    assertOnlineForSensitiveBusinessAction();
+    const res = await apiClient.get<any>(
+      `/devices/${encodeURIComponent(deviceId)}/calibration/audit`,
+      { params: { limit } }
+    );
+    const data = res.data?.data ?? res.data;
+    return Array.isArray(data) ? data : [];
+  },
+
   async getCollectionReceiptSnapshot(collectionId: string): Promise<{
     collectionId: string;
     receiptNumber: string;

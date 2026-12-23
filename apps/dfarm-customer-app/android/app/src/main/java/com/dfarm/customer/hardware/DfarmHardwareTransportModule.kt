@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
@@ -33,6 +34,7 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.IOException
+import java.util.ArrayDeque
 import java.util.UUID
 
 /**
@@ -46,8 +48,20 @@ class DfarmHardwareTransportModule(
   private val reactCtx: ReactApplicationContext
 ) : ReactContextBaseJavaModule(reactCtx), LifecycleEventListener {
 
+  private data class PendingGattWrite(
+    val bytes: ByteArray,
+    val promise: Promise
+  )
+
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val gattWriteLock = Any()
+  private val pendingWrites = ArrayDeque<PendingGattWrite>()
+  private var writeInFlight = false
+  private var activeWritePromise: Promise? = null
   private var activeGatt: BluetoothGatt? = null
+  private var activeTxChar: BluetoothGattCharacteristic? = null
+  private var activeRxChar: BluetoothGattCharacteristic? = null
+  private var isGattConnected = false
   private var activeScanCallback: ScanCallback? = null
   private var activePrinterSocket: BluetoothSocket? = null
   private var activeBleAddress: String? = null
@@ -56,8 +70,12 @@ class DfarmHardwareTransportModule(
   companion object {
     const val NAME = "DfarmHardwareTransport"
     private const val ACTION_USB_PERMISSION = "com.dfarm.customer.USB_PERMISSION"
+    private const val MAX_KEYPAD_CMD_BYTES = 32
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    private val NUS_SERVICE_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+    private val NUS_RX_CHAR_UUID: UUID = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
+    private val KEYPAD_CMD_REGEX = Regex("^KEY\\|[1-9][0-9]{0,9}\\|(MODE|UP|DOWN|OK)$")
   }
 
   init {
@@ -117,6 +135,7 @@ class DfarmHardwareTransportModule(
         putBoolean("hasBleConnectPermission", hasBleConnectPermission())
         putBoolean("verifiedOnPhysicalHardware", false)
         putString("activeBleAddress", activeBleAddress)
+        putBoolean("bleRxWriteAvailable", isGattConnected && activeRxChar != null)
       }
       promise.resolve(map)
     } catch (e: Exception) {
@@ -256,6 +275,34 @@ class DfarmHardwareTransportModule(
   @SuppressLint("MissingPermission")
   @ReactMethod
   fun connectBleGattDevice(address: String, serviceUuidStr: String, txCharUuidStr: String, promise: Promise) {
+    val defaultRx = if (serviceUuidStr.equals(NUS_SERVICE_UUID.toString(), ignoreCase = true)) {
+      NUS_RX_CHAR_UUID.toString()
+    } else {
+      null
+    }
+    connectBleGattInternal(address, serviceUuidStr, txCharUuidStr, defaultRx, promise)
+  }
+
+  @SuppressLint("MissingPermission")
+  @ReactMethod
+  fun connectBleGattDeviceWithRx(
+    address: String,
+    serviceUuidStr: String,
+    txCharUuidStr: String,
+    rxCharUuidStr: String,
+    promise: Promise
+  ) {
+    connectBleGattInternal(address, serviceUuidStr, txCharUuidStr, rxCharUuidStr, promise)
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun connectBleGattInternal(
+    address: String,
+    serviceUuidStr: String,
+    txCharUuidStr: String,
+    rxCharUuidStr: String?,
+    promise: Promise
+  ) {
     if (!hasBleConnectPermission()) {
       promise.reject("PERMISSION_DENIED", "BLUETOOTH_CONNECT permission is required.")
       return
@@ -277,6 +324,7 @@ class DfarmHardwareTransportModule(
     disconnectBleInternal()
     val serviceUuid = UUID.fromString(serviceUuidStr)
     val txCharUuid = UUID.fromString(txCharUuidStr)
+    val rxCharUuid = if (!rxCharUuidStr.isNullOrBlank()) UUID.fromString(rxCharUuidStr.trim()) else null
     var settled = false
 
     val gattCallback = object : BluetoothGattCallback() {
@@ -298,6 +346,7 @@ class DfarmHardwareTransportModule(
 
         if (newState == BluetoothProfile.STATE_CONNECTED) {
           activeBleAddress = cleanAddress
+          isGattConnected = true
           val evt = Arguments.createMap().apply {
             putString("state", "CONNECTED")
             putString("address", cleanAddress)
@@ -331,11 +380,13 @@ class DfarmHardwareTransportModule(
           }
           return
         }
+        activeTxChar = txChar
+        activeRxChar = if (rxCharUuid != null) service.getCharacteristic(rxCharUuid) else null
         gatt.setCharacteristicNotification(txChar, true)
         val descriptor = txChar.getDescriptor(CCCD_UUID)
         if (descriptor != null) {
           val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == 0
+            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
           } else {
             @Suppress("DEPRECATION")
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
@@ -358,6 +409,7 @@ class DfarmHardwareTransportModule(
           val res = Arguments.createMap().apply {
             putBoolean("connected", true)
             putString("address", cleanAddress)
+            putBoolean("rxCharacteristicAvailable", activeRxChar != null)
           }
           promise.resolve(res)
         }
@@ -386,9 +438,35 @@ class DfarmHardwareTransportModule(
           val res = Arguments.createMap().apply {
             putBoolean("connected", true)
             putString("address", cleanAddress)
+            putBoolean("rxCharacteristicAvailable", activeRxChar != null)
           }
           promise.resolve(res)
         }
+      }
+
+      override fun onCharacteristicWrite(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        status: Int
+      ) {
+        val currentPromise: Promise?
+        synchronized(gattWriteLock) {
+          currentPromise = activeWritePromise
+          activeWritePromise = null
+          writeInFlight = false
+        }
+        if (currentPromise != null) {
+          if (status == BluetoothGatt.GATT_SUCCESS) {
+            val res = Arguments.createMap().apply {
+              putBoolean("written", true)
+              putInt("status", status)
+            }
+            currentPromise.resolve(res)
+          } else {
+            currentPromise.reject("GATT_WRITE_FAILED", "BLE NUS RX write failed with status=$status")
+          }
+        }
+        drainGattWriteQueue()
       }
 
       override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
@@ -445,8 +523,144 @@ class DfarmHardwareTransportModule(
   }
 
   @SuppressLint("MissingPermission")
+  @ReactMethod
+  fun writeBleGattRx(base64Payload: String, promise: Promise) {
+    if (!hasBleConnectPermission()) {
+      promise.reject("PERMISSION_DENIED", "BLUETOOTH_CONNECT permission is required for BLE RX writes.")
+      return
+    }
+    if (!isGattConnected || activeGatt == null || activeRxChar == null) {
+      promise.reject("BLE_DISCONNECTED", "No active BLE NUS RX characteristic connection.")
+      return
+    }
+    val payloadBytes = try {
+      Base64.decode(base64Payload, Base64.DEFAULT)
+    } catch (e: IllegalArgumentException) {
+      promise.reject("INVALID_BLE_WRITE_PAYLOAD", "Invalid base64 BLE RX write payload.", e)
+      return
+    }
+    if (payloadBytes.isEmpty() || payloadBytes.size > MAX_KEYPAD_CMD_BYTES) {
+      promise.reject("INVALID_KEYPAD_COMMAND", "Keypad command byte length out of bounds.")
+      return
+    }
+    val cmdText = String(payloadBytes, Charsets.UTF_8)
+    if (!KEYPAD_CMD_REGEX.matches(cmdText)) {
+      promise.reject(
+        "BLE_READ_ONLY_ANALYZER_UART",
+        "Only documented KEY|<commandId>|<MODE|UP|DOWN|OK> keypad commands are permitted on BLE RX."
+      )
+      return
+    }
+
+    synchronized(gattWriteLock) {
+      if (pendingWrites.size >= 4) {
+        promise.reject("BLE_WRITE_QUEUE_FULL", "BLE RX write queue is busy.")
+        return
+      }
+      pendingWrites.addLast(PendingGattWrite(payloadBytes, promise))
+    }
+    drainGattWriteQueue()
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun drainGattWriteQueue() {
+    val next: PendingGattWrite
+    val gatt: BluetoothGatt?
+    val rxChar: BluetoothGattCharacteristic?
+
+    synchronized(gattWriteLock) {
+      if (writeInFlight || pendingWrites.isEmpty()) return
+      gatt = activeGatt
+      rxChar = activeRxChar
+      if (!isGattConnected || gatt == null || rxChar == null) {
+        failAllPendingWrites("BLE_DISCONNECTED", "BLE GATT connection closed before queued write.")
+        return
+      }
+      next = pendingWrites.removeFirst()
+      writeInFlight = true
+      activeWritePromise = next.promise
+    }
+
+    val writeType = when {
+      (rxChar!!.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ->
+        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+      (rxChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 ->
+        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+      else -> {
+        synchronized(gattWriteLock) {
+          activeWritePromise = null
+          writeInFlight = false
+        }
+        next.promise.reject("GATT_CHAR_NOT_WRITABLE", "NUS RX characteristic does not support write.")
+        drainGattWriteQueue()
+        return
+      }
+    }
+
+    val started = try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt!!.writeCharacteristic(rxChar, next.bytes, writeType) == BluetoothStatusCodes.SUCCESS
+      } else {
+        @Suppress("DEPRECATION")
+        rxChar.writeType = writeType
+        @Suppress("DEPRECATION")
+        rxChar.value = next.bytes
+        @Suppress("DEPRECATION")
+        gatt!!.writeCharacteristic(rxChar)
+      }
+    } catch (e: SecurityException) {
+      synchronized(gattWriteLock) {
+        activeWritePromise = null
+        writeInFlight = false
+      }
+      next.promise.reject("PERMISSION_DENIED", e.message ?: "Missing BLE write permission", e)
+      drainGattWriteQueue()
+      return
+    } catch (e: Exception) {
+      synchronized(gattWriteLock) {
+        activeWritePromise = null
+        writeInFlight = false
+      }
+      next.promise.reject("GATT_WRITE_ERROR", e.message ?: "BLE RX write threw an exception", e)
+      drainGattWriteQueue()
+      return
+    }
+
+    if (!started) {
+      synchronized(gattWriteLock) {
+        activeWritePromise = null
+        writeInFlight = false
+      }
+      next.promise.reject("GATT_WRITE_REJECTED", "Android BluetoothGatt rejected RX write request.")
+      drainGattWriteQueue()
+    }
+  }
+
+  private fun failAllPendingWrites(code: String, message: String) {
+    val toReject = mutableListOf<Promise>()
+    synchronized(gattWriteLock) {
+      activeWritePromise?.let { toReject.add(it) }
+      activeWritePromise = null
+      writeInFlight = false
+      while (pendingWrites.isNotEmpty()) {
+        toReject.add(pendingWrites.removeFirst().promise)
+      }
+    }
+    for (p in toReject) {
+      try {
+        p.reject(code, message)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
   private fun disconnectBleInternal() {
+    isGattConnected = false
     activeBleAddress = null
+    activeTxChar = null
+    activeRxChar = null
+    failAllPendingWrites("BLE_DISCONNECTED", "BLE GATT disconnected before write completed.")
     val gatt = activeGatt ?: return
     activeGatt = null
     try {

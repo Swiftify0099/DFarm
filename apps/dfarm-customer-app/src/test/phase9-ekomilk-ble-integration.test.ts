@@ -126,9 +126,9 @@ describe('Phase 9 — Android Native BLE NUS Transport & KAM98-2A Orchestrator I
     ]);
     expect(addListenerCalls).toEqual(['dfarmBleDataFrame', 'dfarmHardwareState']);
 
-    // Read-only safeguard: no BLE write command may be sent toward analyzer
+    // Read-only safeguard: non-keypad / analyzer UART commands remain strictly rejected
     await expect(bleTransport.sendCommand('AA:BB:CC:11:22:33', 'CAL')).rejects.toThrow(
-      'BLE_READ_ONLY_PHASE'
+      'BLE_READ_ONLY_ANALYZER_UART'
     );
 
     // Frame from another BLE address must be ignored

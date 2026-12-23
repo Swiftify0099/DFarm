@@ -4314,6 +4314,41 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'उपकरण निदान सुरक्षितपणे नोंदवले आहे.',
     kn: 'ಸಾಧನ ರೋಗನಿರ್ಣಯವನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ದಾಖಲಿಸಲಾಗಿದೆ.',
   },
+  modCalibTitle: {
+    en: 'EKOMILK Calibration & Keypad',
+    mr: 'EKOMILK कॅलिब्रेशन आणि कीपॅड',
+    kn: 'EKOMILK ಕ್ಯಾಲಿಬ್ರೇಶನ್ ಮತ್ತು ಕೀಪ್ಯಾಡ್',
+  },
+  modCalibSafetyHint: {
+    en: 'Owner/Admin only. RS232 UART (GPIO17) remains strictly read-only. Automatic OEM passcode sequences are disabled until physically verified.',
+    mr: 'फक्त मालक/प्रशासकांसाठी. RS232 UART (GPIO17) फक्त वाचण्यासाठी आहे. प्रत्यक्ष तपासणी होईपर्यंत स्वयंचलित पासकोड क्रम बंद आहे.',
+    kn: 'ಮಾಲೀಕ/ನಿರ್ವಾಹಕರಿಗೆ ಮಾತ್ರ. RS232 UART (GPIO17) ಕೇವಲ ಓದಲು ಮಾತ್ರ. ಭೌತಿಕ ಪರಿಶೀಲನೆಯವರೆಗೆ ಸ್ವಯಂಚಾಲಿತ ಪಾಸ್‌ಕೋಡ್ ಕ್ರಮ ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ.',
+  },
+  modCalibKeypadHeading: {
+    en: 'Isolated GPIO Keypad Controls',
+    mr: 'स्वतंत्र GPIO कीपॅड नियंत्रणे',
+    kn: 'ಪ್ರತ್ಯೇಕ GPIO ಕೀಪ್ಯಾಡ್ ನಿಯಂತ್ರಣಗಳು',
+  },
+  modCalibDevModeHeading: {
+    en: 'Developer Mode Confirmation',
+    mr: 'डेव्हलपर मोड पुष्टीकरण',
+    kn: 'ಡೆವಲಪರ್ ಮೋಡ್ ದೃಢೀಕರಣ',
+  },
+  modCalibPasscodesHeading: {
+    en: 'Encrypted Machine Passcodes',
+    mr: 'एनक्रिप्टेड मशीन पासकोड',
+    kn: 'ಎನ್‌ಕ್ರಿಪ್ಟ್ ಯಂತ್ರ ಪಾಸ್‌ಕೋಡ್‌ಗಳು',
+  },
+  modCalibAdjustHeading: {
+    en: 'Fixed-Point Adjustment (±0.10)',
+    mr: 'स्थिर-बिंदू समायोजन (±0.10)',
+    kn: 'ಸ್ಥಿರ-ಬಿಂದು ಹೊಂದಾಣಿಕೆ (±0.10)',
+  },
+  modCalibAuditHeading: {
+    en: 'Calibration & Keypad Audit Log',
+    mr: 'कॅलिब्रेशन आणि कीपॅड ऑडिट नोंद',
+    kn: 'ಕ್ಯಾಲಿಬ್ರೇಶನ್ ಮತ್ತು ಕೀಪ್ಯಾಡ್ ಆಡಿಟ್ ಲಾಗ್',
+  },
   modHwPrintReceiptBtn: {
     en: 'Print Committed Receipt',
     mr: 'नोंदवलेली पावती प्रिंट करा',

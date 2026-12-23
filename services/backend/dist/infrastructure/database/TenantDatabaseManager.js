@@ -1498,6 +1498,7 @@ export class TenantDatabaseManager {
             '073_tenant_users_role_and_mobile_parity.sql',
             '076_employee_payroll_and_rls_hardening.sql',
             '077_milk_tank_batch_inventory.sql',
+            '078_ekomilk_machine_calibration_vault.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),

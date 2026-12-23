@@ -14,6 +14,7 @@ import {
   type Esp32BleDiscoveredDevice,
   type Esp32BleTransport,
 } from '../../../../packages/shared-types/src/hardware/esp32Bridge';
+import { isValidKeypadBleCommand } from '../../../../packages/shared-types/src/hardware/ekomilkKeypad';
 
 export interface NativeTransportCapabilityReport {
   bleNativeModuleAvailable: boolean;
@@ -24,6 +25,7 @@ export interface NativeTransportCapabilityReport {
   hasBleConnectPermission: boolean;
   verifiedOnPhysicalHardware: boolean;
   activeBleAddress: string | null;
+  bleRxWriteAvailable?: boolean;
 }
 
 export interface UsbSerialDeviceDescriptor {
@@ -70,8 +72,12 @@ export interface NativeHardwareTransportDriver {
   connectBleGattDevice(
     address: string,
     serviceUuid: string,
-    txCharUuid: string
-  ): Promise<{ connected: boolean; address: string }>;
+    txCharUuid: string,
+    rxCharUuid?: string
+  ): Promise<{ connected: boolean; address: string; rxCharacteristicAvailable?: boolean }>;
+  writeBleGattRx?(
+    base64Payload: string
+  ): Promise<{ written: boolean; status?: number; bytesWritten?: number }>;
   disconnectBleDevice(): Promise<boolean>;
   subscribeBleEvents(handlers: {
     onDataFrame: (evt: BleDataFrameEvent) => void;
@@ -85,6 +91,43 @@ export interface NativeHardwareTransportDriver {
 
 const BASE64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/**
+ * Dependency-free Base64 encoder that works identically in Hermes, V8, Node, and Jest.
+ */
+export function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (!bytes || bytes.length === 0) return '';
+  if (typeof btoa === 'function') {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]! & 0xff);
+    }
+    return btoa(binary);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b1 = bytes[i] ?? 0;
+    const b2 = bytes[i + 1] ?? 0;
+    const b3 = bytes[i + 2] ?? 0;
+    const triple = (b1 << 16) | (b2 << 8) | b3;
+    out += BASE64_ALPHABET.charAt((triple >> 18) & 0x3f);
+    out += BASE64_ALPHABET.charAt((triple >> 12) & 0x3f);
+    out += i + 1 < bytes.length ? BASE64_ALPHABET.charAt((triple >> 6) & 0x3f) : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHABET.charAt(triple & 0x3f) : '=';
+  }
+  return out;
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text);
+  }
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    out[i] = text.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
 
 /**
  * Dependency-free Base64 decoder that works identically in Hermes, V8, Node, and Jest.
@@ -220,13 +263,27 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
   public async connectBleGattDevice(
     address: string,
     serviceUuid: string,
-    txCharUuid: string
-  ): Promise<{ connected: boolean; address: string }> {
+    txCharUuid: string,
+    rxCharUuid?: string
+  ): Promise<{ connected: boolean; address: string; rxCharacteristicAvailable?: boolean }> {
     const mod = this.getModule();
     if (!mod) {
       throw new Error('NATIVE_TRANSPORT_UNAVAILABLE: DfarmHardwareTransport native module is not linked.');
     }
+    if (rxCharUuid && typeof mod.connectBleGattDeviceWithRx === 'function') {
+      return mod.connectBleGattDeviceWithRx(address, serviceUuid, txCharUuid, rxCharUuid);
+    }
     return mod.connectBleGattDevice(address, serviceUuid, txCharUuid);
+  }
+
+  public async writeBleGattRx(
+    base64Payload: string
+  ): Promise<{ written: boolean; status?: number; bytesWritten?: number }> {
+    const mod = this.getModule();
+    if (!mod || typeof mod.writeBleGattRx !== 'function') {
+      throw new Error('NATIVE_BLE_WRITE_UNAVAILABLE: DfarmHardwareTransport.writeBleGattRx is not linked.');
+    }
+    return mod.writeBleGattRx(base64Payload);
   }
 
   public async disconnectBleDevice(): Promise<boolean> {
@@ -352,7 +409,8 @@ export function createAndroidEsp32BleTransport(
       const res = await driver.connectBleGattDevice(
         deviceId,
         ESP32_NORDIC_UART_PROFILE.serviceUuid,
-        ESP32_NORDIC_UART_PROFILE.txCharacteristicUuid
+        ESP32_NORDIC_UART_PROFILE.txCharacteristicUuid,
+        ESP32_NORDIC_UART_PROFILE.rxCharacteristicUuid
       );
       if (!res?.connected) {
         throw new Error(`BLE_CONNECT_FAILED: Failed connecting to BLE device ${deviceId}.`);
@@ -367,10 +425,23 @@ export function createAndroidEsp32BleTransport(
       await driver.disconnectBleDevice();
     },
 
-    async sendCommand(): Promise<void> {
-      throw new Error(
-        'BLE_READ_ONLY_PHASE: Analyzer UART is strictly read-only; no commands may be transmitted in Phase 9.'
-      );
+    async sendCommand(_deviceId: string, commandText: string): Promise<void> {
+      if (!isValidKeypadBleCommand(commandText)) {
+        throw new Error(
+          'BLE_READ_ONLY_ANALYZER_UART: Only documented KEY|<commandId>|<MODE|UP|DOWN|OK> GPIO keypad commands may be sent over BLE RX.'
+        );
+      }
+      if (typeof driver.writeBleGattRx !== 'function') {
+        throw new Error(
+          'NATIVE_BLE_WRITE_UNAVAILABLE: Native Android BLE RX write method is unavailable.'
+        );
+      }
+      const bytes = encodeUtf8Bytes(commandText);
+      const base64Payload = encodeBytesToBase64(bytes);
+      const res = await driver.writeBleGattRx(base64Payload);
+      if (!res?.written) {
+        throw new Error('GATT_WRITE_FAILED: Native Android BLE RX write was not confirmed.');
+      }
     },
 
     subscribeNotifications(

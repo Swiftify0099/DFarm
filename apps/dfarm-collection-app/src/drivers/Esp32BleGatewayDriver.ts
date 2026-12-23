@@ -8,12 +8,18 @@ import {
   createRawCaptureRecord,
   type EkomilkCollectionSuitability,
   type EkomilkDecodedFrame,
+  type EkomilkKeypadCommandResult,
+  type EkomilkKeypadKey,
+  type EkomilkKeypadStateSnapshot,
+  EkomilkKeypadCommandTracker,
   EkomilkStreamDecoder,
   ESP32_NORDIC_UART_PROFILE,
   type Esp32BridgeTrustContext,
   type Esp32BridgeVerificationResult,
   type Esp32DeviceTrustStatus,
   evaluateEkomilkMilkCollectionSuitability,
+  isKeypadDiagnosticEnvelope,
+  isValidKeypadBleCommand,
   type RawSerialCaptureRecord,
   verifyEsp32BridgeEnvelope,
 } from '@dfarm/shared-types'
@@ -61,6 +67,8 @@ export interface Esp32GatewaySnapshot extends Esp32GatewayDiagnostics {
   isSupported: boolean
   isSecureContext: boolean
   unsupportedReason: string | null
+  rxCharacteristicReady: boolean
+  keypadState: EkomilkKeypadStateSnapshot
   latestFrame: EkomilkDecodedFrame | null
   latestSuitability: EkomilkCollectionSuitability | null
   diagnosticPreview: Esp32DiagnosticPreview | null
@@ -70,6 +78,7 @@ export interface Esp32GatewaySnapshot extends Esp32GatewayDiagnostics {
 export class Esp32BleGatewayDriver {
   private device: any = null
   private txChar: any = null
+  private rxChar: any = null
   private rxLineBuffer = ''
   private status: Esp32GatewayStatus = 'DISCONNECTED'
   private trustStatus: Esp32DeviceTrustStatus = 'UNVERIFIED'
@@ -92,6 +101,9 @@ export class Esp32BleGatewayDriver {
   private lastDiagnosticSeqByDevice: Record<string, number> = {}
   private manualDisconnect = false
   private isRevoked = false
+  private readonly keypadTracker = new EkomilkKeypadCommandTracker(() => {
+    this.emitAll()
+  })
 
   private trustContext: Esp32BridgeTrustContext = {
     activeOrganizationId: null,
@@ -155,6 +167,7 @@ export class Esp32BleGatewayDriver {
         this.status = 'REVOKED'
         this.trustStatus = 'REVOKED_DEVICE'
         this.lastError = `Bridge device ${this.bridgeDeviceId} has been revoked by the dairy registry.`
+        this.keypadTracker.cancelPending('REJECTED', this.lastError)
         this.clearLatestFrame()
       }
     }
@@ -195,6 +208,8 @@ export class Esp32BleGatewayDriver {
       isSupported: this.isSupported(),
       isSecureContext: this.isSecureContext(),
       unsupportedReason: this.getUnsupportedReason(),
+      rxCharacteristicReady: Boolean(this.rxChar),
+      keypadState: this.keypadTracker.getState(),
       latestFrame: this.latestFrame,
       latestSuitability: this.latestSuitability,
       diagnosticPreview: this.diagnosticPreview,
@@ -259,13 +274,81 @@ export class Esp32BleGatewayDriver {
     const server = await this.device.gatt.connect()
     const service = await server.getPrimaryService(NUS_SERVICE_UUID)
     this.txChar = await service.getCharacteristic(NUS_TX_CHAR_UUID)
+    try {
+      this.rxChar = await service.getCharacteristic(NUS_RX_CHAR_UUID)
+    } catch {
+      // Allow read-only analyzer streaming on older peripherals lacking RX characteristic.
+      this.rxChar = null
+    }
     this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
     await this.txChar.startNotifications()
     this.txChar.addEventListener('characteristicvaluechanged', this.handleNotification)
   }
 
+  private async writeKeypadRxCommand(commandText: string): Promise<void> {
+    if (!isValidKeypadBleCommand(commandText)) {
+      throw new Error(
+        'REJECTED: Only documented KEY|<commandId>|<MODE|UP|DOWN|OK> keypad commands may be written to BLE NUS RX.'
+      )
+    }
+    if (!this.rxChar) {
+      throw new Error('DISCONNECTED: BLE NUS RX characteristic (6e400002) is unavailable.')
+    }
+    const bytes = new TextEncoder().encode(commandText)
+    if (typeof this.rxChar.writeValueWithResponse === 'function') {
+      await this.rxChar.writeValueWithResponse(bytes)
+    } else if (typeof this.rxChar.writeValue === 'function') {
+      await this.rxChar.writeValue(bytes)
+    } else if (typeof this.rxChar.writeValueWithoutResponse === 'function') {
+      await this.rxChar.writeValueWithoutResponse(bytes)
+    } else {
+      throw new Error('UNSUPPORTED: Web Bluetooth characteristic lacks a supported write API.')
+    }
+  }
+
+  public async sendKeypadCommand(
+    key: EkomilkKeypadKey,
+    options?: { timeoutMs?: number; nowMs?: number }
+  ): Promise<EkomilkKeypadCommandResult> {
+    const isConnected = this.status === 'CONNECTED' && Boolean(this.rxChar) && !this.isRevoked
+    if (this.status === 'REVOKED' || this.isRevoked) {
+      return {
+        ok: false,
+        status: 'REJECTED',
+        commandId: null,
+        key,
+        ackAtMs: null,
+        error: 'Bridge device is revoked; keypad control blocked.',
+      }
+    }
+    if (this.status === 'CONNECTED' && !this.rxChar) {
+      return {
+        ok: false,
+        status: 'DISCONNECTED',
+        commandId: null,
+        key,
+        ackAtMs: null,
+        error: 'Connected BLE peripheral does not expose writable NUS RX characteristic (6e400002).',
+      }
+    }
+    return this.keypadTracker.execute({
+      key,
+      isConnected,
+      timeoutMs: options?.timeoutMs,
+      nowMs: options?.nowMs,
+      writeCommand: (wireCmd) => this.writeKeypadRxCommand(wireCmd),
+    })
+  }
+
+  public cancelPendingKeypadCommand(reason = 'Keypad command cancelled.'): void {
+    this.keypadTracker.cancelPending('DISCONNECTED', reason)
+  }
+
   private handleDisconnect = async (): Promise<void> => {
     this.rxLineBuffer = ''
+    this.rxChar = null
+    this.txChar = null
+    this.keypadTracker.cancelPending('DISCONNECTED', 'BLE GATT disconnected before keypad ACK was received.')
     this.clearLatestFrame()
     if (this.manualDisconnect || this.isRevoked || this.status === 'REVOKED') {
       if (!this.isRevoked && this.status !== 'REVOKED') {
@@ -375,6 +458,13 @@ export class Esp32BleGatewayDriver {
         this.status = 'CONNECTED'
       }
 
+      // Strictly isolate KEY_ACK / KEY_ERR keypad diagnostics from milk readings.
+      if (isKeypadDiagnosticEnvelope(env)) {
+        this.keypadTracker.handleDiagnosticPayload(env.payload, nowMs)
+        this.emitAll()
+        return
+      }
+
       if (env.sourceHardware === 'EKOMILK_RS232_MAX3232' && env.msgType === 'RAW_SERIAL_FRAME') {
         const decoded = this.kam98Decoder.decodeExactPayload(env.payload, nowMs)
         if (decoded.frames.length > 0) {
@@ -453,6 +543,7 @@ export class Esp32BleGatewayDriver {
       this.latestFrame = null
       this.latestSuitability = null
       this.diagnosticPreview = null
+      this.keypadTracker.cancelPending('REJECTED', verification.rejectionReason ?? 'Trust boundary rejected device.')
       if (verification.trustStatus === 'REVOKED_DEVICE') {
         this.isRevoked = true
         this.status = 'REVOKED'
@@ -465,6 +556,7 @@ export class Esp32BleGatewayDriver {
   public async disconnect(): Promise<void> {
     this.manualDisconnect = true
     this.rxLineBuffer = ''
+    this.keypadTracker.cancelPending('DISCONNECTED', 'BLE disconnected manually.')
     try {
       this.txChar?.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
       this.device?.removeEventListener?.('gattserverdisconnected', this.handleDisconnect)
@@ -475,6 +567,7 @@ export class Esp32BleGatewayDriver {
       // ignore disconnect cleanup errors
     }
     this.txChar = null
+    this.rxChar = null
     this.device = null
     this.isRevoked = false
     this.status = 'DISCONNECTED'
