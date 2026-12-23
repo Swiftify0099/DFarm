@@ -246,4 +246,77 @@ test('D5 — Golden Pricing Parity: FAT_ONLY, FAT_SNF, FAT_SNF_DEGREE, COW, BUFF
   });
   assert.equal(mv.isValid, false);
   assert.equal(mv.errorCode, 'DISALLOWED_MEASUREMENT_FIELD');
+
+  // 8. FAT_SNF_DEGREE diagnostics for missing intermediate SNF (7.9% between 7.5% & 8.0%) and missing Degree axis cells
+  const sparseDegRes = calculateAuthoritativeMilkPrice({
+    chart: {
+      chartId: 'c-deg',
+      versionId: 'v3',
+      versionNumber: 3,
+      milkCategory: 'COW',
+      pricingType: 'GRID',
+      axesMode: 'FAT_SNF_DEGREE',
+      cells: [
+        { fat: 5.0, snf: 7.5, degree: 26.0, ratePerLiter: 39.5 },
+        { fat: 5.0, snf: 8.0, degree: 26.0, ratePerLiter: 40.4 },
+      ],
+    },
+    milkCategory: 'COW',
+    weightLiters: 10,
+    fatPercentage: 5.0,
+    snfPercentage: 7.9,
+    degreeValue: 26.0,
+  });
+  assert.equal(sparseDegRes.isValid, false);
+  assert.equal(sparseDegRes.errorCode, 'RATE_CELL_NOT_FOUND');
+  assert.match(sparseDegRes.errorMessage, /No approved rate cell found for COW at Fat=5%, SNF=7\.9%, Degree=26 in rate chart v3\./);
+  assert.match(sparseDegRes.errorMessage, /Nearest configured SNF values at Fat=5%, Degree=26: 7\.5%, 8%/);
+
+  const noDegAxisRes = calculateAuthoritativeMilkPrice({
+    chart: {
+      chartId: 'c-nodeg',
+      versionId: 'v3',
+      versionNumber: 3,
+      milkCategory: 'COW',
+      pricingType: 'GRID',
+      axesMode: 'FAT_SNF_DEGREE',
+      cells: [{ fat: 5.0, snf: 7.9, degree: null, ratePerLiter: 40.22 }],
+    },
+    milkCategory: 'COW',
+    weightLiters: 10,
+    fatPercentage: 5.0,
+    snfPercentage: 7.9,
+    degreeValue: 26.0,
+  });
+  assert.equal(noDegAxisRes.isValid, false);
+  assert.equal(noDegAxisRes.errorCode, 'RATE_CELL_NOT_FOUND');
+  assert.match(noDegAxisRes.errorMessage, /no Degree \(CLR\) axis values/);
+
+  // 9. Continuous FAT_SNF_DEGREE formula resolves Fat=5.0, SNF=7.9, Degree=26 cleanly without missing-cell gaps
+  const degFormulaRes = calculateAuthoritativeMilkPrice({
+    chart: {
+      chartId: 'c-deg-formula',
+      versionId: 'v3',
+      versionNumber: 3,
+      milkCategory: 'COW',
+      pricingType: 'TWO_AXIS_FORMULA',
+      axesMode: 'FAT_SNF_DEGREE',
+      baseRate: 36,
+      baseFat: 3.5,
+      baseSnf: 8.5,
+      baseDegree: 28,
+      fatFactor: 4.2,
+      snfFactor: 1.8,
+      degreeFactor: 0.5,
+      cells: [],
+    },
+    milkCategory: 'COW',
+    weightLiters: 10,
+    fatPercentage: 5.0,
+    snfPercentage: 7.9,
+    degreeValue: 26.0,
+  });
+  assert.equal(degFormulaRes.isValid, true);
+  assert.equal(degFormulaRes.ratePerLiter, 40.22);
+  assert.equal(degFormulaRes.totalAmount, 402.2);
 });

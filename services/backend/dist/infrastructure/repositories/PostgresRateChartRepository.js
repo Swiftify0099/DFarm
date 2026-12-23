@@ -138,12 +138,18 @@ export class PostgresRateChartRepository {
         if (cells.length === 0 && (!Number.isFinite(parsedBaseRate) || parsedBaseRate <= 0)) {
             throw new DomainError(`Active ${category} rate chart version v${row.version_number} lacks both rate cells and valid base rate configuration.`, 'RATE_CHART_UNAVAILABLE', 404);
         }
-        const pricingType = row.pricing_type === 'GRID' ||
-            row.pricing_type === 'TWO_AXIS_FORMULA' ||
-            row.pricing_type === 'TOTAL_SOLIDS_FORMULA' ||
-            row.pricing_type === 'FORMULA'
-            ? row.pricing_type
-            : 'FORMULA';
+        const validPricingTypes = new Set([
+            'GRID',
+            'TWO_AXIS_FORMULA',
+            'TOTAL_SOLIDS_FORMULA',
+            'FORMULA',
+        ]);
+        const formulaPricingType = formula.pricingType;
+        const pricingType = formulaPricingType && validPricingTypes.has(formulaPricingType)
+            ? formulaPricingType
+            : validPricingTypes.has(row.pricing_type)
+                ? row.pricing_type
+                : 'FORMULA';
         const axesMode = row.version_axes_mode ||
             row.chart_axes_mode ||
             formula.axesMode ||

@@ -115,8 +115,8 @@ describe('Dairy Admin Rate Chart Vision OCR HTTP 402 & Draft-Only Safeguard', ()
     fireEvent.change(fileInput, { target: { files: [file] } })
 
     await waitFor(() => {
-      expect(screen.getByText(/account credits are exhausted/i)).toBeTruthy()
-      expect(screen.getByText(/Add credits in OpenRouter billing/i)).toBeTruthy()
+      expect(screen.getAllByText(/account credits are exhausted/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/Add credits in OpenRouter billing/i).length).toBeGreaterThanOrEqual(2)
       expect(screen.queryByText(/Verify the configured model ID/i)).toBeNull()
     })
   })
@@ -147,9 +147,9 @@ describe('Dairy Admin Rate Chart Vision OCR HTTP 402 & Draft-Only Safeguard', ()
     fireEvent.change(fileInput, { target: { files: [file] } })
 
     await waitFor(() => {
-      expect(screen.getByText(/in-flight request spending budget is exhausted/i)).toBeTruthy()
-      expect(screen.getByText(/Wait briefly or add credits before retrying/i)).toBeTruthy()
-      expect(screen.getByText(/Retry after: 45s\./i)).toBeTruthy()
+      expect(screen.getAllByText(/in-flight request spending budget is exhausted/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/Wait briefly or add credits before retrying/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/Retry after: 45s\./i).length).toBeGreaterThanOrEqual(2)
     })
     expect(extractSpy).toHaveBeenCalledTimes(1)
   })
@@ -183,9 +183,9 @@ describe('Dairy Admin Rate Chart Vision OCR HTTP 402 & Draft-Only Safeguard', ()
     fireEvent.change(fileInput, { target: { files: [file] } })
 
     await waitFor(() => {
-      expect(screen.getByText(/free-tier quota or rate limit exceeded/i)).toBeTruthy()
-      expect(screen.getByText(/Paid fallback is disabled/i)).toBeTruthy()
-      expect(screen.getByText(/Retry after: 60s\./i)).toBeTruthy()
+      expect(screen.getAllByText(/free-tier quota or rate limit exceeded/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/Paid fallback is disabled/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/Retry after: 60s\./i).length).toBeGreaterThanOrEqual(2)
     })
     expect(extractSpy).toHaveBeenCalledTimes(1)
   })
@@ -236,5 +236,34 @@ describe('Dairy Admin Rate Chart Vision OCR HTTP 402 & Draft-Only Safeguard', ()
       expect(screen.getByText(/Valid: 1/i)).toBeTruthy()
     })
     expect(activateSpy).not.toHaveBeenCalled()
+  })
+
+  it('displays truncation diagnostics and crop/split guidance on VISION_OCR_TRUNCATED_RESPONSE', async () => {
+    vi.spyOn(api.rateCharts, 'extractOcr').mockRejectedValue(
+      new ApiError(
+        'Vision OCR response appears truncated before completing valid JSON (finish_reason=length, max_tokens=32768).',
+        'VISION_OCR_TRUNCATED_RESPONSE',
+        502,
+        {
+          finishReason: 'length',
+          maxTokensUsed: 32768,
+          retryUsed: true,
+        },
+      ),
+    )
+
+    const { container } = renderRateChartPage()
+    fireEvent.click(await screen.findByRole('button', { name: /C\. Vision OCR Import/i }))
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['fake-jpg'], 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg', { type: 'image/jpeg' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(screen.getByText('VISION_OCR_TRUNCATED_RESPONSE')).toBeTruthy()
+      expect(screen.getAllByText(/finish_reason=length/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getAllByText(/max_tokens=32768/i).length).toBeGreaterThanOrEqual(2)
+      expect(screen.getByText(/Auto-retry attempted/i)).toBeTruthy()
+      expect(screen.getByText(/Crop the image into smaller FAT\/SNF sections/i)).toBeTruthy()
+    })
   })
 })

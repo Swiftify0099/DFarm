@@ -16,6 +16,7 @@ export interface VisionOcrProviderConfig {
   apiKey: string;
   modelId: string;
   timeoutMs: number;
+  maxTokens?: number;
   maxFileBytes: number;
 }
 
@@ -71,6 +72,8 @@ export interface VisionOcrDiagnosticDetails {
   ambiguityReason?: string;
   streamed?: boolean;
   responseFormatUsed?: string;
+  outputLayoutUsed?: string;
+  maxTokensUsed?: number;
   upstreamStatus?: number;
 }
 
@@ -81,6 +84,8 @@ export interface VisionProviderTransportResponse {
   provider?: VisionProviderType;
   streamed?: boolean;
   responseFormatUsed?: 'json_schema' | 'json_object' | 'text';
+  outputLayoutUsed?: 'rows' | 'compact_matrix';
+  maxTokensUsed?: number;
 }
 
 export interface VisionExtractTableParams {
@@ -92,12 +97,18 @@ export interface VisionExtractTableParams {
   config: VisionOcrProviderConfig;
   responseFormatMode?: 'json_schema' | 'json_object';
   streamMode?: boolean;
+  outputLayout?: 'rows' | 'compact_matrix';
+  maxTokensOverride?: number;
 }
 
 export interface VisionProviderClient {
   readonly name: VisionProviderType;
   extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
 }
+
+const DEFAULT_VISION_OCR_MAX_TOKENS = 16384;
+const MIN_VISION_OCR_MAX_TOKENS = 1024;
+const MAX_VISION_OCR_MAX_TOKENS = 65536;
 
 const RawOcrRowSchema = z.object({
   fat: z.number().nullable().optional(),
@@ -114,6 +125,214 @@ const RawOcrPayloadSchema = z.object({
   warnings: z.array(z.string()).optional(),
   rows: z.array(RawOcrRowSchema).min(1, 'Vision model returned no rate table rows'),
 });
+
+const RawCompactMatrixNoteSchema = z.object({
+  fat: z.number().nullable().optional(),
+  snf: z.number().nullable().optional(),
+  confidence: z.number().min(0).max(1).nullable().optional(),
+  rawText: z.string().nullable().optional(),
+});
+
+const RawCompactMatrixPayloadSchema = z.object({
+  milkCategory: z.enum(['COW', 'BUFFALO']).nullable().optional(),
+  axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).nullable().optional(),
+  warnings: z.array(z.string()).optional(),
+  snfValues: z.array(z.number().nullable()).optional(),
+  fatRows: z.array(z.array(z.number().nullable())).min(1, 'Vision model returned no rate table rows'),
+  cellNotes: z.array(RawCompactMatrixNoteSchema).optional(),
+});
+
+type ValidatedRawOcrPayload = z.infer<typeof RawOcrPayloadSchema>;
+type ValidatedRawOcrRow = z.infer<typeof RawOcrRowSchema>;
+
+/**
+ * Expands either the standard `rows` payload or the compact 2D matrix payload
+ * (`snfValues` + `fatRows` for FAT_SNF, or `fatRows: [[fat, rate], ...]` for FAT_ONLY)
+ * into the canonical validated `rows` structure without silently dropping or shifting cells.
+ */
+export function expandVisionOcrCandidate(
+  candidate: Record<string, unknown>,
+  targetAxesMode: PricingAxesMode
+): {
+  success: true;
+  data: ValidatedRawOcrPayload;
+  layoutUsed: 'rows' | 'compact_matrix';
+} | {
+  success: false;
+  issues: Array<{ path: string; code: string; message: string }>;
+} {
+  // Legacy / explicit row-object layout stays untouched
+  if (Array.isArray(candidate.rows)) {
+    const validated = RawOcrPayloadSchema.safeParse(candidate);
+    if (validated.success) {
+      return { success: true, data: validated.data, layoutUsed: 'rows' };
+    }
+    return {
+      success: false,
+      issues: validated.error.issues.map((i) => ({
+        path: i.path.join('.'),
+        code: i.code,
+        message: sanitizeSafeDiagnosticField(i.message, 160) || 'Invalid field',
+      })),
+    };
+  }
+
+  // Compact matrix layout: ~10x fewer output tokens for dense FAT×SNF and FAT-only tables
+  if (Array.isArray(candidate.fatRows)) {
+    const validated = RawCompactMatrixPayloadSchema.safeParse(candidate);
+    if (!validated.success) {
+      return {
+        success: false,
+        issues: validated.error.issues.map((i) => ({
+          path: i.path.join('.'),
+          code: i.code,
+          message: sanitizeSafeDiagnosticField(i.message, 160) || 'Invalid field',
+        })),
+      };
+    }
+
+    const matrix = validated.data;
+    const warnings = [...(matrix.warnings || [])];
+    const snfValues = Array.isArray(matrix.snfValues) ? matrix.snfValues : [];
+    const hasSnfHeader = snfValues.length > 0;
+
+    if (targetAxesMode === 'FAT_SNF_DEGREE') {
+      return {
+        success: false,
+        issues: [
+          {
+            path: 'rows',
+            code: 'custom',
+            message: 'FAT_SNF_DEGREE requires explicit rows with degree values.',
+          },
+        ],
+      };
+    }
+
+    if (targetAxesMode === 'FAT_SNF' && !hasSnfHeader) {
+      return {
+        success: false,
+        issues: [
+          {
+            path: 'snfValues',
+            code: 'custom',
+            message: 'Compact FAT_SNF matrix payload is missing snfValues header array.',
+          },
+        ],
+      };
+    }
+
+    const noteMap = new Map<string, { confidence: number | null; rawText: string | null }>();
+    for (const note of matrix.cellNotes || []) {
+      const f = typeof note.fat === 'number' && Number.isFinite(note.fat) ? note.fat.toFixed(2) : null;
+      const s = typeof note.snf === 'number' && Number.isFinite(note.snf) ? note.snf.toFixed(2) : null;
+      if (f !== null) {
+        noteMap.set(`${f}|${s ?? 'NONE'}`, {
+          confidence: note.confidence ?? null,
+          rawText: note.rawText ?? null,
+        });
+      }
+    }
+
+    const expandedRows: ValidatedRawOcrRow[] = [];
+
+    if (targetAxesMode === 'FAT_ONLY' && !hasSnfHeader) {
+      for (let rIdx = 0; rIdx < matrix.fatRows.length; rIdx++) {
+        const entry = matrix.fatRows[rIdx] || [];
+        const fat = entry.length >= 1 && typeof entry[0] === 'number' && Number.isFinite(entry[0]) ? entry[0] : null;
+        const ratePerLiter = entry.length >= 2 && typeof entry[1] === 'number' && Number.isFinite(entry[1]) ? entry[1] : null;
+        const rowLengthMismatch = entry.length !== 2;
+        if (rowLengthMismatch) {
+          warnings.push(
+            `MATRIX_ROW_LENGTH_MISMATCH: FAT_ONLY row #${rIdx + 1} (FAT=${fat ?? 'null'}) had ${entry.length} value(s), expected 2 [fat, rate]; verify manually.`
+          );
+        }
+        const note = fat !== null ? noteMap.get(`${fat.toFixed(2)}|NONE`) : undefined;
+        expandedRows.push({
+          fat,
+          snf: null,
+          degree: null,
+          ratePerLiter,
+          confidence: rowLengthMismatch ? 0.4 : (note?.confidence ?? null),
+          rawText: rowLengthMismatch ? (note?.rawText ?? 'ROW_LENGTH_MISMATCH') : (note?.rawText ?? null),
+        });
+      }
+    } else {
+      for (let rIdx = 0; rIdx < matrix.fatRows.length; rIdx++) {
+        const entry = matrix.fatRows[rIdx] || [];
+        if (entry.length === 0) {
+          warnings.push(`MATRIX_EMPTY_ROW: Row #${rIdx + 1} was empty; verify manually against source chart.`);
+          expandedRows.push({
+            fat: null,
+            snf: null,
+            degree: null,
+            ratePerLiter: null,
+            confidence: 0,
+            rawText: 'EMPTY_MATRIX_ROW',
+          });
+          continue;
+        }
+        const fat = typeof entry[0] === 'number' && Number.isFinite(entry[0]) ? entry[0] : null;
+        const rateCount = Math.max(0, entry.length - 1);
+        const rowLengthMismatch = rateCount !== snfValues.length;
+        if (rowLengthMismatch) {
+          warnings.push(
+            `MATRIX_ROW_LENGTH_MISMATCH: FAT=${fat ?? `row#${rIdx + 1}`} row had ${rateCount} rate value(s) but snfValues header has ${snfValues.length} column(s); verify manually against source chart.`
+          );
+        }
+        const colTotal = Math.max(snfValues.length, rateCount);
+        for (let cIdx = 0; cIdx < colTotal; cIdx++) {
+          const snfRaw = cIdx < snfValues.length ? snfValues[cIdx] : null;
+          const snf = typeof snfRaw === 'number' && Number.isFinite(snfRaw) ? snfRaw : null;
+          const rateRaw = cIdx + 1 < entry.length ? entry[cIdx + 1] : null;
+          const ratePerLiter = typeof rateRaw === 'number' && Number.isFinite(rateRaw) ? rateRaw : null;
+          const note =
+            fat !== null && snf !== null ? noteMap.get(`${fat.toFixed(2)}|${snf.toFixed(2)}`) : undefined;
+          expandedRows.push({
+            fat,
+            snf,
+            degree: null,
+            ratePerLiter,
+            confidence: rowLengthMismatch ? 0.4 : (note?.confidence ?? null),
+            rawText: rowLengthMismatch ? (note?.rawText ?? 'ROW_LENGTH_MISMATCH') : (note?.rawText ?? null),
+          });
+        }
+      }
+    }
+
+    if (expandedRows.length === 0) {
+      return {
+        success: false,
+        issues: [{ path: 'fatRows', code: 'custom', message: 'Vision model returned no rate table rows' }],
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        milkCategory: matrix.milkCategory ?? null,
+        axesMode: matrix.axesMode ?? null,
+        warnings,
+        rows: expandedRows,
+      },
+      layoutUsed: 'compact_matrix',
+    };
+  }
+
+  // Neither `rows` nor `fatRows` present -> preserve standard Zod schema mismatch reporting
+  const validated = RawOcrPayloadSchema.safeParse(candidate);
+  if (validated.success) {
+    return { success: true, data: validated.data, layoutUsed: 'rows' };
+  }
+  return {
+    success: false,
+    issues: validated.error.issues.map((i) => ({
+      path: i.path.join('.'),
+      code: i.code,
+      message: sanitizeSafeDiagnosticField(i.message, 160) || 'Invalid field',
+    })),
+  };
+}
 
 export interface VisionOcrSchemaDiagnostics {
   expectedRootType: 'object';
@@ -518,6 +737,13 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
   const modelId = String(rawModelId || '').trim();
 
   const timeoutMs = Number(overrides?.timeoutMs || process.env.VISION_OCR_TIMEOUT_MS || 120000);
+  const rawMaxTokens = Number(
+    overrides?.maxTokens ?? process.env.VISION_OCR_MAX_TOKENS ?? DEFAULT_VISION_OCR_MAX_TOKENS
+  );
+  const maxTokens =
+    Number.isFinite(rawMaxTokens) && rawMaxTokens > 0
+      ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(MIN_VISION_OCR_MAX_TOKENS, Math.floor(rawMaxTokens)))
+      : DEFAULT_VISION_OCR_MAX_TOKENS;
   const maxFileBytes = Number(overrides?.maxFileBytes || process.env.VISION_OCR_MAX_FILE_BYTES || 10 * 1024 * 1024);
 
   return {
@@ -526,6 +752,7 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
     apiKey,
     modelId,
     timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 120000,
+    maxTokens,
     maxFileBytes: Number.isFinite(maxFileBytes) && maxFileBytes > 0 ? maxFileBytes : 10 * 1024 * 1024,
   };
 }
@@ -673,6 +900,8 @@ export function parseVisionOcrJsonContent(
     retryUsed?: boolean;
     streamed?: boolean;
     responseFormatUsed?: string;
+    outputLayoutUsed?: string;
+    maxTokensUsed?: number;
   }
 ): {
   parsedRaw: unknown;
@@ -691,6 +920,8 @@ export function parseVisionOcrJsonContent(
     retryUsed: Boolean(meta.retryUsed),
     ...(meta.streamed !== undefined ? { streamed: meta.streamed } : {}),
     ...(meta.responseFormatUsed ? { responseFormatUsed: meta.responseFormatUsed } : {}),
+    ...(meta.outputLayoutUsed ? { outputLayoutUsed: meta.outputLayoutUsed } : {}),
+    ...(meta.maxTokensUsed !== undefined ? { maxTokensUsed: meta.maxTokensUsed } : {}),
     ...extra,
   });
 
@@ -833,8 +1064,9 @@ export function parseVisionOcrJsonContent(
     // Unclosed root brace/bracket or finishReason === 'length' indicates truncated output
     const hasUnclosedRoot = depth > 0 || inString;
     if (finishReason === 'length' || (topLevelSpans.length === 0 && hasUnclosedRoot)) {
+      const maxTokensNote = meta.maxTokensUsed !== undefined ? `, max_tokens=${meta.maxTokensUsed}` : '';
       throw new AppError(
-        `Vision OCR response appears truncated before completing valid JSON (finish_reason=${finishReason || 'incomplete'}). Reduce page density, retry, or enter rows manually.`,
+        `Vision OCR response appears truncated before completing valid JSON (finish_reason=${finishReason || 'incomplete'}${maxTokensNote}). The rate chart may contain too many rows/columns for one extraction pass. Crop or split the chart into smaller sections, retry, or enter rows manually.`,
         502,
         'VISION_OCR_TRUNCATED_RESPONSE',
         baseDiag({
@@ -919,7 +1151,16 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
       config,
       responseFormatMode = 'json_schema',
       streamMode = true,
+      outputLayout = 'rows',
+      maxTokensOverride,
     } = params;
+
+    const resolvedMaxTokens = (() => {
+      const raw = maxTokensOverride ?? config.maxTokens ?? DEFAULT_VISION_OCR_MAX_TOKENS;
+      return Number.isFinite(raw) && raw > 0
+        ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(MIN_VISION_OCR_MAX_TOKENS, Math.floor(raw)))
+        : DEFAULT_VISION_OCR_MAX_TOKENS;
+    })();
 
     validateVisionOcrConfig(config);
 
@@ -979,54 +1220,97 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
     const responseFormatPayload: Record<string, unknown> =
       responseFormatMode === 'json_object'
         ? { type: 'json_object' }
-        : {
-            type: 'json_schema',
-            json_schema: {
-              name: 'dfarm_rate_chart_matrix',
-              strict: true,
-              schema: {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                  milkCategory: { type: ['string', 'null'], enum: ['COW', 'BUFFALO', null] },
-                  axesMode: {
-                    type: ['string', 'null'],
-                    enum: ['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE', null],
-                  },
-                  warnings: { type: 'array', items: { type: 'string' } },
-                  rows: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      properties: {
-                        fat: { type: ['number', 'null'] },
-                        snf: { type: ['number', 'null'] },
-                        degree: { type: ['number', 'null'] },
-                        ratePerLiter: { type: ['number', 'null'] },
-                        confidence: { type: ['number', 'null'] },
-                        rawText: { type: ['string', 'null'] },
+        : outputLayout === 'compact_matrix'
+          ? {
+              type: 'json_schema',
+              json_schema: {
+                name: 'dfarm_rate_chart_compact_matrix',
+                strict: true,
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    milkCategory: { type: ['string', 'null'], enum: ['COW', 'BUFFALO', null] },
+                    axesMode: {
+                      type: ['string', 'null'],
+                      enum: ['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE', null],
+                    },
+                    warnings: { type: 'array', items: { type: 'string' } },
+                    snfValues: { type: 'array', items: { type: ['number', 'null'] } },
+                    fatRows: {
+                      type: 'array',
+                      items: {
+                        type: 'array',
+                        items: { type: ['number', 'null'] },
                       },
-                      required: ['fat', 'snf', 'degree', 'ratePerLiter', 'confidence', 'rawText'],
+                    },
+                    cellNotes: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          fat: { type: ['number', 'null'] },
+                          snf: { type: ['number', 'null'] },
+                          confidence: { type: ['number', 'null'] },
+                          rawText: { type: ['string', 'null'] },
+                        },
+                        required: ['fat', 'snf', 'confidence', 'rawText'],
+                      },
                     },
                   },
+                  required: ['milkCategory', 'axesMode', 'warnings', 'snfValues', 'fatRows', 'cellNotes'],
                 },
-                required: ['milkCategory', 'axesMode', 'warnings', 'rows'],
               },
-            },
-          };
+            }
+          : {
+              type: 'json_schema',
+              json_schema: {
+                name: 'dfarm_rate_chart_matrix',
+                strict: true,
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    milkCategory: { type: ['string', 'null'], enum: ['COW', 'BUFFALO', null] },
+                    axesMode: {
+                      type: ['string', 'null'],
+                      enum: ['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE', null],
+                    },
+                    warnings: { type: 'array', items: { type: 'string' } },
+                    rows: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          fat: { type: ['number', 'null'] },
+                          snf: { type: ['number', 'null'] },
+                          degree: { type: ['number', 'null'] },
+                          ratePerLiter: { type: ['number', 'null'] },
+                          confidence: { type: ['number', 'null'] },
+                          rawText: { type: ['string', 'null'] },
+                        },
+                        required: ['fat', 'snf', 'degree', 'ratePerLiter', 'confidence', 'rawText'],
+                      },
+                    },
+                  },
+                  required: ['milkCategory', 'axesMode', 'warnings', 'rows'],
+                },
+              },
+            };
 
     const requestBody: Record<string, unknown> = {
       model: config.modelId,
       stream: streamMode,
       temperature: 0,
-      max_tokens: 8192,
+      max_tokens: resolvedMaxTokens,
       response_format: responseFormatPayload,
       messages: [
         {
           role: 'system',
           content:
-            'You are a deterministic dairy rate chart digitization extractor. Return ONLY exactly one top-level JSON object matching the schema. Never return a top-level JSON array and never wrap the response in Markdown. Never invent, interpolate, or smooth missing values—use null for unreadable values with low confidence and record a warning.',
+            'You are a deterministic dairy rate chart digitization extractor. Return ONLY exactly one compact minified top-level JSON object matching the schema (no indentation, no newlines, no Markdown). Never return a top-level JSON array. Never invent, interpolate, or smooth missing values—use null for unreadable values with low confidence and record a warning.',
         },
         {
           role: 'user',
@@ -1093,6 +1377,8 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
           provider: config.provider,
           streamed: true,
           responseFormatUsed: responseFormatMode,
+          outputLayoutUsed: outputLayout,
+          maxTokensUsed: resolvedMaxTokens,
         };
       }
 
@@ -1123,6 +1409,8 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
             contentLength: 0,
             streamed: false,
             responseFormatUsed: responseFormatMode,
+            outputLayoutUsed: outputLayout,
+            maxTokensUsed: resolvedMaxTokens,
           }
         );
       }
@@ -1134,6 +1422,8 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
         provider: config.provider,
         streamed: false,
         responseFormatUsed: responseFormatMode,
+        outputLayoutUsed: outputLayout,
+        maxTokensUsed: resolvedMaxTokens,
       };
     } catch (err: any) {
       if (err instanceof AppError) throw err;
@@ -1407,49 +1697,107 @@ export class VisionOcrService {
       ].join('\n');
     }
 
-    const canonicalExample = JSON.stringify({
-      milkCategory,
-      axesMode,
-      warnings: [],
-      rows: [
-        {
-          fat: 3.5,
-          snf: axesMode === 'FAT_ONLY' ? null : 8.5,
-          degree: axesMode === 'FAT_SNF_DEGREE' ? 28 : null,
-          ratePerLiter: 41.5,
-          confidence: 0.95,
-          rawText: null,
-        },
-      ],
-    });
+    // Use compact 2D matrix output on Attempt 1 for FAT_SNF charts (~10x fewer output tokens,
+    // eliminating finish_reason=length truncation on dense printed milk rate cards).
+    // FAT_ONLY keeps legacy `rows` layout on Attempt 1 for compatibility; FAT_SNF_DEGREE always uses `rows`.
+    const primaryOutputLayout: 'rows' | 'compact_matrix' =
+      axesMode === 'FAT_SNF' ? 'compact_matrix' : 'rows';
+    const retryOutputLayout: 'rows' | 'compact_matrix' =
+      axesMode === 'FAT_SNF_DEGREE' ? 'rows' : 'compact_matrix';
 
-    const prompt = [
-      `Extract the dairy milk procurement rate table from this ${isPdf ? (imageDataUrls ? 'multi-page PDF (rendered as ordered page images)' : 'PDF') : 'image'} (${mimeType}).`,
-      pageCountNote,
-      `Target Dairy Configuration: milkCategory=${milkCategory}, axesMode=${axesMode}.`,
-      `Preserve the requested milkCategory ("${milkCategory}") and pricing axesMode ("${axesMode}") in the output.`,
-      axesMode === 'FAT_ONLY'
-        ? 'Map each row to (fat, ratePerLiter) with snf=null and degree=null.'
-        : axesMode === 'FAT_SNF_DEGREE'
-          ? 'Map each cell to (fat, snf, degree, ratePerLiter) where degree is CLR lactometer degree.'
-          : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.',
-      'Table axis orientation rules (CRITICAL — DO NOT TRANSPOSE):',
-      '- Inspect printed row labels and column headers literally (including English and regional headers such as "FAT"/"फॅट" vs "SNF"/"एस.एन.एफ." vs "CLR"/"Degree").',
-      '- When vertical row headers contain FAT values (for example 6.0 to 10.0) and horizontal column headers across the top contain SNF values (for example 8.5 to 9.5), map EVERY intersection as fat=rowHeader and snf=columnHeader. Never transpose FAT and SNF.',
-      '- If printed headers instead place FAT along columns and SNF along rows, follow the printed axis headers literally so each row gets the printed FAT coordinate in fat and the printed SNF coordinate in snf.',
-      '- Never swap or guess unclear headers; if axis orientation is unlabeled or ambiguous, add "AXIS_ORIENTATION_AMBIGUOUS" to warnings and lower cell confidence (< 0.7).',
-      'Output format rules:',
-      '- Return exactly one JSON object.',
-      '- Never return a top-level JSON array.',
-      '- Never wrap the response in Markdown code fences.',
-      '- Include the exact root fields: milkCategory, axesMode, warnings, rows.',
-      '- Every item in rows must contain the exact fields: fat, snf, degree, ratePerLiter, confidence, rawText.',
-      '- Never invent or interpolate missing values; use null for unreadable or missing values and include confidence between 0 and 1.',
-      '- For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
-      `Canonical JSON example: ${canonicalExample}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const buildPromptForLayout = (layout: 'rows' | 'compact_matrix'): string => {
+      const isCompactFatSnf = layout === 'compact_matrix' && axesMode === 'FAT_SNF';
+      const isCompactFatOnly = layout === 'compact_matrix' && axesMode === 'FAT_ONLY';
+
+      const canonicalExample = isCompactFatSnf
+        ? JSON.stringify({
+            milkCategory,
+            axesMode,
+            warnings: [],
+            snfValues: [8.4, 8.5, 8.6],
+            fatRows: [
+              [3.5, 40.5, 41.5, 42.5],
+              [3.6, 41.0, 42.0, 43.0],
+            ],
+            cellNotes: [],
+          })
+        : isCompactFatOnly
+          ? JSON.stringify({
+              milkCategory,
+              axesMode,
+              warnings: [],
+              snfValues: [],
+              fatRows: [
+                [3.5, 41.5],
+                [3.6, 42.0],
+              ],
+              cellNotes: [],
+            })
+          : JSON.stringify({
+              milkCategory,
+              axesMode,
+              warnings: [],
+              rows: [
+                {
+                  fat: 3.5,
+                  snf: axesMode === 'FAT_ONLY' ? null : 8.5,
+                  degree: axesMode === 'FAT_SNF_DEGREE' ? 28 : null,
+                  ratePerLiter: 41.5,
+                  confidence: 0.95,
+                  rawText: null,
+                },
+              ],
+            });
+
+      const mappingRule = isCompactFatSnf
+        ? 'Output a compact 2D matrix: snfValues is the ordered array of horizontal SNF column headers; each element of fatRows is [fatValue, rateForCol0, rateForCol1, ...] matching snfValues length + 1 verbatim. Use null for missing/unreadable rates.'
+        : isCompactFatOnly
+          ? 'Output a compact matrix: snfValues must be []; each element of fatRows is [fatValue, ratePerLiter]. Use null for missing/unreadable rates.'
+          : axesMode === 'FAT_ONLY'
+            ? 'Map each row to (fat, ratePerLiter) with snf=null and degree=null.'
+            : axesMode === 'FAT_SNF_DEGREE'
+              ? 'Map each cell to (fat, snf, degree, ratePerLiter) where degree is CLR lactometer degree. If the printed table only shows 2 axes (FAT and SNF) with no Degree/CLR column, set degree=null and add "DEGREE_COLUMN_NOT_PRINTED" to warnings instead of inventing Degree values.'
+              : 'Map each cell to (fat, snf, ratePerLiter) with degree=null.';
+
+      const formatRules = isCompactFatSnf
+        ? [
+            '- Include the exact root fields: milkCategory, axesMode, warnings, snfValues, fatRows, cellNotes.',
+            '- Every fatRows entry must start with the printed FAT coordinate followed by exactly one rate per entry in snfValues (same order, no skipped columns, no invented numbers).',
+            '- Keep cellNotes empty [] for clearly legible cells; add {fat, snf, confidence, rawText} only for ambiguous, smudged, or unreadable cells (confidence 0..1).',
+          ]
+        : isCompactFatOnly
+          ? [
+              '- Include the exact root fields: milkCategory, axesMode, warnings, snfValues, fatRows, cellNotes.',
+              '- Each fatRows entry must be [fat, ratePerLiter] (exactly 2 elements). Keep cellNotes empty [] unless a cell is ambiguous/unreadable.',
+            ]
+          : [
+              '- Include the exact root fields: milkCategory, axesMode, warnings, rows.',
+              '- Every item in rows must contain the exact fields: fat, snf, degree, ratePerLiter, confidence, rawText.',
+              '- For clearly readable numeric cells, set rawText to null to keep output compact; populate rawText only for ambiguous, smudged, or unreadable cells.',
+            ];
+
+      return [
+        `Extract the dairy milk procurement rate table from this ${isPdf ? (imageDataUrls ? 'multi-page PDF (rendered as ordered page images)' : 'PDF') : 'image'} (${mimeType}).`,
+        pageCountNote,
+        `Target Dairy Configuration: milkCategory=${milkCategory}, axesMode=${axesMode}.`,
+        `Preserve the requested milkCategory ("${milkCategory}") and pricing axesMode ("${axesMode}") in the output.`,
+        mappingRule,
+        'Table axis orientation rules (CRITICAL — DO NOT TRANSPOSE):',
+        '- Inspect printed row labels and column headers literally (including English and regional headers such as "FAT"/"फॅट" vs "SNF"/"एस.एन.एफ." vs "CLR"/"Degree").',
+        '- When vertical row headers contain FAT values (for example 6.0 to 10.0) and horizontal column headers across the top contain SNF values (for example 8.5 to 9.5), map EVERY intersection as fat=rowHeader and snf=columnHeader. Never transpose FAT and SNF.',
+        '- If printed headers instead place FAT along columns and SNF along rows, follow the printed axis headers literally so each row gets the printed FAT coordinate in fat and the printed SNF coordinate in snf.',
+        '- Never swap or guess unclear headers; if axis orientation is unlabeled or ambiguous, add "AXIS_ORIENTATION_AMBIGUOUS" to warnings and lower cell confidence (< 0.7).',
+        'Output format rules:',
+        '- Return exactly one JSON object (compact, minified, no indentation, no newlines).',
+        '- Never return a top-level JSON array.',
+        '- Never wrap the response in Markdown code fences.',
+        ...formatRules,
+        '- Never invent or interpolate missing values; use null for unreadable or missing values.',
+        `Canonical JSON example: ${canonicalExample}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    };
 
     const client =
       this.customClient || new OpenAICompatibleVisionClient(config.provider, this.customFetch || fetch);
@@ -1458,13 +1806,24 @@ export class VisionOcrService {
       err instanceof AppError &&
       (err.code === 'VISION_OCR_INVALID_JSON' ||
         err.code === 'VISION_OCR_TRUNCATED_RESPONSE' ||
-        err.code === 'VISION_OCR_EMPTY_RESPONSE');
+        err.code === 'VISION_OCR_EMPTY_RESPONSE' ||
+        (err.code === 'VISION_OCR_PROVIDER_ERROR' &&
+          (err.details as Record<string, unknown> | undefined)?.upstreamStatus === 400 &&
+          primaryOutputLayout === 'compact_matrix'));
+
+    const baseMaxTokens = config.maxTokens ?? DEFAULT_VISION_OCR_MAX_TOKENS;
+    const canEscalateMaxTokens = !isOpenAiBaseUrl(config.apiBaseUrl);
+    const retryMaxTokens = canEscalateMaxTokens
+      ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(baseMaxTokens * 2, 32768))
+      : baseMaxTokens;
 
     const runAttempt = async (options: {
       attemptNumber: 1 | 2;
       promptText: string;
       responseFormatMode: 'json_schema' | 'json_object';
       streamMode: boolean;
+      outputLayout: 'rows' | 'compact_matrix';
+      maxTokensOverride: number;
     }) => {
       const providerResp = await client.extractStructuredTable({
         documentDataUrl,
@@ -1475,6 +1834,8 @@ export class VisionOcrService {
         config,
         responseFormatMode: options.responseFormatMode,
         streamMode: options.streamMode,
+        outputLayout: options.outputLayout,
+        maxTokensOverride: options.maxTokensOverride,
       });
 
       const resolvedModel = providerResp.modelId || config.modelId;
@@ -1485,6 +1846,8 @@ export class VisionOcrService {
         retryUsed: options.attemptNumber > 1,
         streamed: providerResp.streamed,
         responseFormatUsed: providerResp.responseFormatUsed,
+        outputLayoutUsed: providerResp.outputLayoutUsed ?? options.outputLayout,
+        maxTokensUsed: providerResp.maxTokensUsed ?? options.maxTokensOverride,
       });
 
       return {
@@ -1501,9 +1864,11 @@ export class VisionOcrService {
     try {
       attemptOutcome = await runAttempt({
         attemptNumber: 1,
-        promptText: prompt,
+        promptText: buildPromptForLayout(primaryOutputLayout),
         responseFormatMode: 'json_schema',
         streamMode: true,
+        outputLayout: primaryOutputLayout,
+        maxTokensOverride: baseMaxTokens,
       });
     } catch (firstErr) {
       if (!isRecoverableJsonRetryError(firstErr)) {
@@ -1512,9 +1877,10 @@ export class VisionOcrService {
 
       retryUsed = true;
       recoveredFromCode = firstErr instanceof AppError ? firstErr.code : 'VISION_OCR_INVALID_JSON';
+      const escalateTokens = recoveredFromCode === 'VISION_OCR_TRUNCATED_RESPONSE' ? retryMaxTokens : baseMaxTokens;
       const retryPrompt = [
-        prompt,
-        `RECOVERY NOTICE: Previous attempt returned ${recoveredFromCode}. Output strictly ONE complete, valid minified JSON object matching the schema with NO Markdown fences, NO commentary, and rawText=null for legible cells.`,
+        buildPromptForLayout(retryOutputLayout),
+        `RECOVERY NOTICE: Previous attempt returned ${recoveredFromCode}. Output strictly ONE complete, valid, single-line MINIFIED JSON object with NO whitespace, NO newlines, NO Markdown fences, NO commentary, and NO repeated keys per cell. Use compact arrays (snfValues + fatRows) if FAT_SNF/FAT_ONLY so the entire table fits cleanly.`,
       ].join('\n');
 
       try {
@@ -1523,6 +1889,8 @@ export class VisionOcrService {
           promptText: retryPrompt,
           responseFormatMode: 'json_object',
           streamMode: false,
+          outputLayout: retryOutputLayout,
+          maxTokensOverride: escalateTokens,
         });
       } catch (retryErr) {
         if (retryErr instanceof AppError) {
@@ -1538,14 +1906,9 @@ export class VisionOcrService {
 
     const { resolvedModelId, providerResp, parsedResult } = attemptOutcome;
     const { candidate, diagnostics } = normalizeVisionOcrPayload(parsedResult.parsedRaw, resolvedModelId);
-    const validated = RawOcrPayloadSchema.safeParse(candidate);
-    if (!validated.success) {
-      const safeIssues = validated.error.issues.map((i) => ({
-        path: i.path.join('.'),
-        code: i.code,
-        message: sanitizeSafeDiagnosticField(i.message, 160) || 'Invalid field',
-      }));
-      const issueSummary = safeIssues
+    const expanded = expandVisionOcrCandidate(candidate, axesMode);
+    if (!expanded.success) {
+      const issueSummary = expanded.issues
         .map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
         .join('; ');
       throw new AppError(
@@ -1560,12 +1923,12 @@ export class VisionOcrService {
           parseStage: 'zod_schema_validation',
           normalizationUsed: parsedResult.normalizationUsed,
           retryUsed,
-          issues: safeIssues,
+          issues: expanded.issues,
         }
       );
     }
 
-    const payload = validated.data;
+    const payload = expanded.data;
     const warnings = [...(payload.warnings || [])];
     if (retryUsed && recoveredFromCode) {
       warnings.push(

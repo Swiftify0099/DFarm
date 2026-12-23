@@ -132,7 +132,48 @@ export function calculateAuthoritativeMilkPrice(params) {
                 : axesMode === 'FAT_SNF_DEGREE'
                     ? `Fat=${roundedFat}%, SNF=${roundedSnf}%, Degree=${roundedDeg}`
                     : `Fat=${roundedFat}%, SNF=${roundedSnf}%`;
-            return makeFailure('RATE_CELL_NOT_FOUND', `No approved rate cell found for ${milkCategory} at ${axisDesc} in rate chart v${chart.versionNumber}.`);
+            let hint = '';
+            if (axesMode === 'FAT_SNF_DEGREE') {
+                const degCells = cells.filter((c) => c.degree !== null && c.degree !== undefined && Number.isFinite(c.degree));
+                if (degCells.length === 0) {
+                    hint = ` Chart v${chart.versionNumber} cells have no Degree (CLR) axis values while active mode is FAT_SNF_DEGREE. Publish a FAT_SNF_DEGREE chart or disable Degree for rate matching in Measurement Settings.`;
+                }
+                else {
+                    const sameFatDegSnfs = Array.from(new Set(degCells
+                        .filter((c) => Math.abs(roundAxis1(c.fat) - roundedFat) < 0.05 &&
+                        c.snf !== null &&
+                        c.snf !== undefined &&
+                        Math.abs(roundAxis1(c.degree) - roundedDeg) < 0.05)
+                        .map((c) => roundAxis1(c.snf)))).sort((a, b) => Math.abs(a - roundedSnf) - Math.abs(b - roundedSnf));
+                    if (sameFatDegSnfs.length > 0) {
+                        const nearest = sameFatDegSnfs.slice(0, 2).sort((a, b) => a - b).map((v) => `${v}%`).join(', ');
+                        hint = ` Nearest configured SNF values at Fat=${roundedFat}%, Degree=${roundedDeg}: ${nearest}. Add this cell or publish a Formula rate chart (Formula + Auto Matrix) for continuous 0.1-step matching.`;
+                    }
+                    else {
+                        const availableDegrees = Array.from(new Set(degCells.map((c) => roundAxis1(c.degree))))
+                            .sort((a, b) => Math.abs(a - roundedDeg) - Math.abs(b - roundedDeg));
+                        if (availableDegrees.length > 0 && !availableDegrees.some((d) => Math.abs(d - roundedDeg) < 0.05)) {
+                            const nearestDeg = availableDegrees.slice(0, 2).sort((a, b) => a - b).join(', ');
+                            hint = ` Nearest configured Degree (CLR) values in v${chart.versionNumber}: ${nearestDeg}. Add this Degree slice or publish a Formula rate chart.`;
+                        }
+                        else {
+                            hint = ` GRID charts match exact discrete coordinates only. Add this cell or publish a Formula rate chart (Formula + Auto Matrix) for continuous matching.`;
+                        }
+                    }
+                }
+            }
+            else if (axesMode === 'FAT_SNF' && roundedSnf !== null) {
+                const sameFatSnfs = Array.from(new Set(cells
+                    .filter((c) => Math.abs(roundAxis1(c.fat) - roundedFat) < 0.05 &&
+                    c.snf !== null &&
+                    c.snf !== undefined)
+                    .map((c) => roundAxis1(c.snf)))).sort((a, b) => Math.abs(a - roundedSnf) - Math.abs(b - roundedSnf));
+                if (sameFatSnfs.length > 0) {
+                    const nearest = sameFatSnfs.slice(0, 2).sort((a, b) => a - b).map((v) => `${v}%`).join(', ');
+                    hint = ` Nearest configured SNF values at Fat=${roundedFat}%: ${nearest}. Add this cell or publish a Formula rate chart (Formula + Auto Matrix) for continuous 0.1-step matching.`;
+                }
+            }
+            return makeFailure('RATE_CELL_NOT_FOUND', `No approved rate cell found for ${milkCategory} at ${axisDesc} in rate chart v${chart.versionNumber}.${hint}`);
         }
         baseRatePerLiter = roundHalfUp(matched.ratePerLiter, 2);
     }

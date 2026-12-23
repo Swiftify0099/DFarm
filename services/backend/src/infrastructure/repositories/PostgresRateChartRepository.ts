@@ -185,13 +185,19 @@ export class PostgresRateChartRepository implements IRateChartRepository {
       );
     }
 
+    const validPricingTypes = new Set<RateChartProps['pricingType']>([
+      'GRID',
+      'TWO_AXIS_FORMULA',
+      'TOTAL_SOLIDS_FORMULA',
+      'FORMULA',
+    ]);
+    const formulaPricingType = formula.pricingType as RateChartProps['pricingType'] | undefined;
     const pricingType: RateChartProps['pricingType'] =
-      row.pricing_type === 'GRID' ||
-      row.pricing_type === 'TWO_AXIS_FORMULA' ||
-      row.pricing_type === 'TOTAL_SOLIDS_FORMULA' ||
-      row.pricing_type === 'FORMULA'
-        ? row.pricing_type
-        : 'FORMULA';
+      formulaPricingType && validPricingTypes.has(formulaPricingType)
+        ? formulaPricingType
+        : validPricingTypes.has(row.pricing_type)
+          ? row.pricing_type
+          : 'FORMULA';
 
     const axesMode =
       row.version_axes_mode ||

@@ -10,6 +10,8 @@ const {
   VisionOcrService,
   OpenAICompatibleVisionClient,
   parseVisionOcrJsonContent,
+  expandVisionOcrCandidate,
+  resolveVisionOcrConfig,
 } = await import('../dist/integrations/vision/VisionOcrProvider.js');
 const { OfflineSessionAuthorizationService } = await import(
   '../dist/infrastructure/security/OfflineSessionAuthorizationService.js'
@@ -708,6 +710,249 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
     ]);
     assert.equal(e1.session?.shift, 'EVENING');
     assert.equal(e1.session?.id, e2.session?.id);
+  });
+
+  it('5. Compact 2D matrix prevents finish_reason=length on dense COW charts, escalates max_tokens on retry, and flags row-length mismatches safely', async () => {
+    const sampleImg = Buffer.from('fake-dense-cow-chart-jpeg').toString('base64');
+
+    // Default maxTokens raised from 8192 to 16384 and env override is clamped safely
+    const prevMaxTok = process.env.VISION_OCR_MAX_TOKENS;
+    delete process.env.VISION_OCR_MAX_TOKENS;
+    assert.equal(resolveVisionOcrConfig({ provider: 'OPENAI_COMPATIBLE', apiBaseUrl: 'https://api.bazaarlink.ai/v1', apiKey: 'sk-bl-test', modelId: 'qwen/qwen3.7-flash' }).maxTokens, 16384);
+    process.env.VISION_OCR_MAX_TOKENS = '24000';
+    assert.equal(resolveVisionOcrConfig({ provider: 'OPENAI_COMPATIBLE', apiBaseUrl: 'https://api.bazaarlink.ai/v1', apiKey: 'sk-bl-test', modelId: 'qwen/qwen3.7-flash' }).maxTokens, 24000);
+    process.env.VISION_OCR_MAX_TOKENS = '999999';
+    assert.equal(resolveVisionOcrConfig({ provider: 'OPENAI_COMPATIBLE', apiBaseUrl: 'https://api.bazaarlink.ai/v1', apiKey: 'sk-bl-test', modelId: 'qwen/qwen3.7-flash' }).maxTokens, 65536);
+    if (prevMaxTok === undefined) delete process.env.VISION_OCR_MAX_TOKENS;
+    else process.env.VISION_OCR_MAX_TOKENS = prevMaxTok;
+
+    // Build a dense COW chart (20 FAT x 15 SNF = 300 cells) in compact 2D matrix format
+    const snfValues = Array.from({ length: 15 }, (_, i) => Number((7.5 + i * 0.1).toFixed(1)));
+    const fatRows = Array.from({ length: 20 }, (_, r) => {
+      const fat = Number((3.0 + r * 0.1).toFixed(1));
+      return [fat, ...snfValues.map((snf) => Number((28 + fat * 2.5 + snf * 1.1).toFixed(2)))];
+    });
+    const compactMatrixPayload = {
+      milkCategory: 'COW',
+      axesMode: 'FAT_SNF',
+      warnings: [],
+      snfValues,
+      fatRows,
+      cellNotes: [{ fat: 3.5, snf: 8.5, confidence: 0.62, rawText: '4?.8?' }],
+    };
+
+    const capturedDense = [];
+    const denseService = new VisionOcrService({
+      fetchImpl: async (url, init) => {
+        capturedDense.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(compactMatrixPayload) } }],
+          }),
+        };
+      },
+    });
+    const blCfg = {
+      provider: 'OPENAI_COMPATIBLE',
+      apiBaseUrl: 'https://api.bazaarlink.ai/v1',
+      apiKey: 'sk-bl-compact-test-key',
+      modelId: 'qwen/qwen3.7-flash',
+      timeoutMs: 10000,
+      maxFileBytes: 10 * 1024 * 1024,
+    };
+
+    const denseRes = await denseService.extractRateMatrix(
+      {
+        fileBase64: sampleImg,
+        mimeType: 'image/jpeg',
+        fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+        milkCategoryHint: 'COW',
+        targetAxesMode: 'FAT_SNF',
+      },
+      blCfg
+    );
+    assert.equal(capturedDense.length, 1);
+    assert.equal(capturedDense[0].headers['X-Free-Fallback'], 'false');
+    assert.equal(capturedDense[0].body.max_tokens, 16384);
+    assert.equal(capturedDense[0].body.response_format.type, 'json_schema');
+    assert.equal(capturedDense[0].body.response_format.json_schema.name, 'dfarm_rate_chart_compact_matrix');
+    assert.equal(capturedDense[0].body.response_format.json_schema.strict, true);
+    assert.equal(denseRes.cells.length, 300);
+    assert.equal(denseRes.summary.validCount, 299);
+    assert.equal(denseRes.summary.uncertainCount, 1);
+    const notedCell = denseRes.cells.find((c) => c.fatPercentage === 3.5 && c.snfPercentage === 8.5);
+    assert.equal(notedCell?.status, 'UNCERTAIN');
+    assert.equal(notedCell?.rawText, '4?.8?');
+    assert.equal(notedCell?.ratePerUnit, Number((28 + 3.5 * 2.5 + 8.5 * 1.1).toFixed(2)));
+    assert.ok(JSON.stringify(compactMatrixPayload).length < 2600);
+
+    // Row-length mismatch must emit warning and flag cells UNCERTAIN (never silently shift or drop)
+    const mismatchExpanded = expandVisionOcrCandidate(
+      {
+        milkCategory: 'COW',
+        axesMode: 'FAT_SNF',
+        warnings: [],
+        snfValues: [8.0, 8.5, 9.0],
+        fatRows: [
+          [3.5, 36.0, 38.0], // Missing 1 column
+        ],
+        cellNotes: [],
+      },
+      'FAT_SNF'
+    );
+    assert.equal(mismatchExpanded.success, true);
+    assert.equal(mismatchExpanded.data.rows.length, 3);
+    assert.ok(mismatchExpanded.data.warnings.some((w) => /MATRIX_ROW_LENGTH_MISMATCH/.test(w)));
+    assert.equal(mismatchExpanded.data.rows[2].ratePerLiter, null);
+    assert.equal(mismatchExpanded.data.rows[0].confidence, 0.4);
+
+    // Attempt 1 truncated (finish_reason=length, max_tokens=16384) -> Attempt 2 escalates max_tokens to 32768 & recovers
+    const retryCalls = [];
+    const retryTruncService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        retryCalls.push({ headers: init.headers, body });
+        if (retryCalls.length === 1) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              model: 'qwen/qwen3.7-flash',
+              choices: [{ finish_reason: 'length', message: { content: '{"milkCategory":"COW","snfValues":[8.0,8.5],"fatRows":[[3.5,36.0' } }],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(compactMatrixPayload) } }],
+          }),
+        };
+      },
+    });
+    const retryRes = await retryTruncService.extractRateMatrix(
+      { fileBase64: sampleImg, mimeType: 'image/jpeg', fileName: 'dense.jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      blCfg
+    );
+    assert.equal(retryCalls.length, 2);
+    assert.equal(retryCalls[0].body.max_tokens, 16384);
+    assert.equal(retryCalls[1].body.max_tokens, 32768);
+    assert.equal(retryCalls[1].body.stream, false);
+    assert.equal(retryCalls[1].body.response_format.type, 'json_object');
+    assert.equal(retryCalls[1].headers['X-Free-Fallback'], 'false');
+    assert.equal(retryRes.cells.length, 300);
+    assert.ok(retryRes.warnings.some((w) => /VISION_OCR_TRUNCATED_RESPONSE/.test(w)));
+
+    // Both attempts truncated -> VISION_OCR_TRUNCATED_RESPONSE carries retryUsed, maxTokensUsed, and actionable hint
+    const alwaysTruncCalls = [];
+    const alwaysTruncService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        alwaysTruncCalls.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ finish_reason: 'length', message: { content: '{"milkCategory":"COW","snfValues":[8.0],"fatRows":[[3.0,' } }],
+          }),
+        };
+      },
+    });
+    await assert.rejects(
+      () => alwaysTruncService.extractRateMatrix(
+        { fileBase64: sampleImg, mimeType: 'image/jpeg', fileName: 'huge.jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+        blCfg
+      ),
+      (err) => {
+        assert.equal(err.code, 'VISION_OCR_TRUNCATED_RESPONSE');
+        assert.equal(err.details?.retryUsed, true);
+        assert.equal(err.details?.firstAttemptErrorCode, 'VISION_OCR_TRUNCATED_RESPONSE');
+        assert.equal(err.details?.maxTokensUsed, 32768);
+        assert.equal(err.details?.finishReason, 'length');
+        assert.match(err.message, /Crop or split/i);
+        return true;
+      }
+    );
+    assert.equal(alwaysTruncCalls.length, 2);
+
+    // Direct OpenAI endpoint stays capped at 16384 on retry (never triggers 400 max_tokens on gpt-4o)
+    const openAiRetryCalls = [];
+    const openAiService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        openAiRetryCalls.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'gpt-4.1-mini',
+            choices: [{ finish_reason: 'length', message: { content: '{"milkCategory":"COW","snfValues":[8.0],"fatRows":[[3.0,' } }],
+          }),
+        };
+      },
+    });
+    await assert.rejects(
+      () => openAiService.extractRateMatrix(
+        { fileBase64: sampleImg, mimeType: 'image/jpeg', fileName: 'huge.jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+        {
+          provider: 'OPENAI',
+          apiBaseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-proj-test-openai-cap',
+          modelId: 'gpt-4.1-mini',
+          timeoutMs: 10000,
+          maxFileBytes: 10 * 1024 * 1024,
+        }
+      ),
+      (err) => err.code === 'VISION_OCR_TRUNCATED_RESPONSE' && err.details?.maxTokensUsed === 16384
+    );
+    assert.equal(openAiRetryCalls.length, 2);
+    assert.equal(openAiRetryCalls[0].max_tokens, 16384);
+    assert.equal(openAiRetryCalls[1].max_tokens, 16384);
+
+    // HTTP 400 rejecting nested compact_matrix json_schema falls back once to json_object (X-Free-Fallback: false preserved)
+    const schemaFallbackCalls = [];
+    const schemaFallbackService = new VisionOcrService({
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        schemaFallbackCalls.push({ headers: init.headers, body });
+        if (schemaFallbackCalls.length === 1) {
+          return {
+            ok: false,
+            status: 400,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            text: async () => JSON.stringify({ error: { message: 'Unsupported nested array in response_format json_schema' } }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'qwen/qwen3.7-flash',
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(compactMatrixPayload) } }],
+          }),
+        };
+      },
+    });
+    const schemaFallbackRes = await schemaFallbackService.extractRateMatrix(
+      { fileBase64: sampleImg, mimeType: 'image/jpeg', fileName: 'nested-schema.jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      blCfg
+    );
+    assert.equal(schemaFallbackCalls.length, 2);
+    assert.equal(schemaFallbackCalls[0].body.response_format.type, 'json_schema');
+    assert.equal(schemaFallbackCalls[1].body.response_format.type, 'json_object');
+    assert.equal(schemaFallbackCalls[1].body.stream, false);
+    assert.equal(schemaFallbackCalls[1].headers['X-Free-Fallback'], 'false');
+    assert.equal(schemaFallbackRes.cells.length, 300);
   });
 });
 

@@ -143,6 +143,7 @@ const envSchema = z.object({
     VISION_OCR_API_KEY: z.preprocess(emptyStringToUndefined, z.string().optional()),
     VISION_OCR_MODEL_ID: z.preprocess(emptyStringToUndefined, z.string().optional()),
     VISION_OCR_TIMEOUT_MS: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
+    VISION_OCR_MAX_TOKENS: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
     VISION_OCR_MAX_FILE_BYTES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
     VISION_OCR_PDF_MAX_PAGES: z.preprocess(emptyStringToUndefined, z.coerce.number().int().positive().optional()),
     VISION_OCR_PDF_SCALE: z.preprocess(emptyStringToUndefined, z.coerce.number().positive().optional()),

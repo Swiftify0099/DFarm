@@ -2170,13 +2170,19 @@ router.post(
 
         const resolvedAxesMode: PricingAxesMode =
           (vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || 'FAT_SNF') as PricingAxesMode;
+        const validPreviewPricingTypes = new Set(['GRID', 'TWO_AXIS_FORMULA', 'TOTAL_SOLIDS_FORMULA', 'FORMULA']);
+        const previewPricingType = validPreviewPricingTypes.has(formula.pricingType)
+          ? formula.pricingType
+          : validPreviewPricingTypes.has(vRow.pricing_type)
+            ? vRow.pricing_type
+            : 'GRID';
         const previewChart = new RateChart({
           id: vRow.chart_id,
           organizationId: vRow.organization_id,
           centerId: vRow.center_id || null,
           name: vRow.name,
           milkCategory: vRow.milk_category,
-          pricingType: vRow.pricing_type || 'GRID',
+          pricingType: previewPricingType,
           axesMode: resolvedAxesMode,
           version: Number(vRow.version_number || 1),
           versionId: vRow.version_id,

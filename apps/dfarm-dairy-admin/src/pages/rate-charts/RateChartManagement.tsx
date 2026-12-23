@@ -971,6 +971,33 @@ export const RateChartManagement: React.FC = () => {
     setMode('AUTO_BUILDER')
   }
 
+  const openQuickFixConvertToFormula = (chart: MilkRateChart) => {
+    setEditingDraftId(null)
+    applyAutoPreset(chart.milkCategory)
+    setAutoTargetCenterId(chart.centerId || '')
+    setAutoAxesMode((chart.axesMode || 'FAT_SNF_DEGREE') as RateAxesMode)
+    setAutoOutputType('FORMULA')
+    if (chart.baseRatePerLiter != null && Number(chart.baseRatePerLiter) > 0) setAutoBaseRate(String(chart.baseRatePerLiter))
+    if (chart.minFat != null) setAutoMinFat(String(chart.minFat))
+    if (chart.maxFat != null) setAutoMaxFat(String(chart.maxFat))
+    if (chart.minSnf != null) setAutoMinSnf(String(chart.minSnf))
+    if (chart.maxSnf != null) setAutoMaxSnf(String(chart.maxSnf))
+    if (chart.minDegree != null) setAutoMinDegree(String(chart.minDegree))
+    if (chart.maxDegree != null) setAutoMaxDegree(String(chart.maxDegree))
+    if (chart.baseDegree != null) setAutoBaseDegree(String(chart.baseDegree))
+    if (chart.fatFactor != null && Number(chart.fatFactor) > 0) setAutoFatFactor(String(chart.fatFactor))
+    if (chart.snfFactor != null && Number(chart.snfFactor) >= 0) setAutoSnfFactor(String(chart.snfFactor))
+    if (chart.degreeFactor != null && Number(chart.degreeFactor) > 0) setAutoDegreeFactor(String(chart.degreeFactor))
+    const scopeTag = chart.centerId
+      ? centers.find((c) => c.id === chart.centerId)?.name || 'Center'
+      : 'Dairy'
+    setAutoTitle(`${scopeTag} ${chart.milkCategory === 'COW' ? 'Cow' : 'Buffalo'} Formula Chart`)
+    setAutoChangeNotes(
+      `Converted discrete GRID chart v${chart.version} to continuous Formula so decimal Fat/SNF/CLR readings (e.g. Degree 29.4) match cleanly.`
+    )
+    setMode('AUTO_BUILDER')
+  }
+
   const applyAutoPreset = (cat: 'COW' | 'BUFFALO') => {
     setAutoMilkCategory(cat)
     if (cat === 'BUFFALO') {
@@ -1631,6 +1658,47 @@ export const RateChartManagement: React.FC = () => {
         />
       )}
 
+      {/* Discrete 3-Axis GRID Remediation Banner (fixes decimal CLR readings like Degree=29.4) */}
+      {(() => {
+        const discreteDegreeGridCharts = charts.filter(
+          (c) =>
+            c.status === 'ACTIVE' &&
+            c.pricingType === 'GRID' &&
+            (c.axesMode || 'FAT_SNF') === 'FAT_SNF_DEGREE'
+        )
+        if (discreteDegreeGridCharts.length === 0) return null
+        return (
+          <ClayAlert
+            type="warning"
+            title="Decimal CLR (Degree) Readings Need a Formula Rate Chart"
+            message={
+              <div className="space-y-2 text-xs">
+                {discreteDegreeGridCharts.map((chart) => (
+                  <div
+                    key={`deg-grid-${chart.chartId || chart.id}`}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-white/80 border border-amber-200"
+                  >
+                    <span>
+                      Active <strong>{chart.milkCategory}</strong> chart <strong>"{chart.title}" (v{chart.version})</strong> uses discrete{' '}
+                      <strong>GRID</strong> cells for <strong>FAT_SNF_DEGREE</strong>. Analyzer CLR readings like <strong>29.4</strong> fall between fixed Degree steps (e.g. 28, 30) and trigger <code>RATE_CELL_NOT_FOUND</code>.
+                    </span>
+                    {canCreateRate && (
+                      <ClayButton
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openQuickFixConvertToFormula(chart)}
+                      >
+                        Fix: Convert v{chart.version} to Formula Chart
+                      </ClayButton>
+                    )}
+                  </div>
+                ))}
+              </div>
+            }
+          />
+        )
+      })()}
+
       {/* Active Rate Charts Banner */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <ClayCard className={`border-l-4 ${cowChartMismatched ? 'border-l-red-500 bg-gradient-to-br from-white to-red-50/40' : 'border-l-emerald-500 bg-gradient-to-br from-white to-[#ECFDF5]/30'}`}>
@@ -2099,12 +2167,20 @@ export const RateChartManagement: React.FC = () => {
                   <div className="space-y-1 text-xs min-w-0">
                     <div className="font-bold flex flex-wrap items-center gap-2">
                       <span>Vision OCR Recovery &amp; Fallback Options</span>
-                      {ocrError.code && (
-                        <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-rose-100 border border-rose-300">
-                          {ocrError.code}
+                      <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-rose-100 border border-rose-300">
+                        {ocrError.code || 'OCR_REQUEST_FAILED'}
+                      </span>
+                      {ocrError.details?.upstreamStatus && (
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-700">
+                          HTTP {ocrError.details.upstreamStatus}
                         </span>
                       )}
                     </div>
+                    {ocrError.message && (
+                      <p className="text-xs text-rose-900 font-medium break-words">
+                        {ocrError.message}
+                      </p>
+                    )}
                     <p className="text-[11px] text-rose-700">
                       Context preserved: <strong>{ocrMilkCategory} Milk</strong> •{' '}
                       {ocrTargetCenterId
@@ -2112,7 +2188,20 @@ export const RateChartManagement: React.FC = () => {
                         : 'Organization-Wide'}
                       {ocrFileName ? ` • File: ${ocrFileName}` : ''}
                       {ocrError.details?.finishReason ? ` • finish_reason=${ocrError.details.finishReason}` : ''}
+                      {ocrError.details?.maxTokensUsed ? ` • max_tokens=${ocrError.details.maxTokensUsed}` : ''}
+                      {ocrError.details?.retryUsed ? ' • Auto-retry attempted' : ''}
                     </p>
+                    {(ocrError.code === 'VISION_OCR_CREDENTIALS_MISSING' ||
+                      ocrError.code === 'VISION_OCR_NOT_CONFIGURED') && (
+                      <p className="text-[11px] text-rose-800">
+                        Configure backend secrets: <code>VISION_OCR_PROVIDER</code>, <code>VISION_OCR_BASE_URL</code>, <code>VISION_OCR_API_KEY</code>, and <code>VISION_OCR_MODEL_ID</code>, then restart the backend.
+                      </p>
+                    )}
+                    {ocrError.code === 'VISION_OCR_TRUNCATED_RESPONSE' && (
+                      <p className="text-[11px] text-rose-800">
+                        Dense rate charts can exceed one OCR output limit. Crop the image into smaller FAT/SNF sections, retry OCR, or use <strong>Enter Matrix Manually Instead</strong> / Automatic Builder.
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -2417,7 +2506,13 @@ export const RateChartManagement: React.FC = () => {
             <ClaySelect
               label="Rate Axes Mode"
               value={autoAxesMode}
-              onChange={(e) => setAutoAxesMode(e.target.value as RateAxesMode)}
+              onChange={(e) => {
+                const nextMode = e.target.value as RateAxesMode
+                setAutoAxesMode(nextMode)
+                if (nextMode === 'FAT_SNF_DEGREE') {
+                  setAutoOutputType('FORMULA')
+                }
+              }}
               options={[
                 { value: 'FAT_ONLY', label: 'Fat Only (1-Axis)' },
                 { value: 'FAT_SNF', label: 'Fat + SNF (2-Axis)' },
@@ -2470,6 +2565,22 @@ export const RateChartManagement: React.FC = () => {
               <ClayInput label="Effective Date" type="date" value={autoEffectiveDate} onChange={(e) => setAutoEffectiveDate(e.target.value)} />
             </div>
           </div>
+
+          {autoOutputType === 'GRID' &&
+            (Number(autoFatStep) > 0.1 ||
+              (autoAxesMode !== 'FAT_ONLY' && Number(autoSnfStep) > 0.1) ||
+              (autoAxesMode === 'FAT_SNF_DEGREE' && Number(autoDegreeStep) > 0.5)) && (
+              <ClayAlert
+                type="warning"
+                title="Exact-Cell Matching Only in GRID Mode"
+                message={`GRID mode matches only exact step coordinates (for example SNF step ${autoSnfStep} skips intermediate values like 7.9%). Switch to "Formula + Auto Matrix" so every 0.1% Fat / SNF and CLR reading calculates seamlessly.`}
+                action={
+                  <ClayButton variant="secondary" size="sm" onClick={() => setAutoOutputType('FORMULA')}>
+                    Use Formula + Auto Matrix
+                  </ClayButton>
+                }
+              />
+            )}
 
           {/* Anchor Base Rate & Factors */}
           <div className="p-4 bg-[#FCF8F5] rounded-2xl border border-[#F1E7E0] space-y-3">

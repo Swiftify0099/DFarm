@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
 import { type PdfPageRenderer } from './PdfPageRenderer.js';
@@ -8,6 +9,7 @@ export interface VisionOcrProviderConfig {
     apiKey: string;
     modelId: string;
     timeoutMs: number;
+    maxTokens?: number;
     maxFileBytes: number;
 }
 export interface VisionOcrExtractInput {
@@ -58,6 +60,8 @@ export interface VisionOcrDiagnosticDetails {
     ambiguityReason?: string;
     streamed?: boolean;
     responseFormatUsed?: string;
+    outputLayoutUsed?: string;
+    maxTokensUsed?: number;
     upstreamStatus?: number;
 }
 export interface VisionProviderTransportResponse {
@@ -67,6 +71,8 @@ export interface VisionProviderTransportResponse {
     provider?: VisionProviderType;
     streamed?: boolean;
     responseFormatUsed?: 'json_schema' | 'json_object' | 'text';
+    outputLayoutUsed?: 'rows' | 'compact_matrix';
+    maxTokensUsed?: number;
 }
 export interface VisionExtractTableParams {
     documentDataUrl: string;
@@ -77,11 +83,51 @@ export interface VisionExtractTableParams {
     config: VisionOcrProviderConfig;
     responseFormatMode?: 'json_schema' | 'json_object';
     streamMode?: boolean;
+    outputLayout?: 'rows' | 'compact_matrix';
+    maxTokensOverride?: number;
 }
 export interface VisionProviderClient {
     readonly name: VisionProviderType;
     extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
 }
+declare const RawOcrPayloadSchema: z.ZodObject<{
+    milkCategory: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+        COW: "COW";
+        BUFFALO: "BUFFALO";
+    }>>>;
+    axesMode: z.ZodOptional<z.ZodNullable<z.ZodEnum<{
+        FAT_ONLY: "FAT_ONLY";
+        FAT_SNF: "FAT_SNF";
+        FAT_SNF_DEGREE: "FAT_SNF_DEGREE";
+    }>>>;
+    warnings: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    rows: z.ZodArray<z.ZodObject<{
+        fat: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        snf: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        degree: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        ratePerLiter: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        confidence: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        rawText: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
+type ValidatedRawOcrPayload = z.infer<typeof RawOcrPayloadSchema>;
+/**
+ * Expands either the standard `rows` payload or the compact 2D matrix payload
+ * (`snfValues` + `fatRows` for FAT_SNF, or `fatRows: [[fat, rate], ...]` for FAT_ONLY)
+ * into the canonical validated `rows` structure without silently dropping or shifting cells.
+ */
+export declare function expandVisionOcrCandidate(candidate: Record<string, unknown>, targetAxesMode: PricingAxesMode): {
+    success: true;
+    data: ValidatedRawOcrPayload;
+    layoutUsed: 'rows' | 'compact_matrix';
+} | {
+    success: false;
+    issues: Array<{
+        path: string;
+        code: string;
+        message: string;
+    }>;
+};
 export interface VisionOcrSchemaDiagnostics {
     expectedRootType: 'object';
     actualRootType: string;
@@ -122,6 +168,8 @@ export declare function parseVisionOcrJsonContent(rawContent: string, meta: {
     retryUsed?: boolean;
     streamed?: boolean;
     responseFormatUsed?: string;
+    outputLayoutUsed?: string;
+    maxTokensUsed?: number;
 }): {
     parsedRaw: unknown;
     parseStage: string;
@@ -154,4 +202,5 @@ export declare class VisionOcrService {
     extractRateMatrix(input: VisionOcrExtractInput, configOverrides?: Partial<VisionOcrProviderConfig>): Promise<VisionOcrExtractionResult>;
 }
 export declare const visionOcrService: VisionOcrService;
+export {};
 //# sourceMappingURL=VisionOcrProvider.d.ts.map

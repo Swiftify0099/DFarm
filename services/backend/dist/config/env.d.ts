@@ -95,6 +95,7 @@ declare const envSchema: z.ZodObject<{
     VISION_OCR_API_KEY: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
     VISION_OCR_MODEL_ID: z.ZodPreprocess<z.ZodOptional<z.ZodString>, unknown>;
     VISION_OCR_TIMEOUT_MS: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
+    VISION_OCR_MAX_TOKENS: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
     VISION_OCR_MAX_FILE_BYTES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
     VISION_OCR_PDF_MAX_PAGES: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;
     VISION_OCR_PDF_SCALE: z.ZodPreprocess<z.ZodOptional<z.ZodCoercedNumber<unknown>>, unknown>;

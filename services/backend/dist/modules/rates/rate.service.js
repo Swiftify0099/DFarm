@@ -417,12 +417,12 @@ export class RateService {
     }
     static buildRateChartEntity(row, cells) {
         const formula = row.formula_definition || {};
-        const pricingType = row.pricing_type === 'GRID' ||
-            row.pricing_type === 'TWO_AXIS_FORMULA' ||
-            row.pricing_type === 'TOTAL_SOLIDS_FORMULA' ||
-            row.pricing_type === 'FORMULA'
-            ? row.pricing_type
-            : 'FORMULA';
+        const validPricingTypes = new Set(['GRID', 'TWO_AXIS_FORMULA', 'TOTAL_SOLIDS_FORMULA', 'FORMULA']);
+        const pricingType = validPricingTypes.has(formula.pricingType)
+            ? formula.pricingType
+            : validPricingTypes.has(row.pricing_type)
+                ? row.pricing_type
+                : 'FORMULA';
         const axesMode = row.axes_mode ||
             row.version_axes_mode ||
             row.chart_axes_mode ||
@@ -693,6 +693,15 @@ export class RateService {
             throw new AppError(`Version must be APPROVED before publishing (current status: ${ver.status}).`, 400, 'APPROVAL_REQUIRED_BEFORE_PUBLISH');
         }
         const rpcRes = await client.query(`SELECT public.publish_rate_chart_version($1, $2, $3) as result;`, [rateChartId, versionId, publishedBy]);
+        const desiredPricingType = ver.formula_definition?.pricingType ||
+            (ver.formula_definition?.fatFactor !== undefined && ver.formula_definition?.fatFactor !== null
+                ? 'TWO_AXIS_FORMULA'
+                : null);
+        if (desiredPricingType) {
+            await client
+                .query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [rateChartId, desiredPricingType])
+                .catch(() => { });
+        }
         const desiredAxesMode = (ver.axes_mode || ver.formula_definition?.axesMode || chart.axesMode || null);
         if (desiredAxesMode) {
             await client
@@ -965,9 +974,16 @@ export class RateService {
                     row.center_id.toLowerCase() !== normalizedCenterId.toLowerCase()) {
                     throw new AppError('Ambiguous chart metadata: mismatched center_id in CENTER_SPECIFIC scope', 500, 'AMBIGUOUS_SCOPE_METADATA');
                 }
+                const formula = row.formula_definition || {};
+                const validSyncPricingTypes = new Set(['GRID', 'TWO_AXIS_FORMULA', 'TOTAL_SOLIDS_FORMULA', 'FORMULA']);
+                const chartPricingType = validSyncPricingTypes.has(formula.pricingType)
+                    ? formula.pricingType
+                    : validSyncPricingTypes.has(row.pricing_type)
+                        ? row.pricing_type
+                        : 'FORMULA';
                 const cells = [];
                 const gridMatrix = {};
-                if (row.pricing_type === 'GRID') {
+                if (chartPricingType === 'GRID' || row.pricing_type === 'GRID') {
                     const loadedCells = await this.queryRateCellsWithFallback(client, row.version_id);
                     for (const c of loadedCells) {
                         const fatNum = c.fat;
@@ -990,7 +1006,6 @@ export class RateService {
                         gridMatrix[fatKey][secKey] = rateNum;
                     }
                 }
-                const formula = row.formula_definition || {};
                 const parsedBaseRate = row.base_rate !== null && row.base_rate !== undefined && Number.isFinite(Number(row.base_rate))
                     ? Number(row.base_rate)
                     : (cells[0]?.ratePerLiter ?? 0);
@@ -1011,7 +1026,7 @@ export class RateService {
                     versionNumber: row.version_number,
                     name: row.name,
                     milkCategory: row.milk_category,
-                    pricingType: row.pricing_type,
+                    pricingType: chartPricingType,
                     axesMode: chartAxesMode,
                     centerScope: row.center_scope,
                     centerId: row.center_id,
