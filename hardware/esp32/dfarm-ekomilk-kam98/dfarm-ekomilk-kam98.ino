@@ -600,7 +600,8 @@ void setup() {
   Serial.println(F("================================================="));
 
   // Preserve verified analyzer UART configuration (2400 8N1 on GPIO16/17).
-  // No bytes are ever written to AnalyzerSerial during this phase.
+  // No bytes are ever written to AnalyzerSerial during this phase.1
+  
   AnalyzerSerial.begin(ANALYZER_BAUD, SERIAL_8N1, ANALYZER_RX_PIN, ANALYZER_TX_PIN);
 
 #if DFARM_ENABLE_CLASSIC_SPP_DEBUG
