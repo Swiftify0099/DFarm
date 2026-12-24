@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import type { DairySalesRateConfigDTO, MilkCategory, RateChartCacheItem } from '@/types'
-import { derivePricingAxesMode } from '@dfarm/shared-types'
+import { derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, type PricingAxesMode } from '@dfarm/shared-types'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ratesApi } from '@/api/client'
@@ -72,6 +72,7 @@ export const SettingsView: React.FC = () => {
 
   const [showQuickRateForm, setShowQuickRateForm] = useState(false)
   const [cfgCategory, setCfgCategory] = useState<MilkCategory>('COW')
+  const [cfgAxesMode, setCfgAxesMode] = useState<PricingAxesMode | null>(null)
   const [cfgBaseRate, setCfgBaseRate] = useState('38')
   const [cfgBaseFat, setCfgBaseFat] = useState('3.5')
   const [cfgBaseSnf, setCfgBaseSnf] = useState('8.5')
@@ -81,6 +82,16 @@ export const SettingsView: React.FC = () => {
   const [cfgDegreeFactor, setCfgDegreeFactor] = useState('0.5')
   const [cfgSaving, setCfgSaving] = useState(false)
   const [cfgNotice, setCfgNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  const existingQuickChartAxes = rateCharts?.[cfgCategory]?.axesMode as PricingAxesMode | undefined
+  const isExistingQuickChartCompatible = existingQuickChartAxes
+    ? validateChartAxesAgainstMeasurementConfig(existingQuickChartAxes, measurementConfig).isCompatible
+    : false
+  const selectedQuickAxes: PricingAxesMode =
+    cfgAxesMode ||
+    (isExistingQuickChartCompatible && existingQuickChartAxes
+      ? existingQuickChartAxes
+      : effectiveAxesMode)
 
   useEffect(() => {
     if (showQuickRateForm || cfgSaving) {
@@ -98,12 +109,13 @@ export const SettingsView: React.FC = () => {
     setCfgSaving(true)
     setCfgNotice(null)
     try {
-      const isFatOnly = effectiveAxesMode === 'FAT_ONLY'
-      const isDegree = effectiveAxesMode === 'FAT_SNF_DEGREE'
+      const targetAxes = selectedQuickAxes
+      const isFatOnly = targetAxes === 'FAT_ONLY'
+      const isDegree = targetAxes === 'FAT_SNF_DEGREE'
       const payload = {
-        title: `${cfgCategory === 'COW' ? 'Cow' : 'Buffalo'} ${effectiveAxesMode} Collection Rate`,
+        title: `${cfgCategory === 'COW' ? 'Cow' : 'Buffalo'} ${targetAxes} Collection Rate`,
         milkCategory: cfgCategory,
-        axesMode: effectiveAxesMode,
+        axesMode: targetAxes,
         centerId: targetRateCenterId,
         baseRatePerLiter: Number(cfgBaseRate),
         baseFat: Number(cfgBaseFat),
@@ -122,7 +134,7 @@ export const SettingsView: React.FC = () => {
         snfFactor: isFatOnly ? 0 : Number(cfgSnfFactor),
         ...(isDegree ? { degreeFactor: Number(cfgDegreeFactor) } : {}),
         effectiveDate: serverTimeContext?.businessDate,
-        changeNotes: `Configured (${effectiveAxesMode}) from Collection Terminal Settings`,
+        changeNotes: `Configured (${targetAxes}) from Collection Terminal Settings`,
       }
       const res =
         canSubmitRate && canApproveRate && canPublishRate
@@ -386,8 +398,9 @@ export const SettingsView: React.FC = () => {
               </div>
             ) : (
               activeRateList.map((rc) => {
-                const chartAxes = rc.axesMode || 'FAT_SNF'
-                const hasAxesMismatch = chartAxes !== effectiveAxesMode
+                const chartAxes = (rc.axesMode || 'FAT_SNF') as PricingAxesMode
+                const compat = validateChartAxesAgainstMeasurementConfig(chartAxes, measurementConfig)
+                const hasAxesMismatch = !compat.isCompatible
                 return (
                   <div
                     key={rc.versionId || rc.id}
@@ -408,10 +421,13 @@ export const SettingsView: React.FC = () => {
                       {chartAxes !== 'FAT_ONLY'
                         ? ` • Ref SNF ${rc.baseSnf}% (+₹${(rc.ratePerSnfUnit ?? rc.snfFactor ?? 0).toFixed(2)})`
                         : ''}
+                      {chartAxes === 'FAT_SNF_DEGREE' && rc.baseDegree != null
+                        ? ` • Ref CLR ${rc.baseDegree} (+₹${(rc.degreeFactor ?? 0).toFixed(2)})`
+                        : ''}
                     </p>
                     {hasAxesMismatch && (
                       <p className="text-[11px] font-semibold text-rose-700">
-                        Active {rc.milkCategory} rate chart uses &apos;{chartAxes}&apos; axes, which mismatches dairy rate-matching configuration &apos;{effectiveAxesMode}&apos;.
+                        Active {rc.milkCategory} rate chart uses &apos;{chartAxes}&apos; axes, which mismatches dairy rate-matching configuration &apos;{effectiveAxesMode}&apos; ({compat.reason}).
                       </p>
                     )}
                   </div>
@@ -471,7 +487,7 @@ export const SettingsView: React.FC = () => {
                   <form onSubmit={handleQuickConfigureRate} className="p-3 bg-peach/20 rounded-xl border border-border-subtle space-y-2.5">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-text-primary">
-                        Publish Active Rate Chart ({effectiveAxesMode} • {targetRateCenterId ? 'Center Override' : 'Org-Wide'})
+                        Publish Active Rate Chart ({selectedQuickAxes} • {targetRateCenterId ? 'Center Override' : 'Org-Wide'})
                       </span>
                       <button
                         type="button"
@@ -481,13 +497,14 @@ export const SettingsView: React.FC = () => {
                         Cancel
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-2">
                       <ClaySelect
                         label="Milk Type"
                         value={cfgCategory}
                         onChange={(e) => {
                           const cat = e.target.value as MilkCategory
                           setCfgCategory(cat)
+                          setCfgAxesMode(null)
                           if (cat === 'BUFFALO') {
                             setCfgBaseRate('56')
                             setCfgBaseFat('6.0')
@@ -503,6 +520,24 @@ export const SettingsView: React.FC = () => {
                           { label: 'Buffalo Milk', value: 'BUFFALO' },
                         ]}
                       />
+                      <ClaySelect
+                        label="Pricing Axes"
+                        value={selectedQuickAxes}
+                        onChange={(e) => setCfgAxesMode(e.target.value as PricingAxesMode)}
+                        options={[
+                          { label: 'FAT Only', value: 'FAT_ONLY' },
+                          { label: 'FAT + SNF', value: 'FAT_SNF' },
+                          ...(measurementConfig.degreeEnabled
+                            ? [{ label: 'FAT + SNF + Degree (CLR)', value: 'FAT_SNF_DEGREE' }]
+                            : []),
+                        ].filter((opt) =>
+                          opt.value === 'FAT_ONLY'
+                            ? true
+                            : opt.value === 'FAT_SNF'
+                            ? Boolean(measurementConfig.snfEnabled)
+                            : Boolean(measurementConfig.snfEnabled && measurementConfig.degreeEnabled)
+                        )}
+                      />
                       <ClayInput
                         label="Base Rate (₹/L)"
                         type="number"
@@ -512,17 +547,17 @@ export const SettingsView: React.FC = () => {
                         required
                       />
                     </div>
-                    <div className={`grid grid-cols-2 ${effectiveAxesMode === 'FAT_ONLY' ? 'sm:grid-cols-2' : 'sm:grid-cols-4'} gap-2`}>
+                    <div className={`grid grid-cols-2 ${selectedQuickAxes === 'FAT_ONLY' ? 'sm:grid-cols-2' : 'sm:grid-cols-4'} gap-2`}>
                       <ClayInput label="Base Fat %" type="number" step="0.1" value={cfgBaseFat} onChange={(e) => setCfgBaseFat(e.target.value)} required />
-                      {effectiveAxesMode !== 'FAT_ONLY' && (
+                      {selectedQuickAxes !== 'FAT_ONLY' && (
                         <ClayInput label="Base SNF %" type="number" step="0.1" value={cfgBaseSnf} onChange={(e) => setCfgBaseSnf(e.target.value)} required />
                       )}
                       <ClayInput label="Fat Factor" type="number" step="0.1" value={cfgFatFactor} onChange={(e) => setCfgFatFactor(e.target.value)} required />
-                      {effectiveAxesMode !== 'FAT_ONLY' && (
+                      {selectedQuickAxes !== 'FAT_ONLY' && (
                         <ClayInput label="SNF Factor" type="number" step="0.1" value={cfgSnfFactor} onChange={(e) => setCfgSnfFactor(e.target.value)} required />
                       )}
                     </div>
-                    {effectiveAxesMode === 'FAT_SNF_DEGREE' && (
+                    {selectedQuickAxes === 'FAT_SNF_DEGREE' && (
                       <div className="grid grid-cols-2 gap-2">
                         <ClayInput label="Base CLR Degree" type="number" step="0.5" value={cfgBaseDegree} onChange={(e) => setCfgBaseDegree(e.target.value)} required />
                         <ClayInput label="Degree Factor" type="number" step="0.1" value={cfgDegreeFactor} onChange={(e) => setCfgDegreeFactor(e.target.value)} required />

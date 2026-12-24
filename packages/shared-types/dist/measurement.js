@@ -237,4 +237,323 @@ export function validateMeasurementInputsAgainstConfig(params) {
         },
     };
 }
+const INACTIVE_RATE_CHART_STATUSES = new Set([
+    'DRAFT',
+    'SUBMITTED',
+    'APPROVED',
+    'REJECTED',
+    'SUPERSEDED',
+    'ARCHIVED',
+    'DEACTIVATED',
+    'INACTIVE',
+    'CANCELLED',
+]);
+const LIVE_RATE_CHART_STATUSES = new Set(['PUBLISHED', 'ACTIVE']);
+function extractIsoDatePrefix(raw) {
+    if (!raw || typeof raw !== 'string')
+        return null;
+    const trimmed = raw.trim();
+    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match && match[1] ? match[1] : null;
+}
+export function normalizeChartPricingAxesMode(raw) {
+    if (!raw || typeof raw !== 'string')
+        return null;
+    const upper = raw.trim().toUpperCase();
+    if (upper === 'FAT_ONLY' || upper === 'FAT_SNF' || upper === 'FAT_SNF_DEGREE') {
+        return upper;
+    }
+    return null;
+}
+/**
+ * Evaluates whether a rate chart item is active, approved, published, matching category,
+ * and currently within its [effectiveFrom, effectiveTo] date window.
+ */
+export function evaluateRateChartEligibility(chart, options) {
+    if (!chart) {
+        return {
+            isEligible: false,
+            reason: 'INACTIVE_OR_DRAFT',
+            message: 'Rate chart metadata is missing.',
+            normalizedStatus: 'MISSING',
+        };
+    }
+    const targetCat = options?.milkCategory ? String(options.milkCategory).toUpperCase() : null;
+    const chartCat = chart.milkCategory ? String(chart.milkCategory).toUpperCase() : null;
+    if (targetCat && chartCat && chartCat !== targetCat) {
+        return {
+            isEligible: false,
+            reason: 'CATEGORY_MISMATCH',
+            message: `Chart category '${chartCat}' does not match selected category '${targetCat}'.`,
+            normalizedStatus: String(chart.lifecycleStatus || chart.versionStatus || chart.status || 'UNKNOWN').toUpperCase(),
+        };
+    }
+    const lifecycleToken = String(chart.lifecycleStatus || chart.versionStatus || '').trim().toUpperCase();
+    const statusToken = String(chart.status || '').trim().toUpperCase();
+    const primaryStatus = lifecycleToken || statusToken || (chart.isActive === false ? 'INACTIVE' : 'ACTIVE');
+    if (chart.isActive === false) {
+        return {
+            isEligible: false,
+            reason: 'INACTIVE_OR_DRAFT',
+            message: 'Rate chart is deactivated or inactive.',
+            normalizedStatus: primaryStatus,
+        };
+    }
+    if (lifecycleToken && (INACTIVE_RATE_CHART_STATUSES.has(lifecycleToken) || !LIVE_RATE_CHART_STATUSES.has(lifecycleToken))) {
+        return {
+            isEligible: false,
+            reason: 'INACTIVE_OR_DRAFT',
+            message: `Rate chart version status '${lifecycleToken}' is not published/active.`,
+            normalizedStatus: lifecycleToken,
+        };
+    }
+    if (statusToken && (INACTIVE_RATE_CHART_STATUSES.has(statusToken) || !LIVE_RATE_CHART_STATUSES.has(statusToken))) {
+        return {
+            isEligible: false,
+            reason: 'INACTIVE_OR_DRAFT',
+            message: `Rate chart status '${statusToken}' is not active/published.`,
+            normalizedStatus: statusToken,
+        };
+    }
+    if (chart.isApproved === false) {
+        return {
+            isEligible: false,
+            reason: 'NOT_APPROVED',
+            message: 'Rate chart version is not approved.',
+            normalizedStatus: primaryStatus,
+        };
+    }
+    const refDate = extractIsoDatePrefix(options?.referenceDate) ||
+        new Date().toISOString().slice(0, 10);
+    const fromDate = extractIsoDatePrefix(chart.effectiveFrom || chart.effectiveDate);
+    const toDate = extractIsoDatePrefix(chart.effectiveTo);
+    if (fromDate && fromDate > refDate) {
+        return {
+            isEligible: false,
+            reason: 'NOT_YET_EFFECTIVE',
+            message: `Rate chart becomes effective on ${fromDate} (current date ${refDate}).`,
+            normalizedStatus: primaryStatus,
+        };
+    }
+    if (toDate && toDate < refDate) {
+        return {
+            isEligible: false,
+            reason: 'EXPIRED',
+            message: `Rate chart expired on ${toDate} (current date ${refDate}).`,
+            normalizedStatus: primaryStatus,
+        };
+    }
+    return {
+        isEligible: true,
+        reason: 'NONE',
+        normalizedStatus: primaryStatus,
+    };
+}
+/**
+ * Selects the authoritative active approved effective rate chart for a milk category.
+ * Precedence:
+ *   1. Valid active published center-specific chart for verified centerId (highest version).
+ *   2. Valid active published organization-wide chart (highest version).
+ *   3. No chart — returns explicit unavailability state & reason without picking draft/rejected/expired charts.
+ */
+export function selectActiveRateChartForCategory(charts, options) {
+    const targetCat = String(options.milkCategory).toUpperCase();
+    const normalizedCenterId = options.centerId ? String(options.centerId).trim().toLowerCase() : null;
+    const list = Array.isArray(charts) ? charts : [];
+    const categoryCandidates = list.filter((c) => String(c?.milkCategory || '').trim().toUpperCase() === targetCat);
+    const rejectedCandidates = [];
+    const eligibleCenter = [];
+    const eligibleOrg = [];
+    for (const candidate of categoryCandidates) {
+        const candidateCenter = candidate.centerId ? String(candidate.centerId).trim().toLowerCase() : null;
+        if (candidateCenter && (!normalizedCenterId || candidateCenter !== normalizedCenterId)) {
+            continue;
+        }
+        const check = evaluateRateChartEligibility(candidate, {
+            milkCategory: targetCat,
+            referenceDate: options.referenceDate,
+        });
+        if (!check.isEligible) {
+            rejectedCandidates.push({
+                chart: candidate,
+                reason: check.reason,
+                message: check.message,
+            });
+            continue;
+        }
+        if (candidateCenter && normalizedCenterId && candidateCenter === normalizedCenterId) {
+            eligibleCenter.push(candidate);
+        }
+        else if (!candidateCenter) {
+            eligibleOrg.push(candidate);
+        }
+    }
+    const byVersionDesc = (a, b) => Number(b.versionNumber ?? b.version ?? 0) - Number(a.versionNumber ?? a.version ?? 0);
+    if (eligibleCenter.length > 0) {
+        eligibleCenter.sort(byVersionDesc);
+        return {
+            chart: eligibleCenter[0] ?? null,
+            scopeUsed: 'CENTER_SPECIFIC',
+            availabilityState: 'AVAILABLE',
+            unavailableReason: null,
+            rejectedCandidates,
+        };
+    }
+    if (eligibleOrg.length > 0) {
+        eligibleOrg.sort(byVersionDesc);
+        return {
+            chart: eligibleOrg[0] ?? null,
+            scopeUsed: 'ORGANIZATION_WIDE',
+            availabilityState: 'AVAILABLE',
+            unavailableReason: null,
+            rejectedCandidates,
+        };
+    }
+    if (rejectedCandidates.some((r) => r.reason === 'EXPIRED')) {
+        return {
+            chart: null,
+            scopeUsed: 'NONE',
+            availabilityState: 'EXPIRED',
+            unavailableReason: `Active ${targetCat} rate chart has expired. Publish/activate a current ${targetCat} chart before collecting.`,
+            rejectedCandidates,
+        };
+    }
+    if (rejectedCandidates.some((r) => r.reason === 'NOT_YET_EFFECTIVE')) {
+        return {
+            chart: null,
+            scopeUsed: 'NONE',
+            availabilityState: 'NOT_YET_EFFECTIVE',
+            unavailableReason: `Scheduled ${targetCat} rate chart is not effective yet. Wait for effective date or activate a current chart.`,
+            rejectedCandidates,
+        };
+    }
+    if (rejectedCandidates.length > 0) {
+        return {
+            chart: null,
+            scopeUsed: 'NONE',
+            availabilityState: 'INACTIVE_ONLY',
+            unavailableReason: `No active approved published ${targetCat} rate chart is available (only draft, unapproved, or deactivated versions exist).`,
+            rejectedCandidates,
+        };
+    }
+    return {
+        chart: null,
+        scopeUsed: 'NONE',
+        availabilityState: 'MISSING',
+        unavailableReason: `No active approved ${targetCat} rate chart is configured/synced for this center or organization.`,
+        rejectedCandidates,
+    };
+}
+/**
+ * Resolves exact UI & validation requirements by combining:
+ *   A. Global DairyMeasurementConfigDTO (authoritative capture availability & global mandatory flags)
+ *   B. Category-Specific Active Approved Rate Chart (authoritative pricing axesMode for COW / BUFFALO)
+ */
+export function resolveCategoryMeasurementRequirements(params) {
+    const targetCat = String(params.milkCategory).toUpperCase();
+    const cfg = params.config;
+    const eligibility = params.chart
+        ? evaluateRateChartEligibility(params.chart, {
+            milkCategory: targetCat,
+            referenceDate: params.referenceDate,
+        })
+        : null;
+    const hasActiveChart = Boolean(params.chart && eligibility?.isEligible);
+    const chartStatus = hasActiveChart
+        ? 'AVAILABLE'
+        : eligibility?.reason === 'EXPIRED'
+            ? 'EXPIRED'
+            : eligibility?.reason === 'NOT_YET_EFFECTIVE'
+                ? 'NOT_YET_EFFECTIVE'
+                : params.chart
+                    ? 'INACTIVE_ONLY'
+                    : 'MISSING';
+    const chartStatusMessage = hasActiveChart
+        ? null
+        : eligibility?.message ||
+            `No active approved published ${targetCat} rate chart is configured.`;
+    const resolvedAxes = hasActiveChart && params.chart
+        ? normalizeChartPricingAxesMode(params.chart.axesMode) || 'FAT_SNF'
+        : null;
+    const compatibility = resolvedAxes
+        ? validateChartAxesAgainstMeasurementConfig(resolvedAxes, cfg)
+        : { isCompatible: true };
+    const fatEnabled = cfg.fatEnabled !== false;
+    const snfEnabled = Boolean(cfg.snfEnabled);
+    const degreeEnabled = Boolean(cfg.degreeEnabled);
+    const snfUsedForRate = resolvedAxes
+        ? resolvedAxes === 'FAT_SNF' || resolvedAxes === 'FAT_SNF_DEGREE'
+        : false;
+    const degreeUsedForRate = resolvedAxes ? resolvedAxes === 'FAT_SNF_DEGREE' : false;
+    const snfRequiredByGlobal = Boolean(snfEnabled && cfg.snfRequired);
+    const degreeRequiredByGlobal = Boolean(degreeEnabled && cfg.degreeRequired);
+    const snfIncompatibleMissingCapture = Boolean(snfUsedForRate && !snfEnabled);
+    const degreeIncompatibleMissingCapture = Boolean(degreeUsedForRate && !degreeEnabled);
+    const fatRequired = Boolean(cfg.fatRequired || cfg.fatUsedForRate || hasActiveChart);
+    const snfRequired = Boolean(snfRequiredByGlobal || snfUsedForRate);
+    const degreeRequired = Boolean(degreeRequiredByGlobal || degreeUsedForRate);
+    const fatMode = !fatEnabled
+        ? 'INCOMPATIBLE_DISABLED'
+        : fatRequired
+            ? 'REQUIRED_FOR_RATE'
+            : 'OPTIONAL';
+    const snfMode = snfIncompatibleMissingCapture
+        ? 'INCOMPATIBLE_DISABLED'
+        : !snfEnabled
+            ? 'DISABLED'
+            : snfUsedForRate
+                ? 'REQUIRED_FOR_RATE'
+                : snfRequiredByGlobal
+                    ? 'REQUIRED_GLOBAL'
+                    : 'OPTIONAL';
+    const degreeMode = degreeIncompatibleMissingCapture
+        ? 'INCOMPATIBLE_DISABLED'
+        : !degreeEnabled
+            ? params.autoDeriveSnfFromClr && snfEnabled
+                ? 'SNF_HELPER'
+                : 'DISABLED'
+            : degreeUsedForRate
+                ? 'REQUIRED_FOR_RATE'
+                : degreeRequiredByGlobal
+                    ? 'REQUIRED_GLOBAL'
+                    : 'OPTIONAL';
+    let blockReason = null;
+    if (!hasActiveChart) {
+        blockReason = chartStatusMessage;
+    }
+    else if (!compatibility.isCompatible) {
+        const missingLabel = compatibility.requiredField === 'DEGREE'
+            ? 'Degree (CLR)'
+            : compatibility.requiredField === 'SNF'
+                ? 'SNF %'
+                : 'Fat %';
+        blockReason = `Configuration mismatch: Active ${targetCat} chart uses '${resolvedAxes}' (requires ${missingLabel}), but ${missingLabel} capture is disabled in global measurement settings. Enable ${missingLabel} in Measurement Configuration before collecting.`;
+    }
+    return {
+        milkCategory: targetCat,
+        hasActiveChart,
+        chartStatus,
+        chartStatusMessage,
+        chartAxesMode: resolvedAxes,
+        compatibility,
+        isCollectionBlocked: Boolean(blockReason),
+        blockReason,
+        fatEnabled,
+        fatRequired,
+        fatUsedForRate: hasActiveChart ? true : Boolean(cfg.fatUsedForRate),
+        fatMode,
+        snfEnabled,
+        snfRequiredByGlobal,
+        snfUsedForRate,
+        snfRequired,
+        snfMode,
+        snfIncompatibleMissingCapture,
+        degreeEnabled,
+        degreeRequiredByGlobal,
+        degreeUsedForRate,
+        degreeRequired,
+        degreeMode,
+        degreeIncompatibleMissingCapture,
+    };
+}
 //# sourceMappingURL=measurement.js.map

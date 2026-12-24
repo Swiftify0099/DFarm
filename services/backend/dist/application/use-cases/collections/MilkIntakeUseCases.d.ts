@@ -9,6 +9,7 @@ export interface ProcessMilkIntakeDTO {
     organizationId: string;
     milkCategory: MilkCategory;
     weightLiters: number;
+    measurementUnit?: 'KG' | 'LITERS';
     fatPercentage: number;
     snfPercentage: number | null;
     clrDensity?: number | null;
@@ -63,6 +64,7 @@ export declare class GetCustomerCollectionHistoryUseCase {
         shift: "MORNING" | "EVENING";
         milkCategory: "COW" | "BUFFALO";
         weightLiters: number;
+        measurementUnit?: "KG" | "LITERS";
         fatPercentage: number;
         snfPercentage: number | null;
         clrDensity?: number | null;
@@ -70,6 +72,7 @@ export declare class GetCustomerCollectionHistoryUseCase {
         appliedRatePerLiter: number;
         rateChartVersion: number;
         rateChartVersionId?: string | null;
+        axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | null;
         measurementConfigId?: string | null;
         measurementConfigVersion?: number | null;
         pricingRule?: string | null;

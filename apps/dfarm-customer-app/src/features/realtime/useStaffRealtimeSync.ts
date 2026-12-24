@@ -134,15 +134,19 @@ export function useStaffRealtimeSync(options?: {
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-txns'] });
         void queryClient.invalidateQueries({ queryKey: ['role-home', 'active-session'] });
         void queryClient.invalidateQueries({ queryKey: ['staff-dashboard-metrics'] });
-      } else if (eventType === 'RATE_CHART_UPDATED') {
+      } else if (eventType === 'RATE_CHART_UPDATED' || eventType === 'MEASUREMENT_CONFIG_UPDATED') {
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-rate-charts'] });
+        void queryClient.invalidateQueries({ queryKey: ['phase6-intake-active-charts'] });
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-measurement-config'] });
         void queryClient.invalidateQueries({ queryKey: ['phase6-measurement-config'] });
+        void queryClient.invalidateQueries({ queryKey: ['phase6-settings-measurement'] });
         void queryClient.invalidateQueries({ queryKey: ['phase6-rate-cells'] });
       } else {
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-active-session'] });
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-txns'] });
         void queryClient.invalidateQueries({ queryKey: ['staff-mod-rate-charts'] });
+        void queryClient.invalidateQueries({ queryKey: ['phase6-intake-active-charts'] });
+        void queryClient.invalidateQueries({ queryKey: ['phase6-measurement-config'] });
         void queryClient.invalidateQueries({ queryKey: ['role-home', 'active-session'] });
       }
       recordEvent(eventType, payload);

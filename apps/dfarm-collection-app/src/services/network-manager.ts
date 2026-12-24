@@ -47,6 +47,14 @@ export class NetworkStateManager {
       // Never assume navigator.onLine === true means backend is reachable until verified.
       this.status = typeof navigator !== 'undefined' && !navigator.onLine ? 'BROWSER_OFFLINE' : 'BACKEND_UNREACHABLE'
     }
+    if (typeof globalThis !== 'undefined') {
+      ;(globalThis as any).__dfarmNetworkResultReporter = (
+        statusCode: number,
+        errorCode?: string | null
+      ) => {
+        this.reportApiResult(statusCode, errorCode)
+      }
+    }
   }
 
   public init(): void {
@@ -229,8 +237,10 @@ export class NetworkStateManager {
       this.setStatus('AUTH_EXPIRED')
     } else if (statusCode === 403 && errorCode === 'DEVICE_BLOCKED') {
       this.setStatus('DEVICE_BLOCKED')
-    } else if (statusCode >= 500 && statusCode <= 504) {
-      this.setStatus('BACKEND_UNREACHABLE')
+    } else if (statusCode === 0 || (statusCode >= 500 && statusCode <= 504)) {
+      this.setStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'BROWSER_OFFLINE' : 'BACKEND_UNREACHABLE'
+      )
     } else if (statusCode >= 200 && statusCode < 400) {
       if (this.status !== 'ONLINE') {
         this.setStatus('ONLINE')

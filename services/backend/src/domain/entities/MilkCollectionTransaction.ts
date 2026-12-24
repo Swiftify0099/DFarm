@@ -18,6 +18,7 @@ export interface MilkCollectionTransactionProps {
   shift: 'MORNING' | 'EVENING';
   milkCategory: 'COW' | 'BUFFALO';
   weightLiters: number;
+  measurementUnit?: 'KG' | 'LITERS';
   fatPercentage: number;
   snfPercentage: number | null;
   clrDensity?: number | null;
@@ -25,6 +26,7 @@ export interface MilkCollectionTransactionProps {
   appliedRatePerLiter: number;
   rateChartVersion: number;
   rateChartVersionId?: string | null;
+  axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null;
   measurementConfigId?: string | null;
   measurementConfigVersion?: number | null;
   pricingRule?: string | null;
@@ -90,6 +92,14 @@ export class MilkCollectionTransaction {
 
   public get weightLiters(): number {
     return this.props.weightLiters;
+  }
+
+  public get measurementUnit(): 'KG' | 'LITERS' {
+    return this.props.measurementUnit === 'KG' ? 'KG' : 'LITERS';
+  }
+
+  public get axesMode(): 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null | undefined {
+    return this.props.axesMode;
   }
 
   public get milkCategory(): 'COW' | 'BUFFALO' {

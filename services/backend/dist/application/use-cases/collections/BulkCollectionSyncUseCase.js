@@ -377,6 +377,62 @@ export class BulkCollectionSyncUseCase {
                 if (isInternalClrDerivationOnly) {
                     rawDegree = null;
                 }
+                const itemSnapshot = item.appliedRateSnapshot ?? null;
+                let preResolvedChartAxes;
+                try {
+                    if (item.rateChartVersionId) {
+                        const vClient = await tenantDbManager.getStrictTenantDb(orgId);
+                        let vRes;
+                        try {
+                            vRes = await vClient.query(`SELECT COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode') AS axes_mode
+                 FROM rate_chart_versions rcv
+                 JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+                 WHERE rcv.id = $1 AND rc.organization_id = $2
+                 LIMIT 1;`, [item.rateChartVersionId, orgId]);
+                        }
+                        catch {
+                            vRes = await vClient.query(`SELECT rcv.formula_definition->>'axesMode' AS axes_mode
+                 FROM rate_chart_versions rcv
+                 JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+                 WHERE rcv.id = $1 AND rc.organization_id = $2
+                 LIMIT 1;`, [item.rateChartVersionId, orgId]);
+                        }
+                        const rawMode = vRes.rows[0]?.axes_mode;
+                        if (rawMode === 'FAT_ONLY' || rawMode === 'FAT_SNF' || rawMode === 'FAT_SNF_DEGREE') {
+                            preResolvedChartAxes = rawMode;
+                        }
+                    }
+                    else if (typeof (item.rateChartVersion ?? itemSnapshot?.rateChartVersion) === 'number') {
+                        const verNum = Number(item.rateChartVersion ?? itemSnapshot?.rateChartVersion);
+                        const vClient = await tenantDbManager.getStrictTenantDb(orgId);
+                        const vRes = await vClient.query(`SELECT COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode') AS axes_mode
+               FROM rate_chart_versions rcv
+               JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
+               WHERE rc.organization_id = $1
+                 AND rc.milk_category = $2
+                 AND rcv.version_number = $3
+                 AND (rc.center_id = $4 OR rc.center_id IS NULL)
+               ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC
+               LIMIT 1;`, [orgId, milkCategory, verNum, customer.centerId || null]);
+                        const rawMode = vRes.rows[0]?.axes_mode;
+                        if (rawMode === 'FAT_ONLY' || rawMode === 'FAT_SNF' || rawMode === 'FAT_SNF_DEGREE') {
+                            preResolvedChartAxes = rawMode;
+                        }
+                    }
+                    else {
+                        const activeMeta = await RateService.getActiveRateVersion(customer.centerId || '', orgId, milkCategory === 'BUFFALO' ? MilkCategory.BUFFALO : MilkCategory.COW, item.businessDate);
+                        const formula = activeMeta?.formula_definition && typeof activeMeta.formula_definition === 'object'
+                            ? activeMeta.formula_definition
+                            : {};
+                        const rawMode = activeMeta?.version_axes_mode || activeMeta?.chart_axes_mode || formula.axesMode;
+                        if (rawMode === 'FAT_ONLY' || rawMode === 'FAT_SNF' || rawMode === 'FAT_SNF_DEGREE') {
+                            preResolvedChartAxes = rawMode;
+                        }
+                    }
+                }
+                catch {
+                    // Chart missing / inactive will be rejected authoritatively in Step 4; keep chart-dependent optional flags permissive if chart not resolved yet
+                }
                 const configCheck = validateMeasurementInputsAgainstConfig({
                     config: measurementConfig,
                     milkCategory,
@@ -384,6 +440,7 @@ export class BulkCollectionSyncUseCase {
                     fatPercentage: rawFat,
                     snfPercentage: rawSnf,
                     degreeValue: rawDegree,
+                    chartAxesMode: preResolvedChartAxes ?? 'FAT_ONLY',
                 });
                 if (!configCheck.isValid) {
                     results.push({
@@ -629,7 +686,6 @@ export class BulkCollectionSyncUseCase {
                     }
                 }
                 // 4. Resolve Live Server Rate (if captured offline without rate) or Validate Historical Rate Version
-                const itemSnapshot = item.appliedRateSnapshot ?? null;
                 let rateValidation;
                 if (hasOfflineRateMissing) {
                     try {
@@ -716,6 +772,7 @@ export class BulkCollectionSyncUseCase {
                     shift: session.shift,
                     milkCategory,
                     weightLiters: rawWeight,
+                    measurementUnit: String(item.measurementUnit || 'LITERS').toUpperCase() === 'KG' ? 'KG' : 'LITERS',
                     fatPercentage: rawFat,
                     snfPercentage: rawSnf,
                     clrDensity: rawDegree,
@@ -723,6 +780,7 @@ export class BulkCollectionSyncUseCase {
                     appliedRatePerLiter: rateValidation.authoritativeRate,
                     rateChartVersion: rateValidation.versionNumber,
                     rateChartVersionId: rateValidation.rateChartVersionId || item.rateChartVersionId || null,
+                    axesMode: rateValidation.snapshot?.axesMode || preResolvedChartAxes || null,
                     measurementConfigId: item.measurementConfigId || measurementConfig.id || null,
                     measurementConfigVersion: measurementConfig.versionNumber,
                     pricingRule: rateValidation.snapshot?.calculationRule || itemSnapshot?.calculationRule || null,

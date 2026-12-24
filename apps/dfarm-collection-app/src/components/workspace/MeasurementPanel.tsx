@@ -16,7 +16,14 @@ import {
   BluetoothOff,
   ShieldAlert,
 } from 'lucide-react'
-import { deriveSnfFromClrAndFat, deriveClrFromSnfAndFat, derivePricingAxesMode, evaluateEkomilkMilkCollectionSuitability } from '@dfarm/shared-types'
+import {
+  deriveSnfFromClrAndFat,
+  deriveClrFromSnfAndFat,
+  derivePricingAxesMode,
+  evaluateEkomilkMilkCollectionSuitability,
+  resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
+} from '@dfarm/shared-types'
 
 export const MeasurementPanel: React.FC = () => {
   const {
@@ -27,6 +34,9 @@ export const MeasurementPanel: React.FC = () => {
     tareScale,
     snfFormula,
     measurementConfig,
+    rateCharts,
+    dairyRateChartsStatus,
+    serverTimeContext,
     rateSyncStatus,
     collectionWorkflowState,
     activeAttempt,
@@ -36,20 +46,34 @@ export const MeasurementPanel: React.FC = () => {
     refreshEsp32TrustRegistry,
   } = useHardware()
 
-  const axesMode = derivePricingAxesMode(measurementConfig)
-  const snfEnabled = Boolean(measurementConfig.snfEnabled)
-  const degreeEnabled = Boolean(measurementConfig.degreeEnabled)
-  const isSnfMandatory = Boolean(snfEnabled && (measurementConfig.snfRequired || measurementConfig.snfUsedForRate))
-  const isDegreeMandatory = Boolean(degreeEnabled && (measurementConfig.degreeRequired || measurementConfig.degreeUsedForRate))
+  const activeCategory = (measurements.milkCategory || 'COW') as 'COW' | 'BUFFALO'
+  const hasRateChartsMap = rateCharts !== undefined && rateCharts !== null
+  const chartCandidates = hasRateChartsMap
+    ? rateCharts?.[activeCategory]
+      ? [rateCharts[activeCategory]!]
+      : Array.isArray(dairyRateChartsStatus)
+      ? dairyRateChartsStatus.filter(
+          (c: any) => String(c?.milkCategory || '').toUpperCase() === activeCategory
+        )
+      : []
+    : []
+  const categoryChartSelection = hasRateChartsMap
+    ? selectActiveRateChartForCategory(chartCandidates, {
+        milkCategory: activeCategory,
+        centerId: measurementConfig.centerId || rateCharts?.[activeCategory]?.centerId || undefined,
+        referenceDate: serverTimeContext?.businessDate,
+      })
+    : null
+  const activeCategoryChart = categoryChartSelection?.chart || null
 
   const fatMinBound =
-    measurementConfig.fatMin ?? (measurements.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+    measurementConfig.fatMin ?? (activeCategory === 'BUFFALO' ? 4.5 : 2.5)
   const fatMaxBound =
-    measurementConfig.fatMax ?? (measurements.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
+    measurementConfig.fatMax ?? (activeCategory === 'BUFFALO' ? 15.0 : 8.0)
   const snfMinBound =
-    measurementConfig.snfMin ?? (measurements.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
+    measurementConfig.snfMin ?? (activeCategory === 'BUFFALO' ? 7.5 : 7.0)
   const snfMaxBound =
-    measurementConfig.snfMax ?? (measurements.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
+    measurementConfig.snfMax ?? (activeCategory === 'BUFFALO' ? 12.5 : 11.0)
   const degreeMinBound = measurementConfig.degreeMin ?? 15.0
   const degreeMaxBound = measurementConfig.degreeMax ?? 45.0
 
@@ -72,11 +96,39 @@ export const MeasurementPanel: React.FC = () => {
     }
   }, [measurementConfig.versionNumber, measurementConfig.snfEnabled, measurementConfig.degreeEnabled])
 
-  const showDegreeCard = degreeEnabled || (snfEnabled && autoDeriveSnfFromClr)
+  const reqs = hasRateChartsMap
+    ? resolveCategoryMeasurementRequirements({
+        config: measurementConfig,
+        chart: activeCategoryChart,
+        milkCategory: activeCategory,
+        referenceDate: serverTimeContext?.businessDate,
+        autoDeriveSnfFromClr,
+      })
+    : null
+
+  const globalAxesMode = derivePricingAxesMode(measurementConfig)
+  const axesMode = reqs?.chartAxesMode || globalAxesMode
+  const snfEnabled = Boolean(measurementConfig.snfEnabled)
+  const degreeEnabled = Boolean(measurementConfig.degreeEnabled)
+  const showSnfCard = snfEnabled || Boolean(reqs?.snfIncompatibleMissingCapture)
+  const showDegreeCard =
+    degreeEnabled ||
+    Boolean(reqs?.degreeIncompatibleMissingCapture) ||
+    Boolean(snfEnabled && autoDeriveSnfFromClr)
+
+  const isSnfMandatory = reqs
+    ? reqs.snfRequired
+    : Boolean(snfEnabled && (measurementConfig.snfRequired || measurementConfig.snfUsedForRate))
+  const isDegreeMandatory = reqs
+    ? reqs.degreeRequired
+    : Boolean(degreeEnabled && (measurementConfig.degreeRequired || measurementConfig.degreeUsedForRate))
+  const snfUsedForRate = reqs ? reqs.snfUsedForRate : Boolean(measurementConfig.snfUsedForRate)
+  const degreeUsedForRate = reqs ? reqs.degreeUsedForRate : Boolean(measurementConfig.degreeUsedForRate)
+
   const visibleCardCount =
     1 +
     (measurementConfig.fatEnabled !== false ? 1 : 0) +
-    (snfEnabled ? 1 : 0) +
+    (showSnfCard ? 1 : 0) +
     (showDegreeCard ? 1 : 0)
   const gridColsClass =
     visibleCardCount <= 2
@@ -238,10 +290,14 @@ export const MeasurementPanel: React.FC = () => {
               Milk Intake Reading
             </h2>
             <span
-              title={`Config v${measurementConfig.versionNumber || 1} • Mode: ${axesMode} • Scope: ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}${rateSyncStatus?.lastSyncedAt ? ` • Synced: ${rateSyncStatus.lastSyncedAt}` : ''}`}
+              title={`Category Chart: ${activeCategoryChart ? `${activeCategory} v${activeCategoryChart.versionNumber || activeCategoryChart.version || 1} (${axesMode})` : 'None Active'} • Global Capture Config v${measurementConfig.versionNumber || 1} (${globalAxesMode}) • Scope: ${activeCategoryChart?.centerScope || (measurementConfig.centerId ? 'Center' : 'Org-Wide')}${rateSyncStatus?.lastSyncedAt ? ` • Synced: ${rateSyncStatus.lastSyncedAt}` : ''}`}
               className="text-[10px] font-mono font-bold bg-dfarm-surface-alt text-dfarm-text-secondary px-2 py-0.5 rounded-full border border-dfarm-border"
             >
-              {axesMode} • v{measurementConfig.versionNumber || 1} ({measurementConfig.centerId ? 'Center' : 'Org'})
+              {activeCategoryChart
+                ? `${activeCategory} • ${axesMode} • Chart v${activeCategoryChart.versionNumber || activeCategoryChart.version || 1} (${activeCategoryChart.centerId ? 'Center' : 'Org'})`
+                : hasRateChartsMap
+                ? `${activeCategory} • NO ACTIVE CHART`
+                : `${axesMode} • v${measurementConfig.versionNumber || 1} (${measurementConfig.centerId ? 'Center' : 'Org'})`}
             </span>
             {activeAttempt && (
               <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full border border-amber-300">
@@ -546,8 +602,8 @@ export const MeasurementPanel: React.FC = () => {
           max={16.0}
         />
 
-        {/* 3. SNF % (rendered only if enabled in Dairy Measurement Config) */}
-        {snfEnabled && (
+        {/* 3. SNF % (rendered when globally enabled or flagged incompatible by selected category chart) */}
+        {showSnfCard && (
         <ReadingCard
           orderNumber={3}
           label="SNF"
@@ -558,7 +614,9 @@ export const MeasurementPanel: React.FC = () => {
           source={measurementProvenance.snfSource}
           hardwareConnected={measurements.analyzerConnected}
           status={
-            measurements.snf === 0
+            reqs?.snfIncompatibleMissingCapture
+              ? 'error'
+              : measurements.snf === 0
               ? (isSnfMandatory ? 'warning' : 'valid')
               : measurements.snf >= snfMinBound &&
                 measurements.snf <= snfMaxBound
@@ -566,26 +624,28 @@ export const MeasurementPanel: React.FC = () => {
               : 'error'
           }
           statusNote={
-            measurementProvenance.snfSource === 'DERIVED'
+            reqs?.snfIncompatibleMissingCapture
+              ? 'Required by Chart • Disabled Globally'
+              : measurementProvenance.snfSource === 'DERIVED'
               ? 'Derived from CLR'
               : measurements.snf === 0
-              ? measurementConfig.snfUsedForRate
-                ? (autoDeriveSnfFromClr ? 'Enter or Derive (Rate)' : 'Required for Rate')
+              ? snfUsedForRate
+                ? (autoDeriveSnfFromClr ? 'Enter or Derive (Required for Rate)' : 'Required for Rate')
                 : measurementConfig.snfRequired
-                ? 'Required SNF'
-                : 'Optional'
+                ? 'Required (Global)'
+                : 'Optional (Info Only)'
               : measurements.snf >= snfMinBound &&
                 measurements.snf <= snfMaxBound
-              ? 'Within Bounds'
+              ? (snfUsedForRate ? 'Within Bounds (Rate)' : measurementConfig.snfRequired ? 'Required (Global)' : 'Optional (Info Only)')
               : 'Out of Bounds'
           }
-          editable={isManualOverride || !measurements.analyzerConnected}
+          editable={snfEnabled && (isManualOverride || !measurements.analyzerConnected)}
           onChangeValue={handleSnfChange}
           step={0.1}
           min={5.0}
           max={14.0}
           footerAction={
-            autoDeriveSnfFromClr && measurements.clrDensity !== null && measurements.fat > 0 ? (
+            snfEnabled && autoDeriveSnfFromClr && measurements.clrDensity !== null && measurements.fat > 0 ? (
               <button
                 type="button"
                 onClick={handleDeriveSnfNow}
@@ -598,11 +658,11 @@ export const MeasurementPanel: React.FC = () => {
         />
         )}
 
-        {/* 4. Degree (CLR) pricing axis OR internal CLR (SNF Helper) when Auto-Derive SNF is toggled ON */}
+        {/* 4. Degree (CLR) pricing axis OR internal CLR (SNF Helper) OR chart-mismatch blocked indicator */}
         {showDegreeCard && (
         <ReadingCard
-          orderNumber={snfEnabled ? 4 : 3}
-          label={degreeEnabled ? 'Degree (CLR)' : 'CLR (SNF Helper)'}
+          orderNumber={showSnfCard ? 4 : 3}
+          label={degreeEnabled || reqs?.degreeIncompatibleMissingCapture ? 'Degree (CLR)' : 'CLR (SNF Helper)'}
           value={measurements.clrDensity}
           unit="CLR"
           decimals={1}
@@ -610,7 +670,9 @@ export const MeasurementPanel: React.FC = () => {
           source={measurementProvenance.clrSource || 'MANUAL'}
           hardwareConnected={measurements.analyzerConnected}
           status={
-            measurements.clrDensity === null
+            reqs?.degreeIncompatibleMissingCapture
+              ? 'error'
+              : measurements.clrDensity === null
               ? (isDegreeMandatory ? 'warning' : 'valid')
               : measurements.clrDensity >= degreeMinBound &&
                 measurements.clrDensity <= degreeMaxBound
@@ -618,21 +680,27 @@ export const MeasurementPanel: React.FC = () => {
               : 'error'
           }
           statusNote={
-            !degreeEnabled
+            reqs?.degreeIncompatibleMissingCapture
+              ? 'Required by Chart • Disabled Globally'
+              : !degreeEnabled
               ? measurements.clrDensity === null
                 ? 'Enter CLR for SNF'
                 : 'For SNF Calc Only'
               : measurements.clrDensity === null
-              ? measurementConfig.degreeUsedForRate
+              ? degreeUsedForRate
                 ? 'Required for Rate'
                 : measurementConfig.degreeRequired
-                ? 'Required CLR'
-                : 'Optional'
+                ? 'Required (Global)'
+                : 'Optional (Info Only)'
               : measurementProvenance.clrSource === 'DERIVED'
               ? 'Derived from SNF'
-              : 'Lactometer'
+              : degreeUsedForRate
+              ? 'Lactometer (Rate)'
+              : measurementConfig.degreeRequired
+              ? 'Required (Global)'
+              : 'Optional (Info Only)'
           }
-          editable={isManualOverride || !measurements.analyzerConnected}
+          editable={degreeEnabled ? (isManualOverride || !measurements.analyzerConnected) : (snfEnabled && autoDeriveSnfFromClr && (isManualOverride || !measurements.analyzerConnected))}
           onChangeValue={handleClrChange}
           step={0.5}
           min={15}
@@ -662,7 +730,10 @@ export const MeasurementPanel: React.FC = () => {
           measurements.fat > 0 ||
           measurements.snf > 0 ||
           (measurements.clrDensity !== null && measurements.clrDensity > 0)
-        const showConciseWarning = hasEnteredReading && !measurements.readingsValid && readableErrors.length > 0
+        const hasCompatMismatch = Boolean(reqs && !reqs.compatibility.isCompatible && reqs.blockReason)
+        const showConciseWarning =
+          hasCompatMismatch ||
+          (hasEnteredReading && !measurements.readingsValid && readableErrors.length > 0)
         const showOverrideInput =
           (measurements.scaleConnected || measurements.analyzerConnected) &&
           measurementProvenance.manualOverride
@@ -671,15 +742,23 @@ export const MeasurementPanel: React.FC = () => {
           return null
         }
 
+        const displayAlertText = hasCompatMismatch
+          ? reqs!.blockReason!
+          : readableErrors[0]
+
         return (
           <div className="space-y-2">
             {showConciseWarning && (
               <div
                 role="alert"
-                className="px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-center gap-2"
+                className={`px-3 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                  hasCompatMismatch
+                    ? 'border-rose-300 bg-rose-50 text-rose-900'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
               >
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span className="font-medium leading-snug">{readableErrors[0]}</span>
+                <AlertCircle className={`w-4 h-4 shrink-0 ${hasCompatMismatch ? 'text-rose-600' : 'text-amber-600'}`} />
+                <span className="font-medium leading-snug">{displayAlertText}</span>
               </div>
             )}
 

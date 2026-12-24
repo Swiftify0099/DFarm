@@ -728,8 +728,9 @@ export class RateService {
             : formatDateInTimeZone(effectiveDate || new Date(), dairyTz);
         const { startUtcIso, endUtcIso } = getTimeZoneDayBounds(cleanDate, dairyTz);
         const res = await client.query(`SELECT rc.id as rate_chart_id, rc.name, rc.milk_category, rc.pricing_type,
+              rc.axes_mode as chart_axes_mode,
               rcv.id as version_id, rcv.version_number, rcv.status, rcv.effective_from, rcv.effective_to,
-              rcv.pricing_unit, rcv.measurement_unit, rcv.is_approved
+              rcv.pricing_unit, rcv.measurement_unit, rcv.axes_mode as version_axes_mode, rcv.formula_definition, rcv.is_approved
        FROM rate_charts rc
        JOIN rate_chart_versions rcv ON rcv.rate_chart_id = rc.id
        LEFT JOIN rate_applicability_rules rar ON rar.rate_chart_id = rc.id AND rar.center_id = $2 AND rar.is_active = TRUE
@@ -737,7 +738,9 @@ export class RateService {
          AND (rc.center_id = $2 OR rc.center_id IS NULL OR rar.id IS NOT NULL)
          AND rc.milk_category = $3
          AND rc.is_active = TRUE
-         AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+         AND rcv.is_approved = TRUE
+         AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+         AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
          AND rcv.effective_from <= $4::timestamptz
          AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
        ORDER BY rar.priority NULLS LAST, (rc.center_id IS NOT NULL) DESC, rcv.version_number DESC
@@ -908,8 +911,9 @@ export class RateService {
           AND rc.milk_category = $2
           AND rc.is_active = TRUE
           AND ${centerCondition}
-          AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
-          AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))
+          AND rcv.is_approved = TRUE
+          AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+          AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
           AND rcv.effective_from <= $4::timestamptz
           AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
         ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
@@ -1122,7 +1126,9 @@ export class RateService {
            AND rc.milk_category = $2
            AND rc.is_active = TRUE
            AND (rc.center_id = $3 OR rc.center_id IS NULL)
-           AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
+           AND rcv.is_approved = TRUE
+           AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+           AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))
            AND rcv.effective_from <= $4::timestamptz
            AND (rcv.effective_to IS NULL OR rcv.effective_to >= $5::timestamptz)
          ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC
@@ -1140,6 +1146,19 @@ export class RateService {
             };
         }
         const version = vRes.rows[0];
+        const verStatus = version.status ? String(version.status).toUpperCase() : null;
+        if ((verStatus && ['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELLED', 'DEACTIVATED', 'INACTIVE'].includes(verStatus)) ||
+            (version.is_approved === false)) {
+            return {
+                isValid: false,
+                rateChartVersionId: version.id,
+                versionNumber: version.version_number,
+                authoritativeRate: 0,
+                authoritativeTotal: 0,
+                errorCode: 'RATE_VERSION_NOT_APPROVED',
+                errorMessage: `Rate chart version v${version.version_number} (${verStatus || 'UNAPPROVED'}) is not approved/published for milk collection`,
+            };
+        }
         // Verify center scope
         if (version.center_id && params.centerId && version.center_id !== params.centerId) {
             return {
@@ -1207,6 +1226,56 @@ export class RateService {
                     authoritativeTotal: 0,
                     errorCode: 'RATE_AXES_CONFIG_MISMATCH',
                     errorMessage: `Rate chart axes '${chartAxesMode}' conflict with measurement configuration: ${compat.reason}`,
+                };
+            }
+            const fullConfig = 'fatRequired' in params.measurementConfig
+                ? params.measurementConfig
+                : {
+                    fatEnabled: params.measurementConfig.fatEnabled,
+                    fatRequired: true,
+                    fatUsedForRate: true,
+                    snfEnabled: params.measurementConfig.snfEnabled,
+                    snfRequired: false,
+                    snfUsedForRate: params.measurementConfig.snfEnabled,
+                    degreeEnabled: params.measurementConfig.degreeEnabled,
+                    degreeRequired: false,
+                    degreeUsedForRate: params.measurementConfig.degreeEnabled,
+                    fatMin: null,
+                    fatMax: null,
+                    snfMin: null,
+                    snfMax: null,
+                    degreeMin: null,
+                    degreeMax: null,
+                };
+            const inputCheck = validateMeasurementInputsAgainstConfig({
+                config: fullConfig,
+                milkCategory: params.milkCategory,
+                weightLiters: params.weightLiters,
+                fatPercentage: params.fat,
+                snfPercentage: params.snf,
+                degreeValue: params.degree,
+                chartAxesMode,
+            });
+            if (!inputCheck.isValid) {
+                return {
+                    isValid: false,
+                    rateChartVersionId: version.id,
+                    versionNumber: version.version_number,
+                    authoritativeRate: 0,
+                    authoritativeTotal: 0,
+                    errorCode: inputCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+                    errorMessage: inputCheck.errors.join('; ') || 'Offline measurement payload violates dairy chart/measurement configuration',
+                };
+            }
+            if (params.axesMode && rateChart.axesMode && rateChart.axesMode !== params.axesMode) {
+                return {
+                    isValid: false,
+                    rateChartVersionId: version.id,
+                    versionNumber: version.version_number,
+                    authoritativeRate: 0,
+                    authoritativeTotal: 0,
+                    errorCode: 'RATE_AXES_CONFIG_MISMATCH',
+                    errorMessage: `Submitted axesMode '${params.axesMode}' does not match authoritative chart axes '${rateChart.axesMode}'.`,
                 };
             }
         }

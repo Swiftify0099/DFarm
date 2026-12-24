@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type Plugin, type ResolvedConfig, type ProxyOptions } from 'vite'
+import { defineConfig, loadEnv, type Plugin, type ResolvedConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import crypto from 'node:crypto'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'url'
+import { createResilientApiProxyConfig } from '../../scripts/vite-api-proxy.mjs'
 import {
   DFARM_APP_DEFAULT_VERSION,
   DFARM_INDEXEDDB_SCHEMA_VERSION,
@@ -293,31 +294,11 @@ export default defineConfig(({ mode }) => {
     .trim()
     .replace(/\/+$/, '')
 
-  const apiProxyConfig: ProxyOptions = {
-    target: proxyTarget,
-    changeOrigin: true,
-    secure: proxyTarget.startsWith('https://'),
-    timeout: 60000,
-    proxyTimeout: 60000,
-    configure: (proxy) => {
-      proxy.on('error', (err, req, res) => {
-        const code = (err as NodeJS.ErrnoException)?.code || err.message
-        console.warn(`[vite-proxy] ${req?.method || 'REQ'} ${req?.url || ''} -> ${proxyTarget} failed (${code})`)
-        if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded) {
-          res.writeHead(502, { 'Content-Type': 'application/json' })
-          res.end(
-            JSON.stringify({
-              success: false,
-              error: {
-                code: 'PROXY_UPSTREAM_UNAVAILABLE',
-                message: `Upstream API (${proxyTarget}) closed or reset the connection (${code}). If using Render Free Tier, the backend may be waking up or restarting — please retry.`,
-              },
-            })
-          )
-        }
-      })
-    },
-  }
+  const apiProxyConfig = createResilientApiProxyConfig({
+    proxyTarget,
+    timeoutMs: 60000,
+    enableLongTimeout: false,
+  })
 
   return {
     plugins: [onnxWasmMiddlewarePlugin(), dfarmPwaPlugin(), react(), tailwindcss()],

@@ -239,9 +239,19 @@ export default function DashboardScreen() {
                 <View style={styles.qualityPill}>
                   <Text style={styles.qualityLabel}>{t('farmerHomeSnfLabel')}</Text>
                   <Text style={styles.qualityValue}>
-                    {formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)}
+                    {(todayRecord.snfPercentage ?? (todayRecord as any).snf) != null
+                      ? formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)
+                      : '—'}
                   </Text>
                 </View>
+                {(todayRecord.lactometerReading ?? (todayRecord as any).clrDensity) != null ? (
+                  <View style={styles.qualityPill}>
+                    <Text style={styles.qualityLabel}>CLR</Text>
+                    <Text style={styles.qualityValue}>
+                      {todayRecord.lactometerReading ?? (todayRecord as any).clrDensity}
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={styles.qualityPill}>
                   <Text style={styles.qualityLabel}>{t('farmerHomeRateUpperLabel')}</Text>
                   <Text style={styles.qualityValue}>

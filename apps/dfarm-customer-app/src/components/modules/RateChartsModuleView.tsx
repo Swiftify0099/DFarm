@@ -10,7 +10,12 @@ import {
   type EditableRateMatrixCell,
   type MeasurementBoundsOverride,
 } from '../../../../../packages/shared-types/src/rateChartBuilder';
-import { validateChartAxesAgainstMeasurementConfig } from '../../../../../packages/shared-types/src/measurement';
+import {
+  evaluateRateChartEligibility,
+  normalizeChartPricingAxesMode,
+  selectActiveRateChartForCategory,
+  validateChartAxesAgainstMeasurementConfig,
+} from '../../../../../packages/shared-types/src/measurement';
 import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
 import {
   OfflineSensitiveNoticeBanner,
@@ -255,8 +260,8 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
   );
 
   const mismatchedCharts = charts.filter((c) => {
-    const status = String(c.versionStatus || '').toUpperCase();
-    if (!(c.isActive || status === 'ACTIVE' || status === 'PUBLISHED') || !c.axesMode) {
+    const elig = evaluateRateChartEligibility(c);
+    if (!elig.isEligible || !c.axesMode) {
       return false;
     }
     if (mcQuery.data) {
@@ -264,6 +269,17 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     }
     return c.axesMode !== effectiveAxesMode;
   });
+
+  const activeCalcSelection = useMemo(
+    () =>
+      selectActiveRateChartForCategory(charts, {
+        milkCategory: calcCategory,
+        centerId: scopedCenterId || mcQuery.data?.centerId || null,
+      }),
+    [calcCategory, charts, mcQuery.data?.centerId, scopedCenterId]
+  );
+  const calcChartAxes: AxesMode =
+    normalizeChartPricingAxesMode(activeCalcSelection.chart?.axesMode) || effectiveAxesMode;
 
   // Paginated matrix viewer with degree slices
   const availableDegreeSlices = useMemo(() => {
@@ -411,8 +427,8 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       return dairyBusinessService.previewMilkRate({
         milkCategory: calcCategory,
         fatPercentage: fat,
-        snfPercentage: effectiveAxesMode === 'FAT_ONLY' ? null : snf,
-        degreeValue: effectiveAxesMode === 'FAT_SNF_DEGREE' ? deg : null,
+        snfPercentage: calcChartAxes === 'FAT_ONLY' ? null : snf,
+        degreeValue: calcChartAxes === 'FAT_SNF_DEGREE' ? deg : null,
         weightLiters: qty,
         centerId: scopedCenterId,
       });
@@ -1149,12 +1165,25 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       {/* TAB 2: CALCULATOR */}
       {activeTab === 'CALCULATOR' && gates.canQueryRateCharts ? (
         <ClayCard variant="raised" style={s.sectionCard}>
-          <Text style={s.sectionTitle}>{t('opsRatePreviewTitle')}</Text>
+          <View style={s.rowBetween}>
+            <Text style={s.sectionTitle}>{t('opsRatePreviewTitle')}</Text>
+            <ClayBadge
+              label={
+                activeCalcSelection.chart
+                  ? `${calcCategory} · ${calcChartAxes} · v${activeCalcSelection.chart.versionNumber ?? '—'}`
+                  : `${calcCategory} · ${activeCalcSelection.availabilityState}`
+              }
+              variant={activeCalcSelection.chart ? 'sage' : 'brass'}
+            />
+          </View>
           <View style={s.chipRow}>
             {(['COW', 'BUFFALO'] as const).map((cat) => (
               <Pressable
                 key={cat}
-                onPress={() => setCalcCategory(cat)}
+                onPress={() => {
+                  setCalcCategory(cat);
+                  setCalcPreview(null);
+                }}
                 style={[s.pill, calcCategory === cat && s.pillActive]}
               >
                 <Text style={[s.pillText, calcCategory === cat && s.pillTextActive]}>
@@ -1167,12 +1196,12 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
             <View style={s.fieldHalf}>
               <ClayInput label={t('opsMilkFatLabel')} value={calcFat} onChangeText={setCalcFat} keyboardType="decimal-pad" />
             </View>
-            {effectiveAxesMode !== 'FAT_ONLY' ? (
+            {calcChartAxes !== 'FAT_ONLY' ? (
               <View style={s.fieldHalf}>
                 <ClayInput label={t('opsMilkSnfLabel')} value={calcSnf} onChangeText={setCalcSnf} keyboardType="decimal-pad" />
               </View>
             ) : null}
-            {effectiveAxesMode === 'FAT_SNF_DEGREE' ? (
+            {calcChartAxes === 'FAT_SNF_DEGREE' ? (
               <View style={s.fieldHalf}>
                 <ClayInput label={`${t('opsMilkDegreeLabel')} (CLR)`} value={calcDegree} onChangeText={setCalcDegree} keyboardType="decimal-pad" />
               </View>

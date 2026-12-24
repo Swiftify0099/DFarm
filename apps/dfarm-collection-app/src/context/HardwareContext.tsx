@@ -30,6 +30,7 @@ import {
   derivePricingAxesMode,
   getShiftScheduleContext,
   normalizeRfidUid,
+  resolveCategoryMeasurementRequirements,
   validateScaleUnitCompatibility,
   type AnalyzerModelTarget,
   type EkomilkKeypadCommandResult,
@@ -237,31 +238,51 @@ const HardwareContext = createContext<HardwareContextType | undefined>(undefined
 
 function validateMeasurementFields(
   merged: MilkMeasurements,
-  mc?: import('@dfarm/shared-types').DairyMeasurementConfigDTO | null
+  mc?: import('@dfarm/shared-types').DairyMeasurementConfigDTO | null,
+  activeChart?: RateChartCacheItem | null
 ): { valid: boolean; errors: string[] } {
   const errors: string[] = []
-  const fatEnabled = mc ? mc.fatEnabled : true
-  const fatReq = mc ? Boolean(mc.fatRequired || mc.fatUsedForRate) : true
-  const snfEnabled = mc ? mc.snfEnabled : true
-  const snfReq = mc ? Boolean(mc.snfRequired || mc.snfUsedForRate) : true
-  const degreeEnabled = mc ? mc.degreeEnabled : false
-  const degreeReq = mc ? Boolean(mc.degreeRequired || mc.degreeUsedForRate) : false
+  const milkCat = (merged.milkCategory || 'COW') as MilkCategory
+  const fatEnabled = mc ? mc.fatEnabled !== false : true
+  const snfEnabled = mc ? Boolean(mc.snfEnabled) : true
+  const degreeEnabled = mc ? Boolean(mc.degreeEnabled) : false
+
+  let fatReq = mc ? Boolean(mc.fatRequired || mc.fatUsedForRate) : true
+  let snfReq = mc ? Boolean(mc.snfRequired || mc.snfUsedForRate) : true
+  let degreeReq = mc ? Boolean(mc.degreeRequired || mc.degreeUsedForRate) : false
+
+  if (mc && activeChart) {
+    const reqs = resolveCategoryMeasurementRequirements({
+      config: mc,
+      chart: activeChart,
+      milkCategory: milkCat,
+    })
+    if (reqs.blockReason) {
+      errors.push(reqs.blockReason)
+    }
+    fatReq = reqs.fatRequired
+    snfReq = reqs.snfRequired
+    degreeReq = reqs.degreeRequired
+  } else if (activeChart?.axesMode) {
+    snfReq = Boolean(mc?.snfRequired || activeChart.axesMode === 'FAT_SNF' || activeChart.axesMode === 'FAT_SNF_DEGREE')
+    degreeReq = Boolean(mc?.degreeRequired || activeChart.axesMode === 'FAT_SNF_DEGREE')
+  }
 
   if (fatEnabled && (fatReq || merged.fat > 0)) {
-    const fMin = mc?.fatMin ?? (merged.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
-    const fMax = mc?.fatMax ?? (merged.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
+    const fMin = mc?.fatMin ?? (milkCat === 'BUFFALO' ? 4.5 : 2.5)
+    const fMax = mc?.fatMax ?? (milkCat === 'BUFFALO' ? 15.0 : 8.0)
     if (merged.fat < fMin || merged.fat > fMax) errors.push(`Fat out of bounds (${fMin}% - ${fMax}%)`)
   }
   if (snfEnabled && (snfReq || merged.snf > 0)) {
-    const sMin = mc?.snfMin ?? (merged.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
-    const sMax = mc?.snfMax ?? (merged.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
+    const sMin = mc?.snfMin ?? (milkCat === 'BUFFALO' ? 7.5 : 7.0)
+    const sMax = mc?.snfMax ?? (milkCat === 'BUFFALO' ? 12.5 : 11.0)
     if (merged.snf < sMin || merged.snf > sMax) errors.push(`SNF out of bounds (${sMin}% - ${sMax}%)`)
   }
   if (degreeEnabled) {
     const dMin = mc?.degreeMin ?? 15.0
     const dMax = mc?.degreeMax ?? 45.0
     if (degreeReq && (merged.clrDensity === null || merged.clrDensity === undefined || merged.clrDensity <= 0)) {
-      errors.push('Degree (CLR) reading is required for this dairy')
+      errors.push(`Degree (CLR) reading is required for ${milkCat} rate chart`)
     } else if (merged.clrDensity !== null && (merged.clrDensity < dMin || merged.clrDensity > dMax)) {
       errors.push(`Degree CLR out of bounds (${dMin} - ${dMax})`)
     }
@@ -337,10 +358,13 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     centerId: getStoredOperatorAuth().centerId || null,
   })
   const measurementConfigRef = useRef(measurementConfig)
+  const rateChartsRef = useRef(rateCharts)
   useEffect(() => {
+    rateChartsRef.current = rateCharts
     measurementConfigRef.current = measurementConfig
     setMeasurements((prev) => {
-      const { valid, errors } = validateMeasurementFields(prev, measurementConfig)
+      const cat = (prev.milkCategory || 'COW') as MilkCategory
+      const { valid, errors } = validateMeasurementFields(prev, measurementConfig, rateCharts?.[cat] || null)
       if (
         prev.readingsValid === valid &&
         prev.validationErrors.join('|') === errors.join('|')
@@ -353,7 +377,7 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         validationErrors: errors,
       }
     })
-  }, [measurementConfig])
+  }, [measurementConfig, rateCharts])
   const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
     COW: null,
     BUFFALO: null,
@@ -789,6 +813,9 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const run = (async () => {
       lastSessionRefreshAtRef.current = Date.now()
       try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('BROWSER_OFFLINE')
+        }
         const session = await fetchAuthorizedActiveSession(resolvedDeviceId, cleanCenterId)
         const scheduleMeta =
           typeof (sessionsApi as any).getLatestScheduleMeta === 'function'
@@ -1527,7 +1554,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           scaleStable: reading.isStable,
           scaleConnected: true,
         }
-        const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
+        const { valid, errors } = validateMeasurementFields(
+          merged,
+          measurementConfigRef.current,
+          rateChartsRef.current?.[merged.milkCategory] || null
+        )
         merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
@@ -1553,7 +1584,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           temperatureCelsius: reading.temperatureCelsius ?? prev.temperatureCelsius,
           analyzerConnected: true,
         }
-        const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
+        const { valid, errors } = validateMeasurementFields(
+          merged,
+          measurementConfigRef.current,
+          rateChartsRef.current?.[merged.milkCategory] || null
+        )
         merged.readingsValid = valid
         merged.validationErrors = errors
         return merged
@@ -1622,10 +1657,35 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 ) {
                   updates.clrDensity = liveFrame.channels.clr.value
                   provUpdates.clrSource = 'MACHINE'
+                } else {
+                  setMeasurementProvenance((prevProv) => {
+                    if (prevProv.clrSource === 'MACHINE') {
+                      setMeasurements((p) => {
+                        const cleared = { ...p, clrDensity: null }
+                        const { valid, errors } = validateMeasurementFields(
+                          cleared,
+                          mc,
+                          rateChartsRef.current?.[cleared.milkCategory] || null
+                        )
+                        return { ...cleared, readingsValid: valid, validationErrors: errors }
+                      })
+                    }
+                    return prevProv
+                  })
                 }
                 setMeasurements((prev) => {
                   const merged = { ...prev, ...updates }
-                  const { valid, errors } = validateMeasurementFields(merged, mc)
+                  if (
+                    liveFrame.channels.clr.status !== 'MEASURED' &&
+                    measurementProvenance.clrSource === 'MACHINE'
+                  ) {
+                    merged.clrDensity = null
+                  }
+                  const { valid, errors } = validateMeasurementFields(
+                    merged,
+                    mc,
+                    rateChartsRef.current?.[merged.milkCategory] || null
+                  )
                   merged.readingsValid = valid
                   merged.validationErrors = errors
                   if (updates.fat !== undefined || updates.snf !== undefined) {
@@ -1954,7 +2014,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   ) => {
     setMeasurements((prev) => {
       const merged = { ...prev, ...updates }
-      const { valid, errors } = validateMeasurementFields(merged, measurementConfigRef.current)
+      const { valid, errors } = validateMeasurementFields(
+        merged,
+        measurementConfigRef.current,
+        rateChartsRef.current?.[merged.milkCategory] || null
+      )
       merged.readingsValid = valid
       merged.validationErrors = errors
 

@@ -77,13 +77,15 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
       shift: row.shift_type,
       milkCategory: row.milk_category,
       weightLiters: Number(row.net_weight),
+      measurementUnit: String(row.measurement_unit || 'LITERS').toUpperCase() === 'KG' ? 'KG' : 'LITERS',
       fatPercentage: Number(row.fat_percentage),
       snfPercentage: row.snf_percentage !== null && row.snf_percentage !== undefined ? Number(row.snf_percentage) : null,
       clrDensity: row.clr_density != null ? Number(row.clr_density) : null,
       temperatureC: row.temperature_c != null ? Number(row.temperature_c) : null,
       appliedRatePerLiter: Number(row.applied_rate_per_unit),
-      rateChartVersion: row.rate_chart_version || 1,
+      rateChartVersion: row.rate_chart_version != null ? Number(row.rate_chart_version) : 1,
       rateChartVersionId: row.rate_chart_version_id || null,
+      axesMode: (row.applied_rate_snapshot?.axesMode as any) || null,
       measurementConfigId: row.measurement_config_id || null,
       measurementConfigVersion: row.measurement_config_version != null ? Number(row.measurement_config_version) : null,
       pricingRule: row.pricing_rule || null,
@@ -400,7 +402,10 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
            JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
            WHERE rc.organization_id = $1
              AND rc.milk_category = $2
-           ORDER BY rc.is_active DESC, rcv.is_approved DESC, rcv.created_at DESC
+             AND rc.is_active = TRUE
+             AND rcv.is_approved = TRUE
+             AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+           ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.created_at DESC
            LIMIT 1;`,
           [orgId, t.milkCategory]
         );
@@ -431,7 +436,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
           device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
-          $9, $10, 'LITERS', $11, $12, $13, $14,
+          $9, $10, COALESCE($37, 'LITERS'), $11, $12, $13, $14,
           $15, $16, $17, 'COMPLETED',
           $1, $18,
           $19, $20, $21, $22, $23, $24,
@@ -480,6 +485,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         t.pricingRule || null,
         t.appliedRateSnapshot ? JSON.stringify(t.appliedRateSnapshot) : null,
         capturedAtIso,
+        t.measurementUnit || 'LITERS',
       ]);
 
       // 4. Update kiosk_shift_sessions totals atomically within organization scope
@@ -513,11 +519,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         c.organization_id,
         cs.device_id,
         cs.identification_method,
-        u.full_name AS operator_name
+        u.full_name AS operator_name,
+        rcv.version_number AS rate_chart_version
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE mc.id = $1
         AND mc.organization_id = $2
         AND c.organization_id = $2
@@ -542,11 +550,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         c.organization_id,
         cs.device_id,
         cs.identification_method,
-        u.full_name AS operator_name
+        u.full_name AS operator_name,
+        rcv.version_number AS rate_chart_version
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE mc.idempotency_key = $1
         AND mc.organization_id = $2
         AND c.organization_id = $2
@@ -573,11 +583,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         c.organization_id,
         cs.device_id,
         cs.identification_method,
-        u.full_name AS operator_name
+        u.full_name AS operator_name,
+        rcv.version_number AS rate_chart_version
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE mc.idempotency_key = $1
         AND mc.organization_id = $2
         AND c.organization_id = $2
@@ -750,7 +762,10 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
            JOIN rate_charts rc ON rc.id = rcv.rate_chart_id
            WHERE rc.organization_id = $1
              AND rc.milk_category = $2
-           ORDER BY rc.is_active DESC, rcv.is_approved DESC, rcv.created_at DESC
+             AND rc.is_active = TRUE
+             AND rcv.is_approved = TRUE
+             AND (rcv.status IN ('PUBLISHED', 'ACTIVE') OR rcv.status IS NULL)
+           ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.created_at DESC
            LIMIT 1;`,
           [orgId, t.milkCategory]
         );
@@ -782,7 +797,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
           device_captured_at, server_received_at, created_at, synced_at
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
-          $9, $10, 'LITERS', $11, $12, $13, $14,
+          $9, $10, COALESCE($37, 'LITERS'), $11, $12, $13, $14,
           $15, $16, $17, 'COMPLETED',
           $1, $18,
           $19, $20, $21, $22, $23, $24,
@@ -832,6 +847,7 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         t.pricingRule || null,
         t.appliedRateSnapshot ? JSON.stringify(t.appliedRateSnapshot) : null,
         capturedAtIso,
+        t.measurementUnit || 'LITERS',
       ]);
 
       const wasInserted = Boolean(insertRes && insertRes.rows.length > 0 && insertRes.rows[0]?.id === t.id);
@@ -1030,11 +1046,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         c.organization_id,
         cs.device_id,
         cs.identification_method,
-        u.full_name AS operator_name
+        u.full_name AS operator_name,
+        rcv.version_number AS rate_chart_version
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE ${sessionWhere}
         AND mc.organization_id = $3
         AND c.organization_id = $3
@@ -1089,11 +1107,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
         c.organization_id,
         cs.device_id,
         cs.identification_method,
-        u.full_name AS operator_name
+        u.full_name AS operator_name,
+        rcv.version_number AS rate_chart_version
       FROM milk_collections mc
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE (mc.customer_id = $1 OR c.global_customer_id = $1)
         AND mc.organization_id = $4
         AND c.organization_id = $4
@@ -1166,11 +1186,13 @@ export class PostgresCollectionTransactionRepository implements ICollectionTrans
             c.organization_id,
             cs.device_id,
             cs.identification_method,
-            u.full_name AS operator_name
+            u.full_name AS operator_name,
+            rcv.version_number AS rate_chart_version
           FROM milk_collections mc
           JOIN customers c ON c.id = mc.customer_id
           LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
           LEFT JOIN users u ON u.id = cs.operator_id
+          LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
           WHERE mc.customer_id = $1
             AND mc.organization_id = $2
             AND c.organization_id = $2

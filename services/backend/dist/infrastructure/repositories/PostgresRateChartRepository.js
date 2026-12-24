@@ -49,7 +49,9 @@ export class PostgresRateChartRepository {
         AND rc.milk_category = $2
         AND rc.is_active = TRUE
         AND ${centerClause}
-        ${opts.withStatusColumn ? "AND (rcv.is_approved = TRUE OR rcv.status IN ('PUBLISHED', 'APPROVED')) AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'SUPERSEDED', 'ARCHIVED'))" : 'AND rcv.is_approved = TRUE'}
+        ${opts.withStatusColumn
+            ? "AND ((rcv.is_approved = TRUE AND rcv.status IN ('PUBLISHED', 'ACTIVE')) OR (rcv.status IS NULL AND rcv.is_approved = TRUE)) AND (rcv.status IS NULL OR rcv.status NOT IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED', 'DEACTIVATED', 'INACTIVE', 'CANCELLED'))"
+            : 'AND rcv.is_approved = TRUE'}
         AND rcv.effective_from <= $${endParamIdx}::timestamptz
         AND (rcv.effective_to IS NULL OR rcv.effective_to >= $${startParamIdx}::timestamptz)
       ORDER BY (CASE WHEN rc.center_id IS NOT NULL THEN 1 ELSE 2 END) ASC, rcv.version_number DESC

@@ -25,6 +25,47 @@ export function normalizeMilkCollectionRecord(raw: any): MilkCollectionRecord {
     rawTime = String(raw.timestamp).split('T')[1].substring(0, 5);
   }
 
+  const rawSnfCandidate = raw.snfPercentage ?? raw.snf ?? raw.snf_percentage;
+  const parsedSnf =
+    rawSnfCandidate != null &&
+    rawSnfCandidate !== '' &&
+    Number.isFinite(Number(rawSnfCandidate)) &&
+    Number(rawSnfCandidate) > 0
+      ? Number(rawSnfCandidate)
+      : null;
+
+  const rawClrCandidate =
+    raw.lactometerReading ??
+    raw.clrDensity ??
+    raw.clr_density ??
+    raw.degreeValue ??
+    raw.degreeClr;
+  const parsedClr =
+    rawClrCandidate != null &&
+    rawClrCandidate !== '' &&
+    Number.isFinite(Number(rawClrCandidate)) &&
+    Number(rawClrCandidate) > 0
+      ? Number(rawClrCandidate)
+      : undefined;
+
+  const rawUnit = String(raw.measurementUnit || raw.measurement_unit || 'LITERS').toUpperCase();
+  const measurementUnit: 'KG' | 'LITERS' = rawUnit === 'KG' ? 'KG' : 'LITERS';
+
+  const rawChartVersion =
+    raw.rateChartVersion ??
+    raw.rate_chart_version ??
+    raw.appliedRateSnapshot?.rateChartVersion;
+  const parsedChartVersion =
+    rawChartVersion != null && Number.isFinite(Number(rawChartVersion))
+      ? Number(rawChartVersion)
+      : null;
+
+  const rawAxes = raw.axesMode ?? raw.appliedRateSnapshot?.axesMode ?? null;
+  const parsedAxes =
+    rawAxes === 'FAT_ONLY' || rawAxes === 'FAT_SNF' || rawAxes === 'FAT_SNF_DEGREE'
+      ? rawAxes
+      : null;
+
   return {
     id: String(raw.id || ''),
     receiptNumber: String(
@@ -38,14 +79,14 @@ export function normalizeMilkCollectionRecord(raw: any): MilkCollectionRecord {
     collectionTime: String(rawTime || (shift === 'MORNING' ? '07:00' : '18:00')),
     animalType,
     quantityLiters: Number(rawQty) || 0,
+    measurementUnit,
     fatPercentage: Number(raw.fatPercentage ?? raw.fat ?? 0) || 0,
-    snfPercentage: Number(raw.snfPercentage ?? raw.snf ?? 0) || 0,
-    lactometerReading:
-      raw.lactometerReading != null || raw.clrDensity != null
-        ? Number(raw.lactometerReading ?? raw.clrDensity)
-        : undefined,
+    snfPercentage: parsedSnf,
+    lactometerReading: parsedClr,
     ratePerLiter: Number(rawRate) || 0,
     totalAmount: Number(rawTotal) || 0,
+    rateChartVersion: parsedChartVersion,
+    axesMode: parsedAxes,
     operatorName: String(raw.operatorName || 'Collection Center'),
     operatorId: String(raw.operatorId || raw.deviceId || 'OP-01'),
     verifiedBiometrically: Boolean(

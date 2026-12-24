@@ -11,7 +11,7 @@ import { DomainError } from '../../domain/errors/index.js';
 import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
-import { formatDateInTimeZone, roundHalfUp, derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, } from '@dfarm/shared-types';
+import { formatDateInTimeZone, roundHalfUp, derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, validateMeasurementInputsAgainstConfig, } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
 import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
@@ -2059,7 +2059,33 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
         const requestedCenterId = typeof centerId === 'string' && centerId.trim()
             ? centerId.trim()
             : (req.user?.centerId || '');
-        const targetCenterId = requestedCenterId === SYNTHETIC_FALLBACK_CENTER_ID ? '' : requestedCenterId;
+        const cleanRequestedCenter = requestedCenterId === SYNTHETIC_FALLBACK_CENTER_ID ? '' : requestedCenterId;
+        const previewReadPermissions = [
+            'VIEW_RATE_CHARTS',
+            'rate_charts:read',
+            'policies:rate_read',
+            'collections:view_all',
+            'collections:intake',
+        ];
+        const previewScope = await resolveStaffCenterScope(req, {
+            requestedCenterId: cleanRequestedCenter || undefined,
+            organizationId,
+            db: await getStrictRateTenantDb(organizationId),
+            requiredOrgPermissions: previewReadPermissions,
+            requiredCenterPermissions: previewReadPermissions,
+            allowSuperAdmin: true,
+        });
+        const targetCenterId = cleanRequestedCenter || previewScope.effectiveCenterId || '';
+        if (!previewScope.isOrganizationWide &&
+            cleanRequestedCenter &&
+            !previewScope.allowedCenterIds.some((c) => c.toLowerCase() === cleanRequestedCenter.toLowerCase())) {
+            res.status(403).json({
+                success: false,
+                code: 'CROSS_CENTER_ACCESS_DENIED',
+                error: 'Cross-center rate preview blocked for requested centerId.',
+            });
+            return;
+        }
         const dairyTz = await resolveDairyTimezone(organizationId, targetCenterId);
         const evalDate = typeof businessDate === 'string' && businessDate.trim()
             ? businessDate.trim()
@@ -2102,7 +2128,55 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
                 return;
             }
             const vRow = verRes.rows[0];
+            if (vRow.milk_category !== milkCategory) {
+                res.status(400).json({
+                    success: false,
+                    code: 'MILK_CATEGORY_MISMATCH',
+                    error: `Requested version belongs to ${vRow.milk_category}, not ${milkCategory}.`,
+                });
+                return;
+            }
+            const vCenter = vRow.center_id ? String(vRow.center_id) : null;
+            if (!previewScope.isOrganizationWide &&
+                vCenter !== null &&
+                !previewScope.allowedCenterIds.some((c) => c.toLowerCase() === vCenter.toLowerCase())) {
+                res.status(403).json({
+                    success: false,
+                    code: 'CROSS_CENTER_ACCESS_DENIED',
+                    error: 'Access denied: rate chart version belongs to another collection center.',
+                });
+                return;
+            }
             const formula = vRow.formula_definition && typeof vRow.formula_definition === 'object' ? vRow.formula_definition : {};
+            const preResolvedAxesMode = (vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || 'FAT_SNF');
+            const verInputCheck = validateMeasurementInputsAgainstConfig({
+                config: {
+                    ...measurementConfig,
+                    fatEnabled: true,
+                    snfEnabled: preResolvedAxesMode !== 'FAT_ONLY',
+                    degreeEnabled: preResolvedAxesMode === 'FAT_SNF_DEGREE',
+                    fatMin: measurementConfig.fatMin ?? 1.0,
+                    fatMax: measurementConfig.fatMax ?? 15.0,
+                    snfMin: measurementConfig.snfMin ?? 4.0,
+                    snfMax: measurementConfig.snfMax ?? 15.0,
+                    degreeMin: measurementConfig.degreeMin ?? 10.0,
+                    degreeMax: measurementConfig.degreeMax ?? 50.0,
+                },
+                milkCategory,
+                weightLiters: effVol,
+                fatPercentage: effFat,
+                snfPercentage: effSnf,
+                degreeValue: effDegree,
+                chartAxesMode: preResolvedAxesMode,
+            });
+            if (!verInputCheck.isValid) {
+                res.status(400).json({
+                    success: false,
+                    code: verInputCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+                    error: verInputCheck.errors.join('; ') || 'Invalid measurement inputs for selected chart version.',
+                });
+                return;
+            }
             let cellsRes;
             try {
                 cellsRes = await tenantDb.query(`SELECT fat_percentage, snf_percentage, degree_percentage, rate_per_unit
@@ -2198,6 +2272,31 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
             });
             return;
         }
+        const inputCheck = validateMeasurementInputsAgainstConfig({
+            config: {
+                ...measurementConfig,
+                fatMin: measurementConfig.fatMin ?? 1.0,
+                fatMax: measurementConfig.fatMax ?? 15.0,
+                snfMin: measurementConfig.snfMin ?? 4.0,
+                snfMax: measurementConfig.snfMax ?? 15.0,
+                degreeMin: measurementConfig.degreeMin ?? 10.0,
+                degreeMax: measurementConfig.degreeMax ?? 50.0,
+            },
+            milkCategory,
+            weightLiters: effVol,
+            fatPercentage: effFat,
+            snfPercentage: effSnf,
+            degreeValue: effDegree,
+            chartAxesMode,
+        });
+        if (!inputCheck.isValid) {
+            res.status(400).json({
+                success: false,
+                code: inputCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+                error: inputCheck.errors.join('; ') || 'Invalid measurement inputs for dairy configuration.',
+            });
+            return;
+        }
         const previewSnf = chartAxesMode === 'FAT_ONLY' ? null : effSnf;
         const previewDegree = chartAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null;
         const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
@@ -2214,6 +2313,7 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
             success: true,
             data: {
                 milkCategory,
+                rateChartId: activeChart.id,
                 rateChartVersionId: activeChart.versionId,
                 rateChartVersion: activeChart.version,
                 axesMode: calculation.snapshot.axesMode,
@@ -2224,6 +2324,7 @@ router.post('/preview', authenticate, authorizePermission('VIEW_RATE_CHARTS', 'r
                 ratePerLiter: calculation.ratePerLiter,
                 totalAmount: calculation.totalAmount,
                 totalPayable: calculation.totalAmount,
+                calculationRule: calculation.snapshot.calculationRule,
                 snapshot: calculation.snapshot,
                 isPreview: true,
             },

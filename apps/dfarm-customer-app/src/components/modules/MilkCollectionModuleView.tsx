@@ -2,7 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { validateMeasurementInputsAgainstConfig } from '../../../../../packages/shared-types/src/measurement';
+import {
+  DEFAULT_DAIRY_MEASUREMENT_CONFIG,
+  derivePricingAxesMode,
+  resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
+  validateMeasurementInputsAgainstConfig,
+  type DairyMeasurementConfigDTO,
+  type PricingAxesMode,
+} from '../../../../../packages/shared-types/src/measurement';
 import { ClayBadge, ClayButton, ClayCard, ClayInput } from '../../design-system';
 import {
   OfflineSensitiveNoticeBanner,
@@ -339,12 +347,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     ),
     staleTime: 60_000,
     queryFn: async () => {
-      try {
-        const res = await dairyBusinessService.listRateChartsWithMeta();
-        return Array.isArray(res.charts) ? res.charts : [];
-      } catch {
-        return [];
-      }
+      const res = await dairyBusinessService.listRateChartsWithMeta();
+      return Array.isArray(res.charts) ? res.charts : [];
     },
   });
 
@@ -380,6 +384,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     await Promise.all([
       qc.invalidateQueries({ queryKey: ['staff-mod-active-session'] }),
       qc.invalidateQueries({ queryKey: ['staff-mod-txns'] }),
+      qc.invalidateQueries({ queryKey: ['phase6-measurement-config'] }),
+      qc.invalidateQueries({ queryKey: ['phase6-intake-active-charts'] }),
       qc.invalidateQueries({ queryKey: ['role-home', 'active-session'] }),
       qc.invalidateQueries({ queryKey: ['staff-dashboard-metrics'] }),
     ]);
@@ -416,31 +422,63 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
 
   const cfg = measurementConfigQuery.data;
   const effectiveUnit: 'KG' | 'LITERS' = cfg?.measurementUnit || 'LITERS';
-  const effectiveAxesMode = cfg?.pricingAxesMode || 'FAT_SNF';
+  const effectiveAxesMode: PricingAxesMode = cfg
+    ? derivePricingAxesMode(cfg)
+    : 'FAT_SNF';
 
-  const activeChartForCategory = useMemo(() => {
+  const chartSelection = useMemo(() => {
     const list = activeRateChartsQuery.data || [];
-    const verifiedCid = gates.dataScope.verifiedCenterId;
-    const isActiveForCat = (c: any) => {
-      const cat = String(c.milkCategory || '').toUpperCase();
-      const status = String(c.versionStatus || c.status || '').toUpperCase();
-      return cat === milkCategory && (c.isActive || status === 'ACTIVE' || status === 'PUBLISHED');
-    };
-    if (verifiedCid) {
-      const centerMatch = list.find(
-        (c: any) => isActiveForCat(c) && c.centerId && String(c.centerId).toLowerCase() === verifiedCid.toLowerCase()
-      );
-      if (centerMatch) return centerMatch;
-    }
-    return list.find((c: any) => isActiveForCat(c) && !c.centerId) || null;
-  }, [activeRateChartsQuery.data, gates.dataScope.verifiedCenterId, milkCategory]);
+    return selectActiveRateChartForCategory(list, {
+      milkCategory,
+      centerId: gates.dataScope.verifiedCenterId || cfg?.centerId || null,
+      referenceDate: activeData?.businessDate || undefined,
+    });
+  }, [
+    activeData?.businessDate,
+    activeRateChartsQuery.data,
+    cfg?.centerId,
+    gates.dataScope.verifiedCenterId,
+    milkCategory,
+  ]);
 
-  const activeChartAxesModeForCategory: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | undefined =
-    activeChartForCategory?.axesMode === 'FAT_ONLY' ||
-    activeChartForCategory?.axesMode === 'FAT_SNF' ||
-    activeChartForCategory?.axesMode === 'FAT_SNF_DEGREE'
-      ? activeChartForCategory.axesMode
-      : undefined;
+  const activeChartForCategory = chartSelection.chart;
+  const activeChartScope = chartSelection.scopeUsed;
+
+  const categoryRequirements = useMemo(() => {
+    const captureConfig: Pick<
+      DairyMeasurementConfigDTO,
+      | 'fatEnabled'
+      | 'fatRequired'
+      | 'fatUsedForRate'
+      | 'snfEnabled'
+      | 'snfRequired'
+      | 'snfUsedForRate'
+      | 'degreeEnabled'
+      | 'degreeRequired'
+      | 'degreeUsedForRate'
+    > = cfg
+      ? cfg
+      : {
+          fatEnabled: true,
+          fatRequired: true,
+          fatUsedForRate: true,
+          snfEnabled: true,
+          snfRequired: true,
+          snfUsedForRate: true,
+          degreeEnabled: false,
+          degreeRequired: false,
+          degreeUsedForRate: false,
+        };
+    return resolveCategoryMeasurementRequirements({
+      config: captureConfig,
+      chart: activeChartForCategory,
+      milkCategory,
+      referenceDate: activeData?.businessDate || undefined,
+    });
+  }, [activeChartForCategory, activeData?.businessDate, cfg, milkCategory]);
+
+  const activeChartAxesModeForCategory: PricingAxesMode | undefined =
+    categoryRequirements.chartAxesMode || undefined;
 
   const rfidLookupMutation = useMutation({
     mutationFn: () => dairyBusinessService.lookupRfidCard(rfidUid),
@@ -481,6 +519,13 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
   });
 
   const validateAndNormalizeIntake = useCallback(() => {
+    if (gates.canQueryRateCharts && categoryRequirements.isCollectionBlocked) {
+      throw new Error(
+        categoryRequirements.blockReason ||
+          `Cannot record collection for ${milkCategory}: active rate chart or measurement configuration is incompatible or unavailable.`
+      );
+    }
+
     const qty = Number.parseFloat(qtyText);
     const fat = fatText.trim() ? Number.parseFloat(fatText) : null;
     const snf =
@@ -667,6 +712,20 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       return;
     }
 
+    if (measurementConfigQuery.isLoading || activeRateChartsQuery.isLoading) {
+      setIsAutoCalculatingRate(false);
+      setAutoRateError(null);
+      setPreviewResult(null);
+      return;
+    }
+
+    if (gates.canQueryRateCharts && categoryRequirements.isCollectionBlocked) {
+      setIsAutoCalculatingRate(false);
+      setAutoRateError(categoryRequirements.blockReason || null);
+      setPreviewResult(null);
+      return;
+    }
+
     if (!qtyText.trim() || (cfg?.fatEnabled !== false && !fatText.trim())) {
       setIsAutoCalculatingRate(false);
       setAutoRateError(null);
@@ -703,6 +762,13 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
           if (previewRequestSeqRef.current !== requestSeq) return;
           setPreviewResult(res);
           setAutoRateError(null);
+          if (
+            activeChartForCategory?.versionNumber != null &&
+            res.rateChartVersion != null &&
+            res.rateChartVersion !== activeChartForCategory.versionNumber
+          ) {
+            void activeRateChartsQuery.refetch();
+          }
         })
         .catch((err: any) => {
           if (previewRequestSeqRef.current !== requestSeq) return;
@@ -719,12 +785,21 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       clearTimeout(timer);
     };
   }, [
+    activeChartAxesModeForCategory,
+    activeChartForCategory?.versionId,
+    activeChartForCategory?.versionNumber,
+    activeRateChartsQuery,
     canPreviewRate,
+    categoryRequirements.blockReason,
+    categoryRequirements.isCollectionBlocked,
     cfg?.fatEnabled,
+    cfg?.versionNumber,
     degreeText,
     fatText,
+    gates.canQueryRateCharts,
     gates.dataScope.verifiedCenterId,
     isOffline,
+    measurementConfigQuery.isLoading,
     milkCategory,
     qtyText,
     session?.token,
@@ -833,8 +908,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         identificationMethod: selectedFarmer?.identMethod || 'MANUAL_SEARCH',
         collectedAtIso: res.collectedAt || new Date().toISOString(),
         locale,
-        rateChartVersion: res.rateChartVersion ?? previewResult?.rateChartVersion ?? null,
-        axesMode: res.axesMode ?? previewResult?.axesMode ?? effectiveAxesMode,
+        rateChartVersion: res.rateChartVersion ?? previewResult?.rateChartVersion ?? activeChartForCategory?.versionNumber ?? null,
+        axesMode: res.axesMode ?? previewResult?.axesMode ?? activeChartAxesModeForCategory ?? effectiveAxesMode,
         measurementSource,
         overrideReason: measurementSource === 'MANUAL_OVERRIDE' ? overrideReason.trim() : null,
         syncStatus: res.isIdempotentReplay ? 'IDEMPOTENT_REPLAY' : 'SERVER_RECORDED',
@@ -1013,10 +1088,88 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
           <View style={s.rowBetween}>
             <Text style={s.sectionTitle}>{t('opsMilkIntakeFormTitle')}</Text>
             <ClayBadge
-              label={`${effectiveAxesMode} · ${effectiveUnit}`}
-              variant="sage"
+              label={
+                categoryRequirements.chartAxesMode
+                  ? `${milkCategory} · ${categoryRequirements.chartAxesMode} · v${activeChartForCategory?.versionNumber ?? '—'} · ${effectiveUnit}`
+                  : measurementConfigQuery.isLoading || activeRateChartsQuery.isLoading
+                  ? `LOADING · ${effectiveUnit}`
+                  : measurementConfigQuery.isError || activeRateChartsQuery.isError
+                  ? `FETCH ERROR · ${effectiveUnit}`
+                  : `${milkCategory} · NO ACTIVE CHART · ${effectiveUnit}`
+              }
+              variant={
+                categoryRequirements.hasActiveChart && categoryRequirements.compatibility.isCompatible
+                  ? 'sage'
+                  : 'brass'
+              }
             />
           </View>
+
+          {measurementConfigQuery.isLoading || activeRateChartsQuery.isLoading ? (
+            <View style={s.previewBox}>
+              <Text style={s.rowMeta}>
+                Loading dairy measurement settings and active approved {milkCategory} rate chart...
+              </Text>
+            </View>
+          ) : measurementConfigQuery.isError || activeRateChartsQuery.isError ? (
+            <View style={s.previewBox}>
+              <Text style={s.subTitle}>Unable to Load Measurement Config or Rate Charts</Text>
+              <Text style={s.rowMeta}>
+                Collection is blocked until active configuration and category rate chart metadata load safely.
+              </Text>
+              <View style={s.actionRow}>
+                <ClayButton
+                  title={t('modShellRetryBtn')}
+                  variant="outline"
+                  size="sm"
+                  onPress={() => {
+                    void measurementConfigQuery.refetch();
+                    void activeRateChartsQuery.refetch();
+                  }}
+                />
+              </View>
+            </View>
+          ) : (
+            <View style={s.previewBox}>
+              <View style={s.rowBetween}>
+                <Text style={s.subTitle}>
+                  Active Chart ({milkCategory}):{' '}
+                  {activeChartForCategory && categoryRequirements.hasActiveChart
+                    ? `${activeChartForCategory.name || milkCategory} · ${categoryRequirements.chartAxesMode}`
+                    : chartSelection.availabilityState}
+                </Text>
+                <ClayBadge
+                  label={
+                    activeChartForCategory && categoryRequirements.hasActiveChart
+                      ? `v${activeChartForCategory.versionNumber ?? 1} · ${
+                          activeChartScope === 'CENTER_SPECIFIC' ? 'CENTER' : 'ORG'
+                        }`
+                      : categoryRequirements.chartStatus
+                  }
+                  variant={
+                    categoryRequirements.hasActiveChart && categoryRequirements.compatibility.isCompatible
+                      ? 'forest'
+                      : 'error'
+                  }
+                />
+              </View>
+              <Text style={s.rowMeta}>
+                Global Capture (v{cfg?.versionNumber ?? 1} · {cfg?.centerId ? 'Center' : 'Org'}): FAT{' '}
+                {cfg?.fatEnabled !== false ? 'On' : 'Off'} · SNF {cfg?.snfEnabled ? 'On' : 'Off'}
+                {cfg?.snfEnabled && cfg?.snfRequired ? ' (Global Req)' : ''} · Degree (CLR){' '}
+                {cfg?.degreeEnabled ? 'On' : 'Off'}
+                {cfg?.degreeEnabled && cfg?.degreeRequired ? ' (Global Req)' : ''}
+              </Text>
+              {(measurementConfigQuery.isRefetchError || activeRateChartsQuery.isRefetchError) && !isOffline ? (
+                <Text style={s.rowMeta}>
+                  Stale cache notice: Last refresh failed. Verify live rules or retry before submitting.
+                </Text>
+              ) : null}
+              {gates.canQueryRateCharts && categoryRequirements.isCollectionBlocked && categoryRequirements.blockReason ? (
+                <Text style={s.rowMeta}>Blocked: {categoryRequirements.blockReason}</Text>
+              ) : null}
+            </View>
+          )}
 
           {gates.canQueryActiveSession &&
           !activeSessionQuery.isLoading &&
@@ -1139,6 +1292,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 disabled={intakeMutation.isPending}
                 onPress={() => {
                   setMilkCategory(cat);
+                  setErrorMsg(null);
                   invalidatePreviewAndKey();
                 }}
                 style={[s.pill, milkCategory === cat && s.pillActive]}
@@ -1395,41 +1549,43 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 editable={!intakeMutation.isPending}
               />
             </View>
-            {cfg?.snfEnabled !== false ? (
+            {cfg?.snfEnabled !== false || categoryRequirements.snfIncompatibleMissingCapture ? (
               <View style={s.fieldHalf}>
                 <ClayInput
                   label={`${t('opsMilkSnfLabel')}${
-                    cfg?.snfRequired ||
-                    (activeChartAxesModeForCategory
-                      ? activeChartAxesModeForCategory !== 'FAT_ONLY'
-                      : cfg?.snfUsedForRate)
-                      ? ' *'
-                      : ''
+                    categoryRequirements.snfIncompatibleMissingCapture
+                      ? ' * (Disabled in Global Config)'
+                      : categoryRequirements.snfUsedForRate
+                      ? ' * (Required for Rate)'
+                      : categoryRequirements.snfRequiredByGlobal
+                      ? ' * (Global Required)'
+                      : ' (Optional / Info Only)'
                   }`}
                   value={snfText}
                   onChangeText={(v) => handleManualFieldEdit(setSnfText, v)}
                   keyboardType="decimal-pad"
                   placeholder="8.5"
-                  editable={!intakeMutation.isPending}
+                  editable={cfg?.snfEnabled !== false && !intakeMutation.isPending}
                 />
               </View>
             ) : null}
-            {cfg?.degreeEnabled ? (
+            {cfg?.degreeEnabled || categoryRequirements.degreeIncompatibleMissingCapture ? (
               <View style={s.fieldHalf}>
                 <ClayInput
                   label={`${t('opsMilkDegreeLabel')} (CLR)${
-                    cfg?.degreeRequired ||
-                    (activeChartAxesModeForCategory
-                      ? activeChartAxesModeForCategory === 'FAT_SNF_DEGREE'
-                      : cfg?.degreeUsedForRate)
-                      ? ' *'
-                      : ''
+                    categoryRequirements.degreeIncompatibleMissingCapture
+                      ? ' * (Disabled in Global Config)'
+                      : categoryRequirements.degreeUsedForRate
+                      ? ' * (Required for Rate)'
+                      : categoryRequirements.degreeRequiredByGlobal
+                      ? ' * (Global Required)'
+                      : ' (Optional / Info Only)'
                   }`}
                   value={degreeText}
                   onChangeText={(v) => handleManualFieldEdit(setDegreeText, v)}
                   keyboardType="decimal-pad"
                   placeholder="28.0"
-                  editable={!intakeMutation.isPending}
+                  editable={Boolean(cfg?.degreeEnabled) && !intakeMutation.isPending}
                 />
               </View>
             ) : null}
@@ -1487,6 +1643,11 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 isOffline ||
                 !selectedFarmer ||
                 !activeData?.isCollectionOpen ||
+                measurementConfigQuery.isLoading ||
+                activeRateChartsQuery.isLoading ||
+                measurementConfigQuery.isError ||
+                activeRateChartsQuery.isError ||
+                (gates.canQueryRateCharts && categoryRequirements.isCollectionBlocked) ||
                 intakeMutation.isPending
               }
               loading={intakeMutation.isPending}

@@ -530,14 +530,19 @@ export const SettingsModuleView: React.FC<SettingsModuleViewProps> = ({
         </View>
       </ClayCard>
 
-      {/* Live Measurement & Shift Window Config */}
+      {/* Live Global Capture & Shift Window Config */}
       {cfg ? (
         <ClayCard variant="raised" style={s.sectionCard}>
           <Text style={s.sectionTitle}>{t('opsSettingsMeasurementTitle')}</Text>
           <View style={s.listRow}>
-            <Text style={s.rowMeta}>{t('opsMilkConfigLine', { mode: cfg.pricingAxesMode })}</Text>
+            <Text style={s.rowMeta}>
+              Global Capture v{cfg.versionNumber ?? 1} · FAT {cfg.fatEnabled ? 'On' : 'Off'} · SNF {cfg.snfEnabled ? 'On' : 'Off'} · CLR {cfg.degreeEnabled ? 'On' : 'Off'} ({cfg.measurementUnit || 'LITERS'})
+            </Text>
             <ClayBadge label={cfg.source} variant="sage" />
           </View>
+          <Text style={s.rowMeta}>
+            Fallback Policy Axes: {cfg.pricingAxesMode} (Category charts control live pricing axes per COW/BUFFALO)
+          </Text>
           <Text style={s.rowMeta}>
             MORNING {cfg.morningShiftStartHour}:00–{cfg.morningShiftEndHour}:00 · EVENING{' '}
             {cfg.eveningShiftStartHour}:00–{cfg.eveningShiftEndHour}:00

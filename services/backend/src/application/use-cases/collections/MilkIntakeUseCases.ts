@@ -38,6 +38,7 @@ export interface ProcessMilkIntakeDTO {
   organizationId: string;
   milkCategory: MilkCategory;
   weightLiters: number;
+  measurementUnit?: 'KG' | 'LITERS';
   fatPercentage: number;
   snfPercentage: number | null;
   clrDensity?: number | null;
@@ -298,6 +299,7 @@ export class ProcessMilkIntakeUseCase {
       shift: session.shift,
       milkCategory: dto.milkCategory,
       weightLiters: dto.weightLiters,
+      measurementUnit: dto.measurementUnit === 'KG' ? 'KG' : 'LITERS',
       fatPercentage: dto.fatPercentage,
       snfPercentage: effectiveSnf,
       clrDensity: effectiveDegree,
@@ -305,6 +307,7 @@ export class ProcessMilkIntakeUseCase {
       appliedRatePerLiter: appliedRate,
       rateChartVersion: rateChart.version,
       rateChartVersionId: (rateChart as any).versionId || null,
+      axesMode: chartAxesMode,
       measurementConfigId: measurementConfig.id || null,
       measurementConfigVersion: measurementConfig.versionNumber,
       pricingRule: calculation.snapshot.calculationRule,

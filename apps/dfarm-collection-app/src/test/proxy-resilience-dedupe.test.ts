@@ -4,8 +4,10 @@ import {
   clearStoredOperatorAuth,
   identityApi,
   ratesApi,
+  sessionsApi,
   setStoredOperatorAuth,
 } from '@/api/client'
+import { networkManager } from '@/services/network-manager'
 import { localDB } from '@/services/local-storage'
 
 function createFakeJwt(payload: Record<string, unknown>): string {
@@ -118,5 +120,32 @@ describe('Collection App API Proxy Resilience & In-Flight Deduplication', () => 
 
     expect(calls).toBe(2) // 1 initial 502 + 1 retry shared across all 3 callers
     expect(results).toEqual([[], [], []])
+  })
+
+  it('fails fast without retrying ENOTFOUND upstream proxy errors and updates networkManager status', async () => {
+    networkManager.setStatus('ONLINE')
+    let calls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls += 1
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: {
+            code: 'PROXY_UPSTREAM_UNAVAILABLE',
+            upstreamCode: 'ENOTFOUND',
+            message:
+              'Upstream API (https://dfarm-backend.onrender.com) is unreachable (ENOTFOUND — device offline or DNS unavailable).',
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      )
+    })
+
+    await expect(
+      sessionsApi.getActiveSession('Popat Yewale', '4002a164-2c06-4aea-8f74-5d7dd1e9e5ea')
+    ).rejects.toThrow(/ENOTFOUND/i)
+
+    expect(calls).toBe(1) // Must fail fast without doubling into x2 retry requests
+    expect(networkManager.getStatus()).toBe('BACKEND_UNREACHABLE')
   })
 })

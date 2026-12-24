@@ -16,7 +16,12 @@ import {
   Wrench,
   Lock,
 } from 'lucide-react'
-import { derivePricingAxesMode, type DairyMeasurementConfigDTO } from '@dfarm/shared-types'
+import {
+  derivePricingAxesMode,
+  resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
+  type DairyMeasurementConfigDTO,
+} from '@dfarm/shared-types'
 
 function formatHourClock(hour?: number): string {
   const h = Number(hour ?? 0)
@@ -198,31 +203,31 @@ export const ConfigurationPanel: React.FC = () => {
           </div>
         </ClayCard>
 
-        {/* 2. Measurement Enabled/Required & Rate Matching */}
-        <ClayCard className="p-5 bg-cream space-y-3">
-          <div className="flex items-center justify-between pb-2.5 border-b border-border-subtle">
+        {/* 2. Global Capture Configuration & Active Category Rate Charts */}
+        <ClayCard className="p-5 bg-cream space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border-subtle">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-primary-orange" />
               <h3 className="text-sm font-bold text-text-primary uppercase tracking-wide">
                 Measurement & Rate Matching Rules
               </h3>
             </div>
-            <ClayBadge variant="success" size="sm">
-              {effectiveAxesMode}
+            <ClayBadge variant="neutral" size="sm">
+              Capture v{effectiveConfig.versionNumber || 1} • {effectiveConfig.centerId ? 'Center' : 'Org-Wide'}
             </ClayBadge>
           </div>
 
-          <div className="space-y-2 text-xs">
+          {/* Section A: Global Capture Configuration */}
+          <div className="space-y-1.5 text-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-text-muted block">
+              Global Capture Configuration (Source: {effectiveConfig.source || 'ACTIVE_TENANT_CONFIG'})
+            </span>
             <div className="flex items-center justify-between py-1.5 border-b border-border-subtle/50">
               <span className="text-text-secondary font-medium">Fat (%)</span>
               <span className="font-mono font-semibold text-text-primary">
                 {effectiveConfig.fatEnabled ? 'Enabled' : 'Disabled'} •{' '}
-                {effectiveConfig.fatUsedForRate
-                  ? 'Required for Rate'
-                  : effectiveConfig.fatRequired
-                  ? 'Required'
-                  : 'Optional'} •{' '}
-                {effectiveConfig.fatUsedForRate ? 'Used in Rate' : 'Info Only'}
+                {effectiveConfig.fatRequired ? 'Globally Required' : 'Chart-Dependent'} • Range{' '}
+                {effectiveConfig.fatMin ?? 2.0}%–{effectiveConfig.fatMax ?? 15.0}%
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-border-subtle/50">
@@ -231,12 +236,10 @@ export const ConfigurationPanel: React.FC = () => {
                 {effectiveConfig.snfEnabled ? 'Enabled' : 'Disabled'} •{' '}
                 {!effectiveConfig.snfEnabled
                   ? 'Off'
-                  : effectiveConfig.snfUsedForRate
-                  ? 'Required for Rate'
                   : effectiveConfig.snfRequired
-                  ? 'Required'
-                  : 'Optional'} •{' '}
-                {effectiveConfig.snfUsedForRate ? 'Used in Rate' : 'Info Only'}
+                  ? 'Globally Required'
+                  : 'Optional / Chart-Driven'}{' '}
+                • Range {effectiveConfig.snfMin ?? 6.5}%–{effectiveConfig.snfMax ?? 12.5}%
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-border-subtle/50">
@@ -245,20 +248,86 @@ export const ConfigurationPanel: React.FC = () => {
                 {effectiveConfig.degreeEnabled ? 'Enabled' : 'Disabled'} •{' '}
                 {!effectiveConfig.degreeEnabled
                   ? 'Off'
-                  : effectiveConfig.degreeUsedForRate
-                  ? 'Required for Rate'
                   : effectiveConfig.degreeRequired
-                  ? 'Required'
-                  : 'Optional'} •{' '}
-                {effectiveConfig.degreeUsedForRate ? 'Used in Rate' : 'Info Only'}
+                  ? 'Globally Required'
+                  : 'Optional / Chart-Driven'}{' '}
+                • Range {effectiveConfig.degreeMin ?? 15.0}–{effectiveConfig.degreeMax ?? 45.0} CLR
               </span>
             </div>
-            <div className="flex items-center justify-between py-1.5">
-              <span className="text-text-secondary font-medium">Active Rate Charts</span>
-              <span className="font-mono font-bold text-dfarm-orange-hover">
-                COW {rateCharts.COW ? `v${rateCharts.COW.versionNumber || rateCharts.COW.version}` : '—'} • BUFFALO{' '}
-                {rateCharts.BUFFALO ? `v${rateCharts.BUFFALO.versionNumber || rateCharts.BUFFALO.version}` : '—'}
+            <div className="flex items-center justify-between py-1 text-[11px] text-text-muted">
+              <span>Fallback Default Axes / Unit</span>
+              <span className="font-mono">
+                {effectiveAxesMode} • {(effectiveConfig as any).measurementUnit || 'LITERS'}
               </span>
+            </div>
+          </div>
+
+          {/* Section B: Active Category Rate Charts */}
+          <div className="space-y-2 text-xs pt-1">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-text-muted block">
+              Active Category Rate Charts (Authoritative Pricing Axes)
+            </span>
+            <div className="overflow-x-auto rounded-xl border border-border-subtle bg-white">
+              <table className="w-full text-left border-collapse text-[11px]">
+                <thead>
+                  <tr className="border-b border-border-subtle bg-dfarm-surface-alt text-text-secondary">
+                    <th className="py-1.5 px-2.5 font-bold">Category</th>
+                    <th className="py-1.5 px-2.5 font-bold">Active Chart</th>
+                    <th className="py-1.5 px-2.5 font-bold">Axes</th>
+                    <th className="py-1.5 px-2.5 font-bold">Version</th>
+                    <th className="py-1.5 px-2.5 font-bold">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(['COW', 'BUFFALO'] as const).map((cat) => {
+                    const chartCandidate = rateCharts?.[cat] ? [rateCharts[cat]!] : []
+                    const sel = selectActiveRateChartForCategory(chartCandidate, {
+                      milkCategory: cat,
+                      centerId:
+                        operator?.centerId ||
+                        effectiveConfig.centerId ||
+                        rateCharts?.[cat]?.centerId ||
+                        undefined,
+                      referenceDate: serverTimeContext?.businessDate,
+                    })
+                    const req = resolveCategoryMeasurementRequirements({
+                      config: effectiveConfig,
+                      chart: sel.chart,
+                      milkCategory: cat,
+                      referenceDate: serverTimeContext?.businessDate,
+                    })
+                    const chart = sel.chart
+                    const chartLabel = chart
+                      ? chart.name || `${cat} ${chart.centerId ? 'Center' : 'Org'} Chart`
+                      : 'Unavailable'
+                    const axesLabel = req.chartAxesMode || chart?.axesMode || '—'
+                    const verLabel = chart ? `v${chart.versionNumber || chart.version || 1}` : '—'
+                    const statusVariant =
+                      req.hasActiveChart && req.compatibility.isCompatible
+                        ? 'success'
+                        : 'danger'
+                    const statusText = !req.hasActiveChart
+                      ? req.chartStatus
+                      : !req.compatibility.isCompatible
+                      ? 'MISMATCH'
+                      : `ACTIVE (${chart?.centerId ? 'Center' : 'Org'})`
+
+                    return (
+                      <tr key={cat} className="border-b border-border-subtle/50 last:border-b-0">
+                        <td className="py-1.5 px-2.5 font-bold text-text-primary">{cat}</td>
+                        <td className="py-1.5 px-2.5 text-text-secondary">{chartLabel}</td>
+                        <td className="py-1.5 px-2.5 font-mono font-bold text-text-primary">{axesLabel}</td>
+                        <td className="py-1.5 px-2.5 font-mono">{verLabel}</td>
+                        <td className="py-1.5 px-2.5">
+                          <ClayBadge variant={statusVariant} size="sm">
+                            {statusText}
+                          </ClayBadge>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
             </div>
             {(dairySalesRates.COW || dairySalesRates.BUFFALO) && (
               <div className="flex items-center justify-between py-1 text-[11px] text-text-muted">

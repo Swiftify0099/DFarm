@@ -91,4 +91,105 @@ export declare function validateMeasurementInputsAgainstConfig(params: {
      */
     chartAxesMode?: PricingAxesMode;
 }): MeasurementValidationOutput;
+export interface RateChartCandidateMetadata {
+    chartId?: string | null;
+    id?: string | null;
+    versionId?: string | null;
+    name?: string | null;
+    title?: string | null;
+    milkCategory?: string | null;
+    axesMode?: PricingAxesMode | string | null;
+    pricingType?: string | null;
+    versionNumber?: number | null;
+    version?: number | null;
+    status?: string | null;
+    lifecycleStatus?: string | null;
+    versionStatus?: string | null;
+    isActive?: boolean | null;
+    isApproved?: boolean | null;
+    effectiveFrom?: string | null;
+    effectiveTo?: string | null;
+    effectiveDate?: string | null;
+    centerId?: string | null;
+    centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' | string | null;
+    isOrganizationWide?: boolean | null;
+}
+export type RateChartIneligibilityReason = 'NONE' | 'CATEGORY_MISMATCH' | 'INACTIVE_OR_DRAFT' | 'NOT_APPROVED' | 'NOT_YET_EFFECTIVE' | 'EXPIRED';
+export interface RateChartCandidateValidityResult {
+    isEligible: boolean;
+    reason: RateChartIneligibilityReason;
+    message?: string;
+    normalizedStatus: string;
+}
+export declare function normalizeChartPricingAxesMode(raw?: string | null): PricingAxesMode | null;
+/**
+ * Evaluates whether a rate chart item is active, approved, published, matching category,
+ * and currently within its [effectiveFrom, effectiveTo] date window.
+ */
+export declare function evaluateRateChartEligibility(chart: RateChartCandidateMetadata | null | undefined, options?: {
+    milkCategory?: MilkCategory | 'COW' | 'BUFFALO';
+    referenceDate?: string;
+}): RateChartCandidateValidityResult;
+export interface RateChartSelectionResult<T extends RateChartCandidateMetadata> {
+    chart: T | null;
+    scopeUsed: 'CENTER_SPECIFIC' | 'ORGANIZATION_WIDE' | 'NONE';
+    availabilityState: 'AVAILABLE' | 'MISSING' | 'EXPIRED' | 'NOT_YET_EFFECTIVE' | 'INACTIVE_ONLY';
+    unavailableReason: string | null;
+    rejectedCandidates: Array<{
+        chart: T;
+        reason: RateChartIneligibilityReason;
+        message?: string;
+    }>;
+}
+/**
+ * Selects the authoritative active approved effective rate chart for a milk category.
+ * Precedence:
+ *   1. Valid active published center-specific chart for verified centerId (highest version).
+ *   2. Valid active published organization-wide chart (highest version).
+ *   3. No chart — returns explicit unavailability state & reason without picking draft/rejected/expired charts.
+ */
+export declare function selectActiveRateChartForCategory<T extends RateChartCandidateMetadata>(charts: readonly T[] | null | undefined, options: {
+    milkCategory: MilkCategory | 'COW' | 'BUFFALO';
+    centerId?: string | null;
+    referenceDate?: string;
+}): RateChartSelectionResult<T>;
+export type MeasurementFieldRequirementMode = 'REQUIRED_FOR_RATE' | 'REQUIRED_GLOBAL' | 'OPTIONAL' | 'SNF_HELPER' | 'INCOMPATIBLE_DISABLED' | 'DISABLED';
+export interface CategoryMeasurementRequirements {
+    milkCategory: 'COW' | 'BUFFALO';
+    hasActiveChart: boolean;
+    chartStatus: 'AVAILABLE' | 'MISSING' | 'EXPIRED' | 'NOT_YET_EFFECTIVE' | 'INACTIVE_ONLY';
+    chartStatusMessage: string | null;
+    chartAxesMode: PricingAxesMode | null;
+    compatibility: ChartAxesCompatibilityResult;
+    isCollectionBlocked: boolean;
+    blockReason: string | null;
+    fatEnabled: boolean;
+    fatRequired: boolean;
+    fatUsedForRate: boolean;
+    fatMode: MeasurementFieldRequirementMode;
+    snfEnabled: boolean;
+    snfRequiredByGlobal: boolean;
+    snfUsedForRate: boolean;
+    snfRequired: boolean;
+    snfMode: MeasurementFieldRequirementMode;
+    snfIncompatibleMissingCapture: boolean;
+    degreeEnabled: boolean;
+    degreeRequiredByGlobal: boolean;
+    degreeUsedForRate: boolean;
+    degreeRequired: boolean;
+    degreeMode: MeasurementFieldRequirementMode;
+    degreeIncompatibleMissingCapture: boolean;
+}
+/**
+ * Resolves exact UI & validation requirements by combining:
+ *   A. Global DairyMeasurementConfigDTO (authoritative capture availability & global mandatory flags)
+ *   B. Category-Specific Active Approved Rate Chart (authoritative pricing axesMode for COW / BUFFALO)
+ */
+export declare function resolveCategoryMeasurementRequirements(params: {
+    config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'fatRequired' | 'fatUsedForRate' | 'snfEnabled' | 'snfRequired' | 'snfUsedForRate' | 'degreeEnabled' | 'degreeRequired' | 'degreeUsedForRate'>;
+    chart: RateChartCandidateMetadata | null | undefined;
+    milkCategory: MilkCategory | 'COW' | 'BUFFALO';
+    referenceDate?: string;
+    autoDeriveSnfFromClr?: boolean;
+}): CategoryMeasurementRequirements;
 //# sourceMappingURL=measurement.d.ts.map

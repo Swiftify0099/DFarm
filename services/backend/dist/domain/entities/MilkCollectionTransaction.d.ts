@@ -15,6 +15,7 @@ export interface MilkCollectionTransactionProps {
     shift: 'MORNING' | 'EVENING';
     milkCategory: 'COW' | 'BUFFALO';
     weightLiters: number;
+    measurementUnit?: 'KG' | 'LITERS';
     fatPercentage: number;
     snfPercentage: number | null;
     clrDensity?: number | null;
@@ -22,6 +23,7 @@ export interface MilkCollectionTransactionProps {
     appliedRatePerLiter: number;
     rateChartVersion: number;
     rateChartVersionId?: string | null;
+    axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null;
     measurementConfigId?: string | null;
     measurementConfigVersion?: number | null;
     pricingRule?: string | null;
@@ -49,6 +51,8 @@ export declare class MilkCollectionTransaction {
     get customerCode(): string;
     get customerName(): string;
     get weightLiters(): number;
+    get measurementUnit(): 'KG' | 'LITERS';
+    get axesMode(): 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null | undefined;
     get milkCategory(): 'COW' | 'BUFFALO';
     get fatPercentage(): number;
     get snfPercentage(): number | null;
@@ -89,6 +93,7 @@ export declare class MilkCollectionTransaction {
         shift: "MORNING" | "EVENING";
         milkCategory: "COW" | "BUFFALO";
         weightLiters: number;
+        measurementUnit?: "KG" | "LITERS";
         fatPercentage: number;
         snfPercentage: number | null;
         clrDensity?: number | null;
@@ -96,6 +101,7 @@ export declare class MilkCollectionTransaction {
         appliedRatePerLiter: number;
         rateChartVersion: number;
         rateChartVersionId?: string | null;
+        axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | null;
         measurementConfigId?: string | null;
         measurementConfigVersion?: number | null;
         pricingRule?: string | null;

@@ -183,13 +183,13 @@ function formatLogLine(prefix, color, line) {
   return `${color}${colors.bold}${prefix}${colors.reset} ${line}`;
 }
 
-function startService(serviceDef) {
+function startService(serviceDef, extraEnv = {}) {
   const { prefix, color, cmd, args, cwd, name } = serviceDef;
 
   const child = spawn(cmd, args, {
     cwd,
     shell: true,
-    env: { ...process.env, FORCE_COLOR: '1' },
+    env: { ...process.env, FORCE_COLOR: '1', ...extraEnv },
     stdio: ['inherit', 'pipe', 'pipe'],
   });
 
@@ -281,7 +281,15 @@ for (const s of selectedServices) {
   }
 }
 
+const usesLocalBackend = selectedServices.some((s) => s.id === 'backend');
+const webProxyEnv = usesLocalBackend
+  ? {
+      VITE_API_PROXY_TARGET:
+        process.env.VITE_API_PROXY_TARGET || `http://127.0.0.1:${SERVICES.backend.port}`,
+    }
+  : {};
+
 // Start all selected services
 for (const s of selectedServices) {
-  startService(s);
+  startService(s, s.id === 'dairy-admin' || s.id === 'collection' ? webProxyEnv : {});
 }

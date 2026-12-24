@@ -175,6 +175,9 @@ export interface RateChartReadItem {
   milkCategory: string;
   pricingType: string;
   axesMode?: string;
+  status?: string;
+  lifecycleStatus?: string;
+  isApproved?: boolean;
   centerId: string | null;
   centerName?: string | null;
   centerScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
@@ -594,9 +597,19 @@ export function parseRateChartsPayload(
       r?.versionNumber != null || r?.version_number != null
         ? toFiniteNumber(r?.versionNumber ?? r?.version_number)
         : null,
+    status: r?.status ? String(r.status).toUpperCase() : undefined,
+    lifecycleStatus: r?.lifecycleStatus ? String(r.lifecycleStatus).toUpperCase() : undefined,
+    isApproved:
+      r?.isApproved !== undefined
+        ? Boolean(r.isApproved)
+        : r?.is_approved !== undefined
+        ? Boolean(r.is_approved)
+        : undefined,
     versionStatus: String(
-      r?.versionStatus ||
+      r?.lifecycleStatus ||
+        r?.versionStatus ||
         r?.version_status ||
+        r?.status ||
         (r?.isApproved || r?.is_approved ? 'APPROVED' : 'DRAFT')
     ).toUpperCase(),
     baseRate:
@@ -640,7 +653,14 @@ export function parseRateChartsPayload(
     approvedBy: r?.approvedBy || r?.approved_by ? String(r?.approvedBy || r?.approved_by) : null,
     approvedAt: r?.approvedAt || r?.approved_at ? String(r?.approvedAt || r?.approved_at) : null,
     publishedAt: r?.publishedAt || r?.published_at ? String(r?.publishedAt || r?.published_at) : null,
-    isActive: Boolean(r?.isActive ?? r?.is_active ?? true),
+    isActive:
+      r?.isActive !== undefined || r?.is_active !== undefined
+        ? Boolean(r?.isActive ?? r?.is_active)
+        : ['ACTIVE', 'PUBLISHED'].includes(
+            String(
+              r?.lifecycleStatus || r?.versionStatus || r?.version_status || r?.status || ''
+            ).toUpperCase()
+          ),
   }));
 
   if (dataScope.isOrganizationWide) {

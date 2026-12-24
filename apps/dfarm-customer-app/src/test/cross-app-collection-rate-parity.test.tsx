@@ -4,7 +4,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   calculateAuthoritativeMilkPrice,
   generateAutoRateMatrix,
+  resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
+  validateMeasurementInputsAgainstConfig,
 } from '../../../../packages/shared-types/src';
+import { dairyBusinessService } from '../services/dairy-business.service';
+import { normalizeMilkCollectionRecord } from '../utils/normalizers';
+import { buildPrintableHtmlFallback } from '../services/milk-diary-export';
 import {
   detectExpoHardwareCapabilities,
   ExpoHardwareSessionOrchestrator,
@@ -50,6 +56,15 @@ jest.mock('react-native-svg', () => {
     Stop: makeSvg('stop'),
   };
 });
+
+jest.mock('expo-file-system', () => ({
+  File: jest.fn(),
+  Paths: { document: 'file:///doc', cache: 'file:///cache' },
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  writeAsStringAsync: jest.fn(),
+}));
 
 jest.mock('expo-router', () => ({
   useFocusEffect: jest.fn(),
@@ -302,5 +317,330 @@ describe('Cross-App Parity: Auto Shift Close, Hardware Freshness, Offline Policy
     expect(auth.isValid).toBe(true);
     expect(auth.ratePerLiter).toBe(cell.ratePerUnit);
     expect(auth.totalAmount).toBe(Number((cell.ratePerUnit * 10).toFixed(2)));
+  });
+
+  it('7. Open-shift MilkCollectionModuleView renders category-specific active chart, global vs category rules, mismatch warning + visible Degree input', async () => {
+    jest.spyOn(dairyBusinessService, 'getDairyMeasurementConfig').mockResolvedValue({
+      organizationId: 'dairy-1',
+      centerId: null,
+      versionNumber: 7,
+      isActive: true,
+      source: 'ACTIVE_TENANT_CONFIG',
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: true,
+      snfUsedForRate: true,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+      degreeUnit: 'CLR',
+      pricingAxesMode: 'FAT_SNF',
+      morningShiftStartHour: 5,
+      morningShiftEndHour: 12,
+      eveningShiftStartHour: 16,
+      eveningShiftEndHour: 23,
+      measurementUnit: 'LITERS',
+    } as any);
+
+    const reqMismatch = resolveCategoryMeasurementRequirements({
+      config: {
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: true,
+        snfRequired: true,
+        snfUsedForRate: true,
+        degreeEnabled: false,
+        degreeRequired: false,
+        degreeUsedForRate: false,
+      },
+      chart: {
+        chartId: 'c-cow',
+        milkCategory: 'COW',
+        axesMode: 'FAT_SNF_DEGREE',
+        versionNumber: 4,
+        isActive: true,
+        status: 'ACTIVE',
+        lifecycleStatus: 'PUBLISHED',
+        isApproved: true,
+      },
+      milkCategory: 'COW',
+      referenceDate: '2026-12-18',
+    });
+    expect(reqMismatch.isCollectionBlocked).toBe(true);
+    expect(reqMismatch.degreeIncompatibleMissingCapture).toBe(true);
+    expect(reqMismatch.compatibility.requiredField).toBe('DEGREE');
+
+    // Cross-App Parity check across global all-enabled with COW=FAT_SNF_DEGREE & BUFFALO=FAT_SNF
+    const allEnabled = {
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: true,
+      snfUsedForRate: true,
+      degreeEnabled: true,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      fatMin: null,
+      fatMax: null,
+      snfMin: null,
+      snfMax: null,
+      degreeMin: 15,
+      degreeMax: 45,
+    };
+    const cowMissingClr = validateMeasurementInputsAgainstConfig({
+      config: allEnabled,
+      milkCategory: 'COW',
+      weightLiters: 10,
+      fatPercentage: 4.0,
+      snfPercentage: 8.5,
+      degreeValue: null,
+      chartAxesMode: 'FAT_SNF_DEGREE',
+    });
+    expect(cowMissingClr.isValid).toBe(false);
+    expect(cowMissingClr.errorCode).toBe('MISSING_REQUIRED_MEASUREMENT');
+
+    const bufOptionalClr = validateMeasurementInputsAgainstConfig({
+      config: allEnabled,
+      milkCategory: 'BUFFALO',
+      weightLiters: 10,
+      fatPercentage: 6.0,
+      snfPercentage: 9.0,
+      degreeValue: null,
+      chartAxesMode: 'FAT_SNF',
+    });
+    expect(bufOptionalClr.isValid).toBe(true);
+
+    const openHtml = renderWithQuery(
+      <MilkCollectionModuleView
+        session={
+          {
+            token: 't1',
+            dairyId: 'dairy-1',
+            dairyName: 'Sahyadri',
+            centerId: 'center-a',
+            centerName: 'Main',
+            role: 'COLLECTION_OPERATOR',
+            permissions: ['collections:intake', 'customers:read', 'rate_charts:read'],
+          } as any
+        }
+        gates={
+          {
+            isAuthorizedStaff: true,
+            moduleAllowed: true,
+            canQueryActiveSession: true,
+            canQueryRecentTransactions: true,
+            canQueryRateCharts: true,
+            dataScope: { isValid: true, isOrganizationWide: false, verifiedCenterId: 'center-a', verifiedCenterIds: ['center-a'] },
+          } as any
+        }
+        isWide={false}
+        scopeSubtitle="Center A"
+        activeSessionQuery={{
+          data: {
+            isCollectionOpen: true,
+            businessDate: '2026-12-18',
+            activeSession: {
+              id: 'ses-1',
+              sessionCode: 'SH-20261218-M',
+              shift: 'MORNING',
+              transactionCount: 1,
+              totalQuantity: 10,
+              quantityUnitSuffix: 'L',
+            },
+            activeSessionAmount: 480,
+          } as any,
+          isLoading: false,
+          isError: false,
+          refetch: jest.fn(async () => {}),
+        }}
+        transactionsQuery={{
+          data: [],
+          isLoading: false,
+          isError: false,
+          refetch: jest.fn(async () => {}),
+        }}
+        navigateGuarded={jest.fn()}
+        LoadingView={null}
+        ErrorView={() => null}
+      />
+    );
+    expect(openHtml).toContain('LITERS');
+
+    // Hydrate React Query cache directly to verify rendered mismatch UI & persistent Degree field when degreeEnabled=false
+    const mismatchQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    mismatchQc.setQueryData(['phase6-measurement-config', 'dairy-1', 'center-a'], {
+      organizationId: 'dairy-1',
+      centerId: null,
+      versionNumber: 7,
+      isActive: true,
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: true,
+      snfUsedForRate: true,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      pricingAxesMode: 'FAT_SNF',
+      measurementUnit: 'LITERS',
+    });
+    mismatchQc.setQueryData(['phase6-intake-active-charts', 'dairy-1', 'center-a'], [
+      {
+        chartId: 'c-cow-ctr',
+        name: 'Center Cow CLR v4',
+        milkCategory: 'COW',
+        centerId: 'center-a',
+        axesMode: 'FAT_SNF_DEGREE',
+        versionNumber: 4,
+        isActive: true,
+        status: 'ACTIVE',
+        lifecycleStatus: 'PUBLISHED',
+        isApproved: true,
+      },
+      {
+        chartId: 'c-buf-org',
+        name: 'Org Buffalo SNF v2',
+        milkCategory: 'BUFFALO',
+        centerId: null,
+        axesMode: 'FAT_SNF',
+        versionNumber: 2,
+        isActive: true,
+        status: 'ACTIVE',
+        lifecycleStatus: 'PUBLISHED',
+        isApproved: true,
+      },
+    ]);
+    const hydratedMismatchHtml = renderToStaticMarkup(
+      <QueryClientProvider client={mismatchQc}>
+        <MilkCollectionModuleView
+          session={
+            {
+              token: 't1',
+              dairyId: 'dairy-1',
+              dairyName: 'Sahyadri',
+              centerId: 'center-a',
+              centerName: 'Main',
+              role: 'COLLECTION_OPERATOR',
+              permissions: ['collections:intake', 'customers:read', 'rate_charts:read'],
+            } as any
+          }
+          gates={
+            {
+              isAuthorizedStaff: true,
+              moduleAllowed: true,
+              canQueryActiveSession: true,
+              canQueryRecentTransactions: true,
+              canQueryRateCharts: true,
+              dataScope: { isValid: true, isOrganizationWide: false, verifiedCenterId: 'center-a', verifiedCenterIds: ['center-a'] },
+            } as any
+          }
+          isWide={false}
+          scopeSubtitle="Center A"
+          activeSessionQuery={{
+            data: {
+              isCollectionOpen: true,
+              businessDate: '2026-12-18',
+              activeSession: {
+                id: 'ses-1',
+                sessionCode: 'SH-20261218-M',
+                shift: 'MORNING',
+                transactionCount: 1,
+                totalQuantity: 10,
+                quantityUnitSuffix: 'L',
+              },
+              activeSessionAmount: 480,
+            } as any,
+            isLoading: false,
+            isError: false,
+            refetch: jest.fn(async () => {}),
+          }}
+          transactionsQuery={{
+            data: [],
+            isLoading: false,
+            isError: false,
+            refetch: jest.fn(async () => {}),
+          }}
+          navigateGuarded={jest.fn()}
+          LoadingView={null}
+          ErrorView={() => null}
+        />
+      </QueryClientProvider>
+    );
+    expect(hydratedMismatchHtml).toContain('COW · FAT_SNF_DEGREE · v4 · LITERS');
+    expect(hydratedMismatchHtml).toContain('(Disabled in Global Config)');
+    expect(hydratedMismatchHtml).toContain('Blocked: Configuration mismatch');
+  });
+
+  it('8. Customer history normalization, receipt & PDF export preserve captured CLR, real rateChartVersion, and omit fabricated 0% SNF', () => {
+    const cowWithClr = normalizeMilkCollectionRecord({
+      id: '11111111-1111-1111-1111-111111111111',
+      receiptNumber: 'RCP-CLR-1',
+      shift: 'MORNING',
+      date: '2026-12-18',
+      milkCategory: 'COW',
+      weightLiters: 12,
+      measurementUnit: 'KG',
+      fatPercentage: 4.2,
+      snfPercentage: 8.6,
+      clrDensity: 29.5,
+      appliedRatePerLiter: 48,
+      totalAmount: 576,
+      rateChartVersion: 3,
+      axesMode: 'FAT_SNF_DEGREE',
+    });
+    expect(cowWithClr.lactometerReading).toBe(29.5);
+    expect(cowWithClr.measurementUnit).toBe('KG');
+    expect(cowWithClr.rateChartVersion).toBe(3);
+    expect(cowWithClr.axesMode).toBe('FAT_SNF_DEGREE');
+
+    const fatOnlyNullSnf = normalizeMilkCollectionRecord({
+      id: '22222222-2222-2222-2222-222222222222',
+      receiptNumber: 'RCP-FATONLY-1',
+      shift: 'EVENING',
+      date: '2026-12-18',
+      milkCategory: 'BUFFALO',
+      weightLiters: 8,
+      fatPercentage: 6.5,
+      snfPercentage: null,
+      appliedRatePerLiter: 52,
+      totalAmount: 416,
+      rateChartVersion: 2,
+      axesMode: 'FAT_ONLY',
+    });
+    expect(fatOnlyNullSnf.snfPercentage).toBeNull();
+    expect(fatOnlyNullSnf.lactometerReading).toBeUndefined();
+
+    const exportHtml = buildPrintableHtmlFallback(
+      {
+        preset: '7d',
+        shift: 'ALL',
+        animalType: 'ALL',
+        mode: 'download',
+        records: [cowWithClr, fatOnlyNullSnf],
+      },
+      'en'
+    );
+    expect(exportHtml).toContain('29.5 CLR');
+    expect(exportHtml).toContain('—');
+    expect(exportHtml).not.toContain('>0.0%<');
+
+    // Verify RateChartsModuleView selects active center chart over draft/expired/org charts
+    const picked = selectActiveRateChartForCategory(
+      [
+        { chartId: 'org-1', milkCategory: 'COW', centerId: null, versionNumber: 1, isActive: true, status: 'ACTIVE', lifecycleStatus: 'PUBLISHED', isApproved: true, axesMode: 'FAT_SNF' },
+        { chartId: 'draft-2', milkCategory: 'COW', centerId: 'center-a', versionNumber: 9, isActive: false, status: 'DRAFT', lifecycleStatus: 'DRAFT', isApproved: false, axesMode: 'FAT_ONLY' },
+        { chartId: 'ctr-1', milkCategory: 'COW', centerId: 'center-a', versionNumber: 3, isActive: true, status: 'ACTIVE', lifecycleStatus: 'PUBLISHED', isApproved: true, axesMode: 'FAT_SNF_DEGREE' },
+      ],
+      { milkCategory: 'COW', centerId: 'center-a', referenceDate: '2026-12-18' }
+    );
+    expect(picked.scopeUsed).toBe('CENTER_SPECIFIC');
+    expect(picked.chart?.chartId).toBe('ctr-1');
+    expect(picked.chart?.axesMode).toBe('FAT_SNF_DEGREE');
   });
 });

@@ -22,6 +22,7 @@ import type {
 import {
   DEFAULT_DAIRY_TIMEZONE,
   DEFAULT_SNF_FORMULA_CONFIG,
+  evaluateRateChartEligibility,
   formatDateInTimeZone,
   normalizeRfidUid,
   resolveShiftInTimeZone,
@@ -1340,13 +1341,19 @@ export class LocalCollectionDB {
         const req = store.getAll()
         req.onsuccess = () => {
           const charts: RateChartCacheItem[] = req.result || []
-          const matching = charts.filter(
-            (c) =>
-              c.dairyId &&
-              c.dairyId.trim().toLowerCase() === targetDairy &&
-              c.milkCategory === milkCategory &&
-              (!c.effectiveTo || c.effectiveTo >= todayStr)
-          )
+          const matching = charts.filter((c) => {
+            if (!c.dairyId || c.dairyId.trim().toLowerCase() !== targetDairy) {
+              return false
+            }
+            if (c.milkCategory !== milkCategory) {
+              return false
+            }
+            const eligibility = evaluateRateChartEligibility(c, {
+              milkCategory,
+              referenceDate: todayStr,
+            })
+            return eligibility.isEligible
+          })
 
           if (matching.length === 0) {
             resolve(null)
@@ -1400,6 +1407,54 @@ export class LocalCollectionDB {
           resolve(null)
         }
         req.onerror = () => reject(req.error || new Error('Failed to load rate chart from cache'))
+      } catch (err) {
+        reject(err)
+      }
+    })
+  }
+
+  /**
+   * Marks previously cached active rate charts in the synced dairy/center scope that are no longer
+   * returned by /api/v1/rates/sync as isActive = false, while retaining their records so pending
+   * offline transactions referencing historical versions still resolve via getRateChartByVersion.
+   */
+  public async markInactiveStaleRateCharts(
+    dairyId: string,
+    activeChartIds: Set<string>,
+    centerId?: string | null
+  ): Promise<void> {
+    if (!dairyId || !dairyId.trim() || typeof indexedDB === 'undefined') return
+    await this.init()
+    const targetDairy = dairyId.trim().toLowerCase()
+    const targetCenter = centerId && centerId.trim() ? centerId.trim().toLowerCase() : null
+
+    return new Promise((resolve, reject) => {
+      try {
+        const tx = this.getTransaction('rate_charts_cache', 'readwrite')
+        const store = tx.objectStore('rate_charts_cache')
+        const req = store.getAll()
+        req.onsuccess = () => {
+          const charts: RateChartCacheItem[] = req.result || []
+          const nowIso = new Date().toISOString()
+          for (const chart of charts) {
+            if (!chart.dairyId || chart.dairyId.trim().toLowerCase() !== targetDairy) continue
+            const chartCenter = chart.centerId && chart.centerId.trim() ? chart.centerId.trim().toLowerCase() : null
+            const inSyncedScope =
+              chartCenter === null || (targetCenter !== null && chartCenter === targetCenter)
+            if (!inSyncedScope) continue
+            const isCurrentlyActive = activeChartIds.has(chart.id)
+            if (!isCurrentlyActive && chart.isActive !== false) {
+              store.put({
+                ...chart,
+                isActive: false,
+                status: 'SUPERSEDED',
+                updatedAt: nowIso,
+              })
+            }
+          }
+        }
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error || new Error('Failed updating stale rate charts'))
       } catch (err) {
         reject(err)
       }

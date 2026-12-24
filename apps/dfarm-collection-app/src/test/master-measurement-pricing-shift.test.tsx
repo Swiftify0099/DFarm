@@ -236,9 +236,13 @@ describe('Master Collection App Regression: Dynamic Measurement Modes, CLR Contr
 
   afterEach(() => {
     cleanup()
+    testState.rateCharts.COW = cowFatOnlyChart
+    testState.rateCharts.BUFFALO = buffaloChart
+    testState.measurements.milkCategory = 'BUFFALO'
   })
 
   it('1. FAT_ONLY hides SNF, Degree, and Auto-Derive SNF checkbox; FAT_SNF shows Qty+FAT+SNF without "Optional" on SNF; FAT_SNF_DEGREE shows all 4 cards', () => {
+    testState.measurements.milkCategory = 'COW'
     // FAT_ONLY mode
     testState.measurementConfig = {
       ...testState.measurementConfig,
@@ -269,6 +273,12 @@ describe('Master Collection App Regression: Dynamic Measurement Modes, CLR Contr
       degreeUsedForRate: false,
       pricingAxesMode: 'FAT_SNF',
     }
+    testState.rateCharts.COW = {
+      ...cowFatOnlyChart,
+      axesMode: 'FAT_SNF',
+      baseSnf: 8.5,
+      cells: undefined,
+    }
     testState.measurements.snf = 0
     testState.measurementProvenance.snfSource = 'MANUAL'
     const v2 = render(<MeasurementPanel />)
@@ -289,6 +299,13 @@ describe('Master Collection App Regression: Dynamic Measurement Modes, CLR Contr
       degreeRequired: false,
       degreeUsedForRate: true,
       pricingAxesMode: 'FAT_SNF_DEGREE',
+    }
+    testState.rateCharts.COW = {
+      ...cowFatOnlyChart,
+      axesMode: 'FAT_SNF_DEGREE',
+      baseSnf: 8.5,
+      baseDegree: 28,
+      cells: undefined,
     }
     testState.measurements.clrDensity = null
     render(<MeasurementPanel />)

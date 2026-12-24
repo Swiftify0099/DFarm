@@ -1,6 +1,13 @@
 import React, { useState } from 'react'
 import type { CustomerIdentity, DairyMilkSaleQueueItem, MilkCategory, CollectionTransaction } from '@/types'
-import { DEFAULT_DAIRY_TIMEZONE, derivePricingAxesMode, formatDateInTimeZone, validateChartAxesAgainstMeasurementConfig } from '@dfarm/shared-types'
+import {
+  DEFAULT_DAIRY_TIMEZONE,
+  derivePricingAxesMode,
+  formatDateInTimeZone,
+  resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
+  validateChartAxesAgainstMeasurementConfig,
+} from '@dfarm/shared-types'
 import { useHardware } from '@/context/HardwareContext'
 import { useAuth } from '@/context/AuthContext'
 import { ratesApi, salesApi } from '@/api/client'
@@ -85,11 +92,30 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const isDairyDebitMode = Boolean(activeDairyDebitCard)
 
   // Separate Rate Evaluation: Farmer Intake Chart vs Dairy Milk Sales Rate
-  const activeRateChart = rateCharts?.[measurements.milkCategory] || null
+  const selectedChartCandidates = rateCharts?.[measurements.milkCategory]
+    ? [rateCharts[measurements.milkCategory]!]
+    : []
+  const categorySelection = selectActiveRateChartForCategory(selectedChartCandidates, {
+    milkCategory: measurements.milkCategory,
+    centerId:
+      activeSession?.centerId ||
+      operator?.centerId ||
+      measurementConfig.centerId ||
+      rateCharts?.[measurements.milkCategory]?.centerId ||
+      undefined,
+    referenceDate: serverTimeContext?.businessDate,
+  })
+  const activeRateChart = categorySelection.chart
   const activeSalesRate = dairySalesRates?.[measurements.milkCategory] || null
 
   const effectiveAxesMode = derivePricingAxesMode(measurementConfig)
-  const activeChartAxesMode = activeRateChart?.axesMode || effectiveAxesMode
+  const categoryReqs = resolveCategoryMeasurementRequirements({
+    config: measurementConfig,
+    chart: activeRateChart,
+    milkCategory: measurements.milkCategory,
+    referenceDate: serverTimeContext?.businessDate,
+  })
+  const activeChartAxesMode = categoryReqs.chartAxesMode || activeRateChart?.axesMode || effectiveAxesMode
   const activeChartCompat = activeRateChart?.axesMode
     ? validateChartAxesAgainstMeasurementConfig(activeRateChart.axesMode, measurementConfig)
     : { isCompatible: true }
@@ -105,17 +131,29 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       : null
 
   const rateCalc = !isDairyDebitMode
-    ? ratesApi.calculateRate(
-        measurements.milkCategory,
-        measurements.fat,
-        effectiveSnfInput,
-        activeRateChart,
-        {
-          weightLiters: measurements.weightLiters,
-          degreeValue: pricingDegreeInput,
-          measurementConfig,
+    ? activeRateChart && !categoryReqs.isCollectionBlocked
+      ? ratesApi.calculateRate(
+          measurements.milkCategory,
+          measurements.fat,
+          effectiveSnfInput,
+          activeRateChart,
+          {
+            weightLiters: measurements.weightLiters,
+            degreeValue: pricingDegreeInput,
+            measurementConfig,
+          }
+        )
+      : {
+          isValid: false,
+          ratePerLiter: 0,
+          totalAmount: 0,
+          version: activeRateChart?.versionNumber || activeRateChart?.version || 0,
+          snapshot: null,
+          error:
+            categoryReqs.blockReason ||
+            categorySelection.unavailableReason ||
+            `No active rate chart synced for ${measurements.milkCategory}.`,
         }
-      )
     : {
         isValid: Boolean(activeSalesRate),
         ratePerLiter: (() => {
@@ -205,21 +243,19 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       measurementConfig.snfMin ?? (measurements.milkCategory === 'BUFFALO' ? 7.5 : 7.0)
     const snfMaxBound =
       measurementConfig.snfMax ?? (measurements.milkCategory === 'BUFFALO' ? 12.5 : 11.0)
-    const isSnfMandatory = Boolean(
-      measurementConfig.snfEnabled &&
-        (measurementConfig.snfRequired || activeChartAxesMode === 'FAT_SNF' || activeChartAxesMode === 'FAT_SNF_DEGREE')
-    )
-    const isDegreeMandatory = Boolean(
-      measurementConfig.degreeEnabled &&
-        (measurementConfig.degreeRequired || activeChartAxesMode === 'FAT_SNF_DEGREE')
-    )
+    const isSnfMandatory = categoryReqs.snfRequired
+    const isDegreeMandatory = categoryReqs.degreeRequired
 
     if (!activeRateChart) {
       canSubmit = false
-      lockReason = `No active rate chart synced for ${measurements.milkCategory} (${effectiveAxesMode}, ${measurementConfig.centerId ? 'Center' : 'Org-Wide'}). Connect to internet or ask Dairy Admin to publish & sync a matching ${measurements.milkCategory} chart.`
-    } else if (!activeChartCompat.isCompatible) {
+      lockReason =
+        categorySelection.unavailableReason ||
+        `No active approved rate chart synced for ${measurements.milkCategory} (${measurementConfig.centerId ? 'Center' : 'Org-Wide'}). Connect to internet or ask Dairy Admin to publish & sync a ${measurements.milkCategory} chart.`
+    } else if (!activeChartCompat.isCompatible || !categoryReqs.compatibility.isCompatible) {
       canSubmit = false
-      lockReason = `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which is incompatible with measurement configuration: ${activeChartCompat.reason}`
+      lockReason =
+        categoryReqs.blockReason ||
+        `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which is incompatible with global measurement configuration: ${activeChartCompat.reason}`
     } else if (!rateCalc.isValid) {
       canSubmit = false
       lockReason = rateCalc.error || `Invalid rate for ${measurements.milkCategory} Fat ${measurements.fat}% / SNF ${measurements.snf}%.`
@@ -281,6 +317,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   }
 
   const handleCategorySelect = (category: MilkCategory) => {
+    setSaleError(null)
     updateMeasurements({ milkCategory: category })
   }
 

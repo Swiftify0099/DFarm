@@ -111,7 +111,8 @@ export function buildPrintableHtmlFallback(
         <td>${escapeHtml(milkDisplay)}</td>
         <td style="text-align:right">${escapeHtml(formatLocalizedNumber(r.quantityLiters || 0, locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }))}</td>
         <td style="text-align:right">${escapeHtml(formatLocalizedPercent(r.fatPercentage || 0, locale))}</td>
-        <td style="text-align:right">${escapeHtml(formatLocalizedPercent(r.snfPercentage || 0, locale))}</td>
+        <td style="text-align:right">${escapeHtml(r.snfPercentage != null ? formatLocalizedPercent(r.snfPercentage, locale) : '—')}</td>
+        <td style="text-align:right">${escapeHtml(r.lactometerReading != null ? `${r.lactometerReading} CLR` : '—')}</td>
         <td style="text-align:right">${escapeHtml(formatLocalizedCurrency(r.ratePerLiter || 0, locale, { decimals: 2 }))}</td>
         <td style="text-align:right;font-weight:700">${escapeHtml(formatLocalizedCurrency(r.totalAmount || 0, locale, { decimals: 2 }))}</td>
       </tr>`;
@@ -174,6 +175,7 @@ export function buildPrintableHtmlFallback(
         <th style="text-align:right">${escapeHtml(translateMessage('milkExportColQty', locale))}</th>
         <th style="text-align:right">${escapeHtml(translateMessage('farmerHomeFatLabel', locale))} %</th>
         <th style="text-align:right">${escapeHtml(translateMessage('farmerHomeSnfLabel', locale))} %</th>
+        <th style="text-align:right">CLR</th>
         <th style="text-align:right">${escapeHtml(translateMessage('milkExportColRate', locale))}</th>
         <th style="text-align:right">${escapeHtml(translateMessage('milkExportColAmount', locale))}</th>
       </tr>
@@ -183,7 +185,7 @@ export function buildPrintableHtmlFallback(
       <tr>
         <td colspan="3">${escapeHtml(translateMessage('milkExportGrandTotal', locale, { count: records.length }))}</td>
         <td style="text-align:right">${escapeHtml(formatLocalizedMilkQuantity(totalLiters, 'LITERS', locale, { decimals: 2 }))}</td>
-        <td colspan="3"></td>
+        <td colspan="4"></td>
         <td style="text-align:right">${escapeHtml(formatLocalizedCurrency(totalAmount, locale, { decimals: 2 }))}</td>
       </tr>
     </tfoot>

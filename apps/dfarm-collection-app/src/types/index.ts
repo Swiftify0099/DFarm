@@ -469,8 +469,13 @@ export interface RateChartCacheItem {
   chartId?: string
   versionId?: string
   versionNumber?: number
+  name?: string
   centerScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'
   isOrganizationWide?: boolean
+  isActive?: boolean
+  status?: string
+  lifecycleStatus?: string
+  isApproved?: boolean
   milkCategory: MilkCategory
   pricingType?: 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA' | 'FORMULA'
   axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'

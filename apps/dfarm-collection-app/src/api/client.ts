@@ -28,6 +28,7 @@ import {
   DEFAULT_DAIRY_MEASUREMENT_CONFIG,
   calculateAuthoritativeMilkPrice,
   derivePricingAxesMode,
+  evaluateRateChartEligibility,
   formatDateInTimeZone,
   getShiftScheduleContext,
   normalizeRfidUid,
@@ -265,11 +266,49 @@ async function refreshAccessTokenOnce(): Promise<{ token: string | null; rejecte
 const inFlightGetRequests = new Map<string, Promise<any>>()
 const inFlightRateSyncRequests = new Map<string, Promise<RateChartCacheItem[] | null>>()
 
+type NetworkResultReporter = (statusCode: number, errorCode?: string | null) => void
+let networkResultReporter: NetworkResultReporter | null = null
+
+export function registerNetworkResultReporter(reporter: NetworkResultReporter | null): void {
+  networkResultReporter = reporter
+}
+
+const NON_TRANSIENT_UPSTREAM_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNREFUSED',
+])
+
 function isTransientGatewayStatus(status: number): boolean {
   return status === 502 || status === 503 || status === 504
 }
 
+function isNonTransientUpstreamError(
+  resolvedCode?: string | null,
+  upstreamCode?: string | null,
+  message?: string | null
+): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return true
+  }
+  const cleanCode = String(resolvedCode || '').trim().toUpperCase()
+  const cleanUpstream = String(upstreamCode || '').trim().toUpperCase()
+  if (cleanCode === 'UPSTREAM_DNS_UNAVAILABLE' || NON_TRANSIENT_UPSTREAM_CODES.has(cleanUpstream)) {
+    return true
+  }
+  if (
+    message &&
+    /\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED)\b/i.test(message)
+  ) {
+    return true
+  }
+  return false
+}
+
 function isRetryableNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false
   if (!err || typeof err !== 'object') return false
   const name = (err as { name?: string }).name
   return name === 'TypeError'
@@ -278,6 +317,23 @@ function isRetryableNetworkError(err: unknown): boolean {
 async function waitTransientRetryBackoff(): Promise<void> {
   const delayMs = import.meta.env?.MODE === 'test' ? 10 : 750
   await new Promise((resolve) => setTimeout(resolve, delayMs))
+}
+
+function notifyNetworkObserver(endpointPath: string, statusCode: number, errorCode?: string | null): void {
+  const reporter =
+    networkResultReporter ||
+    (typeof globalThis !== 'undefined'
+      ? ((globalThis as any).__dfarmNetworkResultReporter as NetworkResultReporter | undefined)
+      : undefined)
+  if (!reporter) return
+  if (endpointPath.startsWith('/health')) return
+  if (statusCode === 0 || statusCode >= 500 || (statusCode === 403 && errorCode === 'DEVICE_BLOCKED')) {
+    try {
+      reporter(statusCode, errorCode)
+    } catch {
+      // Non-fatal observer error
+    }
+  }
 }
 
 async function executeApiRequest<T = any>(
@@ -314,6 +370,7 @@ async function executeApiRequest<T = any>(
 
   const baseUrl = getApiBaseUrl()
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`
+  const cleanEndpointPath = cleanEndpoint.split('?')[0]
   const url = `${baseUrl}${cleanEndpoint}`
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
@@ -343,12 +400,12 @@ async function executeApiRequest<T = any>(
         _retriedTransient: true,
       })
     }
+    notifyNetworkObserver(cleanEndpointPath, 0, 'NETWORK_ERROR')
     throw err
   } finally {
     if (timer) clearTimeout(timer)
   }
 
-  const cleanEndpointPath = cleanEndpoint.split('?')[0]
   if (response.status === 401 && !_retriedAfterRefresh && !PUBLIC_COLLECTION_AUTH_ENDPOINTS.has(cleanEndpointPath)) {
     const refreshResult = await refreshAccessTokenOnce()
     if (refreshResult.token) {
@@ -360,14 +417,6 @@ async function executeApiRequest<T = any>(
     if (refreshResult.rejected) {
       notifyCollectionAuthExpired()
     }
-  }
-
-  if (canRetryTransient && isTransientGatewayStatus(response.status)) {
-    await waitTransientRetryBackoff()
-    return executeApiRequest<T>(endpoint, {
-      ...options,
-      _retriedTransient: true,
-    })
   }
 
   if (!response.ok) {
@@ -382,12 +431,29 @@ async function executeApiRequest<T = any>(
     } catch {
       // Use status text
     }
+
+    const resolvedCode = errJson?.code || errJson?.errorCode || errJson?.error?.code
+    const upstreamCode = errJson?.upstreamCode || errJson?.error?.upstreamCode
+    if (
+      canRetryTransient &&
+      isTransientGatewayStatus(response.status) &&
+      !isNonTransientUpstreamError(resolvedCode, upstreamCode, errMessage)
+    ) {
+      await waitTransientRetryBackoff()
+      return executeApiRequest<T>(endpoint, {
+        ...options,
+        _retriedTransient: true,
+      })
+    }
+
+    notifyNetworkObserver(cleanEndpointPath, response.status, resolvedCode)
+
     const err: any = new Error(errMessage)
     err.statusCode = response.status
     err.status = response.status
     err.retryAfter = response.headers?.get('Retry-After') || null
-    const resolvedCode = errJson?.code || errJson?.errorCode || errJson?.error?.code
     if (resolvedCode) err.code = resolvedCode
+    if (upstreamCode) err.upstreamCode = upstreamCode
     if (errJson?.errorCode || errJson?.error?.code) {
       err.errorCode = errJson?.errorCode || errJson?.error?.code
     }
@@ -1338,15 +1404,21 @@ export const ratesApi = {
       }
     }
 
-    // Check expiration in dairy timezone
+    // Check expiration, effectiveFrom start, and active/published/approved eligibility
     const today = formatDateInTimeZone(new Date(), DEFAULT_DAIRY_TIMEZONE)
-    if (chart.effectiveTo && chart.effectiveTo < today) {
+    const chartEligibility = evaluateRateChartEligibility(chart, {
+      milkCategory,
+      referenceDate: today,
+    })
+    if (!chartEligibility.isEligible) {
       return {
         ratePerLiter: 0,
         totalAmount: 0,
         version: chart.version,
         isValid: false,
-        error: `Rate chart for ${milkCategory} expired on ${chart.effectiveTo}. Connect to internet to download updated chart.`,
+        error:
+          chartEligibility.message ||
+          `Rate chart for ${milkCategory} is not currently active/effective (${chartEligibility.reason}). Connect to internet to download updated chart.`,
       }
     }
 
@@ -1699,8 +1771,13 @@ export const ratesApi = {
                   chartId: cId,
                   versionId: vId,
                   versionNumber: vNum,
+                  name: c.name || undefined,
                   centerScope: explicitScope,
                   isOrganizationWide: explicitScope === 'ORGANIZATION_WIDE',
+                  isActive: true,
+                  status: 'ACTIVE',
+                  lifecycleStatus: 'PUBLISHED',
+                  isApproved: true,
                   milkCategory: c.milkCategory,
                   pricingType: c.pricingType || (c.gridMatrix || c.cells ? 'GRID' : 'TWO_AXIS_FORMULA'),
                   axesMode: c.axesMode || undefined,
@@ -1756,6 +1833,10 @@ export const ratesApi = {
           return []
         }
 
+        const activeIds = new Set(items.map((item) => item.id))
+        if (typeof localDB?.markInactiveStaleRateCharts === 'function') {
+          await localDB.markInactiveStaleRateCharts(dairyId, activeIds, cleanCenterId).catch(() => {})
+        }
         for (const item of items) {
           await localDB.saveRateChart(item)
         }

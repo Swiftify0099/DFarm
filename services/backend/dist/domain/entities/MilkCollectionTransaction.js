@@ -38,6 +38,12 @@ export class MilkCollectionTransaction {
     get weightLiters() {
         return this.props.weightLiters;
     }
+    get measurementUnit() {
+        return this.props.measurementUnit === 'KG' ? 'KG' : 'LITERS';
+    }
+    get axesMode() {
+        return this.props.axesMode;
+    }
     get milkCategory() {
         return this.props.milkCategory;
     }

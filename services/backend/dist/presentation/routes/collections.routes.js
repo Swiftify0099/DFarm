@@ -581,6 +581,24 @@ const handleIntakeTransaction = async (req, res, next) => {
             snfFormulaExpression: body.snfFormulaExpression || null,
         };
         const intakeTenantDb = await tenantDbManager.getStrictTenantDb(resolvedOrgId);
+        const intakeScope = await resolveStaffCenterScope(req, {
+            organizationId: resolvedOrgId,
+            db: intakeTenantDb,
+            requestedCenterId: body.centerId || customer.centerId || undefined,
+            allowSuperAdmin: true,
+            requiredOrgPermissions: ['collections:view_all', 'collections:intake'],
+            requiredCenterPermissions: ['collections:intake', 'collections:view_all'],
+        });
+        if (!intakeScope.isOrganizationWide &&
+            customer.centerId &&
+            !intakeScope.allowedCenterIds.some((c) => c.toLowerCase() === customer.centerId.toLowerCase())) {
+            res.status(403).json({
+                success: false,
+                code: 'CROSS_CENTER_ACCESS_DENIED',
+                error: 'Cross-center milk collection blocked: Customer belongs to another collection center.',
+            });
+            return;
+        }
         await ensureStaffActorInTenantDb(intakeTenantDb, resolvedOrgId, operatorId);
         const rawWeight = body.weightLiters ?? body.netWeight ?? body.quantity;
         const rawFat = body.fatPercentage ?? body.fat;
@@ -594,6 +612,7 @@ const handleIntakeTransaction = async (req, res, next) => {
             customerId: customer.id,
             milkCategory: body.milkCategory || body.category,
             weightLiters: Number(rawWeight),
+            measurementUnit: String(body.measurementUnit || '').toUpperCase() === 'KG' ? 'KG' : 'LITERS',
             fatPercentage: Number(rawFat),
             snfPercentage: rawSnf !== undefined && rawSnf !== null && rawSnf !== '' ? Number(rawSnf) : null,
             clrDensity: hasClrDensity ? Number(body.clrDensity) : null,
@@ -770,11 +789,14 @@ const handleGetTransactions = async (req, res, next) => {
         mc.shift_type,
         mc.milk_category,
         mc.net_weight,
+        mc.measurement_unit,
         mc.fat_percentage,
         mc.snf_percentage,
         mc.clr_density,
         mc.temperature_c,
         mc.rate_chart_version_id,
+        rcv.version_number AS rate_chart_version,
+        mc.applied_rate_snapshot,
         mc.applied_rate_per_unit,
         mc.total_amount,
         mc.transaction_status,
@@ -804,6 +826,7 @@ const handleGetTransactions = async (req, res, next) => {
       JOIN customers c ON c.id = mc.customer_id
       LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
       LEFT JOIN users u ON u.id = cs.operator_id
+      LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
       WHERE c.organization_id = $1
     `;
         const params = [organizationId];
@@ -870,12 +893,15 @@ const handleGetTransactions = async (req, res, next) => {
                 shift: t.shift_type,
                 milkCategory: t.milk_category,
                 weightLiters: Number(t.net_weight),
+                measurementUnit: String(t.measurement_unit || 'LITERS').toUpperCase() === 'KG' ? 'KG' : 'LITERS',
                 fatPercentage: Number(t.fat_percentage),
-                snfPercentage: Number(t.snf_percentage),
+                snfPercentage: t.snf_percentage !== null && t.snf_percentage !== undefined ? Number(t.snf_percentage) : null,
                 clrDensity: t.clr_density != null ? Number(t.clr_density) : null,
                 temperatureC: t.temperature_c != null ? Number(t.temperature_c) : null,
                 appliedRatePerLiter: Number(t.applied_rate_per_unit),
-                rateChartVersion: 1,
+                rateChartVersion: t.rate_chart_version != null ? Number(t.rate_chart_version) : 1,
+                rateChartVersionId: t.rate_chart_version_id || null,
+                axesMode: t.applied_rate_snapshot?.axesMode || null,
                 rateChartId: t.rate_chart_version_id || null,
                 totalAmount: Number(t.total_amount),
                 deviceId: t.device_id || null,
@@ -1534,6 +1560,9 @@ router.get('/transactions/:id/receipt', authenticate, authorizePermission('colle
            mc.clr_density,
            mc.applied_rate_per_unit,
            mc.total_amount,
+           mc.rate_chart_version_id,
+           rcv.version_number AS rate_chart_version,
+           mc.applied_rate_snapshot,
            mc.transaction_status,
            mc.created_at,
            c.farmer_code,
@@ -1548,6 +1577,7 @@ router.get('/transactions/:id/receipt', authenticate, authorizePermission('colle
          LEFT JOIN dairy_centers dc ON dc.id = mc.center_id
          LEFT JOIN collection_sessions cs ON cs.id = mc.session_id
          LEFT JOIN kiosk_shift_sessions kss ON kss.id = mc.kiosk_shift_session_id
+         LEFT JOIN rate_chart_versions rcv ON rcv.id = mc.rate_chart_version_id
          WHERE mc.id = $1 AND mc.organization_id = $2
          LIMIT 1;`, [collectionId, organizationId]);
         if (txnRes.rows.length === 0) {
@@ -1604,6 +1634,9 @@ router.get('/transactions/:id/receipt', authenticate, authorizePermission('colle
                 degreeClr: row.clr_density !== null && row.clr_density !== undefined ? Number(row.clr_density) : null,
                 ratePerUnit: Number(row.applied_rate_per_unit),
                 totalAmount: Number(row.total_amount),
+                rateChartVersionId: row.rate_chart_version_id || null,
+                rateChartVersion: row.rate_chart_version != null ? Number(row.rate_chart_version) : null,
+                axesMode: row.applied_rate_snapshot?.axesMode || null,
                 transactionStatus: row.transaction_status,
                 identificationMethod: row.identification_method || 'MANUAL_SEARCH',
                 collectedAtIso,
