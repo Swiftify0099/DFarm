@@ -1879,6 +1879,7 @@ export class TenantDatabaseManager {
       '076_employee_payroll_and_rls_hardening.sql',
       '077_milk_tank_batch_inventory.sql',
       '078_ekomilk_machine_calibration_vault.sql',
+      '079_rate_chart_ocr_jobs.sql',
     ];
 
     const possibleDirs = [

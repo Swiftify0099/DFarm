@@ -398,6 +398,7 @@ export class PostgresDatabase {
             '069_unified_identity_and_personal_devices.sql',
             '070_annual_bonus_and_incentives.sql',
             '071_dairy_support_helpdesk.sql',
+            '079_rate_chart_ocr_jobs.sql',
         ];
         const possibleDirs = [
             path.resolve(process.cwd(), 'supabase/migrations'),
@@ -462,6 +463,7 @@ export class PostgresDatabase {
                     if (/^CREATE\s+TRIGGER/i.test(stmt) ||
                         /^ALTER\s+TABLE\s+.*ENABLE\s+ROW\s+LEVEL\s+SECURITY/i.test(stmt) ||
                         /^CREATE\s+POLICY/i.test(stmt) ||
+                        /^DROP\s+POLICY/i.test(stmt) ||
                         /^GRANT\s+/i.test(stmt) ||
                         /^REVOKE\s+/i.test(stmt) ||
                         /^CREATE\s+OR\s+REPLACE\s+FUNCTION/i.test(stmt) ||

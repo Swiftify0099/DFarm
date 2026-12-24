@@ -8,7 +8,7 @@ import { handleRateSync } from '../../modules/rates/rate.routes.js';
 import { RateChart } from '../../domain/entities/RateChart.js';
 import { financialPolicyResolutionService } from '../../domain/services/FinancialPolicyResolutionService.js';
 import { DomainError } from '../../domain/errors/index.js';
-import { authenticate } from '../middleware/authenticate.js';
+import { authenticate, authenticateSseStream } from '../middleware/authenticate.js';
 import { authorizePermission } from '../middleware/authorize.js';
 import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerScope.js';
 import { formatDateInTimeZone, roundHalfUp, derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, } from '@dfarm/shared-types';
@@ -16,6 +16,11 @@ import { validateRateMatrix } from '@dfarm/shared-validation';
 import { getTimeZoneDayBounds, resolveDairyTimezone } from '../../application/services/DairyTimeService.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
 import { visionOcrService } from '../../integrations/vision/VisionOcrProvider.js';
+import { ocrExtractionJobService } from '../../application/services/OcrExtractionJobService.js';
+import { sseTicketService } from '../../infrastructure/security/SseTicketService.js';
+import { isOriginAllowed } from '../../config/cors.js';
+import { AppError } from '../../shared/errors/app-error.js';
+import { logger } from '../../shared/logger/index.js';
 import { realtimePublisher } from '../../infrastructure/realtime/RealtimeEventPublisher.js';
 const router = Router();
 const rateChartRepo = new PostgresRateChartRepository();
@@ -487,8 +492,15 @@ router.get('/versions/:versionId/cells', authenticate, authorizePermission('VIEW
         next(err);
     }
 });
-// 1d. POST /api/v1/rate-charts/ocr-extract - Vision OCR extraction (preview only; never auto-saves or auto-publishes)
+// 1d. POST /api/v1/rate-charts/ocr-extract - Vision OCR extraction (preview only; supports JSON or SSE keep-alive streaming)
 router.post('/ocr-extract', authenticate, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res, next) => {
+    const disconnectController = new AbortController();
+    const onClose = () => {
+        if (!res.writableEnded) {
+            disconnectController.abort();
+        }
+    };
+    res.on('close', onClose);
     try {
         const organizationId = resolveRateOrganizationId(req, res);
         if (!organizationId)
@@ -503,26 +515,287 @@ router.post('/ocr-extract', authenticate, authorizePermission('CREATE_RATE_CHART
             return;
         }
         const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, typeof centerId === 'string' && centerId.trim() ? centerId.trim() : null);
-        const routeTimeoutOverride = Boolean(process.env['RENDER']) && !process.env['VISION_OCR_TIMEOUT_MS']
+        const wantsSse = String(req.headers['accept'] || '').toLowerCase().includes('text/event-stream') ||
+            String(req.query['stream'] || '').toLowerCase() === 'true';
+        const routeTimeoutOverride = !wantsSse && Boolean(process.env['RENDER']) && !process.env['VISION_OCR_TIMEOUT_MS']
             ? { timeoutMs: 85000 }
             : undefined;
-        const extracted = await visionOcrService.extractRateMatrix({
+        const normalizedCategory = milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW';
+        const resolvedAxesMode = targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
+            ? targetAxesMode
+            : derivePricingAxesMode(measurementConfig);
+        if (!wantsSse) {
+            const extracted = await visionOcrService.extractRateMatrix({
+                fileBase64: String(fileBase64),
+                mimeType: String(mimeType),
+                fileName: typeof fileName === 'string' ? fileName : undefined,
+                milkCategoryHint: normalizedCategory,
+                targetAxesMode: resolvedAxesMode,
+                measurementConfig,
+                signal: disconnectController.signal,
+            }, routeTimeoutOverride);
+            res.json({
+                success: true,
+                data: {
+                    ...extracted,
+                    requiresAdminReview: true,
+                    autoPublished: false,
+                },
+            });
+            return;
+        }
+        const requestOrigin = req.headers.origin;
+        const sseHeaders = {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+        };
+        if (requestOrigin && isOriginAllowed(requestOrigin)) {
+            sseHeaders['Access-Control-Allow-Origin'] = requestOrigin;
+            sseHeaders['Access-Control-Allow-Credentials'] = 'true';
+            sseHeaders['Vary'] = 'Origin';
+        }
+        res.writeHead(200, sseHeaders);
+        res.flushHeaders?.();
+        const writeSse = (event, payload) => {
+            if (res.writableEnded || res.destroyed)
+                return;
+            res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+            res.flush?.();
+        };
+        const heartbeat = setInterval(() => {
+            if (res.writableEnded || res.destroyed) {
+                clearInterval(heartbeat);
+                return;
+            }
+            try {
+                res.write(': keepalive\n\n');
+                res.flush?.();
+            }
+            catch {
+                clearInterval(heartbeat);
+            }
+        }, 15_000);
+        heartbeat.unref?.();
+        writeSse('progress', { stage: 'STARTED', progressPercent: 10 });
+        try {
+            const extracted = await visionOcrService.extractRateMatrix({
+                fileBase64: String(fileBase64),
+                mimeType: String(mimeType),
+                fileName: typeof fileName === 'string' ? fileName : undefined,
+                milkCategoryHint: normalizedCategory,
+                targetAxesMode: resolvedAxesMode,
+                measurementConfig,
+                signal: disconnectController.signal,
+                onProgress: (prog) => writeSse('progress', prog),
+            }, routeTimeoutOverride);
+            writeSse('completed', {
+                success: true,
+                data: {
+                    ...extracted,
+                    requiresAdminReview: true,
+                    autoPublished: false,
+                },
+            });
+        }
+        catch (streamErr) {
+            const code = streamErr instanceof AppError ? streamErr.code : String(streamErr?.code || 'OCR_EXTRACTION_FAILED');
+            const message = streamErr instanceof Error ? streamErr.message : 'Vision OCR extraction failed.';
+            const details = streamErr instanceof AppError ? streamErr.details : streamErr?.details;
+            writeSse('error', {
+                success: false,
+                error: { code, message, details },
+            });
+        }
+        finally {
+            clearInterval(heartbeat);
+            if (!res.writableEnded)
+                res.end();
+        }
+    }
+    catch (err) {
+        next(err);
+    }
+    finally {
+        res.off('close', onClose);
+    }
+});
+// 1e. Asynchronous OCR Job Endpoints (prevents Render 100s ingress timeout on long-running Vision OCR)
+router.post('/ocr-jobs/sse-ticket', authenticate, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res) => {
+    const organizationId = resolveRateOrganizationId(req, res);
+    if (!organizationId || !req.user)
+        return;
+    const ticket = sseTicketService.issueTicket(req.user, 30);
+    res.json({
+        success: true,
+        ticket,
+        expiresInSeconds: 30,
+        organizationId,
+        data: {
+            ticket,
+            expiresInSeconds: 30,
+            organizationId,
+        },
+    });
+});
+router.post('/ocr-jobs', authenticate, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveRateOrganizationId(req, res);
+        if (!organizationId)
+            return;
+        const { fileBase64, mimeType, fileName, milkCategory, targetAxesMode, centerId, idempotencyKey: bodyIdempotencyKey, sourceWidth, sourceHeight, preprocessingDurationMs, } = req.body || {};
+        if (!fileBase64 || !mimeType) {
+            res.status(400).json({
+                success: false,
+                code: 'OCR_DOCUMENT_REQUIRED',
+                error: 'fileBase64 and mimeType (JPG, PNG, WebP, or PDF) are required for rate chart OCR extraction.',
+            });
+            return;
+        }
+        let resolvedCenterId = null;
+        if (typeof centerId === 'string' && centerId.trim()) {
+            const client = await getStrictRateTenantDb(organizationId);
+            const authoritativeCenterId = await resolveAuthoritativeTenantCenterId(client, organizationId, centerId.trim());
+            if (!authoritativeCenterId) {
+                res.status(400).json({
+                    success: false,
+                    code: 'INVALID_CENTER_SCOPE',
+                    error: `Target collection center '${centerId}' does not exist in this dairy.`,
+                });
+                return;
+            }
+            resolvedCenterId = authoritativeCenterId;
+        }
+        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, resolvedCenterId);
+        const headerIdempotencyKey = req.headers['idempotency-key'] ||
+            req.headers['x-idempotency-key'] ||
+            undefined;
+        const idempotencyKey = (typeof bodyIdempotencyKey === 'string' && bodyIdempotencyKey.trim()) ||
+            (typeof headerIdempotencyKey === 'string' && headerIdempotencyKey.trim()) ||
+            undefined;
+        const requestId = String(req.id || req.headers['x-request-id'] || '').trim() || crypto.randomUUID();
+        const normalizedCategory = milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW';
+        const resolvedAxesMode = targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
+            ? targetAxesMode
+            : derivePricingAxesMode(measurementConfig);
+        const { job, deduplicated } = await ocrExtractionJobService.createOrReuseJob({
+            organizationId,
+            centerId: resolvedCenterId,
+            createdBy: req.user?.userId || null,
+            requestId,
+            idempotencyKey,
             fileBase64: String(fileBase64),
             mimeType: String(mimeType),
             fileName: typeof fileName === 'string' ? fileName : undefined,
-            milkCategoryHint: milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW',
-            targetAxesMode: targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
-                ? targetAxesMode
-                : derivePricingAxesMode(measurementConfig),
+            milkCategory: normalizedCategory,
+            targetAxesMode: resolvedAxesMode,
             measurementConfig,
-        }, routeTimeoutOverride);
+            sourceWidth: Number.isFinite(Number(sourceWidth)) ? Number(sourceWidth) : null,
+            sourceHeight: Number.isFinite(Number(sourceHeight)) ? Number(sourceHeight) : null,
+            preprocessingDurationMs: Number.isFinite(Number(preprocessingDurationMs))
+                ? Math.max(0, Math.round(Number(preprocessingDurationMs)))
+                : null,
+        });
+        res.status(deduplicated ? 200 : 202).json({
+            success: true,
+            deduplicated,
+            data: ocrExtractionJobService.toPublicJobView(job),
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/ocr-jobs/:jobId', authenticate, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveRateOrganizationId(req, res);
+        if (!organizationId)
+            return;
+        const jobId = String(req.params['jobId'] || '').trim();
+        const job = await ocrExtractionJobService.getJob(organizationId, jobId);
+        if (!job) {
+            res.status(404).json({
+                success: false,
+                code: 'OCR_JOB_NOT_FOUND',
+                error: 'OCR extraction job was not found or has expired for this organization.',
+            });
+            return;
+        }
         res.json({
             success: true,
-            data: {
-                ...extracted,
-                requiresAdminReview: true,
-                autoPublished: false,
-            },
+            data: ocrExtractionJobService.toPublicJobView(job),
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.get('/ocr-jobs/:jobId/events', authenticateSseStream, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res) => {
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin && !isOriginAllowed(requestOrigin)) {
+        res.status(403).json({
+            success: false,
+            code: 'CORS_ORIGIN_FORBIDDEN',
+            error: 'Origin is not allowed by CORS policy',
+        });
+        return;
+    }
+    const organizationId = resolveRateOrganizationId(req, res);
+    if (!organizationId)
+        return;
+    const jobId = String(req.params['jobId'] || '').trim();
+    const job = await ocrExtractionJobService.getJob(organizationId, jobId);
+    if (!job) {
+        res.status(404).json({
+            success: false,
+            code: 'OCR_JOB_NOT_FOUND',
+            error: 'OCR extraction job was not found or has expired for this organization.',
+        });
+        return;
+    }
+    const sseHeaders = {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+    };
+    if (requestOrigin) {
+        sseHeaders['Access-Control-Allow-Origin'] = requestOrigin;
+        sseHeaders['Access-Control-Allow-Credentials'] = 'true';
+        sseHeaders['Vary'] = 'Origin';
+    }
+    res.writeHead(200, sseHeaders);
+    res.flushHeaders?.();
+    const subscribed = await ocrExtractionJobService.subscribeJobEvents(organizationId, jobId, res);
+    if (!subscribed && !res.writableEnded) {
+        res.end();
+    }
+});
+router.post('/ocr-jobs/:jobId/cancel', authenticate, authorizePermission('CREATE_RATE_CHART', 'EDIT_RATE_CHART', 'rate_charts:manage'), async (req, res, next) => {
+    try {
+        const organizationId = resolveRateOrganizationId(req, res);
+        if (!organizationId)
+            return;
+        const jobId = String(req.params['jobId'] || '').trim();
+        const job = await ocrExtractionJobService.cancelJob(organizationId, jobId);
+        if (!job) {
+            res.status(404).json({
+                success: false,
+                code: 'OCR_JOB_NOT_FOUND',
+                error: 'OCR extraction job was not found for this organization.',
+            });
+            return;
+        }
+        logger.info({
+            requestId: job.requestId,
+            jobId: job.jobId,
+            organizationId,
+            status: job.status,
+        }, 'OCR extraction job cancelled');
+        res.json({
+            success: true,
+            data: ocrExtractionJobService.toPublicJobView(job),
         });
     }
     catch (err) {
@@ -1314,6 +1587,24 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
         const safePublisherId = mirroredPublisher?.id || null;
         const requestedVersionId = typeof req.body?.versionId === 'string' && req.body.versionId.trim() ? req.body.versionId.trim() : null;
         const orgDefaultTz = await resolveDairyTimezone(organizationId, null);
+        // Resolve target center scope and active measurement config BEFORE opening withTransaction
+        // so neither getActiveConfig nor single-connection pg-mem pools deadlock inside the transaction.
+        let peekCenterId = null;
+        if (requestedVersionId) {
+            const pRes = await client.query(`SELECT rc.center_id FROM rate_chart_versions rcv JOIN rate_charts rc ON rc.id = rcv.rate_chart_id WHERE rcv.id = $1 AND rc.id = $2 LIMIT 1;`, [requestedVersionId, paramId]);
+            peekCenterId = pRes.rows[0]?.center_id ? String(pRes.rows[0].center_id) : null;
+        }
+        else {
+            const pVer = await client.query(`SELECT rc.center_id FROM rate_chart_versions rcv JOIN rate_charts rc ON rc.id = rcv.rate_chart_id WHERE rcv.id = $1 LIMIT 1;`, [paramId]);
+            if (pVer.rows.length > 0) {
+                peekCenterId = pVer.rows[0].center_id ? String(pVer.rows[0].center_id) : null;
+            }
+            else {
+                const pChart = await client.query(`SELECT center_id FROM rate_charts WHERE id = $1 LIMIT 1;`, [paramId]);
+                peekCenterId = pChart.rows[0]?.center_id ? String(pChart.rows[0].center_id) : null;
+            }
+        }
+        const preResolvedActiveMc = await dairyMeasurementConfigService.getActiveConfig(organizationId, peekCenterId);
         const activation = await client.withTransaction(async (tx) => {
             // Resolve either chartId (+ optional versionId) OR direct versionId
             let targetChartId = paramId;
@@ -1377,7 +1668,7 @@ router.post('/:id/activate', authenticate, authorizePermission('PUBLISH_RATE_CHA
                 await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
             }
             const desiredAxesMode = (versionRow.axes_mode || formula?.axesMode || 'FAT_SNF');
-            const activeMc = await dairyMeasurementConfigService.getActiveConfig(organizationId, versionRow.center_id || null);
+            const activeMc = preResolvedActiveMc;
             const axesCompat = validateChartAxesAgainstMeasurementConfig(desiredAxesMode, activeMc);
             if (!axesCompat.isCompatible) {
                 return {

@@ -753,7 +753,8 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     );
     assert.equal(recovered.cells.length, 1);
     assert.equal(attemptTimeoutMs.length, 2);
-    assert.equal(attemptTimeoutMs[0], 51000);
+    // Attempt 1 now allocates 78% of budget (66300ms for 85000ms) instead of the legacy 60% (51000ms) cutoff
+    assert.equal(attemptTimeoutMs[0], 66300);
     assert.ok(attemptTimeoutMs[1] <= 85000 && attemptTimeoutMs[1] >= 80000);
 
     // BazaarLink Qwen3.7 Flash disables default thinking on Attempt 1, maps SSE finish_reason=length empty content to TRUNCATED_RESPONSE,
@@ -807,7 +808,7 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     assert.equal(bazaarOk.cells[0].ratePerUnit, 42.5);
     assert.equal(bazaarCalls.length, 2);
     assert.equal(bazaarCalls[0].include_reasoning, false);
-    assert.deepEqual(bazaarCalls[0].reasoning, { exclude: true });
+    assert.deepEqual(bazaarCalls[0].reasoning, { enabled: false, exclude: true });
     assert.equal(bazaarCalls[0].enable_thinking, false);
     assert.equal(bazaarCalls[1].include_reasoning, undefined);
     assert.equal(bazaarCalls[1].reasoning, undefined);

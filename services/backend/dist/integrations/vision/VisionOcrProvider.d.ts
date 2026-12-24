@@ -12,6 +12,12 @@ export interface VisionOcrProviderConfig {
     maxTokens?: number;
     maxFileBytes: number;
 }
+export interface VisionOcrProgressUpdate {
+    stage: 'RENDERING_PDF' | 'PROVIDER_REQUEST' | 'RETRYING_FALLBACK' | 'VALIDATING_MATRIX';
+    progressPercent: number;
+    attempt?: number;
+    detail?: string;
+}
 export interface VisionOcrExtractInput {
     fileBase64: string;
     mimeType: string;
@@ -19,6 +25,8 @@ export interface VisionOcrExtractInput {
     milkCategoryHint?: MilkCategory | 'COW' | 'BUFFALO';
     targetAxesMode?: PricingAxesMode;
     measurementConfig?: DairyMeasurementConfigDTO;
+    signal?: AbortSignal;
+    onProgress?: (update: VisionOcrProgressUpdate) => void;
 }
 export type ExtractedCellStatus = 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID';
 export interface ExtractedRateMatrixCell {
@@ -55,6 +63,15 @@ export interface VisionOcrExtractionResult {
         missingCount: number;
         invalidCount: number;
     };
+    diagnostics?: {
+        providerDurationMs: number;
+        totalDurationMs: number;
+        providerHttpStatus: number;
+        retryCount: number;
+        timeoutLayer: string | null;
+        failureLayer: string | null;
+        retryable: boolean;
+    };
 }
 export interface VisionOcrDiagnosticDetails {
     provider?: VisionProviderType;
@@ -82,6 +99,8 @@ export interface VisionProviderTransportResponse {
     responseFormatUsed?: 'json_schema' | 'json_object' | 'text';
     outputLayoutUsed?: 'rows' | 'compact_matrix';
     maxTokensUsed?: number;
+    providerDurationMs?: number;
+    providerHttpStatus?: number;
 }
 export interface VisionExtractTableParams {
     documentDataUrl: string;
@@ -93,8 +112,10 @@ export interface VisionExtractTableParams {
     responseFormatMode?: 'json_schema' | 'json_object';
     streamMode?: boolean;
     outputLayout?: 'rows' | 'compact_matrix';
+    allowCompactMatrixInRowsSchema?: boolean;
     maxTokensOverride?: number;
     omitReasoningOverrides?: boolean;
+    signal?: AbortSignal;
 }
 export interface VisionProviderClient {
     readonly name: VisionProviderType;

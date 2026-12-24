@@ -1291,70 +1291,478 @@ export const api = {
         }
       }>(`/rate-charts/versions/${encodeURIComponent(versionId)}/cells`)
     },
-    extractOcr: async (params: {
-      fileBase64: string
-      mimeType: string
-      fileName?: string
-      milkCategory?: 'COW' | 'BUFFALO'
-      targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
-      centerId?: string
-    }) => {
-      return apiRequest<{
-        success: boolean
-        data: {
-          provider: string
-          modelId: string
-          milkCategory: 'COW' | 'BUFFALO'
-          axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
-          detectedMilkCategory?: 'COW' | 'BUFFALO' | null
-          detectedAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
-          targetMilkCategory?: 'COW' | 'BUFFALO'
-          targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
-          categoryMismatch?: boolean
-          axesMismatch?: boolean
-          sourceDocumentTitle?: string | null
-          printedEffectiveDate?: string | null
-          matrixCompleteness?: {
-            axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
-            actualCellCount: number
-            expectedCellCount: number
-            fatValues: number[]
-            snfValues: number[]
-            degreeValues: number[]
-            inferredFatStep: number | null
-            inferredSnfStep: number | null
-            inferredDegreeStep: number | null
-            duplicateCount: number
-            missingCount: number
-            missingCoordinatesSample: string[]
-            isComplete: boolean
-          }
-          warnings: string[]
-          cells: Array<{
-            id: string
-            fatPercentage: number | null
-            snfPercentage: number | null
-            degreePercentage: number | null
-            ratePerUnit: number | null
-            confidence: number | null
-            status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID'
-            reasons: string[]
-            rawText?: string | null
-          }>
-          summary: {
-            totalExtracted: number
-            validCount: number
-            uncertainCount: number
-            missingCount: number
-            invalidCount: number
-          }
-          requiresAdminReview: boolean
-          autoPublished: boolean
+    extractOcr: async (
+      params: {
+        fileBase64: string
+        mimeType: string
+        fileName?: string
+        milkCategory?: 'COW' | 'BUFFALO'
+        targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+        centerId?: string
+        idempotencyKey?: string
+        sourceWidth?: number | null
+        sourceHeight?: number | null
+        preprocessingDurationMs?: number | null
+        _requestOptions?: {
+          signal?: AbortSignal
+          clientTimeoutMs?: number
+          onProgress?: (progress: {
+            jobId?: string
+            status?: string
+            stage: string
+            progressPercent: number
+            message?: string
+          }) => void
         }
-      }>('/rate-charts/ocr-extract', {
-        method: 'POST',
-        body: JSON.stringify(params),
-      })
+      },
+      options?: {
+        signal?: AbortSignal
+        clientTimeoutMs?: number
+        onProgress?: (progress: {
+          jobId?: string
+          status?: string
+          stage: string
+          progressPercent: number
+          message?: string
+        }) => void
+      }
+    ) => {
+      type OcrExtractedData = {
+        provider: string
+        modelId: string
+        milkCategory: 'COW' | 'BUFFALO'
+        axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+        detectedMilkCategory?: 'COW' | 'BUFFALO' | null
+        detectedAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+        targetMilkCategory?: 'COW' | 'BUFFALO'
+        targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+        categoryMismatch?: boolean
+        axesMismatch?: boolean
+        sourceDocumentTitle?: string | null
+        printedEffectiveDate?: string | null
+        matrixCompleteness?: {
+          axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
+          actualCellCount: number
+          expectedCellCount: number
+          fatValues: number[]
+          snfValues: number[]
+          degreeValues: number[]
+          inferredFatStep: number | null
+          inferredSnfStep: number | null
+          inferredDegreeStep: number | null
+          duplicateCount: number
+          missingCount: number
+          missingCoordinatesSample: string[]
+          isComplete: boolean
+        }
+        warnings: string[]
+        cells: Array<{
+          id: string
+          fatPercentage: number | null
+          snfPercentage: number | null
+          degreePercentage: number | null
+          ratePerUnit: number | null
+          confidence: number | null
+          status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID'
+          reasons: string[]
+          rawText?: string | null
+        }>
+        summary: {
+          totalExtracted: number
+          validCount: number
+          uncertainCount: number
+          missingCount: number
+          invalidCount: number
+        }
+        diagnostics?: {
+          requestId?: string
+          jobId?: string
+          organizationId?: string
+          scopeType?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC'
+          sourceMimeType?: string
+          sourceWidth?: number | null
+          sourceHeight?: number | null
+          sourceSizeBytes?: number
+          selectedTargetCategory?: 'COW' | 'BUFFALO'
+          detectedSourceCategory?: 'COW' | 'BUFFALO' | null
+          preprocessingDurationMs?: number | null
+          providerDurationMs?: number | null
+          totalDurationMs?: number | null
+          providerHttpStatus?: number | null
+          timeoutLayer?: string | null
+          failureLayer?: string | null
+          errorCode?: string | null
+          retryCount?: number
+          retryable?: boolean
+          legacySyncFallback?: boolean
+          apiBaseUrl?: string
+        }
+        jobId?: string
+        requiresAdminReview: boolean
+        autoPublished: boolean
+      }
+
+      type OcrJobView = {
+        jobId: string
+        status: 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
+        stage: string
+        progressPercent: number
+        requestId?: string
+        diagnostics?: OcrExtractedData['diagnostics']
+        result?: OcrExtractedData | null
+        error?: {
+          code?: string
+          message?: string
+          details?: Record<string, any>
+        } | null
+      }
+
+      const { _requestOptions, ...wireParams } = params
+      const effectiveOptions = options || _requestOptions
+      const clientTimeoutMs = effectiveOptions?.clientTimeoutMs ?? 180_000
+      const callerSignal = effectiveOptions?.signal
+      const timeoutController = new AbortController()
+      let timedOut = false
+      let cancelledByCaller = Boolean(callerSignal?.aborted)
+
+      const onCallerAbort = () => {
+        cancelledByCaller = true
+        timeoutController.abort()
+      }
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true })
+
+      const timeoutTimer =
+        clientTimeoutMs > 0
+          ? globalThis.setTimeout(() => {
+              timedOut = true
+              timeoutController.abort()
+            }, clientTimeoutMs)
+          : undefined
+
+      const buildAbortError = () => {
+        if (timedOut) {
+          return new ApiError(
+            `Frontend OCR request timed out after ${clientTimeoutMs}ms waiting for completion.`,
+            'CLIENT_REQUEST_TIMEOUT',
+            408,
+            {
+              timeoutMs: clientTimeoutMs,
+              timeoutLayer: 'FRONTEND_CLIENT',
+              failureLayer: 'FRONTEND_CLIENT',
+              retryable: true,
+            }
+          )
+        }
+        return new ApiError(
+          'Vision OCR extraction was cancelled by user.',
+          'VISION_OCR_CANCELLED',
+          499,
+          {
+            failureLayer: 'CLIENT_CANCELLED',
+            retryable: true,
+          }
+        )
+      }
+
+      let activeJobId: string | undefined
+
+      const cancelActiveJobQuietly = () => {
+        if (!activeJobId) return
+        void authorizedFetch(`/rate-charts/ocr-jobs/${encodeURIComponent(activeJobId)}/cancel`, {
+          method: 'POST',
+        }).catch(() => {})
+      }
+
+      const mapFailedJobError = (job: OcrJobView): ApiError => {
+        const errCode = job.error?.code || 'VISION_OCR_PROVIDER_ERROR'
+        const details: Record<string, any> = {
+          ...(job.error?.details || {}),
+          diagnostics: job.diagnostics,
+          jobId: job.jobId,
+          requestId: job.requestId,
+        }
+        const status =
+          errCode === 'VISION_OCR_QUOTA_EXCEEDED'
+            ? 429
+            : errCode === 'VISION_OCR_TIMEOUT'
+              ? 504
+              : errCode === 'VISION_OCR_CANCELLED'
+                ? 499
+                : 502
+        return new ApiError(
+          job.error?.message || 'Vision OCR extraction job failed.',
+          errCode,
+          status,
+          details,
+          typeof details.retryAfter === 'string' && /^\d+$/.test(details.retryAfter)
+            ? Number.parseInt(details.retryAfter, 10)
+            : undefined
+        )
+      }
+
+      try {
+        if (cancelledByCaller) {
+          throw buildAbortError()
+        }
+
+        const idempotencyKey =
+          wireParams.idempotencyKey ||
+          (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `ocr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`)
+
+        let createJobResp: { success: boolean; deduplicated?: boolean; data: OcrJobView }
+        try {
+          createJobResp = await apiRequest<{ success: boolean; deduplicated?: boolean; data: OcrJobView }>(
+            '/rate-charts/ocr-jobs',
+            {
+              method: 'POST',
+              body: JSON.stringify({ ...wireParams, idempotencyKey }),
+              signal: timeoutController.signal,
+            }
+          )
+        } catch (createErr: any) {
+          if (createErr?.name === 'AbortError' || cancelledByCaller || timedOut) {
+            throw buildAbortError()
+          }
+          // Fall back to synchronous route only when an older server returns HTTP 404 for /ocr-jobs
+          if (createErr instanceof ApiError && createErr.status === 404) {
+            try {
+              return await apiRequest<{ success: boolean; data: OcrExtractedData }>(
+                '/rate-charts/ocr-extract',
+                {
+                  method: 'POST',
+                  body: JSON.stringify(wireParams),
+                  signal: timeoutController.signal,
+                }
+              )
+            } catch (fallbackErr: any) {
+              if (fallbackErr instanceof ApiError) {
+                throw new ApiError(
+                  fallbackErr.message,
+                  fallbackErr.code,
+                  fallbackErr.status,
+                  {
+                    ...(fallbackErr.details && typeof fallbackErr.details === 'object' ? fallbackErr.details : {}),
+                    legacySyncFallback: true,
+                    apiBaseUrl: getApiBaseUrl(),
+                  },
+                  fallbackErr.retryAfterSeconds
+                )
+              }
+              throw fallbackErr
+            }
+          }
+          throw createErr
+        }
+
+        const job = createJobResp.data
+        activeJobId = job.jobId
+        effectiveOptions?.onProgress?.({
+          jobId: job.jobId,
+          status: job.status,
+          stage: job.stage || 'QUEUED',
+          progressPercent: job.progressPercent ?? 10,
+        })
+
+        if (job.status === 'COMPLETED' && job.result) {
+          return {
+            success: true,
+            data: {
+              ...job.result,
+              diagnostics: job.diagnostics,
+              jobId: job.jobId,
+            },
+          }
+        }
+        if (job.status === 'FAILED') {
+          throw mapFailedJobError(job)
+        }
+        if (job.status === 'CANCELLED') {
+          throw new ApiError('Vision OCR extraction was cancelled.', 'VISION_OCR_CANCELLED', 499, {
+            diagnostics: job.diagnostics,
+            jobId: job.jobId,
+          })
+        }
+
+        // Subscribe via authenticated SSE stream (keeps Render/proxy connections alive with 15s keepalives)
+        let streamTerminal: OcrJobView | null = null
+        try {
+          let sseEndpoint = `/rate-charts/ocr-jobs/${encodeURIComponent(job.jobId)}/events`
+          try {
+            const ticketResp = await apiRequest<{ ticket?: string; data?: { ticket?: string } }>(
+              '/rate-charts/ocr-jobs/sse-ticket',
+              { method: 'POST', signal: timeoutController.signal }
+            )
+            const ticket = ticketResp?.ticket || ticketResp?.data?.ticket
+            if (ticket) {
+              sseEndpoint = `${sseEndpoint}?ticket=${encodeURIComponent(ticket)}`
+            }
+          } catch {
+            // Bearer auth header on authorizedFetch remains valid fallback
+          }
+
+          const sseRes = await authorizedFetch(sseEndpoint, {
+            method: 'GET',
+            headers: { Accept: 'text/event-stream' },
+            signal: timeoutController.signal,
+          })
+
+          if (sseRes.ok && sseRes.body && typeof sseRes.body.getReader === 'function') {
+            const reader = sseRes.body.getReader()
+            const decoder = new TextDecoder()
+            let buffer = ''
+
+            while (!streamTerminal && !timeoutController.signal.aborted) {
+              const { value, done } = await reader.read()
+              if (done) break
+              buffer += decoder.decode(value, { stream: true })
+              const normalized = buffer.replace(/\r\n/g, '\n')
+              const frames = normalized.split('\n\n')
+              buffer = frames.pop() ?? ''
+
+              for (const frame of frames) {
+                const lines = frame.split('\n')
+                let eventName = 'message'
+                const dataLines: string[] = []
+                for (const line of lines) {
+                  if (!line || line.startsWith(':')) continue
+                  if (line.startsWith('event:')) {
+                    eventName = line.slice(6).trim()
+                  } else if (line.startsWith('data:')) {
+                    dataLines.push(line.slice(5).trim())
+                  }
+                }
+                if (dataLines.length === 0) continue
+                let parsed: any
+                try {
+                  parsed = JSON.parse(dataLines.join('\n'))
+                } catch {
+                  continue
+                }
+
+                if (eventName === 'job_connected' || eventName === 'job_progress') {
+                  effectiveOptions?.onProgress?.({
+                    jobId: parsed.jobId || job.jobId,
+                    status: parsed.status,
+                    stage: parsed.stage || 'PROCESSING',
+                    progressPercent: Number(parsed.progressPercent ?? 25),
+                  })
+                } else if (eventName === 'job_completed' || eventName === 'job_failed' || eventName === 'job_cancelled') {
+                  streamTerminal = parsed as OcrJobView
+                  break
+                }
+              }
+            }
+          }
+        } catch (sseErr: any) {
+          if (sseErr?.name === 'AbortError' || cancelledByCaller || timedOut) {
+            cancelActiveJobQuietly()
+            throw buildAbortError()
+          }
+          // Fall through cleanly to bounded job status polling if SSE stream dropped early
+        }
+
+        if (streamTerminal) {
+          if (streamTerminal.status === 'COMPLETED' && streamTerminal.result) {
+            return {
+              success: true,
+              data: {
+                ...streamTerminal.result,
+                diagnostics: streamTerminal.diagnostics,
+                jobId: streamTerminal.jobId,
+              },
+            }
+          }
+          if (streamTerminal.status === 'FAILED') {
+            throw mapFailedJobError(streamTerminal)
+          }
+          if (streamTerminal.status === 'CANCELLED') {
+            throw new ApiError('Vision OCR extraction was cancelled.', 'VISION_OCR_CANCELLED', 499, {
+              diagnostics: streamTerminal.diagnostics,
+              jobId: streamTerminal.jobId,
+            })
+          }
+        }
+
+        // Polling fallback until terminal status or caller timeout/cancel
+        while (true) {
+          if (timeoutController.signal.aborted || cancelledByCaller || timedOut) {
+            cancelActiveJobQuietly()
+            throw buildAbortError()
+          }
+
+          await new Promise<void>((resolve, reject) => {
+            const pollWait = globalThis.setTimeout(() => {
+              timeoutController.signal.removeEventListener('abort', onPollAbort)
+              resolve()
+            }, 1500)
+            const onPollAbort = () => {
+              globalThis.clearTimeout(pollWait)
+              reject(buildAbortError())
+            }
+            timeoutController.signal.addEventListener('abort', onPollAbort, { once: true })
+          })
+
+          const polled = await apiRequest<{ success: boolean; data: OcrJobView }>(
+            `/rate-charts/ocr-jobs/${encodeURIComponent(job.jobId)}`,
+            {
+              method: 'GET',
+              signal: timeoutController.signal,
+            }
+          )
+          const latest = polled.data
+          effectiveOptions?.onProgress?.({
+            jobId: latest.jobId,
+            status: latest.status,
+            stage: latest.stage || latest.status,
+            progressPercent: latest.progressPercent ?? 40,
+          })
+
+          if (latest.status === 'COMPLETED' && latest.result) {
+            return {
+              success: true,
+              data: {
+                ...latest.result,
+                diagnostics: latest.diagnostics,
+                jobId: latest.jobId,
+              },
+            }
+          }
+          if (latest.status === 'FAILED') {
+            throw mapFailedJobError(latest)
+          }
+          if (latest.status === 'CANCELLED') {
+            throw new ApiError('Vision OCR extraction was cancelled.', 'VISION_OCR_CANCELLED', 499, {
+              diagnostics: latest.diagnostics,
+              jobId: latest.jobId,
+            })
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || cancelledByCaller || timedOut) {
+          cancelActiveJobQuietly()
+          throw buildAbortError()
+        }
+        throw err
+      } finally {
+        if (timeoutTimer !== undefined) {
+          globalThis.clearTimeout(timeoutTimer)
+        }
+        callerSignal?.removeEventListener('abort', onCallerAbort)
+      }
+    },
+    cancelOcrJob: async (jobId: string) => {
+      return apiRequest<{ success: boolean; data: any }>(
+        `/rate-charts/ocr-jobs/${encodeURIComponent(jobId)}/cancel`,
+        { method: 'POST' }
+      )
+    },
+    getOcrJob: async (jobId: string) => {
+      return apiRequest<{ success: boolean; data: any }>(
+        `/rate-charts/ocr-jobs/${encodeURIComponent(jobId)}`,
+        { method: 'GET' }
+      )
     },
     createDraftVersion: async (
       params: {

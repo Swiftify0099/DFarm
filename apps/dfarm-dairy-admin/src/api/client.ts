@@ -39,6 +39,184 @@ export class ApiError extends Error {
   }
 }
 
+export type OcrErrorClassificationCode =
+  | 'CLIENT_REQUEST_TIMEOUT'
+  | 'BACKEND_REQUEST_TIMEOUT'
+  | 'VISION_OCR_TIMEOUT'
+  | 'VISION_OCR_PROVIDER_ERROR'
+  | 'VISION_OCR_PROVIDER_AUTH_ERROR'
+  | 'VISION_OCR_QUOTA_EXCEEDED'
+  | 'VISION_OCR_INVALID_RESPONSE'
+  | 'VISION_OCR_CANCELLED'
+  | 'NETWORK_CONNECTION_ERROR'
+  | 'DOCUMENT_TOO_LARGE'
+  | 'UNSUPPORTED_DOCUMENT_TYPE'
+  | 'CORRUPT_IMAGE_FILE'
+  | 'OCR_REQUEST_FAILED'
+
+export interface ClassifiedOcrError {
+  code: OcrErrorClassificationCode
+  rawCode: string
+  retryable: boolean
+  autoRetryAllowed: boolean
+  failureLayer: string
+}
+
+/**
+ * Classifies an OCR failure accurately by origin without collapsing network/auth/quota/abort errors into VISION_OCR_TIMEOUT.
+ */
+export function classifyOcrError(err: any): ClassifiedOcrError {
+  const rawCode = String(err?.code || '').trim()
+  const rawMsg = String(err?.message || '').trim()
+  const status = Number(err?.status || 0)
+  const details = (err?.details && typeof err.details === 'object' ? err.details : {}) as Record<string, any>
+  const failureLayer = String(details.failureLayer || details.timeoutLayer || '')
+  const upstreamStatus = Number(details.providerHttpStatus ?? details.upstreamStatus ?? 0)
+
+  if (rawCode === 'VISION_OCR_CANCELLED' || err?.name === 'AbortError') {
+    return {
+      code: 'VISION_OCR_CANCELLED',
+      rawCode: rawCode || 'VISION_OCR_CANCELLED',
+      retryable: true,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'CLIENT_CANCELLED',
+    }
+  }
+
+  if (rawCode === 'CLIENT_REQUEST_TIMEOUT') {
+    return {
+      code: 'CLIENT_REQUEST_TIMEOUT',
+      rawCode,
+      retryable: true,
+      autoRetryAllowed: true,
+      failureLayer: failureLayer || 'FRONTEND_CLIENT',
+    }
+  }
+
+  if (rawCode === 'BACKEND_REQUEST_TIMEOUT' || (status === 504 && failureLayer === 'BACKEND_ROUTE')) {
+    return {
+      code: 'BACKEND_REQUEST_TIMEOUT',
+      rawCode: rawCode || 'BACKEND_REQUEST_TIMEOUT',
+      retryable: true,
+      autoRetryAllowed: true,
+      failureLayer: failureLayer || 'BACKEND_ROUTE',
+    }
+  }
+
+  if (rawCode === 'VISION_OCR_TIMEOUT') {
+    return {
+      code: 'VISION_OCR_TIMEOUT',
+      rawCode,
+      retryable: typeof details.retryable === 'boolean' ? details.retryable : true,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'PROVIDER_HTTP',
+    }
+  }
+
+  if (
+    rawCode === 'VISION_OCR_PROVIDER_AUTH_ERROR' ||
+    rawCode === 'VISION_OCR_CREDENTIALS_MISSING' ||
+    details.authError === true ||
+    upstreamStatus === 401 ||
+    upstreamStatus === 403
+  ) {
+    return {
+      code: 'VISION_OCR_PROVIDER_AUTH_ERROR',
+      rawCode: rawCode || 'VISION_OCR_PROVIDER_AUTH_ERROR',
+      retryable: false,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'PROVIDER_AUTH',
+    }
+  }
+
+  if (
+    rawCode === 'VISION_OCR_QUOTA_EXCEEDED' ||
+    rawCode === 'VISION_OCR_INSUFFICIENT_CREDITS' ||
+    status === 429 ||
+    upstreamStatus === 429 ||
+    upstreamStatus === 402 ||
+    details.quotaExhausted === true
+  ) {
+    return {
+      code: 'VISION_OCR_QUOTA_EXCEEDED',
+      rawCode: rawCode || 'VISION_OCR_QUOTA_EXCEEDED',
+      retryable: false,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'PROVIDER_QUOTA',
+    }
+  }
+
+  if (
+    rawCode === 'VISION_OCR_INVALID_RESPONSE' ||
+    rawCode === 'VISION_OCR_INVALID_JSON' ||
+    rawCode === 'VISION_OCR_TRUNCATED_RESPONSE' ||
+    rawCode === 'VISION_OCR_SCHEMA_INVALID' ||
+    rawCode === 'VISION_OCR_SCHEMA_MISMATCH'
+  ) {
+    return {
+      code: 'VISION_OCR_INVALID_RESPONSE',
+      rawCode,
+      retryable: true,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'PROVIDER_RESPONSE_VALIDATION',
+    }
+  }
+
+  if (
+    rawCode === 'CORRUPT_IMAGE_FILE' ||
+    rawCode === 'DOCUMENT_TOO_LARGE' ||
+    rawCode === 'UNSUPPORTED_DOCUMENT_TYPE'
+  ) {
+    return {
+      code: rawCode,
+      rawCode,
+      retryable: false,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'IMAGE_PREPROCESSING',
+    }
+  }
+
+  if (
+    rawCode === 'NETWORK_CONNECTION_ERROR' ||
+    rawCode === 'NETWORK_ERROR' ||
+    rawCode === 'OCR_NETWORK_ERROR' ||
+    rawCode === 'OFFLINE_ACTION_BLOCKED' ||
+    rawCode === 'PROXY_UPSTREAM_UNAVAILABLE' ||
+    (rawCode === 'VISION_OCR_REQUEST_FAILED' &&
+      (failureLayer === 'PROVIDER_NETWORK' ||
+        failureLayer === 'PROVIDER_DNS' ||
+        failureLayer === 'PROVIDER_CONNECTION_RESET')) ||
+    err instanceof TypeError ||
+    /^(failed to fetch|load failed|networkerror)/i.test(rawMsg)
+  ) {
+    return {
+      code: 'NETWORK_CONNECTION_ERROR',
+      rawCode: rawCode || 'NETWORK_CONNECTION_ERROR',
+      retryable: true,
+      autoRetryAllowed: true,
+      failureLayer: failureLayer || 'NETWORK_CONNECTION',
+    }
+  }
+
+  if (rawCode.startsWith('VISION_OCR_') || status >= 500 || upstreamStatus >= 500) {
+    return {
+      code: 'VISION_OCR_PROVIDER_ERROR',
+      rawCode: rawCode || 'VISION_OCR_PROVIDER_ERROR',
+      retryable: typeof details.retryable === 'boolean' ? details.retryable : status >= 500,
+      autoRetryAllowed: false,
+      failureLayer: failureLayer || 'PROVIDER_HTTP',
+    }
+  }
+
+  return {
+    code: 'OCR_REQUEST_FAILED',
+    rawCode: rawCode || 'OCR_REQUEST_FAILED',
+    retryable: true,
+    autoRetryAllowed: false,
+    failureLayer: failureLayer || 'UNKNOWN',
+  }
+}
+
 export function parseRetryAfterSeconds(headerValue: string | null | undefined, bodyRetryAfter?: unknown): number | undefined {
   if (typeof bodyRetryAfter === 'number' && Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0) {
     return Math.ceil(bodyRetryAfter)

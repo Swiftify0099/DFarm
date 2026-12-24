@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react'
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/api'
-import { getApiBaseUrl } from '@/api/client'
+import { getApiBaseUrl, classifyOcrError } from '@/api/client'
 import { useAuth, formatDateInTz } from '@/context/AuthContext'
-import { prepareOcrFilePayload } from '@/utils/ocrImage'
+import { prepareOcrFilePayload, cropImageDataUrl, type CropPercentBox } from '@/utils/ocrImage'
 import type { MilkRateChart, RateAxesMode } from '@/types'
 import {
   derivePricingAxesMode,
@@ -245,20 +245,68 @@ export const RateChartManagement: React.FC = () => {
   const [changeNotes, setChangeNotes] = useState('')
   const [matrixInputs, setMatrixInputs] = useState<Record<string, string>>({})
 
-  // Vision OCR state
+  // Vision OCR state & lifecycle tracking
   const [ocrTitle, setOcrTitle] = useState('')
   const [ocrMilkCategory, setOcrMilkCategory] = useState<'COW' | 'BUFFALO'>('COW')
   const [ocrTargetCenterId, setOcrTargetCenterId] = useState<string>('')
   const [ocrEffectiveDate, setOcrEffectiveDate] = useState(() => formatDateInTz(new Date(), timezone))
   const [ocrFileName, setOcrFileName] = useState<string>('')
   const [ocrLoading, setOcrLoading] = useState(false)
+  const [ocrLifecycleStage, setOcrLifecycleStage] = useState<
+    'IDLE' | 'PREPROCESSING' | 'UPLOADING' | 'PROCESSING' | 'RETRY_WAIT' | 'COMPLETED' | 'CANCELLED' | 'FAILED'
+  >('IDLE')
+  const [ocrProgress, setOcrProgress] = useState<{
+    jobId?: string
+    stage: string
+    progressPercent: number
+  } | null>(null)
   const [lastOcrPayload, setLastOcrPayload] = useState<{
     fileBase64: string
+    originalDataUrl: string
     mimeType: string
+    originalMimeType: string
     fileName: string
+    idempotencyKey: string
+    originalBytes?: number
+    finalBytes?: number
+    originalWidth?: number | null
+    originalHeight?: number | null
+    processedWidth?: number | null
+    processedHeight?: number | null
+    exifOrientation?: number
+    preprocessingDurationMs?: number | null
+  } | null>(null)
+  const [showCropControls, setShowCropControls] = useState(false)
+  const [cropBox, setCropBox] = useState<CropPercentBox>({
+    topPct: 0,
+    rightPct: 0,
+    bottomPct: 0,
+    leftPct: 0,
+  })
+  const [ocrDiagnostics, setOcrDiagnostics] = useState<{
+    requestId?: string
+    jobId?: string
+    scopeType?: string
+    sourceMimeType?: string
+    sourceWidth?: number | null
+    sourceHeight?: number | null
+    sourceSizeBytes?: number | null
+    preprocessingDurationMs?: number | null
+    providerDurationMs?: number | null
+    totalDurationMs?: number | null
+    providerHttpStatus?: number | null
+    timeoutLayer?: string | null
+    failureLayer?: string | null
+    errorCode?: string | null
+    rawErrorCode?: string | null
+    retryCount: number
+    retryable: boolean
+    legacySyncFallback?: boolean
+    apiBaseUrl?: string
   } | null>(null)
   const [ocrError, setOcrError] = useState<{
     code?: string
+    rawCode?: string
     message: string
     details?: Record<string, any>
   } | null>(null)
@@ -286,6 +334,19 @@ export const RateChartManagement: React.FC = () => {
   } | null>(null)
   const [ocrCells, setOcrCells] = useState<EditableOcrCell[]>([])
   const [ocrConfirmed, setOcrConfirmed] = useState(false)
+  const [ocrDraftSavedKey, setOcrDraftSavedKey] = useState<string | null>(null)
+
+  const ocrInFlightRef = React.useRef(false)
+  const ocrAbortControllerRef = React.useRef<AbortController | null>(null)
+  const ocrRequestSeqRef = React.useRef(0)
+  const ocrDraftLockRef = React.useRef(false)
+
+  React.useEffect(() => {
+    return () => {
+      ocrRequestSeqRef.current += 1
+      ocrAbortControllerRef.current?.abort()
+    }
+  }, [])
 
   // Automatic Rate Chart Builder state
   const [autoTitle, setAutoTitle] = useState('')
@@ -890,7 +951,14 @@ export const RateChartManagement: React.FC = () => {
   })
 
   const saveOcrDraftMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      if (ocrDraftLockRef.current) {
+        throw new Error('Draft creation is already in progress.')
+      }
+      const activeKey = lastOcrPayload?.idempotencyKey || `${ocrFileName}-${ocrCells.length}`
+      if (ocrDraftSavedKey && ocrDraftSavedKey === activeKey) {
+        throw new Error('A Draft rate chart has already been saved from this extraction. Review Existing Charts or run a new extraction.')
+      }
       if (!ocrConfirmed) {
         throw new Error('Explicit human verification is required before saving OCR draft. Confirm category, axes, effective date, and rate cells first.')
       }
@@ -924,33 +992,40 @@ export const RateChartManagement: React.FC = () => {
       const snfVals = validCells.map((c) => c.snfPercentage).filter((v): v is number => v !== null)
       const degVals = validCells.map((c) => c.degreePercentage).filter((v): v is number => v !== null)
 
-      return api.rateCharts.createDraftVersion(
-        {
-          title: ocrTitle.trim() || `${ocrMilkCategory} OCR Imported Chart (${ocrFileName || 'Scan'})`,
-          milkCategory: ocrMilkCategory,
-          pricingMode: 'VISION_OCR',
-          pricingType: 'GRID',
-          axesMode: targetMode,
-          baseRatePerLiter: validCells[0].ratePerUnit,
-          baseFat: Math.min(...fatVals),
-          baseSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
-          baseDegree: degVals.length > 0 ? Math.min(...degVals) : null,
-          minFat: Math.min(...fatVals),
-          maxFat: Math.max(...fatVals),
-          fatStep: 0.1,
-          minSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
-          maxSnf: snfVals.length > 0 ? Math.max(...snfVals) : null,
-          snfStep: 0.1,
-          minDegree: degVals.length > 0 ? Math.min(...degVals) : null,
-          maxDegree: degVals.length > 0 ? Math.max(...degVals) : null,
-          effectiveDate: ocrEffectiveDate,
-          changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}`,
-          centerId: ocrTargetCenterId || null,
-          cells: validCells,
-          ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName, humanConfirmed: true } : null,
-        },
-        user?.fullName || 'Dairy Admin'
-      )
+      ocrDraftLockRef.current = true
+      try {
+        const saved = await api.rateCharts.createDraftVersion(
+          {
+            title: ocrTitle.trim() || `${ocrMilkCategory} OCR Imported Chart (${ocrFileName || 'Scan'})`,
+            milkCategory: ocrMilkCategory,
+            pricingMode: 'VISION_OCR',
+            pricingType: 'GRID',
+            axesMode: targetMode,
+            baseRatePerLiter: validCells[0].ratePerUnit,
+            baseFat: Math.min(...fatVals),
+            baseSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
+            baseDegree: degVals.length > 0 ? Math.min(...degVals) : null,
+            minFat: Math.min(...fatVals),
+            maxFat: Math.max(...fatVals),
+            fatStep: 0.1,
+            minSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
+            maxSnf: snfVals.length > 0 ? Math.max(...snfVals) : null,
+            snfStep: 0.1,
+            minDegree: degVals.length > 0 ? Math.min(...degVals) : null,
+            maxDegree: degVals.length > 0 ? Math.max(...degVals) : null,
+            effectiveDate: ocrEffectiveDate,
+            changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}`,
+            centerId: ocrTargetCenterId || null,
+            cells: validCells,
+            ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName, humanConfirmed: true } : null,
+          },
+          user?.fullName || 'Dairy Admin'
+        )
+        setOcrDraftSavedKey(activeKey)
+        return saved
+      } finally {
+        ocrDraftLockRef.current = false
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
@@ -1254,16 +1329,79 @@ export const RateChartManagement: React.FC = () => {
     setMatrixInputs(next)
   }
 
-  const executeOcrExtraction = async (payload: {
-    fileBase64: string
-    mimeType: string
-    fileName: string
-  }) => {
+  const sleepWithAbort = (ms: number, signal: AbortSignal): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        return
+      }
+      const t = window.setTimeout(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      const onAbort = () => {
+        window.clearTimeout(t)
+        reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+
+  const createOcrIdempotencyKey = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `ocr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+  const executeOcrExtraction = async (
+    payload: {
+      fileBase64: string
+      originalDataUrl?: string
+      mimeType: string
+      originalMimeType?: string
+      fileName: string
+      idempotencyKey?: string
+      originalBytes?: number
+      finalBytes?: number
+      originalWidth?: number | null
+      originalHeight?: number | null
+      processedWidth?: number | null
+      processedHeight?: number | null
+      exifOrientation?: number
+      preprocessingDurationMs?: number | null
+    },
+    execOptions?: { forceFreshKey?: boolean }
+  ) => {
+    if (ocrInFlightRef.current) {
+      return
+    }
+    ocrInFlightRef.current = true
+    const requestSeq = ++ocrRequestSeqRef.current
+    const controller = new AbortController()
+    ocrAbortControllerRef.current = controller
+
+    const activeIdempotencyKey = execOptions?.forceFreshKey
+      ? createOcrIdempotencyKey()
+      : payload.idempotencyKey || createOcrIdempotencyKey()
+    const normalizedPayload = {
+      ...payload,
+      originalDataUrl: payload.originalDataUrl || payload.fileBase64,
+      originalMimeType: payload.originalMimeType || payload.mimeType,
+      idempotencyKey: activeIdempotencyKey,
+    }
+
     setNotice(null)
     setOcrError(null)
-    setOcrFileName(payload.fileName)
-    setLastOcrPayload(payload)
+    setOcrDraftSavedKey(null)
+    setOcrFileName(normalizedPayload.fileName)
+    setLastOcrPayload(normalizedPayload)
     setOcrLoading(true)
+    setOcrLifecycleStage('UPLOADING')
+    setOcrProgress({ stage: 'UPLOADING', progressPercent: 10 })
+
+    const startedAt = Date.now()
+    let retryCount = 0
+    const MAX_TRANSIENT_AUTO_RETRIES = 2
+    const isTestEnv = (import.meta as any).env?.MODE === 'test'
+
     try {
       let resolvedTargetAxesMode: RateAxesMode = effectiveOcrAxesMode
       if (user?.dairyId && ocrTargetCenterId) {
@@ -1280,111 +1418,353 @@ export const RateChartManagement: React.FC = () => {
             (latestCenterMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(latestCenterMc)
         }
       }
-      const resp = await api.rateCharts.extractOcr({
-        fileBase64: payload.fileBase64,
-        mimeType: payload.mimeType,
-        fileName: payload.fileName,
-        milkCategory: ocrMilkCategory,
-        targetAxesMode: resolvedTargetAxesMode,
-        centerId: ocrTargetCenterId || undefined,
-      })
-      const d = resp.data
-      setOcrConfirmed(false)
-      setOcrMeta({
-        provider: d.provider,
-        modelId: d.modelId,
-        axesMode: d.axesMode,
-        detectedMilkCategory: d.detectedMilkCategory ?? null,
-        detectedAxesMode: d.detectedAxesMode ?? null,
-        targetMilkCategory: d.targetMilkCategory ?? ocrMilkCategory,
-        targetAxesMode: d.targetAxesMode ?? resolvedTargetAxesMode,
-        categoryMismatch: Boolean(d.categoryMismatch),
-        axesMismatch: Boolean(d.axesMismatch),
-        sourceDocumentTitle: d.sourceDocumentTitle ?? null,
-        printedEffectiveDate: d.printedEffectiveDate ?? null,
-        matrixCompleteness: d.matrixCompleteness,
-        warnings: d.warnings || [],
-        summary: d.summary,
-      })
-      setOcrCells(
-        revalidateOcrRows(
-          d.cells.map((c) => ({
-            id: c.id,
-            fatPercentage: c.fatPercentage !== null ? String(c.fatPercentage) : '',
-            snfPercentage: c.snfPercentage !== null ? String(c.snfPercentage) : '',
-            degreePercentage: c.degreePercentage !== null ? String(c.degreePercentage) : '',
-            ratePerUnit: c.ratePerUnit !== null ? String(c.ratePerUnit) : '',
-            confidence: c.confidence,
-            status: c.status,
-            reasons: c.reasons || [],
-          })),
-          ocrMilkCategory,
-          d.axesMode,
-          extractBoundsOverride(effectiveOcrMc)
-        )
-      )
-    } catch (err: any) {
-      const isInsufficientCredits = err?.code === 'VISION_OCR_INSUFFICIENT_CREDITS'
-      const isQuotaExceeded = err?.code === 'VISION_OCR_QUOTA_EXCEEDED'
-      const rawMessage = String(err?.message || '').trim()
-      const isNetworkFailure =
-        err?.code === 'NETWORK_ERROR' ||
-        err?.code === 'OFFLINE_ACTION_BLOCKED' ||
-        err?.code === 'PROXY_UPSTREAM_UNAVAILABLE' ||
-        err instanceof TypeError ||
-        /^(failed to fetch|load failed|networkerror)/i.test(rawMessage)
-      const resolvedCode =
-        err?.code || (isNetworkFailure ? 'OCR_NETWORK_ERROR' : 'OCR_REQUEST_FAILED')
-      const remedyHint =
-        (isInsufficientCredits || isQuotaExceeded) && err?.details?.metadata?.remedy_hint
-          ? ` (${err.details.metadata.remedy_hint})`
-          : ''
-      const retryAfterRaw =
-        isInsufficientCredits || isQuotaExceeded
-          ? (err?.details?.retryAfter ?? err?.retryAfterSeconds)
-          : undefined
-      const retryAfterTrimmed =
-        retryAfterRaw !== undefined && retryAfterRaw !== null ? String(retryAfterRaw).trim() : ''
-      const retryAfterHint = retryAfterTrimmed
-        ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
-        : ''
-      const baseMessage =
-        isNetworkFailure && /^(failed to fetch|load failed|networkerror)/i.test(rawMessage)
-          ? 'Could not complete Vision OCR request (network connection dropped, gateway timed out, CORS blocked, or backend server is waking up/offline).'
-          : rawMessage || 'Vision OCR extraction failed. Check backend Vision provider configuration.'
-      const formattedMessage = `${baseMessage}${remedyHint}${retryAfterHint}`
+
+      if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
+        return
+      }
+
+      while (true) {
+        try {
+          const resp = await api.rateCharts.extractOcr({
+            fileBase64: normalizedPayload.fileBase64,
+            mimeType: normalizedPayload.mimeType,
+            fileName: normalizedPayload.fileName,
+            milkCategory: ocrMilkCategory,
+            targetAxesMode: resolvedTargetAxesMode,
+            centerId: ocrTargetCenterId || undefined,
+            idempotencyKey: activeIdempotencyKey,
+            sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? undefined,
+            sourceHeight: normalizedPayload.processedHeight ?? normalizedPayload.originalHeight ?? undefined,
+            preprocessingDurationMs: normalizedPayload.preprocessingDurationMs ?? undefined,
+            _requestOptions: {
+              signal: controller.signal,
+              clientTimeoutMs: 180_000,
+              onProgress: (prog) => {
+                if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) return
+                setOcrLifecycleStage('PROCESSING')
+                setOcrProgress({
+                  jobId: prog.jobId,
+                  stage: prog.stage,
+                  progressPercent: prog.progressPercent,
+                })
+              },
+            },
+          })
+
+          if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
+            return
+          }
+
+          const d = resp.data
+          const elapsedTotalMs = Date.now() - startedAt
+          const serverDiag = d.diagnostics
+          setOcrDiagnostics({
+            requestId: serverDiag?.requestId,
+            jobId: serverDiag?.jobId || d.jobId,
+            scopeType: serverDiag?.scopeType || (ocrTargetCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'),
+            sourceMimeType: normalizedPayload.mimeType,
+            sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? null,
+            sourceHeight: normalizedPayload.processedHeight ?? normalizedPayload.originalHeight ?? null,
+            sourceSizeBytes: normalizedPayload.finalBytes ?? normalizedPayload.originalBytes ?? null,
+            preprocessingDurationMs:
+              normalizedPayload.preprocessingDurationMs ?? serverDiag?.preprocessingDurationMs ?? null,
+            providerDurationMs: serverDiag?.providerDurationMs ?? null,
+            totalDurationMs: serverDiag?.totalDurationMs ?? elapsedTotalMs,
+            providerHttpStatus: serverDiag?.providerHttpStatus ?? 200,
+            timeoutLayer: null,
+            failureLayer: null,
+            errorCode: null,
+            rawErrorCode: null,
+            retryCount: Math.max(retryCount, Number(serverDiag?.retryCount ?? 0)),
+            retryable: false,
+          })
+
+          setOcrLifecycleStage('COMPLETED')
+          setOcrProgress({ jobId: d.jobId, stage: 'COMPLETED', progressPercent: 100 })
+          setOcrConfirmed(false)
+          setOcrMeta({
+            provider: d.provider,
+            modelId: d.modelId,
+            axesMode: d.axesMode,
+            detectedMilkCategory: d.detectedMilkCategory ?? null,
+            detectedAxesMode: d.detectedAxesMode ?? null,
+            targetMilkCategory: d.targetMilkCategory ?? ocrMilkCategory,
+            targetAxesMode: d.targetAxesMode ?? resolvedTargetAxesMode,
+            categoryMismatch: Boolean(d.categoryMismatch),
+            axesMismatch: Boolean(d.axesMismatch),
+            sourceDocumentTitle: d.sourceDocumentTitle ?? null,
+            printedEffectiveDate: d.printedEffectiveDate ?? null,
+            matrixCompleteness: d.matrixCompleteness,
+            warnings: d.warnings || [],
+            summary: d.summary,
+          })
+          setOcrCells(
+            revalidateOcrRows(
+              d.cells.map((c) => ({
+                id: c.id,
+                fatPercentage: c.fatPercentage !== null ? String(c.fatPercentage) : '',
+                snfPercentage: c.snfPercentage !== null ? String(c.snfPercentage) : '',
+                degreePercentage: c.degreePercentage !== null ? String(c.degreePercentage) : '',
+                ratePerUnit: c.ratePerUnit !== null ? String(c.ratePerUnit) : '',
+                confidence: c.confidence,
+                status: c.status,
+                reasons: c.reasons || [],
+              })),
+              ocrMilkCategory,
+              d.axesMode,
+              extractBoundsOverride(effectiveOcrMc)
+            )
+          )
+          return
+        } catch (err: any) {
+          if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
+            return
+          }
+
+          const classified = classifyOcrError(err)
+          if (classified.autoRetryAllowed && retryCount < MAX_TRANSIENT_AUTO_RETRIES) {
+            retryCount += 1
+            setOcrLifecycleStage('RETRY_WAIT')
+            setOcrProgress({
+              stage: `Transient error (${classified.code}) — auto-retrying (${retryCount}/${MAX_TRANSIENT_AUTO_RETRIES})...`,
+              progressPercent: 18,
+            })
+            const delayMs = isTestEnv ? 15 * retryCount : Math.min(4000, 1000 * 2 ** (retryCount - 1))
+            try {
+              await sleepWithAbort(delayMs, controller.signal)
+              if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
+                return
+              }
+              setOcrLifecycleStage('PROCESSING')
+              continue
+            } catch {
+              return
+            }
+          }
+
+          const errDiag = err?.details?.diagnostics || {}
+          const isInsufficientCredits =
+            classified.rawCode === 'VISION_OCR_INSUFFICIENT_CREDITS' ||
+            classified.code === 'VISION_OCR_QUOTA_EXCEEDED'
+          const rawMessage = String(err?.message || '').trim()
+          const isNetworkFailure = classified.code === 'NETWORK_CONNECTION_ERROR'
+          const remedyHint =
+            isInsufficientCredits && err?.details?.metadata?.remedy_hint
+              ? ` (${err.details.metadata.remedy_hint})`
+              : ''
+          const retryAfterRaw = isInsufficientCredits
+            ? (err?.details?.retryAfter ?? err?.retryAfterSeconds)
+            : undefined
+          const retryAfterTrimmed =
+            retryAfterRaw !== undefined && retryAfterRaw !== null ? String(retryAfterRaw).trim() : ''
+          const retryAfterHint = retryAfterTrimmed
+            ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
+            : ''
+          const baseMessage =
+            classified.code === 'VISION_OCR_CANCELLED'
+              ? 'Vision OCR extraction was cancelled. Original file and selections remain preserved.'
+              : classified.code === 'VISION_OCR_PROVIDER_AUTH_ERROR'
+                ? rawMessage || 'Vision OCR provider authentication failed (HTTP 401/403). Verify server-side VISION_OCR_API_KEY configuration.'
+                : isNetworkFailure && /^(failed to fetch|load failed|networkerror)/i.test(rawMessage)
+                  ? 'Could not complete Vision OCR request (network connection dropped, gateway timed out, CORS blocked, or backend server is waking up/offline).'
+                  : rawMessage || 'Vision OCR extraction failed. Check backend Vision provider configuration.'
+          const formattedMessage = `${baseMessage}${remedyHint}${retryAfterHint}`
+
+          setOcrDiagnostics({
+            requestId: err?.details?.requestId || errDiag?.requestId,
+            jobId: err?.details?.jobId || errDiag?.jobId,
+            scopeType: errDiag?.scopeType || (ocrTargetCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'),
+            sourceMimeType: normalizedPayload.mimeType,
+            sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? null,
+            sourceHeight: normalizedPayload.processedHeight ?? normalizedPayload.originalHeight ?? null,
+            sourceSizeBytes: normalizedPayload.finalBytes ?? normalizedPayload.originalBytes ?? null,
+            preprocessingDurationMs:
+              normalizedPayload.preprocessingDurationMs ?? errDiag?.preprocessingDurationMs ?? null,
+            providerDurationMs: err?.details?.providerDurationMs ?? errDiag?.providerDurationMs ?? null,
+            totalDurationMs: err?.details?.totalDurationMs ?? errDiag?.totalDurationMs ?? Date.now() - startedAt,
+            providerHttpStatus:
+              err?.details?.providerHttpStatus ?? err?.details?.upstreamStatus ?? errDiag?.providerHttpStatus ?? null,
+            timeoutLayer: err?.details?.timeoutLayer ?? errDiag?.timeoutLayer ?? null,
+            failureLayer: err?.details?.failureLayer ?? errDiag?.failureLayer ?? classified.failureLayer,
+            errorCode: classified.code,
+            rawErrorCode: classified.rawCode,
+            retryCount: Math.max(retryCount, Number(errDiag?.retryCount ?? (err?.details?.retryUsed ? 1 : 0))),
+            retryable: classified.retryable,
+            legacySyncFallback: Boolean(err?.details?.legacySyncFallback),
+            apiBaseUrl: err?.details?.apiBaseUrl ? String(err.details.apiBaseUrl) : undefined,
+          })
+
+          setOcrLifecycleStage(classified.code === 'VISION_OCR_CANCELLED' ? 'CANCELLED' : 'FAILED')
+          setOcrProgress(null)
+          setOcrError({
+            code: classified.code,
+            rawCode: classified.rawCode,
+            message: formattedMessage,
+            details: {
+              ...(err?.details || {}),
+              retryUsed: Boolean(err?.details?.retryUsed || retryCount > 0),
+            },
+          })
+          setNotice({
+            type: 'danger',
+            message: formattedMessage,
+          })
+          return
+        }
+      }
+    } catch (unexpectedErr: any) {
+      if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
+        return
+      }
+      const classified = classifyOcrError(unexpectedErr)
+      const msg = String(unexpectedErr?.message || 'Vision OCR extraction failed.')
+      setOcrLifecycleStage('FAILED')
+      setOcrProgress(null)
       setOcrError({
-        code: resolvedCode,
-        message: formattedMessage,
-        details: err?.details,
+        code: classified.code,
+        rawCode: classified.rawCode,
+        message: msg,
+        details: unexpectedErr?.details,
       })
-      setNotice({
-        type: 'danger',
-        message: formattedMessage,
-      })
+      setNotice({ type: 'danger', message: msg })
     } finally {
-      setOcrLoading(false)
+      if (ocrRequestSeqRef.current === requestSeq) {
+        ocrInFlightRef.current = false
+        ocrAbortControllerRef.current = null
+        setOcrLoading(false)
+      }
     }
+  }
+
+  const handleCancelOcr = () => {
+    const activeJobId = ocrProgress?.jobId
+    ocrRequestSeqRef.current += 1
+    ocrAbortControllerRef.current?.abort()
+    ocrAbortControllerRef.current = null
+    ocrInFlightRef.current = false
+    setOcrLoading(false)
+    setOcrProgress(null)
+    setOcrLifecycleStage('CANCELLED')
+    setOcrError({
+      code: 'VISION_OCR_CANCELLED',
+      rawCode: 'VISION_OCR_CANCELLED',
+      message: 'Vision OCR extraction was cancelled. Original file and selected options remain preserved.',
+      details: { failureLayer: 'CLIENT_CANCELLED', retryable: true, jobId: activeJobId },
+    })
+    setOcrDiagnostics((prev) => ({
+      requestId: prev?.requestId,
+      jobId: activeJobId || prev?.jobId,
+      scopeType: ocrTargetCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+      sourceMimeType: lastOcrPayload?.mimeType,
+      sourceWidth: lastOcrPayload?.processedWidth ?? lastOcrPayload?.originalWidth ?? null,
+      sourceHeight: lastOcrPayload?.processedHeight ?? lastOcrPayload?.originalHeight ?? null,
+      sourceSizeBytes: lastOcrPayload?.finalBytes ?? lastOcrPayload?.originalBytes ?? null,
+      preprocessingDurationMs: lastOcrPayload?.preprocessingDurationMs ?? null,
+      providerDurationMs: prev?.providerDurationMs ?? null,
+      totalDurationMs: prev?.totalDurationMs ?? null,
+      providerHttpStatus: null,
+      timeoutLayer: null,
+      failureLayer: 'CLIENT_CANCELLED',
+      errorCode: 'VISION_OCR_CANCELLED',
+      rawErrorCode: 'VISION_OCR_CANCELLED',
+      retryCount: prev?.retryCount ?? 0,
+      retryable: true,
+    }))
+    if (activeJobId && typeof api.rateCharts.cancelOcrJob === 'function') {
+      void api.rateCharts.cancelOcrJob(activeJobId).catch(() => {})
+    }
+  }
+
+  const handleRetryOcr = () => {
+    if (!lastOcrPayload || ocrInFlightRef.current) return
+    void executeOcrExtraction(lastOcrPayload, { forceFreshKey: true })
+  }
+
+  const handleApplyCropAndExtract = async () => {
+    if (!lastOcrPayload || ocrInFlightRef.current || lastOcrPayload.mimeType === 'application/pdf') return
+    const cropped = await cropImageDataUrl(lastOcrPayload.originalDataUrl, cropBox)
+    const nextPayload = {
+      ...lastOcrPayload,
+      fileBase64: cropped.fileBase64,
+      mimeType: cropped.mimeType,
+      processedWidth: cropped.width,
+      processedHeight: cropped.height,
+      idempotencyKey: createOcrIdempotencyKey(),
+    }
+    setShowCropControls(false)
+    await executeOcrExtraction(nextPayload, { forceFreshKey: true })
+  }
+
+  const handleResetToOriginalImage = () => {
+    if (!lastOcrPayload || ocrInFlightRef.current) return
+    setCropBox({ topPct: 0, rightPct: 0, bottomPct: 0, leftPct: 0 })
+    setLastOcrPayload({
+      ...lastOcrPayload,
+      fileBase64: lastOcrPayload.originalDataUrl,
+      mimeType: lastOcrPayload.originalMimeType,
+      processedWidth: lastOcrPayload.originalWidth ?? null,
+      processedHeight: lastOcrPayload.originalHeight ?? null,
+      idempotencyKey: createOcrIdempotencyKey(),
+    })
   }
 
   const handleOcrFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (!file) return
+    if (!file || ocrInFlightRef.current || ocrLoading) {
+      e.target.value = ''
+      return
+    }
+    const prepSeq = ++ocrRequestSeqRef.current
     setNotice(null)
     setOcrError(null)
     setOcrFileName(file.name)
+    setOcrLifecycleStage('PREPROCESSING')
+    setOcrProgress({ stage: 'PREPROCESSING', progressPercent: 5 })
     setOcrLoading(true)
     try {
       const prepared = await prepareOcrFilePayload(file)
-      await executeOcrExtraction({
+      if (ocrRequestSeqRef.current !== prepSeq) {
+        return
+      }
+      const payload = {
         fileBase64: prepared.fileBase64,
+        originalDataUrl: prepared.originalDataUrl,
         mimeType: prepared.mimeType,
+        originalMimeType: prepared.originalMimeType,
         fileName: prepared.fileName,
-      })
-    } catch (err: any) {
+        idempotencyKey: createOcrIdempotencyKey(),
+        originalBytes: prepared.originalBytes,
+        finalBytes: prepared.finalBytes,
+        originalWidth: prepared.originalWidth,
+        originalHeight: prepared.originalHeight,
+        processedWidth: prepared.processedWidth,
+        processedHeight: prepared.processedHeight,
+        exifOrientation: prepared.exifOrientation,
+        preprocessingDurationMs: prepared.preprocessingDurationMs,
+      }
       setOcrLoading(false)
+      await executeOcrExtraction(payload)
+    } catch (err: any) {
+      if (ocrRequestSeqRef.current !== prepSeq) {
+        return
+      }
+      const classified = classifyOcrError(err)
+      setOcrLoading(false)
+      setOcrLifecycleStage('FAILED')
+      setOcrProgress(null)
+      setOcrDiagnostics({
+        scopeType: ocrTargetCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+        sourceMimeType: file.type || undefined,
+        sourceSizeBytes: file.size,
+        failureLayer: classified.failureLayer,
+        errorCode: classified.code,
+        rawErrorCode: classified.rawCode,
+        retryCount: 0,
+        retryable: classified.retryable,
+      })
       setOcrError({
-        code: err?.code || 'FILE_READ_FAILED',
+        code: classified.code,
+        rawCode: classified.rawCode,
         message: err?.message || 'Failed reading selected file',
         details: err?.details,
       })
@@ -2243,12 +2623,16 @@ export const RateChartManagement: React.FC = () => {
               <ClayBadge variant="cow">{effectiveOcrAxesMode}</ClayBadge>
               <span className="text-[#817A75]">
                 v{effectiveOcrMc?.versionNumber || 1} ({ocrTargetCenterId ? 'Center Resolved' : 'Organization-Wide'})
+                {' • '}Captures: Fat{effectiveOcrMc?.snfEnabled !== false ? ' + SNF' : ''}{effectiveOcrMc?.degreeEnabled ? ' + Degree (CLR)' : ''}
               </span>
               {ocrFileName && (
                 <span className="ml-auto font-mono text-[11px] text-[#211B18]">
                   File: <strong>{ocrFileName}</strong>
                 </span>
               )}
+              <span className="w-full text-[11px] text-[#817A75]">
+                Each milk category keeps its own printed chart axes (e.g. COW = FAT_SNF_DEGREE, BUFFALO = FAT_SNF). OCR auto-detects the source chart&apos;s axes cleanly without forcing Degree where absent.
+              </span>
             </div>
 
             <div className="p-6 border-2 border-dashed border-[#E6DDD6] rounded-2xl bg-[#FCF8F5] text-center space-y-2">
@@ -2264,7 +2648,108 @@ export const RateChartManagement: React.FC = () => {
                   className="text-xs"
                 />
               </div>
-              {ocrLoading && <p className="text-xs font-bold text-[#FF6A00]">Extracting table structure via configured Vision API...</p>}
+              {ocrLoading && (
+                <div className="max-w-md mx-auto pt-2 space-y-2">
+                  <div className="w-full bg-[#EFE5DE] rounded-full h-2 overflow-hidden">
+                    <div
+                      className="bg-[#FF6A00] h-2 transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(8, ocrProgress?.progressPercent ?? 15))}%` }}
+                    />
+                  </div>
+                  <p className="text-xs font-bold text-[#FF6A00]">
+                    {ocrLifecycleStage === 'PREPROCESSING'
+                      ? 'Inspecting orientation & preparing rate chart image...'
+                      : ocrLifecycleStage === 'RETRY_WAIT'
+                        ? ocrProgress?.stage || 'Waiting to retry transient connection...'
+                        : `Extracting table structure (${ocrProgress?.stage || 'PROCESSING'} • ${ocrProgress?.progressPercent ?? 20}%)...`}
+                  </p>
+                  <div>
+                    <ClayButton
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleCancelOcr}
+                    >
+                      Cancel OCR Extraction
+                    </ClayButton>
+                  </div>
+                </div>
+              )}
+              {lastOcrPayload && !ocrLoading && lastOcrPayload.mimeType !== 'application/pdf' && (
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#6B625C]">
+                  {lastOcrPayload.originalWidth && lastOcrPayload.originalHeight && (
+                    <span>
+                      Dimensions: {lastOcrPayload.originalWidth}×{lastOcrPayload.originalHeight}
+                      {lastOcrPayload.processedWidth &&
+                      lastOcrPayload.processedHeight &&
+                      (lastOcrPayload.processedWidth !== lastOcrPayload.originalWidth ||
+                        lastOcrPayload.processedHeight !== lastOcrPayload.originalHeight)
+                        ? ` → ${lastOcrPayload.processedWidth}×${lastOcrPayload.processedHeight}`
+                        : ''}
+                    </span>
+                  )}
+                  <ClayButton
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowCropControls((prev) => !prev)}
+                  >
+                    {showCropControls ? 'Hide Crop Controls' : 'Crop Dense Table Section'}
+                  </ClayButton>
+                  {lastOcrPayload.fileBase64 !== lastOcrPayload.originalDataUrl && (
+                    <ClayButton
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={handleResetToOriginalImage}
+                    >
+                      Restore Full Original Image
+                    </ClayButton>
+                  )}
+                </div>
+              )}
+              {showCropControls && lastOcrPayload && lastOcrPayload.mimeType !== 'application/pdf' && (
+                <div className="mt-3 p-4 rounded-xl bg-white border border-[#E6DDD6] text-left max-w-xl mx-auto space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#211B18]">Optional Dense Rate-Chart Crop (% Margins Trim)</span>
+                    <span className="text-[11px] text-[#817A75]">Original photo remains recoverable</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <ClayInput
+                      label="Top Trim %"
+                      type="number"
+                      value={String(cropBox.topPct)}
+                      onChange={(e) => setCropBox((p) => ({ ...p, topPct: Math.max(0, Math.min(75, Number(e.target.value) || 0)) }))}
+                    />
+                    <ClayInput
+                      label="Bottom Trim %"
+                      type="number"
+                      value={String(cropBox.bottomPct)}
+                      onChange={(e) => setCropBox((p) => ({ ...p, bottomPct: Math.max(0, Math.min(75, Number(e.target.value) || 0)) }))}
+                    />
+                    <ClayInput
+                      label="Left Trim %"
+                      type="number"
+                      value={String(cropBox.leftPct)}
+                      onChange={(e) => setCropBox((p) => ({ ...p, leftPct: Math.max(0, Math.min(75, Number(e.target.value) || 0)) }))}
+                    />
+                    <ClayInput
+                      label="Right Trim %"
+                      type="number"
+                      value={String(cropBox.rightPct)}
+                      onChange={(e) => setCropBox((p) => ({ ...p, rightPct: Math.max(0, Math.min(75, Number(e.target.value) || 0)) }))}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2 justify-end">
+                    <ClayButton type="button" size="sm" variant="ghost" onClick={handleResetToOriginalImage}>
+                      Reset Full Image
+                    </ClayButton>
+                    <ClayButton type="button" size="sm" variant="primary" disabled={ocrLoading} onClick={handleApplyCropAndExtract}>
+                      Crop &amp; Re-run OCR
+                    </ClayButton>
+                  </div>
+                </div>
+              )}
             </div>
 
             {ocrError && (
@@ -2277,6 +2762,11 @@ export const RateChartManagement: React.FC = () => {
                       <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-rose-100 border border-rose-300">
                         {ocrError.code || 'OCR_REQUEST_FAILED'}
                       </span>
+                      {ocrError.rawCode && ocrError.rawCode !== ocrError.code && (
+                        <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-800">
+                          {ocrError.rawCode}
+                        </span>
+                      )}
                       {ocrError.details?.upstreamStatus && (
                         <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-700">
                           HTTP {ocrError.details.upstreamStatus}
@@ -2298,20 +2788,46 @@ export const RateChartManagement: React.FC = () => {
                       {ocrError.details?.maxTokensUsed ? ` • max_tokens=${ocrError.details.maxTokensUsed}` : ''}
                       {ocrError.details?.retryUsed ? ' • Auto-retry attempted' : ''}
                     </p>
-                    {(ocrError.code === 'VISION_OCR_CREDENTIALS_MISSING' ||
-                      ocrError.code === 'VISION_OCR_NOT_CONFIGURED') && (
+                    {ocrDiagnostics && (
+                      <div className="mt-1.5 p-2 rounded-lg bg-white/80 border border-rose-200 font-mono text-[11px] text-rose-900 space-y-0.5">
+                        <div>
+                          OCR Request: failed{ocrDiagnostics.jobId ? ` • Job: ${ocrDiagnostics.jobId}` : ''}{ocrDiagnostics.requestId ? ` • Req: ${ocrDiagnostics.requestId}` : ''}
+                        </div>
+                        <div>
+                          Preprocessing: {ocrDiagnostics.preprocessingDurationMs != null ? `${(ocrDiagnostics.preprocessingDurationMs / 1000).toFixed(2)}s` : '—'}
+                          {' • '}Provider response: {ocrDiagnostics.providerDurationMs != null ? `${(ocrDiagnostics.providerDurationMs / 1000).toFixed(1)}s` : '—'}
+                          {' • '}Total: {ocrDiagnostics.totalDurationMs != null ? `${(ocrDiagnostics.totalDurationMs / 1000).toFixed(1)}s` : '—'}
+                        </div>
+                        <div>
+                          Failure layer: {ocrDiagnostics.failureLayer || 'UNKNOWN'}
+                          {ocrDiagnostics.timeoutLayer ? ` (${ocrDiagnostics.timeoutLayer})` : ''}
+                          {' • '}Error: {ocrDiagnostics.errorCode || ocrError.code}
+                          {' • '}Retries: {ocrDiagnostics.retryCount}
+                          {' • '}Retryable: {ocrDiagnostics.retryable ? 'YES' : 'NO'}
+                        </div>
+                      </div>
+                    )}
+                    {(ocrError.code === 'VISION_OCR_PROVIDER_AUTH_ERROR' ||
+                      ocrError.rawCode === 'VISION_OCR_CREDENTIALS_MISSING' ||
+                      ocrError.rawCode === 'VISION_OCR_NOT_CONFIGURED') && (
                       <p className="text-[11px] text-rose-800">
-                        Configure backend secrets: <code>VISION_OCR_PROVIDER</code>, <code>VISION_OCR_BASE_URL</code>, <code>VISION_OCR_API_KEY</code>, and <code>VISION_OCR_MODEL_ID</code>, then restart the backend.
+                        Configure backend secrets: <code>VISION_OCR_PROVIDER</code>, <code>VISION_OCR_BASE_URL</code>, <code>VISION_OCR_API_KEY</code>, and <code>VISION_OCR_MODEL_ID</code>, then restart the backend. (Authentication errors are not auto-retried.)
                       </p>
                     )}
-                    {ocrError.code === 'VISION_OCR_TRUNCATED_RESPONSE' && (
+                    {(ocrError.code === 'VISION_OCR_INVALID_RESPONSE' ||
+                      ocrError.rawCode === 'VISION_OCR_TRUNCATED_RESPONSE') && (
                       <p className="text-[11px] text-rose-800">
                         Dense rate charts can exceed one OCR output limit. Crop the image into smaller FAT/SNF sections, retry OCR, or use <strong>Enter Matrix Manually Instead</strong> / Automatic Builder.
                       </p>
                     )}
-                    {(ocrError.code === 'NETWORK_ERROR' ||
-                      ocrError.code === 'OCR_NETWORK_ERROR' ||
-                      ocrError.code === 'PROXY_UPSTREAM_UNAVAILABLE' ||
+                    {(ocrDiagnostics?.legacySyncFallback || /timed out after 51000ms/i.test(ocrError.message || '')) && (
+                      <p className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                        Stale Backend Detected ({ocrDiagnostics?.apiBaseUrl || 'proxied API'}): <code>POST /rate-charts/ocr-jobs</code> returned HTTP 404 or legacy <code>51000ms</code> cutoff fired. Deploy the updated backend branch to Render (with <code>VISION_OCR_TIMEOUT_MS=120000</code>), or start local backend with <code>VITE_API_PROXY_TARGET=http://127.0.0.1:4000</code>.
+                      </p>
+                    )}
+                    {(ocrError.code === 'NETWORK_CONNECTION_ERROR' ||
+                      ocrError.code === 'CLIENT_REQUEST_TIMEOUT' ||
+                      ocrError.code === 'BACKEND_REQUEST_TIMEOUT' ||
                       ocrError.code === 'VISION_OCR_TIMEOUT') && (
                       <p className="text-[11px] text-rose-800">
                         If the backend is waking up on Render Free Tier or timed out processing a dense photo, wait 10–20 seconds and click <strong>Retry OCR Extraction</strong>, crop into a smaller image, or use <strong>Enter Matrix Manually Instead</strong>.
@@ -2331,7 +2847,7 @@ export const RateChartManagement: React.FC = () => {
                       variant="primary"
                       size="sm"
                       disabled={ocrLoading}
-                      onClick={() => executeOcrExtraction(lastOcrPayload)}
+                      onClick={handleRetryOcr}
                       leftIcon={<RefreshCw size={14} />}
                     >
                       Retry OCR Extraction
@@ -2384,6 +2900,11 @@ export const RateChartManagement: React.FC = () => {
                       Detected Source Category: <strong>{ocrMeta.detectedMilkCategory || 'Unknown (confirm manually)'}</strong> • Detected Axes: <strong>{ocrMeta.detectedAxesMode || ocrMeta.axesMode}</strong>
                       {ocrMeta.printedEffectiveDate ? ` • Printed Effective Date: ${ocrMeta.printedEffectiveDate}` : ''}
                     </p>
+                    {ocrDiagnostics && (
+                      <p className="text-[11px] font-mono text-[#6B625C]">
+                        OCR Request: completed{ocrDiagnostics.jobId ? ` • Job: ${ocrDiagnostics.jobId}` : ''} • Preprocessing: {ocrDiagnostics.preprocessingDurationMs != null ? `${(ocrDiagnostics.preprocessingDurationMs / 1000).toFixed(2)}s` : '—'} • Provider response: {ocrDiagnostics.providerDurationMs != null ? `${(ocrDiagnostics.providerDurationMs / 1000).toFixed(1)}s` : '—'} • Total: {ocrDiagnostics.totalDurationMs != null ? `${(ocrDiagnostics.totalDurationMs / 1000).toFixed(1)}s` : '—'} • Retries: {ocrDiagnostics.retryCount}
+                      </p>
+                    )}
                     <p className="text-[11px] text-[#817A75]">
                       Valid Fat range: {ocrBounds.fat.min}–{ocrBounds.fat.max}%
                       {ocrMeta.axesMode !== 'FAT_ONLY' ? ` • SNF: ${ocrBounds.snf.min}–${ocrBounds.snf.max}%` : ''}
@@ -2729,7 +3250,15 @@ export const RateChartManagement: React.FC = () => {
                   <ClayButton
                     variant="primary"
                     isLoading={saveOcrDraftMutation.isPending}
-                    disabled={!ocrConfirmed || ocrCells.length === 0}
+                    disabled={
+                      !ocrConfirmed ||
+                      ocrCells.length === 0 ||
+                      saveOcrDraftMutation.isPending ||
+                      Boolean(
+                        ocrDraftSavedKey &&
+                        ocrDraftSavedKey === (lastOcrPayload?.idempotencyKey || `${ocrFileName}-${ocrCells.length}`)
+                      )
+                    }
                     onClick={() => saveOcrDraftMutation.mutate()}
                     leftIcon={<CheckCircle2 size={15} />}
                   >
