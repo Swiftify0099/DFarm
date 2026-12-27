@@ -18,6 +18,7 @@ const VISION_ENV_KEYS = [
   'VISION_OCR_TIMEOUT_MS',
   'VISION_OCR_MAX_FILE_BYTES',
   'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
 ];
 
 function withEnv(envPatch, fn) {
@@ -205,9 +206,27 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     };
     const service = new VisionOcrService({ fetchImpl: mockFetch });
 
-    // 1. Default provider (OPENAI -> api.openai.com) + OpenRouter key (sk-or-v1-...)
+    // 1. Missing VISION_OCR_PROVIDER fails with VISION_OCR_CONFIGURATION_REQUIRED (no silent default to OPENAI)
     const secretOrKey = 'sk-or-v1-super-secret-do-not-leak-987654';
     await withEnv({ VISION_OCR_API_KEY: secretOrKey }, async () => {
+      await assert.rejects(
+        () =>
+          service.extractRateMatrix({
+            fileBase64: SAMPLE_PNG_BASE64,
+            mimeType: 'image/png',
+          }),
+        (err) => {
+          assert.equal(err.code, 'VISION_OCR_CONFIGURATION_REQUIRED');
+          assert.equal(err.statusCode, 503);
+          assert.equal(err.message.includes('sk-or-v1'), false);
+          assert.equal(err.message.includes('987654'), false);
+          return true;
+        }
+      );
+    });
+
+    // 1b. Explicit OPENAI provider + OpenRouter key (sk-or-v1-...) is blocked before HTTP request
+    await withEnv({ VISION_OCR_PROVIDER: 'OPENAI', VISION_OCR_API_KEY: secretOrKey }, async () => {
       await assert.rejects(
         () =>
           service.extractRateMatrix({
@@ -276,7 +295,7 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     withEnv({ VISION_OCR_PROVIDER: 'OPENROUTER' }, () => {
       assert.throws(
         () => resolveVisionOcrConfig(),
-        (err) => err.code === 'VISION_OCR_INVALID_PROVIDER' && err.statusCode === 503
+        (err) => err.code === 'VISION_OCR_CONFIGURATION_REQUIRED' && err.statusCode === 503
       );
     });
 
@@ -444,14 +463,39 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     let upstreamHits = 0;
 
     try {
-      // 1. Misconfigured OpenRouter key without VISION_OCR_PROVIDER=OPENAI_COMPATIBLE
+      // 1a. Missing VISION_OCR_PROVIDER fails with VISION_OCR_CONFIGURATION_REQUIRED before any upstream call
       globalThis.fetch = async () => {
         upstreamHits += 1;
-        throw new Error('Should not call OpenAI with OpenRouter key');
+        throw new Error('Should not call any provider without explicit VISION_OCR_PROVIDER');
       };
 
+      const missingProviderResp = await withEnv(
+        {
+          VISION_OCR_API_KEY: 'sk-or-v1-secret-missing-provider-route-test',
+        },
+        () =>
+          api
+            .post('/api/v1/rate-charts/ocr-extract')
+            .set('Authorization', `Bearer ${adminToken}`)
+            .send({
+              fileBase64: SAMPLE_PNG_BASE64,
+              mimeType: 'image/png',
+              fileName: 'chart.png',
+              milkCategory: 'COW',
+            })
+      );
+
+      assert.equal(missingProviderResp.status, 503);
+      assert.equal(missingProviderResp.body.success, false);
+      assert.equal(missingProviderResp.body.error.code, 'VISION_OCR_CONFIGURATION_REQUIRED');
+      assert.equal(JSON.stringify(missingProviderResp.body).includes('sk-or-v1'), false);
+      assert.equal(JSON.stringify(missingProviderResp.body).includes('secret-missing-provider-route-test'), false);
+      assert.equal(upstreamHits, 0);
+
+      // 1b. Misconfigured OpenRouter key with explicit VISION_OCR_PROVIDER=OPENAI
       const mismatchResp = await withEnv(
         {
+          VISION_OCR_PROVIDER: 'OPENAI',
           VISION_OCR_API_KEY: 'sk-or-v1-secret-mismatch-route-test',
         },
         () =>
@@ -573,11 +617,23 @@ describe('DFarm Vision OCR Provider Authentication, Config Validation & Error Sa
     }
   });
 
-  it('defaults timeoutMs to 120000ms, sends stream:true, and parses OpenRouter SSE text/event-stream responses cleanly', async () => {
+  it('defaults timeoutMs to 120000ms for explicitly configured provider, sends stream:true, and parses OpenRouter SSE text/event-stream responses cleanly', async () => {
     withEnv({}, () => {
-      const defaultCfg = resolveVisionOcrConfig();
-      assert.equal(defaultCfg.timeoutMs, 120000);
+      assert.throws(
+        () => resolveVisionOcrConfig(),
+        (err) => err.code === 'VISION_OCR_CONFIGURATION_REQUIRED' && err.statusCode === 503
+      );
     });
+    withEnv(
+      {
+        VISION_OCR_PROVIDER: 'OPENAI',
+        VISION_OCR_API_KEY: 'sk-proj-test-timeout-default',
+      },
+      () => {
+        const defaultCfg = resolveVisionOcrConfig();
+        assert.equal(defaultCfg.timeoutMs, 120000);
+      }
+    );
 
     const payloadJson = JSON.stringify({
       milkCategory: 'COW',

@@ -434,6 +434,18 @@ export class OcrExtractionJobService {
                     if (prog.modelId) {
                         job.diagnostics.modelId = prog.modelId;
                     }
+                    if (prog.primaryModelId !== undefined) {
+                        job.diagnostics.primaryModelId = prog.primaryModelId;
+                    }
+                    if (typeof prog.fallbackModelUsed === 'boolean') {
+                        job.diagnostics.fallbackModelUsed = prog.fallbackModelUsed;
+                    }
+                    if (typeof prog.protocolFallbackUsed === 'boolean') {
+                        job.diagnostics.protocolFallbackUsed = prog.protocolFallbackUsed;
+                    }
+                    if (Array.isArray(prog.attemptedModels)) {
+                        job.diagnostics.attemptedModels = prog.attemptedModels;
+                    }
                     if (prog.lastHttpStatus !== undefined) {
                         job.providerHttpStatus = prog.lastHttpStatus;
                         job.diagnostics.providerHttpStatus = prog.lastHttpStatus;
@@ -478,6 +490,10 @@ export class OcrExtractionJobService {
                 provider: extracted.diagnostics?.provider ?? extracted.provider,
                 providerHost: extracted.diagnostics?.providerHost ?? job.diagnostics.providerHost ?? null,
                 modelId: extracted.diagnostics?.modelId ?? extracted.modelId,
+                primaryModelId: extracted.diagnostics?.primaryModelId ?? job.diagnostics.primaryModelId ?? null,
+                fallbackModelUsed: Boolean(extracted.diagnostics?.fallbackModelUsed),
+                protocolFallbackUsed: Boolean(extracted.diagnostics?.protocolFallbackUsed),
+                attemptedModels: extracted.diagnostics?.attemptedModels ?? job.diagnostics.attemptedModels,
                 providerDurationMs,
                 totalDurationMs,
                 providerHttpStatus: job.providerHttpStatus,
@@ -564,6 +580,16 @@ export class OcrExtractionJobService {
                 provider: errDetails.provider ? String(errDetails.provider) : job.diagnostics.provider ?? null,
                 providerHost: errDetails.providerHost ? String(errDetails.providerHost) : job.diagnostics.providerHost ?? null,
                 modelId: errDetails.modelId ? String(errDetails.modelId) : job.diagnostics.modelId ?? null,
+                primaryModelId: errDetails.primaryModelId ? String(errDetails.primaryModelId) : job.diagnostics.primaryModelId ?? null,
+                fallbackModelUsed: typeof errDetails.fallbackModelUsed === 'boolean'
+                    ? errDetails.fallbackModelUsed
+                    : Boolean(job.diagnostics.fallbackModelUsed),
+                protocolFallbackUsed: typeof errDetails.protocolFallbackUsed === 'boolean'
+                    ? errDetails.protocolFallbackUsed
+                    : Boolean(job.diagnostics.protocolFallbackUsed),
+                attemptedModels: Array.isArray(errDetails.attemptedModels)
+                    ? errDetails.attemptedModels.map(String)
+                    : job.diagnostics.attemptedModels,
                 providerDurationMs,
                 totalDurationMs,
                 providerHttpStatus,

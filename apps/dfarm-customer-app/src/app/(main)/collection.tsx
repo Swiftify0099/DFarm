@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
+  Image,
   StyleSheet,
   FlatList,
   Pressable,
@@ -10,22 +11,22 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
-import { useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import {
   DFARM_COLORS,
   DFARM_TYPOGRAPHY,
   DFARM_RADIUS,
-  ClayCard,
   ClayBadge,
-  ClayHeader,
   ClayModal,
   ClayButton,
   ClayInput,
   ClayEmptyState,
 } from '../../design-system';
+import { useAuth } from '../../features/auth/useAuth';
 import { useCollection } from '../../features/collection/useCollection';
 import { useProfile } from '../../features/profile/useProfile';
+import { useMobileDevices } from '../../features/devices/useMobileDevices';
 import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
 import { MilkCollectionRecord } from '../../types/collection';
 import { CowIcon } from '../../assets/vectors/CowIcon';
@@ -33,6 +34,34 @@ import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
 import { ShiftSunIcon, ShiftMoonIcon, ReceiptSealIcon } from '../../assets/vectors/NavAssets';
 import { DateRangePreset, exportMilkDiaryPdf } from '../../services/milk-diary-export';
 import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
+import { DairySwitchModal } from '../../components/DairySwitchModal';
+import { MemberHeroHeader } from '../../components/member/MemberHeroHeader';
+import { MemberMilkSplitCard } from '../../components/member/MemberMilkSplitCard';
+import {
+  MemberArrowRightIcon,
+  MemberBackArrowIcon,
+  MemberBarChartIcon,
+  MemberCalendarIcon,
+  MemberChevronDownIcon,
+  MemberChevronRightIcon,
+  MemberClockIcon,
+  MemberDairyBuildingIcon,
+  MemberEveningMoonIcon,
+  MemberMorningSunIcon,
+} from '../../components/member/MemberIcons';
+import {
+  MEMBER_ASSETS,
+  MEMBER_COLORS,
+  MEMBER_RADIUS,
+  MEMBER_SHADOWS,
+} from '../../components/member/memberTheme';
+import {
+  aggregateMilkRecords,
+  format12HourShiftTime,
+  formatIsoDateBadgeParts,
+  getIndiaBusinessDateIso,
+  shiftIsoDate,
+} from '../../features/collection/memberCollectionAggregation';
 import {
   formatLocalizedCurrency,
   formatLocalizedMilkQuantity,
@@ -42,38 +71,31 @@ import {
 } from '../../features/i18n/formatters';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
 
+type CollectionDatePreset = 'today' | DateRangePreset;
+
 interface DairyBookDayGroup {
   date: string;
   morningRecords: MilkCollectionRecord[];
   eveningRecords: MilkCollectionRecord[];
-  totalLiters: number;
+  totalLiters: number | null;
+  unit: 'LITERS' | 'KG' | 'MIXED' | null;
   totalAmount: number;
 }
 
-function toIsoLocalDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function computeDateRange(
-  preset: DateRangePreset,
+function computeCollectionDateRange(
+  preset: CollectionDatePreset,
+  todayIso: string,
   customStart: string,
   customEnd: string
 ): { startDate?: string; endDate?: string } {
-  const today = new Date();
-  const todayIso = toIsoLocalDate(today);
-
+  if (preset === 'today') {
+    return { startDate: todayIso, endDate: todayIso };
+  }
   if (preset === '7d') {
-    const start = new Date(today);
-    start.setDate(start.getDate() - 6);
-    return { startDate: toIsoLocalDate(start), endDate: todayIso };
+    return { startDate: shiftIsoDate(todayIso, -6), endDate: todayIso };
   }
   if (preset === '30d') {
-    const start = new Date(today);
-    start.setDate(start.getDate() - 29);
-    return { startDate: toIsoLocalDate(start), endDate: todayIso };
+    return { startDate: shiftIsoDate(todayIso, -29), endDate: todayIso };
   }
   if (preset === 'custom') {
     return {
@@ -85,28 +107,32 @@ function computeDateRange(
 }
 
 export default function CollectionHistoryScreen() {
+  const router = useRouter();
   const { locale, t } = useCustomerTranslation();
-  const [datePreset, setDatePreset] = useState<DateRangePreset>('7d');
-  const [customStartDate, setCustomStartDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 6);
-    return toIsoLocalDate(d);
-  });
-  const [customEndDate, setCustomEndDate] = useState<string>(() => toIsoLocalDate(new Date()));
-  const [appliedCustomStart, setAppliedCustomStart] = useState<string>(customStartDate);
-  const [appliedCustomEnd, setAppliedCustomEnd] = useState<string>(customEndDate);
+  const { session } = useAuth();
+  const todayIso = useMemo(() => getIndiaBusinessDateIso(), []);
+
+  const [datePreset, setDatePreset] = useState<CollectionDatePreset>('7d');
+  const [customStartDate, setCustomStartDate] = useState<string>(() => shiftIsoDate(todayIso, -6));
+  const [customEndDate, setCustomEndDate] = useState<string>(todayIso);
+  const [appliedCustomStart, setAppliedCustomStart] = useState<string>(() =>
+    shiftIsoDate(todayIso, -6)
+  );
+  const [appliedCustomEnd, setAppliedCustomEnd] = useState<string>(todayIso);
+  const [datePickerModalVisible, setDatePickerModalVisible] = useState(false);
   const [customModalVisible, setCustomModalVisible] = useState(false);
+  const [switchModalVisible, setSwitchModalVisible] = useState(false);
 
   const [shiftFilter, setShiftFilter] = useState<'ALL' | 'MORNING' | 'EVENING'>('ALL');
   const [animalFilter, setAnimalFilter] = useState<'ALL' | 'COW' | 'BUFFALO'>('ALL');
-  const [viewMode, setViewMode] = useState<'DAIRY_BOOK' | 'LIST'>('DAIRY_BOOK');
+  const [viewMode, setViewMode] = useState<'LIST' | 'DAIRY_BOOK'>('LIST');
   const [selectedRecord, setSelectedRecord] = useState<MilkCollectionRecord | null>(null);
   const [exportingMode, setExportingMode] = useState<'download' | 'print' | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   const { startDate, endDate } = useMemo(
-    () => computeDateRange(datePreset, appliedCustomStart, appliedCustomEnd),
-    [datePreset, appliedCustomStart, appliedCustomEnd]
+    () => computeCollectionDateRange(datePreset, todayIso, appliedCustomStart, appliedCustomEnd),
+    [datePreset, todayIso, appliedCustomStart, appliedCustomEnd]
   );
 
   const {
@@ -123,6 +149,7 @@ export default function CollectionHistoryScreen() {
   });
 
   const { profile } = useProfile();
+  const { unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
 
   useFocusEffect(
@@ -131,77 +158,42 @@ export default function CollectionHistoryScreen() {
     }, [refetchAll])
   );
 
-  // Compute filtered summary
-  const filteredSummary = useMemo(() => {
-    let totalLiters = 0;
-    let cowLiters = 0;
-    let buffaloLiters = 0;
-    let weightedFat = 0;
-    let weightedSnf = 0;
-    let snfWeightedLiters = 0;
-    let totalAmount = 0;
-    let morningCount = 0;
-    let eveningCount = 0;
+  // Authoritative aggregation (Cow/Buffalo & Morning/Evening separated, mixed units never summed)
+  const filteredAgg = useMemo(() => aggregateMilkRecords(collections), [collections]);
 
-    for (const item of collections) {
-      const qty = Number(item.quantityLiters ?? 0);
-      totalLiters += qty;
-      if (item.animalType === 'BUFFALO') {
-        buffaloLiters += qty;
-      } else {
-        cowLiters += qty;
-      }
-      if (item.shift === 'EVENING') {
-        eveningCount += 1;
-      } else {
-        morningCount += 1;
-      }
-      weightedFat += Number(item.fatPercentage ?? 0) * qty;
-      if (item.snfPercentage != null && item.snfPercentage > 0) {
-        weightedSnf += Number(item.snfPercentage) * qty;
-        snfWeightedLiters += qty;
-      }
-      totalAmount += Number(item.totalAmount ?? 0);
-    }
-
-    return {
-      count: collections.length,
-      morningCount,
-      eveningCount,
-      totalLiters,
-      cowLiters,
-      buffaloLiters,
-      avgFat: totalLiters > 0 ? weightedFat / totalLiters : 0,
-      avgSnf: snfWeightedLiters > 0 ? weightedSnf / snfWeightedLiters : null,
-      totalAmount,
-    };
-  }, [collections]);
-
-  // Group records by date for Dairy Book view (Morning & Evening per day)
+  // Group records by date for Dairy Book view
   const dairyBookDays = useMemo<DairyBookDayGroup[]>(() => {
-    const grouped = new Map<string, DairyBookDayGroup>();
+    const grouped = new Map<string, MilkCollectionRecord[]>();
     for (const rec of collections) {
       const dateKey = rec.collectionDate || 'Unknown';
-      let group = grouped.get(dateKey);
-      if (!group) {
-        group = {
-          date: dateKey,
-          morningRecords: [],
-          eveningRecords: [],
-          totalLiters: 0,
-          totalAmount: 0,
-        };
-        grouped.set(dateKey, group);
-      }
-      if (rec.shift === 'EVENING') {
-        group.eveningRecords.push(rec);
-      } else {
-        group.morningRecords.push(rec);
-      }
-      group.totalLiters += Number(rec.quantityLiters ?? 0);
-      group.totalAmount += Number(rec.totalAmount ?? 0);
+      const bucket = grouped.get(dateKey);
+      if (bucket) bucket.push(rec);
+      else grouped.set(dateKey, [rec]);
     }
-    return Array.from(grouped.values()).sort((a, b) => b.date.localeCompare(a.date));
+    return Array.from(grouped.entries())
+      .map(([date, list]) => {
+        const dayAgg = aggregateMilkRecords(list);
+        const morningRecords = list.filter((r) => r.shift !== 'EVENING');
+        const eveningRecords = list.filter((r) => r.shift === 'EVENING');
+        return {
+          date,
+          morningRecords,
+          eveningRecords,
+          totalLiters: dayAgg.totalQuantity,
+          unit: dayAgg.totalUnit,
+          totalAmount: dayAgg.totalAmount,
+        };
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [collections]);
+
+  const sortedHistoryRecords = useMemo(() => {
+    return [...collections].sort((a, b) => {
+      const dc = String(b.collectionDate || '').localeCompare(String(a.collectionDate || ''));
+      if (dc !== 0) return dc;
+      if (a.shift !== b.shift) return a.shift === 'EVENING' ? -1 : 1;
+      return String(b.collectionTime || '').localeCompare(String(a.collectionTime || ''));
+    });
   }, [collections]);
 
   const handleApplyCustomRange = () => {
@@ -225,8 +217,9 @@ export default function CollectionHistoryScreen() {
     setExportingMode(mode);
     setStatusBanner(null);
     try {
+      const exportPreset: DateRangePreset = datePreset === 'today' ? 'custom' : datePreset;
       const result = await exportMilkDiaryPdf({
-        preset: datePreset,
+        preset: exportPreset,
         startDate,
         endDate,
         shift: shiftFilter,
@@ -248,14 +241,40 @@ export default function CollectionHistoryScreen() {
     }
   };
 
-  const activeRangeText =
-    datePreset === '7d'
-      ? t('farmerColDate7d')
+  const formatBucketQty = (qty: number | null, unit: 'LITERS' | 'KG' | 'MIXED' | null) => {
+    if (qty == null || unit === null || unit === 'MIXED') return '—';
+    return formatLocalizedMilkQuantity(qty, unit, locale);
+  };
+
+  const dateRangePillShort =
+    datePreset === 'today'
+      ? t('commonToday')
+      : datePreset === '7d'
+      ? t('memberDate7dShort')
       : datePreset === '30d'
-      ? t('farmerColDate30d')
+      ? t('memberDate30dShort')
+      : datePreset === 'custom'
+      ? t('farmerColDateCustom')
+      : t('memberFilterAllShort');
+
+  const activeRangeBadgeLabel =
+    datePreset === 'today'
+      ? formatIsoDateBadgeParts(todayIso, locale).fullShort
       : datePreset === 'custom' && startDate && endDate
-      ? `${startDate} → ${endDate}`
-      : t('farmerColRangeSummaryLabel');
+      ? startDate === endDate
+        ? formatIsoDateBadgeParts(startDate, locale).fullShort
+        : `${startDate} → ${endDate}`
+      : formatIsoDateBadgeParts(todayIso, locale).fullShort;
+
+  const summaryCardTitle =
+    datePreset === 'today'
+      ? t('memberTodaySummaryTitle')
+      : t('memberPeriodSummaryTitle');
+
+  const fallbackUnit: 'LITERS' | 'KG' =
+    filteredAgg.totalUnit === 'KG' || filteredAgg.cow.unit === 'KG' || filteredAgg.buffalo.unit === 'KG'
+      ? 'KG'
+      : 'LITERS';
 
   const formatAnimalLabel = (animal?: string) =>
     animal === 'BUFFALO' ? t('animalBuffaloLabel') : t('animalCowLabel');
@@ -277,7 +296,9 @@ export default function CollectionHistoryScreen() {
           <Text style={styles.shiftEntryCount}>
             {records.length === 0
               ? t('farmerColNoEntryShort')
-              : `${records.length} ${records.length === 1 ? t('farmerColPourSingular') : t('farmerColPourPlural')}`}
+              : `${records.length} ${
+                  records.length === 1 ? t('farmerColPourSingular') : t('farmerColPourPlural')
+                }`}
           </Text>
         </View>
 
@@ -309,9 +330,12 @@ export default function CollectionHistoryScreen() {
                       {formatLocalizedMilkQuantity(rec.quantityLiters ?? 0, unit, locale)}
                     </Text>
                     <Text style={styles.pourQualityText}>
-                      FAT {formatLocalizedPercent(rec.fatPercentage ?? 0, locale)}
+                      {t('farmerHomeFatLabel')} {formatLocalizedPercent(rec.fatPercentage ?? 0, locale)}
                       {rec.snfPercentage != null
-                        ? ` • SNF ${formatLocalizedPercent(rec.snfPercentage, locale)}`
+                        ? ` • ${t('farmerHomeSnfLabel')} ${formatLocalizedPercent(
+                            rec.snfPercentage,
+                            locale
+                          )}`
                         : ''}
                       {rec.lactometerReading != null ? ` • CLR ${rec.lactometerReading}` : ''} •{' '}
                       {formatLocalizedRatePerUnit(rec.ratePerLiter ?? 0, unit, locale)}
@@ -333,234 +357,496 @@ export default function CollectionHistoryScreen() {
     );
   };
 
-  const renderDairyBookHeader = () => (
-    <View style={styles.headerControls}>
-      <OfflineSensitiveNoticeBanner />
-      {/* Action Bar: View Toggle + Export PDF / Print */}
-      <View style={styles.actionRow}>
-        <View style={styles.viewModeSwitch}>
+  const renderTopSection = () => (
+    <View style={styles.topSectionWrap}>
+      {/* Curved Forest-Emerald Hero Banner */}
+      <MemberHeroHeader
+        rightVariant="calendar"
+        unreadAlertsCount={unreadAlertsCount}
+        onPressBell={() => router.push('/(main)/security/devices' as any)}
+        onPressRightAction={() => setCustomModalVisible(true)}
+        rightActionAccessibilityLabel={t('farmerColCustomDateModalTitle')}
+        testID="member-collection-hero"
+      />
+
+      <View style={styles.controlsInner}>
+        {/* Back Arrow + Collection Title + Live Sync Pill */}
+        <View style={styles.pageTitleRow}>
           <Pressable
-            onPress={() => setViewMode('DAIRY_BOOK')}
-            style={[styles.viewModeBtn, viewMode === 'DAIRY_BOOK' && styles.viewModeBtnActive]}
+            onPress={() => router.push('/(main)' as any)}
+            accessibilityRole="button"
+            accessibilityLabel={t('navGoBackA11y')}
+            hitSlop={8}
+            style={({ pressed }) => [styles.backBtn, pressed && styles.pressed]}
           >
-            <Text
-              style={[
-                styles.viewModeBtnText,
-                viewMode === 'DAIRY_BOOK' && styles.viewModeBtnTextActive,
-              ]}
-            >
-              {t('farmerColModeBook')}
-            </Text>
+            <MemberBackArrowIcon size={23} color={MEMBER_COLORS.inkDeep} />
           </Pressable>
-          <Pressable
-            onPress={() => setViewMode('LIST')}
-            style={[styles.viewModeBtn, viewMode === 'LIST' && styles.viewModeBtnActive]}
-          >
-            <Text
-              style={[styles.viewModeBtnText, viewMode === 'LIST' && styles.viewModeBtnTextActive]}
-            >
-              {t('farmerColModeList')}
+          <Text style={styles.pageTitle} numberOfLines={1}>
+            {t('farmerTabCollection')}
+          </Text>
+          <View style={styles.liveSyncPill}>
+            <View
+              style={[
+                styles.liveSyncDot,
+                realtimeState === 'CONNECTED' ? styles.liveSyncDotOn : styles.liveSyncDotPoll,
+              ]}
+            />
+            <Text style={styles.liveSyncText}>
+              {realtimeState === 'CONNECTED' ? t('farmerHomeLiveTag') : t('farmerHomeAutoSyncTag')}
             </Text>
+          </View>
+        </View>
+
+        {/* Dairy Selector + Active Date Pill Row */}
+        <View style={styles.dairyAndDateRow}>
+          <Pressable
+            onPress={() => setSwitchModalVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('dairySwitchTitle')}
+            style={({ pressed }) => [styles.dairySelector, pressed && styles.pressed]}
+          >
+            <MemberDairyBuildingIcon size={19} color={MEMBER_COLORS.inkDeep} />
+            <Text style={styles.dairyNameText} numberOfLines={1}>
+              {profile?.dairyName || session?.dairyName || t('farmerHomeDefaultDairy')}
+            </Text>
+            <MemberChevronDownIcon size={15} color={MEMBER_COLORS.inkDeep} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => setCustomModalVisible(true)}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.dateHeaderPill, pressed && styles.pressed]}
+          >
+            <MemberCalendarIcon size={14} color={MEMBER_COLORS.totalBarGreen} />
+            <Text style={styles.dateHeaderPillText} numberOfLines={1}>
+              {activeRangeBadgeLabel}
+            </Text>
+            <MemberChevronDownIcon size={13} color={MEMBER_COLORS.inkDeep} />
           </Pressable>
         </View>
 
-        <View style={styles.pdfActions}>
+        <OfflineSensitiveNoticeBanner />
+
+        {/* 3-Column Inline Filter Bar (Date Range | Milk Type | Shift) */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterBarRow}
+        >
+          {/* Date Range Dropdown */}
+          <View style={styles.filterGroup}>
+            <Text style={styles.filterGroupLabel}>{t('memberFilterDateRangeLabel')}</Text>
+            <Pressable
+              onPress={() => setDatePickerModalVisible(true)}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.dateDropdownBtn, pressed && styles.pressed]}
+            >
+              <MemberCalendarIcon size={13} color={MEMBER_COLORS.inkDeep} />
+              <Text style={styles.dateDropdownText}>{dateRangePillShort}</Text>
+              <MemberChevronDownIcon size={13} color={MEMBER_COLORS.inkDeep} />
+            </Pressable>
+          </View>
+
+          <View style={styles.filterVertDivider} />
+
+          {/* Milk Type Segmented Pills */}
+          <View style={styles.filterGroup}>
+            <Text style={styles.filterGroupLabel}>{t('memberFilterMilkTypeLabel')}</Text>
+            <View style={styles.segmentedRow}>
+              {(
+                [
+                  { id: 'ALL', label: t('memberFilterAllShort') },
+                  { id: 'COW', label: t('animalCowLabel') },
+                  { id: 'BUFFALO', label: t('animalBuffaloLabel') },
+                ] as const
+              ).map((item) => {
+                const active = animalFilter === item.id;
+                return (
+                  <Pressable
+                    key={`animal-${item.id}`}
+                    onPress={() => setAnimalFilter(item.id)}
+                    style={({ pressed }) => [
+                      styles.segPill,
+                      active && styles.segPillActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.segPillText, active && styles.segPillTextActive]}>
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.filterVertDivider} />
+
+          {/* Shift Segmented Pills */}
+          <View style={styles.filterGroup}>
+            <Text style={styles.filterGroupLabel}>{t('memberFilterShiftLabel')}</Text>
+            <View style={styles.segmentedRow}>
+              {(
+                [
+                  { id: 'ALL', label: t('memberFilterAllShort') },
+                  { id: 'MORNING', label: t('farmerHomeMorningLabel') },
+                  { id: 'EVENING', label: t('farmerHomeEveningLabel') },
+                ] as const
+              ).map((item) => {
+                const active = shiftFilter === item.id;
+                return (
+                  <Pressable
+                    key={`shift-${item.id}`}
+                    onPress={() => setShiftFilter(item.id)}
+                    style={({ pressed }) => [
+                      styles.segPill,
+                      active && styles.segPillActive,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.segPillText, active && styles.segPillTextActive]}>
+                      {item.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        </ScrollView>
+
+        {/* Signature Summary Card (Sage Top Strip + Cow/Buffalo + Dark Green Total Bar) */}
+        <MemberMilkSplitCard
+          headerVariant="band"
+          headerIcon={<MemberBarChartIcon size={18} color={MEMBER_COLORS.totalBarGreen} />}
+          title={summaryCardTitle}
+          rightBadge={
+            <Text style={styles.summaryPoursMeta}>
+              {t('farmerColPoursSummary', {
+                count: filteredAgg.count,
+                morning: filteredAgg.morning.count,
+                evening: filteredAgg.evening.count,
+              })}
+            </Text>
+          }
+          cowLabel={t('animalCowLabel')}
+          cowValueText={
+            filteredAgg.cow.count > 0
+              ? formatBucketQty(filteredAgg.cow.quantity, filteredAgg.cow.unit)
+              : filteredAgg.count === 0
+              ? '—'
+              : formatLocalizedMilkQuantity(0, fallbackUnit, locale)
+          }
+          buffaloLabel={t('animalBuffaloLabel')}
+          buffaloValueText={
+            filteredAgg.buffalo.count > 0
+              ? formatBucketQty(filteredAgg.buffalo.quantity, filteredAgg.buffalo.unit)
+              : filteredAgg.count === 0
+              ? '—'
+              : formatLocalizedMilkQuantity(0, fallbackUnit, locale)
+          }
+          totalLabel={t('memberTotalLabel')}
+          totalValueText={
+            filteredAgg.count === 0
+              ? '—'
+              : filteredAgg.hasMixedUnits
+              ? '—'
+              : formatBucketQty(filteredAgg.totalQuantity, filteredAgg.totalUnit)
+          }
+          mixedUnitNotice={filteredAgg.hasMixedUnits ? t('memberMixedUnitsNotice') : null}
+          testID="member-collection-summary-card"
+        />
+
+        {/* Period Amount + Weighted Avg Summary Strip (Preserves every filtered summary metric) */}
+        <View style={styles.periodTotalsBar}>
+          <Text style={styles.periodTotalsMeta} numberOfLines={1}>
+            {t('farmerHomeFatLabel')}:{' '}
+            <Text style={styles.periodTotalsBold}>
+              {filteredAgg.avgFat != null ? formatLocalizedPercent(filteredAgg.avgFat, locale) : '—'}
+            </Text>
+            {'  |  '}
+            {t('farmerHomeSnfLabel')}:{' '}
+            <Text style={styles.periodTotalsBold}>
+              {filteredAgg.avgSnf != null ? formatLocalizedPercent(filteredAgg.avgSnf, locale) : '—'}
+            </Text>
+          </Text>
+          <Text style={styles.periodTotalsAmount}>
+            {formatLocalizedCurrency(filteredAgg.totalAmount, locale, { decimals: 2 })}
+          </Text>
+        </View>
+
+        {/* Side-by-Side Morning Shift & Evening Shift Cards */}
+        <View style={styles.shiftCardsRow}>
           <Pressable
-            onPress={() => handleExportOrPrint('print')}
-            disabled={!!exportingMode}
-            style={({ pressed }) => [styles.printBtn, pressed && styles.pressed]}
+            onPress={() => setShiftFilter((prev) => (prev === 'MORNING' ? 'ALL' : 'MORNING'))}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.shiftCard,
+              shiftFilter === 'MORNING' && styles.shiftCardSelected,
+              pressed && styles.pressed,
+            ]}
           >
-            {exportingMode === 'print' ? (
-              <ActivityIndicator size="small" color={DFARM_COLORS.forest} />
-            ) : (
-              <Text style={styles.printBtnText}>{t('farmerColPrintBtn')}</Text>
-            )}
+            <View style={styles.shiftCardHeader}>
+              <MemberMorningSunIcon size={18} />
+              <Text style={styles.shiftCardTitle} numberOfLines={1}>
+                {t('memberMorningShiftTitle')}
+              </Text>
+            </View>
+            <View style={styles.shiftCardBody}>
+              <View style={styles.shiftMetricLine}>
+                <Text style={styles.shiftQtyValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
+                  {filteredAgg.morning.count > 0
+                    ? formatBucketQty(filteredAgg.morning.quantity, filteredAgg.morning.unit)
+                    : '—'}
+                </Text>
+                <Text style={styles.shiftTimeText} numberOfLines={1}>
+                  {filteredAgg.morning.latestTime
+                    ? format12HourShiftTime(filteredAgg.morning.latestTime)
+                    : t('farmerColNoEntryShort')}
+                </Text>
+              </View>
+              <View style={styles.shiftCardDivider} />
+              <Text style={styles.shiftQualityLine} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                FAT:{' '}
+                {filteredAgg.morning.avgFat != null
+                  ? formatLocalizedPercent(filteredAgg.morning.avgFat, locale)
+                  : '—'}
+                {'  |  '}
+                SNF:{' '}
+                {filteredAgg.morning.avgSnf != null
+                  ? formatLocalizedPercent(filteredAgg.morning.avgSnf, locale)
+                  : '—'}
+              </Text>
+            </View>
           </Pressable>
+
           <Pressable
-            onPress={() => handleExportOrPrint('download')}
-            disabled={!!exportingMode}
-            style={({ pressed }) => [styles.exportPdfBtn, pressed && styles.pressed]}
+            onPress={() => setShiftFilter((prev) => (prev === 'EVENING' ? 'ALL' : 'EVENING'))}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.shiftCard,
+              shiftFilter === 'EVENING' && styles.shiftCardSelected,
+              pressed && styles.pressed,
+            ]}
           >
-            {exportingMode === 'download' ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : (
-              <Text style={styles.exportPdfBtnText}>{t('farmerColExportPdfShort')}</Text>
-            )}
+            <View style={styles.shiftCardHeader}>
+              <MemberEveningMoonIcon size={18} />
+              <Text style={styles.shiftCardTitle} numberOfLines={1}>
+                {t('memberEveningShiftTitle')}
+              </Text>
+            </View>
+            <View style={styles.shiftCardBody}>
+              <View style={styles.shiftMetricLine}>
+                <Text style={styles.shiftQtyValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
+                  {filteredAgg.evening.count > 0
+                    ? formatBucketQty(filteredAgg.evening.quantity, filteredAgg.evening.unit)
+                    : '—'}
+                </Text>
+                <Text style={styles.shiftTimeText} numberOfLines={1}>
+                  {filteredAgg.evening.latestTime
+                    ? format12HourShiftTime(filteredAgg.evening.latestTime)
+                    : t('farmerColNoEntryShort')}
+                </Text>
+              </View>
+              <View style={styles.shiftCardDivider} />
+              <Text style={styles.shiftQualityLine} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                FAT:{' '}
+                {filteredAgg.evening.avgFat != null
+                  ? formatLocalizedPercent(filteredAgg.evening.avgFat, locale)
+                  : '—'}
+                {'  |  '}
+                SNF:{' '}
+                {filteredAgg.evening.avgSnf != null
+                  ? formatLocalizedPercent(filteredAgg.evening.avgSnf, locale)
+                  : '—'}
+              </Text>
+            </View>
+          </Pressable>
+        </View>
+
+        {/* Compact Toolbar: View Mode Toggle (List / Dairy Book) + Print / Export PDF */}
+        <View style={styles.toolbarRow}>
+          <View style={styles.viewModeSwitch}>
+            <Pressable
+              onPress={() => setViewMode('LIST')}
+              style={[styles.viewModeBtn, viewMode === 'LIST' && styles.viewModeBtnActive]}
+            >
+              <Text
+                style={[styles.viewModeBtnText, viewMode === 'LIST' && styles.viewModeBtnTextActive]}
+              >
+                {t('farmerColModeList')}
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setViewMode('DAIRY_BOOK')}
+              style={[styles.viewModeBtn, viewMode === 'DAIRY_BOOK' && styles.viewModeBtnActive]}
+            >
+              <Text
+                style={[
+                  styles.viewModeBtnText,
+                  viewMode === 'DAIRY_BOOK' && styles.viewModeBtnTextActive,
+                ]}
+              >
+                {t('farmerColModeBook')}
+              </Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.pdfActions}>
+            <Pressable
+              onPress={() => handleExportOrPrint('print')}
+              disabled={!!exportingMode}
+              style={({ pressed }) => [styles.printBtn, pressed && styles.pressed]}
+            >
+              {exportingMode === 'print' ? (
+                <ActivityIndicator size="small" color={MEMBER_COLORS.totalBarGreen} />
+              ) : (
+                <Text style={styles.printBtnText}>{t('farmerColPrintBtn')}</Text>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={() => handleExportOrPrint('download')}
+              disabled={!!exportingMode}
+              style={({ pressed }) => [styles.exportPdfBtn, pressed && styles.pressed]}
+            >
+              {exportingMode === 'download' ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.exportPdfBtnText}>{t('farmerColExportPdfShort')}</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        {statusBanner ? (
+          <View style={styles.statusBanner}>
+            <Text style={styles.statusBannerText}>{statusBanner}</Text>
+          </View>
+        ) : null}
+
+        {/* Section Header: Collection History + See All */}
+        <View style={styles.historyHeaderRow}>
+          <View style={styles.historyTitleGroup}>
+            <MemberClockIcon size={19} color={MEMBER_COLORS.inkDeep} />
+            <Text style={styles.historySectionTitle}>{t('memberCollectionHistoryTitle')}</Text>
+          </View>
+          <Pressable
+            onPress={() => setDatePreset('all')}
+            accessibilityRole="button"
+            hitSlop={8}
+            style={({ pressed }) => [styles.seeAllBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.seeAllText}>{t('memberSeeAllBtn')}</Text>
+            <MemberArrowRightIcon size={14} color={MEMBER_COLORS.forestAction} />
           </Pressable>
         </View>
       </View>
-
-      {statusBanner && (
-        <View style={styles.statusBanner}>
-          <Text style={styles.statusBannerText}>{statusBanner}</Text>
-        </View>
-      )}
-
-      {/* Date Range Filters */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterScrollRow}
-      >
-        {(
-          [
-            { id: '7d', label: t('farmerColDate7d') },
-            { id: '30d', label: t('farmerColDate30d') },
-            { id: 'all', label: t('farmerColDateAll') },
-            { id: 'custom', label: datePreset === 'custom' ? `${appliedCustomStart} → ${appliedCustomEnd}` : t('farmerColDateCustom') },
-          ] as const
-        ).map((item) => {
-          const isSelected = datePreset === item.id;
-          return (
-            <Pressable
-              key={item.id}
-              onPress={() => {
-                if (item.id === 'custom') {
-                  setCustomModalVisible(true);
-                } else {
-                  setDatePreset(item.id);
-                }
-              }}
-              style={({ pressed }) => [
-                styles.filterPill,
-                isSelected && styles.filterPillActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.filterPillText, isSelected && styles.filterPillTextActive]}>
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* Shift + Animal Filters */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.filterScrollRow}
-      >
-        {(
-          [
-            { id: 'ALL', label: t('farmerColAllShiftsOption') },
-            { id: 'MORNING', label: t('farmerHomeMorningLabel') },
-            { id: 'EVENING', label: t('farmerHomeEveningLabel') },
-          ] as const
-        ).map((item) => {
-          const isSelected = shiftFilter === item.id;
-          return (
-            <Pressable
-              key={`shift-${item.id}`}
-              onPress={() => setShiftFilter(item.id)}
-              style={({ pressed }) => [
-                styles.filterPillSub,
-                isSelected && styles.filterPillSubActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text
-                style={[styles.filterPillSubText, isSelected && styles.filterPillSubTextActive]}
-              >
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-
-        <View style={styles.filterDivider} />
-
-        {(
-          [
-            { id: 'ALL', label: t('farmerColAllMilkOption'), icon: null },
-            { id: 'COW', label: t('animalCowLabel'), icon: <CowIcon size={15} /> },
-            { id: 'BUFFALO', label: t('animalBuffaloLabel'), icon: <BuffaloIcon size={15} /> },
-          ] as const
-        ).map((item) => {
-          const isSelected = animalFilter === item.id;
-          return (
-            <Pressable
-              key={`animal-${item.id}`}
-              onPress={() => setAnimalFilter(item.id)}
-              style={({ pressed }) => [
-                styles.filterPillSub,
-                isSelected && styles.filterPillActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              {item.icon && <View style={styles.filterIconSlot}>{item.icon}</View>}
-              <Text style={[styles.filterPillSubText, isSelected && styles.filterPillTextActive]}>
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* Filtered Period Summary Card */}
-      <ClayCard variant="highlight" style={styles.summaryStrip}>
-        <View style={styles.summaryStripTop}>
-          <Text style={styles.summaryPeriodTitle}>{activeRangeText}</Text>
-          <ClayBadge
-            label={t('farmerColPoursSummary', {
-              count: filteredSummary.count,
-              morning: filteredSummary.morningCount,
-              evening: filteredSummary.eveningCount,
-            })}
-            variant="neutral"
-          />
-        </View>
-        <View style={styles.summaryStripGrid}>
-          <View style={styles.summaryStripCell}>
-            <Text style={styles.summaryStripLabel}>{t('farmerHomeTotalVolLabel')}</Text>
-            <Text style={styles.summaryStripVal}>
-              {formatLocalizedMilkQuantity(filteredSummary.totalLiters, 'LITERS', locale)}
-            </Text>
-          </View>
-          <View style={styles.summaryStripCell}>
-            <Text style={styles.summaryStripLabel}>{t('farmerHomeAvgFatSnfLabel')}</Text>
-            <Text style={styles.summaryStripVal}>
-              {formatLocalizedPercent(filteredSummary.avgFat, locale)} /{' '}
-              {filteredSummary.avgSnf != null
-                ? formatLocalizedPercent(filteredSummary.avgSnf, locale)
-                : '—'}
-            </Text>
-          </View>
-          <View style={[styles.summaryStripCell, styles.summaryAmountCell]}>
-            <Text style={styles.summaryStripLabel}>{t('farmerColFilteredTotalLabel')}</Text>
-            <Text style={styles.summaryStripAmount}>
-              {formatLocalizedCurrency(filteredSummary.totalAmount, locale, { decimals: 2 })}
-            </Text>
-          </View>
-        </View>
-      </ClayCard>
     </View>
   );
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <ClayHeader
-        title={t('farmerColHeaderTitle')}
-        subtitle={t('farmerColHeaderSubtitle')}
-        rightElement={
-          <ClayBadge
-            label={realtimeState === 'CONNECTED' ? t('farmerHomeLiveTag') : t('farmerHomeAutoSyncTag')}
-            variant={realtimeState === 'CONNECTED' ? 'success' : 'pending'}
+  const renderHistoryRow = ({ item }: { item: MilkCollectionRecord }) => {
+    const unit = (item as any).measurementUnit || 'LITERS';
+    const isBuffalo = item.animalType === 'BUFFALO';
+    const isEvening = item.shift === 'EVENING';
+    const dateParts = formatIsoDateBadgeParts(item.collectionDate, locale);
+
+    return (
+      <View style={styles.listRowPad}>
+        <Pressable
+          onPress={() => setSelectedRecord(item)}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.historyCard, pressed && styles.pressed]}
+        >
+          {/* Green-tinted Date Pill */}
+          <View style={styles.dateBadgeBox}>
+            <Text style={styles.dateBadgeDay}>{dateParts.day}</Text>
+            <Text style={styles.dateBadgeMonthYear} numberOfLines={2}>
+              {dateParts.month}
+              {'\n'}
+              {dateParts.year}
+            </Text>
+          </View>
+
+          {/* Animal Cutout Image */}
+          <Image
+            source={isBuffalo ? MEMBER_ASSETS.buffaloCutout : MEMBER_ASSETS.cowCutout}
+            resizeMode="contain"
+            accessible={false}
+            style={isBuffalo ? styles.rowBuffaloImg : styles.rowCowImg}
           />
-        }
-      />
+
+          {/* Shift Pill + Category & Qty + Quality Meta */}
+          <View style={styles.rowCenterCol}>
+            <View
+              style={[
+                styles.rowShiftBadge,
+                isEvening ? styles.shiftPillEvening : styles.shiftPillMorning,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.rowShiftBadgeText,
+                  isEvening ? styles.shiftPillEveningText : styles.shiftPillMorningText,
+                ]}
+              >
+                {formatShiftLabel(item.shift)}
+              </Text>
+            </View>
+            <Text style={styles.rowAnimalQtyText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+              {formatAnimalLabel(item.animalType)} •{' '}
+              {formatLocalizedMilkQuantity(item.quantityLiters ?? 0, unit, locale)}
+            </Text>
+            <Text style={styles.rowQualitySub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+              FAT {formatLocalizedPercent(item.fatPercentage ?? 0, locale)}
+              {item.snfPercentage != null
+                ? ` · SNF ${formatLocalizedPercent(item.snfPercentage, locale)}`
+                : ''}
+              {item.lactometerReading != null ? ` · CLR ${item.lactometerReading}` : ''}
+            </Text>
+          </View>
+
+          <View style={styles.rowVertDivider} />
+
+          {/* Rate Column */}
+          <View style={styles.rowRateCol}>
+            <Text style={styles.rowColLabel}>{t('farmerHomeRatePerUnitLabel')}</Text>
+            <Text style={styles.rowRateVal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+              {formatLocalizedCurrency(item.ratePerLiter ?? 0, locale, { decimals: 2 })}
+            </Text>
+          </View>
+
+          <View style={styles.rowVertDivider} />
+
+          {/* Amount Column */}
+          <View style={styles.rowAmountCol}>
+            <Text style={styles.rowColLabel}>{t('farmerHomeValueLabel')}</Text>
+            <Text style={styles.rowAmountVal} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+              {formatLocalizedCurrency(item.totalAmount ?? 0, locale, { decimals: 2 })}
+            </Text>
+          </View>
+
+          <MemberChevronRightIcon size={16} color={MEMBER_COLORS.totalBarGreen} />
+        </Pressable>
+      </View>
+    );
+  };
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="light" />
 
       {viewMode === 'DAIRY_BOOK' ? (
         <FlatList
           data={dairyBookDays}
           keyExtractor={(item) => item.date}
-          ListHeaderComponent={renderDairyBookHeader}
+          ListHeaderComponent={renderTopSection()}
           ListEmptyComponent={
             isLoadingCollections ? undefined : (
-              <ClayEmptyState
-                title={t('farmerColNoEntriesTitle')}
-                description={t('farmerColNoEntriesSub')}
-              />
+              <View style={styles.emptyPad}>
+                <ClayEmptyState
+                  title={t('farmerColNoEntriesTitle')}
+                  description={t('farmerColNoEntriesSub')}
+                />
+              </View>
             )
           }
           contentContainerStyle={styles.listContent}
@@ -569,45 +855,54 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.forest}
-              colors={[DFARM_COLORS.forest]}
+              tintColor={MEMBER_COLORS.totalBarGreen}
+              colors={[MEMBER_COLORS.totalBarGreen]}
             />
           }
           renderItem={({ item }) => (
-            <ClayCard variant="raised" style={styles.dayCard}>
-              <View style={styles.dayCardHeader}>
-                <View>
-                  <Text style={styles.dayDateTitle}>{item.date}</Text>
-                  <Text style={styles.daySubMeta}>
-                    {t('farmerColDailyTotalLabel')}{' '}
-                    {formatLocalizedMilkQuantity(item.totalLiters, 'LITERS', locale)}
-                  </Text>
+            <View style={styles.listRowPad}>
+              <View style={styles.dayCard}>
+                <View style={styles.dayCardHeader}>
+                  <View>
+                    <Text style={styles.dayDateTitle}>
+                      {formatIsoDateBadgeParts(item.date, locale).fullShort}
+                    </Text>
+                    <Text style={styles.daySubMeta}>
+                      {t('farmerColDailyTotalLabel')}{' '}
+                      {item.totalLiters != null &&
+                      (item.unit === 'LITERS' || item.unit === 'KG')
+                        ? formatLocalizedMilkQuantity(item.totalLiters, item.unit, locale)
+                        : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.dayTotalBadge}>
+                    <Text style={styles.dayTotalAmount}>
+                      {formatLocalizedCurrency(item.totalAmount, locale, { decimals: 2 })}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.dayTotalBadge}>
-                  <Text style={styles.dayTotalAmount}>
-                    {formatLocalizedCurrency(item.totalAmount, locale, { decimals: 2 })}
-                  </Text>
-                </View>
-              </View>
 
-              {(shiftFilter === 'ALL' || shiftFilter === 'MORNING') &&
-                renderShiftSlot('MORNING', item.morningRecords)}
-              {(shiftFilter === 'ALL' || shiftFilter === 'EVENING') &&
-                renderShiftSlot('EVENING', item.eveningRecords)}
-            </ClayCard>
+                {(shiftFilter === 'ALL' || shiftFilter === 'MORNING') &&
+                  renderShiftSlot('MORNING', item.morningRecords)}
+                {(shiftFilter === 'ALL' || shiftFilter === 'EVENING') &&
+                  renderShiftSlot('EVENING', item.eveningRecords)}
+              </View>
+            </View>
           )}
         />
       ) : (
         <FlatList
-          data={collections}
+          data={sortedHistoryRecords}
           keyExtractor={(item) => item.id}
-          ListHeaderComponent={renderDairyBookHeader}
+          ListHeaderComponent={renderTopSection()}
           ListEmptyComponent={
             isLoadingCollections ? undefined : (
-              <ClayEmptyState
-                title={t('farmerColNoEntriesTitle')}
-                description={t('farmerColNoMatchListSub')}
-              />
+              <View style={styles.emptyPad}>
+                <ClayEmptyState
+                  title={t('farmerColNoEntriesTitle')}
+                  description={t('farmerColNoMatchListSub')}
+                />
+              </View>
             )
           }
           contentContainerStyle={styles.listContent}
@@ -616,92 +911,61 @@ export default function CollectionHistoryScreen() {
             <RefreshControl
               refreshing={isRefetchingCollections}
               onRefresh={refetchAll}
-              tintColor={DFARM_COLORS.forest}
-              colors={[DFARM_COLORS.forest]}
+              tintColor={MEMBER_COLORS.totalBarGreen}
+              colors={[MEMBER_COLORS.totalBarGreen]}
             />
           }
-          renderItem={({ item }) => {
-            const unit = (item as any).measurementUnit || 'LITERS';
-            return (
-              <Pressable
-                onPress={() => setSelectedRecord(item)}
-                style={({ pressed }) => pressed && styles.pressed}
-              >
-                <ClayCard variant="raised" style={styles.recordCard}>
-                  <View style={styles.cardTopRow}>
-                    <View style={styles.shiftBadgeRow}>
-                      {item.shift === 'EVENING' ? (
-                        <ShiftMoonIcon size={16} />
-                      ) : (
-                        <ShiftSunIcon size={16} />
-                      )}
-                      <Text style={styles.shiftText}>
-                        {formatShiftLabel(item.shift)} • {item.collectionTime}
-                      </Text>
-                      <Text style={styles.dateText}>({item.collectionDate})</Text>
-                    </View>
-
-                    <ClayBadge
-                      label={formatAnimalLabel(item.animalType)}
-                      variant={item.animalType === 'BUFFALO' ? 'buffalo' : 'cow'}
-                      icon={
-                        item.animalType === 'BUFFALO' ? (
-                          <BuffaloIcon size={12} />
-                        ) : (
-                          <CowIcon size={12} />
-                        )
-                      }
-                    />
-                  </View>
-
-                  <View style={styles.metricsGrid}>
-                    <View style={styles.metricCol}>
-                      <Text style={styles.metricLabel}>{t('farmerColQuantityCol')}</Text>
-                      <Text style={styles.metricValBold}>
-                        {formatLocalizedMilkQuantity(item.quantityLiters ?? 0, unit, locale)}
-                      </Text>
-                    </View>
-                    <View style={styles.metricCol}>
-                      <Text style={styles.metricLabel}>
-                        {item.snfPercentage != null ? t('farmerColFatSnfCol') : t('farmerHomeFatLabel')}
-                      </Text>
-                      <Text style={styles.metricVal}>
-                        {formatLocalizedPercent(item.fatPercentage ?? 0, locale)}
-                        {item.snfPercentage != null
-                          ? ` / ${formatLocalizedPercent(item.snfPercentage, locale)}`
-                          : ''}
-                        {item.lactometerReading != null ? ` · CLR ${item.lactometerReading}` : ''}
-                      </Text>
-                    </View>
-                    <View style={styles.metricCol}>
-                      <Text style={styles.metricLabel}>{t('farmerHomeRatePerUnitLabel')}</Text>
-                      <Text style={styles.metricVal}>
-                        {formatLocalizedRatePerUnit(item.ratePerLiter ?? 0, unit, locale)}
-                      </Text>
-                    </View>
-                    <View style={[styles.metricCol, styles.amountCol]}>
-                      <Text style={styles.metricLabel}>{t('farmerColTotalAmtCol')}</Text>
-                      <Text style={styles.amountBold}>
-                        {formatLocalizedCurrency(item.totalAmount ?? 0, locale, { decimals: 2 })}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.cardFooter}>
-                    <Text style={styles.receiptNo}>
-                      {t('farmerColReceiptSubtitle', { num: item.receiptNumber })}
-                      {item.rateChartVersion != null ? ` · Chart v${item.rateChartVersion}` : ''}
-                    </Text>
-                    <Text style={styles.operatorText}>
-                      {t('farmerColOfficerPrefix')} {item.operatorName}
-                    </Text>
-                  </View>
-                </ClayCard>
-              </Pressable>
-            );
-          }}
+          renderItem={renderHistoryRow}
         />
       )}
+
+      {/* Date Range Preset Picker Modal */}
+      <ClayModal
+        visible={datePickerModalVisible}
+        onClose={() => setDatePickerModalVisible(false)}
+        title={t('memberFilterDateModalTitle')}
+      >
+        <View style={styles.presetModalBody}>
+          {(
+            [
+              { id: 'today', label: t('commonToday') },
+              { id: '7d', label: t('farmerColDate7d') },
+              { id: '30d', label: t('farmerColDate30d') },
+              { id: 'all', label: t('farmerColDateAll') },
+              { id: 'custom', label: t('farmerColDateCustom') },
+            ] as const
+          ).map((opt) => {
+            const isSelected = datePreset === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => {
+                  setDatePickerModalVisible(false);
+                  if (opt.id === 'custom') {
+                    setCustomModalVisible(true);
+                  } else {
+                    setDatePreset(opt.id);
+                  }
+                }}
+                style={({ pressed }) => [
+                  styles.presetOption,
+                  isSelected && styles.presetOptionActive,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.presetOptionText,
+                    isSelected && styles.presetOptionTextActive,
+                  ]}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </ClayModal>
 
       {/* Custom Date Range Filter Modal */}
       <ClayModal
@@ -720,7 +984,7 @@ export default function CollectionHistoryScreen() {
             label={t('farmerColEndDateLabel')}
             value={customEndDate}
             onChangeText={setCustomEndDate}
-            placeholder="2026-12-04"
+            placeholder="2026-12-27"
           />
           <View style={styles.customModalActions}>
             <ClayButton
@@ -733,8 +997,8 @@ export default function CollectionHistoryScreen() {
         </View>
       </ClayModal>
 
-      {/* Detailed Digital Receipt Modal */}
-      {selectedRecord && (
+      {/* Detailed Digital Receipt Modal (Preserves every field) */}
+      {selectedRecord ? (
         <ClayModal
           visible={!!selectedRecord}
           onClose={() => setSelectedRecord(null)}
@@ -746,7 +1010,8 @@ export default function CollectionHistoryScreen() {
               <ReceiptSealIcon size={28} />
               <ClayBadge label={t('farmerColBioAuthBadge')} variant="success" />
               <Text style={styles.timestampModal}>
-                {selectedRecord.collectionDate} • {selectedRecord.collectionTime}
+                {selectedRecord.collectionDate} •{' '}
+                {format12HourShiftTime(selectedRecord.collectionTime)}
               </Text>
             </View>
 
@@ -802,7 +1067,8 @@ export default function CollectionHistoryScreen() {
               <View style={styles.tableRow}>
                 <Text style={styles.tableLabel}>{t('farmerColReceiptOfficialRate')}</Text>
                 <Text style={styles.tableVal}>
-                  {formatLocalizedCurrency(selectedRecord.ratePerLiter ?? 0, locale, { decimals: 2 })} /{' '}
+                  {formatLocalizedCurrency(selectedRecord.ratePerLiter ?? 0, locale, { decimals: 2 })}{' '}
+                  /{' '}
                   {formatLocalizedUnitLabel(
                     (selectedRecord as any).measurementUnit === 'KG' ? 'KG' : 'LITERS',
                     locale,
@@ -826,53 +1092,299 @@ export default function CollectionHistoryScreen() {
             </View>
           </View>
         </ClayModal>
-      )}
-    </SafeAreaView>
+      ) : null}
+
+      <DairySwitchModal
+        visible={switchModalVisible}
+        onClose={() => setSwitchModalVisible(false)}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.ivory,
+    backgroundColor: MEMBER_COLORS.screenCream,
   },
   listContent: {
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 28,
-    gap: 12,
+    paddingBottom: 24,
+    gap: 9,
   },
-  headerControls: {
+  topSectionWrap: {
+    gap: 0,
+  },
+  controlsInner: {
+    paddingHorizontal: 14,
+    paddingTop: 2,
     gap: 10,
-    marginBottom: 4,
   },
-  actionRow: {
+  pageTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  backBtn: {
+    paddingVertical: 4,
+    paddingRight: 4,
+  },
+  pageTitle: {
+    fontSize: 22,
+    lineHeight: 27,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    flex: 1,
+  },
+  liveSyncPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  liveSyncDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 4,
+  },
+  liveSyncDotOn: {
+    backgroundColor: DFARM_COLORS.success,
+  },
+  liveSyncDotPoll: {
+    backgroundColor: DFARM_COLORS.brass,
+  },
+  liveSyncText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkMuted,
+  },
+  dairyAndDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  dairySelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  dairyNameText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+    flexShrink: 1,
+  },
+  dateHeaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: MEMBER_COLORS.sagePillBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.sagePillBorder,
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    flexShrink: 0,
+  },
+  dateHeaderPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  filterBarRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 5,
+    paddingVertical: 2,
+  },
+  filterGroup: {
+    gap: 4,
+  },
+  filterGroupLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkBody,
+  },
+  filterVertDivider: {
+    width: 1,
+    height: 32,
+    backgroundColor: MEMBER_COLORS.verticalDivider,
+    opacity: 0.7,
+    marginBottom: 2,
+  },
+  dateDropdownBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    borderRadius: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 4.5,
+    ...MEMBER_SHADOWS.pill,
+  },
+  dateDropdownText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  segmentedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  segPill: {
+    backgroundColor: MEMBER_COLORS.neutralChipBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.neutralChipBorder,
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 6.5,
+    paddingVertical: 4.5,
+  },
+  segPillActive: {
+    backgroundColor: MEMBER_COLORS.totalBarGreen,
+    borderColor: MEMBER_COLORS.totalBarGreen,
+  },
+  segPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  segPillTextActive: {
+    color: '#FFFFFF',
+  },
+  summaryPoursMeta: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkMuted,
+  },
+  periodTotalsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: MEMBER_COLORS.sagePillBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.sagePillBorder,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  periodTotalsMeta: {
+    fontSize: 11.5,
+    color: MEMBER_COLORS.inkBody,
+    flex: 1,
+  },
+  periodTotalsBold: {
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  periodTotalsAmount: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: MEMBER_COLORS.totalBarGreen,
+  },
+  shiftCardsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  shiftCard: {
+    flex: 1,
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.cardMd,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    overflow: 'hidden',
+    ...MEMBER_SHADOWS.cardSoft,
+  },
+  shiftCardSelected: {
+    borderColor: MEMBER_COLORS.totalBarGreen,
+    borderWidth: 1.5,
+  },
+  shiftCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: MEMBER_COLORS.sageHeaderStrip,
+    borderBottomWidth: 1,
+    borderBottomColor: MEMBER_COLORS.sageHeaderBorder,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  shiftCardTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    flexShrink: 1,
+  },
+  shiftCardBody: {
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    gap: 6,
+  },
+  shiftMetricLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  shiftQtyValue: {
+    fontSize: 19,
+    lineHeight: 23,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    flexShrink: 1,
+  },
+  shiftTimeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkBody,
+    flexShrink: 0,
+  },
+  shiftCardDivider: {
+    height: 1,
+    backgroundColor: MEMBER_COLORS.cardDivider,
+  },
+  shiftQualityLine: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkBody,
+  },
+  toolbarRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 8,
   },
   viewModeSwitch: {
     flexDirection: 'row',
-    backgroundColor: DFARM_COLORS.paper,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1.5,
-    borderColor: DFARM_COLORS.line,
-    padding: 3,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
+    borderRadius: MEMBER_RADIUS.pill,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    padding: 2,
   },
   viewModeBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: DFARM_RADIUS.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: MEMBER_RADIUS.pill,
   },
   viewModeBtnActive: {
-    backgroundColor: DFARM_COLORS.forest,
+    backgroundColor: MEMBER_COLORS.totalBarGreen,
   },
   viewModeBtnText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11.5,
     fontWeight: '700',
-    color: DFARM_COLORS.muted,
+    color: MEMBER_COLORS.inkMuted,
   },
   viewModeBtnTextActive: {
     color: '#FFFFFF',
@@ -880,35 +1392,35 @@ const styles = StyleSheet.create({
   pdfActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   printBtn: {
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.paper,
-    borderWidth: 1.5,
-    borderColor: DFARM_COLORS.forest,
-    minWidth: 64,
+    paddingVertical: 6,
+    borderRadius: MEMBER_RADIUS.pill,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
+    borderWidth: 1.2,
+    borderColor: MEMBER_COLORS.totalBarGreen,
+    minWidth: 56,
     alignItems: 'center',
     justifyContent: 'center',
   },
   printBtnText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11.5,
     fontWeight: '700',
-    color: DFARM_COLORS.forest,
+    color: MEMBER_COLORS.totalBarGreen,
   },
   exportPdfBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.forest,
-    minWidth: 96,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: MEMBER_RADIUS.pill,
+    backgroundColor: MEMBER_COLORS.totalBarGreen,
+    minWidth: 88,
     alignItems: 'center',
     justifyContent: 'center',
   },
   exportPdfBtnText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#FFFFFF',
   },
@@ -917,138 +1429,185 @@ const styles = StyleSheet.create({
     borderColor: DFARM_COLORS.successBorder,
     borderWidth: 1,
     borderRadius: DFARM_RADIUS.sm,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
   },
   statusBannerText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+    fontSize: 11.5,
     color: DFARM_COLORS.success,
     fontWeight: '600',
   },
-  filterScrollRow: {
+  historyHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'space-between',
+    paddingTop: 2,
+  },
+  historyTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  historySectionTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  seeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  seeAllText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: MEMBER_COLORS.forestAction,
+  },
+  listRowPad: {
+    paddingHorizontal: 14,
+  },
+  emptyPad: {
+    paddingHorizontal: 14,
+    paddingTop: 8,
+  },
+  historyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.cardMd,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    paddingHorizontal: 7,
+    paddingVertical: 8,
+    gap: 5,
+    ...MEMBER_SHADOWS.cardSoft,
+  },
+  dateBadgeBox: {
+    width: 36,
+    paddingVertical: 4,
+    borderRadius: MEMBER_RADIUS.dateBadge,
+    backgroundColor: MEMBER_COLORS.dateBadgeBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.dateBadgeBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  dateBadgeDay: {
+    fontSize: 12.5,
+    lineHeight: 14,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  dateBadgeMonthYear: {
+    fontSize: 8.5,
+    lineHeight: 10,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkBody,
+    textAlign: 'center',
+  },
+  rowCowImg: {
+    width: 34,
+    height: 38,
+    flexShrink: 0,
+  },
+  rowBuffaloImg: {
+    width: 40,
+    height: 32,
+    flexShrink: 0,
+  },
+  rowCenterCol: {
+    flex: 1.4,
+    minWidth: 0,
+    gap: 2,
+  },
+  rowShiftBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  filterPill: {
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.paper,
-    borderWidth: 1.5,
-    borderColor: DFARM_COLORS.line,
+  shiftPillMorning: {
+    backgroundColor: MEMBER_COLORS.morningPillBg,
   },
-  filterPillActive: {
-    backgroundColor: DFARM_COLORS.forest,
-    borderColor: DFARM_COLORS.forest,
+  shiftPillEvening: {
+    backgroundColor: MEMBER_COLORS.eveningPillBg,
   },
-  filterPillText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+  rowShiftBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+  },
+  shiftPillMorningText: {
+    color: MEMBER_COLORS.morningPillText,
+  },
+  shiftPillEveningText: {
+    color: MEMBER_COLORS.eveningPillText,
+  },
+  rowAnimalQtyText: {
+    fontSize: 11.5,
     fontWeight: '700',
-    color: DFARM_COLORS.ink,
+    color: MEMBER_COLORS.inkDeep,
   },
-  filterPillTextActive: {
-    color: '#FFFFFF',
-  },
-  filterPillSub: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: DFARM_RADIUS.pill,
-    backgroundColor: DFARM_COLORS.paper,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-  },
-  filterPillSubActive: {
-    backgroundColor: DFARM_COLORS.evergreen,
-    borderColor: DFARM_COLORS.evergreen,
-  },
-  filterPillSubText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+  rowQualitySub: {
+    fontSize: 9,
     fontWeight: '600',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkMuted,
   },
-  filterPillSubTextActive: {
-    color: '#FFFFFF',
-    fontWeight: '700',
-  },
-  filterDivider: {
+  rowVertDivider: {
     width: 1,
-    height: 18,
-    backgroundColor: DFARM_COLORS.border,
-    marginHorizontal: 2,
+    height: 32,
+    backgroundColor: MEMBER_COLORS.cardDivider,
   },
-  filterIconSlot: {
-    marginRight: 5,
+  rowRateCol: {
+    minWidth: 46,
+    alignItems: 'flex-start',
   },
-  summaryStrip: {
-    padding: 14,
+  rowAmountCol: {
+    minWidth: 54,
+    alignItems: 'flex-start',
   },
-  summaryStripTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-    gap: 8,
-    flexWrap: 'wrap',
+  rowColLabel: {
+    fontSize: 9,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkMuted,
   },
-  summaryPeriodTitle: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
+  rowRateVal: {
+    fontSize: 11.5,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
+    marginTop: 1,
   },
-  summaryStripGrid: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: DFARM_COLORS.ivory,
-    borderRadius: DFARM_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    padding: 10,
-  },
-  summaryStripCell: {
-    flex: 1,
-  },
-  summaryAmountCell: {
-    alignItems: 'flex-end',
-  },
-  summaryStripLabel: {
-    fontSize: 10,
-    color: DFARM_COLORS.muted,
-    marginBottom: 2,
-  },
-  summaryStripVal: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
+  rowAmountVal: {
+    fontSize: 12,
     fontWeight: '800',
-    color: DFARM_COLORS.ink,
-  },
-  summaryStripAmount: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '800',
-    color: DFARM_COLORS.forest,
+    color: MEMBER_COLORS.inkDeep,
+    marginTop: 1,
   },
   dayCard: {
-    padding: 14,
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.cardMd,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    padding: 13,
     gap: 10,
+    ...MEMBER_SHADOWS.cardSoft,
   },
   dayCardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.border,
+    borderBottomColor: MEMBER_COLORS.cardDivider,
     paddingBottom: 8,
   },
   dayDateTitle: {
-    ...DFARM_TYPOGRAPHY.h3,
+    fontSize: 15,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
   },
   daySubMeta: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    fontSize: 11.5,
+    color: MEMBER_COLORS.inkMuted,
     marginTop: 1,
   },
   dayTotalBadge: {
@@ -1060,9 +1619,9 @@ const styles = StyleSheet.create({
     borderRadius: DFARM_RADIUS.sm,
   },
   dayTotalAmount: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
+    fontSize: 13.5,
     fontWeight: '800',
-    color: DFARM_COLORS.forest,
+    color: MEMBER_COLORS.totalBarGreen,
   },
   shiftBlock: {
     borderRadius: DFARM_RADIUS.sm,
@@ -1091,27 +1650,27 @@ const styles = StyleSheet.create({
   shiftBlockTitle: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '800',
-    color: DFARM_COLORS.ink,
+    color: MEMBER_COLORS.inkDeep,
   },
   shiftEntryCount: {
     fontSize: 11,
     fontWeight: '700',
-    color: DFARM_COLORS.muted,
+    color: MEMBER_COLORS.inkMuted,
   },
   noShiftText: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
+    color: MEMBER_COLORS.inkMuted,
     paddingLeft: 4,
   },
   shiftPourRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: DFARM_COLORS.paper,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
     padding: 8,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    borderColor: MEMBER_COLORS.cardBorder,
   },
   shiftPourLeft: {
     flexDirection: 'row',
@@ -1123,11 +1682,11 @@ const styles = StyleSheet.create({
   pourQtyText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.ink,
+    color: MEMBER_COLORS.inkDeep,
   },
   pourQualityText: {
-    fontSize: 11,
-    color: DFARM_COLORS.muted,
+    fontSize: 10.5,
+    color: MEMBER_COLORS.inkMuted,
     marginTop: 1,
   },
   shiftPourRight: {
@@ -1138,88 +1697,35 @@ const styles = StyleSheet.create({
   pourAmountText: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.forest,
+    color: MEMBER_COLORS.totalBarGreen,
   },
   pourReceiptText: {
     fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
+    color: MEMBER_COLORS.inkSubtle,
   },
-  recordCard: {
-    padding: 16,
+  presetModalBody: {
+    gap: 8,
+    paddingTop: 4,
   },
-  cardTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  shiftBadgeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  shiftText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
-  },
-  dateText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
-  },
-  metricsGrid: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: DFARM_COLORS.surfaceInset,
-    padding: 10,
+  presetOption: {
+    paddingVertical: 11,
+    paddingHorizontal: 14,
     borderRadius: DFARM_RADIUS.sm,
+    backgroundColor: MEMBER_COLORS.screenCreamSoft,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
-    marginBottom: 10,
+    borderColor: MEMBER_COLORS.cardBorder,
   },
-  metricCol: {
-    flex: 1,
+  presetOptionActive: {
+    backgroundColor: MEMBER_COLORS.totalBarGreen,
+    borderColor: MEMBER_COLORS.totalBarGreen,
   },
-  amountCol: {
-    flex: 1.2,
-    alignItems: 'flex-end',
-  },
-  metricLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    fontSize: 10,
-    color: DFARM_COLORS.secondaryText,
-    marginBottom: 2,
-  },
-  metricValBold: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
-  },
-  metricVal: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+  presetOptionText: {
+    fontSize: 14,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
   },
-  amountBold: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '800',
-    color: DFARM_COLORS.forest,
-  },
-  cardFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.border,
-    paddingTop: 8,
-  },
-  receiptNo: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
-  },
-  operatorText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+  presetOptionTextActive: {
+    color: '#FFFFFF',
   },
   customModalBody: {
     gap: 12,
@@ -1240,15 +1746,15 @@ const styles = StyleSheet.create({
   },
   timestampModal: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: MEMBER_COLORS.inkMuted,
     marginLeft: 'auto',
   },
   receiptTable: {
-    backgroundColor: DFARM_COLORS.surfaceInset,
+    backgroundColor: MEMBER_COLORS.screenCreamSoft,
     padding: 14,
     borderRadius: DFARM_RADIUS.md,
     borderWidth: 1.5,
-    borderColor: DFARM_COLORS.border,
+    borderColor: MEMBER_COLORS.cardBorder,
     gap: 8,
   },
   tableRow: {
@@ -1259,49 +1765,49 @@ const styles = StyleSheet.create({
   },
   tableLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: MEMBER_COLORS.inkMuted,
   },
   tableVal: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '600',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
   },
   tableValBold: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '800',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
   },
   totalRow: {
     borderTopWidth: 1.5,
-    borderTopColor: DFARM_COLORS.border,
+    borderTopColor: MEMBER_COLORS.cardBorder,
     paddingTop: 8,
     marginTop: 4,
   },
   totalLabel: {
     ...DFARM_TYPOGRAPHY.bodyMd,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
   },
   totalVal: {
     ...DFARM_TYPOGRAPHY.h3,
     fontWeight: '800',
-    color: DFARM_COLORS.forest,
+    color: MEMBER_COLORS.totalBarGreen,
   },
   operatorSignatureBox: {
-    backgroundColor: DFARM_COLORS.paper,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
     padding: 10,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    borderColor: MEMBER_COLORS.cardBorder,
   },
   opLabel: {
     ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+    color: MEMBER_COLORS.inkMuted,
   },
   opName: {
     ...DFARM_TYPOGRAPHY.bodySm,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
     marginTop: 2,
   },
   pressed: {

@@ -73,7 +73,16 @@ describe('Phase 10 Vision OCR Timeout Recovery, Async Jobs, SSE & Category/Axes 
   });
 
   it('eliminates premature 51000ms timeout split and enforces provider timeout + fast deadline success', async () => {
-    const defaultCfg = resolveVisionOcrConfig();
+    assert.throws(
+      () => resolveVisionOcrConfig(),
+      (err) => err.code === 'VISION_OCR_CONFIGURATION_REQUIRED' && err.statusCode === 503
+    );
+    const defaultCfg = resolveVisionOcrConfig({
+      provider: 'GOOGLE_GEMINI',
+      apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'AIzaSyFakeTestKeyForOcrJobsRecovery0001',
+      modelId: 'gemini-3.8-flash',
+    });
     assert.equal(defaultCfg.timeoutMs, 120000);
 
     // Provider timeout triggers VISION_OCR_TIMEOUT with structured diagnostics

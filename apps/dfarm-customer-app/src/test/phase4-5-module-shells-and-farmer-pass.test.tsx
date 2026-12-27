@@ -50,6 +50,7 @@ jest.mock('react-native', () => {
   return {
     View: makeHost('rn-view'),
     Text: makeHost('rn-text'),
+    Image: makeHost('rn-image'),
     TextInput: makeHost('rn-text-input'),
     Pressable: makeHost('rn-pressable'),
     ScrollView: makeHost('rn-scroll-view'),
@@ -93,6 +94,7 @@ jest.mock('react-native-svg', () => {
   };
 });
 
+jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
 jest.mock('expo-constants', () => ({
   __esModule: true,
   default: { isDevice: true, deviceName: 'Pixel 8', expoConfig: { version: '1.0.0' } },

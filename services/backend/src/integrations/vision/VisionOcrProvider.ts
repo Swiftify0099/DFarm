@@ -14,11 +14,15 @@ import { defaultPdfPageRenderer, type PdfPageRenderer } from './PdfPageRenderer.
 
 export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL' | 'GOOGLE_GEMINI';
 
+export type VisionThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'off';
+
 export interface VisionOcrProviderConfig {
   provider: VisionProviderType;
   apiBaseUrl: string;
   apiKey: string;
   modelId: string;
+  fallbackModels?: string[];
+  thinkingLevel?: VisionThinkingLevel;
   timeoutMs: number;
   maxTokens?: number;
   maxFileBytes: number;
@@ -37,6 +41,10 @@ export interface VisionOcrProgressUpdate {
   failureLayer?: string | null;
   provider?: VisionProviderType;
   modelId?: string;
+  primaryModelId?: string;
+  fallbackModelUsed?: boolean;
+  protocolFallbackUsed?: boolean;
+  attemptedModels?: string[];
   detail?: string;
 }
 
@@ -92,6 +100,10 @@ export interface VisionOcrExtractionResult {
     provider?: VisionProviderType;
     providerHost?: string | null;
     modelId?: string;
+    primaryModelId?: string | null;
+    fallbackModelUsed?: boolean;
+    protocolFallbackUsed?: boolean;
+    attemptedModels?: string[];
     providerDurationMs: number;
     totalDurationMs: number;
     providerHttpStatus: number;
@@ -166,6 +178,8 @@ const MAX_VISION_OCR_MAX_RETRIES = 3;
 const DEFAULT_VISION_OCR_RETRY_BASE_DELAY_MS = 1000;
 const MAX_VISION_OCR_RETRY_DELAY_MS = 30_000;
 const MIN_RETRY_EXECUTION_MARGIN_MS = 500;
+const DEFAULT_GOOGLE_GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+const SUPPORTED_THINKING_LEVELS = new Set<VisionThinkingLevel>(['minimal', 'low', 'medium', 'high', 'off']);
 
 const STRICT_DECIMAL_RE = /^-?\d+(?:\.\d+)?$/;
 
@@ -676,6 +690,22 @@ export function isGoogleGeminiBaseUrl(apiBaseUrl: string): boolean {
   return host === 'generativelanguage.googleapis.com';
 }
 
+export function isExactGoogleGeminiNativeBaseUrl(apiBaseUrl: string): boolean {
+  const parsed = parseVisionBaseUrl(apiBaseUrl);
+  if (!parsed) return false;
+  const normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  return (
+    parsed.protocol === 'https:' &&
+    parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com' &&
+    parsed.port === '' &&
+    parsed.username === '' &&
+    parsed.password === '' &&
+    parsed.search === '' &&
+    parsed.hash === '' &&
+    normalizedPath === '/v1beta'
+  );
+}
+
 export function isGoogleGeminiOpenAiCompatBaseUrl(apiBaseUrl: string): boolean {
   const parsed = parseVisionBaseUrl(apiBaseUrl);
   if (!parsed) return false;
@@ -712,12 +742,18 @@ function sanitizeSafeDiagnosticField(value: unknown, maxLen = 160): string | und
   return sanitized.length > maxLen ? `${sanitized.slice(0, maxLen)}...` : sanitized;
 }
 
-export function extractSafeUpstreamErrorInfo(rawBody: string): {
+export function extractSafeUpstreamErrorInfo(
+  rawBody: string,
+  fallbackStatusText?: string
+): {
   upstreamErrorCode?: string;
   upstreamErrorType?: string;
   upstreamErrorMessage?: string;
 } {
-  if (!rawBody || !rawBody.trim()) return {};
+  const safeStatusText = sanitizeSafeDiagnosticField(fallbackStatusText, 120);
+  if (!rawBody || !rawBody.trim()) {
+    return safeStatusText ? { upstreamErrorMessage: safeStatusText } : {};
+  }
   let parsed: any = null;
   try {
     parsed = JSON.parse(rawBody);
@@ -730,15 +766,23 @@ export function extractSafeUpstreamErrorInfo(rawBody: string): {
     const rawCode = errObj?.status ?? errObj?.code ?? parsed?.code;
     const rawType = errObj?.type ?? parsed?.type;
     const rawMsg = errObj?.message ?? parsed?.message;
+    const sanitizedMsg = sanitizeSafeDiagnosticField(rawMsg, 240);
     return {
       upstreamErrorCode: sanitizeSafeDiagnosticField(rawCode, 80),
       upstreamErrorType: sanitizeSafeDiagnosticField(rawType, 80),
-      upstreamErrorMessage: sanitizeSafeDiagnosticField(rawMsg, 240),
+      upstreamErrorMessage: sanitizedMsg || safeStatusText,
     };
   }
 
+  const strippedText = rawBody
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   return {
-    upstreamErrorMessage: sanitizeSafeDiagnosticField(rawBody, 200),
+    upstreamErrorMessage: sanitizeSafeDiagnosticField(strippedText, 200) || safeStatusText,
   };
 }
 
@@ -956,6 +1000,153 @@ export function buildSafeUpstreamHttpErrorMessage(status: number): string {
   return `Vision OCR provider rejected the request (HTTP ${status}). Verify the configured model ID and document format.`;
 }
 
+function resolveFallbackModelsList(
+  rawOverride: string[] | undefined,
+  envValue: string | undefined,
+  primaryModelId: string,
+  apiBaseUrl: string
+): string[] {
+  const dedupeExcludingPrimary = (candidates: string[]): string[] => {
+    const seen = new Set<string>();
+    const primaryLower = primaryModelId.trim().toLowerCase();
+    if (primaryLower) seen.add(primaryLower);
+    const out: string[] = [];
+    for (const candidate of candidates) {
+      const trimmed = String(candidate || '').trim();
+      if (!trimmed) continue;
+      const lower = trimmed.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(trimmed);
+    }
+    return out;
+  };
+
+  if (rawOverride !== undefined) {
+    return dedupeExcludingPrimary(rawOverride);
+  }
+
+  if (envValue !== undefined) {
+    const trimmedEnv = envValue.trim();
+    if (!trimmedEnv || /^(?:none|off|false|disabled)$/i.test(trimmedEnv)) {
+      return [];
+    }
+    return dedupeExcludingPrimary(trimmedEnv.split(','));
+  }
+
+  // Only auto-fallback across same-host, free-tier-capable Google Gemini vision models.
+  // Third-party providers (BazaarLink, OpenRouter, OpenAI, self-hosted Qwen) never silently switch models.
+  if (isGoogleGeminiBaseUrl(apiBaseUrl)) {
+    return dedupeExcludingPrimary([...DEFAULT_GOOGLE_GEMINI_FALLBACK_MODELS]);
+  }
+  return [];
+}
+
+function resolveThinkingLevel(
+  overrideValue: VisionThinkingLevel | undefined,
+  envValue: string | undefined,
+  apiBaseUrl: string,
+  modelId: string
+): VisionThinkingLevel | undefined {
+  const raw =
+    overrideValue !== undefined
+      ? String(overrideValue).trim().toLowerCase()
+      : envValue !== undefined && envValue.trim() !== ''
+        ? envValue.trim().toLowerCase()
+        : '';
+  if (raw && SUPPORTED_THINKING_LEVELS.has(raw as VisionThinkingLevel)) {
+    return raw as VisionThinkingLevel;
+  }
+  if (
+    isGoogleGeminiBaseUrl(apiBaseUrl) &&
+    /^gemini-(?:helium|4-|3(?:\.\d+)?-)/i.test(String(modelId || '').trim())
+  ) {
+    return 'low';
+  }
+  return undefined;
+}
+
+function sanitizeSafeBaseUrlForError(rawUrl: string): string {
+  const parsed = parseVisionBaseUrl(rawUrl);
+  if (!parsed) {
+    return sanitizeSafeDiagnosticField(rawUrl, 160) || '[INVALID_URL]';
+  }
+  const hasQuery = Boolean(parsed.search);
+  const hasHash = Boolean(parsed.hash);
+  const portPart = parsed.port ? `:${parsed.port}` : '';
+  return sanitizeSafeDiagnosticField(
+    `${parsed.protocol}//${parsed.hostname}${portPart}${parsed.pathname}${hasQuery ? '?[REDACTED]' : ''}${hasHash ? '#[REDACTED]' : ''}`,
+    200
+  ) || '[INVALID_URL]';
+}
+
+function parseValidatedBoundedNumber(
+  envKey: string,
+  overrideValue: number | undefined,
+  envValue: string | undefined,
+  options: {
+    defaultValue: number;
+    minExclusive?: number;
+    minInclusive?: number;
+    clampMin?: number;
+    clampMax?: number;
+    integer?: boolean;
+  }
+): number {
+  const hasOverride = overrideValue !== undefined;
+  const rawEnv = envValue !== undefined ? String(envValue).trim() : '';
+  const hasEnv = !hasOverride && rawEnv !== '';
+
+  if (!hasOverride && !hasEnv) {
+    return options.defaultValue;
+  }
+
+  const parsed = hasOverride ? Number(overrideValue) : Number(rawEnv);
+  const failsPositive = options.minExclusive !== undefined && !(parsed > options.minExclusive);
+  const failsMinInclusive = options.minInclusive !== undefined && !(parsed >= options.minInclusive);
+  const failsInteger = Boolean(options.integer) && !Number.isInteger(parsed);
+
+  if (!Number.isFinite(parsed) || failsPositive || failsMinInclusive || failsInteger) {
+    const constraint =
+      options.minExclusive !== undefined
+        ? `> ${options.minExclusive}`
+        : `>= ${options.minInclusive ?? 0}`;
+    const kind = options.integer ? 'integer' : 'number';
+    throw new AppError(
+      `Invalid ${envKey} value. Expected a finite ${kind} ${constraint}.`,
+      503,
+      'VISION_OCR_CONFIGURATION_REQUIRED',
+      { invalidFields: [envKey] }
+    );
+  }
+
+  const intOrFloat = options.integer ? Math.floor(parsed) : parsed;
+  const lower = options.clampMin !== undefined ? Math.max(options.clampMin, intOrFloat) : intOrFloat;
+  return options.clampMax !== undefined ? Math.min(options.clampMax, lower) : lower;
+}
+
+function getMissingGoogleGeminiEnvVars(config: {
+  apiBaseUrl: string;
+  apiKey: string;
+  modelId: string;
+}): string[] {
+  const missing: string[] = [];
+  if (!config.apiBaseUrl || !config.apiBaseUrl.trim()) {
+    missing.push('VISION_OCR_BASE_URL');
+  }
+  if (!config.apiKey || !config.apiKey.trim()) {
+    missing.push('VISION_OCR_API_KEY');
+  }
+  const normalizedModel = String(config.modelId || '')
+    .trim()
+    .replace(/^models\//, '')
+    .trim();
+  if (!normalizedModel) {
+    missing.push('VISION_OCR_MODEL_ID');
+  }
+  return missing;
+}
+
 export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConfig>): VisionOcrProviderConfig {
   const explicitProvider =
     overrides?.provider !== undefined
@@ -964,22 +1155,29 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
         ? String(process.env.VISION_OCR_PROVIDER).trim()
         : '';
 
-  const normalizedProvider = (explicitProvider || 'OPENAI').toUpperCase();
-  if (!SUPPORTED_VISION_PROVIDERS.has(normalizedProvider as VisionProviderType)) {
+  if (!explicitProvider) {
     throw new AppError(
-      `Unsupported VISION_OCR_PROVIDER '${explicitProvider}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL, GOOGLE_GEMINI. For Google AI Studio native API, set VISION_OCR_PROVIDER=GOOGLE_GEMINI and VISION_OCR_BASE_URL=https://generativelanguage.googleapis.com/v1beta.`,
+      'VISION_OCR_CONFIGURATION_REQUIRED: VISION_OCR_PROVIDER is required and must be explicitly configured. Supported values: GOOGLE_GEMINI, OPENAI, OPENAI_COMPATIBLE, QWEN_VL. No default provider fallback is allowed.',
       503,
-      'VISION_OCR_INVALID_PROVIDER'
+      'VISION_OCR_CONFIGURATION_REQUIRED',
+      { missingFields: ['VISION_OCR_PROVIDER'] }
+    );
+  }
+
+  const normalizedProvider = explicitProvider.toUpperCase();
+  if (!SUPPORTED_VISION_PROVIDERS.has(normalizedProvider as VisionProviderType)) {
+    const safeProvider = sanitizeSafeDiagnosticField(explicitProvider, 64) || '[INVALID]';
+    throw new AppError(
+      `VISION_OCR_CONFIGURATION_REQUIRED: Unsupported VISION_OCR_PROVIDER '${safeProvider}'. Supported values: GOOGLE_GEMINI, OPENAI, OPENAI_COMPATIBLE, QWEN_VL. For Google AI Studio native API, set VISION_OCR_PROVIDER=GOOGLE_GEMINI and VISION_OCR_BASE_URL=https://generativelanguage.googleapis.com/v1beta.`,
+      503,
+      'VISION_OCR_CONFIGURATION_REQUIRED',
+      { invalidFields: ['VISION_OCR_PROVIDER'] }
     );
   }
   const provider = normalizedProvider as VisionProviderType;
 
   const defaultBaseUrl =
-    provider === 'OPENAI'
-      ? 'https://api.openai.com/v1'
-      : provider === 'GOOGLE_GEMINI'
-        ? 'https://generativelanguage.googleapis.com/v1beta'
-        : '';
+    provider === 'OPENAI' ? 'https://api.openai.com/v1' : '';
   const rawBaseUrl =
     overrides?.apiBaseUrl !== undefined
       ? overrides.apiBaseUrl
@@ -990,15 +1188,13 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
     .trim()
     .replace(/\/+$/, '');
 
+  // Never fall back to OPENAI_API_KEY or GEMINI_API_KEY when VISION_OCR_API_KEY is missing.
   const apiKey = String(
     overrides?.apiKey !== undefined
       ? overrides.apiKey
-      : process.env.VISION_OCR_API_KEY ||
-          (provider === 'OPENAI'
-            ? process.env.OPENAI_API_KEY || ''
-            : provider === 'GOOGLE_GEMINI'
-              ? process.env.GEMINI_API_KEY || ''
-              : '')
+      : process.env.VISION_OCR_API_KEY !== undefined
+        ? process.env.VISION_OCR_API_KEY
+        : ''
   ).trim();
 
   const defaultModel =
@@ -1015,57 +1211,115 @@ export function resolveVisionOcrConfig(overrides?: Partial<VisionOcrProviderConf
         : defaultModel;
   const modelId = String(rawModelId || '').trim();
 
-  const timeoutMs = Number(overrides?.timeoutMs || process.env.VISION_OCR_TIMEOUT_MS || 120000);
-  const rawMaxTokens = Number(
-    overrides?.maxTokens ?? process.env.VISION_OCR_MAX_TOKENS ?? DEFAULT_VISION_OCR_MAX_TOKENS
+  if (provider === 'GOOGLE_GEMINI') {
+    const missingFields = getMissingGoogleGeminiEnvVars({ apiBaseUrl, apiKey, modelId });
+    if (missingFields.length > 0) {
+      throw new AppError(
+        `VISION_OCR_CONFIGURATION_REQUIRED: GOOGLE_GEMINI requires explicit ${missingFields.join(', ')}. All of VISION_OCR_BASE_URL (https://generativelanguage.googleapis.com/v1beta), VISION_OCR_API_KEY, and VISION_OCR_MODEL_ID must be configured; no fallback to GEMINI_API_KEY, OPENAI_API_KEY, or another provider is permitted.`,
+        503,
+        'VISION_OCR_CONFIGURATION_REQUIRED',
+        { provider: 'GOOGLE_GEMINI', missingFields }
+      );
+    }
+  }
+
+  const timeoutMs = parseValidatedBoundedNumber(
+    'VISION_OCR_TIMEOUT_MS',
+    overrides?.timeoutMs,
+    process.env.VISION_OCR_TIMEOUT_MS,
+    { defaultValue: 120000, minExclusive: 0 }
   );
-  const maxTokens =
-    Number.isFinite(rawMaxTokens) && rawMaxTokens > 0
-      ? Math.min(MAX_VISION_OCR_MAX_TOKENS, Math.max(MIN_VISION_OCR_MAX_TOKENS, Math.floor(rawMaxTokens)))
-      : DEFAULT_VISION_OCR_MAX_TOKENS;
-  const maxFileBytes = Number(overrides?.maxFileBytes || process.env.VISION_OCR_MAX_FILE_BYTES || 10 * 1024 * 1024);
-  const rawMaxRetries =
-    overrides?.maxRetries !== undefined
-      ? overrides.maxRetries
-      : process.env.VISION_OCR_MAX_RETRIES !== undefined && process.env.VISION_OCR_MAX_RETRIES.trim() !== ''
-        ? Number(process.env.VISION_OCR_MAX_RETRIES)
-        : DEFAULT_VISION_OCR_MAX_RETRIES;
-  const maxRetries =
-    Number.isFinite(rawMaxRetries) && rawMaxRetries >= 0
-      ? Math.min(MAX_VISION_OCR_MAX_RETRIES, Math.floor(rawMaxRetries))
-      : DEFAULT_VISION_OCR_MAX_RETRIES;
+  const maxTokens = parseValidatedBoundedNumber(
+    'VISION_OCR_MAX_TOKENS',
+    overrides?.maxTokens,
+    process.env.VISION_OCR_MAX_TOKENS,
+    {
+      defaultValue: DEFAULT_VISION_OCR_MAX_TOKENS,
+      minExclusive: 0,
+      clampMin: MIN_VISION_OCR_MAX_TOKENS,
+      clampMax: MAX_VISION_OCR_MAX_TOKENS,
+      integer: true,
+    }
+  );
+  const maxFileBytes = parseValidatedBoundedNumber(
+    'VISION_OCR_MAX_FILE_BYTES',
+    overrides?.maxFileBytes,
+    process.env.VISION_OCR_MAX_FILE_BYTES,
+    { defaultValue: 10 * 1024 * 1024, minExclusive: 0, integer: true }
+  );
+  const maxRetries = parseValidatedBoundedNumber(
+    'VISION_OCR_MAX_RETRIES',
+    overrides?.maxRetries,
+    process.env.VISION_OCR_MAX_RETRIES,
+    {
+      defaultValue: DEFAULT_VISION_OCR_MAX_RETRIES,
+      minInclusive: 0,
+      clampMin: 0,
+      clampMax: MAX_VISION_OCR_MAX_RETRIES,
+      integer: true,
+    }
+  );
 
   const rawRetryBaseDelayMs =
     overrides?.retryBaseDelayMs !== undefined && Number.isFinite(overrides.retryBaseDelayMs) && overrides.retryBaseDelayMs >= 0
       ? overrides.retryBaseDelayMs
       : DEFAULT_VISION_OCR_RETRY_BASE_DELAY_MS;
 
+  const fallbackModels = resolveFallbackModelsList(
+    overrides?.fallbackModels,
+    process.env.VISION_OCR_FALLBACK_MODELS,
+    modelId,
+    apiBaseUrl
+  );
+  const thinkingLevel = resolveThinkingLevel(
+    overrides?.thinkingLevel,
+    process.env.VISION_OCR_THINKING_LEVEL,
+    apiBaseUrl,
+    modelId
+  );
+
   return {
     provider,
     apiBaseUrl,
     apiKey,
     modelId,
-    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 120000,
+    fallbackModels,
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+    timeoutMs,
     maxTokens,
-    maxFileBytes: Number.isFinite(maxFileBytes) && maxFileBytes > 0 ? maxFileBytes : 10 * 1024 * 1024,
+    maxFileBytes,
     maxRetries,
     retryBaseDelayMs: rawRetryBaseDelayMs,
   };
 }
 
 export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
-  if (!SUPPORTED_VISION_PROVIDERS.has(config.provider)) {
+  if (!config.provider || !SUPPORTED_VISION_PROVIDERS.has(config.provider)) {
+    const safeProvider = sanitizeSafeDiagnosticField(String(config.provider || ''), 64) || '[MISSING]';
     throw new AppError(
-      `Unsupported VISION_OCR_PROVIDER '${String(config.provider)}'. Supported values: OPENAI, OPENAI_COMPATIBLE, QWEN_VL, GOOGLE_GEMINI.`,
+      `VISION_OCR_CONFIGURATION_REQUIRED: Unsupported or missing VISION_OCR_PROVIDER '${safeProvider}'. Supported values: GOOGLE_GEMINI, OPENAI, OPENAI_COMPATIBLE, QWEN_VL.`,
       503,
-      'VISION_OCR_INVALID_PROVIDER'
+      'VISION_OCR_CONFIGURATION_REQUIRED',
+      { missingFields: !config.provider ? ['VISION_OCR_PROVIDER'] : undefined }
     );
+  }
+
+  if (config.provider === 'GOOGLE_GEMINI') {
+    const missingFields = getMissingGoogleGeminiEnvVars(config);
+    if (missingFields.length > 0) {
+      throw new AppError(
+        `VISION_OCR_CONFIGURATION_REQUIRED: GOOGLE_GEMINI requires explicit ${missingFields.join(', ')}. All of VISION_OCR_BASE_URL (https://generativelanguage.googleapis.com/v1beta), VISION_OCR_API_KEY, and VISION_OCR_MODEL_ID must be configured; no fallback to GEMINI_API_KEY, OPENAI_API_KEY, or another provider is permitted.`,
+        503,
+        'VISION_OCR_CONFIGURATION_REQUIRED',
+        { provider: 'GOOGLE_GEMINI', missingFields }
+      );
+    }
   }
 
   if (!config.apiBaseUrl) {
     throw new AppError(
       config.provider === 'OPENAI_COMPATIBLE'
-        ? 'VISION_OCR_BASE_URL is not configured for OPENAI_COMPATIBLE Vision OCR provider (e.g. https://api.bazaarlink.ai/v1 for BazaarLink or https://generativelanguage.googleapis.com/v1beta/openai for Google Gemini).'
+        ? 'VISION_OCR_BASE_URL is not configured for OPENAI_COMPATIBLE Vision OCR provider (e.g. https://generativelanguage.googleapis.com/v1beta/openai for Google Gemini OpenAI-compatible mode or your explicit OpenAI-compatible provider URL).'
         : 'VISION_OCR_BASE_URL is not configured for the Vision OCR provider.',
       503,
       'VISION_OCR_NOT_CONFIGURED'
@@ -1075,7 +1329,7 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
   const parsedUrl = parseVisionBaseUrl(config.apiBaseUrl);
   if (!parsedUrl) {
     throw new AppError(
-      `Invalid VISION_OCR_BASE_URL '${config.apiBaseUrl}'. Expected an http(s) URL.`,
+      `Invalid VISION_OCR_BASE_URL '${sanitizeSafeBaseUrlForError(config.apiBaseUrl)}'. Expected an http(s) URL.`,
       503,
       'VISION_OCR_INVALID_BASE_URL'
     );
@@ -1085,20 +1339,22 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
   const openRouterUrl = isOpenRouterBaseUrl(config.apiBaseUrl);
   const bazaarLinkUrl = isBazaarLinkBaseUrl(config.apiBaseUrl);
   const googleGeminiUrl = isGoogleGeminiBaseUrl(config.apiBaseUrl);
+  const googleGeminiNativeUrl = isExactGoogleGeminiNativeBaseUrl(config.apiBaseUrl);
   const googleGeminiOpenAiCompatUrl = isGoogleGeminiOpenAiCompatBaseUrl(config.apiBaseUrl);
+  const safeBaseUrl = sanitizeSafeBaseUrlForError(config.apiBaseUrl);
 
   if (config.provider === 'OPENAI' && !openAiUrl) {
     throw new AppError(
-      `Provider mismatch: VISION_OCR_PROVIDER=OPENAI cannot target '${config.apiBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for BazaarLink, OpenRouter, or other OpenAI-compatible endpoints, or VISION_OCR_PROVIDER=GOOGLE_GEMINI for native Gemini API.`,
+      `Provider mismatch: VISION_OCR_PROVIDER=OPENAI cannot target '${safeBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for OpenAI-compatible endpoints, or VISION_OCR_PROVIDER=GOOGLE_GEMINI for native Gemini API.`,
       503,
       'VISION_OCR_PROVIDER_MISMATCH'
     );
   }
 
   if (config.provider === 'GOOGLE_GEMINI') {
-    if (!googleGeminiUrl || googleGeminiOpenAiCompatUrl) {
+    if (!googleGeminiNativeUrl) {
       throw new AppError(
-        `Provider mismatch: VISION_OCR_PROVIDER=GOOGLE_GEMINI requires the native Gemini base URL (https://generativelanguage.googleapis.com/v1beta), not '${config.apiBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for /v1beta/openai.`,
+        `Provider mismatch: VISION_OCR_PROVIDER=GOOGLE_GEMINI requires the native Gemini base URL (https://generativelanguage.googleapis.com/v1beta), not '${safeBaseUrl}'. Use VISION_OCR_PROVIDER=OPENAI_COMPATIBLE for /v1beta/openai.`,
         503,
         'VISION_OCR_PROVIDER_MISMATCH'
       );
@@ -1115,7 +1371,7 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
 
   if (config.provider === 'OPENAI_COMPATIBLE' && openAiUrl) {
     throw new AppError(
-      'Provider mismatch: VISION_OCR_PROVIDER=OPENAI_COMPATIBLE cannot target api.openai.com. Use VISION_OCR_PROVIDER=OPENAI for direct OpenAI access, or set VISION_OCR_BASE_URL=https://api.bazaarlink.ai/v1 for BazaarLink.',
+      'Provider mismatch: VISION_OCR_PROVIDER=OPENAI_COMPATIBLE cannot target api.openai.com. Use VISION_OCR_PROVIDER=OPENAI for direct OpenAI access.',
       503,
       'VISION_OCR_PROVIDER_MISMATCH'
     );
@@ -1123,7 +1379,7 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
 
   if (config.provider === 'QWEN_VL' && (openAiUrl || openRouterUrl || bazaarLinkUrl || googleGeminiUrl)) {
     throw new AppError(
-      `Provider mismatch: VISION_OCR_PROVIDER=QWEN_VL is for self-hosted Qwen VL endpoints and cannot target '${config.apiBaseUrl}'.`,
+      `Provider mismatch: VISION_OCR_PROVIDER=QWEN_VL is for self-hosted Qwen VL endpoints and cannot target '${safeBaseUrl}'.`,
       503,
       'VISION_OCR_PROVIDER_MISMATCH'
     );
@@ -1181,9 +1437,9 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
   if (!config.modelId) {
     throw new AppError(
       config.provider === 'GOOGLE_GEMINI'
-        ? 'VISION_OCR_MODEL_ID is not configured for GOOGLE_GEMINI provider (e.g. gemini-helium).'
+        ? 'VISION_OCR_MODEL_ID is not configured for GOOGLE_GEMINI provider.'
         : config.provider === 'OPENAI_COMPATIBLE'
-          ? 'VISION_OCR_MODEL_ID is not configured for OPENAI_COMPATIBLE provider (e.g. qwen/qwen3.7-flash on BazaarLink).'
+          ? 'VISION_OCR_MODEL_ID is not configured for OPENAI_COMPATIBLE provider.'
           : 'VISION_OCR_MODEL_ID is not configured for the Vision OCR provider.',
       503,
       'VISION_OCR_NOT_CONFIGURED'
@@ -1192,28 +1448,60 @@ export function validateVisionOcrConfig(config: VisionOcrProviderConfig): void {
 
   if (bazaarLinkUrl) {
     const normalizedModel = config.modelId.trim().toLowerCase();
+    const safeModelId = sanitizeSafeDiagnosticField(config.modelId, 120) || '[INVALID]';
     if (normalizedModel === 'auto' || normalizedModel === 'auto:free') {
       throw new AppError(
-        `VISION_OCR_MODEL_ID '${config.modelId}' is blocked on BazaarLink to prevent automatic paid routing or non-vision auto selection. Configure an explicit free vision model such as 'qwen/qwen3.7-flash'.`,
+        `VISION_OCR_MODEL_ID '${safeModelId}' is blocked on BazaarLink to prevent automatic paid routing or non-vision auto selection. Configure an explicit free vision model such as 'qwen/qwen3.7-flash'.`,
         503,
         'VISION_OCR_PAID_FALLBACK_BLOCKED'
       );
     }
     if (!config.modelId.includes('/')) {
       throw new AppError(
-        `Invalid VISION_OCR_MODEL_ID '${config.modelId}' for BazaarLink. Use a provider-qualified free vision model ID (e.g. qwen/qwen3.7-flash).`,
+        `Invalid VISION_OCR_MODEL_ID '${safeModelId}' for BazaarLink. Use a provider-qualified free vision model ID (e.g. qwen/qwen3.7-flash).`,
         503,
         'VISION_OCR_PROVIDER_MISMATCH'
       );
     }
+    for (const fbModel of config.fallbackModels || []) {
+      const normFb = fbModel.trim().toLowerCase();
+      const safeFbModel = sanitizeSafeDiagnosticField(fbModel, 120) || '[INVALID]';
+      if (normFb === 'auto' || normFb === 'auto:free') {
+        throw new AppError(
+          `VISION_OCR_FALLBACK_MODELS entry '${safeFbModel}' is blocked on BazaarLink to prevent automatic paid routing.`,
+          503,
+          'VISION_OCR_PAID_FALLBACK_BLOCKED'
+        );
+      }
+      if (!fbModel.includes('/')) {
+        throw new AppError(
+          `Invalid VISION_OCR_FALLBACK_MODELS entry '${safeFbModel}' for BazaarLink. Use provider-qualified free vision model IDs.`,
+          503,
+          'VISION_OCR_PROVIDER_MISMATCH'
+        );
+      }
+    }
   }
 
   if (openRouterUrl && !config.modelId.includes('/')) {
+    const safeModelId = sanitizeSafeDiagnosticField(config.modelId, 120) || '[INVALID]';
     throw new AppError(
-      `Invalid VISION_OCR_MODEL_ID '${config.modelId}' for OpenRouter. OpenRouter requires a provider-qualified vision model ID supporting structured outputs (e.g. openai/gpt-4.1-mini).`,
+      `Invalid VISION_OCR_MODEL_ID '${safeModelId}' for OpenRouter. OpenRouter requires a provider-qualified vision model ID supporting structured outputs (e.g. openai/gpt-4.1-mini).`,
       503,
       'VISION_OCR_PROVIDER_MISMATCH'
     );
+  }
+  if (openRouterUrl) {
+    for (const fbModel of config.fallbackModels || []) {
+      if (!fbModel.includes('/')) {
+        const safeFbModel = sanitizeSafeDiagnosticField(fbModel, 120) || '[INVALID]';
+        throw new AppError(
+          `Invalid VISION_OCR_FALLBACK_MODELS entry '${safeFbModel}' for OpenRouter. OpenRouter requires provider-qualified vision model IDs.`,
+          503,
+          'VISION_OCR_PROVIDER_MISMATCH'
+        );
+      }
+    }
   }
 }
 
@@ -1462,7 +1750,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
   public readonly name: VisionProviderType;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(provider: VisionProviderType = 'OPENAI', fetchImpl: typeof fetch = fetch) {
+  constructor(provider: VisionProviderType, fetchImpl: typeof fetch = fetch) {
     this.name = provider;
     this.fetchImpl = fetchImpl;
   }
@@ -1725,6 +2013,20 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
       requestBody['provider'] = { require_parameters: true };
     }
     if (
+      isGoogleGeminiOpenAiCompatBaseUrl(config.apiBaseUrl) &&
+      !omitReasoningOverrides &&
+      config.thinkingLevel &&
+      config.thinkingLevel !== 'off'
+    ) {
+      // Lower default high thinking on Gemini 3/4/Helium models via the documented OpenAI-compat reasoning_effort field
+      // to cut latency, token waste, and upstream HTTP 503 capacity pressure during structured table extraction.
+      const effectiveEffort =
+        config.thinkingLevel === 'minimal' && /^gemini-(?:helium|4-|3\.8)/i.test(config.modelId)
+          ? 'low'
+          : config.thinkingLevel;
+      requestBody['reasoning_effort'] = effectiveEffort;
+    }
+    if (
       useBazaarLink &&
       !omitReasoningOverrides &&
       !/deepseek[-/]r1|:thinking$/i.test(config.modelId)
@@ -1802,7 +2104,7 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
         const isServerErr = resp.status >= 500;
         const isTransientRetryable = isServerErr || isTimeoutStatus;
         const mappedStatus = isAuthStatus || isServerErr ? 502 : isTimeoutStatus ? 504 : 400;
-        const upstreamInfo = extractSafeUpstreamErrorInfo(rawErrBody);
+        const upstreamInfo = extractSafeUpstreamErrorInfo(rawErrBody, resp.statusText);
         const retryAfter = sanitizeSafeDiagnosticField(retryAfterHeader, 64);
         const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
         const retryAfterSeconds = retryAfterMs !== undefined ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : undefined;
@@ -1854,7 +2156,14 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
 
       const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
       if (contentType.includes('text/event-stream') && resp.body) {
-        const sseRes = await this.readSseCompletionStream(resp.body, config.modelId, controller.signal);
+        const sseRes = await this.readSseCompletionStream(resp.body, config.modelId, controller.signal, {
+          provider: config.provider,
+          providerHost: getSafeProviderHost(config.apiBaseUrl),
+          responseFormatUsed: responseFormatMode,
+          outputLayoutUsed: outputLayout,
+          maxTokensUsed: resolvedMaxTokens,
+          providerStartedAt,
+        });
         return {
           ...sseRes,
           provider: config.provider,
@@ -2027,7 +2336,15 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
   private async readSseCompletionStream(
     body: ReadableStream<Uint8Array>,
     fallbackModelId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    meta?: {
+      provider: VisionProviderType;
+      providerHost: string | null;
+      responseFormatUsed: 'json_schema' | 'json_object';
+      outputLayoutUsed: 'rows' | 'compact_matrix';
+      maxTokensUsed: number;
+      providerStartedAt: number;
+    }
   ): Promise<VisionProviderTransportResponse> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
@@ -2082,12 +2399,45 @@ export class OpenAICompatibleVisionClient implements VisionProviderClient {
         ) {
           throw buildUpstream429QuotaExceededError(JSON.stringify(parsed));
         }
+        const rawErrStr = JSON.stringify(parsed);
+        const upstreamInfo = extractSafeUpstreamErrorInfo(rawErrStr);
         const statusForMsg =
           Number.isFinite(upstreamCode) && upstreamCode >= 400 && upstreamCode <= 599 ? upstreamCode : 502;
+        const isAuthStatus = statusForMsg === 401 || statusForMsg === 403;
+        const isTimeoutStatus = statusForMsg === 408;
+        const isServerErr = statusForMsg >= 500;
+        const isTransientRetryable = isServerErr || isTimeoutStatus;
         throw new AppError(
           buildSafeUpstreamHttpErrorMessage(statusForMsg),
-          502,
-          'VISION_OCR_PROVIDER_ERROR'
+          isTimeoutStatus ? 504 : isAuthStatus || isServerErr ? 502 : 400,
+          'VISION_OCR_PROVIDER_ERROR',
+          {
+            provider: meta?.provider ?? this.name,
+            providerHost: meta?.providerHost ?? null,
+            modelId: sanitizeSafeDiagnosticField(resolvedModelId, 120),
+            upstreamStatus: statusForMsg,
+            providerHttpStatus: statusForMsg,
+            providerDurationMs: meta ? Date.now() - meta.providerStartedAt : undefined,
+            streamed: true,
+            fromSseStream: true,
+            responseFormatUsed: meta?.responseFormatUsed,
+            outputLayoutUsed: meta?.outputLayoutUsed,
+            maxTokensUsed: meta?.maxTokensUsed,
+            authError: isAuthStatus,
+            ...(upstreamInfo.upstreamErrorCode ? { upstreamErrorCode: upstreamInfo.upstreamErrorCode } : {}),
+            ...(upstreamInfo.upstreamErrorType ? { upstreamErrorType: upstreamInfo.upstreamErrorType } : {}),
+            ...(!isAuthStatus && upstreamInfo.upstreamErrorMessage
+              ? { upstreamErrorMessage: upstreamInfo.upstreamErrorMessage }
+              : {}),
+            failureLayer: isAuthStatus
+              ? 'PROVIDER_AUTH'
+              : isTimeoutStatus
+                ? 'PROVIDER_TIMEOUT'
+                : isServerErr
+                  ? 'PROVIDER_UPSTREAM_5XX'
+                  : 'PROVIDER_BAD_REQUEST',
+            retryable: isTransientRetryable,
+          }
         );
       }
       if (typeof parsed?.model === 'string' && parsed.model.trim()) {
@@ -2448,7 +2798,7 @@ export class GoogleGeminiVisionClient implements VisionProviderClient {
         const isServerErr = resp.status >= 500;
         const isTransientRetryable = isServerErr || isTimeoutStatus;
         const mappedStatus = isAuthStatus || isServerErr ? 502 : isTimeoutStatus ? 504 : 400;
-        const upstreamInfo = extractSafeUpstreamErrorInfo(rawErrBody);
+        const upstreamInfo = extractSafeUpstreamErrorInfo(rawErrBody, resp.statusText);
         const retryAfter = sanitizeSafeDiagnosticField(retryAfterHeader, 64);
         const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
         const retryAfterSeconds = retryAfterMs !== undefined ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : undefined;
@@ -2948,7 +3298,26 @@ export class VisionOcrService {
         ? new GoogleGeminiVisionClient(this.customFetch || fetch)
         : new OpenAICompatibleVisionClient(config.provider, this.customFetch || fetch));
 
-    const providerHost = getSafeProviderHost(config.apiBaseUrl);
+    const primaryModelId = config.modelId;
+    const fallbackModels = (config.fallbackModels || []).filter(
+      (m) => m && m.trim() && m.trim().toLowerCase() !== primaryModelId.trim().toLowerCase()
+    );
+    let currentConfig: VisionOcrProviderConfig = { ...config };
+    let currentClient: VisionProviderClient = client;
+    let fallbackModelIdx = 0;
+    let fallbackModelUsed = false;
+    let protocolFallbackUsed = false;
+    let activeAttemptIsFallbackModel = false;
+    const attemptedModels: string[] = [primaryModelId];
+
+    const recordAttemptedModel = (modelName: string) => {
+      const safe = sanitizeSafeDiagnosticField(modelName, 120) || modelName;
+      if (!attemptedModels.some((m) => m.toLowerCase() === safe.toLowerCase())) {
+        attemptedModels.push(safe);
+      }
+    };
+
+    const getActiveProviderHost = () => getSafeProviderHost(currentConfig.apiBaseUrl);
     const maxRetries = Math.min(
       MAX_VISION_OCR_MAX_RETRIES,
       Math.max(0, Math.floor(config.maxRetries ?? DEFAULT_VISION_OCR_MAX_RETRIES))
@@ -2971,6 +3340,19 @@ export class VisionOcrService {
       return false;
     };
 
+    const isFallbackModelAdvanceError = (err: unknown): boolean => {
+      if (!activeAttemptIsFallbackModel) return false;
+      if (!isGoogleGeminiBaseUrl(currentConfig.apiBaseUrl)) return false;
+      if (fallbackModelIdx >= fallbackModels.length) return false;
+      if (!(err instanceof AppError)) return false;
+      const details = (err.details as Record<string, unknown> | undefined) || {};
+      const status = Number(details.providerHttpStatus ?? details.upstreamStatus ?? 0);
+      return (
+        (err.code === 'VISION_OCR_PROVIDER_ERROR' && status === 404) ||
+        err.code === 'VISION_OCR_QUOTA_EXCEEDED'
+      );
+    };
+
     const isRecoverableJsonRetryError = (err: unknown): boolean => {
       if (!(err instanceof AppError)) return false;
       const details = (err.details as Record<string, unknown> | undefined) || {};
@@ -2979,7 +3361,7 @@ export class VisionOcrService {
         err.code === 'VISION_OCR_TRUNCATED_RESPONSE' ||
         err.code === 'VISION_OCR_EMPTY_RESPONSE' ||
         (err.code === 'VISION_OCR_PROVIDER_ERROR' &&
-          config.provider !== 'GOOGLE_GEMINI' &&
+          currentConfig.provider !== 'GOOGLE_GEMINI' &&
           details.upstreamStatus === 400)
       );
     };
@@ -3028,17 +3410,21 @@ export class VisionOcrService {
         attempt: options.attemptNumber,
         maxAttempts,
         retryCount: options.retryCount,
-        provider: config.provider,
-        modelId: config.modelId,
+        provider: currentConfig.provider,
+        modelId: currentConfig.modelId,
+        primaryModelId,
+        fallbackModelUsed,
+        protocolFallbackUsed,
+        attemptedModels: [...attemptedModels],
       });
       const attemptConfig =
         options.timeoutMsOverride !== undefined
-          ? { ...config, timeoutMs: options.timeoutMsOverride }
-          : config;
+          ? { ...currentConfig, timeoutMs: options.timeoutMsOverride }
+          : currentConfig;
       const attemptStart = Date.now();
       let providerResp: VisionProviderTransportResponse;
       try {
-        providerResp = await client.extractStructuredTable({
+        providerResp = await currentClient.extractStructuredTable({
           documentDataUrl,
           imageDataUrls,
           isPdf,
@@ -3059,9 +3445,9 @@ export class VisionOcrService {
       }
       totalProviderDurationMs += Number(providerResp.providerDurationMs ?? (Date.now() - attemptStart));
 
-      const resolvedModel = providerResp.modelId || config.modelId;
+      const resolvedModel = providerResp.modelId || currentConfig.modelId;
       const parsedResult = parseVisionOcrJsonContent(providerResp.rawContent, {
-        provider: providerResp.provider || config.provider,
+        provider: providerResp.provider || currentConfig.provider,
         modelId: resolvedModel,
         finishReason: providerResp.finishReason ?? null,
         retryUsed: options.retryCount > 0,
@@ -3091,9 +3477,13 @@ export class VisionOcrService {
       const prevDetails = (err.details as Record<string, any> | undefined) || {};
       return new AppError(err.message, err.statusCode, err.code, {
         ...prevDetails,
-        provider: prevDetails['provider'] ?? config.provider,
-        providerHost: prevDetails['providerHost'] ?? providerHost,
-        modelId: prevDetails['modelId'] ?? sanitizeSafeDiagnosticField(config.modelId, 120),
+        provider: prevDetails['provider'] ?? currentConfig.provider,
+        providerHost: prevDetails['providerHost'] ?? getActiveProviderHost(),
+        modelId: prevDetails['modelId'] ?? sanitizeSafeDiagnosticField(currentConfig.modelId, 120),
+        primaryModelId: sanitizeSafeDiagnosticField(primaryModelId, 120),
+        fallbackModelUsed,
+        protocolFallbackUsed,
+        attemptedModels: [...attemptedModels],
         providerDurationMs: totalProviderDurationMs,
         totalDurationMs: Date.now() - startedAt,
         retryCount: extra.retryCount,
@@ -3141,7 +3531,10 @@ export class VisionOcrService {
           maxTokensOverride: currentMaxTokens,
           timeoutMsOverride: attemptTimeoutMs,
           omitReasoningOverrides: currentOmitReasoningOverrides,
-          isFallbackMode: (jsonFallbackUsed || snfHeaderRecoveryUsed) && attemptNumber > 1 && transientRetryCount === 0,
+          isFallbackMode:
+            (jsonFallbackUsed || snfHeaderRecoveryUsed || activeAttemptIsFallbackModel || protocolFallbackUsed) &&
+            attemptNumber > 1 &&
+            transientRetryCount === 0,
         });
 
         // Inspect 2D matrix coordinate integrity before committing: recover once via compact_matrix
@@ -3166,7 +3559,7 @@ export class VisionOcrService {
           retryCount += 1;
           attemptNumber += 1;
           currentOutputLayout = 'compact_matrix';
-          currentResponseFormat = config.provider === 'GOOGLE_GEMINI' ? 'json_object' : 'json_schema';
+          currentResponseFormat = currentConfig.provider === 'GOOGLE_GEMINI' ? 'json_object' : 'json_schema';
           currentStreamMode = false;
           currentPrompt = [
             buildPromptForLayout('compact_matrix'),
@@ -3188,14 +3581,36 @@ export class VisionOcrService {
         }
 
         const isTransient = isTransientProviderRetryError(attemptErr);
-        const isRecoverableJson = !isTransient && !jsonFallbackUsed && isRecoverableJsonRetryError(attemptErr);
+        const shouldAdvanceFallback = !isTransient && isFallbackModelAdvanceError(attemptErr);
+        const isRecoverableJson =
+          !isTransient && !shouldAdvanceFallback && !jsonFallbackUsed && isRecoverableJsonRetryError(attemptErr);
 
-        if (isTransient && retryCount < maxRetries) {
+        if ((isTransient || shouldAdvanceFallback) && retryCount < maxRetries) {
           const errApp = attemptErr as AppError;
           const errDetails = (errApp.details as Record<string, any> | undefined) || {};
           const nextTransientRetry = transientRetryCount + 1;
-          const delayMs = computeTransientRetryDelayMs(errApp, nextTransientRetry);
+          const rawDelayMs = computeTransientRetryDelayMs(errApp, nextTransientRetry);
           const remainingAfterErr = config.timeoutMs - (Date.now() - startedAt);
+          const fromSseStream = Boolean(errDetails.fromSseStream);
+
+          // On same-host Google Gemini OpenAI-compat non-SSE 5xx/408 errors, switch to the native
+          // generateContent endpoint (same host & API key) instead of repeating the compat shim.
+          const shouldSwitchToNativeGemini =
+            !this.customClient &&
+            !protocolFallbackUsed &&
+            !fromSseStream &&
+            isGoogleGeminiOpenAiCompatBaseUrl(currentConfig.apiBaseUrl);
+
+          // On persistent upstream unavailability (after primary already failed twice, or when
+          // advancing past a failing fallback model), rotate to the next same-host fallback model.
+          const shouldSwitchFallbackModel =
+            !this.customClient &&
+            fallbackModelIdx < fallbackModels.length &&
+            (shouldAdvanceFallback || (maxRetries >= 2 && (activeAttemptIsFallbackModel || attemptNumber >= 2)));
+
+          const nextModelId = shouldSwitchFallbackModel ? fallbackModels[fallbackModelIdx]! : currentConfig.modelId;
+          const delayMs =
+            shouldSwitchFallbackModel || shouldSwitchToNativeGemini ? Math.min(rawDelayMs, 2000) : rawDelayMs;
           const hasBudgetForRetry =
             config.timeoutMs < 5000
               ? delayMs < remainingAfterErr
@@ -3205,6 +3620,41 @@ export class VisionOcrService {
             if (!recoveredFromCode) {
               recoveredFromCode = errApp.code;
             }
+            if (shouldSwitchToNativeGemini && isPdf && (!imageDataUrls || imageDataUrls.length === 0)) {
+              const renderedPages = await this.pdfRenderer.renderPdfBufferToImages(buffer);
+              if (renderedPages.length > 0) {
+                imageDataUrls = renderedPages.map((p) => p.dataUrl);
+                pageCountNote = [
+                  `This PDF ("${safeFileName}") was converted server-side into ${renderedPages.length} ordered page image(s): Page 1 through Page ${renderedPages.length}, attached in exact sequential order.`,
+                  `Page-order rules: Extract rows sequentially from Page 1 to Page ${renderedPages.length}. Never merge, interleave, or mix table rows or column headers across different pages. Do not skip any page.`,
+                ].join('\n');
+                currentPrompt = buildPromptForLayout(currentOutputLayout);
+              }
+            }
+
+            if (shouldSwitchToNativeGemini) {
+              protocolFallbackUsed = true;
+              currentConfig = {
+                ...currentConfig,
+                provider: 'GOOGLE_GEMINI',
+                apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+              };
+              currentClient = new GoogleGeminiVisionClient(this.customFetch || fetch);
+              currentResponseFormat = 'json_object';
+              currentStreamMode = false;
+            }
+
+            if (shouldSwitchFallbackModel) {
+              fallbackModelIdx += 1;
+              fallbackModelUsed = true;
+              activeAttemptIsFallbackModel = true;
+              currentConfig = {
+                ...currentConfig,
+                modelId: nextModelId,
+              };
+              recordAttemptedModel(nextModelId);
+            }
+
             const nextRetryCount = retryCount + 1;
             const nextAttemptNumber = attemptNumber + 1;
             const lastHttpStatus =
@@ -3214,9 +3664,10 @@ export class VisionOcrService {
                   ? Number(errDetails.upstreamStatus)
                   : null;
             const failureLayer = errDetails.failureLayer ? String(errDetails.failureLayer) : 'PROVIDER_UPSTREAM_5XX';
+            const isFallbackTransition = shouldSwitchFallbackModel || shouldSwitchToNativeGemini;
 
             input.onProgress?.({
-              stage: 'RETRYING',
+              stage: isFallbackTransition ? 'RETRYING_FALLBACK' : 'RETRYING',
               progressPercent: Math.min(72, 30 + nextRetryCount * 18),
               attempt: nextAttemptNumber,
               maxAttempts,
@@ -3224,9 +3675,17 @@ export class VisionOcrService {
               lastHttpStatus,
               nextRetryDelayMs: delayMs,
               failureLayer,
-              provider: config.provider,
-              modelId: config.modelId,
-              detail: `Retrying provider request (${nextAttemptNumber}/${maxAttempts}) after ${lastHttpStatus ? `HTTP ${lastHttpStatus}` : failureLayer}`,
+              provider: currentConfig.provider,
+              modelId: currentConfig.modelId,
+              primaryModelId,
+              fallbackModelUsed,
+              protocolFallbackUsed,
+              attemptedModels: [...attemptedModels],
+              detail: shouldSwitchFallbackModel
+                ? `Switching to fallback model ${currentConfig.modelId} (${nextAttemptNumber}/${maxAttempts}) after ${lastHttpStatus ? `HTTP ${lastHttpStatus}` : failureLayer}`
+                : shouldSwitchToNativeGemini
+                  ? `Switching to native GOOGLE_GEMINI endpoint (${nextAttemptNumber}/${maxAttempts}) after ${lastHttpStatus ? `HTTP ${lastHttpStatus}` : failureLayer}`
+                  : `Retrying provider request (${nextAttemptNumber}/${maxAttempts}) after ${lastHttpStatus ? `HTTP ${lastHttpStatus}` : failureLayer}`,
             });
 
             try {
@@ -3286,8 +3745,12 @@ export class VisionOcrService {
       attempt: attemptNumber,
       maxAttempts,
       retryCount,
-      provider: config.provider,
-      modelId: config.modelId,
+      provider: currentConfig.provider,
+      modelId: currentConfig.modelId,
+      primaryModelId,
+      fallbackModelUsed,
+      protocolFallbackUsed,
+      attemptedModels: [...attemptedModels],
     });
 
     const { resolvedModelId, providerResp, parsedResult } = attemptOutcome;
@@ -3323,9 +3786,19 @@ export class VisionOcrService {
       );
     }
     if (retryUsed && recoveredFromCode) {
-      warnings.push(
-        `OCR output recovered via automatic retry after ${recoveredFromCode}; verify extracted rows carefully before saving Draft.`
-      );
+      if (fallbackModelUsed) {
+        warnings.push(
+          `OCR_MODEL_FALLBACK: Primary model '${primaryModelId}' was unavailable (${recoveredFromCode}); extraction recovered using fallback model '${resolvedModelId}'. Verify extracted rows carefully before saving Draft.`
+        );
+      } else if (protocolFallbackUsed) {
+        warnings.push(
+          `OCR_PROTOCOL_FALLBACK: OpenAI-compatible Gemini endpoint was unavailable (${recoveredFromCode}); extraction recovered via native GOOGLE_GEMINI endpoint (${resolvedModelId}). Verify extracted rows carefully before saving Draft.`
+        );
+      } else {
+        warnings.push(
+          `OCR output recovered via automatic retry after ${recoveredFromCode}; verify extracted rows carefully before saving Draft.`
+        );
+      }
     }
     const modelFlaggedAmbiguousAxis = warnings.some((w) =>
       /AXIS_ORIENTATION_AMBIGUOUS|transpos|ambiguous\s+ax/i.test(w)
@@ -3590,7 +4063,7 @@ export class VisionOcrService {
     }
 
     return {
-      provider: config.provider,
+      provider: providerResp.provider || currentConfig.provider,
       modelId: resolvedModelId,
       milkCategory: input.milkCategoryHint || (detectedMilkCategory ?? 'COW'),
       axesMode: validationAxesMode,
@@ -3607,9 +4080,13 @@ export class VisionOcrService {
       cells,
       summary,
       diagnostics: {
-        provider: providerResp.provider || config.provider,
-        providerHost,
+        provider: providerResp.provider || currentConfig.provider,
+        providerHost: getActiveProviderHost(),
         modelId: resolvedModelId,
+        primaryModelId: sanitizeSafeDiagnosticField(primaryModelId, 120) || null,
+        fallbackModelUsed,
+        protocolFallbackUsed,
+        attemptedModels: [...attemptedModels],
         providerDurationMs: totalProviderDurationMs,
         totalDurationMs: Date.now() - startedAt,
         providerHttpStatus: providerResp.providerHttpStatus ?? 200,

@@ -1,14 +1,15 @@
 import React from 'react';
 import { Tabs, Redirect } from 'expo-router';
 import { View, StyleSheet, Platform, ActivityIndicator } from 'react-native';
-import { DFARM_COLORS, DFARM_RADIUS, DFARM_SHADOWS, DFARM_TYPOGRAPHY } from '../../design-system/theme';
+import { DFARM_COLORS } from '../../design-system/theme';
 import {
-  NavHomeIcon,
-  NavMilkIcon,
-  NavKhataIcon,
-  NavBillsIcon,
-  NavProfileIcon,
-} from '../../assets/vectors/NavAssets';
+  MemberTabHomeIcon,
+  MemberTabDropIcon,
+  MemberTabBookIcon,
+  MemberTabBillIcon,
+  MemberTabUserIcon,
+} from '../../components/member/MemberIcons';
+import { MEMBER_COLORS, MEMBER_SHADOWS } from '../../components/member/memberTheme';
 import { useCustomerRealtimeSync } from '../../features/realtime/useCustomerRealtimeSync';
 import { useAuth } from '../../features/auth/useAuth';
 import { canAccessRouteGroup, resolveInitialAuthDestination } from '../../features/auth/unified/routeGuard';
@@ -36,18 +37,23 @@ export default function MainTabsLayout() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: styles.tabBar,
-        tabBarActiveTintColor: DFARM_COLORS.forest,
-        tabBarInactiveTintColor: DFARM_COLORS.secondaryText,
+        tabBarActiveTintColor: MEMBER_COLORS.tabBarActive,
+        tabBarInactiveTintColor: MEMBER_COLORS.tabBarInactive,
         tabBarLabelStyle: styles.tabLabel,
+        tabBarItemStyle: styles.tabItem,
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
           title: t('farmerTabHome'),
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: ({ focused }) => (
             <TabIconSlot focused={focused}>
-              <NavHomeIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+              <MemberTabHomeIcon
+                size={23}
+                focused={focused}
+                color={focused ? MEMBER_COLORS.tabBarActive : MEMBER_COLORS.tabBarInactive}
+              />
             </TabIconSlot>
           ),
         }}
@@ -56,9 +62,13 @@ export default function MainTabsLayout() {
         name="collection"
         options={{
           title: t('farmerTabCollection'),
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: ({ focused }) => (
             <TabIconSlot focused={focused}>
-              <NavMilkIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+              <MemberTabDropIcon
+                size={23}
+                focused={focused}
+                color={focused ? MEMBER_COLORS.tabBarActive : MEMBER_COLORS.tabBarInactive}
+              />
             </TabIconSlot>
           ),
         }}
@@ -67,9 +77,13 @@ export default function MainTabsLayout() {
         name="ledger"
         options={{
           title: t('farmerTabKhata'),
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: ({ focused }) => (
             <TabIconSlot focused={focused}>
-              <NavKhataIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+              <MemberTabBookIcon
+                size={23}
+                focused={focused}
+                color={focused ? MEMBER_COLORS.tabBarActive : MEMBER_COLORS.tabBarInactive}
+              />
             </TabIconSlot>
           ),
         }}
@@ -78,9 +92,13 @@ export default function MainTabsLayout() {
         name="bills"
         options={{
           title: t('farmerTabBills'),
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: ({ focused }) => (
             <TabIconSlot focused={focused}>
-              <NavBillsIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+              <MemberTabBillIcon
+                size={23}
+                focused={focused}
+                color={focused ? MEMBER_COLORS.tabBarActive : MEMBER_COLORS.tabBarInactive}
+              />
             </TabIconSlot>
           ),
         }}
@@ -89,9 +107,13 @@ export default function MainTabsLayout() {
         name="profile"
         options={{
           title: t('farmerTabProfile'),
-          tabBarIcon: ({ color, focused }) => (
+          tabBarIcon: ({ focused }) => (
             <TabIconSlot focused={focused}>
-              <NavProfileIcon size={22} color={color ? String(color) : DFARM_COLORS.secondaryText} />
+              <MemberTabUserIcon
+                size={23}
+                focused={focused}
+                color={focused ? MEMBER_COLORS.tabBarActive : MEMBER_COLORS.tabBarInactive}
+              />
             </TabIconSlot>
           ),
         }}
@@ -122,7 +144,8 @@ function TabIconSlot({
   focused: boolean;
 }) {
   return (
-    <View style={[styles.iconWrapper, focused && styles.iconWrapperFocused]}>
+    <View style={styles.iconSlot}>
+      {focused ? <View style={styles.activeTopIndicator} /> : null}
       {children}
     </View>
   );
@@ -133,32 +156,39 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: DFARM_COLORS.ivory,
+    backgroundColor: MEMBER_COLORS.screenCream,
   },
   tabBar: {
-    backgroundColor: DFARM_COLORS.paper,
-    borderTopWidth: 1.5,
-    borderTopColor: DFARM_COLORS.line,
-    height: Platform.OS === 'ios' ? 88 : 74,
-    paddingTop: 6,
-    paddingBottom: Platform.OS === 'ios' ? 24 : 10,
-    ...DFARM_SHADOWS.clayTabBar,
+    backgroundColor: MEMBER_COLORS.tabBarBg,
+    borderTopWidth: 1,
+    borderTopColor: MEMBER_COLORS.tabBarBorder,
+    height: Platform.OS === 'ios' ? 88 : 72,
+    paddingTop: 5,
+    paddingBottom: Platform.OS === 'ios' ? 22 : 11,
+    ...MEMBER_SHADOWS.tabBar,
+  },
+  tabItem: {
+    paddingTop: 2,
   },
   tabLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
     fontSize: 11,
-    lineHeight: 14,
+    lineHeight: 17,
     fontWeight: '700',
     marginTop: 2,
   },
-  iconWrapper: {
-    width: 40,
-    height: 32,
+  iconSlot: {
+    width: 48,
+    height: 30,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: DFARM_RADIUS.pill,
+    position: 'relative',
   },
-  iconWrapperFocused: {
-    backgroundColor: DFARM_COLORS.sageSoft,
+  activeTopIndicator: {
+    position: 'absolute',
+    bottom: -27,
+    width: 44,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: MEMBER_COLORS.tabBarActive,
   },
 });

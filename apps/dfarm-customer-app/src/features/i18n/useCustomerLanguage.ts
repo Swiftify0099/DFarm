@@ -2885,7 +2885,7 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
 
   // Farmer Bottom Tabs & Home Dashboard
   farmerTabHome: { en: 'Home', mr: 'मुख्यपृष्ठ', kn: 'ಮುಖಪುಟ' },
-  farmerTabCollection: { en: 'Milk', mr: 'संकलन', kn: 'ಹಾಲು' },
+  farmerTabCollection: { en: 'Collection', mr: 'संकलन', kn: 'ಹಾಲು' },
   farmerTabKhata: { en: 'Khata', mr: 'खाते', kn: 'ಖಾತೆ' },
   farmerTabBills: { en: 'Bills', mr: 'बिले', kn: 'ಬಿಲ್‌ಗಳು' },
   farmerTabProfile: { en: 'Profile', mr: 'प्रोफाइल', kn: 'ಪ್ರೊಫೈಲ್' },
@@ -4549,6 +4549,62 @@ const MESSAGES: Record<string, { en: string; mr: string; kn: string }> = {
     mr: 'लॉगिनकडे परत जा',
     kn: 'ಸೈನ್ ಇನ್‌ಗೆ ಹಿಂತಿರುಗಿ',
   },
+  // Member Home & Collection Redesign Labels
+  memberBrandTagline: {
+    en: 'Smart Dairy Operations',
+    mr: 'स्मार्ट डेअरी कामकाज',
+    kn: 'ಸ್ಮಾರ್ಟ್ ಡೈರಿ ಕಾರ್ಯಾಚರಣೆ',
+  },
+  memberTotalLabel: { en: 'Total', mr: 'एकूण', kn: 'ಒಟ್ಟು' },
+  memberRatePerUnitLabel: {
+    en: 'Rate (per {unit})',
+    mr: 'दर (प्रति {unit}.)',
+    kn: 'ದರ (ಪ್ರತಿ {unit})',
+  },
+  memberViewDetailsBtn: { en: 'View Details', mr: 'तपशील पहा', kn: 'ವಿವರ ನೋಡಿ' },
+  memberSeeAllBtn: { en: 'See All', mr: 'सर्व पहा', kn: 'ಎಲ್ಲ ನೋಡಿ' },
+  memberRecentEntriesTitle: { en: 'Recent Entries', mr: 'मागील नोंदी', kn: 'ಇತ್ತೀಚಿನ ನಮೂದುಗಳು' },
+  memberNoRecentEntries: {
+    en: 'No recent milk deliveries recorded yet.',
+    mr: 'अद्याप मागील दूध नोंदी उपलब्ध नाहीत.',
+    kn: 'ಇನ್ನೂ ಯಾವುದೇ ಇತ್ತೀಚಿನ ಹಾಲು ನಮೂದುಗಳಿಲ್ಲ.',
+  },
+  memberCollectionHistoryTitle: {
+    en: 'Collection History',
+    mr: 'संकलन इतिहास',
+    kn: 'ಸಂಗ್ರಹಣೆ ಇತಿಹಾಸ',
+  },
+  memberMorningShiftTitle: { en: 'Morning Shift', mr: 'सकाळची पाळी', kn: 'ಬೆಳಗಿನ ಶಿಫ್ಟ್' },
+  memberEveningShiftTitle: { en: 'Evening Shift', mr: 'संध्याकाळची पाळी', kn: 'ಸಂಜೆಯ ಶಿಫ್ಟ್' },
+  memberFilterDateRangeLabel: { en: 'Date Range:', mr: 'कालावधी:', kn: 'ದಿನಾಂಕ:' },
+  memberFilterMilkTypeLabel: { en: 'Milk Type:', mr: 'दूध प्रकार:', kn: 'ಹಾಲಿನ ಪ್ರಕಾರ:' },
+  memberFilterShiftLabel: { en: 'Shift:', mr: 'पाळी:', kn: 'ಶಿಫ್ಟ್:' },
+  memberFilterAllShort: { en: 'All', mr: 'सर्व', kn: 'ಎಲ್ಲಾ' },
+  memberTodaySummaryTitle: {
+    en: "Today's Collection",
+    mr: 'आजचे संकलन',
+    kn: 'ಇಂದಿನ ಸಂಗ್ರಹಣೆ',
+  },
+  memberPeriodSummaryTitle: {
+    en: 'Collection Summary',
+    mr: 'संकलन सारांश',
+    kn: 'ಸಂಗ್ರಹಣೆ ಸಾರಾಂಶ',
+  },
+  memberMixedUnitsNotice: {
+    en: 'Mixed units recorded (kg and L) — kept separate without summing.',
+    mr: 'मिश्र मोजमाप एकके आहेत (किलो आणि लि) — बेरीज न करता वेगळे दर्शवले आहे.',
+    kn: 'ಮಿಶ್ರ ಅಳತೆ ಘಟಕಗಳಿವೆ (ಕೆ.ಜಿ ಮತ್ತು ಲೀ) — ಕೂಡಿಸದೆ ಪ್ರತ್ಯೇಕವಾಗಿ ತೋರಿಸಲಾಗಿದೆ.',
+  },
+  memberSponsoredLabel: { en: 'Sponsored', mr: 'प्रायोजित', kn: 'ಪ್ರಾಯೋಜಿತ' },
+  memberLearnMoreBtn: { en: 'Learn More', mr: 'अधिक माहिती', kn: 'ಇನ್ನಷ್ಟು ತಿಳಿಯಿರಿ' },
+  memberVerifiedBadge: { en: 'Verified', mr: 'प्रमाणित', kn: 'ದೃಢೀಕರಿಸಿದ' },
+  memberFilterDateModalTitle: {
+    en: 'Select Date Range',
+    mr: 'कालावधी निवडा',
+    kn: 'ದಿನಾಂಕ ಶ್ರೇಣಿ ಆಯ್ಕೆ',
+  },
+  memberDate7dShort: { en: '7 Days', mr: '७ दिवस', kn: '7 ದಿನ' },
+  memberDate30dShort: { en: '30 Days', mr: '३० दिवस', kn: '30 ದಿನ' },
 };
 
 export type TranslationKey = keyof typeof MESSAGES;

@@ -1314,6 +1314,10 @@ export const api = {
             message?: string
             provider?: string | null
             modelId?: string | null
+            primaryModelId?: string | null
+            fallbackModelUsed?: boolean
+            protocolFallbackUsed?: boolean
+            attemptedModels?: string[]
             attemptNumber?: number
             maxAttempts?: number
             retryCount?: number
@@ -1334,6 +1338,10 @@ export const api = {
           message?: string
           provider?: string | null
           modelId?: string | null
+          primaryModelId?: string | null
+          fallbackModelUsed?: boolean
+          protocolFallbackUsed?: boolean
+          attemptedModels?: string[]
           attemptNumber?: number
           maxAttempts?: number
           retryCount?: number
@@ -1410,6 +1418,10 @@ export const api = {
           provider?: string | null
           providerHost?: string | null
           modelId?: string | null
+          primaryModelId?: string | null
+          fallbackModelUsed?: boolean
+          protocolFallbackUsed?: boolean
+          attemptedModels?: string[]
           preprocessingDurationMs?: number | null
           providerDurationMs?: number | null
           totalDurationMs?: number | null
@@ -1695,6 +1707,12 @@ export const api = {
                     progressPercent: Number(parsed.progressPercent ?? 25),
                     provider: parsed.diagnostics?.provider ?? null,
                     modelId: parsed.diagnostics?.modelId ?? null,
+                    primaryModelId: parsed.diagnostics?.primaryModelId ?? null,
+                    fallbackModelUsed: Boolean(parsed.diagnostics?.fallbackModelUsed),
+                    protocolFallbackUsed: Boolean(parsed.diagnostics?.protocolFallbackUsed),
+                    attemptedModels: Array.isArray(parsed.diagnostics?.attemptedModels)
+                      ? parsed.diagnostics.attemptedModels
+                      : undefined,
                     attemptNumber: parsed.diagnostics?.attemptNumber,
                     maxAttempts: parsed.diagnostics?.maxAttempts,
                     retryCount: parsed.diagnostics?.retryCount,
@@ -1773,6 +1791,12 @@ export const api = {
             progressPercent: latest.progressPercent ?? 40,
             provider: latest.diagnostics?.provider ?? null,
             modelId: latest.diagnostics?.modelId ?? null,
+            primaryModelId: latest.diagnostics?.primaryModelId ?? null,
+            fallbackModelUsed: Boolean(latest.diagnostics?.fallbackModelUsed),
+            protocolFallbackUsed: Boolean(latest.diagnostics?.protocolFallbackUsed),
+            attemptedModels: Array.isArray(latest.diagnostics?.attemptedModels)
+              ? latest.diagnostics.attemptedModels
+              : undefined,
             attemptNumber: latest.diagnostics?.attemptNumber,
             maxAttempts: latest.diagnostics?.maxAttempts,
             retryCount: latest.diagnostics?.retryCount,

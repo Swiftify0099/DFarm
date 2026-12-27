@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,33 +8,45 @@ import {
   RefreshControl,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  DFARM_COLORS,
-  DFARM_TYPOGRAPHY,
-  DFARM_RADIUS,
-  ClayCard,
-  ClayBadge,
-} from '../../design-system';
+import { StatusBar } from 'expo-status-bar';
+import { DFARM_COLORS, DFARM_RADIUS, ClayBadge } from '../../design-system';
 import { useAuth } from '../../features/auth/useAuth';
 import { useCollection } from '../../features/collection/useCollection';
 import { useLedger } from '../../features/ledger/useLedger';
 import { useProfile } from '../../features/profile/useProfile';
+import { useMobileDevices } from '../../features/devices/useMobileDevices';
 import { useRealtimeStatusStore } from '../../features/realtime/useCustomerRealtimeSync';
-import { ShiftSunIcon, ShiftMoonIcon, NavBillsIcon, NavMilkIcon } from '../../assets/vectors/NavAssets';
-import { DairyCenterIcon } from '../../assets/vectors/LocationAssets';
-import { CowIcon } from '../../assets/vectors/CowIcon';
-import { BuffaloIcon } from '../../assets/vectors/BuffaloIcon';
-import { BiometricSuccessBadge } from '../../assets/vectors/BiometricAssets';
 import { DairySwitchModal } from '../../components/DairySwitchModal';
 import { OfflineSensitiveNoticeBanner } from '../../components/BusinessOperationFeedback';
+import { MemberHeroHeader } from '../../components/member/MemberHeroHeader';
+import { MemberMilkSplitCard } from '../../components/member/MemberMilkSplitCard';
+import { MemberSponsoredAdSlot } from '../../components/member/MemberSponsoredAdSlot';
+import {
+  MemberArrowRightIcon,
+  MemberCalendarIcon,
+  MemberCameraFaceIcon,
+  MemberChevronDownIcon,
+  MemberClockIcon,
+  MemberDropletFilledIcon,
+  MemberLabFlaskIcon,
+  MemberRupeeIcon,
+  MemberWalletIcon,
+} from '../../components/member/MemberIcons';
+import { MEMBER_COLORS, MEMBER_RADIUS, MEMBER_SHADOWS } from '../../components/member/memberTheme';
+import { NavBillsIcon, NavMilkIcon } from '../../assets/vectors/NavAssets';
+import { BiometricSuccessBadge } from '../../assets/vectors/BiometricAssets';
+import {
+  aggregateMilkRecords,
+  filterRecordsByDate,
+  format12HourShiftTime,
+  formatIsoDateBadgeParts,
+  getIndiaBusinessDateIso,
+} from '../../features/collection/memberCollectionAggregation';
 import {
   formatLocalizedCurrency,
   formatLocalizedMilkQuantity,
   formatLocalizedMonthYear,
-  formatLocalizedNumber,
   formatLocalizedPercent,
-  formatLocalizedRatePerUnit,
   formatLocalizedUnitLabel,
 } from '../../features/i18n/formatters';
 import { useCustomerTranslation } from '../../features/i18n/useCustomerLanguage';
@@ -45,9 +57,11 @@ export default function DashboardScreen() {
   const { session } = useAuth();
   const [switchModalVisible, setSwitchModalVisible] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
   const { collections, monthlySummary, refetchAll: refetchCollections } = useCollection();
   const { summary: khata, refetch: refetchLedger } = useLedger();
   const { profile } = useProfile();
+  const { unreadAlertsCount } = useMobileDevices(Boolean(session?.token));
   const realtimeState = useRealtimeStatusStore((s) => s.connectionState);
 
   const handleRefresh = useCallback(async () => {
@@ -66,65 +80,55 @@ export default function DashboardScreen() {
     }, [refetchCollections, refetchLedger])
   );
 
-  const todayIso = new Date().toISOString().split('T')[0];
-  const todayRecord = collections.find((c) => c.collectionDate === todayIso) ?? null;
-  const todayUnit = (todayRecord as any)?.measurementUnit || 'LITERS';
-  const todayQtyNum = Number(
-    todayRecord?.quantityLiters ?? (todayRecord as any)?.weightLiters ?? 0
+  // Authoritative India/dairy business date (Asia/Kolkata) and full-day aggregation
+  const todayIso = useMemo(() => getIndiaBusinessDateIso(), []);
+  const todayDateParts = useMemo(
+    () => formatIsoDateBadgeParts(todayIso, locale),
+    [todayIso, locale]
   );
-  const todayShiftLabel = todayRecord
-    ? todayRecord.shift === 'EVENING'
-      ? t('farmerHomeEveningLabel')
-      : t('farmerHomeMorningLabel')
-    : null;
-  const todayAnimalRaw =
-    todayRecord?.animalType || (todayRecord as any)?.milkCategory || 'COW';
-  const todayAnimalLabel =
-    todayAnimalRaw === 'BUFFALO' ? t('animalBuffaloLabel') : t('animalCowLabel');
+  const todayRecords = useMemo(
+    () => filterRecordsByDate(collections, todayIso),
+    [collections, todayIso]
+  );
+  const todayAgg = useMemo(() => aggregateMilkRecords(todayRecords), [todayRecords]);
+
+  // Recent records (exclude fabricated demo entries; keep real backend records chronologically)
+  const recentRecords = useMemo(() => {
+    const safe = Array.isArray(collections) ? [...collections] : [];
+    safe.sort((a, b) => {
+      const dateCmp = String(b?.collectionDate || '').localeCompare(String(a?.collectionDate || ''));
+      if (dateCmp !== 0) return dateCmp;
+      if (a?.shift !== b?.shift) return a?.shift === 'EVENING' ? -1 : 1;
+      return String(b?.collectionTime || '').localeCompare(String(a?.collectionTime || ''));
+    });
+    return safe.slice(0, 3);
+  }, [collections]);
+
+  const formatBucketQty = (qty: number | null, unit: 'LITERS' | 'KG' | 'MIXED' | null) => {
+    if (qty == null || unit === null || unit === 'MIXED') return '—';
+    return formatLocalizedMilkQuantity(qty, unit, locale);
+  };
+
+  const todayDisplayUnit =
+    todayAgg.totalUnit === 'KG' || todayAgg.totalUnit === 'LITERS'
+      ? todayAgg.totalUnit
+      : todayAgg.cow.unit === 'KG' || todayAgg.cow.unit === 'LITERS'
+      ? todayAgg.cow.unit
+      : todayAgg.buffalo.unit === 'KG' || todayAgg.buffalo.unit === 'LITERS'
+      ? todayAgg.buffalo.unit
+      : 'LITERS';
+
+  const rateUnitShort = formatLocalizedUnitLabel(todayDisplayUnit, locale, 'short');
+
+  const centerSubtitle = (profile as any)?.centerName
+    ? `${profile?.dairyName || session?.dairyName || t('farmerHomeDefaultDairy')} · ${(profile as any).centerName}`
+    : profile?.dairyName || session?.dairyName || t('farmerHomeDefaultDairy');
+
+  const balanceNum = khata?.currentBalance ?? 0;
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top App Bar with Farmer Greeting & Biometric Badge */}
-      <View style={styles.topBar}>
-        <View style={styles.userColumn}>
-          <Text style={styles.greetingText}>{t('farmerHomeGreetingPrefix')}</Text>
-          <Text style={styles.userName} numberOfLines={2}>
-            {profile?.fullName || t('farmerHomeDefaultUser')}
-          </Text>
-          <Pressable
-            onPress={() => setSwitchModalVisible(true)}
-            style={({ pressed }) => [styles.dairyTagRow, pressed && styles.pressed]}
-          >
-            <DairyCenterIcon size={16} />
-            <Text style={styles.dairyTag} numberOfLines={2}>
-              {profile?.dairyName || session?.dairyName || t('farmerHomeDefaultDairy')}
-            </Text>
-            <View style={styles.switchPill}>
-              <Text style={styles.switchPillText}>{t('farmerHomeSwitchBtn')}</Text>
-            </View>
-          </Pressable>
-        </View>
-
-        <View style={styles.topActionsCol}>
-          <View style={styles.liveSyncPill}>
-            <View
-              style={[
-                styles.liveSyncDot,
-                realtimeState === 'CONNECTED' ? styles.liveSyncDotOn : styles.liveSyncDotPoll,
-              ]}
-            />
-            <Text style={styles.liveSyncText}>
-              {realtimeState === 'CONNECTED' ? t('farmerHomeLiveTag') : t('farmerHomeAutoSyncTag')}
-            </Text>
-          </View>
-          <Pressable
-            onPress={() => router.push('/(main)/profile/diagnostics')}
-            style={({ pressed }) => [styles.diagBadgeBtn, pressed && styles.pressed]}
-          >
-            <ClayBadge label={t('farmerHomeTestFaceBtn')} variant="brass" />
-          </Pressable>
-        </View>
-      </View>
+    <View style={styles.container}>
+      <StatusBar style="light" />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -133,267 +137,415 @@ export default function DashboardScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={handleRefresh}
-            tintColor={DFARM_COLORS.forest}
-            colors={[DFARM_COLORS.forest]}
+            tintColor={MEMBER_COLORS.totalBarGreen}
+            colors={[MEMBER_COLORS.totalBarGreen]}
           />
         }
       >
-        <OfflineSensitiveNoticeBanner />
-        {/* Biometric Enrollment Action Banner (When Approved but not yet enrolled) */}
-        {profile && !profile?.biometricStatus?.isEnrolled && (
-          <ClayCard variant="highlight" style={styles.enrollmentBanner}>
-            <View style={styles.enrollmentBannerHeader}>
-              <View style={styles.enrollmentBannerIconBox}>
-                <Text style={styles.enrollmentBannerEmoji}>📸</Text>
-              </View>
-              <View style={styles.enrollmentBannerTextBox}>
-                <Text style={styles.enrollmentBannerTitle}>
-                  {t('farmerHomeBioAlertTitle')}
-                </Text>
-                <Text style={styles.enrollmentBannerSubtitle}>
-                  {t('farmerHomeBioAlertSub')}
+        {/* Curved Forest-Emerald Hero Header */}
+        <MemberHeroHeader
+          rightVariant="profile"
+          unreadAlertsCount={unreadAlertsCount}
+          onPressBell={() => router.push('/(main)/security/devices' as any)}
+          onPressRightAction={() => router.push('/(main)/profile' as any)}
+          testID="member-home-hero"
+        />
+
+        <View style={styles.body}>
+          {/* Greeting + Full Name + Dairy Selector + Live Sync / Face Shortcut */}
+          <View style={styles.greetingSection}>
+            <View style={styles.greetingTopRow}>
+              <Text style={styles.greetingHeadline} numberOfLines={2}>
+                {t('farmerHomeGreetingPrefix')}{' '}
+                {profile?.fullName || t('farmerHomeDefaultUser')}
+              </Text>
+              <View style={styles.liveSyncPill}>
+                <View
+                  style={[
+                    styles.liveSyncDot,
+                    realtimeState === 'CONNECTED' ? styles.liveSyncDotOn : styles.liveSyncDotPoll,
+                  ]}
+                />
+                <Text style={styles.liveSyncText}>
+                  {realtimeState === 'CONNECTED'
+                    ? t('farmerHomeLiveTag')
+                    : t('farmerHomeAutoSyncTag')}
                 </Text>
               </View>
             </View>
-            <Pressable
-              onPress={() => router.push('/(main)/profile/update-face')}
-              style={({ pressed }) => [styles.enrollmentActionBtn, pressed && styles.pressed]}
-            >
-              <Text style={styles.enrollmentActionBtnText}>
-                {t('farmerHomeEnrollFaceCta')}
-              </Text>
-            </Pressable>
-          </ClayCard>
-        )}
 
-        {/* Today's Milk Collection Card (Hero Clay Surface) */}
-        <ClayCard variant="highlight" style={styles.heroCard}>
-          <View style={styles.heroHeader}>
-            <View style={styles.shiftPill}>
-              {todayRecord?.shift === 'EVENING' ? (
-                <ShiftMoonIcon size={16} />
-              ) : (
-                <ShiftSunIcon size={16} />
-              )}
-              <Text style={styles.shiftPillText}>
-                {todayShiftLabel
-                  ? t('farmerHomeShiftBadgeFormat', { shift: todayShiftLabel })
-                  : t('farmerHomeTodayShiftBadge')}
-              </Text>
+            <View style={styles.dairyMetaRow}>
+              <Pressable
+                onPress={() => setSwitchModalVisible(true)}
+                accessibilityRole="button"
+                accessibilityLabel={t('dairySwitchTitle')}
+                style={({ pressed }) => [styles.dairySelector, pressed && styles.pressed]}
+              >
+                <Text style={styles.dairySelectorText} numberOfLines={1}>
+                  {centerSubtitle}
+                </Text>
+                <MemberChevronDownIcon size={15} color={MEMBER_COLORS.inkDeep} />
+              </Pressable>
+
+              <Pressable
+                onPress={() => router.push('/(main)/profile/diagnostics' as any)}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.testFaceChip, pressed && styles.pressed]}
+              >
+                <ClayBadge label={t('farmerHomeTestFaceBtn')} variant="brass" />
+              </Pressable>
             </View>
-
-            {todayRecord && (
-              <ClayBadge
-                label={todayAnimalLabel}
-                variant={todayAnimalRaw === 'BUFFALO' ? 'buffalo' : 'cow'}
-                icon={
-                  todayAnimalRaw === 'BUFFALO' ? (
-                    <BuffaloIcon size={14} />
-                  ) : (
-                    <CowIcon size={14} />
-                  )
-                }
-              />
-            )}
           </View>
 
-          {todayRecord ? (
-            <>
-              <View style={styles.metricRow}>
-                <View style={styles.metricItem}>
-                  <Text style={styles.metricLabel}>{t('farmerHomeVolumeLabel')}</Text>
-                  <Text style={styles.metricValueLarge}>
-                    {formatLocalizedNumber(todayQtyNum, locale, {
-                      minimumFractionDigits: 1,
-                      maximumFractionDigits: 1,
-                    })}
-                    <Text style={styles.unitText}>
-                      {' '}
-                      {formatLocalizedUnitLabel(
-                        todayUnit === 'KG' ? 'KG' : 'LITERS',
-                        locale,
-                        'short'
-                      )}
-                    </Text>
-                  </Text>
+          <OfflineSensitiveNoticeBanner />
+
+          {/* Biometric Enrollment Reminder Banner (only when approved but not enrolled) */}
+          {profile && !profile?.biometricStatus?.isEnrolled ? (
+            <View style={styles.enrollmentBanner}>
+              <View style={styles.enrollmentBannerHeader}>
+                <View style={styles.enrollmentIconWrap}>
+                  <MemberCameraFaceIcon size={20} color={MEMBER_COLORS.totalBarGreen} />
                 </View>
-
-                <View style={styles.metricDivider} />
-
-                <View style={styles.metricItem}>
-                  <Text style={styles.metricLabel}>{t('farmerHomeTodayValueLabel')}</Text>
-                  <Text style={styles.metricValueLarge}>
-                    {formatLocalizedCurrency(todayRecord.totalAmount ?? 0, locale, { decimals: 2 })}
-                  </Text>
+                <View style={styles.enrollmentTextCol}>
+                  <Text style={styles.enrollmentTitle}>{t('farmerHomeBioAlertTitle')}</Text>
+                  <Text style={styles.enrollmentSub}>{t('farmerHomeBioAlertSub')}</Text>
                 </View>
               </View>
+              <Pressable
+                onPress={() => router.push('/(main)/profile/update-face' as any)}
+                style={({ pressed }) => [styles.enrollmentCta, pressed && styles.pressed]}
+              >
+                <Text style={styles.enrollmentCtaText}>{t('farmerHomeEnrollFaceCta')}</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
-              {/* Quality Indicators: FAT & SNF */}
-              <View style={styles.qualityContainer}>
-                <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>{t('farmerHomeFatLabel')}</Text>
-                  <Text style={styles.qualityValue}>
-                    {formatLocalizedPercent(todayRecord.fatPercentage ?? (todayRecord as any).fat ?? 0, locale)}
-                  </Text>
-                </View>
-                {(todayRecord.snfPercentage ?? (todayRecord as any).snf) != null ? (
-                  <View style={styles.qualityPill}>
-                    <Text style={styles.qualityLabel}>{t('farmerHomeSnfLabel')}</Text>
-                    <Text style={styles.qualityValue}>
-                      {formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)}
-                    </Text>
-                  </View>
-                ) : null}
-                {(todayRecord.lactometerReading ?? (todayRecord as any).clrDensity) != null ? (
-                  <View style={styles.qualityPill}>
-                    <Text style={styles.qualityLabel}>CLR</Text>
-                    <Text style={styles.qualityValue}>
-                      {todayRecord.lactometerReading ?? (todayRecord as any).clrDensity}
-                    </Text>
-                  </View>
-                ) : null}
-                <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>{t('farmerHomeRateUpperLabel')}</Text>
-                  <Text style={styles.qualityValue}>
-                    {formatLocalizedRatePerUnit(
-                      todayRecord.ratePerLiter ?? (todayRecord as any).appliedRatePerLiter ?? 0,
-                      todayUnit,
-                      locale
-                    )}
-                  </Text>
-                </View>
+          {/* Signature Today's Milk Collection Split Card */}
+          <MemberMilkSplitCard
+            headerVariant="inline"
+            headerIcon={<MemberDropletFilledIcon size={20} />}
+            title={t('farmerHomeTodayCardTitle')}
+            rightBadge={
+              <View style={styles.datePill}>
+                <MemberCalendarIcon size={13} color={MEMBER_COLORS.inkDeep} />
+                <Text style={styles.datePillText}>{todayDateParts.fullShort}</Text>
               </View>
-            </>
-          ) : (
-            <View style={styles.emptyToday}>
-              <Text style={styles.emptyTodayTitle}>{t('farmerHomeNoTodayTitle')}</Text>
-              <Text style={styles.emptyTodayText}>
-                {t('farmerHomeNoTodaySub')}
+            }
+            cowLabel={t('animalCowLabel')}
+            cowValueText={
+              todayAgg.cow.count > 0
+                ? formatBucketQty(todayAgg.cow.quantity, todayAgg.cow.unit)
+                : todayAgg.count === 0
+                ? '—'
+                : formatLocalizedMilkQuantity(0, todayDisplayUnit, locale)
+            }
+            buffaloLabel={t('animalBuffaloLabel')}
+            buffaloValueText={
+              todayAgg.buffalo.count > 0
+                ? formatBucketQty(todayAgg.buffalo.quantity, todayAgg.buffalo.unit)
+                : todayAgg.count === 0
+                ? '—'
+                : formatLocalizedMilkQuantity(0, todayDisplayUnit, locale)
+            }
+            totalLabel={t('memberTotalLabel')}
+            totalValueText={
+              todayAgg.count === 0
+                ? '—'
+                : todayAgg.hasMixedUnits
+                ? '—'
+                : formatBucketQty(todayAgg.totalQuantity, todayAgg.totalUnit)
+            }
+            emptyNotice={
+              todayAgg.count === 0
+                ? {
+                    title: t('farmerHomeNoTodayTitle'),
+                    subtitle: t('farmerHomeNoTodaySub'),
+                  }
+                : null
+            }
+            mixedUnitNotice={todayAgg.hasMixedUnits ? t('memberMixedUnitsNotice') : null}
+            testID="member-home-today-card"
+          />
+
+          {/* 3-Column Quality & Rate Metric Row (FAT | SNF | Rate) */}
+          <View style={styles.metricRow3}>
+            <View style={styles.metricMiniCard}>
+              <MemberDropletFilledIcon size={22} />
+              <Text style={styles.metricMiniLabel} numberOfLines={1}>
+                {t('farmerHomeFatLabel')}
+              </Text>
+              <Text style={styles.metricMiniValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {todayAgg.avgFat != null ? formatLocalizedPercent(todayAgg.avgFat, locale) : '—'}
               </Text>
             </View>
-          )}
-        </ClayCard>
 
-        {/* Khata / Financial Summary Card */}
-        <Pressable
-          onPress={() => router.push('/(main)/ledger')}
-          style={({ pressed }) => pressed && styles.pressed}
-        >
-          <ClayCard variant="raised" style={styles.khataCard}>
-            <View style={styles.cardHeaderRow}>
-              <Text style={styles.cardSectionTitle}>{t('farmerHomeKhataCardTitle')}</Text>
-              <ClayBadge
-                label={(khata?.currentBalance ?? 0) >= 0 ? t('farmerHomePayableToYou') : t('farmerHomeDueToDairy')}
-                variant={(khata?.currentBalance ?? 0) >= 0 ? 'success' : 'error'}
-              />
+            <View style={styles.metricMiniCard}>
+              <MemberLabFlaskIcon size={22} />
+              <Text style={styles.metricMiniLabel} numberOfLines={1}>
+                {t('farmerHomeSnfLabel')}
+              </Text>
+              <Text style={styles.metricMiniValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {todayAgg.avgSnf != null ? formatLocalizedPercent(todayAgg.avgSnf, locale) : '—'}
+              </Text>
             </View>
 
-            <Text style={styles.balanceAmount}>
-              {formatLocalizedCurrency(khata?.currentBalance ?? 0, locale, { decimals: 2 })}
-            </Text>
+            <View style={styles.metricMiniCard}>
+              <MemberRupeeIcon size={20} />
+              <Text style={styles.metricMiniLabel} numberOfLines={1}>
+                {t('memberRatePerUnitLabel', { unit: rateUnitShort })}
+              </Text>
+              <Text style={styles.metricMiniValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+                {todayAgg.avgRate != null
+                  ? formatLocalizedCurrency(todayAgg.avgRate, locale, { decimals: 2 })
+                  : '—'}
+              </Text>
+            </View>
+          </View>
 
-            <View style={styles.khataStatsRow}>
-              <View style={styles.khataStatCol}>
-                <Text style={styles.khataSubLabel}>{t('farmerHomeMilkCreditsStat')}</Text>
-                <Text style={styles.khataSubValueCredit}>
+          {/* Show CLR chip only when present on today's collection records */}
+          {todayAgg.avgClr != null ? (
+            <View style={styles.clrStrip}>
+              <Text style={styles.clrStripLabel}>CLR</Text>
+              <Text style={styles.clrStripValue}>
+                {todayAgg.avgClr.toFixed(1)}
+              </Text>
+              {todayAgg.totalAmount > 0 ? (
+                <>
+                  <View style={styles.clrDot} />
+                  <Text style={styles.clrStripLabel}>{t('farmerHomeTodayValueLabel')}:</Text>
+                  <Text style={styles.clrStripValue}>
+                    {formatLocalizedCurrency(todayAgg.totalAmount, locale, { decimals: 2 })}
+                  </Text>
+                </>
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* Wallet / Khata Balance Card (Preserves balance, status badge, credits, feed & other debits) */}
+          <Pressable
+            onPress={() => router.push('/(main)/ledger' as any)}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.walletCard, pressed && styles.pressed]}
+            testID="member-home-wallet-card"
+          >
+            <View style={styles.walletTopRow}>
+              <MemberWalletIcon size={38} />
+              <View style={styles.walletMidCol}>
+                <Text style={styles.walletLabel} numberOfLines={1}>
+                  {t('farmerHomeKhataCardTitle')}
+                </Text>
+                <Text style={styles.walletAmount} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>
+                  {formatLocalizedCurrency(balanceNum, locale, { decimals: 2 })}
+                </Text>
+              </View>
+              <View style={styles.walletBtn}>
+                <Text style={styles.walletBtnText}>{t('memberViewDetailsBtn')}</Text>
+                <MemberArrowRightIcon size={13} color={MEMBER_COLORS.inkDeep} />
+              </View>
+            </View>
+
+            <View style={styles.walletStatsRow}>
+              <View style={styles.walletStatItem}>
+                <Text style={styles.walletStatLabel}>{t('farmerHomeMilkCreditsStat')}</Text>
+                <Text style={styles.walletStatCredit}>
                   {formatLocalizedCurrency(khata?.totalMilkEarnings ?? 0, locale, {
                     decimals: 2,
                     showPlusSign: true,
                   })}
                 </Text>
               </View>
-              <View style={styles.metricDivider} />
-              <View style={styles.khataStatCol}>
-                <Text style={styles.khataSubLabel}>{t('farmerHomeFeedDebitsStat')}</Text>
-                <Text style={styles.khataSubValueDebit}>
+              <View style={styles.walletStatDivider} />
+              <View style={styles.walletStatItem}>
+                <Text style={styles.walletStatLabel}>{t('farmerHomeFeedDebitsStat')}</Text>
+                <Text style={styles.walletStatDebit}>
                   -{formatLocalizedCurrency(Math.abs(khata?.totalFeedDebits ?? 0), locale, { decimals: 2 })}
                 </Text>
-                {(khata?.totalOtherDeductions ?? 0) > 0 && (
-                  <Text style={styles.khataSubLabel}>
+                {(khata?.totalOtherDeductions ?? 0) > 0 ? (
+                  <Text style={styles.walletStatOther} numberOfLines={1}>
                     {t('farmerHomeOtherDebitsStat')}: -
-                    {formatLocalizedCurrency(Math.abs(khata?.totalOtherDeductions ?? 0), locale, { decimals: 2 })}
+                    {formatLocalizedCurrency(Math.abs(khata?.totalOtherDeductions ?? 0), locale, {
+                      decimals: 2,
+                    })}
                   </Text>
-                )}
+                ) : null}
+              </View>
+              <ClayBadge
+                label={
+                  balanceNum >= 0 ? t('farmerHomePayableToYou') : t('farmerHomeDueToDairy')
+                }
+                variant={balanceNum >= 0 ? 'success' : 'error'}
+              />
+            </View>
+          </Pressable>
+
+          {/* Recent Entries Section */}
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionTitleGroup}>
+                <MemberClockIcon size={19} color={MEMBER_COLORS.inkDeep} />
+                <Text style={styles.sectionTitle}>{t('memberRecentEntriesTitle')}</Text>
+              </View>
+              <Pressable
+                onPress={() => router.push('/(main)/collection' as any)}
+                accessibilityRole="button"
+                hitSlop={8}
+                style={({ pressed }) => [styles.seeAllBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.seeAllText}>{t('memberSeeAllBtn')}</Text>
+                <MemberArrowRightIcon size={14} color={MEMBER_COLORS.forestAction} />
+              </Pressable>
+            </View>
+
+            <View style={styles.recentCard}>
+              {recentRecords.length === 0 ? (
+                <View style={styles.recentEmpty}>
+                  <Text style={styles.recentEmptyText}>{t('memberNoRecentEntries')}</Text>
+                </View>
+              ) : (
+                recentRecords.map((rec, idx) => {
+                  const recDate = formatIsoDateBadgeParts(rec.collectionDate, locale);
+                  const recUnit = (rec as any).measurementUnit || 'LITERS';
+                  const recQty = Number(
+                    rec.quantityLiters ?? (rec as any).weightLiters ?? (rec as any).quantity ?? 0
+                  );
+                  const recShift = String(rec.shift ?? (rec as any).shiftType ?? 'MORNING').toUpperCase();
+                  const isEvening = recShift === 'EVENING';
+                  return (
+                    <Pressable
+                      key={rec.id || `recent-${idx}`}
+                      onPress={() => router.push('/(main)/collection' as any)}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [
+                        styles.recentRow,
+                        idx > 0 && styles.recentRowBorder,
+                        pressed && styles.rowPressed,
+                      ]}
+                    >
+                      <View style={styles.recentCalBox}>
+                        <MemberCalendarIcon size={18} color={MEMBER_COLORS.inkDeep} />
+                      </View>
+                      <View style={styles.recentInfoCol}>
+                        <Text style={styles.recentDateLine} numberOfLines={1}>
+                          {recDate.fullShort}
+                          {rec.collectionTime
+                            ? ` • ${format12HourShiftTime(rec.collectionTime)}`
+                            : ''}
+                        </Text>
+                        <Text style={styles.recentMetaLine} numberOfLines={1}>
+                          {formatLocalizedMilkQuantity(recQty, recUnit, locale)} •{' '}
+                          {formatLocalizedCurrency(rec.totalAmount ?? 0, locale, { decimals: 2 })}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.recentShiftPill,
+                          isEvening ? styles.shiftPillEvening : styles.shiftPillMorning,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.recentShiftPillText,
+                            isEvening ? styles.shiftPillEveningText : styles.shiftPillMorningText,
+                          ]}
+                        >
+                          {isEvening ? t('farmerHomeEveningLabel') : t('farmerHomeMorningLabel')}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  );
+                })
+              )}
+            </View>
+          </View>
+
+          {/* Clean Integration Boundary for Sponsored Ads (hides completely when no real campaign exists) */}
+          <MemberSponsoredAdSlot
+            dairyId={session?.dairyId}
+            placement="MEMBER_HOME"
+            sponsoredLabel={t('memberSponsoredLabel')}
+            defaultCtaLabel={t('memberLearnMoreBtn')}
+          />
+
+          {/* Monthly Performance Summary (Preserves existing Home feature) */}
+          <View style={styles.monthlyCard}>
+            <View style={styles.monthlyHeaderRow}>
+              <Text style={styles.monthlyTitle} numberOfLines={1}>
+                {t('farmerHomeMonthlyPerfSuffix', {
+                  monthYear:
+                    monthlySummary?.monthYear || formatLocalizedMonthYear(new Date(), locale),
+                })}
+              </Text>
+              <ClayBadge
+                label={t('farmerHomePoursBadge', { count: monthlySummary?.transactionCount ?? 0 })}
+                variant="neutral"
+              />
+            </View>
+
+            <View style={styles.monthlyGrid}>
+              <View style={styles.monthlyCell}>
+                <Text style={styles.monthlyCellLabel}>{t('farmerHomeTotalVolLabel')}</Text>
+                <Text style={styles.monthlyCellValue}>
+                  {formatLocalizedMilkQuantity(monthlySummary?.totalLiters ?? 0, 'LITERS', locale)}
+                </Text>
+              </View>
+              <View style={styles.monthlyCell}>
+                <Text style={styles.monthlyCellLabel}>{t('farmerHomeAvgFatSnfLabel')}</Text>
+                <Text style={styles.monthlyCellValue}>
+                  {formatLocalizedPercent(monthlySummary?.avgFat ?? 0, locale)} /{' '}
+                  {formatLocalizedPercent(monthlySummary?.avgSnf ?? 0, locale)}
+                </Text>
+              </View>
+              <View style={styles.monthlyCell}>
+                <Text style={styles.monthlyCellLabel}>{t('farmerHomeCowVolLabel')}</Text>
+                <Text style={styles.monthlyCellValue}>
+                  {formatLocalizedMilkQuantity(monthlySummary?.cowLiters ?? 0, 'LITERS', locale)}
+                </Text>
+              </View>
+              <View style={styles.monthlyCell}>
+                <Text style={styles.monthlyCellLabel}>{t('farmerHomeBuffaloVolLabel')}</Text>
+                <Text style={styles.monthlyCellValue}>
+                  {formatLocalizedMilkQuantity(
+                    monthlySummary?.buffaloLiters ?? 0,
+                    'LITERS',
+                    locale
+                  )}
+                </Text>
               </View>
             </View>
-          </ClayCard>
-        </Pressable>
-
-        {/* Monthly Performance Summary */}
-        <ClayCard variant="raised" style={styles.monthlyCard}>
-          <View style={styles.cardHeaderRow}>
-            <Text style={styles.cardSectionTitle}>
-              {t('farmerHomeMonthlyPerfSuffix', {
-                monthYear:
-                  monthlySummary?.monthYear || formatLocalizedMonthYear(new Date(), locale),
-              })}
-            </Text>
-            <ClayBadge
-              label={t('farmerHomePoursBadge', { count: monthlySummary?.transactionCount ?? 0 })}
-              variant="neutral"
-            />
           </View>
 
-          <View style={styles.monthlyGrid}>
-            <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>{t('farmerHomeTotalVolLabel')}</Text>
-              <Text style={styles.gridCellValue}>
-                {formatLocalizedMilkQuantity(monthlySummary?.totalLiters ?? 0, 'LITERS', locale)}
+          {/* Quick Actions (Preserves existing Home navigation shortcuts) */}
+          <View style={styles.quickActionsRow}>
+            <Pressable
+              onPress={() => router.push('/(main)/collection' as any)}
+              style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+            >
+              <NavMilkIcon size={24} color={MEMBER_COLORS.totalBarGreen} />
+              <Text style={styles.quickActionText} numberOfLines={1}>
+                {t('farmerHomeQuickHistory')}
               </Text>
-            </View>
-            <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>{t('farmerHomeAvgFatSnfLabel')}</Text>
-              <Text style={styles.gridCellValue}>
-                {formatLocalizedPercent(monthlySummary?.avgFat ?? 0, locale)} /{' '}
-                {formatLocalizedPercent(monthlySummary?.avgSnf ?? 0, locale)}
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/(main)/bills' as any)}
+              style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+            >
+              <NavBillsIcon size={24} color={MEMBER_COLORS.totalBarGreen} />
+              <Text style={styles.quickActionText} numberOfLines={1}>
+                {t('farmerHomeQuickStatements')}
               </Text>
-            </View>
-            <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>{t('farmerHomeCowVolLabel')}</Text>
-              <Text style={styles.gridCellValue}>
-                {formatLocalizedMilkQuantity(monthlySummary?.cowLiters ?? 0, 'LITERS', locale)}
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/(main)/profile/diagnostics' as any)}
+              style={({ pressed }) => [styles.quickActionCard, pressed && styles.pressed]}
+            >
+              <BiometricSuccessBadge size={24} />
+              <Text style={styles.quickActionText} numberOfLines={1}>
+                {t('farmerHomeQuickSensor')}
               </Text>
-            </View>
-            <View style={styles.gridCell}>
-              <Text style={styles.gridCellLabel}>{t('farmerHomeBuffaloVolLabel')}</Text>
-              <Text style={styles.gridCellValue}>
-                {formatLocalizedMilkQuantity(monthlySummary?.buffaloLiters ?? 0, 'LITERS', locale)}
-              </Text>
-            </View>
+            </Pressable>
           </View>
-        </ClayCard>
-
-        {/* Quick Actions Grid */}
-        <View style={styles.quickActionsRow}>
-          <Pressable
-            onPress={() => router.push('/(main)/collection')}
-            style={({ pressed }) => [styles.quickActionBox, pressed && styles.pressed]}
-          >
-            <ClayCard variant="raised" style={styles.quickActionInner}>
-              <NavMilkIcon size={26} color={DFARM_COLORS.forest} />
-              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickHistory')}</Text>
-            </ClayCard>
-          </Pressable>
-
-          <Pressable
-            onPress={() => router.push('/(main)/bills')}
-            style={({ pressed }) => [styles.quickActionBox, pressed && styles.pressed]}
-          >
-            <ClayCard variant="raised" style={styles.quickActionInner}>
-              <NavBillsIcon size={26} color={DFARM_COLORS.forest} />
-              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickStatements')}</Text>
-            </ClayCard>
-          </Pressable>
-
-          <Pressable
-            onPress={() => router.push('/(main)/profile/diagnostics')}
-            style={({ pressed }) => [styles.quickActionBox, pressed && styles.pressed]}
-          >
-            <ClayCard variant="raised" style={styles.quickActionInner}>
-              <BiometricSuccessBadge size={26} />
-              <Text style={styles.quickActionTitle}>{t('farmerHomeQuickSensor')}</Text>
-            </ClayCard>
-          </Pressable>
         </View>
       </ScrollView>
 
@@ -401,82 +553,55 @@ export default function DashboardScreen() {
         visible={switchModalVisible}
         onClose={() => setSwitchModalVisible(false)}
       />
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: DFARM_COLORS.ivory,
+    backgroundColor: MEMBER_COLORS.screenCream,
   },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: DFARM_COLORS.line,
-    backgroundColor: DFARM_COLORS.paper,
+  scrollContent: {
+    paddingBottom: 24,
   },
-  userColumn: {
-    flex: 1,
-    marginRight: 12,
+  body: {
+    paddingHorizontal: 14,
+    paddingTop: 4,
+    gap: 12,
   },
-  greetingText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
-  },
-  userName: {
-    ...DFARM_TYPOGRAPHY.h2,
-    color: DFARM_COLORS.ink,
-  },
-  dairyTagRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  greetingSection: {
     gap: 4,
-    marginTop: 2,
+    marginBottom: 2,
   },
-  dairyTag: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.forest,
-    fontWeight: '600',
+  greetingTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  greetingHeadline: {
+    fontSize: 21,
+    lineHeight: 27,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
     flex: 1,
-  },
-  switchPill: {
-    backgroundColor: DFARM_COLORS.sageSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
-    marginLeft: 6,
-  },
-  switchPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: DFARM_COLORS.forest,
-  },
-  diagBadgeBtn: {
-    alignSelf: 'center',
-  },
-  topActionsCol: {
-    alignItems: 'flex-end',
-    gap: 6,
   },
   liveSyncPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: DFARM_COLORS.paper,
+    backgroundColor: MEMBER_COLORS.cardSurfacePure,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
+    borderColor: MEMBER_COLORS.cardBorder,
+    borderRadius: MEMBER_RADIUS.pill,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: DFARM_RADIUS.pill,
+    flexShrink: 0,
   },
   liveSyncDot: {
-    width: 7,
-    height: 7,
+    width: 6.5,
+    height: 6.5,
     borderRadius: 4,
   },
   liveSyncDotOn: {
@@ -488,258 +613,424 @@ const styles = StyleSheet.create({
   liveSyncText: {
     fontSize: 10,
     fontWeight: '700',
-    color: DFARM_COLORS.muted,
+    color: MEMBER_COLORS.inkMuted,
   },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    paddingBottom: 28,
+  dairyMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dairySelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
+  },
+  dairySelectorText: {
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkBody,
+    flexShrink: 1,
+  },
+  testFaceChip: {
+    flexShrink: 0,
   },
   enrollmentBanner: {
-    marginBottom: 16,
-    padding: 16,
     backgroundColor: DFARM_COLORS.brassPale,
+    borderRadius: MEMBER_RADIUS.cardMd,
     borderWidth: 1.5,
     borderColor: DFARM_COLORS.brass,
+    padding: 12,
+    gap: 10,
   },
   enrollmentBannerHeader: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 12,
-    marginBottom: 12,
+    gap: 10,
   },
-  enrollmentBannerIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: DFARM_RADIUS.md,
-    backgroundColor: DFARM_COLORS.sageSoft,
+  enrollmentIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: MEMBER_COLORS.sagePillBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  enrollmentBannerEmoji: {
-    fontSize: 20,
-  },
-  enrollmentBannerTextBox: {
+  enrollmentTextCol: {
     flex: 1,
   },
-  enrollmentBannerTitle: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '700',
-    color: DFARM_COLORS.ink,
-    marginBottom: 4,
+  enrollmentTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    marginBottom: 2,
   },
-  enrollmentBannerSubtitle: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
+  enrollmentSub: {
+    fontSize: 11.5,
     lineHeight: 16,
+    color: MEMBER_COLORS.inkMuted,
   },
-  enrollmentActionBtn: {
-    backgroundColor: DFARM_COLORS.forest,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: DFARM_RADIUS.pill,
+  enrollmentCta: {
+    backgroundColor: MEMBER_COLORS.totalBarGreen,
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  enrollmentCtaText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  datePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: MEMBER_COLORS.neutralChipBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.neutralChipBorder,
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  datePillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  metricRow3: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  metricMiniCard: {
+    flex: 1,
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.cardMd,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    paddingVertical: 11,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 3,
+    ...MEMBER_SHADOWS.cardSoft,
   },
-  enrollmentActionBtnText: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    color: '#FFFFFF',
-    fontWeight: '700',
+  metricMiniLabel: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkBody,
+    textAlign: 'center',
   },
-  heroCard: {
-    marginBottom: 16,
-    padding: 18,
+  metricMiniValue: {
+    fontSize: 18,
+    lineHeight: 22,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    textAlign: 'center',
   },
-  heroHeader: {
+  clrStrip: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 14,
-  },
-  shiftPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: DFARM_COLORS.sageSoft,
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: MEMBER_COLORS.sagePillBg,
+    borderRadius: MEMBER_RADIUS.chip,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.sagePillBorder,
     paddingVertical: 5,
     paddingHorizontal: 10,
-    borderRadius: DFARM_RADIUS.pill,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    gap: 6,
   },
-  shiftPillText: {
-    ...DFARM_TYPOGRAPHY.badge,
-    color: DFARM_COLORS.forest,
-    fontWeight: '700',
+  clrStripLabel: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkMuted,
   },
-  metricRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginVertical: 4,
-  },
-  metricItem: {
-    flex: 1,
-  },
-  metricLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
-    marginBottom: 2,
-  },
-  metricValueLarge: {
-    ...DFARM_TYPOGRAPHY.numberDisplay,
-    color: DFARM_COLORS.ink,
-  },
-  unitText: {
-    ...DFARM_TYPOGRAPHY.h3,
-    color: DFARM_COLORS.muted,
-  },
-  metricDivider: {
-    width: 1.5,
-    height: 38,
-    backgroundColor: DFARM_COLORS.line,
-    marginHorizontal: 14,
-  },
-  qualityContainer: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 14,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.rowDivider,
-  },
-  qualityPill: {
-    flex: 1,
-    backgroundColor: DFARM_COLORS.ivory,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: DFARM_RADIUS.sm,
-    borderWidth: 1,
-    borderColor: DFARM_COLORS.line,
-    alignItems: 'center',
-  },
-  qualityLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    fontSize: 10,
-    color: DFARM_COLORS.muted,
-    marginBottom: 2,
-  },
-  qualityValue: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
+  clrStripValue: {
+    fontSize: 12.5,
     fontWeight: '800',
-    color: DFARM_COLORS.ink,
+    color: MEMBER_COLORS.inkDeep,
   },
-  emptyToday: {
-    paddingVertical: 14,
-    alignItems: 'center',
+  clrDot: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: MEMBER_COLORS.inkMuted,
   },
-  emptyTodayTitle: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '700',
-    color: DFARM_COLORS.ink,
-    marginBottom: 4,
+  walletCard: {
+    backgroundColor: MEMBER_COLORS.walletBgStart,
+    borderRadius: MEMBER_RADIUS.card,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.walletBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    gap: 10,
+    ...MEMBER_SHADOWS.cardSoft,
   },
-  emptyTodayText: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  khataCard: {
-    marginBottom: 16,
-    padding: 18,
-  },
-  cardHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  cardSectionTitle: {
-    ...DFARM_TYPOGRAPHY.h3,
-    color: DFARM_COLORS.ink,
-  },
-  balanceAmount: {
-    ...DFARM_TYPOGRAPHY.numberDisplay,
-    color: DFARM_COLORS.forest,
-    marginVertical: 4,
-  },
-  khataStatsRow: {
+  walletTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: DFARM_COLORS.rowDivider,
+    gap: 11,
   },
-  khataStatCol: {
+  walletMidCol: {
     flex: 1,
+    minWidth: 0,
   },
-  khataSubLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.muted,
-  },
-  khataSubValueCredit: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
+  walletLabel: {
+    fontSize: 12.5,
+    lineHeight: 16,
     fontWeight: '700',
+    color: MEMBER_COLORS.inkBody,
+  },
+  walletAmount: {
+    fontSize: 22,
+    lineHeight: 27,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    marginTop: 1,
+  },
+  walletBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: MEMBER_COLORS.walletBtnBg,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.walletBtnBorder,
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    flexShrink: 0,
+    ...MEMBER_SHADOWS.pill,
+  },
+  walletBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  walletStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(20, 38, 27, 0.1)',
+    paddingTop: 8,
+    gap: 8,
+  },
+  walletStatItem: {
+    flex: 1,
+    minWidth: 0,
+  },
+  walletStatDivider: {
+    width: 1,
+    height: 26,
+    backgroundColor: 'rgba(20, 38, 27, 0.14)',
+  },
+  walletStatLabel: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkMuted,
+  },
+  walletStatCredit: {
+    fontSize: 12,
+    fontWeight: '800',
     color: DFARM_COLORS.success,
-    marginTop: 2,
+    marginTop: 1,
   },
-  khataSubValueDebit: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '700',
+  walletStatDebit: {
+    fontSize: 12,
+    fontWeight: '800',
     color: DFARM_COLORS.error,
-    marginTop: 2,
+    marginTop: 1,
+  },
+  walletStatOther: {
+    fontSize: 9.5,
+    color: MEMBER_COLORS.inkMuted,
+    marginTop: 1,
+  },
+  sectionBlock: {
+    gap: 8,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  sectionTitleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    lineHeight: 21,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  seeAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  seeAllText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: MEMBER_COLORS.forestAction,
+  },
+  recentCard: {
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.card,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    overflow: 'hidden',
+    ...MEMBER_SHADOWS.cardSoft,
+  },
+  recentEmpty: {
+    paddingVertical: 16,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  recentEmptyText: {
+    fontSize: 12.5,
+    color: MEMBER_COLORS.inkMuted,
+    textAlign: 'center',
+  },
+  recentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    gap: 10,
+  },
+  recentRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: MEMBER_COLORS.cardDivider,
+  },
+  recentCalBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: MEMBER_COLORS.screenCreamSoft,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardDivider,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recentInfoCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  recentDateLine: {
+    fontSize: 13,
+    lineHeight: 17,
+    fontWeight: '700',
+    color: MEMBER_COLORS.inkDeep,
+  },
+  recentMetaLine: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '600',
+    color: MEMBER_COLORS.inkBody,
+    marginTop: 1,
+  },
+  recentShiftPill: {
+    borderRadius: MEMBER_RADIUS.pill,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  shiftPillMorning: {
+    backgroundColor: MEMBER_COLORS.morningPillBg,
+  },
+  shiftPillEvening: {
+    backgroundColor: MEMBER_COLORS.eveningPillBg,
+  },
+  recentShiftPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  shiftPillMorningText: {
+    color: MEMBER_COLORS.morningPillText,
+  },
+  shiftPillEveningText: {
+    color: MEMBER_COLORS.eveningPillText,
   },
   monthlyCard: {
-    marginBottom: 16,
-    padding: 18,
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.card,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    padding: 14,
+    gap: 10,
+    ...MEMBER_SHADOWS.cardSoft,
+  },
+  monthlyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  monthlyTitle: {
+    fontSize: 14.5,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
+    flex: 1,
   },
   monthlyGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
-    marginTop: 10,
+    gap: 8,
   },
-  gridCell: {
-    flexBasis: '47%',
-    backgroundColor: DFARM_COLORS.surfaceInset,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+  monthlyCell: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    backgroundColor: MEMBER_COLORS.screenCreamSoft,
     borderRadius: DFARM_RADIUS.sm,
     borderWidth: 1,
-    borderColor: DFARM_COLORS.border,
+    borderColor: MEMBER_COLORS.cardDivider,
+    paddingVertical: 9,
+    paddingHorizontal: 11,
   },
-  gridCellLabel: {
-    ...DFARM_TYPOGRAPHY.bodySm,
-    color: DFARM_COLORS.secondaryText,
+  monthlyCellLabel: {
+    fontSize: 10.5,
+    color: MEMBER_COLORS.inkMuted,
     marginBottom: 2,
   },
-  gridCellValue: {
-    ...DFARM_TYPOGRAPHY.bodyMd,
-    fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+  monthlyCellValue: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: MEMBER_COLORS.inkDeep,
   },
   quickActionsRow: {
     flexDirection: 'row',
-    gap: 10,
+    gap: 9,
   },
-  quickActionBox: {
+  quickActionCard: {
     flex: 1,
-  },
-  quickActionInner: {
+    backgroundColor: MEMBER_COLORS.cardSurface,
+    borderRadius: MEMBER_RADIUS.cardMd,
+    borderWidth: 1,
+    borderColor: MEMBER_COLORS.cardBorder,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 14,
-    gap: 8,
+    gap: 6,
+    ...MEMBER_SHADOWS.cardSoft,
   },
-  quickActionTitle: {
-    ...DFARM_TYPOGRAPHY.bodySm,
+  quickActionText: {
+    fontSize: 11.5,
     fontWeight: '700',
-    color: DFARM_COLORS.primaryText,
+    color: MEMBER_COLORS.inkDeep,
+    textAlign: 'center',
   },
   pressed: {
     transform: [{ scale: 0.98 }],
-    opacity: 0.9,
+    opacity: 0.88,
+  },
+  rowPressed: {
+    backgroundColor: MEMBER_COLORS.screenCreamSoft,
   },
 });

@@ -498,4 +498,70 @@ describe('Phase 5 Gate 5.3 & 5.5: SyncCoordinator, Response Handling, Concurrenc
     h.coordinator.destroy();
     await h.db.close();
   });
+
+  it('clears activeContext and avoids repeated unhandled rejections when DB init fails with SQLCIPHER_UNAVAILABLE', async () => {
+    const h = setupHarness({ initialOnline: true });
+    const initSpy = jest
+      .spyOn(h.db, 'initialize')
+      .mockRejectedValueOnce(
+        new Error(
+          'SQLCIPHER_UNAVAILABLE: Active native SQLite binary does not report PRAGMA cipher_version; refusing unencrypted storage'
+        )
+      );
+
+    await expect(
+      h.coordinator.setActiveContext(STAFF_CENTER_A, { autoSync: true })
+    ).rejects.toThrow('SQLCIPHER_UNAVAILABLE');
+
+    const snap = h.statusService.getSnapshot();
+    expect(snap.hasActiveContext).toBe(false);
+    expect(snap.activeScope).toBeNull();
+    expect(snap.syncState).toBe('ERROR');
+    expect(snap.lastErrorCode).toBe('SQLCIPHER_UNAVAILABLE');
+
+    // Subsequent reconnect & foreground events must NOT re-trigger DB init or throw unhandled rejections
+    h.connectivity.setOnline(false);
+    h.connectivity.setOnline(true);
+    h.connectivity.emitForeground();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(initSpy).toHaveBeenCalledTimes(1);
+
+    // Once DB init succeeds, activeContext recovers and clears prior init error
+    initSpy.mockRestore();
+    await h.coordinator.setActiveContext(STAFF_CENTER_A, { autoSync: false });
+    const recovered = h.statusService.getSnapshot();
+    expect(recovered.hasActiveContext).toBe(true);
+    expect(recovered.lastErrorCode).toBeNull();
+    expect(recovered.lastErrorMessage).toBeNull();
+
+    h.coordinator.destroy();
+    await h.db.close();
+  });
+
+  it('catches background syncNow failures triggered by reconnect or foreground without unhandled rejections', async () => {
+    const h = setupHarness({ initialOnline: true });
+    await h.coordinator.setActiveContext(STAFF_CENTER_A, { autoSync: false });
+
+    const syncSpy = jest
+      .spyOn(h.coordinator, 'syncNow')
+      .mockRejectedValueOnce(new Error('OFFLINE_DB_ROTATION_IN_PROGRESS: Busy'));
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      h.connectivity.emitForeground();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      syncSpy.mockRestore();
+    }
+
+    expect(unhandled).toHaveLength(0);
+    expect(h.statusService.getSnapshot().syncState).toBe('ERROR');
+    expect(h.statusService.getSnapshot().lastErrorCode).toBe('OFFLINE_DB_ROTATION_IN_PROGRESS');
+
+    h.coordinator.destroy();
+    await h.db.close();
+  });
 });

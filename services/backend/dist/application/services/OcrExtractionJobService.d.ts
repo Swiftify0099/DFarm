@@ -19,6 +19,10 @@ export interface OcrJobDiagnostics {
     provider?: string | null;
     providerHost?: string | null;
     modelId?: string | null;
+    primaryModelId?: string | null;
+    fallbackModelUsed?: boolean;
+    protocolFallbackUsed?: boolean;
+    attemptedModels?: string[];
     preprocessingDurationMs: number | null;
     providerDurationMs: number | null;
     totalDurationMs: number | null;

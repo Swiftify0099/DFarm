@@ -475,6 +475,13 @@ describe('Vision OCR HTTP 503 Bounded Retry, Diagnostics & Native Google Gemini 
       process.env.VISION_OCR_MODEL_ID = 'gemini-helium';
       process.env.VISION_OCR_MAX_RETRIES = '2';
 
+      // Missing VISION_OCR_BASE_URL must fail explicitly instead of silently defaulting
+      assert.throws(
+        () => resolveVisionOcrConfig(),
+        (err) => err.code === 'VISION_OCR_CONFIGURATION_REQUIRED' && err.statusCode === 503
+      );
+
+      process.env.VISION_OCR_BASE_URL = GEMINI_API_BASE;
       const resolved = resolveVisionOcrConfig();
       assert.equal(resolved.provider, 'GOOGLE_GEMINI');
       assert.equal(resolved.apiBaseUrl, GEMINI_API_BASE);
@@ -707,5 +714,311 @@ describe('Vision OCR HTTP 503 Bounded Retry, Diagnostics & Native Google Gemini 
       .set('Authorization', `Bearer ${tenantB.adminToken}`);
     assert.equal(crossTenantResp.status, 404);
     assert.ok(baseHttpUrl);
+  });
+
+  it('retries mid-stream SSE HTTP 503 error events with full sanitized diagnostics on OPENAI_COMPATIBLE endpoints', async () => {
+    let callCount = 0;
+    const sse503Svc = new VisionOcrService({
+      fetchImpl: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    model: 'gemini-helium',
+                    error: {
+                      code: 503,
+                      status: 'UNAVAILABLE',
+                      message: `Upstream overloaded Bearer ${GEMINI_FAKE_KEY}`,
+                    },
+                  })}\n\n`
+                )
+              );
+              controller.close();
+            },
+          });
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/event-stream' }),
+            body: stream,
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            model: 'gemini-helium',
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { content: JSON.stringify(VALID_COW_MATRIX) },
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const result = await sse503Svc.extractRateMatrix(
+      { fileBase64: SAMPLE_JPEG_BASE64, mimeType: 'image/jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      {
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: GEMINI_FAKE_KEY,
+        modelId: 'gemini-helium',
+        timeoutMs: 15000,
+        maxRetries: 2,
+        retryBaseDelayMs: 20,
+      }
+    );
+
+    assert.equal(callCount, 2);
+    assert.equal(result.diagnostics.retryCount, 1);
+    assert.equal(result.diagnostics.attemptNumber, 2);
+    assert.equal(result.diagnostics.maxAttempts, 3);
+    assert.equal(result.diagnostics.providerHost, 'generativelanguage.googleapis.com');
+    assert.equal(result.cells.length, 4);
+
+    // Exhausted mid-stream 503 surfaces sanitized diagnostics without leaking API key
+    const alwaysSse503Svc = new VisionOcrService({
+      fetchImpl: async () => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  model: 'gemini-helium',
+                  error: {
+                    code: 503,
+                    status: 'UNAVAILABLE',
+                    message: `Service busy with key ${GEMINI_FAKE_KEY}`,
+                  },
+                })}\n\n`
+              )
+            );
+            controller.close();
+          },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'text/event-stream' }),
+          body: stream,
+        };
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        alwaysSse503Svc.extractRateMatrix(
+          { fileBase64: SAMPLE_JPEG_BASE64, mimeType: 'image/jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+          {
+            provider: 'OPENAI_COMPATIBLE',
+            apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+            apiKey: GEMINI_FAKE_KEY,
+            modelId: 'gemini-helium',
+            timeoutMs: 15000,
+            maxRetries: 1,
+            retryBaseDelayMs: 15,
+          }
+        ),
+      (err) => {
+        assert.equal(err.code, 'VISION_OCR_PROVIDER_ERROR');
+        assert.equal(err.details.providerHttpStatus, 503);
+        assert.equal(err.details.failureLayer, 'PROVIDER_UPSTREAM_5XX');
+        assert.equal(err.details.providerHost, 'generativelanguage.googleapis.com');
+        assert.equal(err.details.retryable, true);
+        assert.equal(err.details.retryCount, 1);
+        assert.equal(err.details.attemptNumber, 2);
+        assert.equal(err.details.maxAttempts, 2);
+        assert.equal(err.details.streamed, true);
+        assert.equal(err.details.upstreamErrorCode, 'UNAVAILABLE');
+        assert.ok(!String(err.details.upstreamErrorMessage || '').includes(GEMINI_FAKE_KEY));
+        return true;
+      }
+    );
+  });
+
+  it('recovers from persistent gemini-helium HTTP 503 via native GOOGLE_GEMINI protocol fallback, reasoning_effort=low, and Gemini fallback models without affecting BazaarLink', async () => {
+    // 1. Default fallback config & safety boundaries
+    const prevEnv = {
+      VISION_OCR_FALLBACK_MODELS: process.env.VISION_OCR_FALLBACK_MODELS,
+      VISION_OCR_THINKING_LEVEL: process.env.VISION_OCR_THINKING_LEVEL,
+    };
+    try {
+      delete process.env.VISION_OCR_FALLBACK_MODELS;
+      delete process.env.VISION_OCR_THINKING_LEVEL;
+
+      const geminiCompatCfg = resolveVisionOcrConfig({
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: GEMINI_FAKE_KEY,
+        modelId: 'gemini-helium',
+      });
+      assert.deepEqual(geminiCompatCfg.fallbackModels, ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+      assert.equal(geminiCompatCfg.thinkingLevel, 'low');
+
+      const bazaarCfg = resolveVisionOcrConfig(VALID_COMPAT_CFG);
+      assert.deepEqual(bazaarCfg.fallbackModels, []);
+      assert.equal(bazaarCfg.thinkingLevel, undefined);
+
+      // Explicit VISION_OCR_FALLBACK_MODELS=none disables Gemini auto-fallback
+      process.env.VISION_OCR_FALLBACK_MODELS = 'none';
+      const disabledFbCfg = resolveVisionOcrConfig({
+        provider: 'GOOGLE_GEMINI',
+        apiBaseUrl: GEMINI_API_BASE,
+        apiKey: GEMINI_FAKE_KEY,
+        modelId: 'gemini-helium',
+      });
+      assert.deepEqual(disabledFbCfg.fallbackModels, []);
+
+      // BazaarLink blocks auto/auto:free inside fallbackModels
+      assert.throws(
+        () =>
+          validateVisionOcrConfig({
+            ...VALID_COMPAT_CFG,
+            fallbackModels: ['auto:free'],
+          }),
+        (err) => err.code === 'VISION_OCR_PAID_FALLBACK_BLOCKED'
+      );
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    // 2. Non-SSE 503 on OPENAI_COMPATIBLE gemini-helium -> Attempt 2 native gemini-helium (503) -> Attempt 3 native gemini-3.8-flash (200)
+    const requests = [];
+    const fallbackSvc = new VisionOcrService({
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push({ url, headers: init.headers, body });
+        if (requests.length <= 2) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: new Headers({ 'content-type': 'text/html' }),
+            text: async () => '<html><body><h1>503 Service Unavailable</h1><p>Overloaded</p></body></html>',
+          };
+        }
+        return buildGeminiSuccess(VALID_COW_MATRIX, 'gemini-3.8-flash');
+      },
+    });
+
+    const recovered = await fallbackSvc.extractRateMatrix(
+      {
+        fileBase64: SAMPLE_JPEG_BASE64,
+        mimeType: 'image/jpeg',
+        fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg',
+        milkCategoryHint: 'COW',
+        targetAxesMode: 'FAT_SNF',
+      },
+      resolveVisionOcrConfig({
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: GEMINI_FAKE_KEY,
+        modelId: 'gemini-helium',
+        timeoutMs: 30000,
+        maxRetries: 2,
+        retryBaseDelayMs: 15,
+      })
+    );
+
+    assert.equal(requests.length, 3);
+    // Attempt 1: OpenAI compat with reasoning_effort=low
+    assert.equal(requests[0].url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    assert.equal(requests[0].body.model, 'gemini-helium');
+    assert.equal(requests[0].body.reasoning_effort, 'low');
+    // Attempt 2: Native Google Gemini with same model gemini-helium
+    assert.equal(requests[1].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent');
+    assert.equal(requests[1].headers['x-goog-api-key'], GEMINI_FAKE_KEY);
+    // Attempt 3: Native Google Gemini with fallback model gemini-3.8-flash
+    assert.equal(requests[2].url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
+    assert.equal(recovered.provider, 'GOOGLE_GEMINI');
+    assert.equal(recovered.modelId, 'gemini-3.8-flash');
+    assert.equal(recovered.diagnostics.primaryModelId, 'gemini-helium');
+    assert.equal(recovered.diagnostics.fallbackModelUsed, true);
+    assert.equal(recovered.diagnostics.protocolFallbackUsed, true);
+    assert.deepEqual(recovered.diagnostics.attemptedModels, ['gemini-helium', 'gemini-3.8-flash']);
+    assert.equal(recovered.diagnostics.retryCount, 2);
+    assert.equal(recovered.diagnostics.attemptNumber, 3);
+    assert.ok(recovered.warnings.some((w) => w.includes('OCR_MODEL_FALLBACK')));
+
+    // 3. Fallback model 404 advances to next fallback model (gemini-3.5-flash-lite) when maxRetries=3
+    const cascadeUrls = [];
+    const cascadeSvc = new VisionOcrService({
+      fetchImpl: async (url, init) => {
+        cascadeUrls.push(url);
+        const body = JSON.parse(init.body || '{}');
+        const targetModel = body.model || url;
+        if (String(targetModel).includes('gemini-helium')) {
+          return buildHttpErrorResponse(503, { error: { status: 'UNAVAILABLE', message: 'Busy' } });
+        }
+        if (String(targetModel).includes('gemini-3.8-flash')) {
+          return buildHttpErrorResponse(404, { error: { status: 'NOT_FOUND', message: 'Model not enabled' } });
+        }
+        return buildGeminiSuccess(VALID_COW_MATRIX, 'gemini-3.5-flash-lite');
+      },
+    });
+    const cascadeRes = await cascadeSvc.extractRateMatrix(
+      { fileBase64: SAMPLE_JPEG_BASE64, mimeType: 'image/jpeg', milkCategoryHint: 'COW', targetAxesMode: 'FAT_SNF' },
+      resolveVisionOcrConfig({
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKey: GEMINI_FAKE_KEY,
+        modelId: 'gemini-helium',
+        timeoutMs: 30000,
+        maxRetries: 3,
+        retryBaseDelayMs: 10,
+      })
+    );
+    assert.equal(cascadeUrls.length, 4);
+    assert.equal(cascadeRes.modelId, 'gemini-3.5-flash-lite');
+    assert.deepEqual(cascadeRes.diagnostics.attemptedModels, [
+      'gemini-helium',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+    ]);
+
+    // 4. Exhausted HTML 503 strips HTML tags safely into readable upstreamErrorMessage
+    const html503Svc = new VisionOcrService({
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '<html><body><h1>503 Service Unavailable</h1><p>High demand</p></body></html>',
+      }),
+    });
+    await assert.rejects(
+      () =>
+        html503Svc.extractRateMatrix(
+          { fileBase64: SAMPLE_JPEG_BASE64, mimeType: 'image/jpeg' },
+          resolveVisionOcrConfig({
+            provider: 'GOOGLE_GEMINI',
+            apiBaseUrl: GEMINI_API_BASE,
+            apiKey: GEMINI_FAKE_KEY,
+            modelId: 'gemini-helium',
+            fallbackModels: [],
+            maxRetries: 0,
+            retryBaseDelayMs: 10,
+          })
+        ),
+      (err) => {
+        assert.equal(err.code, 'VISION_OCR_PROVIDER_ERROR');
+        assert.equal(err.details.upstreamErrorMessage.includes('<html'), false);
+        assert.match(err.details.upstreamErrorMessage, /503 Service Unavailable/i);
+        assert.match(err.details.upstreamErrorMessage, /High demand/i);
+        return true;
+      }
+    );
   });
 });

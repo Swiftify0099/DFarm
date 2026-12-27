@@ -285,6 +285,10 @@ export const RateChartManagement: React.FC = () => {
     progressPercent: number
     provider?: string | null
     modelId?: string | null
+    primaryModelId?: string | null
+    fallbackModelUsed?: boolean
+    protocolFallbackUsed?: boolean
+    attemptedModels?: string[]
     attemptNumber?: number
     maxAttempts?: number
     retryCount?: number
@@ -336,6 +340,10 @@ export const RateChartManagement: React.FC = () => {
     provider?: string | null
     providerHost?: string | null
     modelId?: string | null
+    primaryModelId?: string | null
+    fallbackModelUsed?: boolean
+    protocolFallbackUsed?: boolean
+    attemptedModels?: string[]
     preprocessingDurationMs?: number | null
     providerDurationMs?: number | null
     totalDurationMs?: number | null
@@ -1523,6 +1531,10 @@ export const RateChartManagement: React.FC = () => {
                   progressPercent: prog.progressPercent,
                   provider: prog.provider ?? null,
                   modelId: prog.modelId ?? null,
+                  primaryModelId: prog.primaryModelId ?? null,
+                  fallbackModelUsed: Boolean(prog.fallbackModelUsed),
+                  protocolFallbackUsed: Boolean(prog.protocolFallbackUsed),
+                  attemptedModels: Array.isArray(prog.attemptedModels) ? prog.attemptedModels : undefined,
                   attemptNumber: prog.attemptNumber,
                   maxAttempts: prog.maxAttempts,
                   retryCount: prog.retryCount,
@@ -1552,6 +1564,10 @@ export const RateChartManagement: React.FC = () => {
             provider: serverDiag?.provider ?? d.provider,
             providerHost: serverDiag?.providerHost ?? null,
             modelId: serverDiag?.modelId ?? d.modelId,
+            primaryModelId: serverDiag?.primaryModelId ?? null,
+            fallbackModelUsed: Boolean(serverDiag?.fallbackModelUsed),
+            protocolFallbackUsed: Boolean(serverDiag?.protocolFallbackUsed),
+            attemptedModels: Array.isArray(serverDiag?.attemptedModels) ? serverDiag.attemptedModels : undefined,
             preprocessingDurationMs:
               normalizedPayload.preprocessingDurationMs ?? serverDiag?.preprocessingDurationMs ?? null,
             providerDurationMs: serverDiag?.providerDurationMs ?? null,
@@ -1683,6 +1699,12 @@ export const RateChartManagement: React.FC = () => {
             provider: err?.details?.provider ?? errDiag?.provider ?? null,
             providerHost: err?.details?.providerHost ?? errDiag?.providerHost ?? null,
             modelId: err?.details?.modelId ?? errDiag?.modelId ?? null,
+            primaryModelId: err?.details?.primaryModelId ?? errDiag?.primaryModelId ?? null,
+            fallbackModelUsed: Boolean(err?.details?.fallbackModelUsed ?? errDiag?.fallbackModelUsed),
+            protocolFallbackUsed: Boolean(err?.details?.protocolFallbackUsed ?? errDiag?.protocolFallbackUsed),
+            attemptedModels: Array.isArray(err?.details?.attemptedModels ?? errDiag?.attemptedModels)
+              ? (err?.details?.attemptedModels ?? errDiag?.attemptedModels)
+              : undefined,
             preprocessingDurationMs:
               normalizedPayload.preprocessingDurationMs ?? errDiag?.preprocessingDurationMs ?? null,
             providerDurationMs: err?.details?.providerDurationMs ?? errDiag?.providerDurationMs ?? null,
@@ -2800,8 +2822,14 @@ export const RateChartManagement: React.FC = () => {
                     {ocrLifecycleStage === 'PREPROCESSING'
                       ? 'Inspecting orientation & preparing rate chart image...'
                       : ocrLifecycleStage === 'RETRY_WAIT'
-                        ? ocrProgress?.stage === 'RETRYING'
-                          ? `OCR Status: Retrying Provider${ocrProgress.provider ? ` (${ocrProgress.provider})` : ''}${ocrProgress.attemptNumber && ocrProgress.maxAttempts ? ` • Attempt ${ocrProgress.attemptNumber} / ${ocrProgress.maxAttempts}` : ''}${ocrProgress.providerHttpStatus ? ` • Last HTTP ${ocrProgress.providerHttpStatus}` : ''}${ocrProgress.nextRetryDelayMs != null ? ` • Next Retry: ${Math.max(1, Math.ceil(ocrProgress.nextRetryDelayMs / 1000))}s` : ''}`
+                        ? ocrProgress?.stage === 'RETRYING' || ocrProgress?.stage === 'RETRYING_FALLBACK'
+                          ? `OCR Status: ${
+                              ocrProgress?.fallbackModelUsed
+                                ? `Switching to Fallback Model (${ocrProgress.modelId || 'fallback'})`
+                                : ocrProgress?.protocolFallbackUsed
+                                  ? `Switching to Native Gemini (${ocrProgress.provider || 'GOOGLE_GEMINI'})`
+                                  : `Retrying Provider${ocrProgress.provider ? ` (${ocrProgress.provider})` : ''}`
+                            }${ocrProgress.attemptNumber && ocrProgress.maxAttempts ? ` • Attempt ${ocrProgress.attemptNumber} / ${ocrProgress.maxAttempts}` : ''}${ocrProgress.providerHttpStatus ? ` • Last HTTP ${ocrProgress.providerHttpStatus}` : ''}${ocrProgress.nextRetryDelayMs != null ? ` • Next Retry: ${Math.max(1, Math.ceil(ocrProgress.nextRetryDelayMs / 1000))}s` : ''}`
                           : ocrProgress?.stage || 'Waiting to retry transient connection...'
                         : `Extracting table structure (${ocrProgress?.stage || 'PROCESSING'} • ${ocrProgress?.progressPercent ?? 20}%)...`}
                   </p>
@@ -2980,11 +3008,41 @@ export const RateChartManagement: React.FC = () => {
                             {ocrDiagnostics.retryAfter ? ` • Retry-After: ${ocrDiagnostics.retryAfter}` : ''}
                           </div>
                         )}
+                        {((ocrDiagnostics.attemptedModels && ocrDiagnostics.attemptedModels.length > 1) ||
+                          ocrDiagnostics.protocolFallbackUsed) && (
+                          <div className="break-words">
+                            {ocrDiagnostics.attemptedModels && ocrDiagnostics.attemptedModels.length > 1
+                              ? `Attempted models: ${ocrDiagnostics.attemptedModels.join(' → ')}`
+                              : ''}
+                            {ocrDiagnostics.attemptedModels && ocrDiagnostics.attemptedModels.length > 1 && ocrDiagnostics.protocolFallbackUsed
+                              ? ' • '
+                              : ''}
+                            {ocrDiagnostics.protocolFallbackUsed ? 'Native GOOGLE_GEMINI fallback attempted' : ''}
+                          </div>
+                        )}
                       </div>
                     )}
                     {ocrDiagnostics?.failureLayer === 'PROVIDER_UPSTREAM_5XX' && ocrDiagnostics.retryCount > 0 && (
                       <p className="text-[11px] text-rose-800">
                         Provider temporarily unavailable (HTTP {ocrDiagnostics.providerHttpStatus ?? 503}). Attempts completed: {ocrDiagnostics.attemptNumber ?? ocrDiagnostics.retryCount + 1}. You can click <strong>Retry OCR Extraction</strong> without uploading the image again.
+                      </p>
+                    )}
+                    {ocrDiagnostics?.failureLayer === 'PROVIDER_UPSTREAM_5XX' &&
+                      ocrDiagnostics.provider === 'OPENAI_COMPATIBLE' &&
+                      ocrDiagnostics.providerHost === 'generativelanguage.googleapis.com' &&
+                      ocrDiagnostics.retryCount > 0 && (
+                        <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                          Google Gemini OpenAI-Compatible Endpoint Notice: consider switching Render env vars to native <code>VISION_OCR_PROVIDER=GOOGLE_GEMINI</code>, <code>VISION_OCR_BASE_URL=https://generativelanguage.googleapis.com/v1beta</code>, <code>VISION_OCR_MODEL_ID=gemini-3.8-flash</code> (with <code>VISION_OCR_FALLBACK_MODELS=gemini-3.5-flash-lite</code> and <code>VISION_OCR_MAX_RETRIES=3</code>) for lower 503 congestion.
+                        </p>
+                      )}
+                    {ocrDiagnostics?.failureLayer === 'PROVIDER_UPSTREAM_5XX' && ocrDiagnostics.retryCount === 0 && !ocrDiagnostics.maxAttempts && !ocrDiagnostics.providerHost && (
+                      <p className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                        Stale Backend Detected: this HTTP {ocrDiagnostics.providerHttpStatus ?? 503} response returned <strong>0 retries</strong> without retry diagnostics (<code>maxAttempts</code> / <code>providerHost</code>). Redeploy the latest backend commit to Render (or set <code>VITE_API_PROXY_TARGET=http://127.0.0.1:4000</code> for a local backend) and verify <code>VISION_OCR_PROVIDER=GOOGLE_GEMINI</code> with <code>VISION_OCR_MAX_RETRIES=2</code>.
+                      </p>
+                    )}
+                    {ocrDiagnostics?.failureLayer === 'PROVIDER_UPSTREAM_5XX' && ocrDiagnostics.retryCount === 0 && ocrDiagnostics.maxAttempts === 1 && (
+                      <p className="text-[11px] text-rose-800">
+                        Automatic retries are disabled on the backend (<code>VISION_OCR_MAX_RETRIES=0</code>). Set <code>VISION_OCR_MAX_RETRIES=2</code> or click <strong>Retry OCR Extraction</strong> without re-uploading.
                       </p>
                     )}
                     {(ocrError.code === 'VISION_OCR_PROVIDER_AUTH_ERROR' ||

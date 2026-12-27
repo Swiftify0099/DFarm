@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import Constants from 'expo-constants';
 import { getOrCreatePersistentInstallationCredentials } from '../features/devices/deviceIdentity';
 import { subscribeCustomerAuthExpired } from '../services/api-client';
 import { useAuth } from '../features/auth/useAuth';
@@ -29,6 +30,41 @@ export interface SharedOfflineEngine {
 }
 
 let sharedEngine: SharedOfflineEngine | null = null;
+let hasWarnedSqlcipherUnavailable = false;
+
+function isRunningInExpoGoRuntime(): boolean {
+  const constantsAny = Constants as {
+    executionEnvironment?: string;
+    appOwnership?: string;
+  } | undefined;
+  return (
+    constantsAny?.executionEnvironment === 'storeClient' ||
+    constantsAny?.appOwnership === 'expo'
+  );
+}
+
+export function formatOfflineInitError(
+  err: unknown,
+  options?: { isExpoGo?: boolean }
+): { code: string; message: string; isSqlcipherUnavailable: boolean } {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  if (rawMessage.includes('SQLCIPHER_UNAVAILABLE')) {
+    const isExpoGo = options?.isExpoGo ?? isRunningInExpoGoRuntime();
+    return {
+      code: 'SQLCIPHER_UNAVAILABLE',
+      isSqlcipherUnavailable: true,
+      message: isExpoGo
+        ? 'SQLCIPHER_UNAVAILABLE: Encrypted offline SQLite is unavailable in Expo Go because Expo Go does not bundle SQLCipher. Build and run the custom Android dev client (npx expo run:android, then npx expo start --dev-client) to enable encrypted offline storage.'
+        : 'SQLCIPHER_UNAVAILABLE: Active native SQLite binary does not include SQLCipher (PRAGMA cipher_version returned empty). Rebuild and reinstall the native app binary (npx expo run:android) with expo.sqlite.useSQLCipher=true.',
+    };
+  }
+  const match = rawMessage.match(/^([A-Z0-9_]+):/);
+  return {
+    code: match ? match[1]! : 'OFFLINE_DB_INIT_FAILED',
+    isSqlcipherUnavailable: false,
+    message: rawMessage,
+  };
+}
 
 export function getSharedOfflineEngine(): SharedOfflineEngine {
   if (!sharedEngine) {
@@ -52,7 +88,9 @@ export function getSharedOfflineEngine(): SharedOfflineEngine {
     });
 
     subscribeCustomerAuthExpired(() => {
-      void coordinator.setActiveContext(null);
+      void coordinator.setActiveContext(null).catch(() => {
+        // Session teardown should not produce an unhandled rejection during logout.
+      });
     });
 
     sharedEngine = {
@@ -118,14 +156,36 @@ export function useOfflineSyncLifecycle(): OfflineSyncDiagnosticsSnapshot {
   useEffect(() => {
     let cancelled = false;
     async function bindSession() {
-      if (!session?.token) {
-        await engine.coordinator.setActiveContext(null);
-        return;
+      try {
+        if (!session?.token) {
+          await engine.coordinator.setActiveContext(null);
+          return;
+        }
+        const creds = await getOrCreatePersistentInstallationCredentials();
+        if (cancelled) return;
+        const context = buildOfflineContextFromSession(session, creds.installationId);
+        await engine.coordinator.setActiveContext(context);
+      } catch (err) {
+        if (cancelled) return;
+        const formatted = formatOfflineInitError(err);
+        engine.statusService.updateRuntimeState({
+          syncState: 'ERROR',
+          hasActiveContext: false,
+          activeScope: null,
+          lastErrorCode: formatted.code,
+          lastErrorMessage: formatted.message,
+        });
+        if (typeof (globalThis as any).__DEV__ === 'boolean' && (globalThis as any).__DEV__) {
+          if (formatted.isSqlcipherUnavailable) {
+            if (!hasWarnedSqlcipherUnavailable) {
+              hasWarnedSqlcipherUnavailable = true;
+              console.warn(`[offline] ${formatted.message}`);
+            }
+          } else {
+            console.warn(`[offline] Failed to initialize offline sync engine: ${formatted.message}`);
+          }
+        }
       }
-      const creds = await getOrCreatePersistentInstallationCredentials();
-      if (cancelled) return;
-      const context = buildOfflineContextFromSession(session, creds.installationId);
-      await engine.coordinator.setActiveContext(context);
     }
     void bindSession();
     return () => {

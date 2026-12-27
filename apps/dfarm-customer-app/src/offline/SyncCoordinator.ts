@@ -19,6 +19,11 @@ import type {
   SyncErrorCategory,
 } from './types';
 
+function extractOfflineErrorCode(message: string): string {
+  const match = message.match(/^([A-Z0-9_]+):/);
+  return match ? match[1]! : 'OFFLINE_SYNC_ERROR';
+}
+
 export interface SyncCoordinatorConfig {
   batchSize?: number;
   maxBatchesPerPass?: number;
@@ -75,6 +80,7 @@ export class SyncCoordinator {
   private readonly nowFn: () => number;
 
   private activeContext: OfflineActorContext | null = null;
+  private contextEpoch = 0;
   private pausedForAuth = false;
   private activeWorkerPromise: Promise<SyncPassResult> | null = null;
   private currentAbortController: AbortController | null = null;
@@ -109,7 +115,7 @@ export class SyncCoordinator {
     this.unsubscribers.push(
       this.deps.connectivity.subscribeReconnect(() => {
         if (this.activeContext && !this.pausedForAuth && !this.destroyed) {
-          void this.syncNow('reconnect');
+          this.triggerBackgroundSync('reconnect');
         }
       }),
       this.deps.connectivity.subscribeState((online) => {
@@ -125,7 +131,7 @@ export class SyncCoordinator {
       }),
       this.deps.connectivity.subscribeForeground(() => {
         if (this.activeContext && !this.pausedForAuth && !this.destroyed && this.deps.connectivity.isOnline()) {
-          void this.syncNow('foreground');
+          this.triggerBackgroundSync('foreground');
         }
       })
     );
@@ -146,6 +152,7 @@ export class SyncCoordinator {
     this.clearScheduledRetryTimer();
 
     if (!context) {
+      this.contextEpoch += 1;
       this.activeContext = null;
       this.pausedForAuth = false;
       if (this.currentAbortController) {
@@ -161,15 +168,41 @@ export class SyncCoordinator {
     }
 
     assertValidOfflineActorContext(context);
-    this.activeContext = { ...context };
+    const epoch = ++this.contextEpoch;
+    const nextContext = { ...context };
+    this.activeContext = null;
     this.pausedForAuth = false;
 
-    await this.deps.db.initialize();
-    await this.deps.outboxRepo.recoverInterruptedSyncEvents(this.activeContext);
-    await this.deps.statusService.refreshFromStorage(this.activeContext, {
-      syncState: this.deps.connectivity.isOnline() ? 'IDLE' : 'OFFLINE',
-      isOnline: this.deps.connectivity.isOnline(),
-    });
+    try {
+      await this.deps.db.initialize();
+      if (this.destroyed || this.contextEpoch !== epoch) return;
+
+      await this.deps.outboxRepo.recoverInterruptedSyncEvents(nextContext);
+      if (this.destroyed || this.contextEpoch !== epoch) return;
+
+      this.activeContext = nextContext;
+      await this.deps.statusService.refreshFromStorage(nextContext, {
+        syncState: this.deps.connectivity.isOnline() ? 'IDLE' : 'OFFLINE',
+        isOnline: this.deps.connectivity.isOnline(),
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      });
+    } catch (err) {
+      if (!this.destroyed && this.contextEpoch === epoch) {
+        this.activeContext = null;
+        const message = err instanceof Error ? err.message : String(err);
+        this.deps.statusService.updateRuntimeState({
+          syncState: 'ERROR',
+          hasActiveContext: false,
+          activeScope: null,
+          lastErrorCode: extractOfflineErrorCode(message),
+          lastErrorMessage: message,
+        });
+      }
+      throw err;
+    }
+
+    if (this.destroyed || this.contextEpoch !== epoch) return;
 
     if (options?.autoSync !== false && this.deps.connectivity.isOnline()) {
       await this.syncNow('session_restore');
@@ -829,13 +862,25 @@ export class SyncCoordinator {
     );
   }
 
+  private triggerBackgroundSync(trigger: string): void {
+    void this.syncNow(trigger).catch((err: unknown) => {
+      if (this.destroyed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      this.deps.statusService.updateRuntimeState({
+        syncState: 'ERROR',
+        lastErrorCode: extractOfflineErrorCode(message),
+        lastErrorMessage: message,
+      });
+    });
+  }
+
   private scheduleRetryWakeup(delayMs: number): void {
     this.clearScheduledRetryTimer();
     if (this.destroyed || !this.activeContext || this.pausedForAuth) return;
     this.scheduledRetryTimer = setTimeout(() => {
       this.scheduledRetryTimer = null;
       if (!this.destroyed && this.activeContext && !this.pausedForAuth) {
-        void this.syncNow('retry_timer');
+        this.triggerBackgroundSync('retry_timer');
       }
     }, delayMs);
     if (typeof (this.scheduledRetryTimer as any)?.unref === 'function') {

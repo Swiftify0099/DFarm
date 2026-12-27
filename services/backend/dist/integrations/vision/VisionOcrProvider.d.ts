@@ -3,11 +3,14 @@ import { type DairyMeasurementConfigDTO, type ExpectedRateMatrixAxes, type MilkC
 import { AppError } from '../../shared/errors/app-error.js';
 import { type PdfPageRenderer } from './PdfPageRenderer.js';
 export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL' | 'GOOGLE_GEMINI';
+export type VisionThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'off';
 export interface VisionOcrProviderConfig {
     provider: VisionProviderType;
     apiBaseUrl: string;
     apiKey: string;
     modelId: string;
+    fallbackModels?: string[];
+    thinkingLevel?: VisionThinkingLevel;
     timeoutMs: number;
     maxTokens?: number;
     maxFileBytes: number;
@@ -25,6 +28,10 @@ export interface VisionOcrProgressUpdate {
     failureLayer?: string | null;
     provider?: VisionProviderType;
     modelId?: string;
+    primaryModelId?: string;
+    fallbackModelUsed?: boolean;
+    protocolFallbackUsed?: boolean;
+    attemptedModels?: string[];
     detail?: string;
 }
 export interface VisionOcrExtractInput {
@@ -76,6 +83,10 @@ export interface VisionOcrExtractionResult {
         provider?: VisionProviderType;
         providerHost?: string | null;
         modelId?: string;
+        primaryModelId?: string | null;
+        fallbackModelUsed?: boolean;
+        protocolFallbackUsed?: boolean;
+        attemptedModels?: string[];
         providerDurationMs: number;
         totalDurationMs: number;
         providerHttpStatus: number;
@@ -207,10 +218,11 @@ export declare function isOpenAiBaseUrl(apiBaseUrl: string): boolean;
 export declare function isOpenRouterBaseUrl(apiBaseUrl: string): boolean;
 export declare function isBazaarLinkBaseUrl(apiBaseUrl: string): boolean;
 export declare function isGoogleGeminiBaseUrl(apiBaseUrl: string): boolean;
+export declare function isExactGoogleGeminiNativeBaseUrl(apiBaseUrl: string): boolean;
 export declare function isGoogleGeminiOpenAiCompatBaseUrl(apiBaseUrl: string): boolean;
 export declare function shouldRenderPdfToImages(config: Pick<VisionOcrProviderConfig, 'provider' | 'apiBaseUrl' | 'modelId'>): boolean;
 export declare function sanitizeUpstreamErrorText(rawText: string): string;
-export declare function extractSafeUpstreamErrorInfo(rawBody: string): {
+export declare function extractSafeUpstreamErrorInfo(rawBody: string, fallbackStatusText?: string): {
     upstreamErrorCode?: string;
     upstreamErrorType?: string;
     upstreamErrorMessage?: string;
@@ -240,7 +252,7 @@ export declare function parseVisionOcrJsonContent(rawContent: string, meta: {
 export declare class OpenAICompatibleVisionClient implements VisionProviderClient {
     readonly name: VisionProviderType;
     private readonly fetchImpl;
-    constructor(provider?: VisionProviderType, fetchImpl?: typeof fetch);
+    constructor(provider: VisionProviderType, fetchImpl?: typeof fetch);
     extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
     private readSseCompletionStream;
 }

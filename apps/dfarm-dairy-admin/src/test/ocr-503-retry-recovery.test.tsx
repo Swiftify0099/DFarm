@@ -224,4 +224,83 @@ describe('Dairy Admin Vision OCR HTTP 503 Retry Ownership & Recovery UI', () => 
       })
     )
   })
+
+  it('flags stale backend deployments when HTTP 503 returns 0 retries without maxAttempts/providerHost diagnostics', async () => {
+    vi.spyOn(api.rateCharts, 'extractOcr').mockRejectedValueOnce(
+      new ApiError(
+        'Vision OCR provider upstream service error (HTTP 503). Please try again shortly.',
+        'VISION_OCR_PROVIDER_ERROR',
+        502,
+        {
+          provider: 'OPENAI_COMPATIBLE',
+          modelId: 'gemini-helium',
+          upstreamStatus: 503,
+          providerHttpStatus: 503,
+          failureLayer: 'PROVIDER_UPSTREAM_5XX',
+          retryCount: 0,
+          retryable: true,
+          jobId: '7191a4a6-78d9-4c1b-a9e1-87b0548c3035',
+          requestId: 'd00af259-7539-403a-8c36-d0af895db4f1',
+        }
+      )
+    )
+
+    const { container } = renderRateChartPage()
+    fireEvent.click(await screen.findByRole('button', { name: /C\. Vision OCR Import/i }))
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['fake-cow-jpg'], 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg', {
+      type: 'image/jpeg',
+    })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(screen.getByText(/Stale Backend Detected:/i)).toBeTruthy()
+      expect(screen.getByText(/Attempts: 1/i)).toBeTruthy()
+      expect(screen.getByText(/Retries: 0/i)).toBeTruthy()
+    })
+  })
+
+  it('displays attempted fallback models, native Gemini protocol notice, and OpenAI-compat recommendation on exhausted Gemini 503', async () => {
+    vi.spyOn(api.rateCharts, 'extractOcr').mockRejectedValueOnce(
+      new ApiError(
+        'Vision OCR provider upstream service error (HTTP 503). Please try again shortly.',
+        'VISION_OCR_PROVIDER_ERROR',
+        502,
+        {
+          provider: 'OPENAI_COMPATIBLE',
+          providerHost: 'generativelanguage.googleapis.com',
+          modelId: 'gemini-3.8-flash',
+          primaryModelId: 'gemini-helium',
+          fallbackModelUsed: true,
+          protocolFallbackUsed: true,
+          attemptedModels: ['gemini-helium', 'gemini-3.8-flash'],
+          upstreamStatus: 503,
+          providerHttpStatus: 503,
+          failureLayer: 'PROVIDER_UPSTREAM_5XX',
+          retryCount: 2,
+          attemptNumber: 3,
+          maxAttempts: 3,
+          retryable: true,
+          jobId: 'c0e833d5-7956-4202-8bcf-73fe0a3d255f',
+          requestId: '6d367764-17af-42a5-9fc9-9bc6c714737e',
+        }
+      )
+    )
+
+    const { container } = renderRateChartPage()
+    fireEvent.click(await screen.findByRole('button', { name: /C\. Vision OCR Import/i }))
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File(['fake-cow-jpg'], 'WhatsApp Image 2026-12-04 at 8.47.08 PM.jpeg', {
+      type: 'image/jpeg',
+    })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+
+    await waitFor(() => {
+      expect(screen.getByText(/Attempted models: gemini-helium → gemini-3\.8-flash/i)).toBeTruthy()
+      expect(screen.getByText(/Native GOOGLE_GEMINI fallback attempted/i)).toBeTruthy()
+      expect(screen.getByText(/Google Gemini OpenAI-Compatible Endpoint Notice:/i)).toBeTruthy()
+    })
+  })
 })
