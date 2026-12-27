@@ -573,8 +573,11 @@ describe('Cross-App Parity: Auto Shift Close, Hardware Freshness, Offline Policy
       </QueryClientProvider>
     );
     expect(hydratedMismatchHtml).toContain('COW · FAT_SNF_DEGREE · v4 · LITERS');
-    expect(hydratedMismatchHtml).toContain('(Disabled in Global Config)');
-    expect(hydratedMismatchHtml).toContain('Blocked: Configuration mismatch');
+    expect(hydratedMismatchHtml).not.toContain('(Disabled in Global Config)');
+    expect(hydratedMismatchHtml).not.toContain('Required by Chart • Disabled Globally');
+    expect(hydratedMismatchHtml).not.toContain('Degree (CLR) Off');
+    expect(hydratedMismatchHtml).not.toContain('data-label="Degree (CLR)');
+    expect(hydratedMismatchHtml).toContain('Blocked: Configuration conflict (RATE_CHART_REQUIRES_DISABLED_MEASUREMENT)');
   });
 
   it('8. Customer history normalization, receipt & PDF export preserve captured CLR, real rateChartVersion, and omit fabricated 0% SNF', () => {

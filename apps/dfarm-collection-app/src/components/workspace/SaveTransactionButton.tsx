@@ -58,7 +58,10 @@ export const SaveTransactionButton: React.FC<SaveTransactionButtonProps> = ({
       </ClayButton>
 
       {!canSubmit && lockReason && (
-        <p className="text-center text-xs text-amber-700 font-medium bg-amber-50 py-1.5 px-3 rounded-lg border border-amber-200">
+        <p
+          role="alert"
+          className="text-center text-xs text-amber-700 font-medium bg-amber-50 py-1.5 px-3 rounded-lg border border-amber-200"
+        >
           {lockReason}
         </p>
       )}

@@ -11,7 +11,7 @@ import {
   ClayAlert,
 } from '@/components/ui'
 import { DfarmLogo, CowVisual, BuffaloVisual } from '@/assets/illustrations'
-import { derivePricingAxesMode } from '@dfarm/shared-types'
+// Shared pricing rules belong to each category's active approved Rate Chart (global config controls capture only)
 import { Building2, Phone, Mail, ShieldCheck, Calendar, Sliders, DollarSign, Save, CheckCircle2 } from 'lucide-react'
 
 const TIMEZONE_OPTIONS = [
@@ -79,13 +79,11 @@ export const DairyProfilePage: React.FC = () => {
     eveningShiftEndHour: 23,
   }
 
-  const derivedAxesMode = derivePricingAxesMode({
-    fatUsedForRate: activeMc.fatUsedForRate,
-    snfEnabled: activeMc.snfEnabled,
-    snfUsedForRate: activeMc.snfUsedForRate,
-    degreeEnabled: activeMc.degreeEnabled,
-    degreeUsedForRate: activeMc.degreeUsedForRate,
-  })
+  const captureSummary = [
+    'Fat (Compulsory)',
+    activeMc.snfEnabled ? (activeMc.snfRequired ? 'SNF (Req)' : 'SNF (Opt)') : 'SNF Off',
+    activeMc.degreeEnabled ? (activeMc.degreeRequired ? 'CLR (Req)' : 'CLR (Opt)') : 'CLR Off',
+  ].join(' • ')
 
   const updateMeasurementMutation = useMutation({
     mutationFn: () => {
@@ -96,11 +94,11 @@ export const DairyProfilePage: React.FC = () => {
         fatRequired: true,
         fatUsedForRate: true,
         snfEnabled: activeMc.snfEnabled,
-        snfRequired: activeMc.snfRequired,
-        snfUsedForRate: activeMc.snfUsedForRate,
+        snfRequired: activeMc.snfEnabled ? activeMc.snfRequired : false,
+        snfUsedForRate: activeMc.snfEnabled,
         degreeEnabled: activeMc.degreeEnabled,
-        degreeRequired: activeMc.degreeRequired,
-        degreeUsedForRate: activeMc.degreeUsedForRate,
+        degreeRequired: activeMc.degreeEnabled ? activeMc.degreeRequired : false,
+        degreeUsedForRate: activeMc.degreeEnabled,
         morningShiftStartHour: Number(activeMc.morningShiftStartHour),
         morningShiftEndHour: Number(activeMc.morningShiftEndHour),
         eveningShiftStartHour: Number(activeMc.eveningShiftStartHour ?? 16),
@@ -122,22 +120,25 @@ export const DairyProfilePage: React.FC = () => {
       const scopeLabel = selectedMcCenterId
         ? centers.find((c) => c.id === selectedMcCenterId)?.name || 'Selected Center'
         : 'Organization-Wide'
-      const savedAxes = res.data?.pricingAxesMode || derivedAxesMode
-      const mismatched = Array.isArray(res?.mismatchedCharts) ? res.mismatchedCharts : []
-      if (mismatched.length > 0) {
-        const summary = mismatched
-          .map((m) => `${m.milkCategory} "${m.name}" (${m.chartAxesMode})`)
+      const conflicts = Array.isArray(res?.conflictingCharts)
+        ? res.conflictingCharts
+        : Array.isArray(res?.mismatchedCharts)
+        ? res.mismatchedCharts
+        : []
+      if (conflicts.length > 0) {
+        const summary = conflicts
+          .map((m) => `${m.milkCategory} "${m.name}" (${m.chartAxesMode || 'UNCONFIGURED'})`)
           .join(', ')
         setNotice({
           type: 'warning',
-          message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${savedAxes}). Action required: active rate chart(s) mismatch '${savedAxes}' — ${summary}. Milk intake and rate previews will stay blocked until you publish matching '${savedAxes}' rate chart(s).`,
+          message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}). Configuration conflict (RATE_CHART_REQUIRES_DISABLED_MEASUREMENT): active rate chart(s) require a disabled capture field — ${summary}. Enable that capture field or publish compatible category rate charts before collecting.`,
           actionHref: '/rate-charts',
           actionLabel: 'Fix in Rate Charts',
         })
       } else {
         setNotice({
           type: 'success',
-          message: `Saved measurement & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}, Axes: ${savedAxes}). Collection kiosks sync automatically on refresh.`,
+          message: `Saved measurement capture & shift configuration v${res.data?.versionNumber || ''} (${scopeLabel}; ${captureSummary}). Each category rate chart governs its own pricing axes.`,
         })
       }
     },
@@ -524,13 +525,13 @@ export const DairyProfilePage: React.FC = () => {
           <ClayCard className="md:col-span-2 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-[#F1E7E0]">
               <div>
-                <h3 className="text-sm font-bold text-[#211B18]">Collection Measurement, Rate Matching &amp; Shift Windows</h3>
+                <h3 className="text-sm font-bold text-[#211B18]">Measurement Capture &amp; Shift Windows</h3>
                 <p className="text-[11px] text-[#817A75]">
-                  Global settings control which readings may be captured. Each milk category&apos;s active approved rate chart defines its own pricing axes (e.g. COW = FAT_SNF_DEGREE, BUFFALO = FAT_SNF). Degree uses CLR Lactometer Degrees.
+                  Global settings control which readings can be captured. Pricing axes (<code>FAT_ONLY</code>, <code>FAT_SNF</code>, or <code>FAT_SNF_DEGREE</code>) are independently governed by each milk category&apos;s active approved rate chart (e.g. Cow = <code>FAT_SNF_DEGREE</code>, Buffalo = <code>FAT_SNF</code>). Degree uses CLR Lactometer Degrees (<code>CLR</code>).
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <ClayBadge variant="cow">Mode: {derivedAxesMode}</ClayBadge>
+                <ClayBadge variant="cow">{captureSummary}</ClayBadge>
                 <ClayBadge variant="approved">v{measurementResp?.data?.activeConfig?.versionNumber || 1}</ClayBadge>
               </div>
             </div>
@@ -554,34 +555,30 @@ export const DairyProfilePage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
-                <strong className="block text-[#211B18]">Fat % (Compulsory)</strong>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Enabled</label>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Required</label>
-                <label className="flex items-center gap-2"><input type="checkbox" checked={true} disabled /> Used for Rate</label>
+                <strong className="block text-[#211B18]">Fat % (Permanently Locked ON)</strong>
+                <label className="flex items-center gap-2 text-[#5E5650]"><input type="checkbox" checked={true} disabled /> Enabled (Locked ON)</label>
+                <label className="flex items-center gap-2 text-[#5E5650]"><input type="checkbox" checked={true} disabled /> Compulsory Capture</label>
+                <p className="text-[10px] text-[#817A75]">Fat cannot be disabled or optional; all charts require Fat.</p>
               </div>
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
-                <strong className="block text-[#211B18]">SNF %</strong>
+                <strong className="block text-[#211B18]">SNF % (Global Capture)</strong>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfEnabled: e.target.checked, snfRequired: e.target.checked ? activeMc.snfRequired : false, snfUsedForRate: e.target.checked ? activeMc.snfUsedForRate : false })} /> Enabled
+                  <input type="checkbox" checked={activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfEnabled: e.target.checked, snfRequired: e.target.checked ? activeMc.snfRequired : false, snfUsedForRate: e.target.checked })} /> Capture Enabled
                 </label>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.snfRequired} disabled={!activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfRequired: e.target.checked })} /> Required
+                  <input type="checkbox" checked={activeMc.snfRequired} disabled={!activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfRequired: e.target.checked })} /> Require Capture Input
                 </label>
-                <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.snfUsedForRate} disabled={!activeMc.snfEnabled} onChange={(e) => setMcDraft({ ...activeMc, snfUsedForRate: e.target.checked })} /> Used for Rate
-                </label>
+                <p className="text-[10px] text-[#817A75]">Controls UI visibility &amp; optional/mandatory entry; rate charts independently decide if SNF is priced.</p>
               </div>
               <div className="p-3 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0] space-y-1.5">
-                <strong className="block text-[#211B18]">Degree (CLR)</strong>
+                <strong className="block text-[#211B18]">Degree (CLR Lactometer)</strong>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? activeMc.degreeRequired : false, degreeUsedForRate: e.target.checked ? activeMc.degreeUsedForRate : false })} /> Enabled
+                  <input type="checkbox" checked={activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? activeMc.degreeRequired : false, degreeUsedForRate: e.target.checked })} /> Capture Enabled
                 </label>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.degreeRequired} disabled={!activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeRequired: e.target.checked })} /> Required
+                  <input type="checkbox" checked={activeMc.degreeRequired} disabled={!activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeRequired: e.target.checked })} /> Require Capture Input
                 </label>
-                <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={activeMc.degreeUsedForRate} disabled={!activeMc.degreeEnabled} onChange={(e) => setMcDraft({ ...activeMc, degreeUsedForRate: e.target.checked })} /> Used for Rate
-                </label>
+                <p className="text-[10px] text-[#817A75]">Unit: CLR. Internal SNF derivation helper remains supported when Degree capture is off.</p>
               </div>
             </div>
 
@@ -708,11 +705,11 @@ export const DairyProfilePage: React.FC = () => {
               {(measurementResp?.data?.history || []).map((h: any, idx: number) => (
                 <div key={h.id || idx} className="p-2.5 rounded-xl bg-[#FCF8F5] border border-[#F1E7E0]">
                   <div className="flex items-center justify-between font-bold">
-                    <span>v{h.versionNumber} • {h.pricingAxesMode}</span>
+                    <span>v{h.versionNumber} • Capture Policy</span>
                     {h.isActive && <ClayBadge variant="approved">ACTIVE</ClayBadge>}
                   </div>
                   <p className="text-[11px] text-[#817A75]">
-                    SNF: {h.snfEnabled ? (h.snfRequired || h.snfUsedForRate ? 'Req/Rate' : 'Opt') : 'Off'} • CLR: {h.degreeEnabled ? (h.degreeRequired || h.degreeUsedForRate ? 'Req/Rate' : 'Opt') : 'Off'} • Shift: {h.morningShiftStartHour}:00–{h.morningShiftEndHour}:00 &amp; {h.eveningShiftStartHour ?? 16}:00–{h.eveningShiftEndHour ?? 23}:00
+                    SNF: {h.snfEnabled ? (h.snfRequired ? 'On (Req)' : 'On (Opt)') : 'Off'} • CLR: {h.degreeEnabled ? (h.degreeRequired ? 'On (Req)' : 'On (Opt)') : 'Off'} • Shift: {h.morningShiftStartHour}:00–{h.morningShiftEndHour}:00 &amp; {h.eveningShiftStartHour ?? 16}:00–{h.eveningShiftEndHour ?? 23}:00
                   </p>
                 </div>
               ))}

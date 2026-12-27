@@ -76,6 +76,21 @@ export interface MilkRatePreviewResult {
   roundingMode?: string | null;
 }
 
+export interface MilkIntakeProvenancePayload {
+  weightSource?: 'SCALE' | 'MANUAL' | 'ANALYZER' | 'DERIVED';
+  fatSource?: 'ANALYZER' | 'MANUAL' | 'DERIVED';
+  snfSource?: 'ANALYZER' | 'MANUAL' | 'DERIVED';
+  clrSource?: 'ANALYZER' | 'MANUAL' | 'DERIVED';
+  manualOverride?: boolean;
+  overrideReason?: string | null;
+  rawScaleFrame?: string | null;
+  rawAnalyzerFrame?: string | null;
+  scaleDeviceId?: string | null;
+  analyzerDeviceId?: string | null;
+  snfFormulaVersion?: number | null;
+  snfFormulaExpression?: string | null;
+}
+
 export interface MilkIntakeCommitResult {
   collectionId: string;
   receiptNumber: string;
@@ -85,8 +100,12 @@ export interface MilkIntakeCommitResult {
   totalAmount: number;
   appliedRatePerLiter: number;
   rateChartVersion?: number | null;
+  rateChartVersionId?: string | null;
   axesMode?: string | null;
   measurementUnit?: 'KG' | 'LITERS' | null;
+  fatPercentage?: number | null;
+  snfPercentage?: number | null;
+  clrDensity?: number | null;
   shift?: string | null;
   collectedAt?: string | null;
   customerBalanceAfter: number | null;
@@ -365,15 +384,16 @@ export const dairyBusinessService = {
         cfg.pricingAxesMode === 'FAT_SNF_DEGREE'
           ? cfg.pricingAxesMode
           : 'FAT_SNF',
-      fatEnabled: Boolean(cfg.fatEnabled ?? true),
-      fatRequired: Boolean(cfg.fatRequired ?? true),
-      fatUsedForRate: Boolean(cfg.fatUsedForRate ?? true),
+      // Fat is a mandatory invariant across all categories and configs — never allow disabling it client-side.
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
       snfEnabled: Boolean(cfg.snfEnabled ?? true),
       snfRequired: Boolean(cfg.snfRequired ?? true),
-      snfUsedForRate: Boolean(cfg.snfUsedForRate ?? (cfg.pricingAxesMode !== 'FAT_ONLY')),
+      snfUsedForRate: Boolean(cfg.snfUsedForRate ?? (cfg.snfEnabled ?? true)),
       degreeEnabled: Boolean(cfg.degreeEnabled ?? false),
       degreeRequired: Boolean(cfg.degreeRequired ?? false),
-      degreeUsedForRate: Boolean(cfg.degreeUsedForRate ?? (cfg.pricingAxesMode === 'FAT_SNF_DEGREE')),
+      degreeUsedForRate: Boolean(cfg.degreeUsedForRate ?? (cfg.degreeEnabled ?? false)),
       degreeFieldMeaning: String(cfg.degreeFieldMeaning || 'CLR_LACTOMETER_DEGREE'),
       degreeUnit: 'CLR',
       measurementUnit,
@@ -423,34 +443,48 @@ export const dairyBusinessService = {
     return { message: String(res.data?.message || 'Shift session reopened.') };
   },
 
-  async previewMilkRate(payload: {
-    milkCategory: 'COW' | 'BUFFALO';
-    fatPercentage: number;
-    snfPercentage?: number | null;
-    degreeValue?: number | null;
-    weightLiters: number;
-    centerId?: string | null;
-  }): Promise<MilkRatePreviewResult> {
+  async previewMilkRate(
+    payload: {
+      milkCategory: 'COW' | 'BUFFALO';
+      fatPercentage: number;
+      snfPercentage?: number | null;
+      degreeValue?: number | null;
+      weightLiters: number;
+      centerId?: string | null;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<MilkRatePreviewResult> {
     assertOnlineForSensitiveBusinessAction();
-    const res = await apiClient.post<any>('/rate-charts/preview', {
-      milkCategory: payload.milkCategory,
-      fatPercentage: payload.fatPercentage,
-      ...(payload.snfPercentage !== undefined && payload.snfPercentage !== null
-        ? { snfPercentage: payload.snfPercentage }
-        : {}),
-      ...(payload.degreeValue !== undefined && payload.degreeValue !== null
-        ? { degreeValue: payload.degreeValue }
-        : {}),
-      weightLiters: payload.weightLiters,
-      ...(payload.centerId ? { centerId: payload.centerId } : {}),
-    });
+    const res = await apiClient.post<any>(
+      '/rate-charts/preview',
+      {
+        milkCategory: payload.milkCategory,
+        fatPercentage: payload.fatPercentage,
+        ...(payload.snfPercentage !== undefined &&
+        payload.snfPercentage !== null &&
+        Number.isFinite(payload.snfPercentage)
+          ? { snfPercentage: payload.snfPercentage }
+          : {}),
+        ...(payload.degreeValue !== undefined &&
+        payload.degreeValue !== null &&
+        Number.isFinite(payload.degreeValue)
+          ? { degreeValue: payload.degreeValue }
+          : {}),
+        weightLiters: payload.weightLiters,
+        ...(payload.centerId ? { centerId: payload.centerId } : {}),
+      },
+      options?.signal ? { signal: options.signal } : undefined
+    );
     const d = res.data?.data ?? res.data ?? {};
     return {
-      milkCategory: payload.milkCategory,
+      milkCategory:
+        d.milkCategory === 'BUFFALO' || d.milkCategory === 'COW'
+          ? d.milkCategory
+          : payload.milkCategory,
       rateChartId: d.rateChartId ? String(d.rateChartId) : null,
       rateChartVersionId: d.rateChartVersionId ? String(d.rateChartVersionId) : null,
       rateChartVersion: d.rateChartVersion != null ? Number(d.rateChartVersion) : null,
-      axesMode: String(d.axesMode || 'FAT_SNF'),
+      axesMode: d.axesMode ? String(d.axesMode) : '',
       fatPercentage: Number(d.fatPercentage ?? payload.fatPercentage),
       snfPercentage: d.snfPercentage != null ? Number(d.snfPercentage) : null,
       degreeValue: d.degreeValue != null ? Number(d.degreeValue) : null,
@@ -474,11 +508,38 @@ export const dairyBusinessService = {
     measurementUnit?: 'KG' | 'LITERS';
     measurementSource?: 'MACHINE' | 'MANUAL' | 'MANUAL_OVERRIDE';
     overrideReason?: string | null;
+    provenance?: MilkIntakeProvenancePayload | null;
     identificationMethod?: 'MANUAL_SEARCH' | 'RFID_CARD' | 'FACE_RECOGNITION';
     idempotencyKey?: string;
   }): Promise<MilkIntakeCommitResult> {
     assertOnlineForSensitiveBusinessAction();
     const key = payload.idempotencyKey || createOperationIdempotencyKey('COLL-IN');
+    const isMachine = payload.measurementSource === 'MACHINE';
+    const isOverride = payload.measurementSource === 'MANUAL_OVERRIDE';
+    const hasSnf =
+      payload.snfPercentage !== undefined &&
+      payload.snfPercentage !== null &&
+      Number.isFinite(payload.snfPercentage);
+    const hasDeg =
+      payload.degreeValue !== undefined &&
+      payload.degreeValue !== null &&
+      Number.isFinite(payload.degreeValue);
+    const resolvedProvenance: MilkIntakeProvenancePayload = payload.provenance
+      ? {
+          ...payload.provenance,
+          ...(isOverride ? { manualOverride: true } : {}),
+          ...(payload.overrideReason?.trim()
+            ? { overrideReason: payload.overrideReason.trim() }
+            : {}),
+        }
+      : {
+          weightSource: isMachine ? 'SCALE' : 'MANUAL',
+          fatSource: isMachine ? 'ANALYZER' : 'MANUAL',
+          snfSource: hasSnf ? (isMachine ? 'ANALYZER' : 'MANUAL') : 'MANUAL',
+          clrSource: hasDeg ? (isMachine ? 'ANALYZER' : 'MANUAL') : 'MANUAL',
+          manualOverride: isOverride,
+          overrideReason: payload.overrideReason?.trim() || null,
+        };
     const res = await apiClient.post<any>(
       '/collections/intake',
       {
@@ -488,15 +549,16 @@ export const dairyBusinessService = {
         milkCategory: payload.milkCategory,
         weightLiters: payload.weightLiters,
         fatPercentage: payload.fatPercentage,
-        ...(payload.snfPercentage !== undefined && payload.snfPercentage !== null
-          ? { snfPercentage: payload.snfPercentage }
-          : {}),
-        ...(payload.degreeValue !== undefined && payload.degreeValue !== null
-          ? { degreeValue: payload.degreeValue }
-          : {}),
+        ...(hasSnf ? { snfPercentage: payload.snfPercentage } : {}),
+        ...(hasDeg ? { degreeValue: payload.degreeValue } : {}),
         ...(payload.measurementUnit ? { measurementUnit: payload.measurementUnit } : {}),
-        ...(payload.measurementSource ? { readingSource: payload.measurementSource === 'MACHINE' ? 'HARDWARE_INTERFACE' : 'MANUAL_ENTRY' } : {}),
+        ...(payload.measurementSource
+          ? {
+              readingSource: isMachine ? 'HARDWARE_INTERFACE' : 'MANUAL_ENTRY',
+            }
+          : {}),
         ...(payload.overrideReason?.trim() ? { overrideReason: payload.overrideReason.trim() } : {}),
+        provenance: resolvedProvenance,
         identificationMethod: payload.identificationMethod || 'MANUAL_SEARCH',
         idempotencyKey: key,
       },
@@ -514,8 +576,20 @@ export const dairyBusinessService = {
       appliedRatePerLiter: Number(txn.appliedRatePerLiter ?? txn.appliedRate ?? 0),
       rateChartVersion:
         txn.rateChartVersion != null ? Number(txn.rateChartVersion) : null,
+      rateChartVersionId:
+        txn.rateChartVersionId ? String(txn.rateChartVersionId) : null,
       axesMode: txn.axesMode ? String(txn.axesMode) : null,
       measurementUnit: rawUnit === 'KG' ? 'KG' : 'LITERS',
+      fatPercentage:
+        txn.fatPercentage != null ? Number(txn.fatPercentage) : null,
+      snfPercentage:
+        txn.snfPercentage !== undefined && txn.snfPercentage !== null
+          ? Number(txn.snfPercentage)
+          : null,
+      clrDensity:
+        txn.clrDensity !== undefined && txn.clrDensity !== null
+          ? Number(txn.clrDensity)
+          : null,
       shift: txn.shift || txn.shiftType ? String(txn.shift || txn.shiftType) : null,
       collectedAt: txn.collectedAt || txn.createdAt ? String(txn.collectedAt || txn.createdAt) : null,
       customerBalanceAfter:
@@ -1595,14 +1669,23 @@ export const dairyBusinessService = {
     fileBase64: string;
     mimeType: string;
     fileName?: string;
-    milkCategory: 'COW' | 'BUFFALO';
+    milkCategory?: 'COW' | 'BUFFALO';
     axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
     targetAxesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
     centerId?: string | null;
   }): Promise<{
     provider: string;
     modelId: string;
+    milkCategory: 'COW' | 'BUFFALO' | null;
     axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+    detectedMilkCategory: 'COW' | 'BUFFALO' | null;
+    detectedAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null;
+    targetMilkCategory: 'COW' | 'BUFFALO' | null;
+    targetAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null;
+    categoryMismatch: boolean;
+    axesMismatch: boolean;
+    sourceDocumentTitle: string | null;
+    printedEffectiveDate: string | null;
     warnings: string[];
     cells: Array<{
       fatPercentage: number | null;
@@ -1615,17 +1698,37 @@ export const dairyBusinessService = {
     }>;
   }> {
     assertOnlineForSensitiveBusinessAction();
-    const resolvedTargetAxes = payload.targetAxesMode || payload.axesMode;
-    const res = await apiClient.post<any>('/rate-charts/ocr-extract', {
-      ...payload,
-      ...(resolvedTargetAxes ? { targetAxesMode: resolvedTargetAxes } : {}),
-    });
+    // Do NOT force global targetAxesMode unless the caller explicitly specifies it.
+    const explicitTargetAxes = payload.targetAxesMode;
+    const body: Record<string, unknown> = {
+      fileBase64: payload.fileBase64,
+      mimeType: payload.mimeType,
+      ...(payload.fileName ? { fileName: payload.fileName } : {}),
+      ...(payload.milkCategory ? { milkCategory: payload.milkCategory } : {}),
+      ...(explicitTargetAxes ? { targetAxesMode: explicitTargetAxes } : {}),
+      ...(payload.centerId ? { centerId: payload.centerId } : {}),
+    };
+    const res = await apiClient.post<any>('/rate-charts/ocr-extract', body);
     const d = res.data?.data ?? res.data ?? {};
+    const normAxes = (raw: unknown): 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null =>
+      raw === 'FAT_ONLY' || raw === 'FAT_SNF' || raw === 'FAT_SNF_DEGREE' ? raw : null;
+    const normCat = (raw: unknown): 'COW' | 'BUFFALO' | null =>
+      raw === 'COW' || raw === 'BUFFALO' ? raw : null;
+    const detectedAxes = normAxes(d.detectedAxesMode);
+    const resolvedAxes = normAxes(d.axesMode) || detectedAxes || 'FAT_SNF';
     return {
       provider: String(d.provider || 'UNKNOWN'),
       modelId: String(d.modelId || 'UNKNOWN'),
-      axesMode:
-        d.axesMode === 'FAT_ONLY' || d.axesMode === 'FAT_SNF_DEGREE' ? d.axesMode : 'FAT_SNF',
+      milkCategory: normCat(d.milkCategory),
+      axesMode: resolvedAxes,
+      detectedMilkCategory: normCat(d.detectedMilkCategory),
+      detectedAxesMode: detectedAxes,
+      targetMilkCategory: normCat(d.targetMilkCategory),
+      targetAxesMode: normAxes(d.targetAxesMode),
+      categoryMismatch: Boolean(d.categoryMismatch),
+      axesMismatch: Boolean(d.axesMismatch),
+      sourceDocumentTitle: d.sourceDocumentTitle ? String(d.sourceDocumentTitle) : null,
+      printedEffectiveDate: d.printedEffectiveDate ? String(d.printedEffectiveDate) : null,
       warnings: Array.isArray(d.warnings) ? d.warnings.map(String) : [],
       cells: Array.isArray(d.cells) ? d.cells : [],
     };

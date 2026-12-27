@@ -236,14 +236,14 @@ export default function DashboardScreen() {
                     {formatLocalizedPercent(todayRecord.fatPercentage ?? (todayRecord as any).fat ?? 0, locale)}
                   </Text>
                 </View>
-                <View style={styles.qualityPill}>
-                  <Text style={styles.qualityLabel}>{t('farmerHomeSnfLabel')}</Text>
-                  <Text style={styles.qualityValue}>
-                    {(todayRecord.snfPercentage ?? (todayRecord as any).snf) != null
-                      ? formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)
-                      : '—'}
-                  </Text>
-                </View>
+                {(todayRecord.snfPercentage ?? (todayRecord as any).snf) != null ? (
+                  <View style={styles.qualityPill}>
+                    <Text style={styles.qualityLabel}>{t('farmerHomeSnfLabel')}</Text>
+                    <Text style={styles.qualityValue}>
+                      {formatLocalizedPercent(todayRecord.snfPercentage ?? (todayRecord as any).snf ?? 0, locale)}
+                    </Text>
+                  </View>
+                ) : null}
                 {(todayRecord.lactometerReading ?? (todayRecord as any).clrDensity) != null ? (
                   <View style={styles.qualityPill}>
                     <Text style={styles.qualityLabel}>CLR</Text>

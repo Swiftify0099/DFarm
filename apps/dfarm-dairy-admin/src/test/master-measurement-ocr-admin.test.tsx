@@ -107,7 +107,7 @@ describe('Master Dairy Admin Regression: Center-Scoped Measurement Settings & OC
     fireEvent.click(screen.getByRole('button', { name: /Measurement/i }))
 
     await waitFor(() => {
-      expect(screen.getByText(/Mode: FAT_SNF/i)).toBeTruthy()
+      expect(screen.getByText(/Fat \(Compulsory\) • SNF \(Req\) • CLR Off/i)).toBeTruthy()
       expect(screen.getByLabelText(/Configuration Scope/i)).toBeTruthy()
     })
 
@@ -190,13 +190,14 @@ describe('Master Dairy Admin Regression: Center-Scoped Measurement Settings & OC
     fireEvent.click(screen.getByRole('button', { name: /C\. Vision OCR Import/i }))
 
     await waitFor(() => {
-      expect(screen.getByText(/Active Measurement Config for Target Scope/i)).toBeTruthy()
+      expect(screen.getByText(/Capture Config for Target Scope:/i)).toBeTruthy()
     })
 
-    // Select Buffalo & Center A (which overrides org FAT_ONLY -> FAT_SNF)
+    // Select Buffalo, explicit FAT_SNF Chart Pricing Axes & Center A
     const selects = container.querySelectorAll('select')
     fireEvent.change(selects[0], { target: { value: 'BUFFALO' } })
-    fireEvent.change(selects[1], { target: { value: 'center-a' } })
+    fireEvent.change(selects[1], { target: { value: 'FAT_SNF' } })
+    fireEvent.change(selects[2], { target: { value: 'center-a' } })
 
     await waitFor(() => {
       expect(mcGetSpy).toHaveBeenCalledWith(mockUser.dairyId, 'center-a')

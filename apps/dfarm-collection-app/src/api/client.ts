@@ -27,11 +27,11 @@ import {
   DEFAULT_DAIRY_TIMEZONE,
   DEFAULT_DAIRY_MEASUREMENT_CONFIG,
   calculateAuthoritativeMilkPrice,
-  derivePricingAxesMode,
   evaluateRateChartEligibility,
   formatDateInTimeZone,
   getShiftScheduleContext,
   normalizeRfidUid,
+  resolveRateChartAxesMode,
   validateChartAxesAgainstMeasurementConfig,
   type BulkCollectionSyncRequestDTO,
   type BulkCollectionSyncResponseDTO,
@@ -1422,29 +1422,6 @@ export const ratesApi = {
       }
     }
 
-    const configAxesMode = options?.measurementConfig
-      ? derivePricingAxesMode(options.measurementConfig)
-      : chart.axesMode
-
-    const effectiveChartAxesMode = chart.axesMode || configAxesMode || 'FAT_SNF'
-    if (options?.measurementConfig && chart.axesMode) {
-      const compat = validateChartAxesAgainstMeasurementConfig(chart.axesMode, options.measurementConfig)
-      if (!compat.isCompatible) {
-        return {
-          ratePerLiter: 0,
-          totalAmount: 0,
-          version: chart.version,
-          isValid: false,
-          error: `Rate chart axes mode (${chart.axesMode}) is incompatible with measurement configuration: ${compat.reason}`,
-        }
-      }
-    }
-
-    const weightLiters =
-      typeof options?.weightLiters === 'number' && Number.isFinite(options.weightLiters) && options.weightLiters > 0
-        ? options.weightLiters
-        : 1
-
     const normalizedCells =
       Array.isArray(chart.cells) && chart.cells.length > 0
         ? chart.cells.map((c: any) => ({
@@ -1476,6 +1453,62 @@ export const ratesApi = {
             )
           : []
 
+    const axesResolution = resolveRateChartAxesMode({
+      chartId: chart.chartId || chart.id,
+      versionId: chart.versionId || chart.id,
+      versionNumber: chart.version,
+      milkCategory: chart.milkCategory,
+      axesMode: chart.axesMode,
+      pricingType: chart.pricingType,
+      baseFat: chart.baseFat,
+      fatFactor: chart.ratePerFatUnit ?? chart.fatFactor,
+      baseSnf: chart.baseSnf,
+      snfFactor: chart.ratePerSnfUnit ?? chart.snfFactor,
+      baseDegree: chart.baseDegree,
+      degreeFactor: chart.degreeFactor,
+      cells: normalizedCells,
+    })
+
+    if (!axesResolution.isResolved || !axesResolution.axesMode) {
+      return {
+        ratePerLiter: 0,
+        totalAmount: 0,
+        version: chart.version,
+        isValid: false,
+        error:
+          axesResolution.errorMessage ||
+          `Rate chart v${chart.version} for ${milkCategory} does not have configured pricing axes (${axesResolution.errorCode || 'LEGACY_RATE_CHART_AXES_UNCONFIGURED'}).`,
+        rateChartId: chart.id,
+      }
+    }
+
+    const effectiveChartAxesMode = axesResolution.axesMode
+    if (options?.measurementConfig) {
+      const compat = validateChartAxesAgainstMeasurementConfig(effectiveChartAxesMode, options.measurementConfig, {
+        milkCategory,
+        rateChartId: chart.chartId || chart.id,
+        rateChartVersionId: chart.versionId || null,
+        rateChartVersion: chart.version,
+        centerId: chart.centerId || null,
+      })
+      if (!compat.isCompatible) {
+        return {
+          ratePerLiter: 0,
+          totalAmount: 0,
+          version: chart.version,
+          isValid: false,
+          error: `${compat.errorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT'}: ${compat.reason}`,
+          rateChartId: chart.id,
+          axesMode: effectiveChartAxesMode,
+        }
+      }
+    }
+
+    const weightLiters =
+      typeof options?.weightLiters === 'number' && Number.isFinite(options.weightLiters) && options.weightLiters > 0
+        ? options.weightLiters
+        : 1
+
     const pricing = calculateAuthoritativeMilkPrice({
       chart: {
         chartId: chart.chartId || chart.id,
@@ -1483,7 +1516,7 @@ export const ratesApi = {
         versionNumber: chart.version,
         milkCategory: chart.milkCategory,
         pricingType: (chart.pricingType as any) || (normalizedCells.length > 0 ? 'GRID' : 'TWO_AXIS_FORMULA'),
-        axesMode: chart.axesMode || configAxesMode || 'FAT_SNF',
+        axesMode: effectiveChartAxesMode,
         baseRate: chart.baseRate,
         baseFat: chart.baseFat,
         baseSnf: chart.baseSnf,
@@ -1504,7 +1537,6 @@ export const ratesApi = {
       fatPercentage: fat,
       snfPercentage: effectiveChartAxesMode === 'FAT_ONLY' ? null : snf,
       degreeValue: effectiveChartAxesMode === 'FAT_SNF_DEGREE' ? (options?.degreeValue ?? null) : null,
-      axesModeOverride: effectiveChartAxesMode,
       globalPolicy: chart.globalPolicySnapshot ?? null,
     })
 
@@ -1562,19 +1594,13 @@ export const ratesApi = {
     const scopeSuffix = `${cleanDairy}_${(cleanCenterId || 'org_wide').trim().toLowerCase()}`
     const centerScoped = await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${scopeSuffix}`)
     if (centerScoped) {
-      return {
-        ...centerScoped,
-        pricingAxesMode: derivePricingAxesMode(centerScoped),
-      }
+      return centerScoped
     }
     const orgScoped =
       (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${cleanDairy}_org_wide`)) ||
       (await localDB.getMetadata<DairyMeasurementConfigDTO>(`measurement_config_${cleanDairy}`))
     if (orgScoped && !orgScoped.centerId) {
-      return {
-        ...orgScoped,
-        pricingAxesMode: derivePricingAxesMode(orgScoped),
-      }
+      return orgScoped
     }
     return { ...DEFAULT_DAIRY_MEASUREMENT_CONFIG, organizationId: dairyId, centerId: cleanCenterId || null }
   },
@@ -1844,7 +1870,6 @@ export const ratesApi = {
           const cleanDairy = dairyId.trim().toLowerCase()
           const normalizedMc: DairyMeasurementConfigDTO = {
             ...res.data.measurementConfig,
-            pricingAxesMode: derivePricingAxesMode(res.data.measurementConfig),
           }
           await localDB.setMetadata(`measurement_config_${scopeSuffix}`, normalizedMc)
           if (!cleanCenterId || !normalizedMc.centerId) {
@@ -2170,7 +2195,6 @@ export const measurementConfigApi = {
       const scopeSuffix = `${cleanDairy}_${(cleanCenter || 'org_wide').trim().toLowerCase()}`
       const normalizedMc: DairyMeasurementConfigDTO = {
         ...res.data.activeConfig,
-        pricingAxesMode: derivePricingAxesMode(res.data.activeConfig),
         source: (res.data.source as any) || res.data.activeConfig.source,
       }
       res.data.activeConfig = normalizedMc

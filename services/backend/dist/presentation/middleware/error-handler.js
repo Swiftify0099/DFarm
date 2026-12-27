@@ -7,13 +7,15 @@ export function cleanErrorHandler(err, _req, res, next) {
     // Handle standard AppError or any error with an explicit statusCode
     if ('statusCode' in err && typeof err.statusCode === 'number') {
         const code = err.code || 'ERROR';
+        const details = err.details;
         res.status(err.statusCode).json({
             success: false,
             code,
+            ...(details !== undefined ? { details } : {}),
             error: {
                 code,
                 message: err.message,
-                details: err.details,
+                ...(details !== undefined ? { details } : {}),
             },
         });
         return;
@@ -60,24 +62,30 @@ export function cleanErrorHandler(err, _req, res, next) {
     }
     if (err instanceof DomainValidationError || err instanceof BiometricVerificationError || err instanceof RateCellNotFoundError) {
         const code = err.code || 'VALIDATION_ERROR';
-        res.status(400).json({
+        const details = err.details;
+        res.status(err.statusCode || 400).json({
             success: false,
             code,
+            ...(details !== undefined ? { details } : {}),
             error: {
                 code,
                 message: err.message,
+                ...(details !== undefined ? { details } : {}),
             },
         });
         return;
     }
     if (err instanceof DomainError) {
         const code = err.code || 'DOMAIN_ERROR';
-        res.status(400).json({
+        const details = err.details;
+        res.status(err.statusCode || 400).json({
             success: false,
             code,
+            ...(details !== undefined ? { details } : {}),
             error: {
                 code,
                 message: err.message,
+                ...(details !== undefined ? { details } : {}),
             },
         });
         return;

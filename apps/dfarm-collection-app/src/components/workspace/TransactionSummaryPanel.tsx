@@ -2,7 +2,6 @@ import React, { useState } from 'react'
 import type { CustomerIdentity, DairyMilkSaleQueueItem, MilkCategory, CollectionTransaction } from '@/types'
 import {
   DEFAULT_DAIRY_TIMEZONE,
-  derivePricingAxesMode,
   formatDateInTimeZone,
   resolveCategoryMeasurementRequirements,
   selectActiveRateChartForCategory,
@@ -108,16 +107,21 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
   const activeRateChart = categorySelection.chart
   const activeSalesRate = dairySalesRates?.[measurements.milkCategory] || null
 
-  const effectiveAxesMode = derivePricingAxesMode(measurementConfig)
   const categoryReqs = resolveCategoryMeasurementRequirements({
     config: measurementConfig,
     chart: activeRateChart,
     milkCategory: measurements.milkCategory,
     referenceDate: serverTimeContext?.businessDate,
   })
-  const activeChartAxesMode = categoryReqs.chartAxesMode || activeRateChart?.axesMode || effectiveAxesMode
+  const activeChartAxesMode = categoryReqs.chartAxesMode || activeRateChart?.axesMode || null
   const activeChartCompat = activeRateChart?.axesMode
-    ? validateChartAxesAgainstMeasurementConfig(activeRateChart.axesMode, measurementConfig)
+    ? validateChartAxesAgainstMeasurementConfig(activeRateChart.axesMode, measurementConfig, {
+        milkCategory: measurements.milkCategory,
+        rateChartId: activeRateChart.chartId || activeRateChart.id,
+        rateChartVersionId: activeRateChart.versionId || null,
+        rateChartVersion: activeRateChart.versionNumber || activeRateChart.version,
+        centerId: activeRateChart.centerId || null,
+      })
     : { isCompatible: true }
   const effectiveSnfInput =
     measurementConfig.snfEnabled && measurements.snf > 0 ? measurements.snf : null
@@ -255,7 +259,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       canSubmit = false
       lockReason =
         categoryReqs.blockReason ||
-        `Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which is incompatible with global measurement configuration: ${activeChartCompat.reason}`
+        `RATE_CHART_REQUIRES_DISABLED_MEASUREMENT: Active ${measurements.milkCategory} rate chart uses '${activeRateChart.axesMode}' axes, which requires a globally disabled capture field (${activeChartCompat.reason || ''}).`
     } else if (!rateCalc.isValid) {
       canSubmit = false
       lockReason = rateCalc.error || `Invalid rate for ${measurements.milkCategory} Fat ${measurements.fat}% / SNF ${measurements.snf}%.`
@@ -525,6 +529,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
         appliedRatePerLiter: ratePerLiter,
         rateChartVersion: version,
         rateChartVersionId: activeRateChart?.versionId || null,
+        axesMode: activeChartAxesMode,
         measurementConfigId: measurementConfig.id || null,
         measurementConfigVersion: measurementConfig.versionNumber,
         pricingRule: rateCalc.calculationRule || null,
@@ -731,7 +736,9 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-dfarm-text-muted font-mono">
-                <span>Config v{measurementConfig.versionNumber || 1} ({effectiveAxesMode})</span>
+                <span>
+                  Capture v{measurementConfig.versionNumber || 1} ({measurements.milkCategory}: {activeChartAxesMode || 'No Chart'})
+                </span>
                 <span>• Scope: {measurementConfig.centerId ? 'Center-Specific' : 'Org-Wide'}</span>
                 <span>• {rateSyncStatus.synced ? (rateSyncStatus.lastSyncedAt ? `Synced` : 'Cached') : 'Not Synced'}</span>
               </div>

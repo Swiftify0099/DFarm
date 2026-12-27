@@ -1,3 +1,12 @@
+import {
+  calculateAuthoritativeMilkPrice,
+  resolveRateChartAxesMode,
+  selectActiveRateChartForCategory,
+  validateCategoryPricingMeasurements,
+  validateMeasurementCaptureAgainstConfig,
+  type DairyMeasurementConfigDTO,
+  type PricingAxesMode,
+} from '../../../../packages/shared-types/src';
 import type { ConflictRepository } from './ConflictRepository';
 import type { OfflineDatabase } from './OfflineDatabase';
 import type { OfflineEntityRepository } from './OfflineEntityRepository';
@@ -20,7 +29,10 @@ export interface ProvisionalMilkCollectionInput {
   netWeight: number;
   fatPercentage: number;
   snfPercentage?: number | null;
+  degreeValue?: number | null;
   rateChartVersion?: number | null;
+  rateChartVersionId?: string | null;
+  axesMode?: PricingAxesMode | null;
   appliedRatePerUnit?: number | null;
   businessDate: string;
   shiftType: 'MORNING' | 'EVENING';
@@ -43,12 +55,32 @@ export interface ProvisionalRetailSaleInput {
 
 export interface OfflineRateChartSnapshotInput {
   chartId: string;
+  versionId?: string | null;
   centerId: string;
   milkCategory: 'COW' | 'BUFFALO' | 'MIXED';
   measurementUnit: 'KG' | 'LITERS';
   versionNumber: number;
+  axesMode?: PricingAxesMode;
+  pricingType?: string;
+  lifecycleStatus?: string;
+  isApproved?: boolean;
+  isActive?: boolean;
+  centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
   baseRate: number;
+  baseFat?: number | null;
+  baseSnf?: number | null;
+  baseDegree?: number | null;
+  fatFactor?: number | null;
+  snfFactor?: number | null;
+  degreeFactor?: number | null;
+  cells?: Array<{
+    fat: number;
+    snf?: number | null;
+    degree?: number | null;
+    ratePerLiter: number;
+  }>;
   effectiveFrom: string;
+  effectiveTo?: string | null;
 }
 
 /**
@@ -126,19 +158,263 @@ export class OfflineBusinessOperations {
     assertValidOfflineActorContext(context);
     const payload = {
       ...chart,
+      ...(chart.axesMode ? { axesMode: chart.axesMode } : {}),
       cachedAtIso: new Date().toISOString(),
     };
     this.requireEncryptedBusinessVault('RATE_CHART', 'READ_CACHE', payload);
 
+    // Key by exact version so caching a newer rate chart never overwrites older versions
+    // needed to inspect or validate previously committed transactions.
+    const versionKey = `${chart.centerId}:${chart.milkCategory}:${chart.measurementUnit}:v:${chart.versionNumber}`;
     return this.db.withTransaction((tx) =>
       this.entities.saveCleanSnapshotInTx(tx, context, {
         entityType: 'RATE_CHART',
-        entityId: `${chart.centerId}:${chart.milkCategory}:${chart.measurementUnit}`,
+        entityId: versionKey,
         data: payload,
         serverVersion: chart.versionNumber,
         syncStatus: 'CLEAN',
       })
     );
+  }
+
+  async resolveCachedRateChartForCategory(
+    context: OfflineActorContext,
+    params: {
+      centerId: string;
+      milkCategory: 'COW' | 'BUFFALO';
+      measurementUnit: 'KG' | 'LITERS';
+      referenceDate?: string;
+    }
+  ): Promise<OfflineRateChartSnapshotInput | null> {
+    assertValidOfflineActorContext(context);
+    const entries = await this.entities.list<OfflineRateChartSnapshotInput>(context, 'RATE_CHART');
+    const candidates = entries
+      .map((e) => e.data)
+      .filter(
+        (c) =>
+          c &&
+          String(c.milkCategory || '').toUpperCase() === params.milkCategory &&
+          String(c.measurementUnit || '').toUpperCase() === params.measurementUnit
+      )
+      .map((c) => ({
+        ...c,
+        status: c.lifecycleStatus || (c.isActive === false ? 'INACTIVE' : 'ACTIVE'),
+        lifecycleStatus: c.lifecycleStatus || (c.isActive === false ? 'INACTIVE' : 'PUBLISHED'),
+        isActive: c.isActive !== false,
+        isApproved: c.isApproved !== false,
+        centerId: c.centerScope === 'ORGANIZATION_WIDE' ? null : c.centerId,
+      }));
+    const picked = selectActiveRateChartForCategory(candidates, {
+      milkCategory: params.milkCategory,
+      centerId: params.centerId,
+      referenceDate: params.referenceDate,
+    });
+    if (!picked.chart) return null;
+    const orig = entries.find(
+      (e) =>
+        e.data.chartId === picked.chart!.chartId &&
+        e.data.versionNumber === picked.chart!.versionNumber
+    );
+    return orig?.data ?? null;
+  }
+
+  /**
+   * Resolves an exact historical chart version from offline storage.
+   * Never substitutes a newer version for a committed historical record.
+   */
+  async resolveCachedRateChartByVersion(
+    context: OfflineActorContext,
+    params: {
+      versionId?: string | null;
+      chartId?: string | null;
+      versionNumber?: number | null;
+      milkCategory?: 'COW' | 'BUFFALO';
+    }
+  ): Promise<OfflineRateChartSnapshotInput | null> {
+    assertValidOfflineActorContext(context);
+    const entries = await this.entities.list<OfflineRateChartSnapshotInput>(context, 'RATE_CHART');
+    for (const entry of entries) {
+      const c = entry.data;
+      if (!c) continue;
+      if (params.versionId && c.versionId && c.versionId === params.versionId) return c;
+      if (
+        params.chartId &&
+        params.versionNumber != null &&
+        c.chartId === params.chartId &&
+        Number(c.versionNumber) === Number(params.versionNumber)
+      ) {
+        return c;
+      }
+      if (
+        !params.versionId &&
+        !params.chartId &&
+        params.versionNumber != null &&
+        params.milkCategory &&
+        String(c.milkCategory || '').toUpperCase() === params.milkCategory &&
+        Number(c.versionNumber) === Number(params.versionNumber)
+      ) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Offline provisional milk price calculation using category-specific chart axes
+   * and exact chart version. Never mutates committed historical records.
+   */
+  async calculateProvisionalOfflineMilkPrice(
+    context: OfflineActorContext,
+    params: {
+      config: Pick<
+        DairyMeasurementConfigDTO,
+        | 'fatEnabled'
+        | 'fatRequired'
+        | 'fatUsedForRate'
+        | 'snfEnabled'
+        | 'snfRequired'
+        | 'snfUsedForRate'
+        | 'degreeEnabled'
+        | 'degreeRequired'
+        | 'degreeUsedForRate'
+        | 'fatMin'
+        | 'fatMax'
+        | 'snfMin'
+        | 'snfMax'
+        | 'degreeMin'
+        | 'degreeMax'
+      >;
+      centerId: string;
+      milkCategory: 'COW' | 'BUFFALO';
+      measurementUnit: 'KG' | 'LITERS';
+      netWeight: number;
+      fatPercentage: number;
+      snfPercentage?: number | null;
+      degreeValue?: number | null;
+      businessDate: string;
+      pinnedVersionId?: string | null;
+      pinnedVersionNumber?: number | null;
+    }
+  ) {
+    const chart =
+      params.pinnedVersionId || params.pinnedVersionNumber != null
+        ? await this.resolveCachedRateChartByVersion(context, {
+            versionId: params.pinnedVersionId,
+            versionNumber: params.pinnedVersionNumber,
+            milkCategory: params.milkCategory,
+          })
+        : await this.resolveCachedRateChartForCategory(context, {
+            centerId: params.centerId,
+            milkCategory: params.milkCategory,
+            measurementUnit: params.measurementUnit,
+            referenceDate: params.businessDate,
+          });
+    if (!chart) {
+      throw new Error(
+        `OFFLINE_RATE_CHART_UNAVAILABLE: No cached ${params.milkCategory} rate chart matches the requested version/date.`
+      );
+    }
+    const axesResolution = resolveRateChartAxesMode({
+      chartId: chart.chartId,
+      versionId: chart.versionId,
+      versionNumber: chart.versionNumber,
+      milkCategory: params.milkCategory,
+      axesMode: chart.axesMode,
+      pricingType: chart.pricingType,
+      baseFat: chart.baseFat,
+      fatFactor: chart.fatFactor,
+      baseSnf: chart.baseSnf,
+      snfFactor: chart.snfFactor,
+      baseDegree: chart.baseDegree,
+      degreeFactor: chart.degreeFactor,
+      cells: chart.cells,
+    });
+    if (!axesResolution.isResolved || !axesResolution.axesMode) {
+      throw new Error(
+        `LEGACY_RATE_CHART_AXES_UNCONFIGURED: ${axesResolution.errorMessage || 'Cached rate chart lacks configured pricing axes.'}`
+      );
+    }
+    const chartAxesMode: PricingAxesMode = axesResolution.axesMode;
+
+    const captureCheck = validateMeasurementCaptureAgainstConfig({
+      config: {
+        ...params.config,
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfUsedForRate: false,
+        degreeUsedForRate: false,
+      },
+      milkCategory: params.milkCategory,
+      weightLiters: params.netWeight,
+      fatPercentage: params.fatPercentage,
+      snfPercentage: params.snfPercentage,
+      degreeValue: params.degreeValue,
+    });
+    if (!captureCheck.isValid) {
+      throw new Error(
+        `${captureCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION'}: ${captureCheck.errors.join(' ')}`
+      );
+    }
+
+    const pricingCheck = validateCategoryPricingMeasurements({
+      config: {
+        fatEnabled: true,
+        snfEnabled: Boolean(params.config.snfEnabled),
+        degreeEnabled: Boolean(params.config.degreeEnabled),
+      },
+      chart: {
+        chartId: chart.chartId,
+        versionId: chart.versionId || `${chart.chartId}:v${chart.versionNumber}`,
+        versionNumber: chart.versionNumber,
+        milkCategory: params.milkCategory,
+        axesMode: chartAxesMode,
+        centerId: params.centerId,
+      },
+      milkCategory: params.milkCategory,
+      fatPercentage: captureCheck.normalized.fatPercentage,
+      snfPercentage: captureCheck.normalized.snfPercentage,
+      degreeValue: captureCheck.normalized.degreeValue,
+    });
+    if (!pricingCheck.isValid) {
+      throw new Error(
+        `${pricingCheck.errorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT'}: ${pricingCheck.errors.join(' ')}`
+      );
+    }
+
+    const priced = calculateAuthoritativeMilkPrice({
+      chart: {
+        chartId: chart.chartId,
+        versionId: chart.versionId || `${chart.chartId}:v${chart.versionNumber}`,
+        versionNumber: chart.versionNumber,
+        milkCategory: params.milkCategory,
+        pricingType: (chart.pricingType as any) || 'TWO_AXIS_FORMULA',
+        axesMode: chartAxesMode,
+        baseRate: chart.baseRate,
+        baseFat: chart.baseFat ?? undefined,
+        baseSnf: chart.baseSnf ?? undefined,
+        baseDegree: chart.baseDegree ?? undefined,
+        fatFactor: chart.fatFactor ?? undefined,
+        snfFactor: chart.snfFactor ?? undefined,
+        degreeFactor: chart.degreeFactor ?? undefined,
+        cells: chart.cells,
+      },
+      milkCategory: params.milkCategory,
+      weightLiters: params.netWeight,
+      fatPercentage: params.fatPercentage,
+      snfPercentage: pricingCheck.pricingInputs.snfPercentage,
+      degreeValue: pricingCheck.pricingInputs.degreeValue,
+    });
+    if (!priced.isValid) {
+      throw new Error(priced.errorMessage || 'OFFLINE_RATE_CALCULATION_FAILED');
+    }
+    return {
+      ...priced,
+      rateChartId: chart.chartId,
+      rateChartVersionId: chart.versionId ?? null,
+      rateChartVersion: chart.versionNumber,
+      axesMode: chartAxesMode,
+    };
   }
 
   async enqueueProvisionalMilkCollection(
@@ -167,7 +443,12 @@ export class OfflineBusinessOperations {
       netWeight: Number(input.netWeight.toFixed(3)),
       fatPercentage: Number(input.fatPercentage.toFixed(2)),
       snfPercentage: input.snfPercentage != null ? Number(input.snfPercentage.toFixed(2)) : null,
+      ...(input.degreeValue !== undefined && input.degreeValue !== null
+        ? { degreeValue: Number(input.degreeValue.toFixed(2)) }
+        : {}),
       rateChartVersion: input.rateChartVersion ?? null,
+      ...(input.rateChartVersionId ? { rateChartVersionId: input.rateChartVersionId } : {}),
+      ...(input.axesMode ? { axesMode: input.axesMode } : {}),
       appliedRatePerUnit: input.appliedRatePerUnit ?? null,
       businessDate: input.businessDate,
       shiftType: input.shiftType,

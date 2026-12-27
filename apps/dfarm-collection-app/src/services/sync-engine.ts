@@ -908,6 +908,9 @@ export class CollectionSyncEngine {
         shift: t.shift,
         rateChartVersion: t.rateChartVersion,
         rateChartVersionId: t.rateChartVersionId || undefined,
+        ...(t.axesMode || t.appliedRateSnapshot?.axesMode
+          ? { axesMode: t.axesMode || (t.appliedRateSnapshot?.axesMode as any) }
+          : {}),
         measurementConfigId: t.measurementConfigId || undefined,
         measurementConfigVersion: t.measurementConfigVersion ?? undefined,
         appliedRateSnapshot: t.appliedRateSnapshot || undefined,

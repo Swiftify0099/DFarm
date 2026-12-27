@@ -14,8 +14,11 @@ export interface OcrJobDiagnostics {
     sourceSizeBytes: number;
     selectedTargetCategory: 'COW' | 'BUFFALO';
     detectedSourceCategory: 'COW' | 'BUFFALO' | null;
-    selectedTargetAxesMode: PricingAxesMode;
+    selectedTargetAxesMode: PricingAxesMode | null;
     detectedAxesMode: PricingAxesMode | null;
+    provider?: string | null;
+    providerHost?: string | null;
+    modelId?: string | null;
     preprocessingDurationMs: number | null;
     providerDurationMs: number | null;
     totalDurationMs: number | null;
@@ -23,8 +26,17 @@ export interface OcrJobDiagnostics {
     timeoutLayer: string | null;
     failureLayer: string | null;
     errorCode: string | null;
+    upstreamErrorCode?: string | null;
+    upstreamErrorMessage?: string | null;
+    retryAfter?: string | null;
+    retryAfterSeconds?: number | null;
+    nextRetryDelayMs?: number | null;
+    attemptNumber?: number;
+    maxAttempts?: number;
     retryCount: number;
     retryable: boolean;
+    streamed?: boolean | null;
+    responseFormatUsed?: string | null;
 }
 export interface OcrJobRecord {
     jobId: string;
@@ -43,7 +55,7 @@ export interface OcrJobRecord {
     sourceWidth: number | null;
     sourceHeight: number | null;
     selectedMilkCategory: 'COW' | 'BUFFALO';
-    selectedAxesMode: PricingAxesMode;
+    selectedAxesMode: PricingAxesMode | 'AUTO';
     detectedMilkCategory: 'COW' | 'BUFFALO' | null;
     detectedAxesMode: PricingAxesMode | null;
     preprocessingDurationMs: number | null;
@@ -77,7 +89,7 @@ export interface CreateOcrJobInput {
     mimeType: string;
     fileName?: string;
     milkCategory: 'COW' | 'BUFFALO';
-    targetAxesMode: PricingAxesMode;
+    targetAxesMode?: PricingAxesMode;
     measurementConfig?: DairyMeasurementConfigDTO;
     sourceWidth?: number | null;
     sourceHeight?: number | null;
@@ -116,7 +128,7 @@ export declare class OcrExtractionJobService {
         sourceWidth: number | null;
         sourceHeight: number | null;
         selectedMilkCategory: "COW" | "BUFFALO";
-        selectedAxesMode: PricingAxesMode;
+        selectedAxesMode: PricingAxesMode | "AUTO";
         detectedMilkCategory: "COW" | "BUFFALO" | null;
         detectedAxesMode: PricingAxesMode | null;
         diagnostics: OcrJobDiagnostics;

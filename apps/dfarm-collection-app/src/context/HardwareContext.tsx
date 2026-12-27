@@ -27,7 +27,6 @@ import type {
 import {
   DEFAULT_DAIRY_TIMEZONE,
   DEFAULT_SNF_FORMULA_CONFIG,
-  derivePricingAxesMode,
   getShiftScheduleContext,
   normalizeRfidUid,
   resolveCategoryMeasurementRequirements,
@@ -247,9 +246,9 @@ function validateMeasurementFields(
   const snfEnabled = mc ? Boolean(mc.snfEnabled) : true
   const degreeEnabled = mc ? Boolean(mc.degreeEnabled) : false
 
-  let fatReq = mc ? Boolean(mc.fatRequired || mc.fatUsedForRate) : true
-  let snfReq = mc ? Boolean(mc.snfRequired || mc.snfUsedForRate) : true
-  let degreeReq = mc ? Boolean(mc.degreeRequired || mc.degreeUsedForRate) : false
+  let fatReq = true
+  let snfReq = Boolean(mc?.snfEnabled && mc?.snfRequired)
+  let degreeReq = Boolean(mc?.degreeEnabled && mc?.degreeRequired)
 
   if (mc && activeChart) {
     const reqs = resolveCategoryMeasurementRequirements({
@@ -264,8 +263,8 @@ function validateMeasurementFields(
     snfReq = reqs.snfRequired
     degreeReq = reqs.degreeRequired
   } else if (activeChart?.axesMode) {
-    snfReq = Boolean(mc?.snfRequired || activeChart.axesMode === 'FAT_SNF' || activeChart.axesMode === 'FAT_SNF_DEGREE')
-    degreeReq = Boolean(mc?.degreeRequired || activeChart.axesMode === 'FAT_SNF_DEGREE')
+    snfReq = Boolean((mc?.snfEnabled && mc?.snfRequired) || activeChart.axesMode === 'FAT_SNF' || activeChart.axesMode === 'FAT_SNF_DEGREE')
+    degreeReq = Boolean((mc?.degreeEnabled && mc?.degreeRequired) || activeChart.axesMode === 'FAT_SNF_DEGREE')
   }
 
   if (fatEnabled && (fatReq || merged.fat > 0)) {
@@ -755,7 +754,6 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (mcDiagRes.status === 'fulfilled' && mcDiagRes.value?.activeConfig) {
             const diagMc = {
               ...mcDiagRes.value.activeConfig,
-              pricingAxesMode: derivePricingAxesMode(mcDiagRes.value.activeConfig),
               source: (mcDiagRes.value.source as any) || mcDiagRes.value.activeConfig.source,
             }
             setMeasurementConfig(diagMc)

@@ -91,19 +91,30 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
     assert.ok(sharedTypes.validateMeasurementConfigDefinition({ fatEnabled: true, fatRequired: false, fatUsedForRate: true }).length > 0);
     assert.ok(sharedTypes.validateMeasurementConfigDefinition({ fatEnabled: true, fatRequired: true, fatUsedForRate: false }).length > 0);
 
-    // Degree used for rate without SNF must still be rejected
+    // Capture-required flags require capture-enabled, whereas deprecated UsedForRate flags are independent
     assert.ok(
       sharedTypes.validateMeasurementConfigDefinition({
         fatEnabled: true,
         fatRequired: true,
         fatUsedForRate: true,
-        snfEnabled: true,
+        snfEnabled: false,
         snfRequired: true,
+        snfUsedForRate: false,
+      }).some((e) => e.includes('snfRequired cannot be true when snfEnabled is false'))
+    );
+    assert.equal(
+      sharedTypes.validateMeasurementConfigDefinition({
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: true,
+        snfRequired: false,
         snfUsedForRate: false,
         degreeEnabled: true,
         degreeRequired: false,
         degreeUsedForRate: true,
-      }).some((e) => e.includes('SNF'))
+      }).length,
+      0
     );
 
     // Zod schema rejects fatEnabled/fatRequired/fatUsedForRate = false
@@ -333,9 +344,9 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
           weightLiters: 10,
           centerId: tenant.centerAId,
         });
-      assert.equal(cow279.status, 400, JSON.stringify(cow279.body));
+      assert.equal(cow279.status, 404, JSON.stringify(cow279.body));
       assert.equal(cow279.body.code, 'RATE_CELL_NOT_FOUND');
-      assert.match(String(cow279.body.error || cow279.body.message), /26.*28/);
+      assert.match(String(cow279.body.error?.message || cow279.body.message || cow279.body.error), /26.*28/);
 
       // COW Fat=5.5 must NEVER price using Buffalo chart starting at Fat=6.0
       const buf55 = await api
@@ -348,10 +359,10 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
           weightLiters: 10,
           centerId: tenant.centerAId,
         });
-      assert.equal(buf55.status, 400, JSON.stringify(buf55.body));
-      assert.equal(buf55.body.code, 'RATE_CELL_NOT_FOUND');
+      assert.equal(buf55.status, 422, JSON.stringify(buf55.body));
+      assert.equal(buf55.body.code, 'FAT_SNF_OUT_OF_BOUNDS');
 
-      // Publishing an incompatible chart after disabling Degree must be blocked with RATE_AXES_CONFIG_MISMATCH
+      // Publishing an incompatible chart after disabling Degree must be blocked with RATE_CHART_REQUIRES_DISABLED_MEASUREMENT
       const mcNoDeg = await api
         .put(`/api/v1/dairies/${tenant.orgId}/measurement-config`)
         .set('Authorization', `Bearer ${tenant.adminToken}`)
@@ -367,8 +378,9 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
           degreeUsedForRate: false,
         });
       assert.equal(mcNoDeg.status, 200);
+      assert.ok(mcNoDeg.body.conflictingCharts.some((m) => m.milkCategory === 'COW' && m.chartAxesMode === 'FAT_SNF_DEGREE' && m.code === 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT'));
       assert.ok(mcNoDeg.body.mismatchedCharts.some((m) => m.milkCategory === 'COW' && m.chartAxesMode === 'FAT_SNF_DEGREE'));
-      assert.equal(mcNoDeg.body.mismatchedCharts.some((m) => m.milkCategory === 'BUFFALO'), false);
+      assert.equal(mcNoDeg.body.conflictingCharts.some((m) => m.milkCategory === 'BUFFALO'), false);
 
       const blockedPublish = await publishDraft(tenant, {
         title: 'Blocked 3-Axis Without Degree',
@@ -379,7 +391,8 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
         cells: [{ fatPercentage: 5.5, snfPercentage: 8.5, degreePercentage: 28, ratePerUnit: 46.0 }],
       });
       assert.equal(blockedPublish.actRes.status, 400, JSON.stringify(blockedPublish.actRes.body));
-      assert.equal(blockedPublish.actRes.body.code, 'RATE_AXES_CONFIG_MISMATCH');
+      assert.equal(blockedPublish.actRes.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
+      assert.equal(blockedPublish.actRes.body.details?.disabledField, 'DEGREE');
     }));
 
   it('3. Vision OCR detects Marathi Buffalo title & FAT_SNF axes independently from COW / FAT_SNF_DEGREE target hints and checks 41x11 completeness', async () => {
@@ -419,17 +432,17 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
     const fatRows = Array.from({ length: 41 }, (_, i) => {
       const fat = (60 + i) / 10;
       const rates = snfValues.map((snf) => Number((49.3 + (fat - 6.0) * 3.8 + (snf - 8.5) * 4.45).toFixed(2)));
-      return { fat, rates };
+      return [fat, ...rates];
     });
 
     const mockClient = {
-      config: { provider: 'OPENAI_COMPATIBLE', modelId: 'qwen/qwen3.7-flash' },
-      isConfigured: () => true,
+      name: 'OPENAI_COMPATIBLE',
       extractStructuredTable: async () => ({
         provider: 'OPENAI_COMPATIBLE',
         modelId: 'qwen/qwen3.7-flash',
-        parsed: {
-          schema: 'compact_matrix',
+        finishReason: 'stop',
+        streamed: false,
+        rawContent: JSON.stringify({
           documentTitle: 'विराज डेअरी लिमिटेड, विटा — म्हैस दूध दरपत्रक',
           effectiveDate: '2026-02-21',
           milkCategory: 'BUFFALO',
@@ -438,36 +451,43 @@ describe('Category-Aware Measurement Configuration, Rate Matching & Vision OCR R
           fatRows,
           cellNotes: [],
           warnings: [],
-        },
-        rawText: '{}',
+        }),
       }),
     };
 
-    const ocrService = new VisionOcrService(mockClient);
-    const res = await ocrService.extractRateMatrix({
-      fileBase64: Buffer.from('fake-webp-bytes').toString('base64'),
-      mimeType: 'image/webp',
-      fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM(1).webp',
-      milkCategoryHint: 'COW',
-      targetAxesMode: 'FAT_SNF_DEGREE',
-      measurementConfig: {
-        fatEnabled: true,
-        fatRequired: true,
-        fatUsedForRate: true,
-        snfEnabled: true,
-        snfRequired: true,
-        snfUsedForRate: true,
-        degreeEnabled: true,
-        degreeRequired: false,
-        degreeUsedForRate: true,
-        fatMin: null,
-        fatMax: null,
-        snfMin: null,
-        snfMax: null,
-        degreeMin: 15,
-        degreeMax: 45,
+    const ocrService = new VisionOcrService({ client: mockClient });
+    const res = await ocrService.extractRateMatrix(
+      {
+        fileBase64: Buffer.from('fake-webp-bytes').toString('base64'),
+        mimeType: 'image/webp',
+        fileName: 'WhatsApp Image 2026-12-04 at 8.47.08 PM(1).webp',
+        milkCategoryHint: 'COW',
+        targetAxesMode: 'FAT_SNF_DEGREE',
+        measurementConfig: {
+          fatEnabled: true,
+          fatRequired: true,
+          fatUsedForRate: true,
+          snfEnabled: true,
+          snfRequired: true,
+          snfUsedForRate: true,
+          degreeEnabled: true,
+          degreeRequired: false,
+          degreeUsedForRate: true,
+          fatMin: null,
+          fatMax: null,
+          snfMin: null,
+          snfMax: null,
+          degreeMin: 15,
+          degreeMax: 45,
+        },
       },
-    });
+      {
+        provider: 'OPENAI_COMPATIBLE',
+        apiBaseUrl: 'https://api.bazaarlink.ai/v1',
+        apiKey: 'sk-bl-mock-ocr-test-key',
+        modelId: 'qwen/qwen3.7-flash',
+      }
+    );
 
     assert.equal(res.detectedMilkCategory, 'BUFFALO');
     assert.equal(res.targetMilkCategory, 'COW');

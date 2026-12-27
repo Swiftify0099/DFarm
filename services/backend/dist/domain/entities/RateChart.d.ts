@@ -1,4 +1,4 @@
-import { type AuthoritativeCalculationRule, type PricingAxesMode } from '@dfarm/shared-types';
+import { type AuthoritativeCalculationRule, type PricingAxesMode, type RateChartAxesResolutionResult } from '@dfarm/shared-types';
 export interface RateMatrixCell {
     fat: number;
     snf?: number | null;
@@ -9,6 +9,7 @@ export interface RateChartProps {
     id: string;
     organizationId: string;
     centerId?: string | null;
+    centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' | string | null;
     name: string;
     milkCategory: 'COW' | 'BUFFALO';
     pricingType: 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA' | 'FORMULA';
@@ -40,14 +41,18 @@ export declare class RateChart {
     get versionId(): string;
     get milkCategory(): 'COW' | 'BUFFALO';
     get pricingType(): 'GRID' | 'TWO_AXIS_FORMULA' | 'TOTAL_SOLIDS_FORMULA' | 'FORMULA';
-    get axesMode(): PricingAxesMode;
+    get centerId(): string | null;
+    get centerScope(): 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
+    get axesMode(): PricingAxesMode | undefined;
+    resolveAxesMode(): RateChartAxesResolutionResult;
+    requireResolvedAxesMode(): PricingAxesMode;
     toAuthoritativeChartInput(): {
         chartId: string;
         versionId: string;
         versionNumber: number;
         milkCategory: "COW" | "BUFFALO";
         pricingType: "GRID" | "TWO_AXIS_FORMULA" | "TOTAL_SOLIDS_FORMULA" | "FORMULA";
-        axesMode: PricingAxesMode;
+        axesMode: PricingAxesMode | undefined;
         effectiveFrom: string;
         baseRate: number;
         baseFat: number | undefined;
@@ -64,7 +69,7 @@ export declare class RateChart {
         degreeMax: number | null | undefined;
         cells: RateMatrixCell[];
     };
-    calculateRate(fat: number, snf?: number | null, degree?: number | null, axesModeOverride?: PricingAxesMode): {
+    calculateRate(fat: number, snf?: number | null, degree?: number | null, _deprecatedAxesModeOverride?: PricingAxesMode): {
         ratePerLiter: number;
         rule: AuthoritativeCalculationRule;
     };

@@ -1001,10 +1001,10 @@ export const DairyDetailPage: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-bold text-[#211B18] block">
-                    Versioned Measurement &amp; Rate Matching (v{mcConfigResp?.activeConfig?.versionNumber || 1})
+                    Versioned Measurement Capture Policy (v{mcConfigResp?.activeConfig?.versionNumber || 1})
                   </span>
                   <span className="text-[11px] text-[#817A75]">
-                    Degree Unit: CLR Lactometer • Rate Mode: {mcForm.degreeUsedForRate ? 'FAT_SNF_DEGREE' : mcForm.snfUsedForRate ? 'FAT_SNF' : 'FAT_ONLY'}
+                    Degree Unit: CLR Lactometer • Capture: Fat{mcForm.snfEnabled ? ' + SNF' : ''}{mcForm.degreeEnabled ? ' + CLR' : ''} (category rate charts own pricing axes)
                     {mcConfigResp?.history ? ` • History: ${mcConfigResp.history.length} version(s)` : ''}
                   </span>
                 </div>
@@ -1025,22 +1025,19 @@ export const DairyDetailPage: React.FC = () => {
               )}
               <div className="grid grid-cols-3 gap-2 text-xs">
                 <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
-                  <strong>Fat %</strong>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatEnabled} disabled /> Enabled</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatRequired} disabled /> Required</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.fatUsedForRate} disabled /> Rate Axis</label>
+                  <strong>Fat % (Locked ON)</strong>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={true} disabled /> Enabled (Compulsory)</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={true} disabled /> Compulsory Capture</label>
                 </div>
                 <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
-                  <strong>SNF %</strong>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfEnabled: e.target.checked, snfRequired: e.target.checked ? s.snfRequired : false, snfUsedForRate: e.target.checked ? s.snfUsedForRate : false }))} /> Enabled</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfRequired} disabled={!mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfRequired: e.target.checked }))} /> Required</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfUsedForRate} disabled={!mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfUsedForRate: e.target.checked }))} /> Rate Axis</label>
+                  <strong>SNF % (Capture)</strong>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfEnabled: e.target.checked, snfRequired: e.target.checked ? s.snfRequired : false, snfUsedForRate: e.target.checked }))} /> Capture Enabled</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.snfRequired} disabled={!mcForm.snfEnabled} onChange={(e) => setMcForm((s) => ({ ...s, snfRequired: e.target.checked }))} /> Require Input</label>
                 </div>
                 <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
                   <strong>Degree (CLR)</strong>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? s.degreeRequired : false, degreeUsedForRate: e.target.checked ? s.degreeUsedForRate : false }))} /> Enabled</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeRequired} disabled={!mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeRequired: e.target.checked }))} /> Required</label>
-                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeUsedForRate} disabled={!mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeUsedForRate: e.target.checked }))} /> Rate Axis</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? s.degreeRequired : false, degreeUsedForRate: e.target.checked }))} /> Capture Enabled</label>
+                  <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcForm.degreeRequired} disabled={!mcForm.degreeEnabled} onChange={(e) => setMcForm((s) => ({ ...s, degreeRequired: e.target.checked }))} /> Require Input</label>
                 </div>
               </div>
             </div>

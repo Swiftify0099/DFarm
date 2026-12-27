@@ -72,6 +72,12 @@ export function classifyOcrError(err: any): ClassifiedOcrError {
   const details = (err?.details && typeof err.details === 'object' ? err.details : {}) as Record<string, any>
   const failureLayer = String(details.failureLayer || details.timeoutLayer || '')
   const upstreamStatus = Number(details.providerHttpStatus ?? details.upstreamStatus ?? 0)
+  const backendAttemptCount = Number(details.attemptNumber ?? details.diagnostics?.attemptNumber ?? 0)
+  const backendMaxAttempts = Number(details.maxAttempts ?? details.diagnostics?.maxAttempts ?? 0)
+  const backendRetryCount = Number(details.retryCount ?? details.diagnostics?.retryCount ?? 0)
+  const backendAlreadyRetried =
+    backendRetryCount > 0 ||
+    (backendMaxAttempts > 0 && backendAttemptCount >= backendMaxAttempts)
 
   if (rawCode === 'VISION_OCR_CANCELLED' || err?.name === 'AbortError') {
     return {
@@ -189,11 +195,13 @@ export function classifyOcrError(err: any): ClassifiedOcrError {
     err instanceof TypeError ||
     /^(failed to fetch|load failed|networkerror)/i.test(rawMsg)
   ) {
+    const isBackendOwnedNetworkFailure =
+      rawCode === 'VISION_OCR_REQUEST_FAILED' && (backendAlreadyRetried || Boolean(details.jobId))
     return {
       code: 'NETWORK_CONNECTION_ERROR',
       rawCode: rawCode || 'NETWORK_CONNECTION_ERROR',
-      retryable: true,
-      autoRetryAllowed: true,
+      retryable: typeof details.retryable === 'boolean' ? details.retryable : true,
+      autoRetryAllowed: !isBackendOwnedNetworkFailure,
       failureLayer: failureLayer || 'NETWORK_CONNECTION',
     }
   }
@@ -202,9 +210,13 @@ export function classifyOcrError(err: any): ClassifiedOcrError {
     return {
       code: 'VISION_OCR_PROVIDER_ERROR',
       rawCode: rawCode || 'VISION_OCR_PROVIDER_ERROR',
-      retryable: typeof details.retryable === 'boolean' ? details.retryable : status >= 500,
+      retryable:
+        typeof details.retryable === 'boolean'
+          ? details.retryable
+          : status >= 500 || upstreamStatus >= 500 || upstreamStatus === 408,
       autoRetryAllowed: false,
-      failureLayer: failureLayer || 'PROVIDER_HTTP',
+      failureLayer:
+        failureLayer || (upstreamStatus >= 500 ? 'PROVIDER_UPSTREAM_5XX' : 'PROVIDER_HTTP'),
     }
   }
 

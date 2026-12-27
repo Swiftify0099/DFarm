@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { MilkCollectionTransaction } from '../../../domain/entities/MilkCollectionTransaction.js';
 import { buildBoundedIdempotencyKey } from '../../../shared/utils/idempotency.js';
 import { CustomerNotFoundError, SessionClosedError, SessionConflictError, DomainValidationError, ForbiddenTenantError, } from '../../../domain/errors/index.js';
-import { derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, validateMeasurementInputsAgainstConfig, } from '@dfarm/shared-types';
+import { validateMeasurementCaptureAgainstConfig, validateCategoryPricingMeasurements, } from '@dfarm/shared-types';
 import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
 import { getAuthoritativeServerTimeContext } from '../../services/DairyTimeService.js';
@@ -50,23 +50,7 @@ export class ProcessMilkIntakeUseCase {
             throw new ForbiddenTenantError('Cross-dairy collection blocked: customer belongs to a different organization.');
         }
         customer.validateCanDeliver(dto.milkCategory);
-        // 3. Validate Dairy Measurement Configuration (capture allow-list) & Domain Value Objects
-        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
-        const hasExplicitDegree = dto.degreeValue !== undefined && dto.degreeValue !== null;
-        const hasClrDensity = dto.clrDensity !== undefined && dto.clrDensity !== null;
-        const isInternalClrDerivationOnly = !hasExplicitDegree &&
-            hasClrDensity &&
-            !measurementConfig.degreeEnabled &&
-            measurementConfig.snfEnabled &&
-            dto.provenance?.snfSource === 'DERIVED';
-        if (isInternalClrDerivationOnly && !Number.isFinite(Number(dto.clrDensity))) {
-            throw new DomainValidationError('CLR density used for SNF derivation must be a finite number.', 'INVALID_MEASUREMENT_VALUE');
-        }
-        const effectiveDegree = isInternalClrDerivationOnly
-            ? null
-            : (dto.degreeValue ?? dto.clrDensity ?? null);
-        const effectiveSnf = dto.snfPercentage !== undefined ? dto.snfPercentage : null;
-        // 4. Automatic Shift Resolution & Lazy Reconciliation
+        // 3. Automatic Shift Resolution & Lazy Reconciliation (fail closed with 409 SHIFT_CLOSED before field validation)
         const resolvedOrgId = orgId;
         const effectiveDeviceId = (dto.deviceId || 'KIOSK_MAIN').trim();
         const serverClock = await getAuthoritativeServerTimeContext({
@@ -141,33 +125,65 @@ export class ProcessMilkIntakeUseCase {
         if (!session || !session.isOpen) {
             throw new SessionClosedError(dto.sessionCode || dto.sessionId || 'Unknown');
         }
-        // 5. Category-Aware Active Rate Chart Lookup & Authoritative Calculation
-        const rateChart = await this.rateChartRepo.getActiveRateChart(customer.centerId, customer.organizationId, dto.milkCategory, session.businessDate);
-        const chartAxesMode = rateChart.axesMode || derivePricingAxesMode(measurementConfig);
-        const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, measurementConfig);
-        if (!compat.isCompatible) {
-            throw new DomainValidationError(`Active ${dto.milkCategory} rate chart uses '${chartAxesMode}' axes, which is incompatible with measurement configuration: ${compat.reason}`, 'RATE_AXES_CONFIG_MISMATCH');
+        // 4. Validate Dairy Measurement Configuration (capture allow-list) & Domain Value Objects
+        const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(orgId, customer.centerId);
+        const hasExplicitDegree = dto.degreeValue !== undefined && dto.degreeValue !== null;
+        const hasClrDensity = dto.clrDensity !== undefined && dto.clrDensity !== null;
+        const isInternalClrDerivationOnly = !hasExplicitDegree &&
+            hasClrDensity &&
+            !measurementConfig.degreeEnabled &&
+            measurementConfig.snfEnabled &&
+            dto.provenance?.snfSource === 'DERIVED';
+        if (isInternalClrDerivationOnly && !Number.isFinite(Number(dto.clrDensity))) {
+            throw new DomainValidationError('CLR density used for SNF derivation must be a finite number.', 'INVALID_MEASUREMENT_VALUE');
         }
-        // Validate readings strictly against global capture allow-list + this category's active chart axes
-        const configValidation = validateMeasurementInputsAgainstConfig({
+        // Layer 1 Validation: global capture policy (independent from category pricing axes)
+        const rawCandidateDegree = isInternalClrDerivationOnly ? null : (dto.degreeValue ?? dto.clrDensity ?? null);
+        const rawCandidateSnf = dto.snfPercentage !== undefined ? dto.snfPercentage : null;
+        const captureValidation = validateMeasurementCaptureAgainstConfig({
             config: measurementConfig,
             milkCategory: dto.milkCategory,
             weightLiters: dto.weightLiters,
             fatPercentage: dto.fatPercentage,
+            snfPercentage: rawCandidateSnf,
+            degreeValue: rawCandidateDegree,
+            clrValue: isInternalClrDerivationOnly ? Number(dto.clrDensity) : null,
+            snfSource: dto.provenance?.snfSource ?? null,
+            allowInternalClrHelper: isInternalClrDerivationOnly,
+        });
+        if (!captureValidation.isValid) {
+            throw new DomainValidationError(captureValidation.errors.join('; ') || 'Measurement inputs failed dairy capture configuration validation', captureValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION', captureValidation.conflictDetails);
+        }
+        const effectiveDegree = captureValidation.normalized.degreeValue;
+        const effectiveSnf = captureValidation.normalized.snfPercentage;
+        // 5. Category-Aware Active Rate Chart Lookup & Authoritative Calculation
+        const rateChart = await this.rateChartRepo.getActiveRateChart(customer.centerId, customer.organizationId, dto.milkCategory, session.businessDate);
+        // Layer 2 Validation: category chart owns pricing axes; enforce capture compatibility and chart-required readings
+        const chartAxesMode = rateChart.requireResolvedAxesMode();
+        const pricingValidation = validateCategoryPricingMeasurements({
+            config: measurementConfig,
+            chart: {
+                ...rateChart.toAuthoritativeChartInput(),
+                axesMode: chartAxesMode,
+                organizationId: orgId,
+                centerId: rateChart.centerId ?? customer.centerId ?? null,
+                centerScope: rateChart.centerScope,
+            },
+            milkCategory: dto.milkCategory,
+            fatPercentage: captureValidation.normalized.fatPercentage,
             snfPercentage: effectiveSnf,
             degreeValue: effectiveDegree,
-            chartAxesMode,
         });
-        if (!configValidation.isValid) {
-            throw new DomainValidationError(configValidation.errors.join('; ') || 'Measurement inputs failed dairy configuration validation', configValidation.errorCode || 'MEASUREMENT_CONFIG_VIOLATION');
+        if (!pricingValidation.isValid) {
+            throw new DomainValidationError(pricingValidation.errors.join('; ') || `Measurement inputs do not satisfy active ${dto.milkCategory} rate chart requirements.`, pricingValidation.errorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT', pricingValidation.conflictDetails);
         }
         new MilkWeight(dto.weightLiters);
         new FatPercentage(dto.fatPercentage, dto.milkCategory);
         if (effectiveSnf !== null) {
             new SnfPercentage(effectiveSnf, dto.milkCategory);
         }
-        const pricingSnfValue = chartAxesMode === 'FAT_ONLY' ? null : effectiveSnf;
-        const pricingDegreeValue = chartAxesMode === 'FAT_SNF_DEGREE' ? effectiveDegree : null;
+        const pricingSnfValue = pricingValidation.pricingInputs.snfPercentage;
+        const pricingDegreeValue = pricingValidation.pricingInputs.degreeValue;
         const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
             rateChart,
             milkCategory: dto.milkCategory,
@@ -175,7 +191,6 @@ export class ProcessMilkIntakeUseCase {
             fatPercentage: dto.fatPercentage,
             snfPercentage: pricingSnfValue,
             degreeValue: pricingDegreeValue,
-            axesModeOverride: chartAxesMode,
             businessDate: session.businessDate,
         });
         const appliedRate = calculation.ratePerLiter;

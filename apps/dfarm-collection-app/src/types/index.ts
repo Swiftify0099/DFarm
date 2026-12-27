@@ -324,6 +324,7 @@ export interface CollectionTransaction {
   appliedRatePerLiter: number
   rateChartVersion: number
   rateChartVersionId?: string | null
+  axesMode?: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null
   measurementConfigId?: string | null
   measurementConfigVersion?: number | null
   pricingRule?: string | null

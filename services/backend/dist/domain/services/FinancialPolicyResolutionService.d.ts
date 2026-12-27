@@ -85,6 +85,7 @@ export declare class FinancialPolicyResolutionService {
         fatPercentage: number;
         snfPercentage?: number | null;
         degreeValue?: number | null;
+        /** @deprecated Ignored; category rate chart owns pricing axes. */
         axesModeOverride?: PricingAxesMode;
         businessDate: string;
         pinnedGlobalPolicy?: AuthoritativeGlobalPolicyInput | null;

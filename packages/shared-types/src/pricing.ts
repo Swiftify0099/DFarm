@@ -4,7 +4,7 @@
 // ==============================================================================
 
 import { multiplyDecimalHalfUp, roundHalfUp } from './rounding.js';
-import type { PricingAxesMode } from './measurement.js';
+import { resolveRateChartAxesMode, type PricingAxesMode } from './measurement.js';
 
 export interface AuthoritativeRateCellInput {
   fat: number;
@@ -102,11 +102,28 @@ export function calculateAuthoritativeMilkPrice(params: {
   fatPercentage: number;
   snfPercentage?: number | null;
   degreeValue?: number | null;
+  /** @deprecated Ignored for authoritative pricing; the rate chart's own `axesMode` always governs pricing axes. */
   axesModeOverride?: PricingAxesMode;
   globalPolicy?: AuthoritativeGlobalPolicyInput | null;
 }): AuthoritativePriceResult {
   const { chart, milkCategory, weightLiters, globalPolicy } = params;
-  const axesMode: PricingAxesMode = params.axesModeOverride || chart.axesMode || 'FAT_SNF';
+  const axesResolution = resolveRateChartAxesMode({
+    chartId: chart.chartId,
+    versionId: chart.versionId,
+    versionNumber: chart.versionNumber,
+    milkCategory: chart.milkCategory,
+    axesMode: chart.axesMode,
+    pricingType: chart.pricingType,
+    baseFat: chart.baseFat,
+    fatFactor: chart.fatFactor,
+    baseSnf: chart.baseSnf,
+    snfFactor: chart.snfFactor,
+    baseDegree: chart.baseDegree,
+    degreeFactor: chart.degreeFactor,
+    cells: chart.cells,
+  });
+
+  const resolvedAxesMode: PricingAxesMode = axesResolution.axesMode || 'FAT_SNF';
 
   const makeFailure = (errorCode: string, errorMessage: string): AuthoritativePriceResult => ({
     isValid: false,
@@ -115,7 +132,7 @@ export function calculateAuthoritativeMilkPrice(params: {
     rateChartId: chart.chartId,
     rateChartVersionId: chart.versionId,
     rateChartVersion: chart.versionNumber,
-    axesMode,
+    axesMode: resolvedAxesMode,
     milkCategory,
     fatPercentage: Number.isFinite(params.fatPercentage) ? roundAxis1(params.fatPercentage) : null,
     snfPercentage:
@@ -132,7 +149,7 @@ export function calculateAuthoritativeMilkPrice(params: {
     procurementFloorApplied: false,
     ratePerLiter: 0,
     totalAmount: 0,
-    calculationRule: axesMode === 'FAT_ONLY' ? 'EXACT_FAT_ONLY_CELL' : 'EXACT_FAT_SNF_MATRIX_CELL',
+    calculationRule: resolvedAxesMode === 'FAT_ONLY' ? 'EXACT_FAT_ONLY_CELL' : 'EXACT_FAT_SNF_MATRIX_CELL',
     roundingMethod: globalPolicy?.roundingPolicy || 'NEAREST_TWO_DECIMALS',
     roundingMode:
       globalPolicy?.roundingPolicy === 'ROUND_DOWN'
@@ -141,6 +158,15 @@ export function calculateAuthoritativeMilkPrice(params: {
         ? 'ROUND_UP'
         : 'ROUND_HALF_UP_2_DECIMALS',
   });
+
+  if (!axesResolution.isResolved || !axesResolution.axesMode) {
+    return makeFailure(
+      axesResolution.errorCode || 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
+      axesResolution.errorMessage || `Rate chart v${chart.versionNumber} does not specify valid pricing axes.`
+    );
+  }
+
+  const axesMode: PricingAxesMode = axesResolution.axesMode;
 
   if (!Number.isFinite(weightLiters) || weightLiters <= 0) {
     return makeFailure('INVALID_NET_WEIGHT', 'Milk weight/quantity must be a finite positive number.');
@@ -168,14 +194,14 @@ export function calculateAuthoritativeMilkPrice(params: {
     return makeFailure('MISSING_REQUIRED_MEASUREMENT', 'Degree (CLR) is required for FAT_SNF_DEGREE pricing mode.');
   }
 
-  // Version bounds checks
+  // Version bounds checks (strictly scoped to axes used by the chart)
   if (chart.fatMin !== null && chart.fatMin !== undefined && roundedFat < chart.fatMin) {
     return makeFailure('FAT_SNF_OUT_OF_BOUNDS', `Fat ${roundedFat}% is below chart minimum ${chart.fatMin}%.`);
   }
   if (chart.fatMax !== null && chart.fatMax !== undefined && roundedFat > chart.fatMax) {
     return makeFailure('FAT_SNF_OUT_OF_BOUNDS', `Fat ${roundedFat}% exceeds chart maximum ${chart.fatMax}%.`);
   }
-  if (roundedSnf !== null) {
+  if (axesMode !== 'FAT_ONLY' && roundedSnf !== null) {
     if (chart.snfMin !== null && chart.snfMin !== undefined && roundedSnf < chart.snfMin) {
       return makeFailure('FAT_SNF_OUT_OF_BOUNDS', `SNF ${roundedSnf}% is below chart minimum ${chart.snfMin}%.`);
     }
@@ -183,7 +209,7 @@ export function calculateAuthoritativeMilkPrice(params: {
       return makeFailure('FAT_SNF_OUT_OF_BOUNDS', `SNF ${roundedSnf}% exceeds chart maximum ${chart.snfMax}%.`);
     }
   }
-  if (roundedDeg !== null) {
+  if (axesMode === 'FAT_SNF_DEGREE' && roundedDeg !== null) {
     if (chart.degreeMin !== null && chart.degreeMin !== undefined && roundedDeg < chart.degreeMin) {
       return makeFailure('FAT_SNF_OUT_OF_BOUNDS', `Degree (CLR) ${roundedDeg} is below chart minimum ${chart.degreeMin}.`);
     }
@@ -251,7 +277,7 @@ export function calculateAuthoritativeMilkPrice(params: {
       if (axesMode === 'FAT_SNF_DEGREE') {
         const degCells = cells.filter((c) => c.degree !== null && c.degree !== undefined && Number.isFinite(c.degree));
         if (degCells.length === 0) {
-          hint = ` Chart v${chart.versionNumber} cells have no Degree (CLR) axis values while active mode is FAT_SNF_DEGREE. Publish a FAT_SNF_DEGREE chart or disable Degree for rate matching in Measurement Settings.`;
+          hint = ` Chart v${chart.versionNumber} uses FAT_SNF_DEGREE axes, but its cells have no Degree (CLR) axis values. Publish a FAT_SNF_DEGREE rate chart with Degree slices or use a FAT_SNF rate chart.`;
         } else {
           const sameFatDegSnfs = Array.from(
             new Set(
@@ -408,7 +434,7 @@ export function calculateAuthoritativeMilkPrice(params: {
     );
   }
 
-  // Apply Global FAT/SNF adjustments & rounding policy (exact decimal precision)
+  // Apply Global FAT/SNF adjustments & rounding policy (exact decimal precision; only adjust axes active on chart)
   let currentRate = baseRatePerLiter;
   let qualityDeduction = 0;
   const roundingMethod = globalPolicy?.roundingPolicy || 'NEAREST_TWO_DECIMALS';
@@ -419,7 +445,7 @@ export function calculateAuthoritativeMilkPrice(params: {
         qualityDeduction = roundHalfUp(qualityDeduction + rule.deductionPerPoint, 2);
       }
     }
-    if (roundedSnf !== null) {
+    if (axesMode !== 'FAT_ONLY' && roundedSnf !== null) {
       for (const rule of globalPolicy.snfAdjustmentRules || []) {
         if (roundedSnf >= rule.minSnf && roundedSnf <= rule.maxSnf && rule.deductionPerPoint > 0) {
           qualityDeduction = roundHalfUp(qualityDeduction + rule.deductionPerPoint, 2);
@@ -460,8 +486,8 @@ export function calculateAuthoritativeMilkPrice(params: {
     axesMode,
     milkCategory,
     fatPercentage: roundedFat,
-    snfPercentage: roundedSnf,
-    degreeValue: roundedDeg,
+    snfPercentage: axesMode !== 'FAT_ONLY' ? roundedSnf : null,
+    degreeValue: axesMode === 'FAT_SNF_DEGREE' ? roundedDeg : null,
     weightLiters,
     baseRatePerLiter,
     qualityDeductionApplied: qualityDeduction,

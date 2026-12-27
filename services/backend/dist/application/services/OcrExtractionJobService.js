@@ -316,8 +316,10 @@ export class OcrExtractionJobService {
             sourceSizeBytes: validatedDoc.buffer.byteLength,
             selectedTargetCategory: input.milkCategory,
             detectedSourceCategory: null,
-            selectedTargetAxesMode: input.targetAxesMode,
+            selectedTargetAxesMode: input.targetAxesMode ?? null,
             detectedAxesMode: null,
+            provider: config.provider,
+            modelId: config.modelId,
             preprocessingDurationMs: input.preprocessingDurationMs ?? null,
             providerDurationMs: null,
             totalDurationMs: null,
@@ -325,6 +327,8 @@ export class OcrExtractionJobService {
             timeoutLayer: null,
             failureLayer: null,
             errorCode: null,
+            attemptNumber: 0,
+            maxAttempts: (config.maxRetries ?? 2) + 1,
             retryCount: 0,
             retryable: false,
         };
@@ -345,7 +349,7 @@ export class OcrExtractionJobService {
             sourceWidth: input.sourceWidth ?? null,
             sourceHeight: input.sourceHeight ?? null,
             selectedMilkCategory: input.milkCategory,
-            selectedAxesMode: input.targetAxesMode,
+            selectedAxesMode: input.targetAxesMode ?? 'AUTO',
             detectedMilkCategory: null,
             detectedAxesMode: null,
             preprocessingDurationMs: input.preprocessingDurationMs ?? null,
@@ -410,11 +414,44 @@ export class OcrExtractionJobService {
                         return;
                     job.stage = prog.stage;
                     job.progressPercent = Math.max(job.progressPercent, prog.progressPercent);
-                    if (prog.attempt && prog.attempt > 1) {
+                    if (typeof prog.retryCount === 'number' && prog.retryCount >= 0) {
+                        job.retryCount = prog.retryCount;
+                        job.diagnostics.retryCount = prog.retryCount;
+                    }
+                    else if (prog.attempt && prog.attempt > 1) {
                         job.retryCount = prog.attempt - 1;
                         job.diagnostics.retryCount = job.retryCount;
                     }
+                    if (prog.attempt !== undefined) {
+                        job.diagnostics.attemptNumber = prog.attempt;
+                    }
+                    if (prog.maxAttempts !== undefined) {
+                        job.diagnostics.maxAttempts = prog.maxAttempts;
+                    }
+                    if (prog.provider) {
+                        job.diagnostics.provider = prog.provider;
+                    }
+                    if (prog.modelId) {
+                        job.diagnostics.modelId = prog.modelId;
+                    }
+                    if (prog.lastHttpStatus !== undefined) {
+                        job.providerHttpStatus = prog.lastHttpStatus;
+                        job.diagnostics.providerHttpStatus = prog.lastHttpStatus;
+                    }
+                    if (prog.failureLayer !== undefined) {
+                        job.failureLayer = prog.failureLayer;
+                        job.diagnostics.failureLayer = prog.failureLayer;
+                    }
+                    if (prog.nextRetryDelayMs !== undefined) {
+                        job.diagnostics.nextRetryDelayMs = prog.nextRetryDelayMs;
+                    }
+                    else if (prog.stage === 'PROVIDER_REQUEST' || prog.stage === 'VALIDATING_MATRIX') {
+                        job.diagnostics.nextRetryDelayMs = null;
+                    }
                     job.updatedAt = new Date().toISOString();
+                    if (prog.stage === 'RETRYING' || prog.stage === 'RETRYING_FALLBACK') {
+                        void this.persistJobUpsert(job);
+                    }
                     this.broadcastJobUpdate(job);
                 },
             }, input.configOverrides);
@@ -438,14 +475,26 @@ export class OcrExtractionJobService {
                 ...job.diagnostics,
                 detectedSourceCategory: job.detectedMilkCategory,
                 detectedAxesMode: job.detectedAxesMode,
+                provider: extracted.diagnostics?.provider ?? extracted.provider,
+                providerHost: extracted.diagnostics?.providerHost ?? job.diagnostics.providerHost ?? null,
+                modelId: extracted.diagnostics?.modelId ?? extracted.modelId,
                 providerDurationMs,
                 totalDurationMs,
                 providerHttpStatus: job.providerHttpStatus,
+                attemptNumber: extracted.diagnostics?.attemptNumber ?? job.retryCount + 1,
+                maxAttempts: extracted.diagnostics?.maxAttempts ?? job.diagnostics.maxAttempts,
                 retryCount: job.retryCount,
                 timeoutLayer: null,
                 failureLayer: null,
                 errorCode: null,
+                upstreamErrorCode: null,
+                upstreamErrorMessage: null,
+                retryAfter: null,
+                retryAfterSeconds: null,
+                nextRetryDelayMs: null,
                 retryable: false,
+                streamed: extracted.diagnostics?.streamed ?? null,
+                responseFormatUsed: extracted.diagnostics?.responseFormatUsed ?? null,
             };
             job.result = {
                 ...extracted,
@@ -512,14 +561,32 @@ export class OcrExtractionJobService {
             job.errorDetails = errDetails;
             job.diagnostics = {
                 ...job.diagnostics,
+                provider: errDetails.provider ? String(errDetails.provider) : job.diagnostics.provider ?? null,
+                providerHost: errDetails.providerHost ? String(errDetails.providerHost) : job.diagnostics.providerHost ?? null,
+                modelId: errDetails.modelId ? String(errDetails.modelId) : job.diagnostics.modelId ?? null,
                 providerDurationMs,
                 totalDurationMs,
                 providerHttpStatus,
                 timeoutLayer,
                 failureLayer,
                 errorCode: errCode,
+                upstreamErrorCode: errDetails.upstreamErrorCode ? String(errDetails.upstreamErrorCode) : null,
+                upstreamErrorMessage: errDetails.upstreamErrorMessage ? String(errDetails.upstreamErrorMessage) : null,
+                retryAfter: errDetails.retryAfter ? String(errDetails.retryAfter) : null,
+                retryAfterSeconds: errDetails.retryAfterSeconds != null && Number.isFinite(Number(errDetails.retryAfterSeconds))
+                    ? Number(errDetails.retryAfterSeconds)
+                    : null,
+                nextRetryDelayMs: null,
+                attemptNumber: errDetails.attemptNumber != null && Number.isFinite(Number(errDetails.attemptNumber))
+                    ? Number(errDetails.attemptNumber)
+                    : retryCount + 1,
+                maxAttempts: errDetails.maxAttempts != null && Number.isFinite(Number(errDetails.maxAttempts))
+                    ? Number(errDetails.maxAttempts)
+                    : job.diagnostics.maxAttempts,
                 retryCount,
                 retryable,
+                streamed: typeof errDetails.streamed === 'boolean' ? errDetails.streamed : job.diagnostics.streamed ?? null,
+                responseFormatUsed: errDetails.responseFormatUsed ? String(errDetails.responseFormatUsed) : job.diagnostics.responseFormatUsed ?? null,
             };
             job.completedAt = completedAt;
             job.updatedAt = completedAt;

@@ -84,14 +84,16 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
         degreeUsedForRate: false,
       });
     assert.equal(mcRes.status, 200, JSON.stringify(mcRes.body));
-    assert.equal(mcRes.body.data.pricingAxesMode, 'FAT_ONLY');
+    assert.equal(mcRes.body.data.snfEnabled, false);
+    assert.ok(Array.isArray(mcRes.body.conflictingCharts) && mcRes.body.conflictingCharts.length >= 1, JSON.stringify(mcRes.body));
     assert.ok(Array.isArray(mcRes.body.mismatchedCharts) && mcRes.body.mismatchedCharts.length >= 1, JSON.stringify(mcRes.body));
-    assert.equal(mcRes.body.mismatchedCharts[0].milkCategory, 'COW');
-    assert.equal(mcRes.body.mismatchedCharts[0].chartAxesMode, 'FAT_SNF');
-    assert.equal(mcRes.body.mismatchedCharts[0].expectedAxesMode, 'FAT_ONLY');
-    assert.ok(mcRes.body.warnings.some((w) => w.includes("uses 'FAT_SNF' axes")));
+    assert.equal(mcRes.body.conflictingCharts[0].code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
+    assert.equal(mcRes.body.conflictingCharts[0].milkCategory, 'COW');
+    assert.equal(mcRes.body.conflictingCharts[0].chartAxesMode, 'FAT_SNF');
+    assert.equal(mcRes.body.conflictingCharts[0].details?.disabledField, 'SNF');
+    assert.ok(mcRes.body.warnings.some((w) => w.includes("requires SNF capture ('FAT_SNF')")));
 
-    // 3. Preview without versionId still fails closed with RATE_AXES_CONFIG_MISMATCH
+    // 3. Preview without versionId still fails closed with RATE_CHART_REQUIRES_DISABLED_MEASUREMENT
     const blockedPreview = await api
       .post('/api/v1/rate-charts/preview')
       .set('Authorization', `Bearer ${tenant.adminToken}`)
@@ -102,9 +104,9 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
         centerId: tenant.centerAId,
       });
     assert.equal(blockedPreview.status, 400);
-    assert.equal(blockedPreview.body.code, 'RATE_AXES_CONFIG_MISMATCH');
+    assert.equal(blockedPreview.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
 
-    // 4. Preview WITH explicit versionId inspects that version and reports configMismatch: true
+    // 4. Preview WITH explicit versionId inspects that version and reports configConflict: true
     const versionPreview = await api
       .post('/api/v1/rate-charts/preview')
       .set('Authorization', `Bearer ${tenant.adminToken}`)
@@ -116,8 +118,10 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
         versionId: fatSnfCow.versionId,
       });
     assert.equal(versionPreview.status, 200, JSON.stringify(versionPreview.body));
+    assert.equal(versionPreview.body.data.configConflict, true);
+    assert.equal(versionPreview.body.data.configConflictCode, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
+    assert.equal(versionPreview.body.data.configConflictDetails?.disabledField, 'SNF');
     assert.equal(versionPreview.body.data.configMismatch, true);
-    assert.equal(versionPreview.body.data.expectedAxesMode, 'FAT_ONLY');
     assert.equal(versionPreview.body.data.axesMode, 'FAT_SNF');
     assert.equal(versionPreview.body.data.ratePerLiter, 39.5);
 
@@ -165,7 +169,45 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
     assert.equal(intakeRes.status, 201, JSON.stringify(intakeRes.body));
     assert.equal(Number(intakeRes.body.data.totalAmount ?? intakeRes.body.data.total_amount), 420);
 
-    // 6. Stale center-specific FAT_SNF override shadows org-wide FAT_ONLY chart -> deactivate clears shadow
+    // 6. Publishing a NEW incompatible FAT_SNF chart while SNF is disabled must be blocked;
+    //    if a legacy center-specific FAT_SNF override already existed prior to disabling SNF,
+    //    it shadows the org-wide FAT_ONLY chart until deactivated.
+    const blockedOverrideDraft = await api
+      .post('/api/v1/rate-charts/draft')
+      .set('Authorization', `Bearer ${tenant.adminToken}`)
+      .send({
+        title: 'Blocked Center Override Without SNF',
+        milkCategory: 'COW',
+        centerId: tenant.centerAId,
+        axesMode: 'FAT_SNF',
+        pricingType: 'GRID',
+        effectiveDate: today,
+        cells: [{ fatPercentage: 4.0, snfPercentage: 8.5, ratePerUnit: 37.0 }],
+      });
+    assert.equal(blockedOverrideDraft.status, 201);
+    const blockedVerId = blockedOverrideDraft.body.data.versionId || blockedOverrideDraft.body.data.id;
+    await api.post(`/api/v1/rate-charts/${blockedVerId}/submit`).set('Authorization', `Bearer ${tenant.adminToken}`).send({});
+    await api.post(`/api/v1/rate-charts/${blockedVerId}/approve`).set('Authorization', `Bearer ${tenant.adminToken}`).send({});
+    const blockedAct = await api.post(`/api/v1/rate-charts/${blockedVerId}/activate`).set('Authorization', `Bearer ${tenant.adminToken}`).send({});
+    assert.equal(blockedAct.status, 400, JSON.stringify(blockedAct.body));
+    assert.equal(blockedAct.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
+
+    // Simulate a legacy center-specific FAT_SNF override created while SNF capture was enabled, then SNF turned OFF
+    await api
+      .put(`/api/v1/dairies/${tenant.orgId}/measurement-config`)
+      .set('Authorization', `Bearer ${tenant.adminToken}`)
+      .send({
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: true,
+        snfRequired: true,
+        snfUsedForRate: true,
+        degreeEnabled: false,
+        degreeRequired: false,
+        degreeUsedForRate: false,
+      });
+
     const staleOverride = await publishDraft(tenant, {
       title: 'Stale Center Cow FAT_SNF Override',
       milkCategory: 'COW',
@@ -175,6 +217,21 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
       effectiveDate: today,
       cells: [{ fatPercentage: 4.0, snfPercentage: 8.5, ratePerUnit: 37.0 }],
     });
+
+    await api
+      .put(`/api/v1/dairies/${tenant.orgId}/measurement-config`)
+      .set('Authorization', `Bearer ${tenant.adminToken}`)
+      .send({
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: false,
+        snfRequired: false,
+        snfUsedForRate: false,
+        degreeEnabled: false,
+        degreeRequired: false,
+        degreeUsedForRate: false,
+      });
 
     const shadowedPreview = await api
       .post('/api/v1/rate-charts/preview')
@@ -186,7 +243,7 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
         centerId: tenant.centerAId,
       });
     assert.equal(shadowedPreview.status, 400);
-    assert.equal(shadowedPreview.body.code, 'RATE_AXES_CONFIG_MISMATCH');
+    assert.equal(shadowedPreview.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
 
     const deactRes = await api
       .post(`/api/v1/rate-charts/${staleOverride.chartId}/deactivate`)
@@ -208,17 +265,31 @@ describe('Rate Chart Axes Mismatch Diagnostics & Remediation Regression', () => 
     assert.equal(unshadowedPreview.body.data.axesMode, 'FAT_ONLY');
     assert.equal(unshadowedPreview.body.data.ratePerLiter, 42.0);
 
-    // 7. Legacy /api/v1/rates chart creation inherits FAT_ONLY axesMode from dairy config
-    const legacyCreate = await api
+    // 7. Category chart /api/v1/rates creation must NOT inherit global FAT_ONLY config when axesMode is omitted,
+    //    and respects explicit axesMode: 'FAT_ONLY' independently of global settings.
+    const defaultAxesCreate = await api
       .post('/api/v1/rates')
       .set('Authorization', `Bearer ${tenant.adminToken}`)
       .send({
-        name: 'Legacy Buffalo FAT_ONLY',
+        name: 'Explicit/Default Buffalo Chart',
         milkCategory: 'BUFFALO',
         centerScope: 'ORGANIZATION_WIDE',
         pricingType: 'GRID',
       });
-    assert.equal(legacyCreate.status, 201, JSON.stringify(legacyCreate.body));
-    assert.equal(legacyCreate.body.data.axesMode, 'FAT_ONLY');
+    assert.equal(defaultAxesCreate.status, 201, JSON.stringify(defaultAxesCreate.body));
+    assert.equal(defaultAxesCreate.body.data.axesMode, 'FAT_SNF');
+
+    const explicitFatOnlyCreate = await api
+      .post('/api/v1/rates')
+      .set('Authorization', `Bearer ${tenant.adminToken}`)
+      .send({
+        name: 'Explicit Buffalo FAT_ONLY',
+        milkCategory: 'BUFFALO',
+        centerScope: 'ORGANIZATION_WIDE',
+        pricingType: 'GRID',
+        axesMode: 'FAT_ONLY',
+      });
+    assert.equal(explicitFatOnlyCreate.status, 201, JSON.stringify(explicitFatOnlyCreate.body));
+    assert.equal(explicitFatOnlyCreate.body.data.axesMode, 'FAT_ONLY');
   }));
 });

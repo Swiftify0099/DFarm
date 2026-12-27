@@ -541,7 +541,7 @@ export const SettingsModuleView: React.FC<SettingsModuleViewProps> = ({
             <ClayBadge label={cfg.source} variant="sage" />
           </View>
           <Text style={s.rowMeta}>
-            Fallback Policy Axes: {cfg.pricingAxesMode} (Category charts control live pricing axes per COW/BUFFALO)
+            Pricing Axes: Governed independently per milk category (COW / BUFFALO) by each active approved Rate Chart
           </Text>
           <Text style={s.rowMeta}>
             MORNING {cfg.morningShiftStartHour}:00–{cfg.morningShiftEndHour}:00 · EVENING{' '}

@@ -101,6 +101,9 @@ export interface RateMatrixCompletenessSummary {
     axesMode: PricingAxesMode;
     actualCellCount: number;
     expectedCellCount: number;
+    uniqueCoordinateCount: number;
+    fatRowCount: number;
+    snfColumnCount: number;
     fatValues: number[];
     snfValues: number[];
     degreeValues: number[];
@@ -109,12 +112,20 @@ export interface RateMatrixCompletenessSummary {
     inferredDegreeStep: number | null;
     duplicateCount: number;
     missingCount: number;
+    unexpectedCoordinateCount: number;
+    duplicateCoordinatesSample: string[];
     missingCoordinatesSample: string[];
+    unexpectedCoordinatesSample: string[];
     isComplete: boolean;
+}
+export interface ExpectedRateMatrixAxes {
+    fatValues?: number[] | null;
+    snfValues?: number[] | null;
+    degreeValues?: number[] | null;
 }
 /**
  * Deterministic matrix completeness analyzer for OCR review & publish validation.
- * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), duplicates, and missing coordinates
+ * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), unique/duplicate/missing/unexpected coordinates
  * without ever inventing or interpolating missing values.
  */
 export declare function analyzeRateMatrixCompleteness(cells: Array<{
@@ -124,9 +135,9 @@ export declare function analyzeRateMatrixCompleteness(cells: Array<{
     fat?: number | null;
     snf?: number | null;
     degree?: number | null;
-}>, axesMode: PricingAxesMode, maxSample?: number): RateMatrixCompletenessSummary;
+}>, axesMode: PricingAxesMode, maxSample?: number, expectedAxes?: ExpectedRateMatrixAxes | null): RateMatrixCompletenessSummary;
 /**
- * Detects milk category from printed document title/text across Marathi, Hindi, and English.
+ * Detects milk category from printed document title/text across Marathi, Hindi, Devanagari, and English.
  * Returns null if neither or both categories are ambiguously detected.
  */
 export declare function detectMilkCategoryFromDocumentText(text?: string | null): 'COW' | 'BUFFALO' | null;

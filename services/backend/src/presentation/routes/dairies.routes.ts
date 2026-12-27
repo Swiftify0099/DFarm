@@ -23,12 +23,14 @@ import {
   sanitizePostgresLogMessage,
 } from '../../shared/errors/postgres-error.js';
 import { dairyMeasurementConfigService } from '../../application/services/DairyMeasurementConfigService.js';
-import { DairyMeasurementConfigSchema } from '@dfarm/shared-validation';
+import { DairyMeasurementConfigSchema, DairyMeasurementConfigUpdateSchema } from '@dfarm/shared-validation';
 import {
   DEFAULT_DAIRY_MEASUREMENT_CONFIG,
   DEFAULT_DAIRY_TIMEZONE,
+  resolveRateChartAxesMode,
   validateChartAxesAgainstMeasurementConfig,
   type PricingAxesMode,
+  type RateChartConflictDetails,
 } from '@dfarm/shared-types';
 
 const router = Router();
@@ -1386,7 +1388,7 @@ router.patch(
       }
 
       if (body.measurementConfig) {
-        const parsedMc = DairyMeasurementConfigSchema.safeParse(body.measurementConfig);
+        const parsedMc = DairyMeasurementConfigUpdateSchema.safeParse(body.measurementConfig);
         if (!parsedMc.success) {
           res.status(400).json({
             success: false,
@@ -1479,7 +1481,7 @@ router.put(
         res.status(403).json({ success: false, error: 'Cross-dairy measurement config update forbidden.' });
         return;
       }
-      const parsed = DairyMeasurementConfigSchema.safeParse(req.body || {});
+      const parsed = DairyMeasurementConfigUpdateSchema.safeParse(req.body || {});
       if (!parsed.success) {
         res.status(400).json({
           success: false,
@@ -1498,15 +1500,16 @@ router.put(
         updatedBy: req.user?.userId || null,
       });
 
-      const expectedAxesMode = saved.pricingAxesMode;
-      const mismatchedCharts: Array<{
+      const conflictingCharts: Array<{
+        code: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT' | 'LEGACY_RATE_CHART_AXES_UNCONFIGURED';
         chartId: string;
         versionId: string | null;
+        versionNumber: number | null;
         name: string;
         milkCategory: string;
         centerId: string | null;
-        chartAxesMode: string;
-        expectedAxesMode: string;
+        chartAxesMode: string | null;
+        details?: RateChartConflictDetails;
       }> = [];
       const warnings: string[] = [];
 
@@ -1516,17 +1519,17 @@ router.put(
         try {
           const chartRes = await tenantDb.query(
             centerId
-              ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
-                        rcv.id AS version_id,
-                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+              ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id, rc.pricing_type,
+                        rcv.id AS version_id, rcv.version_number, rcv.formula_definition,
+                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode') AS chart_axes_mode
                  FROM rate_charts rc
                  LEFT JOIN rate_chart_versions rcv
                    ON rcv.rate_chart_id = rc.id AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
                  WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id = $2
                  ORDER BY rcv.version_number DESC NULLS LAST;`
-              : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
-                        rcv.id AS version_id,
-                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+              : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id, rc.pricing_type,
+                        rcv.id AS version_id, rcv.version_number, rcv.formula_definition,
+                        COALESCE(rcv.axes_mode, rc.axes_mode, rcv.formula_definition->>'axesMode') AS chart_axes_mode
                  FROM rate_charts rc
                  LEFT JOIN rate_chart_versions rcv
                    ON rcv.rate_chart_id = rc.id AND (rcv.status IN ('PUBLISHED', 'APPROVED') OR rcv.is_approved = TRUE)
@@ -1539,17 +1542,17 @@ router.put(
           if (!isMissingSchemaError(err)) throw err;
           const fallbackRes = await tenantDb.query(
             centerId
-              ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
-                        rcv.id AS version_id,
-                        COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+              ? `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id, rc.pricing_type,
+                        rcv.id AS version_id, rcv.version_number, rcv.formula_definition,
+                        rcv.formula_definition->>'axesMode' AS chart_axes_mode
                  FROM rate_charts rc
                  LEFT JOIN rate_chart_versions rcv
                    ON rcv.rate_chart_id = rc.id AND rcv.is_approved = TRUE
                  WHERE rc.organization_id = $1 AND rc.is_active = TRUE AND rc.center_id = $2
                  ORDER BY rcv.version_number DESC NULLS LAST;`
-              : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id,
-                        rcv.id AS version_id,
-                        COALESCE(rcv.formula_definition->>'axesMode', 'FAT_SNF') AS chart_axes_mode
+              : `SELECT rc.id AS chart_id, rc.name, rc.milk_category, rc.center_id, rc.pricing_type,
+                        rcv.id AS version_id, rcv.version_number, rcv.formula_definition,
+                        rcv.formula_definition->>'axesMode' AS chart_axes_mode
                  FROM rate_charts rc
                  LEFT JOIN rate_chart_versions rcv
                    ON rcv.rate_chart_id = rc.id AND rcv.is_approved = TRUE
@@ -1564,20 +1567,57 @@ router.put(
         for (const row of activeRows) {
           if (seenChartIds.has(row.chart_id)) continue;
           seenChartIds.add(row.chart_id);
-          const chartAxesMode = String(row.chart_axes_mode || 'FAT_SNF') as PricingAxesMode;
-          const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, saved);
-          if (!compat.isCompatible) {
-            mismatchedCharts.push({
+          const formulaDef =
+            row.formula_definition && typeof row.formula_definition === 'object' ? row.formula_definition : null;
+          const axesRes = resolveRateChartAxesMode({
+            chartId: row.chart_id,
+            versionId: row.version_id || null,
+            versionNumber: row.version_number != null ? Number(row.version_number) : null,
+            milkCategory: row.milk_category,
+            axesMode: row.chart_axes_mode || null,
+            pricingType: row.pricing_type,
+            formulaDefinition: formulaDef,
+          });
+          if (!axesRes.isResolved || !axesRes.axesMode) {
+            conflictingCharts.push({
+              code: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
               chartId: row.chart_id,
               versionId: row.version_id || null,
+              versionNumber: row.version_number != null ? Number(row.version_number) : null,
+              name: row.name,
+              milkCategory: row.milk_category,
+              centerId: row.center_id || null,
+              chartAxesMode: null,
+            });
+            warnings.push(
+              `Active ${row.milk_category} rate chart "${row.name}" is missing an explicit pricing axesMode (LEGACY_RATE_CHART_AXES_UNCONFIGURED).`
+            );
+            continue;
+          }
+          const chartAxesMode: PricingAxesMode = axesRes.axesMode;
+          const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, saved, {
+            milkCategory: row.milk_category,
+            rateChartId: row.chart_id,
+            rateChartVersionId: row.version_id || null,
+            rateChartVersion: row.version_number != null ? Number(row.version_number) : null,
+            organizationId: dairyId,
+            centerId: row.center_id || null,
+            scope: row.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+          });
+          if (!compat.isCompatible) {
+            conflictingCharts.push({
+              code: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
+              chartId: row.chart_id,
+              versionId: row.version_id || null,
+              versionNumber: row.version_number != null ? Number(row.version_number) : null,
               name: row.name,
               milkCategory: row.milk_category,
               centerId: row.center_id || null,
               chartAxesMode,
-              expectedAxesMode,
+              details: compat.details,
             });
             warnings.push(
-              `Active ${row.milk_category} rate chart "${row.name}" uses '${chartAxesMode}' axes, which mismatches dairy rate-matching configuration '${expectedAxesMode}' (${compat.reason}).`
+              `Active ${row.milk_category} rate chart "${row.name}" requires ${compat.requiredField} capture ('${chartAxesMode}'), but ${compat.requiredField} capture is disabled (RATE_CHART_REQUIRES_DISABLED_MEASUREMENT).`
             );
           }
         }
@@ -1588,7 +1628,9 @@ router.put(
       res.json({
         success: true,
         data: saved,
-        ...(mismatchedCharts.length > 0 ? { mismatchedCharts, warnings } : {}),
+        ...(conflictingCharts.length > 0
+          ? { conflictingCharts, mismatchedCharts: conflictingCharts, warnings }
+          : {}),
       });
     } catch (err) {
       next(err);

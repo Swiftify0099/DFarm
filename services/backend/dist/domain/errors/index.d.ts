@@ -5,7 +5,7 @@ export declare class DomainError extends Error {
     constructor(message: string, code?: string, statusCode?: number, details?: unknown | undefined);
 }
 export declare class DomainValidationError extends DomainError {
-    constructor(message: string, code?: string);
+    constructor(message: string, code?: string, details?: unknown);
 }
 export declare class UnauthorizedError extends DomainError {
     constructor(message?: string, code?: string);

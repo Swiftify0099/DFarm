@@ -340,10 +340,20 @@ describe('Collection PWA Category-Specific Measurement & Rate Parity Suite (Phas
     expect(checkMissingGlobalSnf.errorCode).toBe('MISSING_REQUIRED_MEASUREMENT')
   })
 
-  it('Scenarios 6 & 7: Global Degree=false or SNF=false with chart requiring it triggers prominent mismatch alert and blocks submission', () => {
+  it('Scenarios 6 & 7: Global Degree=false or SNF=false hides disabled cards and disabled alerts from Milk Intake Reading while blocking incompatible submission', () => {
     const qc = new QueryClient()
     state.measurementConfig = { ...defaultGlobalConfig, degreeEnabled: false }
     state.measurements.clrDensity = null
+
+    const panelOnly = render(
+      <QueryClientProvider client={qc}>
+        <MeasurementPanel />
+      </QueryClientProvider>
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/Required by Chart • Disabled Globally/i)).toBeNull()
+    expect(screen.queryByLabelText('Degree (CLR)')).toBeNull()
+    panelOnly.unmount()
 
     const v1 = render(
       <QueryClientProvider client={qc}>
@@ -353,11 +363,10 @@ describe('Collection PWA Category-Specific Measurement & Rate Parity Suite (Phas
     )
     const alerts = screen.getAllByRole('alert')
     expect(alerts.some((a) => /COW chart uses 'FAT_SNF_DEGREE'/i.test(a.textContent || ''))).toBe(true)
-    expect(screen.getByText('Required by Chart • Disabled Globally')).toBeTruthy()
     expect(screen.getAllByText(/Enable Degree \(CLR\) in Measurement Configuration/i).length).toBeGreaterThan(0)
     v1.unmount()
 
-    // Global SNF=false while BUFFALO uses FAT_SNF
+    // Global SNF=false while BUFFALO uses FAT_SNF -> hides SNF card cleanly instead of showing disabled card
     state.measurementConfig = { ...defaultGlobalConfig, snfEnabled: false, degreeEnabled: true }
     state.measurements.milkCategory = 'BUFFALO'
     render(
@@ -366,6 +375,8 @@ describe('Collection PWA Category-Specific Measurement & Rate Parity Suite (Phas
         <TransactionSummaryPanel customer={sampleCustomer} identificationMethod="MANUAL_ENTRY" onTransactionSaved={vi.fn()} />
       </QueryClientProvider>
     )
+    expect(screen.queryByText(/Required by Chart • Disabled Globally/i)).toBeNull()
+    expect(screen.queryByLabelText('SNF')).toBeNull()
     expect(screen.getAllByRole('alert').some((a) => /BUFFALO chart uses 'FAT_SNF'/i.test(a.textContent || ''))).toBe(true)
   })
 

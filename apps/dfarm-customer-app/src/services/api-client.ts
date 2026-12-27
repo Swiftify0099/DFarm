@@ -217,9 +217,21 @@ export interface ApiClientError extends Error {
   correlationId?: string;
   failureCategory?: ApiFailureCategory;
   isNetworkError?: boolean;
+  isCanceled?: boolean;
   isRetryable?: boolean;
   endpoint?: string;
   baseURL?: string;
+}
+
+export function isRequestCanceledError(error: any): boolean {
+  return Boolean(
+    axios.isCancel(error) ||
+      error?.isCanceled === true ||
+      error?.code === 'ERR_CANCELED' ||
+      error?.code === 'REQUEST_CANCELED' ||
+      error?.name === 'CanceledError' ||
+      error?.name === 'AbortError'
+  );
 }
 
 const GATEWAY_WARMUP_PATTERNS = /waking up|cold[- ]?start|render.*standby|bad gateway|gateway time[- ]?out|service unavailable/i;
@@ -279,6 +291,15 @@ export function normalizeApiClientError(error: any, defaultBaseUrl: string = API
     customError.correlationId;
 
   if (!error?.response) {
+    if (isRequestCanceledError(error)) {
+      customError.code = 'REQUEST_CANCELED';
+      customError.isCanceled = true;
+      customError.isNetworkError = false;
+      customError.isRetryable = false;
+      customError.failureCategory = 'UNKNOWN';
+      customError.message = 'Request cancelled.';
+      return customError;
+    }
     customError.isNetworkError = true;
     if (
       error?.code === 'ECONNABORTED' ||
@@ -689,19 +710,21 @@ class ApiClientService {
         }
 
         const normalized = normalizeApiClientError(error, API_BASE_URL);
-        const startedAt = (originalRequest as any)?._startedAt;
-        recordSafeApiDiagnostic({
-          timestamp: new Date().toISOString(),
-          correlationId: normalized.correlationId || '',
-          method: (originalRequest?.method || 'GET').toUpperCase(),
-          endpoint: normalized.endpoint || '',
-          statusCode: normalized.statusCode,
-          latencyMs: typeof startedAt === 'number' ? Date.now() - startedAt : undefined,
-          code: normalized.code,
-          backendCode: normalized.backendCode,
-          failureCategory: normalized.failureCategory,
-          outcome: 'ERROR',
-        });
+        if (!normalized.isCanceled) {
+          const startedAt = (originalRequest as any)?._startedAt;
+          recordSafeApiDiagnostic({
+            timestamp: new Date().toISOString(),
+            correlationId: normalized.correlationId || '',
+            method: (originalRequest?.method || 'GET').toUpperCase(),
+            endpoint: normalized.endpoint || '',
+            statusCode: normalized.statusCode,
+            latencyMs: typeof startedAt === 'number' ? Date.now() - startedAt : undefined,
+            code: normalized.code,
+            backendCode: normalized.backendCode,
+            failureCategory: normalized.failureCategory,
+            outcome: 'ERROR',
+          });
+        }
 
         return Promise.reject(normalized);
       }

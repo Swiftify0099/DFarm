@@ -154,7 +154,11 @@ const ALLOWED_PAYLOAD_KEYS_BY_ENTITY: Record<string, ReadonlySet<string>> = {
     'netWeight',
     'fatPercentage',
     'snfPercentage',
+    'degreeValue',
+    'clrDensity',
     'rateChartVersion',
+    'rateChartVersionId',
+    'axesMode',
     'appliedRatePerUnit',
     'businessDate',
     'shiftType',
@@ -1273,6 +1277,17 @@ export class MobileOfflineSyncService {
             event.payload?.snfPercentage !== null && event.payload?.snfPercentage !== undefined
               ? Number(event.payload.snfPercentage)
               : null;
+          const rawDegree =
+            event.payload?.degreeValue !== null && event.payload?.degreeValue !== undefined
+              ? event.payload.degreeValue
+              : event.payload?.clrDensity;
+          const degreeValue =
+            rawDegree !== null && rawDegree !== undefined ? Number(rawDegree) : null;
+          const pinnedVersionId =
+            typeof event.payload?.rateChartVersionId === 'string' &&
+            UUID_REGEX.test(event.payload.rateChartVersionId.trim())
+              ? event.payload.rateChartVersionId.trim()
+              : undefined;
           const explicitUnit = String(event.payload?.measurementUnit || '').trim().toUpperCase() || undefined;
           const businessDate = event.payload?.businessDate
             ? String(event.payload.businessDate).slice(0, 10)
@@ -1287,16 +1302,20 @@ export class MobileOfflineSyncService {
                 fatPercentage,
                 snfPercentage,
                 netWeight,
-                undefined,
+                pinnedVersionId,
                 businessDate,
-                explicitUnit
+                explicitUnit,
+                degreeValue
               );
               liveRateMetadata = {
                 appliedRatePerUnit: liveCalc.appliedRate,
                 liveRateTotalAmount: liveCalc.totalAmount,
                 rateChartVersionId: liveCalc.rateVersionId,
                 rateChartVersion: liveCalc.rateVersionNumber,
-                rateCalculationSource: 'SERVER_LIVE_RATE_ON_SYNC',
+                axesMode: liveCalc.axesMode,
+                rateCalculationSource: pinnedVersionId
+                  ? 'SERVER_PINNED_VERSION_ON_SYNC'
+                  : 'SERVER_LIVE_RATE_ON_SYNC',
               };
             } catch (rateErr: any) {
               const errCode = String(rateErr?.code || '');

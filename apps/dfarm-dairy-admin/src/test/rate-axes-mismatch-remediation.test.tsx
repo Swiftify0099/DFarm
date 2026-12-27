@@ -96,19 +96,20 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
 
     vi.spyOn(api.measurementConfig, 'update').mockResolvedValue({
       success: true,
-      data: { versionNumber: 3, pricingAxesMode: 'FAT_ONLY' },
-      mismatchedCharts: [
+      data: { versionNumber: 3, fatEnabled: true, snfEnabled: false, degreeEnabled: false },
+      conflictingCharts: [
         {
+          code: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
           chartId: 'chart-cow-1',
           versionId: 'ver-cow-1',
           name: 'Legacy Cow Matrix',
           milkCategory: 'COW',
           centerId: 'center-a',
           chartAxesMode: 'FAT_SNF',
-          expectedAxesMode: 'FAT_ONLY',
+          details: { disabledField: 'SNF', requiredAxes: 'FAT_SNF' },
         },
       ],
-      warnings: ["Active COW rate chart \"Legacy Cow Matrix\" uses 'FAT_SNF' axes, which mismatches dairy rate-matching configuration 'FAT_ONLY'."],
+      warnings: ["Active COW rate chart \"Legacy Cow Matrix\" uses 'FAT_SNF' axes, which requires SNF capture (currently disabled)."],
     } as any)
 
     vi.spyOn(api.rateCharts, 'getAllWithMeta').mockResolvedValue({
@@ -145,7 +146,7 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /Measurement/i }))
     await waitFor(() => {
-      expect(screen.getByText(/Mode: FAT_ONLY/i)).toBeTruthy()
+      expect(screen.getByText(/Fat \(Compulsory\) • SNF Off • CLR Off/i)).toBeTruthy()
     })
     fireEvent.click(screen.getByRole('button', { name: /Save Versioned Configuration/i }))
     await waitFor(() => {
@@ -154,7 +155,7 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
     })
     profileView.unmount()
 
-    // 2. Mount RateChartManagement sharing the same QueryClient -> must unwrap FAT_ONLY cleanly
+    // 2. Mount RateChartManagement sharing the same QueryClient -> displays configuration conflict remediation banner
     render(
       <QueryClientProvider client={sharedClient}>
         <MemoryRouter>
@@ -164,9 +165,9 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText(/Rate Chart Axes Mismatch Detected/i)).toBeTruthy()
+      expect(screen.getByText(/Rate Chart Requires Disabled Capture Field/i)).toBeTruthy()
       expect(screen.getByText(/uses/i)).toBeTruthy()
-      expect(screen.getByRole('button', { name: /Fix: Create Matching FAT_ONLY Chart/i })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Fix: Create Compatible FAT_ONLY Chart/i })).toBeTruthy()
     })
 
     // 3. Deactivate stale center override button triggers deactivate API
@@ -177,7 +178,7 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
     })
 
     // 4. Quick-fix CTA opens Auto Builder pre-configured to COW + FAT_ONLY
-    fireEvent.click(screen.getByRole('button', { name: /Fix: Create Matching FAT_ONLY Chart/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Fix: Create Compatible FAT_ONLY Chart/i }))
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /D\. Automatic Rate Chart Builder/i })).toBeTruthy()
       const modeSelect = screen.getByLabelText(/Rate Axes Mode/i) as HTMLSelectElement

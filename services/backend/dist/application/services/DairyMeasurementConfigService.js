@@ -348,10 +348,12 @@ export class DairyMeasurementConfigService {
             throwMeasurementDbError(kind, err, 'CONTROL_PLANE', { missingInTenant });
         }
     }
-    buildValidatedCandidate(params) {
+    buildValidatedCandidate(params, existingConfig) {
         if (!params.organizationId) {
             throw new DomainValidationError('organizationId is required to save dairy measurement config.');
         }
+        const baseSnfEnabled = params.snfEnabled ?? existingConfig?.snfEnabled ?? true;
+        const baseDegreeEnabled = params.degreeEnabled ?? existingConfig?.degreeEnabled ?? false;
         const candidate = {
             ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
             organizationId: params.organizationId,
@@ -359,22 +361,42 @@ export class DairyMeasurementConfigService {
             fatEnabled: params.fatEnabled ?? true,
             fatRequired: params.fatRequired ?? true,
             fatUsedForRate: params.fatUsedForRate ?? true,
-            snfEnabled: params.snfEnabled ?? true,
-            snfRequired: params.snfRequired ?? (params.snfEnabled ?? true),
-            snfUsedForRate: params.snfUsedForRate ?? (params.snfEnabled ?? true),
-            degreeEnabled: params.degreeEnabled ?? false,
-            degreeRequired: params.degreeRequired ?? false,
-            degreeUsedForRate: params.degreeUsedForRate ?? false,
-            morningShiftStartHour: params.morningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
-            morningShiftEndHour: params.morningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
-            eveningShiftStartHour: params.eveningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ?? 16,
-            eveningShiftEndHour: params.eveningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ?? 23,
-            fatMin: params.fatMin ?? null,
-            fatMax: params.fatMax ?? null,
-            snfMin: params.snfMin ?? null,
-            snfMax: params.snfMax ?? null,
-            degreeMin: params.degreeMin ?? 15.0,
-            degreeMax: params.degreeMax ?? 45.0,
+            snfEnabled: baseSnfEnabled,
+            snfRequired: params.snfRequired !== undefined
+                ? params.snfRequired
+                : params.snfEnabled === false
+                    ? false
+                    : existingConfig?.snfRequired ?? true,
+            // Preserved strictly for backward-compatible DB column; pricing axes come from each category rate chart.
+            snfUsedForRate: params.snfUsedForRate ?? baseSnfEnabled,
+            degreeEnabled: baseDegreeEnabled,
+            degreeRequired: params.degreeRequired !== undefined
+                ? params.degreeRequired
+                : params.degreeEnabled === false
+                    ? false
+                    : existingConfig?.degreeRequired ?? false,
+            // Preserved strictly for backward-compatible DB column; pricing axes come from each category rate chart.
+            degreeUsedForRate: params.degreeUsedForRate ?? baseDegreeEnabled,
+            morningShiftStartHour: params.morningShiftStartHour ??
+                existingConfig?.morningShiftStartHour ??
+                DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
+            morningShiftEndHour: params.morningShiftEndHour ??
+                existingConfig?.morningShiftEndHour ??
+                DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
+            eveningShiftStartHour: params.eveningShiftStartHour ??
+                existingConfig?.eveningShiftStartHour ??
+                DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ??
+                16,
+            eveningShiftEndHour: params.eveningShiftEndHour ??
+                existingConfig?.eveningShiftEndHour ??
+                DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ??
+                23,
+            fatMin: params.fatMin !== undefined ? params.fatMin : existingConfig?.fatMin ?? null,
+            fatMax: params.fatMax !== undefined ? params.fatMax : existingConfig?.fatMax ?? null,
+            snfMin: params.snfMin !== undefined ? params.snfMin : existingConfig?.snfMin ?? null,
+            snfMax: params.snfMax !== undefined ? params.snfMax : existingConfig?.snfMax ?? null,
+            degreeMin: params.degreeMin !== undefined ? params.degreeMin : existingConfig?.degreeMin ?? 15.0,
+            degreeMax: params.degreeMax !== undefined ? params.degreeMax : existingConfig?.degreeMax ?? 45.0,
             pricingAxesMode: 'FAT_SNF',
         };
         candidate.pricingAxesMode = derivePricingAxesMode(candidate);
@@ -538,7 +560,17 @@ export class DairyMeasurementConfigService {
         return mapRowToConfig(ins.rows[0], candidate.organizationId);
     }
     async upsertConfig(params) {
-        const candidate = this.buildValidatedCandidate(params);
+        let existingConfig = null;
+        try {
+            const diag = await this.getActiveConfigWithDiagnostics(params.organizationId, params.centerId || null);
+            if (diag.config.isSavedConfig) {
+                existingConfig = diag.config;
+            }
+        }
+        catch {
+            existingConfig = null;
+        }
+        const candidate = this.buildValidatedCandidate(params, existingConfig);
         let savedConfig = null;
         let missingInTenant = false;
         if (!tenantDbManager.isPlatformFederationDairy(params.organizationId)) {

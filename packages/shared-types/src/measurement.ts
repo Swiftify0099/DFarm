@@ -25,10 +25,12 @@ export interface DairyMeasurementConfigDTO {
 
   fatEnabled: boolean;
   fatRequired: boolean;
+  /** @deprecated Fat is permanently compulsory and always used for rate calculation; global *UsedForRate flags carry no pricing-axis authority. */
   fatUsedForRate: boolean;
 
   snfEnabled: boolean;
   snfRequired: boolean;
+  /** @deprecated Preserved only for backward compatibility; each category's active approved rate chart independently determines whether SNF is used for pricing. */
   snfUsedForRate: boolean;
 
   /**
@@ -37,10 +39,12 @@ export interface DairyMeasurementConfigDTO {
    */
   degreeEnabled: boolean;
   degreeRequired: boolean;
+  /** @deprecated Preserved only for backward compatibility; each category's active approved rate chart independently determines whether Degree is used for pricing. */
   degreeUsedForRate: boolean;
   degreeFieldMeaning: DegreeFieldMeaning;
   degreeUnit: 'CLR';
 
+  /** @deprecated Global pricingAxesMode has no pricing authority; each category's active approved rate chart owns pricing axes. */
   pricingAxesMode: PricingAxesMode;
 
   /**
@@ -92,6 +96,10 @@ export const DEFAULT_DAIRY_MEASUREMENT_CONFIG: Omit<DairyMeasurementConfigDTO, '
   degreeMax: 45.0,
 };
 
+/**
+ * @deprecated Global configuration controls capture capabilities only; each milk category's active
+ * approved Rate Chart is the sole authority for pricing axes. Retained only for legacy serialization compatibility.
+ */
 export function derivePricingAxesMode(config: Pick<
   DairyMeasurementConfigDTO,
   'fatUsedForRate' | 'snfUsedForRate' | 'degreeUsedForRate' | 'snfEnabled' | 'degreeEnabled'
@@ -105,10 +113,150 @@ export function derivePricingAxesMode(config: Pick<
   return 'FAT_ONLY';
 }
 
+export interface RateChartConflictDetails {
+  milkCategory?: MilkCategory | 'COW' | 'BUFFALO' | string | null;
+  rateChartId?: string | null;
+  rateChartVersionId?: string | null;
+  rateChartVersion?: number | null;
+  requiredAxes: PricingAxesMode;
+  disabledField: 'FAT' | 'SNF' | 'DEGREE';
+  organizationId?: string | null;
+  centerId?: string | null;
+  scope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
+}
+
 export interface ChartAxesCompatibilityResult {
   isCompatible: boolean;
+  errorCode?: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT';
   requiredField?: 'FAT' | 'SNF' | 'DEGREE';
   reason?: string;
+  details?: RateChartConflictDetails;
+}
+
+export interface RateChartAxesResolutionInput {
+  chartId?: string | null;
+  id?: string | null;
+  versionId?: string | null;
+  versionNumber?: number | null;
+  version?: number | null;
+  milkCategory?: string | null;
+  axesMode?: PricingAxesMode | string | null;
+  pricingType?: string | null;
+  baseFat?: number | null;
+  fatFactor?: number | null;
+  baseSnf?: number | null;
+  snfFactor?: number | null;
+  baseDegree?: number | null;
+  degreeFactor?: number | null;
+  formulaDefinition?: {
+    axesMode?: PricingAxesMode | string | null;
+    baseFat?: number | null;
+    fatFactor?: number | null;
+    baseSnf?: number | null;
+    snfFactor?: number | null;
+    baseDegree?: number | null;
+    degreeFactor?: number | null;
+  } | null;
+  cells?: Array<{
+    fat?: number | null;
+    snf?: number | null;
+    degree?: number | null;
+  }> | null;
+}
+
+export interface RateChartAxesResolutionResult {
+  isResolved: boolean;
+  axesMode: PricingAxesMode | null;
+  source: 'EXPLICIT' | 'FORMULA_DEFINITION' | 'CELLS' | 'UNRESOLVED';
+  errorCode?: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED';
+  errorMessage?: string;
+}
+
+function inferAxesFromCells(
+  cells?: Array<{ fat?: number | null; snf?: number | null; degree?: number | null }> | null
+): PricingAxesMode | null {
+  if (!Array.isArray(cells) || cells.length === 0) return null;
+  const allHaveValidFat = cells.every((c) => c && c.fat !== null && c.fat !== undefined && Number.isFinite(Number(c.fat)));
+  if (!allHaveValidFat) return null;
+
+  const hasAnyDeg = cells.some((c) => c.degree !== null && c.degree !== undefined && Number.isFinite(Number(c.degree)));
+  const allHaveDeg = cells.every((c) => c.degree !== null && c.degree !== undefined && Number.isFinite(Number(c.degree)));
+  const hasAnySnf = cells.some((c) => c.snf !== null && c.snf !== undefined && Number.isFinite(Number(c.snf)));
+  const allHaveSnf = cells.every((c) => c.snf !== null && c.snf !== undefined && Number.isFinite(Number(c.snf)));
+
+  if (allHaveDeg && allHaveSnf) return 'FAT_SNF_DEGREE';
+  if (!hasAnyDeg && allHaveSnf) return 'FAT_SNF';
+  if (!hasAnyDeg && !hasAnySnf) return 'FAT_ONLY';
+  return null;
+}
+
+/**
+ * Resolves a rate chart's authoritative PricingAxesMode solely from the chart/version itself
+ * (explicit `axesMode`, verified formula definition/factors, or consistent matrix cells).
+ * Never infers axes from global dairy measurement configuration.
+ */
+export function resolveRateChartAxesMode(
+  chart: RateChartAxesResolutionInput | null | undefined
+): RateChartAxesResolutionResult {
+  if (!chart) {
+    return {
+      isResolved: false,
+      axesMode: null,
+      source: 'UNRESOLVED',
+      errorCode: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
+      errorMessage: 'Rate chart metadata is missing; pricing axes cannot be resolved.',
+    };
+  }
+
+  const explicit = normalizeChartPricingAxesMode(chart.axesMode);
+  if (explicit) {
+    return { isResolved: true, axesMode: explicit, source: 'EXPLICIT' };
+  }
+
+  const formulaExplicit = normalizeChartPricingAxesMode(chart.formulaDefinition?.axesMode);
+  if (formulaExplicit) {
+    return { isResolved: true, axesMode: formulaExplicit, source: 'FORMULA_DEFINITION' };
+  }
+
+  const pricingType = String(chart.pricingType || '').toUpperCase();
+  const baseDegree = chart.baseDegree ?? chart.formulaDefinition?.baseDegree;
+  const degreeFactor = chart.degreeFactor ?? chart.formulaDefinition?.degreeFactor;
+  const baseSnf = chart.baseSnf ?? chart.formulaDefinition?.baseSnf;
+  const snfFactor = chart.snfFactor ?? chart.formulaDefinition?.snfFactor;
+
+  const hasDegreeFormula =
+    (degreeFactor !== null && degreeFactor !== undefined && Number.isFinite(Number(degreeFactor)) && Number(degreeFactor) > 0) ||
+    (baseDegree !== null && baseDegree !== undefined && Number.isFinite(Number(baseDegree)));
+  const hasSnfFormula =
+    (snfFactor !== null && snfFactor !== undefined && Number.isFinite(Number(snfFactor)) && Number(snfFactor) > 0) ||
+    (baseSnf !== null && baseSnf !== undefined && Number.isFinite(Number(baseSnf)));
+
+  if (pricingType === 'TWO_AXIS_FORMULA' || pricingType === 'FORMULA' || pricingType === 'TOTAL_SOLIDS_FORMULA') {
+    if (hasDegreeFormula && hasSnfFormula) {
+      return { isResolved: true, axesMode: 'FAT_SNF_DEGREE', source: 'FORMULA_DEFINITION' };
+    }
+    if (!hasDegreeFormula && hasSnfFormula) {
+      return { isResolved: true, axesMode: 'FAT_SNF', source: 'FORMULA_DEFINITION' };
+    }
+    const cellInferred = inferAxesFromCells(chart.cells);
+    if (cellInferred) {
+      return { isResolved: true, axesMode: cellInferred, source: 'CELLS' };
+    }
+  } else {
+    const cellInferred = inferAxesFromCells(chart.cells);
+    if (cellInferred) {
+      return { isResolved: true, axesMode: cellInferred, source: 'CELLS' };
+    }
+  }
+
+  const ver = chart.versionNumber ?? chart.version;
+  return {
+    isResolved: false,
+    axesMode: null,
+    source: 'UNRESOLVED',
+    errorCode: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
+    errorMessage: `Rate chart${ver ? ` v${ver}` : ''} does not have an explicit pricing axesMode and its axes could not be reliably inferred from verified formula definition or cells. Update the chart version with explicit axesMode ('FAT_ONLY', 'FAT_SNF', or 'FAT_SNF_DEGREE').`,
+  };
 }
 
 /**
@@ -116,32 +264,46 @@ export interface ChartAxesCompatibilityResult {
  * and the global measurement capture configuration.
  *
  * Allows COW (`FAT_SNF_DEGREE`) and BUFFALO (`FAT_SNF`) charts to coexist whenever
- * the global capture config enables Fat, SNF, and Degree — while failing closed if
- * an active chart requires a measurement that is disabled.
+ * the global capture config enables Fat, SNF, and Degree — while failing closed with
+ * `RATE_CHART_REQUIRES_DISABLED_MEASUREMENT` if a chart requires a globally disabled field.
  */
 export function validateChartAxesAgainstMeasurementConfig(
   chartAxesMode: PricingAxesMode,
-  config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'>
+  config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'>,
+  context?: Omit<RateChartConflictDetails, 'requiredAxes' | 'disabledField'>
 ): ChartAxesCompatibilityResult {
+  const buildDetails = (disabledField: 'FAT' | 'SNF' | 'DEGREE'): RateChartConflictDetails => ({
+    ...(context || {}),
+    requiredAxes: chartAxesMode,
+    disabledField,
+    scope: context?.scope ?? (context?.centerId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE'),
+  });
+
   if (config.fatEnabled === false) {
     return {
       isCompatible: false,
+      errorCode: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
       requiredField: 'FAT',
-      reason: `Rate chart '${chartAxesMode}' requires Fat %, which is disabled in measurement configuration.`,
+      reason: `Rate chart '${chartAxesMode}' requires Fat %, which is permanently required and cannot be disabled.`,
+      details: buildDetails('FAT'),
     };
   }
   if ((chartAxesMode === 'FAT_SNF' || chartAxesMode === 'FAT_SNF_DEGREE') && !config.snfEnabled) {
     return {
       isCompatible: false,
+      errorCode: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
       requiredField: 'SNF',
-      reason: `Rate chart '${chartAxesMode}' requires SNF %, which is disabled in measurement configuration.`,
+      reason: `Rate chart '${chartAxesMode}' requires SNF %, but SNF capture is disabled in global measurement configuration.`,
+      details: buildDetails('SNF'),
     };
   }
   if (chartAxesMode === 'FAT_SNF_DEGREE' && !config.degreeEnabled) {
     return {
       isCompatible: false,
+      errorCode: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
       requiredField: 'DEGREE',
-      reason: `Rate chart 'FAT_SNF_DEGREE' requires Degree (CLR), which is disabled in measurement configuration.`,
+      reason: `Rate chart 'FAT_SNF_DEGREE' requires Degree (CLR), but Degree capture is disabled in global measurement configuration.`,
+      details: buildDetails('DEGREE'),
     };
   }
   return { isCompatible: true };
@@ -167,17 +329,14 @@ export function validateMeasurementConfigDefinition(cfg: Partial<DairyMeasuremen
   if (cfg.snfRequired && !cfg.snfEnabled) {
     errors.push('snfRequired cannot be true when snfEnabled is false.');
   }
-  if (cfg.snfUsedForRate && !cfg.snfEnabled) {
-    errors.push('snfUsedForRate cannot be true when snfEnabled is false.');
-  }
   if (cfg.degreeRequired && !cfg.degreeEnabled) {
     errors.push('degreeRequired cannot be true when degreeEnabled is false.');
   }
-  if (cfg.degreeUsedForRate && !cfg.degreeEnabled) {
-    errors.push('degreeUsedForRate cannot be true when degreeEnabled is false.');
+  if (cfg.degreeFieldMeaning !== undefined && cfg.degreeFieldMeaning !== 'CLR_LACTOMETER_DEGREE') {
+    errors.push("degreeFieldMeaning must remain 'CLR_LACTOMETER_DEGREE'.");
   }
-  if (cfg.degreeUsedForRate && !cfg.snfUsedForRate) {
-    errors.push('Fat + SNF + Degree rate matching requires SNF to also be enabled and used for rate.');
+  if (cfg.degreeUnit !== undefined && cfg.degreeUnit !== 'CLR') {
+    errors.push("degreeUnit must remain 'CLR'.");
   }
   if (cfg.morningShiftStartHour !== undefined && cfg.morningShiftEndHour !== undefined) {
     if (
@@ -224,52 +383,77 @@ export interface MeasurementValidationOutput {
   isValid: boolean;
   errorCode?: string;
   errors: string[];
+  conflictDetails?: RateChartConflictDetails;
   normalized: {
     weightLiters: number;
     fatPercentage: number | null;
     snfPercentage: number | null;
     degreeValue: number | null;
+    internalClrValue?: number | null;
   };
 }
 
-/**
- * Validates incoming collection measurements strictly against the dairy's measurement configuration.
- * Never treats numeric 0 as a valid missing optional value.
- */
-export function validateMeasurementInputsAgainstConfig(params: {
+export interface CaptureMeasurementValidationParams {
   config: Pick<
     DairyMeasurementConfigDTO,
     | 'fatEnabled'
     | 'fatRequired'
-    | 'fatUsedForRate'
     | 'snfEnabled'
     | 'snfRequired'
-    | 'snfUsedForRate'
     | 'degreeEnabled'
     | 'degreeRequired'
-    | 'degreeUsedForRate'
     | 'fatMin'
     | 'fatMax'
     | 'snfMin'
     | 'snfMax'
     | 'degreeMin'
     | 'degreeMax'
-  >;
+  > &
+    Partial<Pick<DairyMeasurementConfigDTO, 'fatUsedForRate' | 'snfUsedForRate' | 'degreeUsedForRate' | 'degreeFieldMeaning' | 'degreeUnit'>>;
   milkCategory: MilkCategory | 'COW' | 'BUFFALO';
   weightLiters: number;
   fatPercentage?: number | null;
   snfPercentage?: number | null;
   degreeValue?: number | null;
-  /**
-   * Optional active rate chart axes for the selected milk category.
-   * When provided, required pricing axes follow the category's approved chart
-   * (e.g. COW=FAT_SNF_DEGREE while BUFFALO=FAT_SNF) instead of forcing global degreeUsedForRate.
-   */
-  chartAxesMode?: PricingAxesMode;
-}): MeasurementValidationOutput {
-  const { config, milkCategory, chartAxesMode } = params;
+  /** Optional internal CLR reading used solely for on-device SNF derivation when Degree capture is disabled. */
+  clrValue?: number | null;
+  snfSource?: 'MEASURED' | 'ANALYZER' | 'DERIVED' | 'MANUAL' | string | null;
+  allowInternalClrHelper?: boolean;
+}
+
+/**
+ * Layer 1 Validation — Global Measurement Capture Validation.
+ * Validates weight, permanent Fat requirement, SNF/Degree capture availability, independent capture-required flags,
+ * numeric validity, biological bounds, CLR unit/meaning, and the internal CLR SNF-derivation helper exception.
+ * Never uses global `*UsedForRate` flags to make SNF or Degree mandatory.
+ */
+export function validateMeasurementCaptureAgainstConfig(
+  params: CaptureMeasurementValidationParams
+): MeasurementValidationOutput {
+  const { config, milkCategory } = params;
   const errors: string[] = [];
   let errorCode: string | undefined;
+
+  if (config.fatEnabled === false || config.fatRequired === false) {
+    return {
+      isValid: false,
+      errorCode: 'DISALLOWED_MEASUREMENT_FIELD',
+      errors: ['Fat measurement is permanently compulsory and cannot be disabled or optional.'],
+      normalized: { weightLiters: 0, fatPercentage: null, snfPercentage: null, degreeValue: null, internalClrValue: null },
+    };
+  }
+
+  if (
+    (config.degreeFieldMeaning !== undefined && config.degreeFieldMeaning !== 'CLR_LACTOMETER_DEGREE') ||
+    (config.degreeUnit !== undefined && config.degreeUnit !== 'CLR')
+  ) {
+    return {
+      isValid: false,
+      errorCode: 'INVALID_MEASUREMENT_UNIT',
+      errors: ['Degree measurement must keep meaning CLR_LACTOMETER_DEGREE and unit CLR.'],
+      normalized: { weightLiters: 0, fatPercentage: null, snfPercentage: null, degreeValue: null, internalClrValue: null },
+    };
+  }
 
   const weight = Number(params.weightLiters);
   if (!Number.isFinite(weight) || weight <= 0 || weight > 500) {
@@ -277,7 +461,7 @@ export function validateMeasurementInputsAgainstConfig(params: {
       isValid: false,
       errorCode: 'INVALID_WEIGHT',
       errors: [`Milk weight/quantity must be between 0.01 and 500. Received: ${params.weightLiters}`],
-      normalized: { weightLiters: 0, fatPercentage: null, snfPercentage: null, degreeValue: null },
+      normalized: { weightLiters: 0, fatPercentage: null, snfPercentage: null, degreeValue: null, internalClrValue: null },
     };
   }
 
@@ -299,51 +483,39 @@ export function validateMeasurementInputsAgainstConfig(params: {
     return num;
   };
 
-  const fatRaw = normalizeOptional(params.fatPercentage, 'Fat %', config.fatEnabled);
+  const fatRaw = normalizeOptional(params.fatPercentage, 'Fat %', true);
   const snfRaw = normalizeOptional(params.snfPercentage, 'SNF %', config.snfEnabled);
-  const degRaw = normalizeOptional(params.degreeValue, 'Degree (CLR)', config.degreeEnabled);
+  const isDerivedSnfHelper =
+    config.snfEnabled &&
+    (params.allowInternalClrHelper === true || params.snfSource === 'DERIVED' || (params.clrValue !== undefined && params.clrValue !== null));
+  const degRaw = normalizeOptional(params.degreeValue, 'Degree (CLR)', config.degreeEnabled || isDerivedSnfHelper);
+  const clrHelperRaw = normalizeOptional(params.clrValue, 'Internal CLR Helper', config.snfEnabled);
 
-  // Allowed field enforcement
-  if (!config.fatEnabled && fatRaw !== null) {
-    errorCode = errorCode || 'DISALLOWED_MEASUREMENT_FIELD';
-    errors.push('Fat measurement is disabled in this dairy configuration.');
-  }
   if (!config.snfEnabled && snfRaw !== null) {
     errorCode = errorCode || 'DISALLOWED_MEASUREMENT_FIELD';
-    errors.push('SNF measurement is disabled in this dairy configuration (Fat-only dairy).');
+    errors.push('SNF measurement is disabled in this dairy capture configuration.');
   }
-  if (!config.degreeEnabled && degRaw !== null) {
+  if (!config.degreeEnabled && degRaw !== null && !(config.snfEnabled && (params.allowInternalClrHelper === true || params.snfSource === 'DERIVED'))) {
     errorCode = errorCode || 'DISALLOWED_MEASUREMENT_FIELD';
-    errors.push('Degree (CLR) measurement is disabled in this dairy configuration.');
+    errors.push('Degree (CLR) measurement is disabled in this dairy capture configuration.');
+  }
+  if (!config.snfEnabled && clrHelperRaw !== null) {
+    errorCode = errorCode || 'DISALLOWED_MEASUREMENT_FIELD';
+    errors.push('Internal CLR helper for SNF derivation cannot be used when SNF measurement is disabled.');
   }
 
-  // Required / used-for-rate field enforcement
-  const snfNeededForRate = chartAxesMode
-    ? chartAxesMode === 'FAT_SNF' || chartAxesMode === 'FAT_SNF_DEGREE'
-    : config.snfUsedForRate;
-  const degNeededForRate = chartAxesMode
-    ? chartAxesMode === 'FAT_SNF_DEGREE'
-    : config.degreeUsedForRate;
-
-  if ((config.fatRequired || config.fatUsedForRate) && fatRaw === null) {
-    errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
-    errors.push('Fat % is required by this dairy configuration.');
+  // Global capture-required checks ONLY (Fat is permanently compulsory; *UsedForRate flags do not affect capture requirements)
+  if (fatRaw === null && !errorCode) {
+    errorCode = 'MISSING_REQUIRED_MEASUREMENT';
+    errors.push('Fat % is compulsory and missing for this dairy.');
   }
-  if ((config.snfRequired || snfNeededForRate) && snfRaw === null) {
+  if (config.snfEnabled && config.snfRequired && snfRaw === null) {
     errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
-    errors.push(
-      chartAxesMode && !config.snfRequired
-        ? `SNF % is required by the active ${milkCategory} '${chartAxesMode}' rate chart.`
-        : 'SNF % is required by this dairy configuration.'
-    );
+    errors.push('SNF % is required by measurement capture configuration.');
   }
-  if ((config.degreeRequired || degNeededForRate) && degRaw === null) {
+  if (config.degreeEnabled && config.degreeRequired && degRaw === null) {
     errorCode = errorCode || 'MISSING_REQUIRED_MEASUREMENT';
-    errors.push(
-      chartAxesMode && !config.degreeRequired
-        ? `Degree (CLR) is required by the active ${milkCategory} '${chartAxesMode}' rate chart.`
-        : 'Degree (CLR) is required by this dairy configuration.'
-    );
+    errors.push('Degree (CLR) is required by measurement capture configuration.');
   }
 
   // Biological / configured range checks
@@ -363,10 +535,16 @@ export function validateMeasurementInputsAgainstConfig(params: {
 
   const degMin = config.degreeMin ?? 15.0;
   const degMax = config.degreeMax ?? 45.0;
-  if (degRaw !== null && (degRaw < degMin || degRaw > degMax)) {
+  const effectiveClrCheck = degRaw ?? clrHelperRaw;
+  if (effectiveClrCheck !== null && (effectiveClrCheck < degMin || effectiveClrCheck > degMax)) {
     errorCode = errorCode || 'MEASUREMENT_OUT_OF_BOUNDS';
-    errors.push(`Degree (CLR) ${degRaw} is out of bounds [${degMin} - ${degMax}].`);
+    errors.push(`Degree (CLR) ${effectiveClrCheck} is out of bounds [${degMin} - ${degMax}].`);
   }
+
+  const internalClr =
+    !config.degreeEnabled && isDerivedSnfHelper
+      ? clrHelperRaw ?? degRaw
+      : clrHelperRaw;
 
   return {
     isValid: errors.length === 0,
@@ -376,9 +554,219 @@ export function validateMeasurementInputsAgainstConfig(params: {
       weightLiters: Math.round((weight + Number.EPSILON) * 100) / 100,
       fatPercentage: fatRaw !== null ? Math.round((fatRaw + Number.EPSILON) * 10) / 10 : null,
       snfPercentage: snfRaw !== null ? Math.round((snfRaw + Number.EPSILON) * 10) / 10 : null,
-      degreeValue: degRaw !== null ? Math.round((degRaw + Number.EPSILON) * 10) / 10 : null,
+      degreeValue:
+        config.degreeEnabled && degRaw !== null ? Math.round((degRaw + Number.EPSILON) * 10) / 10 : null,
+      internalClrValue:
+        internalClr !== null && internalClr !== undefined
+          ? Math.round((internalClr + Number.EPSILON) * 10) / 10
+          : null,
     },
   };
+}
+
+export interface CategoryPricingValidationParams {
+  config: Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'>;
+  chart: RateChartAxesResolutionInput & {
+    chartId?: string | null;
+    id?: string | null;
+    versionId?: string | null;
+    versionNumber?: number | null;
+    version?: number | null;
+    organizationId?: string | null;
+    centerId?: string | null;
+    centerScope?: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' | string | null;
+    isOrganizationWide?: boolean | null;
+  };
+  milkCategory: MilkCategory | 'COW' | 'BUFFALO';
+  fatPercentage?: number | null;
+  snfPercentage?: number | null;
+  degreeValue?: number | null;
+}
+
+export interface CategoryPricingValidationOutput {
+  isValid: boolean;
+  errorCode?:
+    | 'LEGACY_RATE_CHART_AXES_UNCONFIGURED'
+    | 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT'
+    | 'MILK_CATEGORY_MISMATCH'
+    | 'MISSING_REQUIRED_MEASUREMENT';
+  errors: string[];
+  axesMode: PricingAxesMode | null;
+  conflictDetails?: RateChartConflictDetails;
+  pricingInputs: {
+    fatPercentage: number | null;
+    snfPercentage: number | null;
+    degreeValue: number | null;
+  };
+}
+
+/**
+ * Layer 2 Validation — Category-Specific Pricing Validation.
+ * Resolves the category chart's own `axesMode`, ensures required axes are enabled for capture,
+ * verifies exact readings needed by that chart (`FAT_ONLY`, `FAT_SNF`, `FAT_SNF_DEGREE`),
+ * and clips pricing inputs strictly to the chart's axes without mutating captured readings.
+ */
+export function validateCategoryPricingMeasurements(
+  params: CategoryPricingValidationParams
+): CategoryPricingValidationOutput {
+  const targetCat = String(params.milkCategory).toUpperCase() as 'COW' | 'BUFFALO';
+  const chartCat = params.chart.milkCategory ? String(params.chart.milkCategory).toUpperCase() : null;
+  if (chartCat && chartCat !== targetCat) {
+    return {
+      isValid: false,
+      errorCode: 'MILK_CATEGORY_MISMATCH',
+      errors: [`Rate chart category ${chartCat} does not match selected milk category ${targetCat}.`],
+      axesMode: null,
+      pricingInputs: { fatPercentage: null, snfPercentage: null, degreeValue: null },
+    };
+  }
+
+  const axesResolution = resolveRateChartAxesMode(params.chart);
+  if (!axesResolution.isResolved || !axesResolution.axesMode) {
+    return {
+      isValid: false,
+      errorCode: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
+      errors: [axesResolution.errorMessage || 'Rate chart pricing axes are unconfigured.'],
+      axesMode: null,
+      pricingInputs: { fatPercentage: null, snfPercentage: null, degreeValue: null },
+    };
+  }
+
+  const axesMode = axesResolution.axesMode;
+  const scope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC' =
+    params.chart.centerScope === 'CENTER_SPECIFIC' || (!params.chart.isOrganizationWide && Boolean(params.chart.centerId))
+      ? 'CENTER_SPECIFIC'
+      : 'ORGANIZATION_WIDE';
+
+  const compatibility = validateChartAxesAgainstMeasurementConfig(axesMode, params.config, {
+    milkCategory: targetCat,
+    rateChartId: params.chart.chartId ?? params.chart.id ?? null,
+    rateChartVersionId: params.chart.versionId ?? null,
+    rateChartVersion: params.chart.versionNumber ?? params.chart.version ?? null,
+    organizationId: params.chart.organizationId ?? null,
+    centerId: params.chart.centerId ?? null,
+    scope,
+  });
+
+  if (!compatibility.isCompatible) {
+    return {
+      isValid: false,
+      errorCode: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
+      errors: [compatibility.reason || `Active ${targetCat} chart requires a globally disabled measurement.`],
+      axesMode,
+      conflictDetails: compatibility.details,
+      pricingInputs: { fatPercentage: null, snfPercentage: null, degreeValue: null },
+    };
+  }
+
+  const fatNum =
+    params.fatPercentage !== null &&
+    params.fatPercentage !== undefined &&
+    Number.isFinite(Number(params.fatPercentage)) &&
+    Number(params.fatPercentage) > 0
+      ? Math.round((Number(params.fatPercentage) + Number.EPSILON) * 10) / 10
+      : null;
+  const snfNum =
+    params.snfPercentage !== null &&
+    params.snfPercentage !== undefined &&
+    Number.isFinite(Number(params.snfPercentage)) &&
+    Number(params.snfPercentage) > 0
+      ? Math.round((Number(params.snfPercentage) + Number.EPSILON) * 10) / 10
+      : null;
+  const degNum =
+    params.degreeValue !== null &&
+    params.degreeValue !== undefined &&
+    Number.isFinite(Number(params.degreeValue)) &&
+    Number(params.degreeValue) > 0
+      ? Math.round((Number(params.degreeValue) + Number.EPSILON) * 10) / 10
+      : null;
+
+  const errors: string[] = [];
+  if (fatNum === null) {
+    errors.push(`Fat % is required for ${targetCat} rate chart (${axesMode}).`);
+  }
+  if ((axesMode === 'FAT_SNF' || axesMode === 'FAT_SNF_DEGREE') && snfNum === null) {
+    errors.push(`SNF % is required for ${targetCat} rate chart (${axesMode}).`);
+  }
+  if (axesMode === 'FAT_SNF_DEGREE' && degNum === null) {
+    errors.push(`Degree (CLR) is required for ${targetCat} rate chart (${axesMode}).`);
+  }
+
+  if (errors.length > 0) {
+    return {
+      isValid: false,
+      errorCode: 'MISSING_REQUIRED_MEASUREMENT',
+      errors,
+      axesMode,
+      pricingInputs: { fatPercentage: null, snfPercentage: null, degreeValue: null },
+    };
+  }
+
+  return {
+    isValid: true,
+    errors: [],
+    axesMode,
+    pricingInputs: {
+      fatPercentage: fatNum,
+      snfPercentage: axesMode === 'FAT_ONLY' ? null : snfNum,
+      degreeValue: axesMode === 'FAT_SNF_DEGREE' ? degNum : null,
+    },
+  };
+}
+
+/**
+ * Orchestrates Layer 1 (global capture validation) and optional Layer 2 (category pricing validation).
+ * Global `*UsedForRate` flags are never treated as a substitute for chart axes.
+ */
+export function validateMeasurementInputsAgainstConfig(
+  params: CaptureMeasurementValidationParams & {
+    /** Active rate chart axes for the selected milk category. */
+    chartAxesMode?: PricingAxesMode;
+    /** Optional full chart metadata for rich conflict diagnostics and category pricing validation. */
+    chart?: CategoryPricingValidationParams['chart'];
+  }
+): MeasurementValidationOutput {
+  const captureResult = validateMeasurementCaptureAgainstConfig(params);
+  if (!captureResult.isValid) {
+    return captureResult;
+  }
+
+  const effectiveChart: CategoryPricingValidationParams['chart'] | null = params.chart
+    ? {
+        ...params.chart,
+        axesMode: params.chart.axesMode ?? params.chartAxesMode,
+      }
+    : params.chartAxesMode
+    ? {
+        milkCategory: params.milkCategory,
+        axesMode: params.chartAxesMode,
+      }
+    : null;
+
+  if (!effectiveChart) {
+    return captureResult;
+  }
+
+  const pricingResult = validateCategoryPricingMeasurements({
+    config: params.config,
+    chart: effectiveChart,
+    milkCategory: params.milkCategory,
+    fatPercentage: captureResult.normalized.fatPercentage,
+    snfPercentage: captureResult.normalized.snfPercentage,
+    degreeValue: captureResult.normalized.degreeValue,
+  });
+
+  if (!pricingResult.isValid) {
+    return {
+      isValid: false,
+      errorCode: pricingResult.errorCode,
+      errors: pricingResult.errors,
+      conflictDetails: pricingResult.conflictDetails,
+      normalized: captureResult.normalized,
+    };
+  }
+
+  return captureResult;
 }
 
 export interface RateChartCandidateMetadata {
@@ -698,6 +1086,7 @@ export interface CategoryMeasurementRequirements {
   chartStatus: 'AVAILABLE' | 'MISSING' | 'EXPIRED' | 'NOT_YET_EFFECTIVE' | 'INACTIVE_ONLY';
   chartStatusMessage: string | null;
   chartAxesMode: PricingAxesMode | null;
+  axesResolutionErrorCode?: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED';
   compatibility: ChartAxesCompatibilityResult;
   isCollectionBlocked: boolean;
   blockReason: string | null;
@@ -724,23 +1113,21 @@ export interface CategoryMeasurementRequirements {
 
 /**
  * Resolves exact UI & validation requirements by combining:
- *   A. Global DairyMeasurementConfigDTO (authoritative capture availability & global mandatory flags)
- *   B. Category-Specific Active Approved Rate Chart (authoritative pricing axesMode for COW / BUFFALO)
+ *   A. Global DairyMeasurementConfigDTO (authoritative capture availability & independent capture-required flags)
+ *   B. Category-Specific Active Approved Rate Chart (sole authority for pricing axesMode for COW / BUFFALO)
  */
 export function resolveCategoryMeasurementRequirements(params: {
   config: Pick<
     DairyMeasurementConfigDTO,
     | 'fatEnabled'
     | 'fatRequired'
-    | 'fatUsedForRate'
     | 'snfEnabled'
     | 'snfRequired'
-    | 'snfUsedForRate'
     | 'degreeEnabled'
     | 'degreeRequired'
-    | 'degreeUsedForRate'
-  >;
-  chart: RateChartCandidateMetadata | null | undefined;
+  > &
+    Partial<Pick<DairyMeasurementConfigDTO, 'fatUsedForRate' | 'snfUsedForRate' | 'degreeUsedForRate' | 'organizationId' | 'centerId'>>;
+  chart: (RateChartCandidateMetadata & RateChartAxesResolutionInput) | null | undefined;
   milkCategory: MilkCategory | 'COW' | 'BUFFALO';
   referenceDate?: string;
   autoDeriveSnfFromClr?: boolean;
@@ -766,18 +1153,32 @@ export function resolveCategoryMeasurementRequirements(params: {
     ? 'INACTIVE_ONLY'
     : 'MISSING';
 
+  const axesResolution =
+    hasActiveChart && params.chart ? resolveRateChartAxesMode(params.chart) : null;
+
+  const resolvedAxes =
+    hasActiveChart && axesResolution?.isResolved ? axesResolution.axesMode : null;
+
   const chartStatusMessage = hasActiveChart
-    ? null
+    ? axesResolution && !axesResolution.isResolved
+      ? axesResolution.errorMessage || `Active ${targetCat} chart has unconfigured legacy pricing axes.`
+      : null
     : eligibility?.message ||
       `No active approved published ${targetCat} rate chart is configured.`;
 
-  const resolvedAxes =
-    hasActiveChart && params.chart
-      ? normalizeChartPricingAxesMode(params.chart.axesMode) || 'FAT_SNF'
-      : null;
-
   const compatibility: ChartAxesCompatibilityResult = resolvedAxes
-    ? validateChartAxesAgainstMeasurementConfig(resolvedAxes, cfg)
+    ? validateChartAxesAgainstMeasurementConfig(resolvedAxes, cfg, {
+        milkCategory: targetCat,
+        rateChartId: params.chart?.chartId ?? params.chart?.id ?? null,
+        rateChartVersionId: params.chart?.versionId ?? null,
+        rateChartVersion: params.chart?.versionNumber ?? params.chart?.version ?? null,
+        organizationId: cfg.organizationId ?? null,
+        centerId: params.chart?.centerId ?? cfg.centerId ?? null,
+        scope:
+          params.chart?.centerScope === 'CENTER_SPECIFIC' || (!params.chart?.isOrganizationWide && Boolean(params.chart?.centerId))
+            ? 'CENTER_SPECIFIC'
+            : 'ORGANIZATION_WIDE',
+      })
     : { isCompatible: true };
 
   const fatEnabled = cfg.fatEnabled !== false;
@@ -795,15 +1196,14 @@ export function resolveCategoryMeasurementRequirements(params: {
   const snfIncompatibleMissingCapture = Boolean(snfUsedForRate && !snfEnabled);
   const degreeIncompatibleMissingCapture = Boolean(degreeUsedForRate && !degreeEnabled);
 
-  const fatRequired = Boolean(cfg.fatRequired || cfg.fatUsedForRate || hasActiveChart);
+  // Fat is permanently compulsory regardless of stale input flags
+  const fatRequired = true;
   const snfRequired = Boolean(snfRequiredByGlobal || snfUsedForRate);
   const degreeRequired = Boolean(degreeRequiredByGlobal || degreeUsedForRate);
 
   const fatMode: MeasurementFieldRequirementMode = !fatEnabled
     ? 'INCOMPATIBLE_DISABLED'
-    : fatRequired
-    ? 'REQUIRED_FOR_RATE'
-    : 'OPTIONAL';
+    : 'REQUIRED_FOR_RATE';
 
   const snfMode: MeasurementFieldRequirementMode = snfIncompatibleMissingCapture
     ? 'INCOMPATIBLE_DISABLED'
@@ -830,6 +1230,8 @@ export function resolveCategoryMeasurementRequirements(params: {
   let blockReason: string | null = null;
   if (!hasActiveChart) {
     blockReason = chartStatusMessage;
+  } else if (axesResolution && !axesResolution.isResolved) {
+    blockReason = axesResolution.errorMessage || chartStatusMessage;
   } else if (!compatibility.isCompatible) {
     const missingLabel =
       compatibility.requiredField === 'DEGREE'
@@ -837,7 +1239,7 @@ export function resolveCategoryMeasurementRequirements(params: {
         : compatibility.requiredField === 'SNF'
         ? 'SNF %'
         : 'Fat %';
-    blockReason = `Configuration mismatch: Active ${targetCat} chart uses '${resolvedAxes}' (requires ${missingLabel}), but ${missingLabel} capture is disabled in global measurement settings. Enable ${missingLabel} in Measurement Configuration before collecting.`;
+    blockReason = `Configuration conflict (${compatibility.errorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT'}): Active ${targetCat} chart uses '${resolvedAxes}' (requires ${missingLabel}), but ${missingLabel} capture is disabled in global measurement settings. Enable ${missingLabel} in Measurement Configuration or publish a compatible ${targetCat} rate chart.`;
   }
 
   return {
@@ -846,12 +1248,13 @@ export function resolveCategoryMeasurementRequirements(params: {
     chartStatus,
     chartStatusMessage,
     chartAxesMode: resolvedAxes,
+    axesResolutionErrorCode: axesResolution && !axesResolution.isResolved ? axesResolution.errorCode : undefined,
     compatibility,
     isCollectionBlocked: Boolean(blockReason),
     blockReason,
     fatEnabled,
     fatRequired,
-    fatUsedForRate: hasActiveChart ? true : Boolean(cfg.fatUsedForRate),
+    fatUsedForRate: true,
     fatMode,
     snfEnabled,
     snfRequiredByGlobal,

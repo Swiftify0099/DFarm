@@ -446,32 +446,38 @@ export class DairyMeasurementConfigService {
     }
   }
 
-  public buildValidatedCandidate(params: {
-    organizationId: string;
-    centerId?: string | null;
-    fatEnabled?: boolean;
-    fatRequired?: boolean;
-    fatUsedForRate?: boolean;
-    snfEnabled?: boolean;
-    snfRequired?: boolean;
-    snfUsedForRate?: boolean;
-    degreeEnabled?: boolean;
-    degreeRequired?: boolean;
-    degreeUsedForRate?: boolean;
-    morningShiftStartHour?: number;
-    morningShiftEndHour?: number;
-    eveningShiftStartHour?: number;
-    eveningShiftEndHour?: number;
-    fatMin?: number | null;
-    fatMax?: number | null;
-    snfMin?: number | null;
-    snfMax?: number | null;
-    degreeMin?: number | null;
-    degreeMax?: number | null;
-  }): DairyMeasurementConfigDTO {
+  public buildValidatedCandidate(
+    params: {
+      organizationId: string;
+      centerId?: string | null;
+      fatEnabled?: boolean;
+      fatRequired?: boolean;
+      fatUsedForRate?: boolean;
+      snfEnabled?: boolean;
+      snfRequired?: boolean;
+      snfUsedForRate?: boolean;
+      degreeEnabled?: boolean;
+      degreeRequired?: boolean;
+      degreeUsedForRate?: boolean;
+      morningShiftStartHour?: number;
+      morningShiftEndHour?: number;
+      eveningShiftStartHour?: number;
+      eveningShiftEndHour?: number;
+      fatMin?: number | null;
+      fatMax?: number | null;
+      snfMin?: number | null;
+      snfMax?: number | null;
+      degreeMin?: number | null;
+      degreeMax?: number | null;
+    },
+    existingConfig?: DairyMeasurementConfigDTO | null
+  ): DairyMeasurementConfigDTO {
     if (!params.organizationId) {
       throw new DomainValidationError('organizationId is required to save dairy measurement config.');
     }
+
+    const baseSnfEnabled = params.snfEnabled ?? existingConfig?.snfEnabled ?? true;
+    const baseDegreeEnabled = params.degreeEnabled ?? existingConfig?.degreeEnabled ?? false;
 
     const candidate: DairyMeasurementConfigDTO = {
       ...DEFAULT_DAIRY_MEASUREMENT_CONFIG,
@@ -480,22 +486,48 @@ export class DairyMeasurementConfigService {
       fatEnabled: params.fatEnabled ?? true,
       fatRequired: params.fatRequired ?? true,
       fatUsedForRate: params.fatUsedForRate ?? true,
-      snfEnabled: params.snfEnabled ?? true,
-      snfRequired: params.snfRequired ?? (params.snfEnabled ?? true),
-      snfUsedForRate: params.snfUsedForRate ?? (params.snfEnabled ?? true),
-      degreeEnabled: params.degreeEnabled ?? false,
-      degreeRequired: params.degreeRequired ?? false,
-      degreeUsedForRate: params.degreeUsedForRate ?? false,
-      morningShiftStartHour: params.morningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
-      morningShiftEndHour: params.morningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
-      eveningShiftStartHour: params.eveningShiftStartHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ?? 16,
-      eveningShiftEndHour: params.eveningShiftEndHour ?? DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ?? 23,
-      fatMin: params.fatMin ?? null,
-      fatMax: params.fatMax ?? null,
-      snfMin: params.snfMin ?? null,
-      snfMax: params.snfMax ?? null,
-      degreeMin: params.degreeMin ?? 15.0,
-      degreeMax: params.degreeMax ?? 45.0,
+      snfEnabled: baseSnfEnabled,
+      snfRequired:
+        params.snfRequired !== undefined
+          ? params.snfRequired
+          : params.snfEnabled === false
+          ? false
+          : existingConfig?.snfRequired ?? true,
+      // Preserved strictly for backward-compatible DB column; pricing axes come from each category rate chart.
+      snfUsedForRate: params.snfUsedForRate ?? baseSnfEnabled,
+      degreeEnabled: baseDegreeEnabled,
+      degreeRequired:
+        params.degreeRequired !== undefined
+          ? params.degreeRequired
+          : params.degreeEnabled === false
+          ? false
+          : existingConfig?.degreeRequired ?? false,
+      // Preserved strictly for backward-compatible DB column; pricing axes come from each category rate chart.
+      degreeUsedForRate: params.degreeUsedForRate ?? baseDegreeEnabled,
+      morningShiftStartHour:
+        params.morningShiftStartHour ??
+        existingConfig?.morningShiftStartHour ??
+        DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftStartHour,
+      morningShiftEndHour:
+        params.morningShiftEndHour ??
+        existingConfig?.morningShiftEndHour ??
+        DEFAULT_DAIRY_MEASUREMENT_CONFIG.morningShiftEndHour,
+      eveningShiftStartHour:
+        params.eveningShiftStartHour ??
+        existingConfig?.eveningShiftStartHour ??
+        DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftStartHour ??
+        16,
+      eveningShiftEndHour:
+        params.eveningShiftEndHour ??
+        existingConfig?.eveningShiftEndHour ??
+        DEFAULT_DAIRY_MEASUREMENT_CONFIG.eveningShiftEndHour ??
+        23,
+      fatMin: params.fatMin !== undefined ? params.fatMin : existingConfig?.fatMin ?? null,
+      fatMax: params.fatMax !== undefined ? params.fatMax : existingConfig?.fatMax ?? null,
+      snfMin: params.snfMin !== undefined ? params.snfMin : existingConfig?.snfMin ?? null,
+      snfMax: params.snfMax !== undefined ? params.snfMax : existingConfig?.snfMax ?? null,
+      degreeMin: params.degreeMin !== undefined ? params.degreeMin : existingConfig?.degreeMin ?? 15.0,
+      degreeMax: params.degreeMax !== undefined ? params.degreeMax : existingConfig?.degreeMax ?? 45.0,
       pricingAxesMode: 'FAT_SNF',
     };
     candidate.pricingAxesMode = derivePricingAxesMode(candidate);
@@ -713,7 +745,16 @@ export class DairyMeasurementConfigService {
     degreeMax?: number | null;
     updatedBy?: string | null;
   }): Promise<DairyMeasurementConfigDTO> {
-    const candidate = this.buildValidatedCandidate(params);
+    let existingConfig: DairyMeasurementConfigDTO | null = null;
+    try {
+      const diag = await this.getActiveConfigWithDiagnostics(params.organizationId, params.centerId || null);
+      if (diag.config.isSavedConfig) {
+        existingConfig = diag.config;
+      }
+    } catch {
+      existingConfig = null;
+    }
+    const candidate = this.buildValidatedCandidate(params, existingConfig);
 
     let savedConfig: DairyMeasurementConfigDTO | null = null;
     let missingInTenant = false;

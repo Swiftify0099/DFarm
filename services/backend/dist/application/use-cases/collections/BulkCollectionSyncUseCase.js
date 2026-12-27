@@ -8,7 +8,7 @@ import { snfFormulaService } from '../../services/SnfFormulaService.js';
 import { dairyMeasurementConfigService } from '../../services/DairyMeasurementConfigService.js';
 import { offlineSessionAuthService } from '../../../infrastructure/security/OfflineSessionAuthorizationService.js';
 import { realtimePublisher } from '../../../infrastructure/realtime/RealtimeEventPublisher.js';
-import { MilkCategory, validateMeasurementInputsAgainstConfig, } from '@dfarm/shared-types';
+import { MilkCategory, validateMeasurementCaptureAgainstConfig, } from '@dfarm/shared-types';
 export class BulkCollectionSyncUseCase {
     customerRepo;
     sessionRepo;
@@ -433,23 +433,26 @@ export class BulkCollectionSyncUseCase {
                 catch {
                     // Chart missing / inactive will be rejected authoritatively in Step 4; keep chart-dependent optional flags permissive if chart not resolved yet
                 }
-                const configCheck = validateMeasurementInputsAgainstConfig({
+                // Layer 1 Validation: validate captured measurements against historical measurement capture configuration
+                const captureCheck = validateMeasurementCaptureAgainstConfig({
                     config: measurementConfig,
                     milkCategory,
                     weightLiters: rawWeight,
                     fatPercentage: rawFat,
                     snfPercentage: rawSnf,
                     degreeValue: rawDegree,
-                    chartAxesMode: preResolvedChartAxes ?? 'FAT_ONLY',
+                    clrValue: isInternalClrDerivationOnly ? rawClr : null,
+                    snfSource: item.provenance?.snfSource ?? null,
+                    allowInternalClrHelper: isInternalClrDerivationOnly,
                 });
-                if (!configCheck.isValid) {
+                if (!captureCheck.isValid) {
                     results.push({
                         clientIntakeUuid,
                         idempotencyKey,
                         status: 'REJECTED',
                         isIdempotentReplay: false,
-                        errorCode: configCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
-                        errorMessage: configCheck.errors.join('; ') || 'Offline measurement payload violates dairy configuration',
+                        errorCode: captureCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+                        errorMessage: captureCheck.errors.join('; ') || 'Offline measurement payload violates dairy configuration',
                     });
                     continue;
                 }
@@ -722,6 +725,8 @@ export class BulkCollectionSyncUseCase {
                         fat: rawFat,
                         snf: rawSnf,
                         degree: rawDegree,
+                        clrValue: isInternalClrDerivationOnly ? rawClr : null,
+                        snfSource: item.provenance?.snfSource ?? null,
                         axesMode: itemSnapshot?.axesMode || undefined,
                         measurementConfig,
                         weightLiters: rawWeight,

@@ -25,13 +25,15 @@ export function cleanErrorHandler(
   // Handle standard AppError or any error with an explicit statusCode
   if ('statusCode' in err && typeof (err as any).statusCode === 'number') {
     const code = (err as any).code || 'ERROR';
+    const details = (err as any).details;
     res.status((err as any).statusCode).json({
       success: false,
       code,
+      ...(details !== undefined ? { details } : {}),
       error: {
         code,
         message: err.message,
-        details: (err as any).details,
+        ...(details !== undefined ? { details } : {}),
       },
     });
     return;
@@ -83,12 +85,15 @@ export function cleanErrorHandler(
 
   if (err instanceof DomainValidationError || err instanceof BiometricVerificationError || err instanceof RateCellNotFoundError) {
     const code = (err as any).code || 'VALIDATION_ERROR';
-    res.status(400).json({
+    const details = (err as any).details;
+    res.status((err as any).statusCode || 400).json({
       success: false,
       code,
+      ...(details !== undefined ? { details } : {}),
       error: {
         code,
         message: err.message,
+        ...(details !== undefined ? { details } : {}),
       },
     });
     return;
@@ -96,12 +101,15 @@ export function cleanErrorHandler(
 
   if (err instanceof DomainError) {
     const code = (err as any).code || 'DOMAIN_ERROR';
-    res.status(400).json({
+    const details = (err as any).details;
+    res.status(err.statusCode || 400).json({
       success: false,
       code,
+      ...(details !== undefined ? { details } : {}),
       error: {
         code,
         message: err.message,
+        ...(details !== undefined ? { details } : {}),
       },
     });
     return;

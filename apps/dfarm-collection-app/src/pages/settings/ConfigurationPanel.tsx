@@ -17,7 +17,6 @@ import {
   Lock,
 } from 'lucide-react'
 import {
-  derivePricingAxesMode,
   resolveCategoryMeasurementRequirements,
   selectActiveRateChartForCategory,
   type DairyMeasurementConfigDTO,
@@ -101,7 +100,11 @@ export const ConfigurationPanel: React.FC = () => {
   }
 
   const effectiveConfig = serverConfig || measurementConfig
-  const effectiveAxesMode = derivePricingAxesMode(effectiveConfig)
+  const captureSummary = [
+    'Fat (Compulsory)',
+    effectiveConfig.snfEnabled ? (effectiveConfig.snfRequired ? 'SNF (Req)' : 'SNF (Opt)') : 'SNF Off',
+    effectiveConfig.degreeEnabled ? (effectiveConfig.degreeRequired ? 'CLR (Req)' : 'CLR (Opt)') : 'CLR Off',
+  ].join(' • ')
   const morningStart =
     serverTimeContext?.morningShiftStartHour ?? effectiveConfig.morningShiftStartHour ?? 5
   const morningEnd =
@@ -137,8 +140,8 @@ export const ConfigurationPanel: React.FC = () => {
             <strong className="font-mono text-dfarm-text">
               {effectiveConfig.source || configSource}
             </strong>{' '}
-            (Config v{effectiveConfig.versionNumber || 1} • Mode:{' '}
-            <strong className="font-mono text-dfarm-text">{effectiveAxesMode}</strong> • Scope:{' '}
+            (Config v{effectiveConfig.versionNumber || 1} • Capture:{' '}
+            <strong className="font-mono text-dfarm-text">{captureSummary}</strong> • Scope:{' '}
             <strong className="font-mono text-dfarm-text">
               {effectiveConfig.centerId ? 'Center-Specific' : 'Organization-Wide'}
             </strong>)
@@ -255,9 +258,9 @@ export const ConfigurationPanel: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center justify-between py-1 text-[11px] text-text-muted">
-              <span>Fallback Default Axes / Unit</span>
+              <span>Pricing Axes Authority / Unit</span>
               <span className="font-mono">
-                {effectiveAxesMode} • {(effectiveConfig as any).measurementUnit || 'LITERS'}
+                Category Chart • {(effectiveConfig as any).measurementUnit || 'LITERS'}
               </span>
             </div>
           </div>

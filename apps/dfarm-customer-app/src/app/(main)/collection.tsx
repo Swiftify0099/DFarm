@@ -309,10 +309,10 @@ export default function CollectionHistoryScreen() {
                       {formatLocalizedMilkQuantity(rec.quantityLiters ?? 0, unit, locale)}
                     </Text>
                     <Text style={styles.pourQualityText}>
-                      FAT {formatLocalizedPercent(rec.fatPercentage ?? 0, locale)} • SNF{' '}
+                      FAT {formatLocalizedPercent(rec.fatPercentage ?? 0, locale)}
                       {rec.snfPercentage != null
-                        ? formatLocalizedPercent(rec.snfPercentage, locale)
-                        : '—'}
+                        ? ` • SNF ${formatLocalizedPercent(rec.snfPercentage, locale)}`
+                        : ''}
                       {rec.lactometerReading != null ? ` • CLR ${rec.lactometerReading}` : ''} •{' '}
                       {formatLocalizedRatePerUnit(rec.ratePerLiter ?? 0, unit, locale)}
                     </Text>
@@ -662,12 +662,14 @@ export default function CollectionHistoryScreen() {
                       </Text>
                     </View>
                     <View style={styles.metricCol}>
-                      <Text style={styles.metricLabel}>{t('farmerColFatSnfCol')}</Text>
+                      <Text style={styles.metricLabel}>
+                        {item.snfPercentage != null ? t('farmerColFatSnfCol') : t('farmerHomeFatLabel')}
+                      </Text>
                       <Text style={styles.metricVal}>
-                        {formatLocalizedPercent(item.fatPercentage ?? 0, locale)} /{' '}
+                        {formatLocalizedPercent(item.fatPercentage ?? 0, locale)}
                         {item.snfPercentage != null
-                          ? formatLocalizedPercent(item.snfPercentage, locale)
-                          : '—'}
+                          ? ` / ${formatLocalizedPercent(item.snfPercentage, locale)}`
+                          : ''}
                         {item.lactometerReading != null ? ` · CLR ${item.lactometerReading}` : ''}
                       </Text>
                     </View>
@@ -774,22 +776,20 @@ export default function CollectionHistoryScreen() {
                   {formatLocalizedPercent(selectedRecord.fatPercentage ?? 0, locale)}
                 </Text>
               </View>
-              <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>{t('farmerColReceiptSnfFull')}</Text>
-                <Text style={styles.tableVal}>
-                  {selectedRecord.snfPercentage != null
-                    ? formatLocalizedPercent(selectedRecord.snfPercentage, locale)
-                    : '— (Not required)'}
-                </Text>
-              </View>
-              <View style={styles.tableRow}>
-                <Text style={styles.tableLabel}>{t('farmerColReceiptLactoFull')}</Text>
-                <Text style={styles.tableVal}>
-                  {selectedRecord.lactometerReading != null
-                    ? `${selectedRecord.lactometerReading} CLR`
-                    : '— (Optional / Not captured)'}
-                </Text>
-              </View>
+              {selectedRecord.snfPercentage != null ? (
+                <View style={styles.tableRow}>
+                  <Text style={styles.tableLabel}>{t('farmerColReceiptSnfFull')}</Text>
+                  <Text style={styles.tableVal}>
+                    {formatLocalizedPercent(selectedRecord.snfPercentage, locale)}
+                  </Text>
+                </View>
+              ) : null}
+              {selectedRecord.lactometerReading != null ? (
+                <View style={styles.tableRow}>
+                  <Text style={styles.tableLabel}>{t('farmerColReceiptLactoFull')}</Text>
+                  <Text style={styles.tableVal}>{selectedRecord.lactometerReading} CLR</Text>
+                </View>
+              ) : null}
               {selectedRecord.rateChartVersion != null ? (
                 <View style={styles.tableRow}>
                   <Text style={styles.tableLabel}>Rate Chart</Text>

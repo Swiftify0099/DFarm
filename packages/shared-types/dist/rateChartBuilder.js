@@ -226,15 +226,20 @@ export function revalidateEditableRateRows(rows, milkCategory, axesMode, boundsO
         if (Number.isFinite(f) &&
             (s === null || Number.isFinite(s)) &&
             (d === null || Number.isFinite(d))) {
-            const rf = Math.round(f * 10) / 10;
-            const rs = s !== null ? Math.round(s * 10) / 10 : null;
-            const rd = d !== null ? Math.round(d * 10) / 10 : null;
+            const rf = roundHalfUp(f, 1);
+            const rs = s !== null ? roundHalfUp(s, 1) : null;
+            const rd = d !== null ? roundHalfUp(d, 1) : null;
             const k = `${rf.toFixed(1)}_${rs !== null ? rs.toFixed(1) : 'NA'}_${rd !== null ? rd.toFixed(1) : 'NA'}`;
             if ((coordCounts.get(k) || 0) > 1) {
                 duplicateCount += 1;
                 if (status === 'VALID')
                     status = 'UNCERTAIN';
-                reasons.push('Duplicate axis coordinate');
+                const coordLabel = axesMode === 'FAT_ONLY'
+                    ? `Fat ${rf.toFixed(1)}`
+                    : axesMode === 'FAT_SNF_DEGREE'
+                        ? `Fat ${rf.toFixed(1)}, SNF ${rs.toFixed(1)}, Deg ${rd.toFixed(1)}`
+                        : `Fat ${rf.toFixed(1)}, SNF ${rs.toFixed(1)}`;
+                reasons.push(`Duplicate axis coordinate (${coordLabel})`);
             }
         }
         if (status === 'VALID')
@@ -271,14 +276,20 @@ function inferMinPositiveStep(sortedValues) {
 }
 /**
  * Deterministic matrix completeness analyzer for OCR review & publish validation.
- * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), duplicates, and missing coordinates
+ * Checks expected vs actual cells (e.g. 41 Fat × 11 SNF = 451), unique/duplicate/missing/unexpected coordinates
  * without ever inventing or interpolating missing values.
  */
-export function analyzeRateMatrixCompleteness(cells, axesMode, maxSample = 20) {
+export function analyzeRateMatrixCompleteness(cells, axesMode, maxSample = 20, expectedAxes) {
     const fatSet = new Set();
     const snfSet = new Set();
     const degSet = new Set();
     const coordCounts = new Map();
+    const coordLabels = new Map();
+    const formatCoordLabel = (f, s, d) => axesMode === 'FAT_ONLY'
+        ? `Fat=${f.toFixed(1)}%`
+        : axesMode === 'FAT_SNF_DEGREE'
+            ? `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%,Deg=${d.toFixed(1)}`
+            : `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%`;
     for (const c of cells) {
         const fRaw = c.fatPercentage !== undefined ? c.fatPercentage : c.fat;
         const sRaw = c.snfPercentage !== undefined ? c.snfPercentage : c.snf;
@@ -303,19 +314,39 @@ export function analyzeRateMatrixCompleteness(cells, axesMode, maxSample = 20) {
         if (f !== null && (axesMode === 'FAT_ONLY' || s !== null) && (axesMode !== 'FAT_SNF_DEGREE' || d !== null)) {
             const k = `${f.toFixed(1)}|${s !== null ? s.toFixed(1) : 'NA'}|${d !== null ? d.toFixed(1) : 'NA'}`;
             coordCounts.set(k, (coordCounts.get(k) || 0) + 1);
+            if (!coordLabels.has(k)) {
+                coordLabels.set(k, formatCoordLabel(f, s, d));
+            }
         }
     }
+    const normalizeAxisList = (vals) => {
+        if (!Array.isArray(vals) || vals.length === 0)
+            return null;
+        const cleaned = Array.from(new Set(vals
+            .filter((v) => typeof v === 'number' && Number.isFinite(v))
+            .map((v) => roundHalfUp(v, 1)))).sort((a, b) => a - b);
+        return cleaned.length > 0 ? cleaned : null;
+    };
     const fatValues = Array.from(fatSet).sort((a, b) => a - b);
     const snfValues = Array.from(snfSet).sort((a, b) => a - b);
     const degreeValues = Array.from(degSet).sort((a, b) => a - b);
+    const explicitFat = normalizeAxisList(expectedAxes?.fatValues);
+    const explicitSnf = axesMode === 'FAT_ONLY' ? null : normalizeAxisList(expectedAxes?.snfValues);
+    const explicitDeg = axesMode === 'FAT_SNF_DEGREE' ? normalizeAxisList(expectedAxes?.degreeValues) : null;
+    const duplicateCoordinatesSample = [];
     let duplicateCount = 0;
-    for (const count of coordCounts.values()) {
-        if (count > 1)
+    for (const [k, count] of coordCounts.entries()) {
+        if (count > 1) {
             duplicateCount += count - 1;
+            if (duplicateCoordinatesSample.length < maxSample) {
+                duplicateCoordinatesSample.push(`${coordLabels.get(k) || k} (x${count})`);
+            }
+        }
     }
-    const expectedFatSeries = fatValues.length > 0 ? fatValues : [];
-    const expectedSnfSeries = axesMode === 'FAT_ONLY' ? [null] : snfValues;
-    const expectedDegSeries = axesMode === 'FAT_SNF_DEGREE' ? degreeValues : [null];
+    const expectedFatSeries = explicitFat ?? fatValues;
+    const expectedSnfSeries = axesMode === 'FAT_ONLY' ? [null] : (explicitSnf ?? snfValues);
+    const expectedDegSeries = axesMode === 'FAT_SNF_DEGREE' ? (explicitDeg ?? degreeValues) : [null];
+    const expectedKeySet = new Set();
     const expectedCellCount = expectedFatSeries.length * expectedSnfSeries.length * expectedDegSeries.length;
     let missingCount = 0;
     const missingCoordinatesSample = [];
@@ -323,48 +354,66 @@ export function analyzeRateMatrixCompleteness(cells, axesMode, maxSample = 20) {
         for (const f of expectedFatSeries) {
             for (const s of expectedSnfSeries) {
                 const k = `${f.toFixed(1)}|${s !== null ? s.toFixed(1) : 'NA'}|${d !== null ? d.toFixed(1) : 'NA'}`;
+                expectedKeySet.add(k);
                 if (!coordCounts.has(k)) {
                     missingCount += 1;
                     if (missingCoordinatesSample.length < maxSample) {
-                        const label = axesMode === 'FAT_ONLY'
-                            ? `Fat=${f.toFixed(1)}%`
-                            : axesMode === 'FAT_SNF_DEGREE'
-                                ? `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%,Deg=${d.toFixed(1)}`
-                                : `Fat=${f.toFixed(1)}%,SNF=${s.toFixed(1)}%`;
-                        missingCoordinatesSample.push(label);
+                        missingCoordinatesSample.push(formatCoordLabel(f, s, d));
                     }
                 }
             }
         }
     }
+    let unexpectedCoordinateCount = 0;
+    const unexpectedCoordinatesSample = [];
+    for (const k of coordCounts.keys()) {
+        if (!expectedKeySet.has(k)) {
+            unexpectedCoordinateCount += 1;
+            if (unexpectedCoordinatesSample.length < maxSample) {
+                unexpectedCoordinatesSample.push(coordLabels.get(k) || k);
+            }
+        }
+    }
+    const uniqueCoordinateCount = coordCounts.size;
     return {
         axesMode,
         actualCellCount: cells.length,
         expectedCellCount,
-        fatValues,
-        snfValues,
-        degreeValues,
-        inferredFatStep: inferMinPositiveStep(fatValues),
-        inferredSnfStep: axesMode === 'FAT_ONLY' ? null : inferMinPositiveStep(snfValues),
-        inferredDegreeStep: axesMode === 'FAT_SNF_DEGREE' ? inferMinPositiveStep(degreeValues) : null,
+        uniqueCoordinateCount,
+        fatRowCount: expectedFatSeries.length,
+        snfColumnCount: axesMode === 'FAT_ONLY' ? 0 : expectedSnfSeries.length,
+        fatValues: expectedFatSeries,
+        snfValues: axesMode === 'FAT_ONLY' ? [] : (explicitSnf ?? snfValues),
+        degreeValues: axesMode === 'FAT_SNF_DEGREE' ? (explicitDeg ?? degreeValues) : [],
+        inferredFatStep: inferMinPositiveStep(expectedFatSeries),
+        inferredSnfStep: axesMode === 'FAT_ONLY' ? null : inferMinPositiveStep(explicitSnf ?? snfValues),
+        inferredDegreeStep: axesMode === 'FAT_SNF_DEGREE' ? inferMinPositiveStep(explicitDeg ?? degreeValues) : null,
         duplicateCount,
         missingCount,
+        unexpectedCoordinateCount,
+        duplicateCoordinatesSample,
         missingCoordinatesSample,
-        isComplete: expectedCellCount > 0 && missingCount === 0 && duplicateCount === 0,
+        unexpectedCoordinatesSample,
+        isComplete: expectedCellCount > 0 &&
+            cells.length === expectedCellCount &&
+            uniqueCoordinateCount === expectedCellCount &&
+            missingCount === 0 &&
+            duplicateCount === 0 &&
+            unexpectedCoordinateCount === 0,
     };
 }
 /**
- * Detects milk category from printed document title/text across Marathi, Hindi, and English.
+ * Detects milk category from printed document title/text across Marathi, Hindi, Devanagari, and English.
  * Returns null if neither or both categories are ambiguously detected.
  */
 export function detectMilkCategoryFromDocumentText(text) {
     if (!text || typeof text !== 'string')
         return null;
-    const normalized = text.trim().toLowerCase();
+    const normalized = text.replace(/\s+/g, ' ').trim().toLowerCase();
     if (!normalized)
         return null;
-    const isBuffalo = /म्हैस|म्हशी|म्हशीचे|म्हशीच्या|भैंस|buffalo/i.test(normalized);
-    const isCow = /गाय|गाई|गाईचे|गायीचे|गाईच्या|\bcow\b/i.test(normalized);
+    const isBuffalo = /म्हैस|म्हैंस|महैस|म्हशी|म्हशीचे|म्हशीच्या|भैंस|भैस|\bbuffalo\b|\bbuff\b/i.test(normalized);
+    const isCow = /गाय|गायी|गायीचे|गायीच्या|गाई|गाईचे|गाईच्या|\bcow\b|\bcows\b/i.test(normalized);
     if (isBuffalo && !isCow)
         return 'BUFFALO';
     if (isCow && !isBuffalo)

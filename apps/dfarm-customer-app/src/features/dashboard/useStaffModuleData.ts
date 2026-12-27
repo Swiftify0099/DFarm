@@ -23,6 +23,7 @@ import {
   canReadRateCharts,
   canReadRetailSalesSummary,
   canReadStaffBills,
+  canRecordMilkIntake,
   ORG_WIDE_RESTRICTED_REPORTS,
   hasEffectivePermission,
   type StaffModuleId,
@@ -64,8 +65,11 @@ export interface CollectionTransactionReadItem {
   shiftType: string;
   fat: number | null;
   snf: number | null;
+  clrDensity?: number | null;
   quantity: number | null;
   measurementUnit: 'KG' | 'LITERS' | null;
+  axesMode?: string | null;
+  rateChartVersion?: number | null;
   totalAmount: number;
   collectedAt: string | null;
 }
@@ -330,7 +334,10 @@ export function resolveStaffModuleQueryGates(params: {
     canQueryBulkDispatchSummary:
       moduleId === 'retail-dispatch' && orgAllowed && canReadBulkDispatchSummary(perms),
     canQueryRateCharts:
-      moduleId === 'rate-charts' && centerOrOrgAllowed && canReadRateCharts(perms),
+      (moduleId === 'rate-charts' && centerOrOrgAllowed && canReadRateCharts(perms)) ||
+      (moduleId === 'milk-collection' &&
+        centerOrOrgAllowed &&
+        (canReadRateCharts(perms) || canRecordMilkIntake(perms))),
     canQueryFaceReadiness: moduleId === 'biometrics-rfid' && centerOrOrgAllowed,
     canQueryDashboardMetrics:
       moduleId === 'reports' && orgAllowed && canAccessDashboardMetrics(perms),
@@ -369,11 +376,20 @@ export function parseCollectionTransactionsPayload(raw: any): CollectionTransact
       row?.snfPercentage != null || row?.snf_percentage != null
         ? toFiniteNumber(row?.snfPercentage ?? row?.snf_percentage)
         : null,
+    clrDensity:
+      row?.clrDensity != null || row?.clr_density != null || row?.degreeValue != null
+        ? toFiniteNumber(row?.clrDensity ?? row?.clr_density ?? row?.degreeValue)
+        : null,
     quantity:
       row?.netWeight != null || row?.net_weight != null || row?.quantity != null
         ? toFiniteNumber(row?.netWeight ?? row?.net_weight ?? row?.quantity)
         : null,
     measurementUnit: normalizeRowUnit(row?.measurementUnit || row?.measurement_unit),
+    axesMode: row?.axesMode || row?.axes_mode ? String(row?.axesMode || row?.axes_mode).toUpperCase() : null,
+    rateChartVersion:
+      row?.rateChartVersion != null || row?.rate_chart_version != null
+        ? toFiniteNumber(row?.rateChartVersion ?? row?.rate_chart_version)
+        : null,
     totalAmount: toFiniteNumber(row?.totalAmount ?? row?.total_amount, 0),
     collectedAt: row?.collectedAt
       ? String(row.collectedAt)

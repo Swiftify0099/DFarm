@@ -1807,7 +1807,7 @@ export declare const RateMatrixCellSchema: z.ZodObject<{
     degreePercentage?: number | null | undefined;
 }>;
 export declare const RateMatrixSubmissionSchema: z.ZodObject<{
-    axesMode: z.ZodDefault<z.ZodOptional<z.ZodEnum<["FAT_ONLY", "FAT_SNF", "FAT_SNF_DEGREE"]>>>;
+    axesMode: z.ZodOptional<z.ZodEnum<["FAT_ONLY", "FAT_SNF", "FAT_SNF_DEGREE"]>>;
     cells: z.ZodArray<z.ZodObject<{
         fatPercentage: z.ZodEffects<z.ZodNumber, number, number>;
         snfPercentage: z.ZodOptional<z.ZodNullable<z.ZodEffects<z.ZodNumber, number, number>>>;
@@ -1825,13 +1825,13 @@ export declare const RateMatrixSubmissionSchema: z.ZodObject<{
         degreePercentage?: number | null | undefined;
     }>, "many">;
 }, "strip", z.ZodTypeAny, {
-    axesMode: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE";
     cells: {
         fatPercentage: number;
         ratePerUnit: number;
         snfPercentage?: number | null | undefined;
         degreePercentage?: number | null | undefined;
     }[];
+    axesMode?: "FAT_ONLY" | "FAT_SNF" | "FAT_SNF_DEGREE" | undefined;
 }, {
     cells: {
         fatPercentage: number;
@@ -1964,7 +1964,7 @@ export declare function validateRateMatrix(cells: Array<{
     }>;
     errors: string[];
 };
-export declare const DairyMeasurementConfigSchema: z.ZodObject<{
+export declare const DairyMeasurementConfigSchema: z.ZodEffects<z.ZodObject<{
     centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
     fatEnabled: z.ZodEffects<z.ZodDefault<z.ZodBoolean>, boolean, boolean | undefined>;
     fatRequired: z.ZodEffects<z.ZodDefault<z.ZodBoolean>, boolean, boolean | undefined>;
@@ -2010,6 +2010,172 @@ export declare const DairyMeasurementConfigSchema: z.ZodObject<{
     snfMax?: number | null | undefined;
     degreeMin?: number | null | undefined;
     degreeMax?: number | null | undefined;
+}, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+    fatEnabled?: boolean | undefined;
+    fatRequired?: boolean | undefined;
+    fatUsedForRate?: boolean | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
+}>, {
+    fatEnabled: boolean;
+    fatRequired: boolean;
+    fatUsedForRate: boolean;
+    snfEnabled: boolean;
+    snfRequired: boolean;
+    snfUsedForRate: boolean;
+    degreeEnabled: boolean;
+    degreeRequired: boolean;
+    degreeUsedForRate: boolean;
+    degreeFieldMeaning: "CLR_LACTOMETER_DEGREE";
+    degreeUnit: "CLR";
+    morningShiftStartHour: number;
+    morningShiftEndHour: number;
+    eveningShiftStartHour: number;
+    eveningShiftEndHour: number;
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+}, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+    fatEnabled?: boolean | undefined;
+    fatRequired?: boolean | undefined;
+    fatUsedForRate?: boolean | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
+}>;
+/**
+ * Partial/update schema for PUT /dairies/:id/measurement-config so omitted shift schedules
+ * or measurement bounds preserve the active dairy configuration instead of reverting to defaults.
+ */
+export declare const DairyMeasurementConfigUpdateSchema: z.ZodEffects<z.ZodObject<{
+    centerId: z.ZodNullable<z.ZodOptional<z.ZodString>>;
+    fatEnabled: z.ZodEffects<z.ZodOptional<z.ZodBoolean>, true | undefined, boolean | undefined>;
+    fatRequired: z.ZodEffects<z.ZodOptional<z.ZodBoolean>, true | undefined, boolean | undefined>;
+    fatUsedForRate: z.ZodEffects<z.ZodOptional<z.ZodBoolean>, true | undefined, boolean | undefined>;
+    snfEnabled: z.ZodOptional<z.ZodBoolean>;
+    snfRequired: z.ZodOptional<z.ZodBoolean>;
+    snfUsedForRate: z.ZodOptional<z.ZodBoolean>;
+    degreeEnabled: z.ZodOptional<z.ZodBoolean>;
+    degreeRequired: z.ZodOptional<z.ZodBoolean>;
+    degreeUsedForRate: z.ZodOptional<z.ZodBoolean>;
+    degreeFieldMeaning: z.ZodOptional<z.ZodLiteral<"CLR_LACTOMETER_DEGREE">>;
+    degreeUnit: z.ZodOptional<z.ZodLiteral<"CLR">>;
+    morningShiftStartHour: z.ZodOptional<z.ZodNumber>;
+    morningShiftEndHour: z.ZodOptional<z.ZodNumber>;
+    eveningShiftStartHour: z.ZodOptional<z.ZodNumber>;
+    eveningShiftEndHour: z.ZodOptional<z.ZodNumber>;
+    fatMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    fatMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    snfMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    snfMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degreeMin: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    degreeMax: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+}, "strip", z.ZodTypeAny, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+    fatEnabled?: true | undefined;
+    fatRequired?: true | undefined;
+    fatUsedForRate?: true | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
+}, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+    fatEnabled?: boolean | undefined;
+    fatRequired?: boolean | undefined;
+    fatUsedForRate?: boolean | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
+}>, {
+    centerId?: string | null | undefined;
+    fatMin?: number | null | undefined;
+    fatMax?: number | null | undefined;
+    snfMin?: number | null | undefined;
+    snfMax?: number | null | undefined;
+    degreeMin?: number | null | undefined;
+    degreeMax?: number | null | undefined;
+    fatEnabled?: true | undefined;
+    fatRequired?: true | undefined;
+    fatUsedForRate?: true | undefined;
+    snfEnabled?: boolean | undefined;
+    snfRequired?: boolean | undefined;
+    snfUsedForRate?: boolean | undefined;
+    degreeEnabled?: boolean | undefined;
+    degreeRequired?: boolean | undefined;
+    degreeUsedForRate?: boolean | undefined;
+    degreeFieldMeaning?: "CLR_LACTOMETER_DEGREE" | undefined;
+    degreeUnit?: "CLR" | undefined;
+    morningShiftStartHour?: number | undefined;
+    morningShiftEndHour?: number | undefined;
+    eveningShiftStartHour?: number | undefined;
+    eveningShiftEndHour?: number | undefined;
 }, {
     centerId?: string | null | undefined;
     fatMin?: number | null | undefined;

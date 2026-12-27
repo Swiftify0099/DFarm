@@ -6,10 +6,10 @@ import { useAuth, formatDateInTz } from '@/context/AuthContext'
 import { prepareOcrFilePayload, cropImageDataUrl, type CropPercentBox } from '@/utils/ocrImage'
 import type { MilkRateChart, RateAxesMode } from '@/types'
 import {
-  derivePricingAxesMode,
   getRateMatrixAxisBounds,
   validateChartAxesAgainstMeasurementConfig,
   analyzeRateMatrixCompleteness,
+  roundHalfUp,
   type MeasurementBoundsOverride,
   type RateMatrixCompletenessSummary,
 } from '@dfarm/shared-types'
@@ -62,6 +62,8 @@ interface EditableOcrCell {
   confidence: number | null
   status: 'VALID' | 'UNCERTAIN' | 'MISSING' | 'INVALID'
   reasons: string[]
+  rawText?: string | null
+  ocrWarnings?: string[]
 }
 
 function buildNumberSeries(minVal: number, maxVal: number, stepVal: number, maxCount = 70): number[] {
@@ -113,9 +115,9 @@ function revalidateOcrRows(
     const fStr = row.fatPercentage.trim()
     const sStr = row.snfPercentage.trim()
     const dStr = row.degreePercentage.trim()
-    const f = fStr ? Math.round(Number(fStr) * 10) / 10 : NaN
-    const s = axesMode === 'FAT_ONLY' ? null : (sStr ? Math.round(Number(sStr) * 10) / 10 : NaN)
-    const d = axesMode === 'FAT_SNF_DEGREE' ? (dStr ? Math.round(Number(dStr) * 10) / 10 : NaN) : null
+    const f = fStr ? roundHalfUp(Number(fStr), 1) : NaN
+    const s = axesMode === 'FAT_ONLY' ? null : (sStr ? roundHalfUp(Number(sStr), 1) : NaN)
+    const d = axesMode === 'FAT_SNF_DEGREE' ? (dStr ? roundHalfUp(Number(dStr), 1) : NaN) : null
     if (Number.isFinite(f) && (s === null || Number.isFinite(s)) && (d === null || Number.isFinite(d))) {
       const k = `${f.toFixed(1)}_${s !== null ? s.toFixed(1) : 'NA'}_${d !== null ? d.toFixed(1) : 'NA'}`
       coordCounts.set(k, (coordCounts.get(k) || 0) + 1)
@@ -138,7 +140,7 @@ function revalidateOcrRows(
     if (!fStr || !Number.isFinite(f)) {
       status = 'INVALID'
       reasons.push('Missing Fat %')
-    } else if (Math.round(f * 10) / 10 < bounds.fat.min || Math.round(f * 10) / 10 > bounds.fat.max) {
+    } else if (roundHalfUp(f, 1) < bounds.fat.min || roundHalfUp(f, 1) > bounds.fat.max) {
       status = 'INVALID'
       reasons.push(`Fat ${f}% out of bounds (${bounds.fat.min}-${bounds.fat.max}%)`)
     }
@@ -147,7 +149,7 @@ function revalidateOcrRows(
       if (!sStr || s === null || !Number.isFinite(s)) {
         status = 'INVALID'
         reasons.push('Missing SNF %')
-      } else if (Math.round(s * 10) / 10 < bounds.snf.min || Math.round(s * 10) / 10 > bounds.snf.max) {
+      } else if (roundHalfUp(s, 1) < bounds.snf.min || roundHalfUp(s, 1) > bounds.snf.max) {
         status = 'INVALID'
         reasons.push(`SNF ${s}% out of bounds (${bounds.snf.min}-${bounds.snf.max}%)`)
       }
@@ -157,7 +159,7 @@ function revalidateOcrRows(
       if (!dStr || d === null || !Number.isFinite(d)) {
         status = 'INVALID'
         reasons.push('Missing Degree (CLR)')
-      } else if (Math.round(d * 10) / 10 < bounds.degree.min || Math.round(d * 10) / 10 > bounds.degree.max) {
+      } else if (roundHalfUp(d, 1) < bounds.degree.min || roundHalfUp(d, 1) > bounds.degree.max) {
         status = 'INVALID'
         reasons.push(`Degree ${d} CLR out of bounds (${bounds.degree.min}-${bounds.degree.max})`)
       }
@@ -172,14 +174,36 @@ function revalidateOcrRows(
     }
 
     if (Number.isFinite(f) && (s === null || Number.isFinite(s)) && (d === null || Number.isFinite(d))) {
-      const rf = Math.round(f * 10) / 10
-      const rs = s !== null ? Math.round(s * 10) / 10 : null
-      const rd = d !== null ? Math.round(d * 10) / 10 : null
+      const rf = roundHalfUp(f, 1)
+      const rs = s !== null ? roundHalfUp(s, 1) : null
+      const rd = d !== null ? roundHalfUp(d, 1) : null
       const k = `${rf.toFixed(1)}_${rs !== null ? rs.toFixed(1) : 'NA'}_${rd !== null ? rd.toFixed(1) : 'NA'}`
       if ((coordCounts.get(k) || 0) > 1) {
         if (status === 'VALID') status = 'UNCERTAIN'
-        reasons.push('Duplicate axis coordinate')
+        const coordLabel =
+          axesMode === 'FAT_ONLY'
+            ? `Fat ${rf.toFixed(1)}`
+            : axesMode === 'FAT_SNF_DEGREE'
+              ? `Fat ${rf.toFixed(1)}, SNF ${rs!.toFixed(1)}, Deg ${rd!.toFixed(1)}`
+              : `Fat ${rf.toFixed(1)}, SNF ${rs!.toFixed(1)}`
+        reasons.push(`Duplicate axis coordinate (${coordLabel})`)
       }
+    }
+
+    // Preserve genuine OCR image-confidence, orientation, and row-length warnings without retaining stale duplicate warnings
+    const preservedWarnings = (row.ocrWarnings || []).filter(
+      (w) =>
+        w &&
+        !/Duplicate axis coordinate|Missing Fat|Missing SNF|Missing Degree|Rate value missing|Rate must be > 0|out of bounds/i.test(w)
+    )
+    if (preservedWarnings.length > 0) {
+      if (status === 'VALID') status = 'UNCERTAIN'
+      for (const pw of preservedWarnings) {
+        if (!reasons.includes(pw)) reasons.push(pw)
+      }
+    } else if (status === 'VALID' && row.confidence !== null && Number.isFinite(row.confidence) && row.confidence < 0.85) {
+      status = 'UNCERTAIN'
+      reasons.push(`Low OCR confidence (${Math.round(row.confidence * 100)}%) — verify against source chart`)
     }
 
     return { ...row, status, reasons }
@@ -259,6 +283,14 @@ export const RateChartManagement: React.FC = () => {
     jobId?: string
     stage: string
     progressPercent: number
+    provider?: string | null
+    modelId?: string | null
+    attemptNumber?: number
+    maxAttempts?: number
+    retryCount?: number
+    providerHttpStatus?: number | null
+    failureLayer?: string | null
+    nextRetryDelayMs?: number | null
   } | null>(null)
   const [lastOcrPayload, setLastOcrPayload] = useState<{
     fileBase64: string
@@ -275,7 +307,17 @@ export const RateChartManagement: React.FC = () => {
     processedHeight?: number | null
     exifOrientation?: number
     preprocessingDurationMs?: number | null
+    autoCropApplied?: boolean
+    autoCropBox?: CropPercentBox | null
+    skewCorrectionDeg?: number
   } | null>(null)
+  const [ocrReviewView, setOcrReviewView] = useState<'MATRIX' | 'LIST'>('MATRIX')
+  const [ocrListFilter, setOcrListFilter] = useState<'ALL' | 'ISSUES' | 'MISSING' | 'DUPLICATE' | 'INVALID'>('ALL')
+  const [ocrDegreeSlice, setOcrDegreeSlice] = useState<string>('')
+  const [ocrCategoryMismatchConfirmed, setOcrCategoryMismatchConfirmed] = useState(false)
+  const [ocrShowImagePanel, setOcrShowImagePanel] = useState(true)
+  const [ocrImageSourceView, setOcrImageSourceView] = useState<'ORIGINAL' | 'PREPROCESSED'>('ORIGINAL')
+  const [ocrImageZoomed, setOcrImageZoomed] = useState(false)
   const [showCropControls, setShowCropControls] = useState(false)
   const [cropBox, setCropBox] = useState<CropPercentBox>({
     topPct: 0,
@@ -291,6 +333,9 @@ export const RateChartManagement: React.FC = () => {
     sourceWidth?: number | null
     sourceHeight?: number | null
     sourceSizeBytes?: number | null
+    provider?: string | null
+    providerHost?: string | null
+    modelId?: string | null
     preprocessingDurationMs?: number | null
     providerDurationMs?: number | null
     totalDurationMs?: number | null
@@ -299,8 +344,16 @@ export const RateChartManagement: React.FC = () => {
     failureLayer?: string | null
     errorCode?: string | null
     rawErrorCode?: string | null
+    upstreamErrorCode?: string | null
+    upstreamErrorMessage?: string | null
+    retryAfter?: string | null
+    retryAfterSeconds?: number | null
+    attemptNumber?: number
+    maxAttempts?: number
     retryCount: number
     retryable: boolean
+    streamed?: boolean | null
+    responseFormatUsed?: string | null
     legacySyncFallback?: boolean
     apiBaseUrl?: string
   } | null>(null)
@@ -420,27 +473,11 @@ export const RateChartManagement: React.FC = () => {
   const effectiveOcrMc = ocrCenterMcResp || mcResp
   const effectiveAutoMc = autoCenterMcResp || mcResp
 
-  const effectiveManualAxesMode: RateAxesMode = effectiveManualMc
-    ? ((effectiveManualMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveManualMc))
-    : axesMode
-  const effectiveOcrAxesMode: RateAxesMode = effectiveOcrMc
-    ? ((effectiveOcrMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveOcrMc))
-    : axesMode
-  const effectiveAutoAxesMode: RateAxesMode = effectiveAutoMc
-    ? ((effectiveAutoMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(effectiveAutoMc))
-    : autoAxesMode
+  const [ocrTargetAxesMode, setOcrTargetAxesMode] = useState<'AUTO' | RateAxesMode>('AUTO')
 
-  React.useEffect(() => {
-    if (!editingDraftId && effectiveManualMc) {
-      setAxesMode(effectiveManualAxesMode)
-    }
-  }, [effectiveManualMc, effectiveManualAxesMode, editingDraftId])
-
-  React.useEffect(() => {
-    if (!editingDraftId && effectiveAutoMc) {
-      setAutoAxesMode(effectiveAutoAxesMode)
-    }
-  }, [effectiveAutoMc, effectiveAutoAxesMode, editingDraftId])
+  const getCompatibleFallbackAxes = (cfg: any | null | undefined): RateAxesMode => {
+    return cfg?.snfEnabled !== false ? 'FAT_SNF' : 'FAT_ONLY'
+  }
 
   // Warm up backend/Render Free Tier as soon as Vision OCR mode opens so file upload doesn't hit a sleeping container
   React.useEffect(() => {
@@ -489,27 +526,38 @@ export const RateChartManagement: React.FC = () => {
     return (centerId && centerMcMap.get(centerId)) || mcResp || null
   }
 
-  const resolveExpectedAxesForScope = (centerId?: string | null): RateAxesMode | null => {
-    const cfg = resolveConfigForScope(centerId)
-    if (!cfg) return null
-    return ((cfg.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(cfg))
-  }
-
-  const mismatchedActiveCharts = useMemo(() => {
+  const conflictingActiveCharts = useMemo(() => {
     return charts
       .filter((c) => c.status === 'ACTIVE')
       .map((c) => {
         const cfg = resolveConfigForScope(c.centerId)
-        const expected = resolveExpectedAxesForScope(c.centerId)
         const chartAxes = (c.axesMode || 'FAT_SNF') as RateAxesMode
-        if (!cfg || !expected) return null
-        const compat = validateChartAxesAgainstMeasurementConfig(chartAxes, cfg)
+        if (!cfg) return null
+        const compat = validateChartAxesAgainstMeasurementConfig(chartAxes, cfg, {
+          milkCategory: c.milkCategory,
+          rateChartId: c.chartId || c.id,
+          rateChartVersionId: c.versionId || null,
+          centerId: c.centerId || null,
+        })
         if (compat.isCompatible) return null
-        return { chart: c, chartAxes, expectedAxes: expected, reason: compat.reason }
+        return {
+          chart: c,
+          chartAxes,
+          requiredField: compat.requiredField || 'SNF',
+          compatibleAxes: getCompatibleFallbackAxes(cfg),
+          reason: compat.reason,
+        }
       })
       .filter(
-        (item): item is { chart: MilkRateChart; chartAxes: RateAxesMode; expectedAxes: RateAxesMode; reason: string | undefined } =>
-          item !== null
+        (
+          item
+        ): item is {
+          chart: MilkRateChart
+          chartAxes: RateAxesMode
+          requiredField: 'FAT' | 'SNF' | 'DEGREE'
+          compatibleAxes: RateAxesMode
+          reason: string | undefined
+        } => item !== null
       )
   }, [charts, centerMcMap, mcResp])
 
@@ -962,13 +1010,18 @@ export const RateChartManagement: React.FC = () => {
       if (!ocrConfirmed) {
         throw new Error('Explicit human verification is required before saving OCR draft. Confirm category, axes, effective date, and rate cells first.')
       }
+      if (ocrMeta?.detectedMilkCategory && ocrMeta.detectedMilkCategory !== ocrMilkCategory && !ocrCategoryMismatchConfirmed) {
+        throw new Error(
+          `Category mismatch detected: source document appears to be ${ocrMeta.detectedMilkCategory} milk, while target category is ${ocrMilkCategory}. Switch to ${ocrMeta.detectedMilkCategory} or explicitly confirm the mismatch override before saving Draft.`
+        )
+      }
       const validCells: Array<{
         fatPercentage: number
         snfPercentage?: number | null
         degreePercentage?: number | null
         ratePerUnit: number
       }> = []
-      const targetMode = ocrMeta?.axesMode || effectiveOcrAxesMode
+      const targetMode = ocrMeta?.axesMode || (ocrTargetAxesMode !== 'AUTO' ? ocrTargetAxesMode : 'FAT_SNF')
       const ocrBoundsOverride = extractBoundsOverride(effectiveOcrMc)
       const validatedRows = revalidateOcrRows(ocrCells, ocrMilkCategory, targetMode, ocrBoundsOverride)
       const blockingRow = validatedRows.find((r) => r.status === 'INVALID' || r.status === 'MISSING' || r.reasons.some((msg) => msg.includes('Duplicate')))
@@ -988,9 +1041,24 @@ export const RateChartManagement: React.FC = () => {
         throw new Error('No extracted matrix cells to save.')
       }
 
+      const expectedAxesForCheck = ocrMeta?.matrixCompleteness
+        ? {
+            fatValues: ocrMeta.matrixCompleteness.fatValues,
+            snfValues: ocrMeta.matrixCompleteness.snfValues,
+            degreeValues: ocrMeta.matrixCompleteness.degreeValues,
+          }
+        : null
+      const completenessCheck = analyzeRateMatrixCompleteness(validCells, targetMode, 20, expectedAxesForCheck)
+      if (!completenessCheck.isComplete) {
+        throw new Error(
+          `Matrix is incomplete or contains duplicates (${completenessCheck.uniqueCoordinateCount}/${completenessCheck.expectedCellCount} unique, ${completenessCheck.missingCount} missing, ${completenessCheck.duplicateCount} duplicate, ${completenessCheck.unexpectedCoordinateCount} unexpected). Complete or fix all cells before saving Draft.`
+        )
+      }
+
       const fatVals = validCells.map((c) => c.fatPercentage)
       const snfVals = validCells.map((c) => c.snfPercentage).filter((v): v is number => v !== null)
       const degVals = validCells.map((c) => c.degreePercentage).filter((v): v is number => v !== null)
+      const isMismatchNow = Boolean(ocrMeta?.detectedMilkCategory && ocrMeta.detectedMilkCategory !== ocrMilkCategory)
 
       ocrDraftLockRef.current = true
       try {
@@ -1007,17 +1075,27 @@ export const RateChartManagement: React.FC = () => {
             baseDegree: degVals.length > 0 ? Math.min(...degVals) : null,
             minFat: Math.min(...fatVals),
             maxFat: Math.max(...fatVals),
-            fatStep: 0.1,
+            fatStep: completenessCheck.inferredFatStep ?? 0.1,
             minSnf: snfVals.length > 0 ? Math.min(...snfVals) : null,
             maxSnf: snfVals.length > 0 ? Math.max(...snfVals) : null,
-            snfStep: 0.1,
+            snfStep: completenessCheck.inferredSnfStep ?? 0.1,
             minDegree: degVals.length > 0 ? Math.min(...degVals) : null,
             maxDegree: degVals.length > 0 ? Math.max(...degVals) : null,
             effectiveDate: ocrEffectiveDate,
-            changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}`,
+            changeNotes: `Vision OCR draft (${ocrMeta?.provider || 'VISION'} / ${ocrMeta?.modelId || 'model'}) from ${ocrFileName}${isMismatchNow ? ` [Category override confirmed: source=${ocrMeta?.detectedMilkCategory}, draft=${ocrMilkCategory}]` : ''}`,
             centerId: ocrTargetCenterId || null,
             cells: validCells,
-            ocrSourceMetadata: ocrMeta ? { ...ocrMeta, fileName: ocrFileName, humanConfirmed: true } : null,
+            ocrSourceMetadata: ocrMeta
+              ? {
+                  ...ocrMeta,
+                  targetMilkCategory: ocrMilkCategory,
+                  categoryMismatch: isMismatchNow,
+                  categoryMismatchConfirmed: isMismatchNow ? ocrCategoryMismatchConfirmed : false,
+                  matrixCompleteness: completenessCheck,
+                  fileName: ocrFileName,
+                  humanConfirmed: true,
+                }
+              : null,
           },
           user?.fullName || 'Dairy Admin'
         )
@@ -1036,6 +1114,7 @@ export const RateChartManagement: React.FC = () => {
       setOcrCells([])
       setOcrMeta(null)
       setOcrConfirmed(false)
+      setOcrCategoryMismatchConfirmed(false)
       setMode('EXISTING')
     },
     onError: (err: any) => {
@@ -1080,16 +1159,16 @@ export const RateChartManagement: React.FC = () => {
     onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Failed to deactivate rate chart.' }),
   })
 
-  const openQuickFixForMismatch = (chart: MilkRateChart, expectedAxes: RateAxesMode) => {
+  const openQuickFixForMismatch = (chart: MilkRateChart, compatibleAxes: RateAxesMode) => {
     setEditingDraftId(null)
     applyAutoPreset(chart.milkCategory)
     setAutoTargetCenterId(chart.centerId || '')
-    setAutoAxesMode(expectedAxes)
+    setAutoAxesMode(compatibleAxes)
     const scopeTag = chart.centerId
       ? centers.find((c) => c.id === chart.centerId)?.name || 'Center'
       : 'Dairy'
-    setAutoTitle(`${scopeTag} ${chart.milkCategory === 'COW' ? 'Cow' : 'Buffalo'} ${expectedAxes} Rate Chart`)
-    setAutoChangeNotes(`Created to align active ${chart.milkCategory} rate chart with ${expectedAxes} measurement configuration.`)
+    setAutoTitle(`${scopeTag} ${chart.milkCategory === 'COW' ? 'Cow' : 'Buffalo'} ${compatibleAxes} Rate Chart`)
+    setAutoChangeNotes(`Created to align active ${chart.milkCategory} rate chart with enabled capture configuration (${compatibleAxes}).`)
     setMode('AUTO_BUILDER')
   }
 
@@ -1367,6 +1446,9 @@ export const RateChartManagement: React.FC = () => {
       processedHeight?: number | null
       exifOrientation?: number
       preprocessingDurationMs?: number | null
+      autoCropApplied?: boolean
+      autoCropBox?: CropPercentBox | null
+      skewCorrectionDeg?: number
     },
     execOptions?: { forceFreshKey?: boolean }
   ) => {
@@ -1403,21 +1485,12 @@ export const RateChartManagement: React.FC = () => {
     const isTestEnv = (import.meta as any).env?.MODE === 'test'
 
     try {
-      let resolvedTargetAxesMode: RateAxesMode = effectiveOcrAxesMode
-      if (user?.dairyId && ocrTargetCenterId) {
-        const latestCenterMc = await queryClient.fetchQuery({
-          queryKey: ['rateChartMeasurementConfig', user.dairyId, ocrTargetCenterId],
-          queryFn: async () => {
-            const res = await api.measurementConfig.get(user.dairyId, ocrTargetCenterId)
-            return unwrapMeasurementConfig(res)
-          },
-          staleTime: 0,
-        })
-        if (latestCenterMc) {
-          resolvedTargetAxesMode =
-            (latestCenterMc.pricingAxesMode as RateAxesMode) || derivePricingAxesMode(latestCenterMc)
-        }
-      }
+      const explicitTargetAxesMode: RateAxesMode | undefined =
+        ocrTargetAxesMode === 'FAT_ONLY' ||
+        ocrTargetAxesMode === 'FAT_SNF' ||
+        ocrTargetAxesMode === 'FAT_SNF_DEGREE'
+          ? ocrTargetAxesMode
+          : undefined
 
       if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) {
         return
@@ -1430,7 +1503,7 @@ export const RateChartManagement: React.FC = () => {
             mimeType: normalizedPayload.mimeType,
             fileName: normalizedPayload.fileName,
             milkCategory: ocrMilkCategory,
-            targetAxesMode: resolvedTargetAxesMode,
+            targetAxesMode: explicitTargetAxesMode,
             centerId: ocrTargetCenterId || undefined,
             idempotencyKey: activeIdempotencyKey,
             sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? undefined,
@@ -1441,11 +1514,21 @@ export const RateChartManagement: React.FC = () => {
               clientTimeoutMs: 180_000,
               onProgress: (prog) => {
                 if (controller.signal.aborted || ocrRequestSeqRef.current !== requestSeq) return
-                setOcrLifecycleStage('PROCESSING')
+                setOcrLifecycleStage(
+                  prog.stage === 'RETRYING' || prog.stage === 'RETRYING_FALLBACK' ? 'RETRY_WAIT' : 'PROCESSING'
+                )
                 setOcrProgress({
                   jobId: prog.jobId,
                   stage: prog.stage,
                   progressPercent: prog.progressPercent,
+                  provider: prog.provider ?? null,
+                  modelId: prog.modelId ?? null,
+                  attemptNumber: prog.attemptNumber,
+                  maxAttempts: prog.maxAttempts,
+                  retryCount: prog.retryCount,
+                  providerHttpStatus: prog.providerHttpStatus ?? null,
+                  failureLayer: prog.failureLayer ?? null,
+                  nextRetryDelayMs: prog.nextRetryDelayMs ?? null,
                 })
               },
             },
@@ -1466,6 +1549,9 @@ export const RateChartManagement: React.FC = () => {
             sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? null,
             sourceHeight: normalizedPayload.processedHeight ?? normalizedPayload.originalHeight ?? null,
             sourceSizeBytes: normalizedPayload.finalBytes ?? normalizedPayload.originalBytes ?? null,
+            provider: serverDiag?.provider ?? d.provider,
+            providerHost: serverDiag?.providerHost ?? null,
+            modelId: serverDiag?.modelId ?? d.modelId,
             preprocessingDurationMs:
               normalizedPayload.preprocessingDurationMs ?? serverDiag?.preprocessingDurationMs ?? null,
             providerDurationMs: serverDiag?.providerDurationMs ?? null,
@@ -1475,13 +1561,22 @@ export const RateChartManagement: React.FC = () => {
             failureLayer: null,
             errorCode: null,
             rawErrorCode: null,
+            attemptNumber: serverDiag?.attemptNumber,
+            maxAttempts: serverDiag?.maxAttempts,
             retryCount: Math.max(retryCount, Number(serverDiag?.retryCount ?? 0)),
             retryable: false,
+            streamed: serverDiag?.streamed ?? null,
+            responseFormatUsed: serverDiag?.responseFormatUsed ?? null,
           })
 
           setOcrLifecycleStage('COMPLETED')
           setOcrProgress({ jobId: d.jobId, stage: 'COMPLETED', progressPercent: 100 })
           setOcrConfirmed(false)
+          setOcrCategoryMismatchConfirmed(false)
+          setOcrListFilter('ALL')
+          setOcrReviewView(d.axesMode === 'FAT_ONLY' ? 'LIST' : 'MATRIX')
+          const firstDegCell = d.cells.find((c) => c.degreePercentage !== null && c.degreePercentage !== undefined)
+          setOcrDegreeSlice(firstDegCell?.degreePercentage != null ? String(firstDegCell.degreePercentage) : '')
           setOcrMeta({
             provider: d.provider,
             modelId: d.modelId,
@@ -1489,7 +1584,7 @@ export const RateChartManagement: React.FC = () => {
             detectedMilkCategory: d.detectedMilkCategory ?? null,
             detectedAxesMode: d.detectedAxesMode ?? null,
             targetMilkCategory: d.targetMilkCategory ?? ocrMilkCategory,
-            targetAxesMode: d.targetAxesMode ?? resolvedTargetAxesMode,
+            targetAxesMode: d.targetAxesMode ?? explicitTargetAxesMode ?? d.axesMode,
             categoryMismatch: Boolean(d.categoryMismatch),
             axesMismatch: Boolean(d.axesMismatch),
             sourceDocumentTitle: d.sourceDocumentTitle ?? null,
@@ -1509,6 +1604,13 @@ export const RateChartManagement: React.FC = () => {
                 confidence: c.confidence,
                 status: c.status,
                 reasons: c.reasons || [],
+                rawText: c.rawText ?? null,
+                ocrWarnings: (c.reasons || []).filter(
+                  (msg) =>
+                    !/Duplicate axis coordinate|Missing Fat|Missing SNF|Missing Degree|Rate value missing|Rate must be > 0|out of bounds/i.test(
+                      msg
+                    )
+                ),
               })),
               ocrMilkCategory,
               d.axesMode,
@@ -1552,14 +1654,14 @@ export const RateChartManagement: React.FC = () => {
             isInsufficientCredits && err?.details?.metadata?.remedy_hint
               ? ` (${err.details.metadata.remedy_hint})`
               : ''
-          const retryAfterRaw = isInsufficientCredits
-            ? (err?.details?.retryAfter ?? err?.retryAfterSeconds)
-            : undefined
+          const retryAfterRaw =
+            err?.details?.retryAfter ?? errDiag?.retryAfter ?? err?.retryAfterSeconds ?? errDiag?.retryAfterSeconds
           const retryAfterTrimmed =
             retryAfterRaw !== undefined && retryAfterRaw !== null ? String(retryAfterRaw).trim() : ''
-          const retryAfterHint = retryAfterTrimmed
-            ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
-            : ''
+          const retryAfterHint =
+            retryAfterTrimmed && (isInsufficientCredits || classified.failureLayer === 'PROVIDER_UPSTREAM_5XX')
+              ? ` Retry after: ${/^\d+$/.test(retryAfterTrimmed) ? `${retryAfterTrimmed}s` : retryAfterTrimmed}.`
+              : ''
           const baseMessage =
             classified.code === 'VISION_OCR_CANCELLED'
               ? 'Vision OCR extraction was cancelled. Original file and selections remain preserved.'
@@ -1578,6 +1680,9 @@ export const RateChartManagement: React.FC = () => {
             sourceWidth: normalizedPayload.processedWidth ?? normalizedPayload.originalWidth ?? null,
             sourceHeight: normalizedPayload.processedHeight ?? normalizedPayload.originalHeight ?? null,
             sourceSizeBytes: normalizedPayload.finalBytes ?? normalizedPayload.originalBytes ?? null,
+            provider: err?.details?.provider ?? errDiag?.provider ?? null,
+            providerHost: err?.details?.providerHost ?? errDiag?.providerHost ?? null,
+            modelId: err?.details?.modelId ?? errDiag?.modelId ?? null,
             preprocessingDurationMs:
               normalizedPayload.preprocessingDurationMs ?? errDiag?.preprocessingDurationMs ?? null,
             providerDurationMs: err?.details?.providerDurationMs ?? errDiag?.providerDurationMs ?? null,
@@ -1588,8 +1693,19 @@ export const RateChartManagement: React.FC = () => {
             failureLayer: err?.details?.failureLayer ?? errDiag?.failureLayer ?? classified.failureLayer,
             errorCode: classified.code,
             rawErrorCode: classified.rawCode,
-            retryCount: Math.max(retryCount, Number(errDiag?.retryCount ?? (err?.details?.retryUsed ? 1 : 0))),
+            upstreamErrorCode: err?.details?.upstreamErrorCode ?? errDiag?.upstreamErrorCode ?? null,
+            upstreamErrorMessage: err?.details?.upstreamErrorMessage ?? errDiag?.upstreamErrorMessage ?? null,
+            retryAfter: retryAfterTrimmed || null,
+            retryAfterSeconds:
+              typeof (err?.details?.retryAfterSeconds ?? errDiag?.retryAfterSeconds ?? err?.retryAfterSeconds) === 'number'
+                ? Number(err?.details?.retryAfterSeconds ?? errDiag?.retryAfterSeconds ?? err?.retryAfterSeconds)
+                : null,
+            attemptNumber: err?.details?.attemptNumber ?? errDiag?.attemptNumber,
+            maxAttempts: err?.details?.maxAttempts ?? errDiag?.maxAttempts,
+            retryCount: Math.max(retryCount, Number(errDiag?.retryCount ?? err?.details?.retryCount ?? (err?.details?.retryUsed ? 1 : 0))),
             retryable: classified.retryable,
+            streamed: typeof (err?.details?.streamed ?? errDiag?.streamed) === 'boolean' ? Boolean(err?.details?.streamed ?? errDiag?.streamed) : null,
+            responseFormatUsed: err?.details?.responseFormatUsed ?? errDiag?.responseFormatUsed ?? null,
             legacySyncFallback: Boolean(err?.details?.legacySyncFallback),
             apiBaseUrl: err?.details?.apiBaseUrl ? String(err.details.apiBaseUrl) : undefined,
           })
@@ -1704,6 +1820,9 @@ export const RateChartManagement: React.FC = () => {
       mimeType: lastOcrPayload.originalMimeType,
       processedWidth: lastOcrPayload.originalWidth ?? null,
       processedHeight: lastOcrPayload.originalHeight ?? null,
+      autoCropApplied: false,
+      autoCropBox: null,
+      skewCorrectionDeg: 0,
       idempotencyKey: createOcrIdempotencyKey(),
     })
   }
@@ -1741,6 +1860,9 @@ export const RateChartManagement: React.FC = () => {
         processedHeight: prepared.processedHeight,
         exifOrientation: prepared.exifOrientation,
         preprocessingDurationMs: prepared.preprocessingDurationMs,
+        autoCropApplied: prepared.autoCropApplied,
+        autoCropBox: prepared.autoCropBox,
+        skewCorrectionDeg: prepared.skewCorrectionDeg,
       }
       setOcrLoading(false)
       await executeOcrExtraction(payload)
@@ -1782,7 +1904,7 @@ export const RateChartManagement: React.FC = () => {
     setMilkCategory(ocrMilkCategory)
     setTargetCenterId(ocrTargetCenterId)
     setEffectiveDate(ocrEffectiveDate)
-    setAxesMode(effectiveOcrAxesMode)
+    setAxesMode(ocrMeta?.axesMode || (ocrTargetAxesMode !== 'AUTO' ? ocrTargetAxesMode : 'FAT_SNF'))
     setManualCreationType('MATRIX')
     if (ocrMilkCategory === 'BUFFALO') {
       setMinFat('6.0')
@@ -2008,7 +2130,11 @@ export const RateChartManagement: React.FC = () => {
             <TrendingUp className="text-[#FF6A00]" /> Rate Chart Governance &amp; Matrix Engine
           </h1>
           <p className="text-sm text-[#817A75]">
-            Dairy axes mode: <strong className="text-[#211B18]">{mcResp?.pricingAxesMode || axesMode}</strong> • Degree Unit: CLR Lactometer
+            Category charts own pricing axes (Cow &amp; Buffalo configured independently) • Capture Config:{' '}
+            <strong className="text-[#211B18]">
+              Fat{mcResp?.snfEnabled !== false ? ' + SNF' : ''}{mcResp?.degreeEnabled ? ' + CLR Degree' : ''}
+            </strong>{' '}
+            • Degree Unit: CLR Lactometer
           </p>
         </div>
 
@@ -2069,14 +2195,14 @@ export const RateChartManagement: React.FC = () => {
         />
       )}
 
-      {/* Active Axes Configuration Mismatch Remediation Banner */}
-      {mismatchedActiveCharts.length > 0 && (
+      {/* Active Chart vs Capture Config Conflict Remediation Banner */}
+      {conflictingActiveCharts.length > 0 && (
         <ClayAlert
           type="danger"
-          title="Rate Chart Axes Mismatch Detected"
+          title="Rate Chart Requires Disabled Capture Field"
           message={
             <div className="space-y-2.5 text-xs">
-              {mismatchedActiveCharts.map(({ chart, chartAxes, expectedAxes, reason }) => {
+              {conflictingActiveCharts.map(({ chart, chartAxes, requiredField, compatibleAxes, reason }) => {
                 const scopeLabel = chart.centerId
                   ? `Center: ${centers.find((c) => c.id === chart.centerId)?.name || chart.centerId}`
                   : 'Dairy-Wide'
@@ -2089,8 +2215,7 @@ export const RateChartManagement: React.FC = () => {
                       <AlertTriangle size={15} className="text-red-600 shrink-0 mt-0.5" />
                       <span>
                         Active <strong>{chart.milkCategory}</strong> rate chart <strong>"{chart.title}"</strong> ({scopeLabel}) uses{' '}
-                        <strong>'{chartAxes}'</strong> axes, which is incompatible with measurement configuration (
-                        <strong>'{expectedAxes}'</strong>). {reason || ''}
+                        <strong>'{chartAxes}'</strong> axes, but <strong>{requiredField}</strong> capture is disabled in Measurement Settings (<code>RATE_CHART_REQUIRES_DISABLED_MEASUREMENT</code>). {reason || ''}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5 shrink-0">
@@ -2098,9 +2223,9 @@ export const RateChartManagement: React.FC = () => {
                         <ClayButton
                           variant="primary"
                           size="sm"
-                          onClick={() => openQuickFixForMismatch(chart, expectedAxes)}
+                          onClick={() => openQuickFixForMismatch(chart, compatibleAxes)}
                         >
-                          Fix: Create Matching {expectedAxes} Chart
+                          Fix: Create Compatible {compatibleAxes} Chart
                         </ClayButton>
                       )}
                       {canPublishRate && chart.centerId && (
@@ -2359,14 +2484,14 @@ export const RateChartManagement: React.FC = () => {
             {effectiveManualMc && !validateChartAxesAgainstMeasurementConfig(axesMode, effectiveManualMc).isCompatible && (
               <ClayAlert
                 type="warning"
-                title="Axes Mode Incompatible with Capture Config"
+                title="Chart Axes Require Disabled Capture Field"
                 message={
                   validateChartAxesAgainstMeasurementConfig(axesMode, effectiveManualMc).reason ||
-                  `Selected axes mode '${axesMode}' requires measurements disabled in '${effectiveManualAxesMode}' config.`
+                  `Selected axes mode '${axesMode}' requires measurements currently disabled in Measurement Capture Configuration.`
                 }
                 action={
-                  <ClayButton variant="secondary" size="sm" onClick={() => setAxesMode(effectiveManualAxesMode)}>
-                    Use {effectiveManualAxesMode}
+                  <ClayButton variant="secondary" size="sm" onClick={() => setAxesMode(getCompatibleFallbackAxes(effectiveManualMc))}>
+                    Use Compatible ({getCompatibleFallbackAxes(effectiveManualMc)})
                   </ClayButton>
                 }
               />
@@ -2588,12 +2713,14 @@ export const RateChartManagement: React.FC = () => {
                 onChange={(e) => {
                   const nextCat = e.target.value as 'COW' | 'BUFFALO'
                   setOcrMilkCategory(nextCat)
+                  setOcrCategoryMismatchConfirmed(false)
+                  setOcrConfirmed(false)
                   if (ocrCells.length > 0) {
                     setOcrCells((prev) =>
                       revalidateOcrRows(
                         prev,
                         nextCat,
-                        ocrMeta?.axesMode || effectiveOcrAxesMode,
+                        ocrMeta?.axesMode || (ocrTargetAxesMode !== 'AUTO' ? ocrTargetAxesMode : 'FAT_SNF'),
                         extractBoundsOverride(effectiveOcrMc)
                       )
                     )
@@ -2602,6 +2729,17 @@ export const RateChartManagement: React.FC = () => {
                 options={[
                   { value: 'COW', label: 'Cow Milk' },
                   { value: 'BUFFALO', label: 'Buffalo Milk' },
+                ]}
+              />
+              <ClaySelect
+                label="Chart Pricing Axes"
+                value={ocrTargetAxesMode}
+                onChange={(e) => setOcrTargetAxesMode(e.target.value as 'AUTO' | RateAxesMode)}
+                options={[
+                  { value: 'AUTO', label: 'Auto-Detect Printed Axes' },
+                  { value: 'FAT_ONLY', label: 'FAT_ONLY (1-Axis)' },
+                  { value: 'FAT_SNF', label: 'FAT_SNF (2-Axis)' },
+                  { value: 'FAT_SNF_DEGREE', label: 'FAT_SNF_DEGREE (3-Axis CLR)' },
                 ]}
               />
               <ClaySelect
@@ -2618,12 +2756,14 @@ export const RateChartManagement: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-2 text-xs bg-[#FFF5EE] border border-[#FFE9DC] px-3 py-2 rounded-xl">
               <span className="font-semibold text-[#211B18]">
-                Active Measurement Config for Target Scope:
+                Capture Config for Target Scope:
               </span>
-              <ClayBadge variant="cow">{effectiveOcrAxesMode}</ClayBadge>
+              <ClayBadge variant="cow">
+                Fat{effectiveOcrMc?.snfEnabled !== false ? ' + SNF' : ''}{effectiveOcrMc?.degreeEnabled ? ' + CLR Degree' : ''}
+              </ClayBadge>
               <span className="text-[#817A75]">
                 v{effectiveOcrMc?.versionNumber || 1} ({ocrTargetCenterId ? 'Center Resolved' : 'Organization-Wide'})
-                {' • '}Captures: Fat{effectiveOcrMc?.snfEnabled !== false ? ' + SNF' : ''}{effectiveOcrMc?.degreeEnabled ? ' + Degree (CLR)' : ''}
+                {' • '}Chart Target: {ocrTargetAxesMode === 'AUTO' ? 'Auto-detect from image' : ocrTargetAxesMode}
               </span>
               {ocrFileName && (
                 <span className="ml-auto font-mono text-[11px] text-[#211B18]">
@@ -2660,9 +2800,17 @@ export const RateChartManagement: React.FC = () => {
                     {ocrLifecycleStage === 'PREPROCESSING'
                       ? 'Inspecting orientation & preparing rate chart image...'
                       : ocrLifecycleStage === 'RETRY_WAIT'
-                        ? ocrProgress?.stage || 'Waiting to retry transient connection...'
+                        ? ocrProgress?.stage === 'RETRYING'
+                          ? `OCR Status: Retrying Provider${ocrProgress.provider ? ` (${ocrProgress.provider})` : ''}${ocrProgress.attemptNumber && ocrProgress.maxAttempts ? ` • Attempt ${ocrProgress.attemptNumber} / ${ocrProgress.maxAttempts}` : ''}${ocrProgress.providerHttpStatus ? ` • Last HTTP ${ocrProgress.providerHttpStatus}` : ''}${ocrProgress.nextRetryDelayMs != null ? ` • Next Retry: ${Math.max(1, Math.ceil(ocrProgress.nextRetryDelayMs / 1000))}s` : ''}`
+                          : ocrProgress?.stage || 'Waiting to retry transient connection...'
                         : `Extracting table structure (${ocrProgress?.stage || 'PROCESSING'} • ${ocrProgress?.progressPercent ?? 20}%)...`}
                   </p>
+                  {ocrLifecycleStage === 'RETRY_WAIT' && ocrProgress?.failureLayer && (
+                    <p className="text-[11px] font-mono text-[#6B625C]">
+                      Failure Layer: {ocrProgress.failureLayer}
+                      {ocrProgress.modelId ? ` • Model: ${ocrProgress.modelId}` : ''}
+                    </p>
+                  )}
                   <div>
                     <ClayButton
                       type="button"
@@ -2688,6 +2836,16 @@ export const RateChartManagement: React.FC = () => {
                         : ''}
                     </span>
                   )}
+                  {lastOcrPayload.autoCropApplied && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">
+                      Auto-cropped document borders
+                    </span>
+                  )}
+                  {lastOcrPayload.skewCorrectionDeg ? (
+                    <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
+                      Deskewed {lastOcrPayload.skewCorrectionDeg > 0 ? `+${lastOcrPayload.skewCorrectionDeg}` : lastOcrPayload.skewCorrectionDeg}°
+                    </span>
+                  ) : null}
                   <ClayButton
                     type="button"
                     size="sm"
@@ -2793,6 +2951,14 @@ export const RateChartManagement: React.FC = () => {
                         <div>
                           OCR Request: failed{ocrDiagnostics.jobId ? ` • Job: ${ocrDiagnostics.jobId}` : ''}{ocrDiagnostics.requestId ? ` • Req: ${ocrDiagnostics.requestId}` : ''}
                         </div>
+                        {(ocrDiagnostics.provider || ocrDiagnostics.modelId || ocrDiagnostics.providerHost) && (
+                          <div>
+                            Provider: {ocrDiagnostics.provider || '—'}
+                            {ocrDiagnostics.providerHost ? ` (${ocrDiagnostics.providerHost})` : ''}
+                            {ocrDiagnostics.modelId ? ` • Model: ${ocrDiagnostics.modelId}` : ''}
+                            {ocrDiagnostics.providerHttpStatus != null ? ` • HTTP: ${ocrDiagnostics.providerHttpStatus}` : ''}
+                          </div>
+                        )}
                         <div>
                           Preprocessing: {ocrDiagnostics.preprocessingDurationMs != null ? `${(ocrDiagnostics.preprocessingDurationMs / 1000).toFixed(2)}s` : '—'}
                           {' • '}Provider response: {ocrDiagnostics.providerDurationMs != null ? `${(ocrDiagnostics.providerDurationMs / 1000).toFixed(1)}s` : '—'}
@@ -2802,10 +2968,24 @@ export const RateChartManagement: React.FC = () => {
                           Failure layer: {ocrDiagnostics.failureLayer || 'UNKNOWN'}
                           {ocrDiagnostics.timeoutLayer ? ` (${ocrDiagnostics.timeoutLayer})` : ''}
                           {' • '}Error: {ocrDiagnostics.errorCode || ocrError.code}
+                          {' • '}Attempts: {ocrDiagnostics.attemptNumber ?? (ocrDiagnostics.retryCount + 1)}{ocrDiagnostics.maxAttempts ? `/${ocrDiagnostics.maxAttempts}` : ''}
                           {' • '}Retries: {ocrDiagnostics.retryCount}
                           {' • '}Retryable: {ocrDiagnostics.retryable ? 'YES' : 'NO'}
                         </div>
+                        {(ocrDiagnostics.upstreamErrorCode || ocrDiagnostics.upstreamErrorMessage || ocrDiagnostics.retryAfter) && (
+                          <div className="break-words">
+                            {ocrDiagnostics.upstreamErrorCode ? `Upstream code: ${ocrDiagnostics.upstreamErrorCode}` : ''}
+                            {ocrDiagnostics.upstreamErrorCode && ocrDiagnostics.upstreamErrorMessage ? ' • ' : ''}
+                            {ocrDiagnostics.upstreamErrorMessage ? `Detail: ${ocrDiagnostics.upstreamErrorMessage}` : ''}
+                            {ocrDiagnostics.retryAfter ? ` • Retry-After: ${ocrDiagnostics.retryAfter}` : ''}
+                          </div>
+                        )}
                       </div>
+                    )}
+                    {ocrDiagnostics?.failureLayer === 'PROVIDER_UPSTREAM_5XX' && ocrDiagnostics.retryCount > 0 && (
+                      <p className="text-[11px] text-rose-800">
+                        Provider temporarily unavailable (HTTP {ocrDiagnostics.providerHttpStatus ?? 503}). Attempts completed: {ocrDiagnostics.attemptNumber ?? ocrDiagnostics.retryCount + 1}. You can click <strong>Retry OCR Extraction</strong> without uploading the image again.
+                      </p>
                     )}
                     {(ocrError.code === 'VISION_OCR_PROVIDER_AUTH_ERROR' ||
                       ocrError.rawCode === 'VISION_OCR_CREDENTIALS_MISSING' ||
@@ -2868,26 +3048,193 @@ export const RateChartManagement: React.FC = () => {
 
             {ocrMeta && (() => {
               const ocrBounds = getMatrixAxisBounds(ocrMilkCategory, extractBoundsOverride(effectiveOcrMc))
+              const ocrBoundsOverride = extractBoundsOverride(effectiveOcrMc)
               const liveValid = ocrCells.filter((c) => c.status === 'VALID').length
               const liveUncertain = ocrCells.filter((c) => c.status === 'UNCERTAIN').length
-              const liveBad = ocrCells.filter((c) => c.status === 'MISSING' || c.status === 'INVALID').length
+              const liveMissing = ocrCells.filter((c) => c.status === 'MISSING').length
+              const liveInvalid = ocrCells.filter((c) => c.status === 'INVALID').length
+              const liveDuplicateRows = ocrCells.filter((c) =>
+                c.reasons.some((msg) => /Duplicate axis coordinate/i.test(msg))
+              ).length
+              const expectedAxesFromMeta = ocrMeta.matrixCompleteness
+                ? {
+                    fatValues: ocrMeta.matrixCompleteness.fatValues,
+                    snfValues: ocrMeta.matrixCompleteness.snfValues,
+                    degreeValues: ocrMeta.matrixCompleteness.degreeValues,
+                  }
+                : null
+              const parsedCellsForCompleteness = ocrCells
+                .filter((c) => c.fatPercentage.trim() !== '')
+                .map((c) => ({
+                  fatPercentage: Number(c.fatPercentage),
+                  snfPercentage:
+                    ocrMeta.axesMode === 'FAT_ONLY'
+                      ? null
+                      : c.snfPercentage.trim()
+                        ? Number(c.snfPercentage)
+                        : null,
+                  degreePercentage:
+                    ocrMeta.axesMode === 'FAT_SNF_DEGREE'
+                      ? c.degreePercentage.trim()
+                        ? Number(c.degreePercentage)
+                        : null
+                      : null,
+                }))
+                .filter((c) => Number.isFinite(c.fatPercentage))
               const liveCompleteness = analyzeRateMatrixCompleteness(
-                ocrCells
-                  .filter((c) => c.fatPercentage.trim() !== '')
-                  .map((c) => ({
-                    fatPercentage: Number(c.fatPercentage),
-                    snfPercentage: ocrMeta.axesMode === 'FAT_ONLY' ? null : (c.snfPercentage.trim() ? Number(c.snfPercentage) : null),
-                    degreePercentage: ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? (c.degreePercentage.trim() ? Number(c.degreePercentage) : null) : null,
-                  }))
-                  .filter((c) => Number.isFinite(c.fatPercentage)),
-                ocrMeta.axesMode
+                parsedCellsForCompleteness,
+                ocrMeta.axesMode,
+                20,
+                expectedAxesFromMeta
               )
+
+              const isTwoOrThreeAxis = ocrMeta.axesMode !== 'FAT_ONLY'
+              const matrixFatHeaders = Array.from(
+                new Set([
+                  ...(liveCompleteness.fatValues || []),
+                  ...ocrCells
+                    .map((c) => (c.fatPercentage.trim() ? roundHalfUp(Number(c.fatPercentage), 1) : NaN))
+                    .filter((v) => Number.isFinite(v)),
+                ])
+              ).sort((a, b) => a - b)
+              const matrixSnfHeaders = isTwoOrThreeAxis
+                ? Array.from(
+                    new Set([
+                      ...(liveCompleteness.snfValues || []),
+                      ...ocrCells
+                        .map((c) => (c.snfPercentage.trim() ? roundHalfUp(Number(c.snfPercentage), 1) : NaN))
+                        .filter((v) => Number.isFinite(v)),
+                    ])
+                  ).sort((a, b) => a - b)
+                : []
+              const matrixDegreeHeaders =
+                ocrMeta.axesMode === 'FAT_SNF_DEGREE'
+                  ? Array.from(
+                      new Set([
+                        ...(liveCompleteness.degreeValues || []),
+                        ...ocrCells
+                          .map((c) => (c.degreePercentage.trim() ? roundHalfUp(Number(c.degreePercentage), 1) : NaN))
+                          .filter((v) => Number.isFinite(v)),
+                      ])
+                    ).sort((a, b) => a - b)
+                  : []
+              const activeOcrDegree =
+                ocrMeta.axesMode === 'FAT_SNF_DEGREE'
+                  ? ocrDegreeSlice && Number.isFinite(Number(ocrDegreeSlice)) && matrixDegreeHeaders.includes(roundHalfUp(Number(ocrDegreeSlice), 1))
+                    ? roundHalfUp(Number(ocrDegreeSlice), 1)
+                    : (matrixDegreeHeaders[0] ?? null)
+                  : null
+
+              const matrixCellLookup = new Map<string, Array<{ cell: EditableOcrCell; idx: number }>>()
+              ocrCells.forEach((cell, idx) => {
+                if (!cell.fatPercentage.trim()) return
+                const rf = roundHalfUp(Number(cell.fatPercentage), 1)
+                if (!Number.isFinite(rf)) return
+                if (isTwoOrThreeAxis) {
+                  if (!cell.snfPercentage.trim()) return
+                  const rs = roundHalfUp(Number(cell.snfPercentage), 1)
+                  if (!Number.isFinite(rs)) return
+                  if (ocrMeta.axesMode === 'FAT_SNF_DEGREE') {
+                    if (!cell.degreePercentage.trim()) return
+                    const rd = roundHalfUp(Number(cell.degreePercentage), 1)
+                    if (!Number.isFinite(rd)) return
+                    const k = `${rf.toFixed(1)}_${rs.toFixed(1)}_${rd.toFixed(1)}`
+                    const arr = matrixCellLookup.get(k) || []
+                    arr.push({ cell, idx })
+                    matrixCellLookup.set(k, arr)
+                  } else {
+                    const k = `${rf.toFixed(1)}_${rs.toFixed(1)}_NA`
+                    const arr = matrixCellLookup.get(k) || []
+                    arr.push({ cell, idx })
+                    matrixCellLookup.set(k, arr)
+                  }
+                } else {
+                  const k = `${rf.toFixed(1)}_NA_NA`
+                  const arr = matrixCellLookup.get(k) || []
+                  arr.push({ cell, idx })
+                  matrixCellLookup.set(k, arr)
+                }
+              })
+
+              const canRenderMatrixGrid = isTwoOrThreeAxis && matrixFatHeaders.length > 0 && matrixSnfHeaders.length > 0
+              const missingSnfHeadersInCells = isTwoOrThreeAxis && matrixSnfHeaders.length === 0
+              const effectiveView: 'MATRIX' | 'LIST' =
+                ocrReviewView === 'MATRIX' && canRenderMatrixGrid ? 'MATRIX' : 'LIST'
+
+              const filteredListEntries = ocrCells
+                .map((cell, idx) => ({ cell, idx }))
+                .filter(({ cell }) => {
+                  if (ocrListFilter === 'ISSUES') return cell.status !== 'VALID'
+                  if (ocrListFilter === 'MISSING') return cell.status === 'MISSING'
+                  if (ocrListFilter === 'INVALID') return cell.status === 'INVALID'
+                  if (ocrListFilter === 'DUPLICATE') {
+                    return cell.reasons.some((msg) => /Duplicate axis coordinate/i.test(msg))
+                  }
+                  return true
+                })
+
+              const updateOrInsertMatrixCell = (
+                fatVal: number,
+                snfVal: number | null,
+                degVal: number | null,
+                newRate: string
+              ) => {
+                setOcrConfirmed(false)
+                setOcrCells((prev) => {
+                  const fKey = roundHalfUp(fatVal, 1).toFixed(1)
+                  const sKey = snfVal !== null ? roundHalfUp(snfVal, 1).toFixed(1) : 'NA'
+                  const dKey = degVal !== null ? roundHalfUp(degVal, 1).toFixed(1) : 'NA'
+                  const matchIdx = prev.findIndex((row) => {
+                    if (!row.fatPercentage.trim()) return false
+                    const rf = roundHalfUp(Number(row.fatPercentage), 1)
+                    if (!Number.isFinite(rf) || rf.toFixed(1) !== fKey) return false
+                    if (snfVal !== null) {
+                      if (!row.snfPercentage.trim()) return false
+                      const rs = roundHalfUp(Number(row.snfPercentage), 1)
+                      if (!Number.isFinite(rs) || rs.toFixed(1) !== sKey) return false
+                    }
+                    if (degVal !== null) {
+                      if (!row.degreePercentage.trim()) return false
+                      const rd = roundHalfUp(Number(row.degreePercentage), 1)
+                      if (!Number.isFinite(rd) || rd.toFixed(1) !== dKey) return false
+                    }
+                    return true
+                  })
+                  const nextRows =
+                    matchIdx >= 0
+                      ? prev.map((row, i) => (i === matchIdx ? { ...row, ratePerUnit: newRate } : row))
+                      : [
+                          ...prev,
+                          {
+                            id: `ocr-manual-${fKey}-${sKey}-${dKey}-${Date.now()}`,
+                            fatPercentage: fKey,
+                            snfPercentage: snfVal !== null ? sKey : '',
+                            degreePercentage: degVal !== null ? dKey : '',
+                            ratePerUnit: newRate,
+                            confidence: 1,
+                            status: 'VALID' as const,
+                            reasons: [],
+                            rawText: 'MANUAL_ENTRY',
+                            ocrWarnings: [],
+                          },
+                        ]
+                  return revalidateOcrRows(nextRows, ocrMilkCategory, ocrMeta.axesMode, ocrBoundsOverride)
+                })
+              }
+
               const catMismatchNow = Boolean(ocrMeta.detectedMilkCategory && ocrMeta.detectedMilkCategory !== ocrMilkCategory)
               const axesMismatchNow = Boolean(ocrMeta.targetAxesMode && ocrMeta.axesMode !== ocrMeta.targetAxesMode)
               const hasHighCowFat = ocrMilkCategory === 'COW' && ocrCells.some((c) => Number(c.fatPercentage) > 8.5)
               const ocrAxesCompat = effectiveOcrMc
                 ? validateChartAxesAgainstMeasurementConfig(ocrMeta.axesMode, effectiveOcrMc)
                 : { isCompatible: true }
+              const hasImagePreview = Boolean(lastOcrPayload?.originalDataUrl && lastOcrPayload.originalMimeType !== 'application/pdf')
+              const showSideBySide = hasImagePreview && ocrShowImagePanel
+              const previewImageSrc =
+                ocrImageSourceView === 'PREPROCESSED' && lastOcrPayload?.fileBase64
+                  ? lastOcrPayload.fileBase64
+                  : lastOcrPayload?.originalDataUrl || ''
+
               return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#FFF5EE] border border-[#FFE9DC] text-xs">
@@ -2897,7 +3244,7 @@ export const RateChartManagement: React.FC = () => {
                       {ocrMeta.sourceDocumentTitle ? ` • Title: "${ocrMeta.sourceDocumentTitle}"` : ''}
                     </span>
                     <p className="text-[11px] text-[#817A75]">
-                      Detected Source Category: <strong>{ocrMeta.detectedMilkCategory || 'Unknown (confirm manually)'}</strong> • Detected Axes: <strong>{ocrMeta.detectedAxesMode || ocrMeta.axesMode}</strong>
+                      Detected Source Category: <strong>{ocrMeta.detectedMilkCategory || 'Unknown (confirm manually)'}</strong> • Selected Target Category: <strong>{ocrMilkCategory}</strong> • Detected Axes: <strong>{ocrMeta.detectedAxesMode || ocrMeta.axesMode}</strong>
                       {ocrMeta.printedEffectiveDate ? ` • Printed Effective Date: ${ocrMeta.printedEffectiveDate}` : ''}
                     </p>
                     {ocrDiagnostics && (
@@ -2908,15 +3255,58 @@ export const RateChartManagement: React.FC = () => {
                     <p className="text-[11px] text-[#817A75]">
                       Valid Fat range: {ocrBounds.fat.min}–{ocrBounds.fat.max}%
                       {ocrMeta.axesMode !== 'FAT_ONLY' ? ` • SNF: ${ocrBounds.snf.min}–${ocrBounds.snf.max}%` : ''}
-                      {ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? ` • Degree: ${ocrBounds.degree.min}–${ocrBounds.degree.max} CLR` : ''} • Matrix Completeness: <strong>{liveCompleteness.actualCellCount}/{liveCompleteness.expectedCellCount}</strong> cells
-                      {liveCompleteness.missingCount > 0 ? ` (${liveCompleteness.missingCount} missing)` : ''}
-                      {liveCompleteness.duplicateCount > 0 ? ` (${liveCompleteness.duplicateCount} duplicate)` : ''}
+                      {ocrMeta.axesMode === 'FAT_SNF_DEGREE' ? ` • Degree: ${ocrBounds.degree.min}–${ocrBounds.degree.max} CLR` : ''}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     <ClayBadge variant="approved">Valid: {liveValid}</ClayBadge>
                     <ClayBadge variant="warning">Uncertain: {liveUncertain}</ClayBadge>
-                    <ClayBadge variant="rejected">Missing/Invalid: {liveBad}</ClayBadge>
+                    <ClayBadge variant="rejected">Missing: {liveMissing} / Invalid: {liveInvalid}</ClayBadge>
+                    {liveDuplicateRows > 0 && <ClayBadge variant="rejected">Duplicates: {liveDuplicateRows}</ClayBadge>}
+                  </div>
+                </div>
+
+                {/* Matrix Completeness Breakdown */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-center text-[11px]">
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Fat Rows</div>
+                    <div className="font-mono font-extrabold text-[#211B18] text-sm">{liveCompleteness.fatRowCount}</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">SNF Cols</div>
+                    <div className="font-mono font-extrabold text-[#211B18] text-sm">{liveCompleteness.snfColumnCount}</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Expected</div>
+                    <div className="font-mono font-extrabold text-[#211B18] text-sm">{liveCompleteness.expectedCellCount}</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Actual</div>
+                    <div className="font-mono font-extrabold text-[#211B18] text-sm">{liveCompleteness.actualCellCount}</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Unique</div>
+                    <div className={`font-mono font-extrabold text-sm ${liveCompleteness.uniqueCoordinateCount === liveCompleteness.expectedCellCount && liveCompleteness.expectedCellCount > 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {liveCompleteness.uniqueCoordinateCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Duplicates</div>
+                    <div className={`font-mono font-extrabold text-sm ${liveCompleteness.duplicateCount > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {liveCompleteness.duplicateCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Missing</div>
+                    <div className={`font-mono font-extrabold text-sm ${liveCompleteness.missingCount > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {liveCompleteness.missingCount}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-white border border-[#F1E7E0]">
+                    <div className="text-[#817A75] font-semibold">Unexpected</div>
+                    <div className={`font-mono font-extrabold text-sm ${liveCompleteness.unexpectedCoordinateCount > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                      {liveCompleteness.unexpectedCoordinateCount}
+                    </div>
                   </div>
                 </div>
 
@@ -2928,9 +3318,10 @@ export const RateChartManagement: React.FC = () => {
                     onChange={(e) => {
                       const nextCat = e.target.value as 'COW' | 'BUFFALO'
                       setOcrMilkCategory(nextCat)
+                      setOcrCategoryMismatchConfirmed(false)
                       setOcrConfirmed(false)
                       setOcrCells((prev) =>
-                        revalidateOcrRows(prev, nextCat, ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
+                        revalidateOcrRows(prev, nextCat, ocrMeta.axesMode, ocrBoundsOverride)
                       )
                     }}
                     options={[
@@ -2946,7 +3337,7 @@ export const RateChartManagement: React.FC = () => {
                       setOcrConfirmed(false)
                       setOcrMeta((prev) => (prev ? { ...prev, axesMode: nextAxes } : prev))
                       setOcrCells((prev) =>
-                        revalidateOcrRows(prev, ocrMilkCategory, nextAxes, extractBoundsOverride(effectiveOcrMc))
+                        revalidateOcrRows(prev, ocrMilkCategory, nextAxes, ocrBoundsOverride)
                       )
                     }}
                     options={[
@@ -2980,25 +3371,39 @@ export const RateChartManagement: React.FC = () => {
                     type="warning"
                     title="Source Milk Category Mismatch"
                     message={
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span>
-                          Document title/content indicates <strong>{ocrMeta.detectedMilkCategory}</strong> milk, but your selected target category is <strong>{ocrMilkCategory}</strong>.
-                        </span>
-                        <ClayButton
-                          type="button"
-                          size="sm"
-                          variant="primary"
-                          onClick={() => {
-                            const targetCat = ocrMeta.detectedMilkCategory!
-                            setOcrMilkCategory(targetCat)
-                            setOcrConfirmed(false)
-                            setOcrCells((prev) =>
-                              revalidateOcrRows(prev, targetCat, ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
-                            )
-                          }}
-                        >
-                          Use Detected Category ({ocrMeta.detectedMilkCategory})
-                        </ClayButton>
+                      <div className="space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Document title/content indicates <strong>{ocrMeta.detectedMilkCategory}</strong> milk, but your selected target category is <strong>{ocrMilkCategory}</strong>. Buffalo and Cow rates cannot be silently reinterpreted.
+                          </span>
+                          <ClayButton
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            onClick={() => {
+                              const targetCat = ocrMeta.detectedMilkCategory!
+                              setOcrMilkCategory(targetCat)
+                              setOcrCategoryMismatchConfirmed(false)
+                              setOcrConfirmed(false)
+                              setOcrCells((prev) =>
+                                revalidateOcrRows(prev, targetCat, ocrMeta.axesMode, ocrBoundsOverride)
+                              )
+                            }}
+                          >
+                            Use Detected Category ({ocrMeta.detectedMilkCategory})
+                          </ClayButton>
+                        </div>
+                        <label className="flex items-start gap-2 pt-1 cursor-pointer font-semibold text-amber-950">
+                          <input
+                            type="checkbox"
+                            checked={ocrCategoryMismatchConfirmed}
+                            onChange={(e) => setOcrCategoryMismatchConfirmed(e.target.checked)}
+                            className="mt-0.5 rounded accent-amber-600"
+                          />
+                          <span>
+                            Explicit operator decision: Keep target category <strong>{ocrMilkCategory}</strong> despite detected source category <strong>{ocrMeta.detectedMilkCategory}</strong>.
+                          </span>
+                        </label>
                       </div>
                     }
                   />
@@ -3023,7 +3428,7 @@ export const RateChartManagement: React.FC = () => {
                               setOcrConfirmed(false)
                               setOcrMeta((prev) => (prev ? { ...prev, axesMode: targetAxes } : prev))
                               setOcrCells((prev) =>
-                                revalidateOcrRows(prev, ocrMilkCategory, targetAxes, extractBoundsOverride(effectiveOcrMc))
+                                revalidateOcrRows(prev, ocrMilkCategory, targetAxes, ocrBoundsOverride)
                               )
                             }}
                           >
@@ -3043,11 +3448,19 @@ export const RateChartManagement: React.FC = () => {
                   />
                 )}
 
+                {missingSnfHeadersInCells && (
+                  <ClayAlert
+                    type="danger"
+                    title="SNF Column Headers Missing"
+                    message="This chart is configured as FAT_SNF, but extracted cells are missing SNF % coordinates. Re-crop the image with the SNF header row visible or assign SNF values manually in List view below."
+                  />
+                )}
+
                 {liveCompleteness.expectedCellCount > 0 && !liveCompleteness.isComplete && (
                   <ClayAlert
                     type="warning"
                     title="Incomplete or Duplicate Matrix Grid"
-                    message={`Extracted ${liveCompleteness.actualCellCount} unique cell(s) out of ${liveCompleteness.expectedCellCount} expected (${liveCompleteness.missingCount} missing, ${liveCompleteness.duplicateCount} duplicate). Review carefully before confirming.`}
+                    message={`Extracted ${liveCompleteness.uniqueCoordinateCount} unique cell(s) out of ${liveCompleteness.expectedCellCount} expected (${liveCompleteness.missingCount} missing, ${liveCompleteness.duplicateCount} duplicate, ${liveCompleteness.unexpectedCoordinateCount} unexpected). Review and resolve before confirming Draft.${liveCompleteness.missingCoordinatesSample.length > 0 ? ` Missing sample: ${liveCompleteness.missingCoordinatesSample.slice(0, 6).join(', ')}.` : ''}${liveCompleteness.duplicateCoordinatesSample.length > 0 ? ` Duplicate sample: ${liveCompleteness.duplicateCoordinatesSample.slice(0, 6).join(', ')}.` : ''}`}
                   />
                 )}
 
@@ -3064,8 +3477,10 @@ export const RateChartManagement: React.FC = () => {
                           variant="secondary"
                           onClick={() => {
                             setOcrMilkCategory('BUFFALO')
+                            setOcrCategoryMismatchConfirmed(false)
+                            setOcrConfirmed(false)
                             setOcrCells((prev) =>
-                              revalidateOcrRows(prev, 'BUFFALO', ocrMeta.axesMode, extractBoundsOverride(effectiveOcrMc))
+                              revalidateOcrRows(prev, 'BUFFALO', ocrMeta.axesMode, ocrBoundsOverride)
                             )
                           }}
                         >
@@ -3090,145 +3505,363 @@ export const RateChartManagement: React.FC = () => {
                   />
                 )}
 
-                <div className="overflow-x-auto border border-[#F1E7E0] rounded-2xl max-h-96">
-                  <table className="w-full text-xs border-collapse">
-                    <thead className="bg-[#FFF5EE] text-[#817A75] font-bold sticky top-0">
-                      <tr>
-                        <th className="p-2 border border-[#F1E7E0]">#</th>
-                        <th className="p-2 border border-[#F1E7E0]">Status</th>
-                        <th className="p-2 border border-[#F1E7E0]">Fat %</th>
-                        {ocrMeta.axesMode !== 'FAT_ONLY' && <th className="p-2 border border-[#F1E7E0]">SNF %</th>}
-                        {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && <th className="p-2 border border-[#F1E7E0]">Degree (CLR)</th>}
-                        <th className="p-2 border border-[#F1E7E0]">Rate ₹/L</th>
-                        <th className="p-2 border border-[#F1E7E0]">Notes / Issues</th>
-                        <th className="p-2 border border-[#F1E7E0]">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ocrCells.map((cell, idx) => {
-                        const highlight =
-                          cell.status === 'VALID'
-                            ? ''
-                            : cell.status === 'UNCERTAIN'
-                              ? 'bg-amber-50'
-                              : 'bg-red-50'
-                        return (
-                          <tr key={cell.id} className={highlight}>
-                            <td className="p-1.5 border border-[#F1E7E0] text-center">{idx + 1}</td>
-                            <td className="p-1.5 border border-[#F1E7E0] text-center">
-                              <ClayBadge variant={cell.status === 'VALID' ? 'approved' : cell.status === 'UNCERTAIN' ? 'warning' : 'rejected'}>
-                                {cell.status}
-                              </ClayBadge>
-                            </td>
-                            <td className="p-1.5 border border-[#F1E7E0]">
-                              <input
-                                type="number"
-                                step="0.1"
-                                value={cell.fatPercentage}
-                                onChange={(e) =>
-                                  setOcrCells((prev) =>
-                                    revalidateOcrRows(
-                                      prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value } : row)),
-                                      ocrMilkCategory,
-                                      ocrMeta.axesMode,
-                                      extractBoundsOverride(effectiveOcrMc)
-                                    )
-                                  )
-                                }
-                                className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
-                              />
-                            </td>
-                            {ocrMeta.axesMode !== 'FAT_ONLY' && (
-                              <td className="p-1.5 border border-[#F1E7E0]">
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  value={cell.snfPercentage}
-                                  onChange={(e) =>
-                                    setOcrCells((prev) =>
-                                      revalidateOcrRows(
-                                        prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value } : row)),
-                                        ocrMilkCategory,
-                                        ocrMeta.axesMode,
-                                        extractBoundsOverride(effectiveOcrMc)
-                                      )
-                                    )
-                                  }
-                                  className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
-                                />
-                              </td>
-                            )}
-                            {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && (
-                              <td className="p-1.5 border border-[#F1E7E0]">
-                                <input
-                                  type="number"
-                                  step="0.5"
-                                  value={cell.degreePercentage}
-                                  onChange={(e) =>
-                                    setOcrCells((prev) =>
-                                      revalidateOcrRows(
-                                        prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value } : row)),
-                                        ocrMilkCategory,
-                                        ocrMeta.axesMode,
-                                        extractBoundsOverride(effectiveOcrMc)
-                                      )
-                                    )
-                                  }
-                                  className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
-                                />
-                              </td>
-                            )}
-                            <td className="p-1.5 border border-[#F1E7E0]">
-                              <input
-                                type="number"
-                                step="0.01"
-                                value={cell.ratePerUnit}
-                                onChange={(e) =>
-                                  setOcrCells((prev) =>
-                                    revalidateOcrRows(
-                                      prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value } : row)),
-                                      ocrMilkCategory,
-                                      ocrMeta.axesMode,
-                                      extractBoundsOverride(effectiveOcrMc)
-                                    )
-                                  )
-                                }
-                                className="w-24 px-1.5 py-1 border rounded font-mono text-xs bg-white font-bold"
-                              />
-                            </td>
-                            <td className="p-1.5 border border-[#F1E7E0] text-[11px] text-[#817A75]">
-                              {cell.reasons.length > 0 ? (
-                                <span className="flex items-center gap-1 text-amber-800">
-                                  <AlertTriangle size={12} /> {cell.reasons.join('; ')}
-                                </span>
-                              ) : (
-                                <span>Verified</span>
-                              )}
-                            </td>
-                            <td className="p-1.5 border border-[#F1E7E0] text-center">
+                {/* Review View Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canRenderMatrixGrid && (
+                      <ClayButton
+                        type="button"
+                        size="sm"
+                        variant={effectiveView === 'MATRIX' ? 'primary' : 'secondary'}
+                        leftIcon={<Grid size={14} />}
+                        onClick={() => setOcrReviewView('MATRIX')}
+                      >
+                        2D Matrix Grid ({matrixFatHeaders.length}×{matrixSnfHeaders.length})
+                      </ClayButton>
+                    )}
+                    <ClayButton
+                      type="button"
+                      size="sm"
+                      variant={effectiveView === 'LIST' ? 'primary' : 'secondary'}
+                      onClick={() => setOcrReviewView('LIST')}
+                    >
+                      Flat / Flagged List ({ocrCells.length})
+                    </ClayButton>
+                    {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && matrixDegreeHeaders.length > 0 && (
+                      <select
+                        aria-label="CLR Degree Slice"
+                        value={activeOcrDegree !== null ? String(activeOcrDegree) : ''}
+                        onChange={(e) => setOcrDegreeSlice(e.target.value)}
+                        className="px-2.5 py-1.5 text-xs rounded-xl border border-[#F1E7E0] bg-white font-mono font-semibold"
+                      >
+                        {matrixDegreeHeaders.map((d) => (
+                          <option key={d} value={String(d)}>
+                            {d.toFixed(1)} CLR
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-100 border border-emerald-400 inline-block" />Valid</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-amber-100 border border-amber-400 inline-block" />Uncertain / Dup</span>
+                    <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-red-100 border border-red-400 inline-block" />Missing / Invalid</span>
+                    {hasImagePreview && (
+                      <ClayButton
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setOcrShowImagePanel((prev) => !prev)}
+                      >
+                        {ocrShowImagePanel ? 'Hide Source Image' : 'Compare Source Image'}
+                      </ClayButton>
+                    )}
+                  </div>
+                </div>
+
+                {/* Responsive Side-by-Side Source Image & Editable Matrix/List Review */}
+                <div className={showSideBySide ? 'grid grid-cols-1 xl:grid-cols-12 gap-3 items-start' : 'space-y-3'}>
+                  {showSideBySide && lastOcrPayload && (
+                    <div className="xl:col-span-4 border border-[#F1E7E0] rounded-2xl bg-[#FCF8F5] p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                        <span className="font-bold text-[#211B18]">Source Chart Reference</span>
+                        <div className="flex items-center gap-1">
+                          {lastOcrPayload.fileBase64 !== lastOcrPayload.originalDataUrl && (
+                            <>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setOcrCells((prev) =>
-                                    revalidateOcrRows(
-                                      prev.filter((_, i) => i !== idx),
-                                      ocrMilkCategory,
-                                      ocrMeta.axesMode,
-                                      extractBoundsOverride(effectiveOcrMc)
-                                    )
-                                  )
-                                }
-                                className="text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded hover:bg-rose-50"
-                                title="Remove row"
+                                onClick={() => setOcrImageSourceView('ORIGINAL')}
+                                className={`px-2 py-0.5 rounded font-semibold ${ocrImageSourceView === 'ORIGINAL' ? 'bg-[#FF6A00] text-white' : 'bg-white border border-[#E6DDD6] text-[#6B625C]'}`}
                               >
-                                Remove
+                                Original
                               </button>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
+                              <button
+                                type="button"
+                                onClick={() => setOcrImageSourceView('PREPROCESSED')}
+                                className={`px-2 py-0.5 rounded font-semibold ${ocrImageSourceView === 'PREPROCESSED' ? 'bg-[#FF6A00] text-white' : 'bg-white border border-[#E6DDD6] text-[#6B625C]'}`}
+                              >
+                                Cropped
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setOcrImageZoomed((z) => !z)}
+                            className="px-2 py-0.5 rounded bg-white border border-[#E6DDD6] font-semibold text-[#6B625C]"
+                          >
+                            {ocrImageZoomed ? 'Fit' : 'Zoom'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="overflow-auto max-h-[28rem] rounded-xl bg-white border border-[#E6DDD6]">
+                        <img
+                          src={previewImageSrc}
+                          alt={`Uploaded rate chart ${ocrFileName || 'preview'}`}
+                          className={ocrImageZoomed ? 'max-w-none w-[180%] h-auto' : 'w-full h-auto object-contain'}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className={showSideBySide ? 'xl:col-span-8 space-y-2 min-w-0' : 'space-y-2 min-w-0'}>
+                    {effectiveView === 'MATRIX' && canRenderMatrixGrid ? (
+                      <div
+                        data-testid="ocr-matrix-grid"
+                        className="overflow-auto border border-[#F1E7E0] rounded-2xl max-h-[30rem] bg-white"
+                      >
+                        <table className="w-full text-xs border-collapse">
+                          <thead className="bg-[#FFF5EE] text-[#211B18] font-bold sticky top-0 z-20">
+                            <tr>
+                              <th scope="col" className="p-2 border border-[#F1E7E0] text-left sticky left-0 bg-[#FFF5EE] z-30 whitespace-nowrap">
+                                Fat \ SNF{activeOcrDegree !== null ? ` (${activeOcrDegree.toFixed(1)} CLR)` : ''}
+                              </th>
+                              {matrixSnfHeaders.map((snfVal) => (
+                                <th
+                                  key={`snf-h-${snfVal.toFixed(1)}`}
+                                  scope="col"
+                                  className="p-2 border border-[#F1E7E0] text-center font-mono whitespace-nowrap"
+                                >
+                                  {snfVal.toFixed(1)}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {matrixFatHeaders.map((fatVal) => (
+                              <tr key={`fat-r-${fatVal.toFixed(1)}`} className="hover:bg-[#FFF9F4]">
+                                <th scope="row" className="p-2 border border-[#F1E7E0] text-left font-mono font-bold bg-[#FCF8F5] sticky left-0 z-10 whitespace-nowrap">
+                                  {fatVal.toFixed(1)}
+                                </th>
+                                {matrixSnfHeaders.map((snfVal) => {
+                                  const dKey = activeOcrDegree !== null ? activeOcrDegree.toFixed(1) : 'NA'
+                                  const lookupKey = `${fatVal.toFixed(1)}_${snfVal.toFixed(1)}_${dKey}`
+                                  const matches = matrixCellLookup.get(lookupKey) || []
+                                  const primary = matches[0]?.cell ?? null
+                                  const hasDup = matches.length > 1
+                                  const isMissing = !primary || !primary.ratePerUnit.trim()
+                                  const statusClass =
+                                    isMissing || primary?.status === 'INVALID'
+                                      ? 'bg-red-50 border-red-400 text-red-900'
+                                      : hasDup || primary?.status === 'UNCERTAIN'
+                                        ? 'bg-amber-50 border-amber-400 text-amber-950'
+                                        : 'bg-white border-[#E6DDD6] text-[#211B18]'
+                                  const tooltip = isMissing
+                                    ? `Missing rate at Fat ${fatVal.toFixed(1)}, SNF ${snfVal.toFixed(1)} — enter rate manually`
+                                    : hasDup
+                                      ? `Duplicate (${matches.length} entries) at Fat ${fatVal.toFixed(1)}, SNF ${snfVal.toFixed(1)} — open List view to resolve`
+                                      : primary?.reasons.length
+                                        ? primary.reasons.join('; ')
+                                        : `Fat ${fatVal.toFixed(1)}, SNF ${snfVal.toFixed(1)}: ₹${Number(primary.ratePerUnit).toFixed(2)}`
+                                  return (
+                                    <td
+                                      key={`cell-${lookupKey}`}
+                                      className={`p-0.5 border border-[#F1E7E0] text-center align-middle ${isMissing ? 'bg-red-50/60' : hasDup ? 'bg-amber-50/70' : ''}`}
+                                      title={tooltip}
+                                    >
+                                      <div className="relative flex items-center justify-center">
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          aria-label={`Fat ${fatVal.toFixed(1)} SNF ${snfVal.toFixed(1)} rate`}
+                                          data-testid={`ocr-matrix-cell-${fatVal.toFixed(1)}-${snfVal.toFixed(1)}`}
+                                          data-fat={fatVal.toFixed(1)}
+                                          data-snf={snfVal.toFixed(1)}
+                                          placeholder={isMissing ? '?' : '0.00'}
+                                          value={primary ? primary.ratePerUnit : ''}
+                                          onChange={(e) =>
+                                            updateOrInsertMatrixCell(
+                                              fatVal,
+                                              snfVal,
+                                              activeOcrDegree,
+                                              e.target.value
+                                            )
+                                          }
+                                          className={`w-[4.5rem] px-1 py-1 border rounded font-mono text-[11px] text-right font-semibold ${statusClass}`}
+                                        />
+                                        {hasDup && (
+                                          <span className="ml-0.5 text-[9px] font-bold px-1 rounded bg-amber-200 text-amber-950">
+                                            ×{matches.length}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                  )
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          {(
+                            [
+                              ['ALL', `All (${ocrCells.length})`],
+                              ['ISSUES', `Needs Review (${ocrCells.filter((c) => c.status !== 'VALID').length})`],
+                              ['MISSING', `Missing (${liveMissing})`],
+                              ['DUPLICATE', `Duplicate (${liveDuplicateRows})`],
+                              ['INVALID', `Invalid (${liveInvalid})`],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setOcrListFilter(key)}
+                              className={`px-2.5 py-1 rounded-lg font-semibold border ${ocrListFilter === key ? 'bg-[#FF6A00] text-white border-[#FF6A00]' : 'bg-white text-[#6B625C] border-[#E6DDD6]'}`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="overflow-x-auto border border-[#F1E7E0] rounded-2xl max-h-[28rem]">
+                          <table className="w-full text-xs border-collapse">
+                            <thead className="bg-[#FFF5EE] text-[#817A75] font-bold sticky top-0">
+                              <tr>
+                                <th className="p-2 border border-[#F1E7E0]">#</th>
+                                <th className="p-2 border border-[#F1E7E0]">Status</th>
+                                <th className="p-2 border border-[#F1E7E0]">Fat %</th>
+                                {ocrMeta.axesMode !== 'FAT_ONLY' && <th className="p-2 border border-[#F1E7E0]">SNF %</th>}
+                                {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && <th className="p-2 border border-[#F1E7E0]">Degree (CLR)</th>}
+                                <th className="p-2 border border-[#F1E7E0]">Rate ₹/L</th>
+                                <th className="p-2 border border-[#F1E7E0]">Notes / Issues</th>
+                                <th className="p-2 border border-[#F1E7E0]">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filteredListEntries.map(({ cell, idx }) => {
+                                const highlight =
+                                  cell.status === 'VALID'
+                                    ? ''
+                                    : cell.status === 'UNCERTAIN'
+                                      ? 'bg-amber-50'
+                                      : 'bg-red-50'
+                                return (
+                                  <tr key={cell.id} className={highlight}>
+                                    <td className="p-1.5 border border-[#F1E7E0] text-center">{idx + 1}</td>
+                                    <td className="p-1.5 border border-[#F1E7E0] text-center">
+                                      <ClayBadge variant={cell.status === 'VALID' ? 'approved' : cell.status === 'UNCERTAIN' ? 'warning' : 'rejected'}>
+                                        {cell.status}
+                                      </ClayBadge>
+                                    </td>
+                                    <td className="p-1.5 border border-[#F1E7E0]">
+                                      <input
+                                        type="number"
+                                        step="0.1"
+                                        value={cell.fatPercentage}
+                                        onChange={(e) => {
+                                          setOcrConfirmed(false)
+                                          setOcrCells((prev) =>
+                                            revalidateOcrRows(
+                                              prev.map((row, i) => (i === idx ? { ...row, fatPercentage: e.target.value } : row)),
+                                              ocrMilkCategory,
+                                              ocrMeta.axesMode,
+                                              ocrBoundsOverride
+                                            )
+                                          )
+                                        }}
+                                        className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                                      />
+                                    </td>
+                                    {ocrMeta.axesMode !== 'FAT_ONLY' && (
+                                      <td className="p-1.5 border border-[#F1E7E0]">
+                                        <input
+                                          type="number"
+                                          step="0.1"
+                                          value={cell.snfPercentage}
+                                          onChange={(e) => {
+                                            setOcrConfirmed(false)
+                                            setOcrCells((prev) =>
+                                              revalidateOcrRows(
+                                                prev.map((row, i) => (i === idx ? { ...row, snfPercentage: e.target.value } : row)),
+                                                ocrMilkCategory,
+                                                ocrMeta.axesMode,
+                                                ocrBoundsOverride
+                                              )
+                                            )
+                                          }}
+                                          className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                                        />
+                                      </td>
+                                    )}
+                                    {ocrMeta.axesMode === 'FAT_SNF_DEGREE' && (
+                                      <td className="p-1.5 border border-[#F1E7E0]">
+                                        <input
+                                          type="number"
+                                          step="0.5"
+                                          value={cell.degreePercentage}
+                                          onChange={(e) => {
+                                            setOcrConfirmed(false)
+                                            setOcrCells((prev) =>
+                                              revalidateOcrRows(
+                                                prev.map((row, i) => (i === idx ? { ...row, degreePercentage: e.target.value } : row)),
+                                                ocrMilkCategory,
+                                                ocrMeta.axesMode,
+                                                ocrBoundsOverride
+                                              )
+                                            )
+                                          }}
+                                          className="w-20 px-1.5 py-1 border rounded font-mono text-xs bg-white"
+                                        />
+                                      </td>
+                                    )}
+                                    <td className="p-1.5 border border-[#F1E7E0]">
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        value={cell.ratePerUnit}
+                                        onChange={(e) => {
+                                          setOcrConfirmed(false)
+                                          setOcrCells((prev) =>
+                                            revalidateOcrRows(
+                                              prev.map((row, i) => (i === idx ? { ...row, ratePerUnit: e.target.value } : row)),
+                                              ocrMilkCategory,
+                                              ocrMeta.axesMode,
+                                              ocrBoundsOverride
+                                            )
+                                          )
+                                        }}
+                                        className="w-24 px-1.5 py-1 border rounded font-mono text-xs bg-white font-bold"
+                                      />
+                                    </td>
+                                    <td className="p-1.5 border border-[#F1E7E0] text-[11px] text-[#817A75]">
+                                      {cell.reasons.length > 0 ? (
+                                        <span className="flex items-center gap-1 text-amber-800">
+                                          <AlertTriangle size={12} /> {cell.reasons.join('; ')}
+                                        </span>
+                                      ) : (
+                                        <span>Verified</span>
+                                      )}
+                                    </td>
+                                    <td className="p-1.5 border border-[#F1E7E0] text-center">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOcrConfirmed(false)
+                                          setOcrCells((prev) =>
+                                            revalidateOcrRows(
+                                              prev.filter((_, i) => i !== idx),
+                                              ocrMilkCategory,
+                                              ocrMeta.axesMode,
+                                              ocrBoundsOverride
+                                            )
+                                          )
+                                        }}
+                                        className="text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded hover:bg-rose-50"
+                                        title="Remove row"
+                                      >
+                                        Remove
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <label className="flex items-start gap-2 p-3 rounded-xl bg-[#FCF8F5] border border-[#E6DDD6] text-xs text-[#211B18] cursor-pointer">
@@ -3253,6 +3886,7 @@ export const RateChartManagement: React.FC = () => {
                     disabled={
                       !ocrConfirmed ||
                       ocrCells.length === 0 ||
+                      (catMismatchNow && !ocrCategoryMismatchConfirmed) ||
                       saveOcrDraftMutation.isPending ||
                       Boolean(
                         ocrDraftSavedKey &&
@@ -3349,14 +3983,14 @@ export const RateChartManagement: React.FC = () => {
           {effectiveAutoMc && !validateChartAxesAgainstMeasurementConfig(autoAxesMode, effectiveAutoMc).isCompatible && (
             <ClayAlert
               type="warning"
-              title="Axes Mode Incompatible with Capture Config"
+              title="Chart Axes Require Disabled Capture Field"
               message={
                 validateChartAxesAgainstMeasurementConfig(autoAxesMode, effectiveAutoMc).reason ||
-                `Selected axes mode '${autoAxesMode}' requires measurements disabled in '${effectiveAutoAxesMode}' config.`
+                `Selected axes mode '${autoAxesMode}' requires measurements currently disabled in Measurement Capture Configuration.`
               }
               action={
-                <ClayButton variant="secondary" size="sm" onClick={() => setAutoAxesMode(effectiveAutoAxesMode)}>
-                  Use {effectiveAutoAxesMode}
+                <ClayButton variant="secondary" size="sm" onClick={() => setAutoAxesMode(getCompatibleFallbackAxes(effectiveAutoMc))}>
+                  Use Compatible ({getCompatibleFallbackAxes(effectiveAutoMc)})
                 </ClayButton>
               }
             />

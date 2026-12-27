@@ -581,7 +581,7 @@ export const RateMatrixCellSchema = z.object({
     ratePerUnit: z.number().positive('Rate per unit must be greater than 0').refine(val => Math.round(val * 100) === Math.round(val * 1000) / 10, { message: 'Rate per unit must have at most 2 decimal places' }),
 });
 export const RateMatrixSubmissionSchema = z.object({
-    axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional().default('FAT_SNF'),
+    axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional(),
     cells: z.array(RateMatrixCellSchema).min(1, 'Matrix must contain at least 1 rate cell'),
 });
 export const RateCalculationRequestSchema = z.object({
@@ -685,7 +685,7 @@ export function validateRateMatrix(cells, category, axesMode = 'FAT_SNF', bounds
         errors,
     };
 }
-export const DairyMeasurementConfigSchema = z.object({
+const DairyMeasurementConfigBaseObject = z.object({
     centerId: z.string().uuid().optional().nullable(),
     fatEnabled: z.boolean().default(true).refine((v) => v === true, 'Fat measurement must remain enabled.'),
     fatRequired: z.boolean().default(true).refine((v) => v === true, 'Fat measurement must remain required.'),
@@ -708,6 +708,99 @@ export const DairyMeasurementConfigSchema = z.object({
     snfMax: z.number().min(4.0).max(15.0).nullable().optional(),
     degreeMin: z.number().min(10.0).max(50.0).nullable().optional(),
     degreeMax: z.number().min(10.0).max(50.0).nullable().optional(),
+});
+export const DairyMeasurementConfigSchema = DairyMeasurementConfigBaseObject.superRefine((val, ctx) => {
+    if (val.snfRequired && !val.snfEnabled) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'snfRequired cannot be true when snfEnabled is false.',
+            path: ['snfRequired'],
+        });
+    }
+    if (val.degreeRequired && !val.degreeEnabled) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'degreeRequired cannot be true when degreeEnabled is false.',
+            path: ['degreeRequired'],
+        });
+    }
+    if (val.morningShiftStartHour === val.morningShiftEndHour) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'morningShiftStartHour and morningShiftEndHour cannot be equal.',
+            path: ['morningShiftEndHour'],
+        });
+    }
+    if (val.eveningShiftStartHour === val.eveningShiftEndHour) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'eveningShiftStartHour and eveningShiftEndHour cannot be equal.',
+            path: ['eveningShiftEndHour'],
+        });
+    }
+});
+/**
+ * Partial/update schema for PUT /dairies/:id/measurement-config so omitted shift schedules
+ * or measurement bounds preserve the active dairy configuration instead of reverting to defaults.
+ */
+export const DairyMeasurementConfigUpdateSchema = z
+    .object({
+    centerId: z.string().uuid().optional().nullable(),
+    fatEnabled: z.boolean().optional().refine((v) => v === undefined || v === true, 'Fat measurement must remain enabled.'),
+    fatRequired: z.boolean().optional().refine((v) => v === undefined || v === true, 'Fat measurement must remain required.'),
+    fatUsedForRate: z.boolean().optional().refine((v) => v === undefined || v === true, 'Fat measurement must remain used for rate calculation.'),
+    snfEnabled: z.boolean().optional(),
+    snfRequired: z.boolean().optional(),
+    snfUsedForRate: z.boolean().optional(),
+    degreeEnabled: z.boolean().optional(),
+    degreeRequired: z.boolean().optional(),
+    degreeUsedForRate: z.boolean().optional(),
+    degreeFieldMeaning: z.literal('CLR_LACTOMETER_DEGREE').optional(),
+    degreeUnit: z.literal('CLR').optional(),
+    morningShiftStartHour: z.number().int().min(0).max(23).optional(),
+    morningShiftEndHour: z.number().int().min(1).max(24).optional(),
+    eveningShiftStartHour: z.number().int().min(0).max(23).optional(),
+    eveningShiftEndHour: z.number().int().min(1).max(24).optional(),
+    fatMin: z.number().min(1.0).max(15.0).nullable().optional(),
+    fatMax: z.number().min(1.0).max(15.0).nullable().optional(),
+    snfMin: z.number().min(4.0).max(15.0).nullable().optional(),
+    snfMax: z.number().min(4.0).max(15.0).nullable().optional(),
+    degreeMin: z.number().min(10.0).max(50.0).nullable().optional(),
+    degreeMax: z.number().min(10.0).max(50.0).nullable().optional(),
+})
+    .superRefine((val, ctx) => {
+    if (val.snfEnabled === false && val.snfRequired === true) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'snfRequired cannot be true when snfEnabled is false.',
+            path: ['snfRequired'],
+        });
+    }
+    if (val.degreeEnabled === false && val.degreeRequired === true) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'degreeRequired cannot be true when degreeEnabled is false.',
+            path: ['degreeRequired'],
+        });
+    }
+    if (val.morningShiftStartHour !== undefined &&
+        val.morningShiftEndHour !== undefined &&
+        val.morningShiftStartHour === val.morningShiftEndHour) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'morningShiftStartHour and morningShiftEndHour cannot be equal.',
+            path: ['morningShiftEndHour'],
+        });
+    }
+    if (val.eveningShiftStartHour !== undefined &&
+        val.eveningShiftEndHour !== undefined &&
+        val.eveningShiftStartHour === val.eveningShiftEndHour) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'eveningShiftStartHour and eveningShiftEndHour cannot be equal.',
+            path: ['eveningShiftEndHour'],
+        });
+    }
 });
 // ==============================================================================
 // PHASE 16: EMPLOYEE MANAGEMENT, ATTENDANCE & PAYROLL SCHEMAS

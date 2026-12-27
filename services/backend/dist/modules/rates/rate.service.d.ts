@@ -1,4 +1,4 @@
-import { MilkCategory, RateSyncResponseDTO, CenterScope, type PricingAxesMode, type DairyMeasurementConfigDTO } from '@dfarm/shared-types';
+import { MilkCategory, RateSyncResponseDTO, CenterScope, type PricingAxesMode, type DairyMeasurementConfigDTO, type RateChartConflictDetails } from '@dfarm/shared-types';
 import { type PricingCalculationSnapshot } from '../../domain/services/FinancialPolicyResolutionService.js';
 import type { RateChartDTO, RateChartVersionDTO, RateCalculationResultDTO } from '@dfarm/shared-types';
 export declare class RateService {
@@ -141,6 +141,9 @@ export declare class RateService {
         fat: number;
         snf: number | null;
         degree?: number | null;
+        clrValue?: number | null;
+        snfSource?: string | null;
+        /** @deprecated Client-supplied axesMode is advisory only; authoritative chart version axes govern pricing. */
         axesMode?: PricingAxesMode;
         measurementConfig?: DairyMeasurementConfigDTO | Pick<DairyMeasurementConfigDTO, 'fatEnabled' | 'snfEnabled' | 'degreeEnabled'> | null;
         weightLiters: number;
@@ -160,6 +163,7 @@ export declare class RateService {
         snapshot?: PricingCalculationSnapshot;
         errorCode?: string;
         errorMessage?: string;
+        details?: RateChartConflictDetails;
     }>;
 }
 //# sourceMappingURL=rate.service.d.ts.map

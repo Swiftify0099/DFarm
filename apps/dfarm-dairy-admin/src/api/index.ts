@@ -1312,6 +1312,14 @@ export const api = {
             stage: string
             progressPercent: number
             message?: string
+            provider?: string | null
+            modelId?: string | null
+            attemptNumber?: number
+            maxAttempts?: number
+            retryCount?: number
+            providerHttpStatus?: number | null
+            failureLayer?: string | null
+            nextRetryDelayMs?: number | null
           }) => void
         }
       },
@@ -1324,6 +1332,14 @@ export const api = {
           stage: string
           progressPercent: number
           message?: string
+          provider?: string | null
+          modelId?: string | null
+          attemptNumber?: number
+          maxAttempts?: number
+          retryCount?: number
+          providerHttpStatus?: number | null
+          failureLayer?: string | null
+          nextRetryDelayMs?: number | null
         }) => void
       }
     ) => {
@@ -1344,6 +1360,9 @@ export const api = {
           axesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'
           actualCellCount: number
           expectedCellCount: number
+          uniqueCoordinateCount: number
+          fatRowCount: number
+          snfColumnCount: number
           fatValues: number[]
           snfValues: number[]
           degreeValues: number[]
@@ -1352,7 +1371,10 @@ export const api = {
           inferredDegreeStep: number | null
           duplicateCount: number
           missingCount: number
+          unexpectedCoordinateCount: number
+          duplicateCoordinatesSample: string[]
           missingCoordinatesSample: string[]
+          unexpectedCoordinatesSample: string[]
           isComplete: boolean
         }
         warnings: string[]
@@ -1385,6 +1407,9 @@ export const api = {
           sourceSizeBytes?: number
           selectedTargetCategory?: 'COW' | 'BUFFALO'
           detectedSourceCategory?: 'COW' | 'BUFFALO' | null
+          provider?: string | null
+          providerHost?: string | null
+          modelId?: string | null
           preprocessingDurationMs?: number | null
           providerDurationMs?: number | null
           totalDurationMs?: number | null
@@ -1392,8 +1417,17 @@ export const api = {
           timeoutLayer?: string | null
           failureLayer?: string | null
           errorCode?: string | null
+          upstreamErrorCode?: string | null
+          upstreamErrorMessage?: string | null
+          retryAfter?: string | null
+          retryAfterSeconds?: number | null
+          nextRetryDelayMs?: number | null
+          attemptNumber?: number
+          maxAttempts?: number
           retryCount?: number
           retryable?: boolean
+          streamed?: boolean | null
+          responseFormatUsed?: string | null
           legacySyncFallback?: boolean
           apiBaseUrl?: string
         }
@@ -1489,14 +1523,18 @@ export const api = {
               : errCode === 'VISION_OCR_CANCELLED'
                 ? 499
                 : 502
+        const retryAfterSeconds =
+          typeof details.retryAfterSeconds === 'number' && Number.isFinite(details.retryAfterSeconds)
+            ? details.retryAfterSeconds
+            : typeof details.retryAfter === 'string' && /^\d+$/.test(details.retryAfter)
+              ? Number.parseInt(details.retryAfter, 10)
+              : undefined
         return new ApiError(
           job.error?.message || 'Vision OCR extraction job failed.',
           errCode,
           status,
           details,
-          typeof details.retryAfter === 'string' && /^\d+$/.test(details.retryAfter)
-            ? Number.parseInt(details.retryAfter, 10)
-            : undefined
+          retryAfterSeconds
         )
       }
 
@@ -1563,6 +1601,14 @@ export const api = {
           status: job.status,
           stage: job.stage || 'QUEUED',
           progressPercent: job.progressPercent ?? 10,
+          provider: job.diagnostics?.provider ?? null,
+          modelId: job.diagnostics?.modelId ?? null,
+          attemptNumber: job.diagnostics?.attemptNumber,
+          maxAttempts: job.diagnostics?.maxAttempts,
+          retryCount: job.diagnostics?.retryCount,
+          providerHttpStatus: job.diagnostics?.providerHttpStatus ?? null,
+          failureLayer: job.diagnostics?.failureLayer ?? null,
+          nextRetryDelayMs: job.diagnostics?.nextRetryDelayMs ?? null,
         })
 
         if (job.status === 'COMPLETED' && job.result) {
@@ -1647,6 +1693,14 @@ export const api = {
                     status: parsed.status,
                     stage: parsed.stage || 'PROCESSING',
                     progressPercent: Number(parsed.progressPercent ?? 25),
+                    provider: parsed.diagnostics?.provider ?? null,
+                    modelId: parsed.diagnostics?.modelId ?? null,
+                    attemptNumber: parsed.diagnostics?.attemptNumber,
+                    maxAttempts: parsed.diagnostics?.maxAttempts,
+                    retryCount: parsed.diagnostics?.retryCount,
+                    providerHttpStatus: parsed.diagnostics?.providerHttpStatus ?? null,
+                    failureLayer: parsed.diagnostics?.failureLayer ?? null,
+                    nextRetryDelayMs: parsed.diagnostics?.nextRetryDelayMs ?? null,
                   })
                 } else if (eventName === 'job_completed' || eventName === 'job_failed' || eventName === 'job_cancelled') {
                   streamTerminal = parsed as OcrJobView
@@ -1717,6 +1771,14 @@ export const api = {
             status: latest.status,
             stage: latest.stage || latest.status,
             progressPercent: latest.progressPercent ?? 40,
+            provider: latest.diagnostics?.provider ?? null,
+            modelId: latest.diagnostics?.modelId ?? null,
+            attemptNumber: latest.diagnostics?.attemptNumber,
+            maxAttempts: latest.diagnostics?.maxAttempts,
+            retryCount: latest.diagnostics?.retryCount,
+            providerHttpStatus: latest.diagnostics?.providerHttpStatus ?? null,
+            failureLayer: latest.diagnostics?.failureLayer ?? null,
+            nextRetryDelayMs: latest.diagnostics?.nextRetryDelayMs ?? null,
           })
 
           if (latest.status === 'COMPLETED' && latest.result) {
@@ -1893,14 +1955,28 @@ export const api = {
         success: boolean
         data: any
         warnings?: string[]
-        mismatchedCharts?: Array<{
+        conflictingCharts?: Array<{
+          code: string
           chartId: string
           versionId?: string | null
+          versionNumber?: number | null
           name: string
           milkCategory: string
           centerId?: string | null
-          chartAxesMode: string
-          expectedAxesMode: string
+          chartAxesMode: string | null
+          details?: Record<string, any>
+        }>
+        mismatchedCharts?: Array<{
+          code?: string
+          chartId: string
+          versionId?: string | null
+          versionNumber?: number | null
+          name: string
+          milkCategory: string
+          centerId?: string | null
+          chartAxesMode: string | null
+          expectedAxesMode?: string
+          details?: Record<string, any>
         }>
       }>(
         `/dairies/${encodeURIComponent(dairyId)}/measurement-config`,

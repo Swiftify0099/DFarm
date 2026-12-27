@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, Text, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -44,6 +44,7 @@ import {
   dairyBusinessService,
   type MilkRatePreviewResult,
 } from '../../services/dairy-business.service';
+import { isRequestCanceledError } from '../../services/api-client';
 import { extractApiErrorMessage } from '../../utils/apiError';
 import { moduleSharedStyles as s } from './moduleStyles';
 
@@ -116,8 +117,10 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
   const [calcDegree, setCalcDegree] = useState('28.0');
   const [calcQty, setCalcQty] = useState('10');
   const [calcPreview, setCalcPreview] = useState<MilkRatePreviewResult | null>(null);
+  const calcPreviewSeqRef = useRef(0);
+  const calcPreviewAbortRef = useRef<AbortController | null>(null);
 
-  // Formula Builder / Edit Draft state
+  // Formula Builder / Edit Draft state (initializes from category's active chart or explicit selection)
   const [formTitle, setFormTitle] = useState('');
   const [formCategory, setFormCategory] = useState<'COW' | 'BUFFALO'>('COW');
   const [formAxesMode, setFormAxesMode] = useState<AxesMode | null>(null);
@@ -135,7 +138,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
   const [formEffectiveDate, setFormEffectiveDate] = useState(todayIsoDate);
   const [formNotes, setFormNotes] = useState('');
 
-  // Manual Matrix Editor state (never auto-filled from formula)
+  // Manual Matrix Editor state (never auto-filled from formula; initializes from category's active chart or explicit selection)
   const [matTitle, setMatTitle] = useState('');
   const [matCategory, setMatCategory] = useState<'COW' | 'BUFFALO'>('COW');
   const [matAxesMode, setMatAxesMode] = useState<AxesMode | null>(null);
@@ -179,15 +182,20 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
   const [autoNotes, setAutoNotes] = useState('');
   const [autoPreviewPage, setAutoPreviewPage] = useState(0);
 
-  // Vision OCR Import state
+  // Vision OCR Import state (detects source category & axes independently of global config)
   const [ocrTitle, setOcrTitle] = useState('');
   const [ocrCategory, setOcrCategory] = useState<'COW' | 'BUFFALO'>('COW');
+  const [ocrReviewedAxesMode, setOcrReviewedAxesMode] = useState<AxesMode | null>(null);
   const [ocrEffectiveDate, setOcrEffectiveDate] = useState(todayIsoDate);
   const [ocrFileName, setOcrFileName] = useState<string>('');
   const [ocrMeta, setOcrMeta] = useState<{
     provider: string;
     modelId: string;
     axesMode: AxesMode;
+    detectedMilkCategory: 'COW' | 'BUFFALO' | null;
+    detectedAxesMode: AxesMode | null;
+    sourceDocumentTitle: string | null;
+    printedEffectiveDate: string | null;
     warnings: string[];
   } | null>(null);
   const [ocrRows, setOcrRows] = useState<EditableRateMatrixCell[]>([]);
@@ -202,7 +210,6 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     staleTime: 60_000,
     queryFn: () => dairyBusinessService.getDairyMeasurementConfig(session!.dairyId!, scopedCenterId),
   });
-  const effectiveAxesMode: AxesMode = mcQuery.data?.pricingAxesMode || 'FAT_SNF';
   const mcBoundsOverride = useMemo<MeasurementBoundsOverride | null>(() => {
     const cfg = mcQuery.data;
     if (!cfg) return null;
@@ -259,27 +266,63 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     [charts, filterCategory, filterScope]
   );
 
-  const mismatchedCharts = charts.filter((c) => {
-    const elig = evaluateRateChartEligibility(c);
-    if (!elig.isEligible || !c.axesMode) {
-      return false;
+  // Only flag active approved charts that require a measurement disabled in global capture config.
+  // Never compare COW and BUFFALO charts against a shared global pricingAxesMode.
+  const mismatchedCharts = useMemo(() => {
+    const cfg = mcQuery.data;
+    if (!cfg) return [] as Array<{ chart: RateChartReadItem; chartAxes: AxesMode; reason: string }>;
+    const hits: Array<{ chart: RateChartReadItem; chartAxes: AxesMode; reason: string }> = [];
+    for (const c of charts) {
+      const elig = evaluateRateChartEligibility(c);
+      const chartAxes = normalizeChartPricingAxesMode(c.axesMode);
+      if (!elig.isEligible || !chartAxes) continue;
+      const compat = validateChartAxesAgainstMeasurementConfig(chartAxes, cfg);
+      if (!compat.isCompatible) {
+        hits.push({
+          chart: c,
+          chartAxes,
+          reason:
+            compat.reason ||
+            `Active ${c.milkCategory} rate chart uses '${chartAxes}' axes, which requires a measurement disabled in global capture configuration.`,
+        });
+      }
     }
-    if (mcQuery.data) {
-      return !validateChartAxesAgainstMeasurementConfig(c.axesMode as AxesMode, mcQuery.data).isCompatible;
-    }
-    return c.axesMode !== effectiveAxesMode;
-  });
+    return hits;
+  }, [charts, mcQuery.data]);
 
-  const activeCalcSelection = useMemo(
+  const activeCowSelection = useMemo(
     () =>
       selectActiveRateChartForCategory(charts, {
-        milkCategory: calcCategory,
+        milkCategory: 'COW',
         centerId: scopedCenterId || mcQuery.data?.centerId || null,
       }),
-    [calcCategory, charts, mcQuery.data?.centerId, scopedCenterId]
+    [charts, mcQuery.data?.centerId, scopedCenterId]
   );
-  const calcChartAxes: AxesMode =
-    normalizeChartPricingAxesMode(activeCalcSelection.chart?.axesMode) || effectiveAxesMode;
+  const activeBuffaloSelection = useMemo(
+    () =>
+      selectActiveRateChartForCategory(charts, {
+        milkCategory: 'BUFFALO',
+        centerId: scopedCenterId || mcQuery.data?.centerId || null,
+      }),
+    [charts, mcQuery.data?.centerId, scopedCenterId]
+  );
+
+  const getActiveChartAxesForCategory = (cat: 'COW' | 'BUFFALO'): AxesMode | null => {
+    const sel = cat === 'COW' ? activeCowSelection : activeBuffaloSelection;
+    return normalizeChartPricingAxesMode(sel.chart?.axesMode);
+  };
+
+  const activeCalcSelection = calcCategory === 'COW' ? activeCowSelection : activeBuffaloSelection;
+  const activeCalcPreview =
+    calcPreview && calcPreview.milkCategory === calcCategory ? calcPreview : null;
+  const calcChartAxes: AxesMode | null =
+    normalizeChartPricingAxesMode(activeCalcPreview?.axesMode) ||
+    normalizeChartPricingAxesMode(activeCalcSelection.chart?.axesMode) ||
+    null;
+
+  // Formula Builder initializes from its selected category's active chart or explicit user selection.
+  const formAxes: AxesMode =
+    formAxesMode || getActiveChartAxesForCategory(formCategory) || 'FAT_SNF';
 
   // Paginated matrix viewer with degree slices
   const availableDegreeSlices = useMemo(() => {
@@ -306,8 +349,9 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     (cellsPage + 1) * CELLS_PAGE_SIZE
   );
 
-  // Manual Matrix grid generation
-  const manualAxes = matAxesMode || effectiveAxesMode;
+  // Manual Matrix grid generation (uses explicit user selection or selected category's existing chart axes)
+  const manualAxes: AxesMode =
+    matAxesMode || getActiveChartAxesForCategory(matCategory) || 'FAT_SNF';
   const manualFatVals = useMemo(
     () => buildRateAxisSeries(Number(matMinFat), Number(matMaxFat), Number(matFatStep), 30),
     [matMinFat, matMaxFat, matFatStep]
@@ -355,8 +399,9 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     [manualEditableRows, matCategory, manualAxes, mcBoundsOverride]
   );
 
-  // Auto Builder matrix generation (shared authoritative logic)
-  const autoAxes = autoAxesMode || effectiveAxesMode;
+  // Auto Builder matrix generation (shared authoritative logic; uses explicit selection or category's chart axes)
+  const autoAxes: AxesMode =
+    autoAxesMode || getActiveChartAxesForCategory(autoCategory) || 'FAT_SNF';
   const autoGenerated = useMemo(
     () =>
       generateAutoRateMatrix({
@@ -403,8 +448,9 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     ]
   );
 
-  // OCR validation summary
-  const ocrAxesMode = ocrMeta?.axesMode || effectiveAxesMode;
+  // OCR validation summary — follows detected/reviewed source chart axes, NEVER forced global config
+  const ocrAxesMode: AxesMode =
+    ocrReviewedAxesMode || ocrMeta?.axesMode || ocrMeta?.detectedAxesMode || 'FAT_SNF';
   const ocrBounds = useMemo(
     () => getRateMatrixAxisBounds(ocrCategory, mcBoundsOverride),
     [ocrCategory, mcBoundsOverride]
@@ -415,6 +461,25 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
     [ocrRows, ocrCategory, ocrAxesMode, mcBoundsOverride]
   );
 
+  const cancelCalcPreview = () => {
+    if (calcPreviewAbortRef.current) {
+      calcPreviewAbortRef.current.abort();
+      calcPreviewAbortRef.current = null;
+    }
+    calcPreviewSeqRef.current += 1;
+    setCalcPreview(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (calcPreviewAbortRef.current) {
+        calcPreviewAbortRef.current.abort();
+        calcPreviewAbortRef.current = null;
+      }
+      calcPreviewSeqRef.current += 1;
+    };
+  }, []);
+
   // Mutations
   const previewMutation = useMutation({
     mutationFn: () => {
@@ -424,27 +489,48 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       const qty = Number(calcQty);
       if (!Number.isFinite(fat) || fat <= 0) throw new Error(t('opsMilkFatLabel'));
       if (!Number.isFinite(qty) || qty <= 0) throw new Error(t('opsMilkQuantityLitersLabel'));
-      return dairyBusinessService.previewMilkRate({
-        milkCategory: calcCategory,
-        fatPercentage: fat,
-        snfPercentage: calcChartAxes === 'FAT_ONLY' ? null : snf,
-        degreeValue: calcChartAxes === 'FAT_SNF_DEGREE' ? deg : null,
-        weightLiters: qty,
-        centerId: scopedCenterId,
-      });
+      cancelCalcPreview();
+      const requestSeq = calcPreviewSeqRef.current;
+      const requestedCategory = calcCategory;
+      const controller = new AbortController();
+      calcPreviewAbortRef.current = controller;
+      return dairyBusinessService
+        .previewMilkRate(
+          {
+            milkCategory: requestedCategory,
+            fatPercentage: fat,
+            snfPercentage: calcChartAxes === 'FAT_ONLY' ? null : snf,
+            degreeValue: calcChartAxes === 'FAT_SNF_DEGREE' ? deg : null,
+            weightLiters: qty,
+            centerId: scopedCenterId,
+          },
+          { signal: controller.signal }
+        )
+        .then((res) => ({ res, requestSeq, requestedCategory, controller }));
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, requestSeq, requestedCategory, controller }) => {
+      if (calcPreviewAbortRef.current === controller) {
+        calcPreviewAbortRef.current = null;
+      }
+      if (
+        controller.signal.aborted ||
+        calcPreviewSeqRef.current !== requestSeq ||
+        res.milkCategory !== requestedCategory
+      ) {
+        return;
+      }
       setErrorMsg(null);
       setCalcPreview(res);
     },
     onError: (err: any) => {
+      if (isRequestCanceledError(err)) return;
       setErrorMsg(extractApiErrorMessage(err, t('modShellErrorTitle')));
     },
   });
 
   const saveFormulaMutation = useMutation({
     mutationFn: async () => {
-      const activeAxes = formAxesMode || effectiveAxesMode;
+      const activeAxes = formAxes;
       const base = Number(formBaseRate);
       if (formTitle.trim().length < 3) throw new Error(t('opsRateChartNameLabel'));
       if (!Number.isFinite(base) || base <= 0) throw new Error(t('opsRateBaseRateLabel'));
@@ -590,21 +676,32 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
 
   const ocrExtractMutation = useMutation({
     mutationFn: (payload: { fileBase64: string; mimeType: string; fileName: string }) =>
+      // Do NOT pass global effectiveAxesMode as targetAxesMode — let OCR detect source category & axes independently.
       dairyBusinessService.extractRateChartOcr({
         fileBase64: payload.fileBase64,
         mimeType: payload.mimeType,
         fileName: payload.fileName,
-        milkCategory: ocrCategory,
-        axesMode: effectiveAxesMode,
-        targetAxesMode: effectiveAxesMode,
         centerId: resolveCenterIdForCreate(),
       }),
     onSuccess: (res) => {
       setErrorMsg(null);
+      const detectedAxes =
+        normalizeChartPricingAxesMode(res.detectedAxesMode) ||
+        normalizeChartPricingAxesMode(res.axesMode) ||
+        'FAT_SNF';
+      const detectedCat = res.detectedMilkCategory || res.milkCategory || null;
+      if (detectedCat) {
+        setOcrCategory(detectedCat);
+      }
+      setOcrReviewedAxesMode(detectedAxes);
       setOcrMeta({
         provider: res.provider,
         modelId: res.modelId,
-        axesMode: res.axesMode,
+        axesMode: detectedAxes,
+        detectedMilkCategory: res.detectedMilkCategory ?? null,
+        detectedAxesMode: normalizeChartPricingAxesMode(res.detectedAxesMode),
+        sourceDocumentTitle: res.sourceDocumentTitle ?? null,
+        printedEffectiveDate: res.printedEffectiveDate ?? null,
         warnings: res.warnings,
       });
       setOcrRows(
@@ -636,7 +733,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
           `Correct OCR cells before saving draft: ${summary.missingCount} missing, ${summary.invalidCount} invalid, ${summary.duplicateCount} duplicate.`
         );
       }
-      const modeUsed = ocrMeta?.axesMode || effectiveAxesMode;
+      const modeUsed = ocrAxesMode;
       return dairyBusinessService.createRateChartDraft({
         title: ocrTitle.trim(),
         milkCategory: ocrCategory,
@@ -655,6 +752,8 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
           provider: ocrMeta?.provider,
           modelId: ocrMeta?.modelId,
           fileName: ocrFileName,
+          detectedMilkCategory: ocrMeta?.detectedMilkCategory ?? null,
+          detectedAxesMode: ocrMeta?.detectedAxesMode ?? null,
         },
       });
     },
@@ -663,6 +762,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       setSuccessMsg(`${res.message} (Saved as DRAFT — never auto-published.)`);
       setOcrRows([]);
       setOcrMeta(null);
+      setOcrReviewedAxesMode(null);
       setOcrTitle('');
       await refreshCharts();
       setActiveTab('OVERVIEW');
@@ -715,10 +815,56 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
 
   const startEditDraft = (chart: RateChartReadItem) => {
     if (!chart.versionId || chart.versionStatus !== 'DRAFT') return;
+    const persistedAxes: AxesMode = normalizeChartPricingAxesMode(chart.axesMode) || 'FAT_SNF';
+    const cat: 'COW' | 'BUFFALO' = chart.milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW';
     setEditingVersionId(chart.versionId);
+
+    if (String(chart.pricingType || '').toUpperCase() === 'GRID') {
+      setMatTitle(chart.name);
+      setMatCategory(cat);
+      setMatAxesMode(persistedAxes);
+      if (chart.effectiveFrom) setMatEffectiveDate(chart.effectiveFrom.slice(0, 10));
+      if (chart.notes) setMatNotes(chart.notes);
+      setMatInputs({});
+      void dairyBusinessService
+        .getRateChartVersionCells(chart.versionId)
+        .then((cells) => {
+          const nextInputs: Record<string, string> = {};
+          const fats = cells.map((c) => c.fatPercentage).filter((n) => Number.isFinite(n));
+          const snfs = cells
+            .map((c) => c.snfPercentage)
+            .filter((n): n is number => n !== null && Number.isFinite(n));
+          const degs = cells
+            .map((c) => c.degreeValue)
+            .filter((n): n is number => n !== null && Number.isFinite(n));
+          if (fats.length > 0) {
+            setMatMinFat(String(Math.min(...fats)));
+            setMatMaxFat(String(Math.max(...fats)));
+          }
+          if (snfs.length > 0) {
+            setMatMinSnf(String(Math.min(...snfs)));
+            setMatMaxSnf(String(Math.max(...snfs)));
+          }
+          if (degs.length > 0) {
+            setMatMinDeg(String(Math.min(...degs)));
+            setMatMaxDeg(String(Math.max(...degs)));
+            setMatDegSlice(String(degs[0]));
+          }
+          for (const c of cells) {
+            nextInputs[makeRateCellKey(c.fatPercentage, c.snfPercentage, c.degreeValue)] = String(
+              c.ratePerLiter
+            );
+          }
+          setMatInputs(nextInputs);
+        })
+        .catch(() => {});
+      setActiveTab('MANUAL');
+      return;
+    }
+
     setFormTitle(chart.name);
-    setFormCategory(chart.milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW');
-    setFormAxesMode((chart.axesMode as AxesMode) || effectiveAxesMode);
+    setFormCategory(cat);
+    setFormAxesMode(persistedAxes);
     if (chart.baseRate != null) setFormBaseRate(String(chart.baseRate));
     if (chart.baseFat != null) setFormBaseFat(String(chart.baseFat));
     if (chart.baseSnf != null) setFormBaseSnf(String(chart.baseSnf));
@@ -883,9 +1029,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
         successMessage={successMsg}
         errorMessage={
           errorMsg ||
-          (mismatchedCharts.length > 0
-            ? `Active ${mismatchedCharts[0].milkCategory} rate chart uses '${mismatchedCharts[0].axesMode}' axes, which mismatches dairy configuration '${effectiveAxesMode}'.`
-            : null)
+          (mismatchedCharts.length > 0 ? mismatchedCharts[0]!.reason : null)
         }
         onDismiss={() => {
           setSuccessMsg(null);
@@ -896,7 +1040,10 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
       {/* Mobile Tab Navigation */}
       <ClayCard variant="inset" style={s.sectionCard}>
         <View style={s.rowBetween}>
-          <Text style={s.rowMeta}>Config Axes: {effectiveAxesMode}</Text>
+          <Text style={s.rowMeta}>
+            Capture: FAT On · SNF {mcQuery.data ? (mcQuery.data.snfEnabled ? 'On' : 'Off') : '—'} · CLR{' '}
+            {mcQuery.data ? (mcQuery.data.degreeEnabled ? 'On' : 'Off') : '—'}
+          </Text>
           {checkerMeta ? (
             <ClayBadge
               label={
@@ -908,6 +1055,16 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
             />
           ) : null}
         </View>
+        <Text style={s.hintBody}>
+          Active Charts — COW:{' '}
+          {activeCowSelection.chart
+            ? `${normalizeChartPricingAxesMode(activeCowSelection.chart.axesMode) || 'FAT_SNF'} v${activeCowSelection.chart.versionNumber ?? '—'}`
+            : activeCowSelection.availabilityState}{' '}
+          · BUFFALO:{' '}
+          {activeBuffaloSelection.chart
+            ? `${normalizeChartPricingAxesMode(activeBuffaloSelection.chart.axesMode) || 'FAT_SNF'} v${activeBuffaloSelection.chart.versionNumber ?? '—'}`
+            : activeBuffaloSelection.availabilityState}
+        </Text>
         <View style={s.chipRow}>
           {availableTabs.map((tab) => (
             <Pressable
@@ -981,6 +1138,11 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
                 const isSel =
                   selectedChart?.chartId === chart.chartId &&
                   selectedChart?.versionNumber === chart.versionNumber;
+                const chartAxesNorm = normalizeChartPricingAxesMode(chart.axesMode);
+                const chartCompat =
+                  mcQuery.data && chartAxesNorm && evaluateRateChartEligibility(chart).isEligible
+                    ? validateChartAxesAgainstMeasurementConfig(chartAxesNorm, mcQuery.data)
+                    : null;
                 return (
                   <Pressable
                     key={`${chart.chartId}-${chart.versionId ?? chart.versionNumber ?? 0}`}
@@ -997,6 +1159,11 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
                         {chart.milkCategory} · {chart.axesMode || 'FAT_SNF'} · {chart.pricingType}
                         {chart.versionNumber !== null ? ` · v${chart.versionNumber}` : ''}
                       </Text>
+                      {chartCompat && !chartCompat.isCompatible ? (
+                        <Text style={s.hintBody}>
+                          Conflict (RATE_CHART_REQUIRES_DISABLED_MEASUREMENT): {chartCompat.reason}
+                        </Text>
+                      ) : null}
                       <Text style={s.rowMeta}>
                         {chart.centerScope === 'CENTER_SPECIFIC'
                           ? `Center: ${chart.centerName || chart.centerId || 'Specific'}`
@@ -1169,11 +1336,13 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
             <Text style={s.sectionTitle}>{t('opsRatePreviewTitle')}</Text>
             <ClayBadge
               label={
-                activeCalcSelection.chart
-                  ? `${calcCategory} · ${calcChartAxes} · v${activeCalcSelection.chart.versionNumber ?? '—'}`
+                calcChartAxes
+                  ? `${calcCategory} · ${calcChartAxes} · v${
+                      activeCalcPreview?.rateChartVersion ?? activeCalcSelection.chart?.versionNumber ?? '—'
+                    }`
                   : `${calcCategory} · ${activeCalcSelection.availabilityState}`
               }
-              variant={activeCalcSelection.chart ? 'sage' : 'brass'}
+              variant={calcChartAxes ? 'sage' : 'brass'}
             />
           </View>
           <View style={s.chipRow}>
@@ -1182,7 +1351,7 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
                 key={cat}
                 onPress={() => {
                   setCalcCategory(cat);
-                  setCalcPreview(null);
+                  cancelCalcPreview();
                 }}
                 style={[s.pill, calcCategory === cat && s.pillActive]}
               >
@@ -1194,33 +1363,33 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
           </View>
           <View style={s.fieldRow}>
             <View style={s.fieldHalf}>
-              <ClayInput label={t('opsMilkFatLabel')} value={calcFat} onChangeText={setCalcFat} keyboardType="decimal-pad" />
+              <ClayInput label={t('opsMilkFatLabel')} value={calcFat} onChangeText={(v) => { setCalcFat(v); cancelCalcPreview(); }} keyboardType="decimal-pad" />
             </View>
             {calcChartAxes !== 'FAT_ONLY' ? (
               <View style={s.fieldHalf}>
-                <ClayInput label={t('opsMilkSnfLabel')} value={calcSnf} onChangeText={setCalcSnf} keyboardType="decimal-pad" />
+                <ClayInput label={t('opsMilkSnfLabel')} value={calcSnf} onChangeText={(v) => { setCalcSnf(v); cancelCalcPreview(); }} keyboardType="decimal-pad" />
               </View>
             ) : null}
             {calcChartAxes === 'FAT_SNF_DEGREE' ? (
               <View style={s.fieldHalf}>
-                <ClayInput label={`${t('opsMilkDegreeLabel')} (CLR)`} value={calcDegree} onChangeText={setCalcDegree} keyboardType="decimal-pad" />
+                <ClayInput label={`${t('opsMilkDegreeLabel')} (CLR)`} value={calcDegree} onChangeText={(v) => { setCalcDegree(v); cancelCalcPreview(); }} keyboardType="decimal-pad" />
               </View>
             ) : null}
             <View style={s.fieldHalf}>
-              <ClayInput label={t('opsMilkQuantityLitersLabel')} value={calcQty} onChangeText={setCalcQty} keyboardType="decimal-pad" />
+              <ClayInput label={t('opsMilkQuantityLitersLabel')} value={calcQty} onChangeText={(v) => { setCalcQty(v); cancelCalcPreview(); }} keyboardType="decimal-pad" />
             </View>
           </View>
-          {calcPreview ? (
+          {activeCalcPreview ? (
             <View style={s.previewBox}>
               <Text style={s.previewText}>
                 {t('opsMilkPreviewBox', {
-                  rate: formatLocalizedRatePerUnit(calcPreview.ratePerLiter, 'LITER', locale),
-                  total: formatLocalizedCurrency(calcPreview.totalAmount, locale, { decimals: 2 }),
+                  rate: formatLocalizedRatePerUnit(activeCalcPreview.ratePerLiter, 'LITER', locale),
+                  total: formatLocalizedCurrency(activeCalcPreview.totalAmount, locale, { decimals: 2 }),
                 })}
               </Text>
               <Text style={s.rowMeta}>
-                Chart v{calcPreview.rateChartVersion ?? '—'} · Axes: {calcPreview.axesMode}
-                {calcPreview.calculationRule ? ` · ${calcPreview.calculationRule}` : ''}
+                Chart v{activeCalcPreview.rateChartVersion ?? '—'} · Axes: {activeCalcPreview.axesMode || '—'}
+                {activeCalcPreview.calculationRule ? ` · ${activeCalcPreview.calculationRule}` : ''}
               </Text>
             </View>
           ) : null}
@@ -1258,18 +1427,25 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
               </>
             ) : null}
           </View>
-          {renderAxesSelector(formAxesMode || effectiveAxesMode, setFormAxesMode)}
+          {renderAxesSelector(formAxes, setFormAxesMode)}
+          {mcQuery.data && !validateChartAxesAgainstMeasurementConfig(formAxes, mcQuery.data).isCompatible ? (
+            <View style={s.previewBox}>
+              <Text style={s.hintBody}>
+                Warning: {validateChartAxesAgainstMeasurementConfig(formAxes, mcQuery.data).reason}
+              </Text>
+            </View>
+          ) : null}
           <View style={s.fieldRow}>
             <View style={s.fieldHalf}><ClayInput label={t('opsRateBaseRateLabel')} value={formBaseRate} onChangeText={setFormBaseRate} keyboardType="decimal-pad" /></View>
             <View style={s.fieldHalf}><ClayInput label="Base Fat %" value={formBaseFat} onChangeText={setFormBaseFat} keyboardType="decimal-pad" /></View>
             <View style={s.fieldHalf}><ClayInput label="Fat Factor" value={formFatFactor} onChangeText={setFormFatFactor} keyboardType="decimal-pad" /></View>
-            {(formAxesMode || effectiveAxesMode) !== 'FAT_ONLY' ? (
+            {formAxes !== 'FAT_ONLY' ? (
               <>
                 <View style={s.fieldHalf}><ClayInput label="Base SNF %" value={formBaseSnf} onChangeText={setFormBaseSnf} keyboardType="decimal-pad" /></View>
                 <View style={s.fieldHalf}><ClayInput label="SNF Factor" value={formSnfFactor} onChangeText={setFormSnfFactor} keyboardType="decimal-pad" /></View>
               </>
             ) : null}
-            {(formAxesMode || effectiveAxesMode) === 'FAT_SNF_DEGREE' ? (
+            {formAxes === 'FAT_SNF_DEGREE' ? (
               <>
                 <View style={s.fieldHalf}><ClayInput label="Base CLR" value={formBaseDegree} onChangeText={setFormBaseDegree} keyboardType="decimal-pad" /></View>
                 <View style={s.fieldHalf}><ClayInput label="CLR Factor" value={formDegreeFactor} onChangeText={setFormDegreeFactor} keyboardType="decimal-pad" /></View>
@@ -1303,6 +1479,13 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
             ))}
           </View>
           {renderAxesSelector(manualAxes, setMatAxesMode)}
+          {mcQuery.data && !validateChartAxesAgainstMeasurementConfig(manualAxes, mcQuery.data).isCompatible ? (
+            <View style={s.previewBox}>
+              <Text style={s.hintBody}>
+                Warning: {validateChartAxesAgainstMeasurementConfig(manualAxes, mcQuery.data).reason}
+              </Text>
+            </View>
+          ) : null}
           <View style={s.fieldRow}>
             <View style={s.fieldHalf}><ClayInput label="Min Fat" value={matMinFat} onChangeText={setMatMinFat} keyboardType="decimal-pad" /></View>
             <View style={s.fieldHalf}><ClayInput label="Max Fat" value={matMaxFat} onChangeText={setMatMaxFat} keyboardType="decimal-pad" /></View>
@@ -1391,6 +1574,13 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
             ))}
           </View>
           {renderAxesSelector(autoAxes, setAutoAxesMode)}
+          {mcQuery.data && !validateChartAxesAgainstMeasurementConfig(autoAxes, mcQuery.data).isCompatible ? (
+            <View style={s.previewBox}>
+              <Text style={s.hintBody}>
+                Warning: {validateChartAxesAgainstMeasurementConfig(autoAxes, mcQuery.data).reason}
+              </Text>
+            </View>
+          ) : null}
           <View style={s.fieldRow}>
             <View style={s.fieldHalf}><ClayInput label="Base Rate" value={autoBaseRate} onChangeText={setAutoBaseRate} keyboardType="decimal-pad" /></View>
             <View style={s.fieldHalf}><ClayInput label="Base Fat %" value={autoBaseFat} onChangeText={setAutoBaseFat} keyboardType="decimal-pad" /></View>
@@ -1471,17 +1661,18 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
         <ClayCard variant="raised" style={s.sectionCard}>
           <Text style={s.sectionTitle}>Vision OCR Rate Chart Import</Text>
           <Text style={s.mutedBody}>
-            Extracts draft rate cells via backend OCR provider for human review & correction. OCR drafts never auto-publish.
-            Axes follow your active Measurement &amp; Rate Matching config ({effectiveAxesMode}, Degree = CLR Lactometer Degrees).
+            Extracts draft rate cells via backend OCR provider for human review &amp; correction. OCR drafts never auto-publish.
+            Source chart category and axes (Degree = CLR Lactometer Degrees) are detected independently of global target configuration.
           </Text>
           <View style={s.previewBox}>
             <Text style={s.rowMeta}>
-              Active Bounds ({ocrCategory}): Fat {ocrBounds.fat.min}–{ocrBounds.fat.max}%
+              Draft Bounds ({ocrCategory}): Fat {ocrBounds.fat.min}–{ocrBounds.fat.max}%
               {ocrAxesMode !== 'FAT_ONLY' ? ` · SNF ${ocrBounds.snf.min}–${ocrBounds.snf.max}%` : ''}
               {ocrAxesMode === 'FAT_SNF_DEGREE' ? ` · CLR ${ocrBounds.degree.min}–${ocrBounds.degree.max}` : ''}
             </Text>
             {ocrFileName ? <Text style={s.hintBody}>Selected File: {ocrFileName}</Text> : null}
           </View>
+          <Text style={s.rowMeta}>Reviewed Draft Category</Text>
           <View style={s.chipRow}>
             {(['COW', 'BUFFALO'] as const).map((cat) => (
               <Pressable key={cat} onPress={() => setOcrCategory(cat)} style={[s.pill, ocrCategory === cat && s.pillActive]}>
@@ -1489,6 +1680,8 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
               </Pressable>
             ))}
           </View>
+          <Text style={s.rowMeta}>Reviewed Draft Pricing Axes</Text>
+          {renderAxesSelector(ocrAxesMode, setOcrReviewedAxesMode)}
           <ClayInput label={t('opsRateChartNameLabel')} value={ocrTitle} onChangeText={setOcrTitle} placeholder="OCR Imported Rate Chart" />
           <ClayInput label="Effective Date (YYYY-MM-DD)" value={ocrEffectiveDate} onChangeText={setOcrEffectiveDate} />
           {Platform.OS === 'web' ? (
@@ -1533,14 +1726,47 @@ export const RateChartsModuleView: React.FC<RateChartsModuleViewProps> = ({
           {ocrMeta ? (
             <View style={s.previewBox}>
               <Text style={s.rowMeta}>
-                Provider: {ocrMeta.provider} ({ocrMeta.modelId}) · Axes: {ocrMeta.axesMode}
+                Provider: {ocrMeta.provider} ({ocrMeta.modelId}) · Draft Axes: {ocrAxesMode}
+                {ocrMeta.sourceDocumentTitle ? ` · Title: "${ocrMeta.sourceDocumentTitle}"` : ''}
               </Text>
               <Text style={s.hintBody}>
-                Axes mode reflects your active Collection Measurement config (v{mcQuery.data?.versionNumber ?? 1}, CLR Lactometer Degrees).
+                Detected Source Category: {ocrMeta.detectedMilkCategory || 'Unknown (confirm manually)'} · Detected Source Axes:{' '}
+                {ocrMeta.detectedAxesMode || ocrMeta.axesMode} (Degree = CLR Lactometer Degrees)
               </Text>
+              {mcQuery.data && !validateChartAxesAgainstMeasurementConfig(ocrAxesMode, mcQuery.data).isCompatible ? (
+                <Text style={s.hintBody}>
+                  Capture Config Notice: {validateChartAxesAgainstMeasurementConfig(ocrAxesMode, mcQuery.data).reason}
+                </Text>
+              ) : null}
               <Text style={s.rowMeta}>
                 Valid: {ocrValidation.summary.validCount} · Uncertain: {ocrValidation.summary.uncertainCount} · Missing: {ocrValidation.summary.missingCount} · Invalid: {ocrValidation.summary.invalidCount} · Duplicates: {ocrValidation.summary.duplicateCount}
               </Text>
+              {ocrMeta.detectedMilkCategory && ocrMeta.detectedMilkCategory !== ocrCategory ? (
+                <View style={{ marginTop: 4, gap: 4 }}>
+                  <Text style={s.hintBody}>
+                    Detected document category is {ocrMeta.detectedMilkCategory}, while draft category is {ocrCategory}.
+                  </Text>
+                  <ClayButton
+                    title={`Use Detected Category (${ocrMeta.detectedMilkCategory})`}
+                    size="sm"
+                    variant="outline"
+                    onPress={() => setOcrCategory(ocrMeta.detectedMilkCategory!)}
+                  />
+                </View>
+              ) : null}
+              {ocrMeta.detectedAxesMode && ocrMeta.detectedAxesMode !== ocrAxesMode ? (
+                <View style={{ marginTop: 4, gap: 4 }}>
+                  <Text style={s.hintBody}>
+                    Detected source axes is {ocrMeta.detectedAxesMode}, while reviewed draft axes is {ocrAxesMode}.
+                  </Text>
+                  <ClayButton
+                    title={`Use Detected Axes (${ocrMeta.detectedAxesMode})`}
+                    size="sm"
+                    variant="outline"
+                    onPress={() => setOcrReviewedAxesMode(ocrMeta.detectedAxesMode!)}
+                  />
+                </View>
+              ) : null}
               {ocrCategory === 'COW' && ocrRows.some((r) => Number(r.fatPercentage) > 8.5) ? (
                 <View style={{ marginTop: 4, gap: 4 }}>
                   <Text style={s.hintBody}>

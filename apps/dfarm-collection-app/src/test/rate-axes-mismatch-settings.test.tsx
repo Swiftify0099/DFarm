@@ -99,8 +99,8 @@ describe('SettingsView FAT_ONLY Rate Axes Mismatch & Quick Configure', () => {
 
     render(<SettingsView />)
 
-    expect(screen.getByText(/AXES MISMATCH/i)).toBeTruthy()
-    expect(screen.getByText(/uses 'FAT_SNF' axes, which mismatches dairy rate-matching configuration 'FAT_ONLY'/i)).toBeTruthy()
+    expect(screen.getByText(/^CONFLICT$/i)).toBeTruthy()
+    expect(screen.getByText(/Active COW rate chart uses 'FAT_SNF' axes, which requires a disabled capture field \(RATE_CHART_REQUIRES_DISABLED_MEASUREMENT/i)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /Configure & Publish Rate Chart Here/i }))
 

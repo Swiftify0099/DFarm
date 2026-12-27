@@ -1,4 +1,4 @@
-import type { PricingAxesMode } from './measurement.js';
+import { type PricingAxesMode } from './measurement.js';
 export interface AuthoritativeRateCellInput {
     fat: number;
     snf?: number | null;
@@ -91,6 +91,7 @@ export declare function calculateAuthoritativeMilkPrice(params: {
     fatPercentage: number;
     snfPercentage?: number | null;
     degreeValue?: number | null;
+    /** @deprecated Ignored for authoritative pricing; the rate chart's own `axesMode` always governs pricing axes. */
     axesModeOverride?: PricingAxesMode;
     globalPolicy?: AuthoritativeGlobalPolicyInput | null;
 }): AuthoritativePriceResult;

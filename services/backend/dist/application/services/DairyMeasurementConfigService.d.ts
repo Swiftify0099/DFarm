@@ -44,7 +44,7 @@ export declare class DairyMeasurementConfigService {
         snfMax?: number | null;
         degreeMin?: number | null;
         degreeMax?: number | null;
-    }): DairyMeasurementConfigDTO;
+    }, existingConfig?: DairyMeasurementConfigDTO | null): DairyMeasurementConfigDTO;
     persistConfigInTransaction(tx: any, candidate: DairyMeasurementConfigDTO, options?: {
         updatedBy?: string | null;
         isControlPlane?: boolean;

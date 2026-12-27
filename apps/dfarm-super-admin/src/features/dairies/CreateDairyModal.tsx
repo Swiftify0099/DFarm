@@ -100,7 +100,6 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
   const [dairyTimezone, setDairyTimezone] = useState('Asia/Kolkata')
   const [morningShiftStartHour, setMorningShiftStartHour] = useState(5)
   const [morningShiftEndHour, setMorningShiftEndHour] = useState(14)
-  const [mcPreset, setMcPreset] = useState<'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE'>('FAT_SNF')
   const [mcState, setMcState] = useState({
     fatEnabled: true,
     fatRequired: true,
@@ -112,47 +111,6 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
     degreeRequired: false,
     degreeUsedForRate: false,
   })
-
-  const applyMcPreset = (preset: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE') => {
-    setMcPreset(preset)
-    if (preset === 'FAT_ONLY') {
-      setMcState({
-        fatEnabled: true,
-        fatRequired: true,
-        fatUsedForRate: true,
-        snfEnabled: false,
-        snfRequired: false,
-        snfUsedForRate: false,
-        degreeEnabled: false,
-        degreeRequired: false,
-        degreeUsedForRate: false,
-      })
-    } else if (preset === 'FAT_SNF') {
-      setMcState({
-        fatEnabled: true,
-        fatRequired: true,
-        fatUsedForRate: true,
-        snfEnabled: true,
-        snfRequired: true,
-        snfUsedForRate: true,
-        degreeEnabled: false,
-        degreeRequired: false,
-        degreeUsedForRate: false,
-      })
-    } else {
-      setMcState({
-        fatEnabled: true,
-        fatRequired: true,
-        fatUsedForRate: true,
-        snfEnabled: true,
-        snfRequired: true,
-        snfUsedForRate: true,
-        degreeEnabled: true,
-        degreeRequired: true,
-        degreeUsedForRate: true,
-      })
-    }
-  }
 
   const {
     register,
@@ -472,52 +430,36 @@ export const CreateDairyModal: React.FC<CreateDairyModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="text-xs font-bold text-[#211B18] block">
-                  Measurement, Rate-Matching &amp; Shift Configuration
+                  Measurement Capture &amp; Shift Configuration
                 </span>
                 <span className="text-[11px] text-[#817A75]">
-                  Degree field unit: CLR Lactometer Degree (preserved across analyzer, backend &amp; charts)
+                  Capture toggles control which readings may be captured (Degree unit: CLR). Each milk category&apos;s approved rate chart independently sets its pricing axes.
                 </span>
               </div>
-              <select
-                value={mcPreset}
-                onChange={(e) => applyMcPreset(e.target.value as any)}
-                className="px-2.5 py-1.5 text-xs rounded-xl border border-[#F1E7E0] bg-white font-semibold"
-              >
-                <option value="FAT_ONLY">Preset: Fat Only</option>
-                <option value="FAT_SNF">Preset: Fat + SNF</option>
-                <option value="FAT_SNF_DEGREE">Preset: Fat + SNF + Degree (CLR)</option>
-              </select>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
               <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
-                <strong className="block text-[#211B18]">Fat % (Core)</strong>
-                <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcState.fatEnabled} disabled /> Enabled</label>
-                <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcState.fatRequired} disabled /> Required</label>
-                <label className="flex items-center gap-1.5"><input type="checkbox" checked={mcState.fatUsedForRate} disabled /> Rate Matching</label>
+                <strong className="block text-[#211B18]">Fat % (Locked ON)</strong>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={true} disabled /> Enabled (Compulsory)</label>
+                <label className="flex items-center gap-1.5"><input type="checkbox" checked={true} disabled /> Compulsory Capture</label>
               </div>
               <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
-                <strong className="block text-[#211B18]">SNF %</strong>
+                <strong className="block text-[#211B18]">SNF % (Capture)</strong>
                 <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.snfEnabled} onChange={(e) => setMcState((s) => ({ ...s, snfEnabled: e.target.checked, snfRequired: e.target.checked ? s.snfRequired : false, snfUsedForRate: e.target.checked ? s.snfUsedForRate : false }))} /> Enabled
+                  <input type="checkbox" checked={mcState.snfEnabled} onChange={(e) => setMcState((s) => ({ ...s, snfEnabled: e.target.checked, snfRequired: e.target.checked ? s.snfRequired : false, snfUsedForRate: e.target.checked }))} /> Capture Enabled
                 </label>
                 <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.snfRequired} disabled={!mcState.snfEnabled} onChange={(e) => setMcState((s) => ({ ...s, snfRequired: e.target.checked }))} /> Required
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.snfUsedForRate} disabled={!mcState.snfEnabled} onChange={(e) => setMcState((s) => ({ ...s, snfUsedForRate: e.target.checked }))} /> Rate Matching
+                  <input type="checkbox" checked={mcState.snfRequired} disabled={!mcState.snfEnabled} onChange={(e) => setMcState((s) => ({ ...s, snfRequired: e.target.checked }))} /> Require Input
                 </label>
               </div>
               <div className="p-2 rounded-xl bg-white border border-[#F1E7E0] space-y-1">
                 <strong className="block text-[#211B18]">Degree (CLR)</strong>
                 <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.degreeEnabled} onChange={(e) => setMcState((s) => ({ ...s, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? s.degreeRequired : false, degreeUsedForRate: e.target.checked ? s.degreeUsedForRate : false }))} /> Enabled
+                  <input type="checkbox" checked={mcState.degreeEnabled} onChange={(e) => setMcState((s) => ({ ...s, degreeEnabled: e.target.checked, degreeRequired: e.target.checked ? s.degreeRequired : false, degreeUsedForRate: e.target.checked }))} /> Capture Enabled
                 </label>
                 <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.degreeRequired} disabled={!mcState.degreeEnabled} onChange={(e) => setMcState((s) => ({ ...s, degreeRequired: e.target.checked }))} /> Required
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={mcState.degreeUsedForRate} disabled={!mcState.degreeEnabled} onChange={(e) => setMcState((s) => ({ ...s, degreeUsedForRate: e.target.checked }))} /> Rate Matching
+                  <input type="checkbox" checked={mcState.degreeRequired} disabled={!mcState.degreeEnabled} onChange={(e) => setMcState((s) => ({ ...s, degreeRequired: e.target.checked }))} /> Require Input
                 </label>
               </div>
             </div>

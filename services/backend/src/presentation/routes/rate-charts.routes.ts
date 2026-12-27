@@ -19,9 +19,10 @@ import { buildSqlInClause, resolveStaffCenterScope } from '../middleware/centerS
 import {
   formatDateInTimeZone,
   roundHalfUp,
-  derivePricingAxesMode,
+  resolveRateChartAxesMode,
   validateChartAxesAgainstMeasurementConfig,
-  validateMeasurementInputsAgainstConfig,
+  validateMeasurementCaptureAgainstConfig,
+  validateCategoryPricingMeasurements,
   type PricingAxesMode,
 } from '@dfarm/shared-types';
 import { validateRateMatrix } from '@dfarm/shared-validation';
@@ -655,11 +656,14 @@ router.post(
           ? { timeoutMs: 85000 }
           : undefined;
 
-      const normalizedCategory: 'COW' | 'BUFFALO' = milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW';
-      const resolvedAxesMode =
+      const explicitMilkCategory: 'COW' | 'BUFFALO' | undefined =
+        milkCategory === 'BUFFALO' || milkCategory === 'COW' ? milkCategory : undefined;
+      // Preserve undefined when caller omits targetAxesMode so Vision OCR detects source chart axes
+      // independently of the dairy's global target configuration.
+      const explicitTargetAxesMode: PricingAxesMode | undefined =
         targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
           ? targetAxesMode
-          : derivePricingAxesMode(measurementConfig);
+          : undefined;
 
       if (!wantsSse) {
         const extracted = await visionOcrService.extractRateMatrix(
@@ -667,8 +671,8 @@ router.post(
             fileBase64: String(fileBase64),
             mimeType: String(mimeType),
             fileName: typeof fileName === 'string' ? fileName : undefined,
-            milkCategoryHint: normalizedCategory,
-            targetAxesMode: resolvedAxesMode,
+            milkCategoryHint: explicitMilkCategory,
+            targetAxesMode: explicitTargetAxesMode,
             measurementConfig,
             signal: disconnectController.signal,
           },
@@ -729,8 +733,8 @@ router.post(
             fileBase64: String(fileBase64),
             mimeType: String(mimeType),
             fileName: typeof fileName === 'string' ? fileName : undefined,
-            milkCategoryHint: normalizedCategory,
-            targetAxesMode: resolvedAxesMode,
+            milkCategoryHint: explicitMilkCategory,
+            targetAxesMode: explicitTargetAxesMode,
             measurementConfig,
             signal: disconnectController.signal,
             onProgress: (prog) => writeSse('progress', prog),
@@ -853,10 +857,10 @@ router.post(
       const requestId =
         String(req.id || req.headers['x-request-id'] || '').trim() || crypto.randomUUID();
       const normalizedCategory: 'COW' | 'BUFFALO' = milkCategory === 'BUFFALO' ? 'BUFFALO' : 'COW';
-      const resolvedAxesMode =
+      const explicitTargetAxesMode: PricingAxesMode | undefined =
         targetAxesMode === 'FAT_ONLY' || targetAxesMode === 'FAT_SNF' || targetAxesMode === 'FAT_SNF_DEGREE'
           ? targetAxesMode
-          : derivePricingAxesMode(measurementConfig);
+          : undefined;
 
       const { job, deduplicated } = await ocrExtractionJobService.createOrReuseJob({
         organizationId,
@@ -868,7 +872,7 @@ router.post(
         mimeType: String(mimeType),
         fileName: typeof fileName === 'string' ? fileName : undefined,
         milkCategory: normalizedCategory,
-        targetAxesMode: resolvedAxesMode,
+        targetAxesMode: explicitTargetAxesMode,
         measurementConfig,
         sourceWidth: Number.isFinite(Number(sourceWidth)) ? Number(sourceWidth) : null,
         sourceHeight: Number.isFinite(Number(sourceHeight)) ? Number(sourceHeight) : null,
@@ -1053,6 +1057,23 @@ router.post(
         return;
       }
 
+      if (
+        ocrSourceMetadata &&
+        typeof ocrSourceMetadata === 'object' &&
+        (ocrSourceMetadata as Record<string, unknown>).detectedMilkCategory &&
+        ((ocrSourceMetadata as Record<string, unknown>).detectedMilkCategory === 'COW' ||
+          (ocrSourceMetadata as Record<string, unknown>).detectedMilkCategory === 'BUFFALO') &&
+        (ocrSourceMetadata as Record<string, unknown>).detectedMilkCategory !== milkCategory &&
+        (ocrSourceMetadata as Record<string, unknown>).categoryMismatchConfirmed !== true
+      ) {
+        res.status(400).json({
+          success: false,
+          code: 'OCR_CATEGORY_MISMATCH_CONFIRMATION_REQUIRED',
+          error: `Source document was detected as ${(ocrSourceMetadata as Record<string, unknown>).detectedMilkCategory} milk, but draft category is ${milkCategory}. Switch category or explicitly confirm the mismatch override before saving.`,
+        });
+        return;
+      }
+
       const client = await getStrictRateTenantDb(organizationId);
       await ensureOrganizationInTenantDb(client, organizationId);
 
@@ -1070,10 +1091,24 @@ router.post(
       }
 
       const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId);
+      const inferredFromPayload = resolveRateChartAxesMode({
+        pricingType: rawPricingType,
+        fatFactor: rawFatFactor,
+        snfFactor: rawSnfFactor,
+        degreeFactor: rawDegreeFactor,
+        formulaDefinition: rawFormulaDef,
+        cells: Array.isArray(rawCells)
+          ? rawCells.map((c: any) => ({
+              fat: c?.fat ?? c?.fatPercentage,
+              snf: c?.snf ?? c?.snfPercentage ?? null,
+              degree: c?.degree ?? c?.degreePercentage ?? null,
+            }))
+          : [],
+      });
       const axesMode: PricingAxesMode =
         rawAxesMode === 'FAT_ONLY' || rawAxesMode === 'FAT_SNF' || rawAxesMode === 'FAT_SNF_DEGREE'
           ? rawAxesMode
-          : derivePricingAxesMode(measurementConfig);
+          : inferredFromPayload.axesMode || 'FAT_SNF';
 
       const isManualOrOcrMatrix =
         rawPricingMode === 'MANUAL_MATRIX' ||
@@ -2096,12 +2131,55 @@ router.post(
         if (desiredPricingType) {
           await tx.query(`UPDATE rate_charts SET pricing_type = $2 WHERE id = $1;`, [targetChartId, desiredPricingType]);
         }
-        const desiredAxesMode: PricingAxesMode = (versionRow.axes_mode || formula?.axesMode || 'FAT_SNF') as PricingAxesMode;
+        const existingCellsRes = await tx.query(
+          `SELECT fat_percentage AS fat, snf_percentage AS snf, degree_percentage AS degree
+           FROM rate_chart_cells WHERE rate_chart_version_id = $1 LIMIT 200;`,
+          [versionRow.id]
+        );
+        const axesResolution = resolveRateChartAxesMode({
+          chartId: targetChartId,
+          versionId: versionRow.id,
+          versionNumber: versionRow.version_number,
+          milkCategory: versionRow.milk_category,
+          axesMode: versionRow.axes_mode,
+          pricingType: desiredPricingType || versionRow.pricing_type,
+          formulaDefinition: formula,
+          cells: existingCellsRes.rows || [],
+        });
+        if (!axesResolution.isResolved || !axesResolution.axesMode) {
+          return {
+            axesIncompatible: true as const,
+            axesErrorCode: 'LEGACY_RATE_CHART_AXES_UNCONFIGURED' as const,
+            axesError:
+              axesResolution.errorMessage ||
+              `Cannot publish ${versionRow.milk_category} rate chart v${versionRow.version_number}: pricing axesMode is not configured.`,
+            axesDetails: {
+              milkCategory: versionRow.milk_category,
+              rateChartId: targetChartId,
+              rateChartVersionId: versionRow.id,
+              rateChartVersion: versionRow.version_number,
+              organizationId,
+              centerId: versionRow.center_id || null,
+              scope: versionRow.center_id ? ('CENTER_SPECIFIC' as const) : ('ORGANIZATION_WIDE' as const),
+            },
+          };
+        }
+        const desiredAxesMode: PricingAxesMode = axesResolution.axesMode;
         const activeMc = preResolvedActiveMc;
-        const axesCompat = validateChartAxesAgainstMeasurementConfig(desiredAxesMode, activeMc);
+        const axesCompat = validateChartAxesAgainstMeasurementConfig(desiredAxesMode, activeMc, {
+          milkCategory: versionRow.milk_category,
+          rateChartId: targetChartId,
+          rateChartVersionId: versionRow.id,
+          rateChartVersion: versionRow.version_number,
+          organizationId,
+          centerId: versionRow.center_id || null,
+          scope: versionRow.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+        });
         if (!axesCompat.isCompatible) {
           return {
             axesIncompatible: true as const,
+            axesErrorCode: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT' as const,
+            axesDetails: axesCompat.details,
             axesError: `Cannot publish ${versionRow.milk_category} rate chart with '${desiredAxesMode}' axes: ${axesCompat.reason}`,
           };
         }
@@ -2343,8 +2421,9 @@ router.post(
       if (activation.axesIncompatible) {
         res.status(400).json({
           success: false,
-          code: 'RATE_AXES_CONFIG_MISMATCH',
+          code: activation.axesErrorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
           error: activation.axesError,
+          ...(activation.axesDetails ? { details: activation.axesDetails } : {}),
         });
         return;
       }
@@ -2596,7 +2675,6 @@ router.post(
         : formatDateInTimeZone(new Date(), dairyTz);
 
       const measurementConfig = await dairyMeasurementConfigService.getActiveConfig(organizationId, targetCenterId || null);
-      const expectedAxesMode = derivePricingAxesMode(measurementConfig);
 
       const requestedVersionId =
         typeof versionId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(versionId.trim())
@@ -2664,36 +2742,6 @@ router.post(
           return;
         }
         const formula = vRow.formula_definition && typeof vRow.formula_definition === 'object' ? vRow.formula_definition : {};
-        const preResolvedAxesMode: PricingAxesMode =
-          (vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || 'FAT_SNF') as PricingAxesMode;
-        const verInputCheck = validateMeasurementInputsAgainstConfig({
-          config: {
-            ...measurementConfig,
-            fatEnabled: true,
-            snfEnabled: preResolvedAxesMode !== 'FAT_ONLY',
-            degreeEnabled: preResolvedAxesMode === 'FAT_SNF_DEGREE',
-            fatMin: measurementConfig.fatMin ?? 1.0,
-            fatMax: measurementConfig.fatMax ?? 15.0,
-            snfMin: measurementConfig.snfMin ?? 4.0,
-            snfMax: measurementConfig.snfMax ?? 15.0,
-            degreeMin: measurementConfig.degreeMin ?? 10.0,
-            degreeMax: measurementConfig.degreeMax ?? 50.0,
-          },
-          milkCategory,
-          weightLiters: effVol,
-          fatPercentage: effFat,
-          snfPercentage: effSnf,
-          degreeValue: effDegree,
-          chartAxesMode: preResolvedAxesMode,
-        });
-        if (!verInputCheck.isValid) {
-          res.status(400).json({
-            success: false,
-            code: verInputCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
-            error: verInputCheck.errors.join('; ') || 'Invalid measurement inputs for selected chart version.',
-          });
-          return;
-        }
         let cellsRes;
         try {
           cellsRes = await tenantDb.query(
@@ -2710,14 +2758,73 @@ router.post(
           );
         }
 
-        const resolvedAxesMode: PricingAxesMode =
-          (vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || 'FAT_SNF') as PricingAxesMode;
         const validPreviewPricingTypes = new Set(['GRID', 'TWO_AXIS_FORMULA', 'TOTAL_SOLIDS_FORMULA', 'FORMULA']);
         const previewPricingType = validPreviewPricingTypes.has(formula.pricingType)
           ? formula.pricingType
           : validPreviewPricingTypes.has(vRow.pricing_type)
             ? vRow.pricing_type
             : 'GRID';
+
+        const axesRes = resolveRateChartAxesMode({
+          chartId: vRow.chart_id,
+          versionId: vRow.version_id,
+          versionNumber: Number(vRow.version_number || 1),
+          milkCategory: vRow.milk_category,
+          axesMode: vRow.version_axes_mode || vRow.chart_axes_mode || formula.axesMode || null,
+          pricingType: previewPricingType,
+          baseFat: vRow.base_fat != null ? Number(vRow.base_fat) : undefined,
+          fatFactor: formula.fatFactor != null ? Number(formula.fatFactor) : undefined,
+          baseSnf: vRow.base_snf != null ? Number(vRow.base_snf) : undefined,
+          snfFactor: formula.snfFactor != null ? Number(formula.snfFactor) : undefined,
+          baseDegree: formula.baseDegree != null ? Number(formula.baseDegree) : undefined,
+          degreeFactor: formula.degreeFactor != null ? Number(formula.degreeFactor) : undefined,
+          formulaDefinition: formula,
+          cells: cellsRes.rows.map((c: any) => ({
+            fat: Number(c.fat_percentage),
+            snf: c.snf_percentage != null ? Number(c.snf_percentage) : null,
+            degree: c.degree_percentage != null ? Number(c.degree_percentage) : null,
+          })),
+        });
+        if (!axesRes.isResolved || !axesRes.axesMode) {
+          res.status(400).json({
+            success: false,
+            code: axesRes.errorCode || 'LEGACY_RATE_CHART_AXES_UNCONFIGURED',
+            error: axesRes.errorMessage || 'Selected rate chart version lacks configured pricing axes.',
+          });
+          return;
+        }
+        const resolvedAxesMode: PricingAxesMode = axesRes.axesMode;
+
+        const verCaptureCheck = validateMeasurementCaptureAgainstConfig({
+          config: {
+            ...measurementConfig,
+            fatEnabled: true,
+            fatRequired: true,
+            snfEnabled: resolvedAxesMode !== 'FAT_ONLY' ? true : measurementConfig.snfEnabled,
+            snfRequired: resolvedAxesMode !== 'FAT_ONLY',
+            degreeEnabled: resolvedAxesMode === 'FAT_SNF_DEGREE' ? true : measurementConfig.degreeEnabled,
+            degreeRequired: resolvedAxesMode === 'FAT_SNF_DEGREE',
+            fatMin: measurementConfig.fatMin ?? 1.0,
+            fatMax: measurementConfig.fatMax ?? 15.0,
+            snfMin: measurementConfig.snfMin ?? 4.0,
+            snfMax: measurementConfig.snfMax ?? 15.0,
+            degreeMin: measurementConfig.degreeMin ?? 10.0,
+            degreeMax: measurementConfig.degreeMax ?? 50.0,
+          },
+          milkCategory,
+          weightLiters: effVol,
+          fatPercentage: effFat,
+          snfPercentage: effSnf,
+          degreeValue: effDegree,
+        });
+        if (!verCaptureCheck.isValid) {
+          res.status(400).json({
+            success: false,
+            code: verCaptureCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+            error: verCaptureCheck.errors.join('; ') || 'Invalid measurement inputs for selected chart version.',
+          });
+          return;
+        }
         const previewChart = new RateChart({
           id: vRow.chart_id,
           organizationId: vRow.organization_id,
@@ -2758,11 +2865,18 @@ router.post(
           fatPercentage: effFat,
           snfPercentage: resolvedAxesMode === 'FAT_ONLY' ? null : effSnf,
           degreeValue: resolvedAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null,
-          axesModeOverride: resolvedAxesMode,
           businessDate: evalDate,
         });
 
-        const versionCompat = validateChartAxesAgainstMeasurementConfig(resolvedAxesMode, measurementConfig);
+        const versionCompat = validateChartAxesAgainstMeasurementConfig(resolvedAxesMode, measurementConfig, {
+          milkCategory: vRow.milk_category,
+          rateChartId: vRow.chart_id,
+          rateChartVersionId: vRow.version_id,
+          rateChartVersion: Number(vRow.version_number || 1),
+          organizationId,
+          centerId: vRow.center_id || null,
+          scope: vRow.center_id ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+        });
 
         res.json({
           success: true,
@@ -2771,7 +2885,9 @@ router.post(
             rateChartVersionId: previewChart.versionId,
             rateChartVersion: previewChart.version,
             axesMode: calculation.snapshot.axesMode,
-            expectedAxesMode,
+            configConflict: !versionCompat.isCompatible,
+            configConflictCode: versionCompat.errorCode ?? null,
+            configConflictDetails: versionCompat.details ?? null,
             configMismatch: !versionCompat.isCompatible,
             compatibilityReason: versionCompat.reason ?? null,
             fatPercentage: effFat,
@@ -2795,18 +2911,9 @@ router.post(
         evalDate
       );
 
-      const chartAxesMode = activeChart.axesMode || expectedAxesMode;
-      const compat = validateChartAxesAgainstMeasurementConfig(chartAxesMode, measurementConfig);
-      if (!compat.isCompatible) {
-        res.status(400).json({
-          success: false,
-          code: 'RATE_AXES_CONFIG_MISMATCH',
-          error: `Active ${milkCategory} rate chart uses '${chartAxesMode}' axes, which is incompatible with dairy measurement configuration: ${compat.reason}`,
-        });
-        return;
-      }
+      const chartAxesMode = activeChart.requireResolvedAxesMode();
 
-      const inputCheck = validateMeasurementInputsAgainstConfig({
+      const captureCheck = validateMeasurementCaptureAgainstConfig({
         config: {
           ...measurementConfig,
           fatMin: measurementConfig.fatMin ?? 1.0,
@@ -2821,19 +2928,44 @@ router.post(
         fatPercentage: effFat,
         snfPercentage: effSnf,
         degreeValue: effDegree,
-        chartAxesMode,
       });
-      if (!inputCheck.isValid) {
+      if (!captureCheck.isValid) {
         res.status(400).json({
           success: false,
-          code: inputCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
-          error: inputCheck.errors.join('; ') || 'Invalid measurement inputs for dairy configuration.',
+          code: captureCheck.errorCode || 'MEASUREMENT_CONFIG_VIOLATION',
+          error: captureCheck.errors.join('; ') || 'Invalid measurement inputs for dairy configuration.',
         });
         return;
       }
 
-      const previewSnf = chartAxesMode === 'FAT_ONLY' ? null : effSnf;
-      const previewDegree = chartAxesMode === 'FAT_SNF_DEGREE' ? effDegree : null;
+      const pricingCheck = validateCategoryPricingMeasurements({
+        config: measurementConfig,
+        chart: {
+          ...activeChart.toAuthoritativeChartInput(),
+          axesMode: chartAxesMode,
+          organizationId,
+          centerId: activeChart.centerId || targetCenterId || null,
+          centerScope: activeChart.centerScope,
+        },
+        milkCategory,
+        fatPercentage: captureCheck.normalized.fatPercentage,
+        snfPercentage: captureCheck.normalized.snfPercentage,
+        degreeValue: captureCheck.normalized.degreeValue,
+      });
+      if (!pricingCheck.isValid) {
+        res.status(400).json({
+          success: false,
+          code: pricingCheck.errorCode || 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
+          error:
+            pricingCheck.errors.join('; ') ||
+            `Active ${milkCategory} rate chart uses '${chartAxesMode}' axes, which is incompatible with dairy measurement configuration.`,
+          ...(pricingCheck.conflictDetails ? { details: pricingCheck.conflictDetails } : {}),
+        });
+        return;
+      }
+
+      const previewSnf = pricingCheck.pricingInputs.snfPercentage;
+      const previewDegree = pricingCheck.pricingInputs.degreeValue;
 
       const calculation = await financialPolicyResolutionService.calculateAuthoritativePrice({
         rateChart: activeChart,
@@ -2842,7 +2974,6 @@ router.post(
         fatPercentage: effFat,
         snfPercentage: previewSnf,
         degreeValue: previewDegree,
-        axesModeOverride: chartAxesMode,
         businessDate: evalDate,
       });
 

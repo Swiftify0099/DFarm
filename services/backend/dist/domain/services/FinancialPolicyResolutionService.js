@@ -127,7 +127,6 @@ export class FinancialPolicyResolutionService {
             fatPercentage,
             snfPercentage,
             degreeValue,
-            axesModeOverride: params.axesModeOverride,
             globalPolicy,
         });
         if (!result.isValid) {

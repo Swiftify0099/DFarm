@@ -523,7 +523,7 @@ describe('Backend E2E: Category-Wise Measurement Config & Rate Chart Parity (Pha
       assert.equal(bufOkWithGlobalSnf.status, 201, JSON.stringify(bufOkWithGlobalSnf.body));
       assert.equal(bufOkWithGlobalSnf.body.data.appliedRatePerLiter, 50);
 
-      // Disable global Degree -> active COW FAT_SNF_DEGREE chart MUST fail closed with RATE_AXES_CONFIG_MISMATCH (Scenario 6 & 12)
+      // Disable global Degree -> active COW FAT_SNF_DEGREE chart MUST fail closed with RATE_CHART_REQUIRES_DISABLED_MEASUREMENT (Scenario 6 & 12)
       await api
         .put(`/api/v1/dairies/${t2.orgId}/measurement-config`)
         .set('Authorization', `Bearer ${t2.adminToken}`)
@@ -550,7 +550,9 @@ describe('Backend E2E: Category-Wise Measurement Config & Rate Chart Parity (Pha
           centerId: t2.centerAId,
         });
       assert.equal(cowMismatchPreview.status, 400);
-      assert.equal(cowMismatchPreview.body.code, 'RATE_AXES_CONFIG_MISMATCH');
+      assert.equal(cowMismatchPreview.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
+      assert.equal(cowMismatchPreview.body.details?.disabledField, 'DEGREE');
+      assert.equal(cowMismatchPreview.body.details?.requiredAxes, 'FAT_SNF_DEGREE');
 
       const cowMismatchIntake = await api
         .post('/api/v1/collections/intake')
@@ -565,6 +567,6 @@ describe('Backend E2E: Category-Wise Measurement Config & Rate Chart Parity (Pha
           snfPercentage: 8.5,
         });
       assert.equal(cowMismatchIntake.status, 400);
-      assert.equal(cowMismatchIntake.body.code || cowMismatchIntake.body.error?.code, 'RATE_AXES_CONFIG_MISMATCH');
+      assert.equal(cowMismatchIntake.body.code || cowMismatchIntake.body.error?.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
     }));
 });

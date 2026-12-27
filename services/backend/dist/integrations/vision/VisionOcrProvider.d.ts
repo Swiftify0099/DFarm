@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { type DairyMeasurementConfigDTO, type MilkCategory, type PricingAxesMode, type RateMatrixCompletenessSummary } from '@dfarm/shared-types';
+import { type DairyMeasurementConfigDTO, type ExpectedRateMatrixAxes, type MilkCategory, type PricingAxesMode, type RateMatrixCompletenessSummary } from '@dfarm/shared-types';
 import { AppError } from '../../shared/errors/app-error.js';
 import { type PdfPageRenderer } from './PdfPageRenderer.js';
-export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL';
+export type VisionProviderType = 'OPENAI' | 'OPENAI_COMPATIBLE' | 'QWEN_VL' | 'GOOGLE_GEMINI';
 export interface VisionOcrProviderConfig {
     provider: VisionProviderType;
     apiBaseUrl: string;
@@ -11,11 +11,20 @@ export interface VisionOcrProviderConfig {
     timeoutMs: number;
     maxTokens?: number;
     maxFileBytes: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
 }
 export interface VisionOcrProgressUpdate {
-    stage: 'RENDERING_PDF' | 'PROVIDER_REQUEST' | 'RETRYING_FALLBACK' | 'VALIDATING_MATRIX';
+    stage: 'RENDERING_PDF' | 'PROVIDER_REQUEST' | 'RETRYING' | 'RETRYING_FALLBACK' | 'VALIDATING_MATRIX';
     progressPercent: number;
     attempt?: number;
+    maxAttempts?: number;
+    retryCount?: number;
+    lastHttpStatus?: number | null;
+    nextRetryDelayMs?: number | null;
+    failureLayer?: string | null;
+    provider?: VisionProviderType;
+    modelId?: string;
     detail?: string;
 }
 export interface VisionOcrExtractInput {
@@ -64,13 +73,20 @@ export interface VisionOcrExtractionResult {
         invalidCount: number;
     };
     diagnostics?: {
+        provider?: VisionProviderType;
+        providerHost?: string | null;
+        modelId?: string;
         providerDurationMs: number;
         totalDurationMs: number;
         providerHttpStatus: number;
+        attemptNumber?: number;
+        maxAttempts?: number;
         retryCount: number;
         timeoutLayer: string | null;
         failureLayer: string | null;
         retryable: boolean;
+        streamed?: boolean;
+        responseFormatUsed?: string | null;
     };
 }
 export interface VisionOcrDiagnosticDetails {
@@ -135,11 +151,11 @@ declare const RawOcrPayloadSchema: z.ZodObject<{
     effectiveDate: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     warnings: z.ZodOptional<z.ZodArray<z.ZodString>>;
     rows: z.ZodArray<z.ZodObject<{
-        fat: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
-        snf: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
-        degree: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
-        ratePerLiter: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
-        confidence: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+        fat: z.ZodOptional<z.ZodPreprocess<z.ZodNullable<z.ZodNumber>, unknown>>;
+        snf: z.ZodOptional<z.ZodPreprocess<z.ZodNullable<z.ZodNumber>, unknown>>;
+        degree: z.ZodOptional<z.ZodPreprocess<z.ZodNullable<z.ZodNumber>, unknown>>;
+        ratePerLiter: z.ZodOptional<z.ZodPreprocess<z.ZodNullable<z.ZodNumber>, unknown>>;
+        confidence: z.ZodOptional<z.ZodPreprocess<z.ZodNullable<z.ZodNumber>, unknown>>;
         rawText: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$strip>>;
 }, z.core.$strip>;
@@ -153,6 +169,8 @@ export declare function expandVisionOcrCandidate(candidate: Record<string, unkno
     success: true;
     data: ValidatedRawOcrPayload;
     layoutUsed: 'rows' | 'compact_matrix';
+    expectedAxes?: ExpectedRateMatrixAxes;
+    matrixDefect?: 'MISSING_SNF_HEADERS_IN_2D_MATRIX' | null;
 } | {
     success: false;
     issues: Array<{
@@ -181,13 +199,23 @@ export interface NormalizedVisionOcrPayload {
 export declare function normalizeVisionOcrPayload(parsedRaw: unknown, modelId?: string): NormalizedVisionOcrPayload;
 export declare function isOpenRouterApiKey(apiKey: string): boolean;
 export declare function isBazaarLinkApiKey(apiKey: string): boolean;
+export declare function isGoogleGeminiApiKey(apiKey: string): boolean;
 export declare function isDirectOpenAiApiKey(apiKey: string): boolean;
 export declare function parseVisionBaseUrl(apiBaseUrl: string): URL | null;
+export declare function getSafeProviderHost(apiBaseUrl: string): string | null;
 export declare function isOpenAiBaseUrl(apiBaseUrl: string): boolean;
 export declare function isOpenRouterBaseUrl(apiBaseUrl: string): boolean;
 export declare function isBazaarLinkBaseUrl(apiBaseUrl: string): boolean;
+export declare function isGoogleGeminiBaseUrl(apiBaseUrl: string): boolean;
+export declare function isGoogleGeminiOpenAiCompatBaseUrl(apiBaseUrl: string): boolean;
 export declare function shouldRenderPdfToImages(config: Pick<VisionOcrProviderConfig, 'provider' | 'apiBaseUrl' | 'modelId'>): boolean;
 export declare function sanitizeUpstreamErrorText(rawText: string): string;
+export declare function extractSafeUpstreamErrorInfo(rawBody: string): {
+    upstreamErrorCode?: string;
+    upstreamErrorType?: string;
+    upstreamErrorMessage?: string;
+};
+export declare function parseRetryAfterMs(retryAfterHeader?: string | null): number | undefined;
 export declare function buildUpstream402InsufficientCreditsError(rawBody: string, retryAfterHeader?: string | null): AppError;
 export declare function parseRetryAfterSecondsValue(retryAfterHeader?: string | null): number | undefined;
 export declare function buildUpstream429QuotaExceededError(rawBody: string, retryAfterHeader?: string | null, reasonOverride?: string): AppError;
@@ -215,6 +243,12 @@ export declare class OpenAICompatibleVisionClient implements VisionProviderClien
     constructor(provider?: VisionProviderType, fetchImpl?: typeof fetch);
     extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
     private readSseCompletionStream;
+}
+export declare class GoogleGeminiVisionClient implements VisionProviderClient {
+    readonly name: VisionProviderType;
+    private readonly fetchImpl;
+    constructor(fetchImpl?: typeof fetch);
+    extractStructuredTable(params: VisionExtractTableParams): Promise<VisionProviderTransportResponse>;
 }
 export declare class VisionOcrService {
     private readonly customClient?;

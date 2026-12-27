@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import type { DairySalesRateConfigDTO, MilkCategory, RateChartCacheItem } from '@/types'
-import { derivePricingAxesMode, validateChartAxesAgainstMeasurementConfig, type PricingAxesMode } from '@dfarm/shared-types'
+import { validateChartAxesAgainstMeasurementConfig, type PricingAxesMode } from '@dfarm/shared-types'
 import { useAuth } from '@/context/AuthContext'
 import { useHardware } from '@/context/HardwareContext'
 import { ratesApi } from '@/api/client'
@@ -30,7 +30,7 @@ export const SettingsView: React.FC = () => {
     refreshCustomersAndTemplates,
   } = useHardware()
 
-  const effectiveAxesMode = derivePricingAxesMode(measurementConfig)
+  const captureSummaryLabel = `Fat${measurementConfig.snfEnabled ? ' + SNF' : ''}${measurementConfig.degreeEnabled ? ' + CLR Degree' : ''}`
   const targetRateCenterId = measurementConfig?.centerId || null
 
   const activeRateList = Object.values(rateCharts || {}).filter(
@@ -91,7 +91,9 @@ export const SettingsView: React.FC = () => {
     cfgAxesMode ||
     (isExistingQuickChartCompatible && existingQuickChartAxes
       ? existingQuickChartAxes
-      : effectiveAxesMode)
+      : measurementConfig.snfEnabled
+      ? 'FAT_SNF'
+      : 'FAT_ONLY')
 
   useEffect(() => {
     if (showQuickRateForm || cfgSaving) {
@@ -150,7 +152,7 @@ export const SettingsView: React.FC = () => {
         type: 'success',
         text:
           res?.status === 'PUBLISHED' || (res as any)?.success === true
-            ? `${cfgCategory} (${effectiveAxesMode}) milk rate chart published and synced to kiosk!`
+            ? `${cfgCategory} (${targetAxes}) milk rate chart published and synced to kiosk!`
             : res?.message || 'Rate chart draft submitted for approval.',
       })
     } catch (err: any) {
@@ -413,7 +415,7 @@ export const SettingsView: React.FC = () => {
                         {rc.milkCategory} ({rc.pricingType || 'FORMULA'} • {chartAxes}) • v{rc.versionNumber || rc.version}
                       </span>
                       <ClayBadge variant={hasAxesMismatch ? 'danger' : 'success'} size="sm">
-                        {hasAxesMismatch ? 'AXES MISMATCH' : 'ACTIVE'}
+                        {hasAxesMismatch ? 'CONFLICT' : 'ACTIVE'}
                       </ClayBadge>
                     </div>
                     <p className="font-mono text-[11px] text-text-secondary">
@@ -427,7 +429,7 @@ export const SettingsView: React.FC = () => {
                     </p>
                     {hasAxesMismatch && (
                       <p className="text-[11px] font-semibold text-rose-700">
-                        Active {rc.milkCategory} rate chart uses &apos;{chartAxes}&apos; axes, which mismatches dairy rate-matching configuration &apos;{effectiveAxesMode}&apos; ({compat.reason}).
+                        Active {rc.milkCategory} rate chart uses &apos;{chartAxes}&apos; axes, which requires a disabled capture field (RATE_CHART_REQUIRES_DISABLED_MEASUREMENT; Capture: {captureSummaryLabel}).
                       </p>
                     )}
                   </div>

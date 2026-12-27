@@ -181,7 +181,7 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
     assert.equal(syncCenterAStill.body.data.measurementConfig.pricingAxesMode, 'FAT_SNF');
   });
 
-  it('2. Uploaded Viraj Dairy Buffalo 5-cell Matrix, COW vs BUFFALO isolation, CLR internal derivation contract & RATE_AXES_CONFIG_MISMATCH', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
+  it('2. Uploaded Viraj Dairy Buffalo 5-cell Matrix, COW vs BUFFALO isolation, CLR internal derivation contract & RATE_CHART_REQUIRES_DISABLED_MEASUREMENT', async () => withTestClock(TEST_MORNING_CLOCK, async () => {
     const activeWindow =
       sharedTypes.resolveShiftInTimeZone(new Date(TEST_MORNING_CLOCK), 'Asia/Kolkata') || 'MORNING';
     const sessionA = await seedOpenShiftSession(tenant, {
@@ -402,7 +402,7 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
     assert.equal(bulkDerived.status, 200, JSON.stringify(bulkDerived.body));
     assert.equal(bulkDerived.body.results[0].status, 'ACCEPTED', JSON.stringify(bulkDerived.body.results[0]));
 
-    // Switch org config back to FAT_ONLY without changing Buffalo chart -> RATE_AXES_CONFIG_MISMATCH blocks!
+    // Switch global SNF capture OFF without changing Buffalo chart -> RATE_CHART_REQUIRES_DISABLED_MEASUREMENT blocks!
     await api
       .put(`/api/v1/dairies/${tenant.orgId}/measurement-config`)
       .set('Authorization', `Bearer ${tenant.adminToken}`)
@@ -428,7 +428,7 @@ describe('Master Regression: Versioned Config ETag Sync, CLR vs Degree, Viraj Bu
         centerId: tenant.centerAId,
       });
     assert.equal(mismatchRes.status, 400);
-    assert.equal(mismatchRes.body.error?.code || mismatchRes.body.code, 'RATE_AXES_CONFIG_MISMATCH');
+    assert.equal(mismatchRes.body.error?.code || mismatchRes.body.code, 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT');
   }));
 
   it('3. Hardened Vision OCR handles BOM, Markdown fences, single prose-wrapped JSON, Viraj Buffalo rows, truncated JSON, split SSE, 1-retry recovery, 401/402/429 & timeout', async () => {
