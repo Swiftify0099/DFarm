@@ -26,9 +26,19 @@ export const DairyProfilePage: React.FC = () => {
   const { user, amcEntitlement, timezone, refreshSession, setLiveAmcEntitlement } = useAuth()
   const dairyId = user?.dairyId || ''
 
-  const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES' | 'MEASUREMENTS'>('PROFILE')
+  const [activeTab, setActiveTab] = useState<'PROFILE' | 'SNF' | 'SALES_RATES' | 'MEASUREMENTS'>(() => {
+    if (typeof window === 'undefined') return 'PROFILE'
+    const rawTab = new URLSearchParams(window.location.search).get('tab')?.toUpperCase()
+    if (rawTab === 'SNF' || rawTab === 'SALES_RATES' || rawTab === 'MEASUREMENTS') {
+      return rawTab
+    }
+    return 'PROFILE'
+  })
   const [notice, setNotice] = useState<{ type: 'success' | 'warning' | 'danger'; message: string; actionHref?: string; actionLabel?: string } | null>(null)
-  const [selectedMcCenterId, setSelectedMcCenterId] = useState<string>('')
+  const [selectedMcCenterId, setSelectedMcCenterId] = useState<string>(() => {
+    if (typeof window === 'undefined') return ''
+    return new URLSearchParams(window.location.search).get('centerId')?.trim() || ''
+  })
   const [mcDraft, setMcDraft] = useState<{
     fatEnabled: boolean
     fatRequired: boolean

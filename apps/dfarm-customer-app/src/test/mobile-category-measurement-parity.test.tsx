@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   calculateAuthoritativeMilkPrice,
   resolveCategoryMeasurementRequirements,
+  selectActiveRateChartForCategory,
   validateMeasurementInputsAgainstConfig,
 } from '../../../../packages/shared-types/src';
 import {
@@ -13,8 +14,17 @@ import {
   isRequestCanceledError,
   normalizeApiClientError,
 } from '../services/api-client';
-import { dairyBusinessService } from '../services/dairy-business.service';
+import {
+  dairyBusinessService,
+  MeasurementConfigLoadError,
+} from '../services/dairy-business.service';
+import {
+  resolveOperationalCollectionCenter,
+  resolveStaffDataScope,
+} from '../features/auth/unified/dataScope';
+import { parseActiveSessionPayload } from '../features/dashboard/useRoleHomeData';
 import { resolveStaffModuleQueryGates } from '../features/dashboard/useStaffModuleData';
+import { sharedCollectionHardwareOrchestrator } from '../hardware/collectionHardwareService';
 import { BaseSqliteStorageAdapter } from '../offline/adapters/BaseSqliteStorageAdapter';
 import { ConflictRepository } from '../offline/ConflictRepository';
 import { OfflineBusinessOperations } from '../offline/OfflineBusinessOperations';
@@ -1074,5 +1084,1049 @@ describe('Expo Mobile Category-Aware Milk Measurement & Rate Matching Parity', (
     } finally {
       useStateSpy.mockRestore();
     }
+  });
+});
+
+function makeUnsignedJwt(payload: Record<string, unknown>): string {
+  const b64url = (obj: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(obj), 'utf8')
+      .toString('base64')
+      .replace(/=+$/g, '')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_');
+  return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url(payload)}.sig`;
+}
+
+function makeOwnerSession(params: {
+  role: 'DAIRY_OWNER' | 'PRIMARY_DAIRY_ADMIN';
+  centerId?: string | null;
+  centerIds?: string[];
+  jwtCenterId?: string | null;
+  dairyId?: string;
+}) {
+  const dairyId = params.dairyId || 'dairy-1';
+  const token = makeUnsignedJwt({
+    actorType: 'STAFF',
+    role: params.role,
+    organizationId: dairyId,
+    ...(params.jwtCenterId ? { centerId: params.jwtCenterId } : {}),
+  });
+  return {
+    token,
+    actorType: 'STAFF' as const,
+    role: params.role,
+    status: 'APPROVED',
+    dairyId,
+    dairyName: 'Sahyadri Dairy',
+    centerId: params.centerId ?? null,
+    centerName: params.centerId ? `Center ${params.centerId}` : null,
+    centerIds: params.centerIds ?? [],
+    hasGlobalScope: true,
+    permissions: [
+      'collections:intake',
+      'collections:read',
+      'collections:view_all',
+      'sessions:active',
+      'sessions:open',
+      'sessions:manage',
+      'customers:read',
+      'rate_charts:read',
+      'dairy:manage_config',
+      'reports:dairy_read',
+    ],
+  } as any;
+}
+
+function renderOwnerCollection(params: {
+  session: any;
+  activeSessionData?: any;
+  activeSessionLoading?: boolean;
+  activeSessionError?: boolean;
+  queryClient?: QueryClient;
+  cacheScopeKey?: string;
+  cfg?: Record<string, unknown> | null;
+  charts?: Array<Record<string, unknown>> | null;
+}) {
+  const gates = resolveStaffModuleQueryGates({
+    moduleId: 'milk-collection',
+    session: params.session,
+  });
+  const qc =
+    params.queryClient ||
+    new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (params.cacheScopeKey && params.cfg) {
+    qc.setQueryData(
+      ['phase6-measurement-config', params.session.dairyId, params.cacheScopeKey],
+      params.cfg
+    );
+  }
+  if (params.cacheScopeKey && params.charts) {
+    qc.setQueryData(
+      ['phase6-intake-active-charts', params.session.dairyId, params.cacheScopeKey],
+      params.charts
+    );
+  }
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={qc}>
+      <MilkCollectionModuleView
+        session={params.session}
+        gates={gates}
+        isWide={false}
+        scopeSubtitle={params.session.centerName || 'Organization-Wide'}
+        activeSessionQuery={{
+          data: params.activeSessionData,
+          isLoading: Boolean(params.activeSessionLoading),
+          isError: Boolean(params.activeSessionError),
+          refetch: jest.fn(async () => {}),
+        }}
+        transactionsQuery={{
+          data: [],
+          isLoading: false,
+          isError: false,
+          refetch: jest.fn(async () => {}),
+        }}
+        navigateGuarded={jest.fn()}
+        LoadingView={null}
+        ErrorView={() => null}
+      />
+    </QueryClientProvider>
+  );
+  return { html, qc, gates };
+}
+
+describe('Owner Collection Dynamic Measurement & Center-Scope Parity (Mobile <-> Web)', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    clearApiDiagnostics();
+    sharedCollectionHardwareOrchestrator.clearAttemptReadings();
+  });
+
+  afterEach(() => {
+    sharedCollectionHardwareOrchestrator.clearAttemptReadings();
+  });
+
+  it('13. Exact backend API payload mapping keeps SNF & Degree OFF when explicitly false, accepts explicit ON, and preserves org-wide scope', async () => {
+    const getSpy = jest.spyOn(apiClient, 'get');
+
+    // Exact envelope from spec: SNF=false, Degree=false
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          activeConfig: {
+            versionNumber: 12,
+            centerId: 'center-a',
+            fatEnabled: true,
+            fatRequired: true,
+            fatUsedForRate: true,
+            snfEnabled: false,
+            snfRequired: false,
+            snfUsedForRate: false,
+            degreeEnabled: false,
+            degreeRequired: false,
+            degreeUsedForRate: false,
+            degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+            degreeUnit: 'CLR',
+            measurementUnit: 'LITERS',
+          },
+          source: 'ACTIVE_TENANT_CONFIG',
+        },
+      },
+    } as any);
+
+    const disabledCfg = await dairyBusinessService.getDairyMeasurementConfig('dairy-1', 'center-a');
+    expect(disabledCfg.versionNumber).toBe(12);
+    expect(disabledCfg.centerId).toBe('center-a');
+    expect(disabledCfg.configScope).toBe('CENTER_SPECIFIC');
+    expect(disabledCfg.fatEnabled).toBe(true);
+    expect(disabledCfg.fatRequired).toBe(true);
+    expect(disabledCfg.snfEnabled).toBe(false);
+    expect(disabledCfg.snfRequired).toBe(false);
+    expect(disabledCfg.snfUsedForRate).toBe(false);
+    expect(disabledCfg.degreeEnabled).toBe(false);
+    expect(disabledCfg.degreeRequired).toBe(false);
+    expect(disabledCfg.degreeUsedForRate).toBe(false);
+    expect(disabledCfg.degreeFieldMeaning).toBe('CLR_LACTOMETER_DEGREE');
+    expect(disabledCfg.degreeUnit).toBe('CLR');
+    expect(disabledCfg.pricingAxesMode).toBeNull();
+    expect(disabledCfg.source).toBe('ACTIVE_TENANT_CONFIG');
+
+    // Explicitly enabled SNF & Degree envelope with org-wide fallback (centerId: null must NOT be stamped as 'center-a')
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          activeConfig: {
+            organizationId: 'dairy-1',
+            versionNumber: 13,
+            centerId: null,
+            fatEnabled: true,
+            fatRequired: true,
+            fatUsedForRate: true,
+            snfEnabled: true,
+            snfRequired: false,
+            snfUsedForRate: false,
+            degreeEnabled: true,
+            degreeRequired: false,
+            degreeUsedForRate: false,
+            degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+            degreeUnit: 'CLR',
+            measurementUnit: 'KG',
+          },
+          source: 'ACTIVE_TENANT_CONFIG',
+        },
+      },
+    } as any);
+
+    const enabledOrgCfg = await dairyBusinessService.getDairyMeasurementConfig('dairy-1', 'center-a');
+    expect(enabledOrgCfg.versionNumber).toBe(13);
+    expect(enabledOrgCfg.centerId).toBeNull();
+    expect(enabledOrgCfg.configScope).toBe('ORGANIZATION_WIDE');
+    expect(enabledOrgCfg.snfEnabled).toBe(true);
+    expect(enabledOrgCfg.snfRequired).toBe(false);
+    expect(enabledOrgCfg.degreeEnabled).toBe(true);
+    expect(enabledOrgCfg.degreeRequired).toBe(false);
+    expect(enabledOrgCfg.measurementUnit).toBe('KG');
+  });
+
+  it('14. Missing config fields, missing activeConfig, and conflicting booleans fail closed instead of enabling SNF', async () => {
+    const getSpy = jest.spyOn(apiClient, 'get');
+
+    // Missing snfEnabled & degreeEnabled (must NEVER silently turn SNF ON)
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          activeConfig: {
+            versionNumber: 12,
+            fatEnabled: true,
+            pricingAxesMode: 'FAT_SNF_DEGREE',
+          },
+          source: 'ACTIVE_TENANT_CONFIG',
+        },
+      },
+    } as any);
+    await expect(dairyBusinessService.getDairyMeasurementConfig('dairy-1')).rejects.toThrow(
+      MeasurementConfigLoadError
+    );
+
+    // snfEnabled=true without explicit snfRequired
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          activeConfig: {
+            versionNumber: 12,
+            fatEnabled: true,
+            snfEnabled: true,
+            degreeEnabled: false,
+          },
+        },
+      },
+    } as any);
+    await expect(dairyBusinessService.getDairyMeasurementConfig('dairy-1')).rejects.toMatchObject({
+      code: 'SCHEMA_ERROR',
+    });
+
+    // Missing activeConfig
+    getSpy.mockResolvedValueOnce({
+      data: { success: true, data: {} },
+    } as any);
+    await expect(dairyBusinessService.getDairyMeasurementConfig('dairy-1')).rejects.toMatchObject({
+      code: 'MISSING_CONFIG',
+    });
+
+    // snfRequired=true while snfEnabled=false
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          activeConfig: {
+            versionNumber: 12,
+            fatEnabled: true,
+            snfEnabled: false,
+            snfRequired: true,
+            degreeEnabled: false,
+            degreeRequired: false,
+          },
+        },
+      },
+    } as any);
+    await expect(dairyBusinessService.getDairyMeasurementConfig('dairy-1')).rejects.toMatchObject({
+      code: 'SCHEMA_ERROR',
+    });
+
+    // Server SCHEMA_NOT_READY diagnostic
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          source: 'SCHEMA_NOT_READY',
+          activeConfig: null,
+        },
+      },
+    } as any);
+    await expect(dairyBusinessService.getDairyMeasurementConfig('dairy-1')).rejects.toMatchObject({
+      code: 'SCHEMA_NOT_READY',
+    });
+  });
+
+  it('15. Owner operational center resolution handles org-wide, Center A, switching to Center B, no active center, and inconsistent fail-closed cases', () => {
+    const ownerOrgWide = makeOwnerSession({ role: 'DAIRY_OWNER', centerId: null, centerIds: [] });
+    const ownerScope = resolveStaffDataScope(ownerOrgWide);
+    expect(ownerScope.isOrganizationWide).toBe(true);
+    expect(ownerScope.verifiedCenterId).toBeNull();
+
+    // Active session Center A overrides null verifiedCenterId for DAIRY_OWNER
+    const parsedSessionA = parseActiveSessionPayload({
+      success: true,
+      isCollectionOpen: true,
+      data: {
+        id: 'ses-a',
+        sessionCode: 'SH-A',
+        organizationId: 'dairy-1',
+        centerId: 'center-a',
+        businessDate: '2026-12-27',
+        shift: 'MORNING',
+        status: 'OPEN',
+        totals: { transactionCount: 1, totalLiters: 10, totalAmount: 450 },
+      },
+    });
+    expect(parsedSessionA.centerId).toBe('center-a');
+    expect(parsedSessionA.activeSession?.centerId).toBe('center-a');
+    expect(parsedSessionA.activeSession?.organizationId).toBe('dairy-1');
+
+    const centerARes = resolveOperationalCollectionCenter({
+      dataScope: ownerScope,
+      sessionDairyId: 'dairy-1',
+      activeSessionOrganizationId: parsedSessionA.activeSession?.organizationId,
+      activeSessionCenterId: parsedSessionA.activeSession?.centerId,
+    });
+    expect(centerARes.isValid).toBe(true);
+    expect(centerARes.centerId).toBe('center-a');
+    expect(centerARes.scopeKey).toBe('center-a');
+    expect(centerARes.source).toBe('ACTIVE_SESSION');
+
+    // Switching to Center B resolves Center B strictly
+    const centerBRes = resolveOperationalCollectionCenter({
+      dataScope: ownerScope,
+      sessionDairyId: 'dairy-1',
+      activeSessionOrganizationId: 'dairy-1',
+      activeSessionCenterId: 'center-b',
+    });
+    expect(centerBRes.isValid).toBe(true);
+    expect(centerBRes.centerId).toBe('center-b');
+    expect(centerBRes.scopeKey).toBe('center-b');
+
+    // No active center -> organization-wide fallback
+    const orgRes = resolveOperationalCollectionCenter({
+      dataScope: ownerScope,
+      sessionDairyId: 'dairy-1',
+    });
+    expect(orgRes.isValid).toBe(true);
+    expect(orgRes.centerId).toBeNull();
+    expect(orgRes.scopeKey).toBe('ORG_WIDE');
+    expect(orgRes.isOrganizationWide).toBe(true);
+
+    // Closed window top-level centerId preserved
+    const closedCenterA = parseActiveSessionPayload({
+      success: true,
+      data: null,
+      session: null,
+      centerId: 'center-a',
+      isCollectionOpen: false,
+      schedule: { businessDate: '2026-12-27', nextWindowLabel: 'Evening shift opens at 16:00' },
+    });
+    expect(closedCenterA.isCollectionOpen).toBe(false);
+    expect(closedCenterA.centerId).toBe('center-a');
+
+    // Inconsistent Owner center context (session center-a vs active session center-b) -> fail closed
+    const primaryAdminCenterA = makeOwnerSession({
+      role: 'PRIMARY_DAIRY_ADMIN',
+      centerId: 'center-a',
+      centerIds: ['center-a', 'center-b'],
+    });
+    const conflictRes = resolveOperationalCollectionCenter({
+      dataScope: resolveStaffDataScope(primaryAdminCenterA),
+      sessionDairyId: 'dairy-1',
+      activeSessionOrganizationId: 'dairy-1',
+      activeSessionCenterId: 'center-b',
+    });
+    expect(conflictRes.isValid).toBe(false);
+    expect(conflictRes.scopeKey).toBe('INVALID');
+
+    // Cross-dairy active session -> fail closed
+    const crossDairyRes = resolveOperationalCollectionCenter({
+      dataScope: ownerScope,
+      sessionDairyId: 'dairy-1',
+      activeSessionOrganizationId: 'dairy-999',
+      activeSessionCenterId: 'center-a',
+    });
+    expect(crossDairyRes.isValid).toBe(false);
+
+    // Unassigned centerId for Owner with explicit centerIds -> fail closed
+    const restrictedOwner = makeOwnerSession({
+      role: 'DAIRY_OWNER',
+      centerId: null,
+      centerIds: ['center-a', 'center-b'],
+    });
+    const unassignedRes = resolveOperationalCollectionCenter({
+      dataScope: resolveStaffDataScope(restrictedOwner),
+      sessionDairyId: 'dairy-1',
+      activeSessionOrganizationId: 'dairy-1',
+      activeSessionCenterId: 'center-z',
+    });
+    expect(unassignedRes.isValid).toBe(false);
+  });
+
+  it('16. Owner Collection keeps Center A cached config completely isolated from Center B and Org-Wide caches', () => {
+    const owner = makeOwnerSession({ role: 'DAIRY_OWNER', centerId: null, centerIds: [] });
+    const sharedQc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const cfgOrg = {
+      organizationId: 'dairy-1',
+      centerId: null,
+      configScope: 'ORGANIZATION_WIDE',
+      versionNumber: 1,
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: true,
+      snfUsedForRate: false,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      measurementUnit: 'LITERS',
+      source: 'ACTIVE_TENANT_CONFIG',
+    };
+    const cfgCenterA = {
+      ...cfgOrg,
+      centerId: 'center-a',
+      configScope: 'CENTER_SPECIFIC',
+      versionNumber: 10,
+      snfEnabled: false,
+      snfRequired: false,
+      degreeEnabled: false,
+      degreeRequired: false,
+    };
+    const cfgCenterB = {
+      ...cfgOrg,
+      centerId: 'center-b',
+      configScope: 'CENTER_SPECIFIC',
+      versionNumber: 11,
+      snfEnabled: true,
+      snfRequired: false,
+      degreeEnabled: true,
+      degreeRequired: false,
+    };
+    const charts = [
+      {
+        chartId: 'c-org-cow',
+        name: 'Org Cow SNF',
+        milkCategory: 'COW',
+        axesMode: 'FAT_SNF',
+        centerId: null,
+        versionNumber: 1,
+        isActive: true,
+        isApproved: true,
+        lifecycleStatus: 'PUBLISHED',
+        status: 'ACTIVE',
+      },
+      {
+        chartId: 'c-a-cow',
+        name: 'Center A Cow Fat Only',
+        milkCategory: 'COW',
+        axesMode: 'FAT_ONLY',
+        centerId: 'center-a',
+        versionNumber: 7,
+        isActive: true,
+        isApproved: true,
+        lifecycleStatus: 'PUBLISHED',
+        status: 'ACTIVE',
+      },
+      {
+        chartId: 'c-b-cow',
+        name: 'Center B Cow CLR',
+        milkCategory: 'COW',
+        axesMode: 'FAT_SNF_DEGREE',
+        centerId: 'center-b',
+        versionNumber: 9,
+        isActive: true,
+        isApproved: true,
+        lifecycleStatus: 'PUBLISHED',
+        status: 'ACTIVE',
+      },
+    ];
+
+    sharedQc.setQueryData(['phase6-measurement-config', 'dairy-1', 'ORG_WIDE'], cfgOrg);
+    sharedQc.setQueryData(['phase6-intake-active-charts', 'dairy-1', 'ORG_WIDE'], charts);
+    sharedQc.setQueryData(['phase6-measurement-config', 'dairy-1', 'center-a'], cfgCenterA);
+    sharedQc.setQueryData(['phase6-intake-active-charts', 'dairy-1', 'center-a'], charts);
+    sharedQc.setQueryData(['phase6-measurement-config', 'dairy-1', 'center-b'], cfgCenterB);
+    sharedQc.setQueryData(['phase6-intake-active-charts', 'dairy-1', 'center-b'], charts);
+
+    // 1) Owner with no active center -> ORG_WIDE (FAT + SNF, no CLR, chart v1)
+    const orgRender = renderOwnerCollection({
+      session: owner,
+      queryClient: sharedQc,
+      activeSessionData: { isCollectionOpen: true, businessDate: '2026-12-27', activeSession: null, activeSessionAmount: 0 },
+    });
+    expect(orgRender.html).toContain('COW · FAT_SNF · v1 · LITERS');
+    expect(orgRender.html).toContain('Global Capture (v1 · Org)');
+    expect(orgRender.html).toContain('<rn-text>SNF % * (Required for Rate)</rn-text>');
+    expect(orgRender.html).not.toContain('Degree (CLR)');
+
+    // 2) Owner operating Center A -> Center A FAT_ONLY v7 (no SNF, no CLR)
+    const centerARender = renderOwnerCollection({
+      session: owner,
+      queryClient: sharedQc,
+      activeSessionData: {
+        isCollectionOpen: true,
+        businessDate: '2026-12-27',
+        centerId: 'center-a',
+        activeSession: {
+          id: 's-a',
+          sessionCode: 'SH-A',
+          organizationId: 'dairy-1',
+          centerId: 'center-a',
+          date: '2026-12-27',
+          shift: 'MORNING',
+          status: 'OPEN',
+          transactionCount: 0,
+          totalQuantity: 0,
+          quantityUnitSuffix: 'L',
+        },
+        activeSessionAmount: 0,
+      },
+    });
+    expect(centerARender.html).toContain('COW · FAT_ONLY · v7 · LITERS');
+    expect(centerARender.html).toContain('Operational Center: center-a');
+    expect(centerARender.html).toContain('Global Capture (v10 · Center)');
+    expect(centerARender.html).not.toContain('<rn-text>SNF %');
+    expect(centerARender.html).not.toContain('Degree (CLR)');
+
+    // 3) Owner switching to Center B -> Center B FAT_SNF_DEGREE v9 (Fat + SNF + CLR all shown; never reuses Center A cache!)
+    const centerBRender = renderOwnerCollection({
+      session: owner,
+      queryClient: sharedQc,
+      activeSessionData: {
+        isCollectionOpen: true,
+        businessDate: '2026-12-27',
+        centerId: 'center-b',
+        activeSession: {
+          id: 's-b',
+          sessionCode: 'SH-B',
+          organizationId: 'dairy-1',
+          centerId: 'center-b',
+          date: '2026-12-27',
+          shift: 'MORNING',
+          status: 'OPEN',
+          transactionCount: 0,
+          totalQuantity: 0,
+          quantityUnitSuffix: 'L',
+        },
+        activeSessionAmount: 0,
+      },
+    });
+    expect(centerBRender.html).toContain('COW · FAT_SNF_DEGREE · v9 · LITERS');
+    expect(centerBRender.html).toContain('Operational Center: center-b');
+    expect(centerBRender.html).toContain('Global Capture (v11 · Center)');
+    expect(centerBRender.html).toContain('<rn-text>SNF % * (Required for Rate)</rn-text>');
+    expect(centerBRender.html).toContain('<rn-text>Degree (CLR) * (Required for Rate)</rn-text>');
+    expect(centerBRender.html).toContain('Unit: CLR · Lactometer Degrees');
+
+    // 4) Owner with inconsistent center context -> fail closed, no inputs rendered
+    const inconsistentOwner = makeOwnerSession({
+      role: 'PRIMARY_DAIRY_ADMIN',
+      centerId: 'center-a',
+      centerIds: ['center-a', 'center-b'],
+    });
+    const invalidRender = renderOwnerCollection({
+      session: inconsistentOwner,
+      queryClient: sharedQc,
+      activeSessionData: {
+        isCollectionOpen: true,
+        businessDate: '2026-12-27',
+        centerId: 'center-b',
+        activeSession: {
+          id: 's-b',
+          sessionCode: 'SH-B',
+          organizationId: 'dairy-1',
+          centerId: 'center-b',
+          date: '2026-12-27',
+          shift: 'MORNING',
+          status: 'OPEN',
+          transactionCount: 0,
+          totalQuantity: 0,
+          quantityUnitSuffix: 'L',
+        },
+        activeSessionAmount: 0,
+      },
+    });
+    expect(invalidRender.html).toContain('Center Context Conflict');
+    expect(invalidRender.html).not.toContain('<rn-text>FAT %');
+    expect(invalidRender.html).not.toContain('<rn-text>SNF %');
+  });
+
+  it('17. Loading state and config API failure render zero guessed measurement inputs and block submission', () => {
+    const owner = makeOwnerSession({ role: 'PRIMARY_DAIRY_ADMIN', centerId: null, centerIds: [] });
+
+    // Loading state: activeSessionQuery still resolving -> no guessed inputs
+    const loadingRender = renderOwnerCollection({
+      session: owner,
+      activeSessionLoading: true,
+    });
+    expect(loadingRender.html).toContain('Loading dairy measurement settings');
+    expect(loadingRender.html).not.toContain('<rn-text>FAT %');
+    expect(loadingRender.html).not.toContain('<rn-text>SNF %');
+    expect(loadingRender.html).not.toContain('Degree (CLR)');
+
+    // Config error state: API error stored in QueryCache -> shows error immediately and hides guessed inputs
+    const errQc = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryOnMount: false } },
+    });
+    errQc.getQueryCache().build(errQc, {
+      queryKey: ['phase6-measurement-config', 'dairy-1', 'ORG_WIDE'],
+    }).setState({
+      status: 'error',
+      error: new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration is missing explicit boolean field "snfEnabled".'
+      ),
+      errorUpdatedAt: Date.now(),
+      fetchStatus: 'idle',
+    });
+    const errorRender = renderOwnerCollection({
+      session: owner,
+      queryClient: errQc,
+      activeSessionData: {
+        isCollectionOpen: true,
+        businessDate: '2026-12-27',
+        activeSession: null,
+        activeSessionAmount: 0,
+      },
+    });
+    expect(errorRender.html).toContain('Unable to Load Measurement Config or Rate Charts');
+    expect(errorRender.html).toContain('missing explicit boolean field');
+    expect(errorRender.html).not.toContain('<rn-text>FAT %');
+    expect(errorRender.html).not.toContain('<rn-text>SNF %');
+    expect(errorRender.html).not.toContain('Degree (CLR)');
+  });
+
+  it('18. App foreground resume triggers measurement config & active rate chart revalidation after Dairy Admin change', () => {
+    const { AppState } = require('react-native');
+    const listeners: Array<(state: string) => void> = [];
+    const origAdd = AppState.addEventListener;
+    AppState.addEventListener = jest.fn((evt: string, cb: (s: string) => void) => {
+      if (evt === 'change') listeners.push(cb);
+      return { remove: jest.fn() };
+    });
+
+    const origUseEffect = React.useEffect;
+    const effectFns: Array<() => unknown> = [];
+    const effectSpy = jest.spyOn(React, 'useEffect').mockImplementation((fn: any) => {
+      effectFns.push(fn);
+    });
+
+    const owner = makeOwnerSession({ role: 'DAIRY_OWNER', centerId: 'center-a', centerIds: ['center-a'] });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const refetchSpy = jest.spyOn(qc, 'refetchQueries').mockResolvedValue(undefined);
+    const getCfgSpy = jest.spyOn(dairyBusinessService, 'getDairyMeasurementConfig').mockResolvedValue({
+      organizationId: 'dairy-1',
+      centerId: 'center-a',
+      configScope: 'CENTER_SPECIFIC',
+      isSavedConfig: true,
+      versionNumber: 15,
+      pricingAxesMode: null,
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: false,
+      snfRequired: false,
+      snfUsedForRate: false,
+      degreeEnabled: false,
+      degreeRequired: false,
+      degreeUsedForRate: false,
+      degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+      degreeUnit: 'CLR',
+      measurementUnit: 'LITERS',
+      fatMin: null,
+      fatMax: null,
+      snfMin: null,
+      snfMax: null,
+      degreeMin: 15,
+      degreeMax: 45,
+      morningShiftStartHour: 5,
+      morningShiftEndHour: 12,
+      eveningShiftStartHour: 16,
+      eveningShiftEndHour: 23,
+      source: 'ACTIVE_TENANT_CONFIG',
+    });
+    const listChartsSpy = jest.spyOn(dairyBusinessService, 'listRateChartsWithMeta').mockResolvedValue({
+      charts: [],
+      meta: { canSelfApprove: true, otherCheckersCount: 0 },
+    });
+
+    try {
+      const cfgQuery = qc.getQueryCache().build(qc, {
+        queryKey: ['phase6-measurement-config', 'dairy-1', 'center-a'],
+      });
+      const chartQuery = qc.getQueryCache().build(qc, {
+        queryKey: ['phase6-intake-active-charts', 'dairy-1', 'center-a'],
+      });
+      cfgQuery.setData({
+        organizationId: 'dairy-1',
+        centerId: 'center-a',
+        configScope: 'CENTER_SPECIFIC',
+        isSavedConfig: true,
+        versionNumber: 14,
+        pricingAxesMode: null,
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: true,
+        snfRequired: true,
+        snfUsedForRate: false,
+        degreeEnabled: false,
+        degreeRequired: false,
+        degreeUsedForRate: false,
+        degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
+        degreeUnit: 'CLR',
+        measurementUnit: 'LITERS',
+        source: 'ACTIVE_TENANT_CONFIG',
+      });
+      chartQuery.setData([]);
+
+      const activeRefetch = jest.fn(async () => {});
+      renderToStaticMarkup(
+        <QueryClientProvider client={qc}>
+          <MilkCollectionModuleView
+            session={owner}
+            gates={resolveStaffModuleQueryGates({ moduleId: 'milk-collection', session: owner })}
+            isWide={false}
+            scopeSubtitle="Center A"
+            activeSessionQuery={{
+              data: { isCollectionOpen: true, centerId: 'center-a', businessDate: '2026-12-27', activeSession: null, activeSessionAmount: 0 },
+              isLoading: false,
+              isError: false,
+              refetch: activeRefetch,
+            }}
+            transactionsQuery={{ data: [], isLoading: false, isError: false, refetch: jest.fn(async () => {}) }}
+            navigateGuarded={jest.fn()}
+            LoadingView={null}
+            ErrorView={() => null}
+          />
+        </QueryClientProvider>
+      );
+
+      // Run captured effects to attach AppState listener, then fire foreground resume
+      const cleanups: Array<() => void> = [];
+      for (const fn of effectFns) {
+        const ret = fn();
+        if (typeof ret === 'function') cleanups.push(ret as () => void);
+      }
+      expect(listeners.length).toBeGreaterThan(0);
+      for (const cb of listeners) {
+        cb('active');
+      }
+
+      expect(activeRefetch).toHaveBeenCalled();
+      expect(getCfgSpy).toHaveBeenCalledWith('dairy-1', 'center-a');
+      expect(listChartsSpy).toHaveBeenCalledWith('center-a');
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
+      qc.clear();
+    } finally {
+      AppState.addEventListener = origAdd;
+      effectSpy.mockRestore();
+      refetchSpy.mockRestore();
+      React.useEffect = origUseEffect;
+    }
+  });
+
+  it('19. Disabled global SNF & Degree hide analyzer SNF/CLR preview fields and omit disabled measurements from intake & override provenance', async () => {
+    sharedCollectionHardwareOrchestrator.ingestAnalyzerSerialChunk(
+      'FAT:04.2 SNF:08.6 CLR:29.5 ST\n'
+    );
+    sharedCollectionHardwareOrchestrator.ingestAnalyzerSerialChunk(
+      'FAT:04.2 SNF:08.6 CLR:29.5 ST\n'
+    );
+    const owner = makeOwnerSession({ role: 'DAIRY_OWNER', centerId: 'center-a', centerIds: ['center-a'] });
+
+    const { html } = renderOwnerCollection({
+      session: owner,
+      cacheScopeKey: 'center-a',
+      activeSessionData: {
+        isCollectionOpen: true,
+        businessDate: '2026-12-27',
+        centerId: 'center-a',
+        activeSession: {
+          id: 'ses-a',
+          sessionCode: 'SH-A',
+          organizationId: 'dairy-1',
+          centerId: 'center-a',
+          date: '2026-12-27',
+          shift: 'MORNING',
+          status: 'OPEN',
+          transactionCount: 0,
+          totalQuantity: 0,
+          quantityUnitSuffix: 'L',
+        },
+        activeSessionAmount: 0,
+      },
+      cfg: {
+        organizationId: 'dairy-1',
+        centerId: 'center-a',
+        configScope: 'CENTER_SPECIFIC',
+        isSavedConfig: true,
+        versionNumber: 12,
+        pricingAxesMode: null,
+        fatEnabled: true,
+        fatRequired: true,
+        fatUsedForRate: true,
+        snfEnabled: false,
+        snfRequired: false,
+        snfUsedForRate: false,
+        degreeEnabled: false,
+        degreeRequired: false,
+        degreeUsedForRate: false,
+        measurementUnit: 'LITERS',
+        source: 'ACTIVE_TENANT_CONFIG',
+      },
+      charts: [
+        {
+          chartId: 'c-fat-only',
+          name: 'Cow Fat Only',
+          milkCategory: 'COW',
+          axesMode: 'FAT_ONLY',
+          centerId: 'center-a',
+          versionNumber: 3,
+          isActive: true,
+          isApproved: true,
+          lifecycleStatus: 'PUBLISHED',
+          status: 'ACTIVE',
+        },
+      ],
+    });
+
+    // Live analyzer frame rendered FAT only — SNF & CLR hidden when globally OFF
+    expect(html).toContain('FAT: 04.2%');
+    expect(html).not.toContain('SNF: 08.6%');
+    expect(html).not.toContain('CLR: 29.5');
+
+    // Verify intake omits disabled SNF & Degree and keeps MANUAL_OVERRIDE provenance + raw frame intact
+    const postSpy = jest.spyOn(apiClient, 'post').mockResolvedValueOnce({
+      data: {
+        success: true,
+        receiptNumber: 'RCP-OVR-1',
+        customerId: 'cust-1',
+        farmerCode: 'F01',
+        farmerName: 'Suresh',
+        data: {
+          id: 'txn-ovr-1',
+          totalAmount: 420,
+          appliedRatePerLiter: 42,
+          rateChartVersion: 3,
+          axesMode: 'FAT_ONLY',
+          measurementUnit: 'LITERS',
+          fatPercentage: 4.2,
+          snfPercentage: null,
+          clrDensity: null,
+        },
+      },
+    } as any);
+
+    await dairyBusinessService.createMilkIntake({
+      customerId: 'cust-1',
+      centerId: 'center-a',
+      milkCategory: 'COW',
+      weightLiters: 10,
+      fatPercentage: 4.2,
+      snfPercentage: null,
+      degreeValue: null,
+      measurementSource: 'MANUAL_OVERRIDE',
+      overrideReason: 'Verified Fat reading manually',
+      provenance: {
+        weightSource: 'MANUAL',
+        fatSource: 'MANUAL',
+        snfSource: 'MANUAL',
+        clrSource: 'MANUAL',
+        manualOverride: true,
+        overrideReason: 'Verified Fat reading manually',
+        rawAnalyzerFrame: 'FAT:04.2 SNF:08.6 CLR:29.5 ST',
+      },
+    });
+
+    const sent = postSpy.mock.calls[0][1] as Record<string, any>;
+    expect(sent.centerId).toBe('center-a');
+    expect(sent.snfPercentage).toBeUndefined();
+    expect(sent.degreeValue).toBeUndefined();
+    expect(sent.readingSource).toBe('MANUAL_ENTRY');
+    expect(sent.overrideReason).toBe('Verified Fat reading manually');
+    expect(sent.provenance.manualOverride).toBe(true);
+    expect(sent.provenance.rawAnalyzerFrame).toBe('FAT:04.2 SNF:08.6 CLR:29.5 ST');
+  });
+
+  it('20. Full Mobile <-> Web parity check produces identical requirements, chart version, pricing axes, and price across FAT_ONLY, FAT_SNF, and FAT_SNF_DEGREE', () => {
+    const cfg = {
+      organizationId: 'dairy-1',
+      centerId: 'center-a',
+      versionNumber: 20,
+      isActive: true,
+      fatEnabled: true,
+      fatRequired: true,
+      fatUsedForRate: true,
+      snfEnabled: true,
+      snfRequired: false,
+      snfUsedForRate: true,
+      degreeEnabled: true,
+      degreeRequired: false,
+      degreeUsedForRate: true,
+    };
+    const charts = [
+      {
+        chartId: 'c-cow',
+        versionId: 'v-cow-4',
+        name: 'Cow CLR',
+        milkCategory: 'COW' as const,
+        pricingType: 'TWO_AXIS_FORMULA' as const,
+        axesMode: 'FAT_SNF_DEGREE' as const,
+        centerId: 'center-a',
+        versionNumber: 4,
+        isActive: true,
+        isApproved: true,
+        lifecycleStatus: 'PUBLISHED',
+        status: 'ACTIVE',
+        baseRate: 38,
+        baseFat: 3.5,
+        baseSnf: 8.5,
+        baseDegree: 28,
+        fatFactor: 4.2,
+        snfFactor: 1.8,
+        degreeFactor: 0.5,
+      },
+      {
+        chartId: 'c-buf',
+        versionId: 'v-buf-2',
+        name: 'Buffalo SNF',
+        milkCategory: 'BUFFALO' as const,
+        pricingType: 'TWO_AXIS_FORMULA' as const,
+        axesMode: 'FAT_SNF' as const,
+        centerId: null,
+        versionNumber: 2,
+        isActive: true,
+        isApproved: true,
+        lifecycleStatus: 'PUBLISHED',
+        status: 'ACTIVE',
+        baseRate: 49.3,
+        baseFat: 6.0,
+        baseSnf: 8.5,
+        fatFactor: 5.5,
+        snfFactor: 2.1,
+      },
+    ];
+
+    // COW: global capture ON + FAT_SNF_DEGREE -> Fat, SNF, CLR all REQUIRED_FOR_RATE
+    const cowPick = selectActiveRateChartForCategory(charts, {
+      milkCategory: 'COW',
+      centerId: 'center-a',
+      referenceDate: '2026-12-27',
+    });
+    const cowReqs = resolveCategoryMeasurementRequirements({
+      config: cfg,
+      chart: cowPick.chart,
+      milkCategory: 'COW',
+      referenceDate: '2026-12-27',
+    });
+    expect(cowReqs.fatMode).toBe('REQUIRED_FOR_RATE');
+    expect(cowReqs.snfMode).toBe('REQUIRED_FOR_RATE');
+    expect(cowReqs.degreeMode).toBe('REQUIRED_FOR_RATE');
+    const cowPrice = calculateAuthoritativeMilkPrice({
+      chart: cowPick.chart!,
+      milkCategory: 'COW',
+      weightLiters: 10,
+      fatPercentage: 4.0,
+      snfPercentage: 8.5,
+      degreeValue: 30.0,
+    });
+    expect(cowPrice.isValid).toBe(true);
+    expect(cowPrice.rateChartVersion).toBe(4);
+    expect(cowPrice.degreeValue).toBe(30.0);
+
+    // BUFFALO: global capture ON + FAT_SNF -> CLR is OPTIONAL and excluded from pricing
+    const bufPick = selectActiveRateChartForCategory(charts, {
+      milkCategory: 'BUFFALO',
+      centerId: 'center-a',
+      referenceDate: '2026-12-27',
+    });
+    const bufReqs = resolveCategoryMeasurementRequirements({
+      config: cfg,
+      chart: bufPick.chart,
+      milkCategory: 'BUFFALO',
+      referenceDate: '2026-12-27',
+    });
+    expect(bufReqs.fatMode).toBe('REQUIRED_FOR_RATE');
+    expect(bufReqs.snfMode).toBe('REQUIRED_FOR_RATE');
+    expect(bufReqs.degreeMode).toBe('OPTIONAL');
+    const bufPriceWithClr = calculateAuthoritativeMilkPrice({
+      chart: bufPick.chart!,
+      milkCategory: 'BUFFALO',
+      weightLiters: 10,
+      fatPercentage: 6.5,
+      snfPercentage: 9.0,
+      degreeValue: 32.0,
+    });
+    const bufPriceWithoutClr = calculateAuthoritativeMilkPrice({
+      chart: bufPick.chart!,
+      milkCategory: 'BUFFALO',
+      weightLiters: 10,
+      fatPercentage: 6.5,
+      snfPercentage: 9.0,
+      degreeValue: null,
+    });
+    expect(bufPriceWithClr.isValid).toBe(true);
+    expect(bufPriceWithClr.degreeValue).toBeNull();
+    expect(bufPriceWithClr.totalAmount).toBe(bufPriceWithoutClr.totalAmount);
+
+    // FAT_ONLY: global SNF & CLR ON -> both OPTIONAL, excluded from pricing
+    const fatOnlyChart = {
+      chartId: 'c-fat',
+      versionId: 'v-fat-1',
+      name: 'Cow Fat Only',
+      milkCategory: 'COW' as const,
+      pricingType: 'TWO_AXIS_FORMULA' as const,
+      axesMode: 'FAT_ONLY' as const,
+      centerId: 'center-a',
+      versionNumber: 1,
+      isActive: true,
+      isApproved: true,
+      lifecycleStatus: 'PUBLISHED',
+      status: 'ACTIVE',
+      baseRate: 34,
+      baseFat: 3.5,
+      fatFactor: 4.0,
+    };
+    const fatOnlyReqs = resolveCategoryMeasurementRequirements({
+      config: cfg,
+      chart: fatOnlyChart,
+      milkCategory: 'COW',
+      referenceDate: '2026-12-27',
+    });
+    expect(fatOnlyReqs.fatMode).toBe('REQUIRED_FOR_RATE');
+    expect(fatOnlyReqs.snfMode).toBe('OPTIONAL');
+    expect(fatOnlyReqs.degreeMode).toBe('OPTIONAL');
+    const fatOnlyPrice = calculateAuthoritativeMilkPrice({
+      chart: fatOnlyChart,
+      milkCategory: 'COW',
+      weightLiters: 10,
+      fatPercentage: 4.5,
+      snfPercentage: 8.8,
+      degreeValue: 30.0,
+    });
+    expect(fatOnlyPrice.isValid).toBe(true);
+    expect(fatOnlyPrice.snfPercentage).toBeNull();
+    expect(fatOnlyPrice.degreeValue).toBeNull();
   });
 });

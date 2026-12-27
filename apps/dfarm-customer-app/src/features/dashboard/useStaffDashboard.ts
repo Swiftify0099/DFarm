@@ -58,6 +58,8 @@ export interface StaffDashboardMetrics {
 export interface StaffShiftSessionSummary {
   id: string;
   sessionCode: string;
+  organizationId?: string | null;
+  centerId?: string | null;
   date: string;
   shift: string;
   status: string;

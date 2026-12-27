@@ -185,4 +185,110 @@ describe('Rate Chart Axes Mismatch Remediation & Query Cache Isolation', () => {
       expect(modeSelect.value).toBe('FAT_ONLY')
     })
   })
+
+  it('closes publish modal on RATE_CHART_REQUIRES_DISABLED_MEASUREMENT for BUFFALO FAT_SNF and lets admin enable SNF capture & retry publish', async () => {
+    const sharedClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+
+    vi.spyOn(api.centers, 'getAll').mockResolvedValue([])
+    vi.spyOn(api.measurementConfig, 'get').mockResolvedValue({
+      success: true,
+      data: {
+        activeConfig: {
+          versionNumber: 2,
+          fatEnabled: true,
+          fatRequired: true,
+          snfEnabled: false,
+          snfRequired: false,
+          degreeEnabled: false,
+          degreeRequired: false,
+        },
+        history: [],
+      },
+    } as any)
+    vi.spyOn(api.rateCharts, 'getAllWithMeta').mockResolvedValue({
+      charts: [
+        {
+          id: 'ver-buf-1',
+          chartId: 'chart-buf-1',
+          versionId: 'ver-buf-1',
+          title: 'Buffalo FAT_SNF Matrix',
+          milkCategory: 'BUFFALO',
+          pricingType: 'GRID',
+          axesMode: 'FAT_SNF',
+          centerId: null,
+          centerScope: 'ORGANIZATION_WIDE',
+          status: 'APPROVED',
+          lifecycleStatus: 'APPROVED',
+          version: 1,
+          effectiveDate: '2026-12-27',
+          cellCount: 10,
+        } as any,
+      ],
+      meta: { canSelfApprove: true, otherCheckersCount: 0 },
+    })
+
+    const updateSpy = vi.spyOn(api.measurementConfig, 'update').mockResolvedValue({
+      success: true,
+      data: { versionNumber: 3, fatEnabled: true, snfEnabled: true, snfRequired: false, degreeEnabled: false },
+    } as any)
+
+    const activateErr = Object.assign(
+      new Error("Cannot publish BUFFALO rate chart with 'FAT_SNF' axes: Rate chart 'FAT_SNF' requires SNF %, but SNF capture is disabled in global measurement configuration."),
+      {
+        code: 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT',
+        status: 400,
+        details: {
+          milkCategory: 'BUFFALO',
+          rateChartId: 'chart-buf-1',
+          rateChartVersionId: 'ver-buf-1',
+          rateChartVersion: 1,
+          organizationId: mockUser.dairyId,
+          centerId: null,
+          scope: 'ORGANIZATION_WIDE',
+          requiredAxes: 'FAT_SNF',
+          disabledField: 'SNF',
+        },
+      }
+    )
+    const activateSpy = vi
+      .spyOn(api.rateCharts, 'activateVersion')
+      .mockRejectedValueOnce(activateErr)
+      .mockResolvedValueOnce({ success: true } as any)
+
+    render(
+      <QueryClientProvider client={sharedClient}>
+        <MemoryRouter>
+          <RateChartManagement />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    const publishBtn = await screen.findByRole('button', { name: /^Publish$/i })
+    fireEvent.click(publishBtn)
+
+    const confirmBtn = await screen.findByRole('button', { name: /Publish Live/i })
+    fireEvent.click(confirmBtn)
+
+    // Modal closes and actionable remediation controls appear
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Publish Live/i })).toBeNull()
+      expect(screen.getByRole('button', { name: /Enable SNF Capture & Publish/i })).toBeTruthy()
+      const settingsLink = screen.getByRole('link', { name: /Open Measurement Settings/i })
+      expect(settingsLink.getAttribute('href')).toBe('/profile?tab=MEASUREMENTS')
+    })
+
+    // 1-click remediation enables SNF capture (optional globally) and retries publish
+    fireEvent.click(screen.getByRole('button', { name: /Enable SNF Capture & Publish/i }))
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(mockUser.dairyId, {
+        centerId: null,
+        snfEnabled: true,
+        snfRequired: false,
+      })
+      expect(activateSpy).toHaveBeenCalledTimes(2)
+      expect(screen.getByText(/Enabled SNF capture .* and published the BUFFALO rate chart/i)).toBeTruthy()
+    })
+  })
 })

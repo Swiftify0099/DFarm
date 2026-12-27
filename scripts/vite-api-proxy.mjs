@@ -1,4 +1,6 @@
 import dns from 'node:dns/promises'
+import http from 'node:http'
+import https from 'node:https'
 import net from 'node:net'
 
 const OFFLINE_DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH'])
@@ -38,6 +40,15 @@ export function createResilientApiProxyConfig({
 }) {
   const targetHost = parseHostname(proxyTarget)
   const checkRemoteDns = isRemoteHostname(targetHost)
+  const isHttps = /^https:\/\//i.test(proxyTarget)
+  const isHttp = /^http:\/\//i.test(proxyTarget)
+  // Node.js 19+ defaults globalAgent.keepAlive=true; remote edges (Render/Cloudflare) close idle TLS
+  // sockets, causing `read ECONNRESET at TLSWrap.onStreamRead` when Vite reuses a stale pooled socket.
+  const proxyAgent = isHttps
+    ? new https.Agent({ keepAlive: false, maxSockets: 64 })
+    : isHttp
+    ? new http.Agent({ keepAlive: false, maxSockets: 64 })
+    : undefined
 
   let lastDnsOkAtMs = 0
   let offlineUntilMs = 0
@@ -138,7 +149,8 @@ export function createResilientApiProxyConfig({
   return {
     target: proxyTarget,
     changeOrigin: true,
-    secure: proxyTarget.startsWith('https://'),
+    secure: isHttps,
+    ...(proxyAgent ? { agent: proxyAgent } : {}),
     timeout: timeoutMs,
     proxyTimeout: timeoutMs,
     async bypass(req, res) {

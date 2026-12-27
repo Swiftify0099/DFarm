@@ -219,9 +219,22 @@ export const RateChartManagement: React.FC = () => {
   const canSubmitRate = hasPermission('SUBMIT_RATE_CHART')
   const canApproveRate = hasPermission('APPROVE_RATE_CHART')
   const canPublishRate = hasPermission('PUBLISH_RATE_CHART')
+  const canUpdateMeasurementConfig = [
+    'SUPER_ADMIN',
+    'DAIRY_ADMIN',
+    'PRIMARY_DAIRY_ADMIN',
+    'DAIRY_OWNER',
+  ].includes(String(user?.role || '').trim().toUpperCase())
 
   const [mode, setMode] = useState<ManagementMode>('EXISTING')
   const [notice, setNotice] = useState<{ type: 'success' | 'danger'; message: string } | null>(null)
+  const [publishBlockedRemediation, setPublishBlockedRemediation] = useState<{
+    chartOrVersionId: string
+    milkCategory: string
+    requiredAxes: string
+    disabledField: 'SNF' | 'DEGREE'
+    centerId: string | null
+  } | null>(null)
   const [selectedChart, setSelectedChart] = useState<MilkRateChart | null>(null)
   const [showMatrixModal, setShowMatrixModal] = useState(false)
   const [showActivateModal, setShowActivateModal] = useState(false)
@@ -1152,10 +1165,92 @@ export const RateChartManagement: React.FC = () => {
     mutationFn: (chartOrVersionId: string) => api.rateCharts.activateVersion(chartOrVersionId, user?.fullName || 'Dairy Admin'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setPublishBlockedRemediation(null)
       setShowActivateModal(false)
       setNotice({ type: 'success', message: 'Rate chart version published & synced for Collection Terminals.' })
     },
-    onError: (err: any) => setNotice({ type: 'danger', message: err?.message || 'Publication failed.' }),
+    onError: (err: any, chartOrVersionId: string) => {
+      setShowActivateModal(false)
+      const disabledField = String(err?.details?.disabledField || '').toUpperCase()
+      if (
+        err?.code === 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT' &&
+        (disabledField === 'SNF' || disabledField === 'DEGREE')
+      ) {
+        const fieldLabel = disabledField === 'SNF' ? 'SNF %' : 'Degree (CLR)'
+        const milkCat = String(err?.details?.milkCategory || selectedChart?.milkCategory || '').toUpperCase() || 'Rate'
+        const requiredAxes = String(err?.details?.requiredAxes || selectedChart?.axesMode || 'FAT_SNF')
+        const targetCenterId = typeof err?.details?.centerId === 'string' && err.details.centerId.trim()
+          ? err.details.centerId.trim()
+          : null
+        setPublishBlockedRemediation({
+          chartOrVersionId,
+          milkCategory: milkCat,
+          requiredAxes,
+          disabledField: disabledField as 'SNF' | 'DEGREE',
+          centerId: targetCenterId,
+        })
+        setNotice({
+          type: 'danger',
+          message:
+            err?.message ||
+            `Cannot publish ${milkCat} rate chart with '${requiredAxes}' axes because ${fieldLabel} capture is disabled in measurement settings. Enable ${fieldLabel} capture (kept optional globally so other categories stay unaffected) and retry publishing.`,
+        })
+        return
+      }
+      setPublishBlockedRemediation(null)
+      setNotice({ type: 'danger', message: err?.message || 'Publication failed.' })
+    },
+  })
+
+  const enableCaptureAndPublishMutation = useMutation({
+    mutationFn: async (rem: {
+      chartOrVersionId: string
+      milkCategory: string
+      requiredAxes: string
+      disabledField: 'SNF' | 'DEGREE'
+      centerId: string | null
+    }) => {
+      if (!user?.dairyId) throw new Error('Dairy ID is required to update measurement configuration.')
+      await api.measurementConfig.update(user.dairyId, {
+        centerId: rem.centerId,
+        ...(rem.disabledField === 'SNF'
+          ? { snfEnabled: true, snfRequired: false }
+          : { degreeEnabled: true, degreeRequired: false }),
+      })
+      queryClient.invalidateQueries({ queryKey: ['dairyProfileMeasurementConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['rateChartMeasurementConfig'] })
+      queryClient.invalidateQueries({ queryKey: ['dairyMeasurementConfig'] })
+      await api.rateCharts.activateVersion(rem.chartOrVersionId, user?.fullName || 'Dairy Admin')
+      return rem
+    },
+    onSuccess: (rem) => {
+      const fieldLabel = rem.disabledField === 'SNF' ? 'SNF' : 'Degree (CLR)'
+      queryClient.invalidateQueries({ queryKey: ['rateCharts'] })
+      setPublishBlockedRemediation(null)
+      setShowActivateModal(false)
+      setNotice({
+        type: 'success',
+        message: `Enabled ${fieldLabel} capture (optional globally; required for ${rem.requiredAxes} charts) and published the ${rem.milkCategory} rate chart for Collection Terminals.`,
+      })
+    },
+    onError: (err: any, rem) => {
+      const nextDisabledField = String(err?.details?.disabledField || '').toUpperCase()
+      if (
+        err?.code === 'RATE_CHART_REQUIRES_DISABLED_MEASUREMENT' &&
+        (nextDisabledField === 'SNF' || nextDisabledField === 'DEGREE')
+      ) {
+        setPublishBlockedRemediation({
+          ...rem,
+          disabledField: nextDisabledField as 'SNF' | 'DEGREE',
+        })
+      } else {
+        setPublishBlockedRemediation(null)
+      }
+      setNotice({
+        type: 'danger',
+        message: err?.message || 'Failed enabling capture configuration and publishing rate chart.',
+      })
+    },
   })
 
   const deactivateMutation = useMutation({
@@ -2210,9 +2305,37 @@ export const RateChartManagement: React.FC = () => {
           title={notice.type === 'success' ? 'Action Complete' : 'Action Blocked'}
           message={notice.message}
           action={
-            <button onClick={() => setNotice(null)} className="text-xs underline font-bold">
-              Dismiss
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {publishBlockedRemediation && (
+                <>
+                  {canUpdateMeasurementConfig && (
+                    <ClayButton
+                      variant="primary"
+                      size="sm"
+                      isLoading={enableCaptureAndPublishMutation.isPending}
+                      onClick={() => enableCaptureAndPublishMutation.mutate(publishBlockedRemediation)}
+                    >
+                      Enable {publishBlockedRemediation.disabledField === 'SNF' ? 'SNF' : 'Degree (CLR)'} Capture &amp; Publish
+                    </ClayButton>
+                  )}
+                  <a
+                    href={`/profile?tab=MEASUREMENTS${publishBlockedRemediation.centerId ? `&centerId=${encodeURIComponent(publishBlockedRemediation.centerId)}` : ''}`}
+                    className="text-xs font-extrabold underline text-[#FF6A00] whitespace-nowrap"
+                  >
+                    Open Measurement Settings
+                  </a>
+                </>
+              )}
+              <button
+                onClick={() => {
+                  setNotice(null)
+                  setPublishBlockedRemediation(null)
+                }}
+                className="text-xs underline font-bold cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           }
         />
       )}

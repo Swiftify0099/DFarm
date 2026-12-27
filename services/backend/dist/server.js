@@ -9,6 +9,10 @@ import { logger } from './shared/logger/index.js';
 let server = null;
 export function startServer() {
     server = http.createServer(app);
+    // Prevent Node's default 5s keepAliveTimeout from closing idle sockets before Render's proxy does
+    // (which surfaces as ECONNRESET / HTTP 502 on client requests).
+    server.keepAliveTimeout = 120_000;
+    server.headersTimeout = 125_000;
     server.on('error', (err) => {
         if (err.code === 'EADDRINUSE') {
             logger.fatal({ port: config.PORT }, `Port ${config.PORT} is already in use by another process. Please free port ${config.PORT} or configure a different PORT.`);

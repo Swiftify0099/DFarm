@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import https from 'node:https'
 import { EventEmitter } from 'node:events'
 import { createResilientApiProxyConfig } from './vite-api-proxy.mjs'
 
@@ -102,4 +104,20 @@ test('createResilientApiProxyConfig handles transient ECONNRESET with 502 and EN
   assert.equal(resDns.getStatus(), 503)
   assert.equal(resDns.getJson().error.code, 'PROXY_UPSTREAM_UNAVAILABLE')
   assert.equal(resDns.getJson().error.upstreamCode, 'ENOTFOUND')
+})
+
+test('createResilientApiProxyConfig disables keep-alive socket pooling to prevent stale TLS ECONNRESET', () => {
+  const httpsCfg = createResilientApiProxyConfig({
+    proxyTarget: 'https://dfarm-backend.onrender.com',
+  })
+  assert.ok(httpsCfg.agent instanceof https.Agent)
+  assert.notEqual(httpsCfg.agent, https.globalAgent)
+  assert.equal(httpsCfg.agent.keepAlive, false)
+
+  const httpCfg = createResilientApiProxyConfig({
+    proxyTarget: 'http://localhost:4000',
+  })
+  assert.ok(httpCfg.agent instanceof http.Agent)
+  assert.notEqual(httpCfg.agent, http.globalAgent)
+  assert.equal(httpCfg.agent.keepAlive, false)
 })

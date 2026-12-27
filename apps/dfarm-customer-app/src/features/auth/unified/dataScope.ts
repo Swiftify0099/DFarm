@@ -257,3 +257,298 @@ export function resolveStaffDataScope(
     reason: 'Center-scoped staff session bound to verified center.',
   };
 }
+
+export type OperationalCenterSource =
+  | 'ACTIVE_SESSION'
+  | 'VERIFIED_SCOPE'
+  | 'SELECTED_CENTER'
+  | 'ACTIVE_CONFIG'
+  | 'ORGANIZATION_WIDE'
+  | 'NONE';
+
+export interface OperationalCollectionCenterResult {
+  centerId: string | null;
+  scopeKey: string;
+  source: OperationalCenterSource;
+  isValid: boolean;
+  isOrganizationWide: boolean;
+  reason: string;
+}
+
+function isCenterInAllowedList(centerId: string, allowedIds: readonly string[]): boolean {
+  const needle = centerId.toLowerCase();
+  return allowedIds.some((id) => id.toLowerCase() === needle);
+}
+
+/**
+ * Resolves the single authoritative operational center for Mobile Milk Collection so
+ * measurement config, active rate chart selection, farmer validation, rate preview,
+ * intake commit, and receipt metadata always operate on the exact same verified center.
+ *
+ * Precedence:
+ *   1. Active collection session centerId (when returned and verified against caller scope)
+ *   2. Verified session / signed JWT centerId (`dataScope.verifiedCenterId`)
+ *   3. Authorized selected-center context (only when verified against caller scope)
+ *   4. Active configuration centerId (when non-null and verified against caller scope)
+ *   5. Organization-wide fallback (`centerId: null`, `scopeKey: 'ORG_WIDE'`) only when genuinely org-wide
+ *
+ * Fails closed (`isValid: false`, `scopeKey: 'INVALID'`) on cross-dairy or conflicting center contexts.
+ */
+export function resolveOperationalCollectionCenter(params: {
+  dataScope: StaffDataScope;
+  sessionDairyId?: string | null;
+  activeSessionOrganizationId?: string | null;
+  activeSessionCenterId?: string | null;
+  authorizedSelectedCenterId?: string | null;
+  activeConfigCenterId?: string | null;
+}): OperationalCollectionCenterResult {
+  const { dataScope } = params;
+  if (!dataScope?.isValid) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: dataScope?.reason || 'Staff center scope is invalid or missing.',
+    };
+  }
+
+  const sessionDairy = cleanId(params.sessionDairyId);
+  const activeSessionOrg = cleanId(params.activeSessionOrganizationId);
+  if (
+    sessionDairy &&
+    activeSessionOrg &&
+    sessionDairy.toLowerCase() !== activeSessionOrg.toLowerCase()
+  ) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: 'Active collection session belongs to a different dairy organization.',
+    };
+  }
+
+  const activeSessionCenter = cleanId(params.activeSessionCenterId);
+  const verifiedCenter = cleanId(dataScope.verifiedCenterId);
+  const selectedCenter = cleanId(params.authorizedSelectedCenterId);
+  const configCenter = cleanId(params.activeConfigCenterId);
+  const allowedCenters = cleanIdList(dataScope.verifiedCenterIds);
+
+  if (!dataScope.isOrganizationWide) {
+    if (!verifiedCenter) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Assigned center context is missing for center-scoped staff.',
+      };
+    }
+    if (activeSessionCenter && activeSessionCenter.toLowerCase() !== verifiedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Active session center conflicts with assigned collection center.',
+      };
+    }
+    if (selectedCenter && selectedCenter.toLowerCase() !== verifiedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Selected center conflicts with assigned collection center.',
+      };
+    }
+    if (configCenter && configCenter.toLowerCase() !== verifiedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Active measurement configuration center conflicts with assigned collection center.',
+      };
+    }
+    return {
+      centerId: verifiedCenter,
+      scopeKey: verifiedCenter,
+      source: activeSessionCenter ? 'ACTIVE_SESSION' : 'VERIFIED_SCOPE',
+      isValid: true,
+      isOrganizationWide: false,
+      reason: activeSessionCenter
+        ? 'Verified active session matches assigned collection center.'
+        : 'Using verified assigned collection center.',
+    };
+  }
+
+  // Organization-wide roles (DAIRY_OWNER / PRIMARY_DAIRY_ADMIN / org-wide DAIRY_ADMIN)
+  if (
+    allowedCenters.length > 0 &&
+    activeSessionCenter &&
+    !isCenterInAllowedList(activeSessionCenter, allowedCenters)
+  ) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: 'Active session center is outside server-assigned centerIds.',
+    };
+  }
+  if (
+    allowedCenters.length > 0 &&
+    selectedCenter &&
+    !isCenterInAllowedList(selectedCenter, allowedCenters)
+  ) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: 'Selected center is outside server-assigned centerIds.',
+    };
+  }
+  if (
+    allowedCenters.length > 0 &&
+    configCenter &&
+    !isCenterInAllowedList(configCenter, allowedCenters)
+  ) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: 'Active measurement configuration center is outside server-assigned centerIds.',
+    };
+  }
+
+  if (
+    activeSessionCenter &&
+    verifiedCenter &&
+    activeSessionCenter.toLowerCase() !== verifiedCenter.toLowerCase()
+  ) {
+    return {
+      centerId: null,
+      scopeKey: 'INVALID',
+      source: 'NONE',
+      isValid: false,
+      isOrganizationWide: false,
+      reason: 'Active session center conflicts with verified Owner center context.',
+    };
+  }
+
+  if (activeSessionCenter) {
+    if (selectedCenter && selectedCenter.toLowerCase() !== activeSessionCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Selected center conflicts with the active collection session center.',
+      };
+    }
+    if (configCenter && configCenter.toLowerCase() !== activeSessionCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Active measurement configuration center conflicts with active session center.',
+      };
+    }
+    return {
+      centerId: activeSessionCenter,
+      scopeKey: activeSessionCenter,
+      source: 'ACTIVE_SESSION',
+      isValid: true,
+      isOrganizationWide: false,
+      reason: 'Using verified active collection session center.',
+    };
+  }
+
+  if (verifiedCenter) {
+    if (selectedCenter && selectedCenter.toLowerCase() !== verifiedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Selected center conflicts with verified session center.',
+      };
+    }
+    if (configCenter && configCenter.toLowerCase() !== verifiedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Active measurement configuration center conflicts with verified session center.',
+      };
+    }
+    return {
+      centerId: verifiedCenter,
+      scopeKey: verifiedCenter,
+      source: 'VERIFIED_SCOPE',
+      isValid: true,
+      isOrganizationWide: false,
+      reason: 'Using verified session center.',
+    };
+  }
+
+  if (selectedCenter) {
+    if (configCenter && configCenter.toLowerCase() !== selectedCenter.toLowerCase()) {
+      return {
+        centerId: null,
+        scopeKey: 'INVALID',
+        source: 'NONE',
+        isValid: false,
+        isOrganizationWide: false,
+        reason: 'Active measurement configuration center conflicts with selected center.',
+      };
+    }
+    return {
+      centerId: selectedCenter,
+      scopeKey: selectedCenter,
+      source: 'SELECTED_CENTER',
+      isValid: true,
+      isOrganizationWide: false,
+      reason: 'Using authorized selected center.',
+    };
+  }
+
+  if (configCenter) {
+    return {
+      centerId: configCenter,
+      scopeKey: configCenter,
+      source: 'ACTIVE_CONFIG',
+      isValid: true,
+      isOrganizationWide: false,
+      reason: 'Using active measurement configuration center.',
+    };
+  }
+
+  return {
+    centerId: null,
+    scopeKey: 'ORG_WIDE',
+    source: 'ORGANIZATION_WIDE',
+    isValid: true,
+    isOrganizationWide: true,
+    reason: 'Operating organization-wide with no single-center override.',
+  };
+}

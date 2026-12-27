@@ -33,8 +33,11 @@ export interface CustomerDetailProfile {
 export interface DairyMeasurementConfigSummary {
   organizationId: string;
   centerId: string | null;
+  configScope: 'ORGANIZATION_WIDE' | 'CENTER_SPECIFIC';
+  isSavedConfig: boolean;
   versionNumber: number;
-  pricingAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE';
+  /** @deprecated Global pricingAxesMode carries no pricing authority; category charts own pricing axes. */
+  pricingAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null;
   fatEnabled: boolean;
   fatRequired: boolean;
   fatUsedForRate: boolean;
@@ -44,7 +47,7 @@ export interface DairyMeasurementConfigSummary {
   degreeEnabled: boolean;
   degreeRequired: boolean;
   degreeUsedForRate: boolean;
-  degreeFieldMeaning: string;
+  degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE';
   degreeUnit: 'CLR';
   measurementUnit: 'KG' | 'LITERS';
   fatMin: number | null;
@@ -58,7 +61,30 @@ export interface DairyMeasurementConfigSummary {
   eveningShiftStartHour: number;
   eveningShiftEndHour: number;
   source: string;
+  tenantFallbackReason?: string | null;
+  isLegacySchema?: boolean;
 }
+
+export type MeasurementConfigLoadErrorCode =
+  | 'MISSING_CONFIG'
+  | 'SCHEMA_ERROR'
+  | 'SCHEMA_NOT_READY'
+  | 'DATABASE_UNAVAILABLE';
+
+export class MeasurementConfigLoadError extends Error {
+  public readonly code: MeasurementConfigLoadErrorCode;
+
+  constructor(code: MeasurementConfigLoadErrorCode, message: string) {
+    super(message);
+    this.name = 'MeasurementConfigLoadError';
+    this.code = code;
+  }
+}
+
+export type MeasurementConfigLoadState =
+  | { status: 'loading' }
+  | { status: 'ready'; config: DairyMeasurementConfigSummary }
+  | { status: 'error'; error: string; code?: string };
 
 export interface MilkRatePreviewResult {
   milkCategory: 'COW' | 'BUFFALO';
@@ -371,43 +397,221 @@ export const dairyBusinessService = {
       `/dairies/${encodeURIComponent(dairyId)}/measurement-config`,
       { params: centerId ? { centerId } : undefined }
     );
-    const cfg = res.data?.data?.activeConfig ?? res.data?.data ?? {};
-    const rawUnit = String(cfg.measurementUnit ?? cfg.defaultMeasurementUnit ?? 'LITERS').trim().toUpperCase();
+    const envelope = res?.data;
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration response is invalid or empty.'
+      );
+    }
+    if (envelope.success === false) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        String(envelope.error || envelope.message || 'Server rejected measurement configuration request.')
+      );
+    }
+
+    const dataNode = envelope.data;
+    const rawSource = String(
+      dataNode?.source ??
+        dataNode?.diagnostics?.status ??
+        dataNode?.activeConfig?.source ??
+        ''
+    ).trim();
+    if (rawSource === 'SCHEMA_NOT_READY') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_NOT_READY',
+        'Dairy measurement configuration schema is not ready on the server.'
+      );
+    }
+    if (rawSource === 'DATABASE_UNAVAILABLE') {
+      throw new MeasurementConfigLoadError(
+        'DATABASE_UNAVAILABLE',
+        'Dairy measurement configuration database is currently unavailable.'
+      );
+    }
+
+    const hasActiveConfigNode = Boolean(
+      dataNode &&
+        typeof dataNode === 'object' &&
+        !Array.isArray(dataNode) &&
+        Object.prototype.hasOwnProperty.call(dataNode, 'activeConfig')
+    );
+    const directLegacyCandidate =
+      !hasActiveConfigNode &&
+      dataNode &&
+      typeof dataNode === 'object' &&
+      !Array.isArray(dataNode) &&
+      (typeof dataNode.snfEnabled === 'boolean' || typeof dataNode.degreeEnabled === 'boolean')
+        ? dataNode
+        : null;
+    const cfg = hasActiveConfigNode ? dataNode.activeConfig : directLegacyCandidate;
+
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+      throw new MeasurementConfigLoadError(
+        'MISSING_CONFIG',
+        'Active measurement configuration is missing from the server response.'
+      );
+    }
+
+    // Explicit schema validation: never optimistically enable SNF or Degree when fields are missing.
+    if (typeof cfg.snfEnabled !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration is missing explicit boolean field "snfEnabled".'
+      );
+    }
+    if (typeof cfg.degreeEnabled !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration is missing explicit boolean field "degreeEnabled".'
+      );
+    }
+
+    if (cfg.snfRequired !== undefined && typeof cfg.snfRequired !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration field "snfRequired" must be a boolean.'
+      );
+    }
+    if (cfg.snfEnabled && typeof cfg.snfRequired !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration is missing explicit boolean field "snfRequired" while SNF is enabled.'
+      );
+    }
+    if (!cfg.snfEnabled && cfg.snfRequired === true) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Invalid measurement configuration: snfRequired cannot be true when snfEnabled is false.'
+      );
+    }
+
+    if (cfg.degreeRequired !== undefined && typeof cfg.degreeRequired !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration field "degreeRequired" must be a boolean.'
+      );
+    }
+    if (cfg.degreeEnabled && typeof cfg.degreeRequired !== 'boolean') {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Measurement configuration is missing explicit boolean field "degreeRequired" while Degree is enabled.'
+      );
+    }
+    if (!cfg.degreeEnabled && cfg.degreeRequired === true) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        'Invalid measurement configuration: degreeRequired cannot be true when degreeEnabled is false.'
+      );
+    }
+
+    if (
+      cfg.degreeFieldMeaning !== undefined &&
+      cfg.degreeFieldMeaning !== 'CLR_LACTOMETER_DEGREE'
+    ) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        `Invalid measurement configuration degreeFieldMeaning: expected 'CLR_LACTOMETER_DEGREE'.`
+      );
+    }
+    if (
+      cfg.degreeUnit !== undefined &&
+      String(cfg.degreeUnit).trim().toUpperCase() !== 'CLR'
+    ) {
+      throw new MeasurementConfigLoadError(
+        'SCHEMA_ERROR',
+        `Invalid measurement configuration degreeUnit: expected 'CLR'.`
+      );
+    }
+
+    const toNullableFiniteNumber = (val: unknown, fieldName: string): number | null => {
+      if (val === undefined || val === null || val === '') return null;
+      const num = Number(val);
+      if (!Number.isFinite(num)) {
+        throw new MeasurementConfigLoadError(
+          'SCHEMA_ERROR',
+          `Invalid numeric bound "${fieldName}" in measurement configuration.`
+        );
+      }
+      return num;
+    };
+
+    const resolvedCenterId =
+      typeof cfg.centerId === 'string' && cfg.centerId.trim()
+        ? cfg.centerId.trim()
+        : null;
+    const rawUnit = String(cfg.measurementUnit ?? cfg.defaultMeasurementUnit ?? 'LITERS')
+      .trim()
+      .toUpperCase();
     const measurementUnit: 'KG' | 'LITERS' = rawUnit === 'KG' ? 'KG' : 'LITERS';
+    const rawAxes = cfg.pricingAxesMode;
+    const pricingAxesMode: 'FAT_ONLY' | 'FAT_SNF' | 'FAT_SNF_DEGREE' | null =
+      rawAxes === 'FAT_ONLY' || rawAxes === 'FAT_SNF' || rawAxes === 'FAT_SNF_DEGREE'
+        ? rawAxes
+        : null;
+    const isLegacySchema = Boolean(
+      directLegacyCandidate ||
+        (cfg.versionNumber === undefined &&
+          cfg.snfUsedForRate === undefined &&
+          cfg.degreeUsedForRate === undefined)
+    );
+    const parsedVersion = Number(cfg.versionNumber ?? 1);
+    const versionNumber = Number.isFinite(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1;
+
     return {
-      organizationId: String(cfg.organizationId || dairyId),
-      centerId: cfg.centerId ? String(cfg.centerId) : centerId || null,
-      versionNumber: Number(cfg.versionNumber ?? 1),
-      pricingAxesMode:
-        cfg.pricingAxesMode === 'FAT_ONLY' ||
-        cfg.pricingAxesMode === 'FAT_SNF' ||
-        cfg.pricingAxesMode === 'FAT_SNF_DEGREE'
-          ? cfg.pricingAxesMode
-          : 'FAT_SNF',
+      organizationId:
+        typeof cfg.organizationId === 'string' && cfg.organizationId.trim()
+          ? cfg.organizationId.trim()
+          : dairyId,
+      // Preserve actual saved config scope; never stamp requested centerId onto an org-wide config.
+      centerId: resolvedCenterId,
+      configScope: resolvedCenterId ? 'CENTER_SPECIFIC' : 'ORGANIZATION_WIDE',
+      isSavedConfig:
+        typeof dataNode?.diagnostics?.isSavedConfig === 'boolean'
+          ? dataNode.diagnostics.isSavedConfig
+          : typeof cfg.isSavedConfig === 'boolean'
+          ? cfg.isSavedConfig
+          : rawSource !== 'PLATFORM_DEFAULT',
+      versionNumber,
+      pricingAxesMode,
       // Fat is a mandatory invariant across all categories and configs — never allow disabling it client-side.
       fatEnabled: true,
       fatRequired: true,
       fatUsedForRate: true,
-      snfEnabled: Boolean(cfg.snfEnabled ?? true),
-      snfRequired: Boolean(cfg.snfRequired ?? true),
-      snfUsedForRate: Boolean(cfg.snfUsedForRate ?? (cfg.snfEnabled ?? true)),
-      degreeEnabled: Boolean(cfg.degreeEnabled ?? false),
-      degreeRequired: Boolean(cfg.degreeRequired ?? false),
-      degreeUsedForRate: Boolean(cfg.degreeUsedForRate ?? (cfg.degreeEnabled ?? false)),
-      degreeFieldMeaning: String(cfg.degreeFieldMeaning || 'CLR_LACTOMETER_DEGREE'),
+      snfEnabled: cfg.snfEnabled,
+      snfRequired: cfg.snfEnabled ? (cfg.snfRequired as boolean) : false,
+      snfUsedForRate: typeof cfg.snfUsedForRate === 'boolean' ? cfg.snfUsedForRate : false,
+      degreeEnabled: cfg.degreeEnabled,
+      degreeRequired: cfg.degreeEnabled ? (cfg.degreeRequired as boolean) : false,
+      degreeUsedForRate: typeof cfg.degreeUsedForRate === 'boolean' ? cfg.degreeUsedForRate : false,
+      degreeFieldMeaning: 'CLR_LACTOMETER_DEGREE',
       degreeUnit: 'CLR',
       measurementUnit,
-      fatMin: cfg.fatMin != null ? Number(cfg.fatMin) : null,
-      fatMax: cfg.fatMax != null ? Number(cfg.fatMax) : null,
-      snfMin: cfg.snfMin != null ? Number(cfg.snfMin) : null,
-      snfMax: cfg.snfMax != null ? Number(cfg.snfMax) : null,
-      degreeMin: cfg.degreeMin != null ? Number(cfg.degreeMin) : 15,
-      degreeMax: cfg.degreeMax != null ? Number(cfg.degreeMax) : 45,
-      morningShiftStartHour: Number(cfg.morningShiftStartHour ?? 5),
-      morningShiftEndHour: Number(cfg.morningShiftEndHour ?? 12),
-      eveningShiftStartHour: Number(cfg.eveningShiftStartHour ?? 16),
-      eveningShiftEndHour: Number(cfg.eveningShiftEndHour ?? 23),
-      source: String(res.data?.data?.source || cfg.source || 'ACTIVE_TENANT_CONFIG'),
+      fatMin: toNullableFiniteNumber(cfg.fatMin, 'fatMin'),
+      fatMax: toNullableFiniteNumber(cfg.fatMax, 'fatMax'),
+      snfMin: toNullableFiniteNumber(cfg.snfMin, 'snfMin'),
+      snfMax: toNullableFiniteNumber(cfg.snfMax, 'snfMax'),
+      degreeMin: toNullableFiniteNumber(cfg.degreeMin, 'degreeMin') ?? 15,
+      degreeMax: toNullableFiniteNumber(cfg.degreeMax, 'degreeMax') ?? 45,
+      morningShiftStartHour: Number.isFinite(Number(cfg.morningShiftStartHour))
+        ? Number(cfg.morningShiftStartHour)
+        : 5,
+      morningShiftEndHour: Number.isFinite(Number(cfg.morningShiftEndHour))
+        ? Number(cfg.morningShiftEndHour)
+        : 12,
+      eveningShiftStartHour: Number.isFinite(Number(cfg.eveningShiftStartHour))
+        ? Number(cfg.eveningShiftStartHour)
+        : 16,
+      eveningShiftEndHour: Number.isFinite(Number(cfg.eveningShiftEndHour))
+        ? Number(cfg.eveningShiftEndHour)
+        : 23,
+      source: rawSource || 'UNKNOWN',
+      tenantFallbackReason:
+        typeof dataNode?.diagnostics?.tenantFallbackReason === 'string'
+          ? dataNode.diagnostics.tenantFallbackReason
+          : null,
+      ...(isLegacySchema ? { isLegacySchema: true } : {}),
     };
   },
 
@@ -498,6 +702,7 @@ export const dairyBusinessService = {
 
   async createMilkIntake(payload: {
     customerId: string;
+    centerId?: string | null;
     sessionId?: string | null;
     sessionCode?: string | null;
     milkCategory: 'COW' | 'BUFFALO';
@@ -544,6 +749,7 @@ export const dairyBusinessService = {
       '/collections/intake',
       {
         customerId: payload.customerId,
+        ...(payload.centerId ? { centerId: payload.centerId } : {}),
         ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
         ...(payload.sessionCode ? { sessionCode: payload.sessionCode } : {}),
         milkCategory: payload.milkCategory,
@@ -1542,12 +1748,15 @@ export const dairyBusinessService = {
     }));
   },
 
-  async listRateChartsWithMeta(): Promise<{
+  async listRateChartsWithMeta(centerId?: string | null): Promise<{
     charts: any[];
     meta: { canSelfApprove: boolean; otherCheckersCount: number };
   }> {
     assertOnlineForSensitiveBusinessAction();
-    const res = await apiClient.get<any>('/rate-charts');
+    const res = await apiClient.get<any>(
+      '/rate-charts',
+      centerId ? { params: { centerId } } : undefined
+    );
     return {
       charts: Array.isArray(res.data?.data) ? res.data.data : [],
       meta: res.data?.meta || { canSelfApprove: false, otherCheckersCount: 1 },

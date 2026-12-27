@@ -11,6 +11,10 @@ let server: http.Server | null = null;
 
 export function startServer(): http.Server {
   server = http.createServer(app);
+  // Prevent Node's default 5s keepAliveTimeout from closing idle sockets before Render's proxy does
+  // (which surfaces as ECONNRESET / HTTP 502 on client requests).
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {

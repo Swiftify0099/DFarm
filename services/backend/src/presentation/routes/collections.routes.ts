@@ -300,6 +300,7 @@ router.get(
         success: true,
         data: null,
         session: null,
+        centerId,
         isCollectionOpen: false,
         schedule: result.schedule,
         autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,
@@ -361,6 +362,7 @@ router.get(
     res.json({
       success: true,
       data: sessionData,
+      centerId: session.centerId || centerId,
       isCollectionOpen: result.schedule.isCollectionOpen,
       schedule: result.schedule,
       autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,

@@ -236,6 +236,7 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
                 success: true,
                 data: null,
                 session: null,
+                centerId,
                 isCollectionOpen: false,
                 schedule: result.schedule,
                 autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,
@@ -294,6 +295,7 @@ router.get('/sessions/active', authenticate, authorizePermission('sessions:activ
         res.json({
             success: true,
             data: sessionData,
+            centerId: session.centerId || centerId,
             isCollectionOpen: result.schedule.isCollectionOpen,
             schedule: result.schedule,
             autoClosedSessionCode: result.autoClosedSession?.sessionCode || null,

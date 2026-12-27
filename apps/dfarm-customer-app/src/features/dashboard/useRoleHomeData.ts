@@ -30,6 +30,7 @@ import {
 
 export interface ActiveSessionOverview {
   isCollectionOpen: boolean;
+  centerId?: string | null;
   activeSession: StaffShiftSessionSummary | null;
   activeSessionAmount: number;
   nextWindowLabel: string | null;
@@ -142,9 +143,15 @@ export function parseActiveSessionPayload(raw: any): ActiveSessionOverview {
     });
     const rawQty = toFiniteNumber(totals.totalLiters ?? totals.totalQuantity, 0);
     activeSessionAmount = toFiniteNumber(totals.totalAmount ?? sessionRow.totalAmount, 0);
+    const rawOrgId = sessionRow.organizationId ?? sessionRow.dairyId ?? sessionRow.organization_id;
+    const rawCenterId = sessionRow.centerId ?? sessionRow.center_id;
     parsedSession = {
       id: String(sessionRow.id || sessionRow.sessionId || 'active-shift'),
       sessionCode: String(sessionRow.sessionId || sessionRow.sessionCode || sessionRow.id || ''),
+      organizationId:
+        typeof rawOrgId === 'string' && rawOrgId.trim() ? rawOrgId.trim() : null,
+      centerId:
+        typeof rawCenterId === 'string' && rawCenterId.trim() ? rawCenterId.trim() : null,
       date: String(sessionRow.date || sessionRow.businessDate || ''),
       shift: String(sessionRow.shift || sessionRow.shiftType || 'SHIFT').toUpperCase(),
       status: String(sessionRow.status || 'OPEN').toUpperCase(),
@@ -169,10 +176,19 @@ export function parseActiveSessionPayload(raw: any): ActiveSessionOverview {
   const nextShift =
     schedule.nextShift === 'MORNING' || schedule.nextShift === 'EVENING' ? schedule.nextShift : null;
 
+  const resolvedTopCenterId =
+    parsedSession?.centerId ??
+    (typeof root?.centerId === 'string' && root.centerId.trim()
+      ? root.centerId.trim()
+      : typeof schedule?.centerId === 'string' && schedule.centerId.trim()
+      ? schedule.centerId.trim()
+      : null);
+
   return {
     isCollectionOpen: Boolean(
       root?.isCollectionOpen ?? (parsedSession?.status === 'OPEN')
     ),
+    centerId: resolvedTopCenterId,
     activeSession: parsedSession,
     activeSessionAmount,
     nextWindowLabel: nextWindow,
