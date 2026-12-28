@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/i18n/I18nContext'
 import { EkomilkCalibrationPanel } from '@/components/devices/EkomilkCalibrationPanel'
 import { api } from '@/api'
+import { ApiError } from '@/api/client'
 
 const mockAuthState = {
   user: {
@@ -32,7 +33,7 @@ const mockStations = [
     statusClassification: 'ONLINE',
     isBlocked: false,
     pendingQueueCount: 0,
-    appVersion: 'dfarm-ekomilk-kam98-ble-1.1.0',
+    appVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
   },
 ] as any[]
 
@@ -64,7 +65,7 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
       deviceIdentifier: 'DFARM-ESP32-AABBCCDDEEFF',
       organizationId: 'org-1',
       centerId: 'ctr-1',
-      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.1.0',
+      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
       passcodes: [
         { slot: 1, configured: true, maskedDisplay: '••••••••', updatedAt: '2026-12-23T00:00:00.000Z', keyReference: 'v1' },
         { slot: 2, configured: false, maskedDisplay: null, updatedAt: null, keyReference: null },
@@ -82,10 +83,17 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
       lastAdjustmentFormatted: null,
       lastAdjustmentStatus: null,
       updatedAt: null,
+      allPasscodesConfigured: false,
+      ticketKeyProvisioned: false,
+      ticketKeyId: null,
     })
     vi.spyOn(api.devices, 'getCalibrationAudit').mockResolvedValue([])
     vi.spyOn(api.devices, 'updateCalibrationPasscodes').mockResolvedValue({
-      passcodes: [],
+      passcodes: [
+        { slot: 1, configured: true, maskedDisplay: '••••••••', updatedAt: '2026-12-28T00:00:00.000Z', keyReference: 'v1' },
+        { slot: 2, configured: true, maskedDisplay: '••••••••', updatedAt: '2026-12-28T00:00:00.000Z', keyReference: 'v1' },
+        { slot: 3, configured: true, maskedDisplay: '••••••••', updatedAt: '2026-12-28T00:00:00.000Z', keyReference: 'v1' },
+      ],
     })
     vi.spyOn(api.devices, 'updateDeveloperMode').mockResolvedValue({
       developerModeState: 'OPERATOR_CONFIRMED_ON',
@@ -125,7 +133,32 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
     expect(opContainer.textContent).toBe('')
   })
 
-  it('renders masked passcode fields, clears them after save, and never stores secrets in localStorage', async () => {
+  it('keeps manual keypad buttons out of the main workflow and blocks Run Calibration with clear prerequisites', async () => {
+    renderPanel()
+    expect(await screen.findByText('EKOMILK Calibration & Keypad Control')).toBeTruthy()
+
+    // Manual keypad buttons must NOT be visible in the main calibration view
+    expect(screen.queryByRole('button', { name: /MODE/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /GPIO25/i })).toBeNull()
+
+    // Single primary Run Calibration button exists and is disabled when prerequisites fail
+    const runBtn = screen.getByRole('button', { name: /Run Calibration/i }) as HTMLButtonElement
+    expect(runBtn.disabled).toBe(true)
+
+    // Clear blocker reasons shown
+    expect(await screen.findByText(/BLE_NOT_CONNECTED/i)).toBeTruthy()
+    expect(screen.getByText(/CALIBRATION_PASSCODES_INCOMPLETE/i)).toBeTruthy()
+    expect(screen.getByText(/DEVICE_TICKET_KEY_NOT_PROVISIONED/i)).toBeTruthy()
+    expect(screen.getAllByText(/HARDWARE_SEQUENCE_NOT_VERIFIED/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/CALIBRATION_PARAMETER_REQUIRED/i)).toBeTruthy()
+
+    // Direction + / - controls work cleanly
+    const minusBtn = screen.getByRole('button', { name: 'Direction -' })
+    fireEvent.click(minusBtn)
+    expect(minusBtn.className).toContain('bg-red-600')
+  })
+
+  it('renders masked passcode fields, clears them after save, shows structured 503 schema errors, and never stores secrets in localStorage', async () => {
     renderPanel()
     expect(await screen.findByText('EKOMILK Calibration & Keypad Control')).toBeTruthy()
 
@@ -138,6 +171,7 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
 
     fireEvent.change(p1, { target: { value: 'SecretA1' } })
     fireEvent.change(p2, { target: { value: 'SecretB2' } })
+    fireEvent.change(p3, { target: { value: 'SecretC3' } })
     fireEvent.click(screen.getByRole('button', { name: /Save Encrypted Passcodes/i }))
 
     await waitFor(() => {
@@ -147,6 +181,7 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
           slots: [
             { slot: 1, value: 'SecretA1' },
             { slot: 2, value: 'SecretB2' },
+            { slot: 3, value: 'SecretC3' },
           ],
         })
       )
@@ -154,12 +189,26 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
 
     expect(p1.value).toBe('')
     expect(p2.value).toBe('')
+    expect(p3.value).toBe('')
     expect(localStorage.length).toBe(0)
+
+    // Structured 503 schema-not-ready error banner
+    vi.spyOn(api.devices, 'updateCalibrationPasscodes').mockRejectedValueOnce(
+      new ApiError('Missing tables', 'CALIBRATION_SCHEMA_NOT_READY', 503)
+    )
+    fireEvent.change(p1, { target: { value: 'SecretX1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Encrypted Passcodes/i }))
+    expect(await screen.findByText(/CALIBRATION_SCHEMA_NOT_READY/i)).toBeTruthy()
+    expect(await screen.findByText(/migration 078/i)).toBeTruthy()
   })
 
-  it('requires explicit analyzer display confirmation for Developer Mode ON and submits fixed-point +0.10 / -0.10 deltas', async () => {
+  it('reveals manual keypad, Developer Mode confirmation, and pending ±0.10 log only inside Diagnostics / Expert Tools', async () => {
     renderPanel()
-    await screen.findByText('Developer Mode Confirmation')
+    const diagToggle = await screen.findByRole('button', { name: /Diagnostics \/ Expert Tools/i })
+    fireEvent.click(diagToggle)
+
+    expect(await screen.findByText('Developer Mode Confirmation')).toBeTruthy()
+    expect(screen.getByText(/GPIO25/i)).toBeTruthy()
 
     const confirmOnBtn = screen.getByRole('button', { name: /Confirm ON/i }) as HTMLButtonElement
     expect(confirmOnBtn.disabled).toBe(true)

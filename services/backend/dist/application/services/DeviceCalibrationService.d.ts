@@ -1,4 +1,4 @@
-import { HARDWARE_SEQUENCE_NOT_VERIFIED_CODE, type EkomilkCalibrationAuditEntry, type EkomilkCalibrationConfigSummary } from '@dfarm/shared-types';
+import { HARDWARE_SEQUENCE_NOT_VERIFIED_CODE, type EkomilkCalibrationAuditEntry, type EkomilkCalibrationConfigSummary, type EkomilkExecutionTicketResponse, type EkomilkMachineCalibrationProfile, type EkomilkTicketKeyProvisionResponse } from '@dfarm/shared-types';
 export declare const CALIBRATION_AUTHORIZED_ROLES: Set<string>;
 export interface CalibrationActorContext {
     userId: string;
@@ -12,7 +12,13 @@ export interface PasscodeSlotUpdateInput {
     value?: string;
     clear?: boolean;
 }
+export interface DeviceCalibrationServiceOptions {
+    profiles?: readonly EkomilkMachineCalibrationProfile[];
+}
 export declare class DeviceCalibrationService {
+    private readonly profiles;
+    constructor(options?: DeviceCalibrationServiceOptions);
+    private resolveProfile;
     private resolveDevice;
     private resolveAuditUserId;
     private appendAudit;
@@ -79,6 +85,57 @@ export declare class DeviceCalibrationService {
         requestedOrgId?: string | null;
         limit?: number;
     }): Promise<EkomilkCalibrationAuditEntry[]>;
+    /**
+     * Provisions a unique CSPRNG 256-bit execution-ticket key for a single registered ESP32 bridge.
+     * Stored encrypted at rest (AES-256-GCM bound to org+center+device+TICKET_KEY).
+     * The raw hex key is returned ONE TIME ONLY for offline ESP32 NVS (`dfarm-sec`) provisioning.
+     */
+    provisionDeviceTicketKey(params: {
+        actor: CalibrationActorContext;
+        deviceId: string;
+        requestedOrgId?: string | null;
+    }): Promise<EkomilkTicketKeyProvisionResponse>;
+    /**
+     * Issues a one-time, device-bound, AES-256-GCM encrypted calibration execution ticket.
+     * NEVER returns plaintext passcodes to the browser.
+     * Strictly blocked with 409 HARDWARE_SEQUENCE_NOT_VERIFIED until a physically verified
+     * OEM machine/firmware calibration profile exists.
+     */
+    issueExecutionTicket(params: {
+        actor: CalibrationActorContext;
+        deviceId: string;
+        requestedOrgId?: string | null;
+        nonceHex: unknown;
+        lastCalSeq?: unknown;
+        firmwareVersion?: string | null;
+        parameterId: unknown;
+        direction: unknown;
+        points: unknown;
+        currentValueInt?: unknown;
+    }): Promise<EkomilkExecutionTicketResponse>;
+    /**
+     * Records the final verified/failed/aborted outcome of an issued calibration ticket.
+     * Never marks COMPLETED without confirmed physical final-value evidence.
+     * Never writes passcodes, encryption keys, or ciphertext.
+     */
+    recordExecutionResult(params: {
+        actor: CalibrationActorContext;
+        deviceId: string;
+        ticketId: string;
+        requestedOrgId?: string | null;
+        status: unknown;
+        failureStage?: string | null;
+        failureCode?: string | null;
+        failureReason?: string | null;
+        confirmedValueRaw?: string | null;
+        keyCommandCount?: unknown;
+        keyCommandIds?: unknown;
+        stageHistory?: unknown;
+    }): Promise<{
+        ticketId: string;
+        status: string;
+        verificationStatus: string;
+    }>;
 }
 export declare const deviceCalibrationService: DeviceCalibrationService;
 //# sourceMappingURL=DeviceCalibrationService.d.ts.map

@@ -905,6 +905,61 @@ router.post('/:id/calibration/auto-sequence', authenticate, authorizeRoles(...CA
         next(err);
     }
 });
+router.post('/:id/calibration/ticket-key/provision', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
+    try {
+        const data = await deviceCalibrationService.provisionDeviceTicketKey({
+            actor: extractCalibrationActor(req),
+            deviceId: String(req.params.id || ''),
+            requestedOrgId: extractRequestedOrgId(req),
+        });
+        ApiResponse.success(res, data, 201);
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/:id/calibration/tickets', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
+    try {
+        const data = await deviceCalibrationService.issueExecutionTicket({
+            actor: extractCalibrationActor(req),
+            deviceId: String(req.params.id || ''),
+            requestedOrgId: extractRequestedOrgId(req),
+            nonceHex: req.body?.nonceHex,
+            lastCalSeq: req.body?.lastCalSeq,
+            firmwareVersion: req.body?.firmwareVersion,
+            parameterId: req.body?.parameterId,
+            direction: req.body?.direction,
+            points: req.body?.points,
+            currentValueInt: req.body?.currentValueInt,
+        });
+        ApiResponse.success(res, data, 201);
+    }
+    catch (err) {
+        next(err);
+    }
+});
+router.post('/:id/calibration/tickets/:ticketId/result', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
+    try {
+        const data = await deviceCalibrationService.recordExecutionResult({
+            actor: extractCalibrationActor(req),
+            deviceId: String(req.params.id || ''),
+            ticketId: String(req.params.ticketId || ''),
+            requestedOrgId: extractRequestedOrgId(req),
+            status: req.body?.status,
+            failureStage: req.body?.failureStage,
+            failureCode: req.body?.failureCode,
+            failureReason: req.body?.failureReason,
+            confirmedValueRaw: req.body?.confirmedValueRaw,
+            keyCommandCount: req.body?.keyCommandCount,
+            keyCommandIds: req.body?.keyCommandIds,
+            stageHistory: req.body?.stageHistory,
+        });
+        ApiResponse.success(res, data, 200);
+    }
+    catch (err) {
+        next(err);
+    }
+});
 router.post('/:id/calibration/keypad-audit', authenticate, authorizeRoles(...CALIBRATION_ROLE_LIST), async (req, res, next) => {
     try {
         const data = await deviceCalibrationService.recordKeypadAudit({

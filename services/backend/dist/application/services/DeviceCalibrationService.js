@@ -1,7 +1,9 @@
-import { HARDWARE_SEQUENCE_NOT_VERIFIED_CODE, applyHundredthsDelta, formatHundredths, isAllowedAdjustmentDeltaHundredths, isValidKeypadKey, } from '@dfarm/shared-types';
+import crypto from 'node:crypto';
+import { CALIBRATION_ERROR_CODES, EKOMILK_CAL_TICKET_TTL_SECONDS, EKOMILK_MACHINE_CALIBRATION_PROFILES, HARDWARE_SEQUENCE_NOT_VERIFIED_CODE, applyHundredthsDelta, calculateFixedPointDeltaInt, calculateFixedPointTargetInt, evaluateCalibrationReadiness, formatFixedPointScaled, formatHundredths, isAllowedAdjustmentDeltaHundredths, isValidCalNonceHex, isValidCalibrationDirection, isValidCalibrationPointCount, isValidKeypadKey, resolveEkomilkMachineProfile, } from '@dfarm/shared-types';
 import { tenantDbManager } from '../../infrastructure/database/TenantDatabaseManager.js';
 import { DeviceCalibrationSecretVault, deviceCalibrationSecretVault, } from '../../infrastructure/security/DeviceCalibrationSecretVault.js';
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../shared/errors/app-error.js';
+import { logger } from '../../shared/logger/index.js';
 export const CALIBRATION_AUTHORIZED_ROLES = new Set([
     'SUPER_ADMIN',
     'PRIMARY_DAIRY_ADMIN',
@@ -51,21 +53,81 @@ function buildSlotMetadata(slot, row) {
         keyReference: configured && row[refCol] ? String(row[refCol]) : null,
     };
 }
-function mapConfigSummary(dev, row, organizationId) {
+function isSchemaMissingError(err) {
+    const code = String(err?.code || '');
+    if (code === '42P01' || code === '42703')
+        return true;
+    const msg = String(err?.message || '').toLowerCase();
+    return (msg.includes('relation "device_calibration_configs" does not exist') ||
+        msg.includes('relation "device_calibration_audit_logs" does not exist') ||
+        msg.includes('relation "device_calibration_execution_tickets" does not exist') ||
+        (msg.includes('does not exist') && msg.includes('device_calibration_')));
+}
+function mapCalibrationFailure(err, stage, meta) {
+    if (err instanceof AppError) {
+        logger.warn({
+            stage,
+            code: err.code,
+            statusCode: err.statusCode,
+            organizationId: meta.organizationId ?? null,
+            deviceId: meta.deviceId ?? null,
+        }, 'Calibration operation rejected with structured error');
+        throw err;
+    }
+    const pgCode = String(err?.code || '');
+    if (isSchemaMissingError(err)) {
+        logger.error({
+            stage,
+            pgCode: pgCode || 'SCHEMA_MISSING',
+            organizationId: meta.organizationId ?? null,
+            deviceId: meta.deviceId ?? null,
+        }, 'Calibration database schema is not ready in tenant operational database');
+        throw new AppError('Calibration database tables are not initialized for this dairy. Apply tenant migration 078 (and 080 for automatic execution tickets).', 503, CALIBRATION_ERROR_CODES.SCHEMA_NOT_READY);
+    }
+    if (pgCode === '23503' || pgCode === '22P02') {
+        logger.warn({
+            stage,
+            pgCode,
+            organizationId: meta.organizationId ?? null,
+            centerId: meta.centerId ?? null,
+            deviceId: meta.deviceId ?? null,
+        }, 'Calibration device/center/organization context rejected by database constraint');
+        throw new AppError('Selected device, center, or dairy organization context is invalid.', 400, CALIBRATION_ERROR_CODES.DEVICE_CONTEXT_INVALID);
+    }
+    logger.error({
+        stage,
+        pgCode: pgCode || null,
+        errName: err instanceof Error ? err.name : 'UnknownError',
+        organizationId: meta.organizationId ?? null,
+        deviceId: meta.deviceId ?? null,
+    }, 'Calibration operation failed unexpectedly (exception details redacted)');
+    throw new AppError('Unable to complete calibration vault operation. Check server logs and vault configuration.', 500, CALIBRATION_ERROR_CODES.SAVE_FAILED);
+}
+function mapConfigSummary(dev, row, organizationId, options) {
     const lastDelta = row && row.last_adjustment_hundredths !== null && row.last_adjustment_hundredths !== undefined
         ? Number(row.last_adjustment_hundredths)
         : null;
+    const passcodes = [
+        buildSlotMetadata(1, row),
+        buildSlotMetadata(2, row),
+        buildSlotMetadata(3, row),
+    ];
+    const allPasscodesConfigured = passcodes.every((p) => p.configured);
+    const ticketKeyProvisioned = Boolean(row &&
+        typeof row.device_ticket_key_enc === 'string' &&
+        row.device_ticket_key_enc.length > 0 &&
+        !row.device_ticket_key_revoked_at);
+    const fw = row?.firmware_version ? String(row.firmware_version) : null;
+    const profile = options?.profile ?? resolveEkomilkMachineProfile(fw);
+    const oemSequenceVerified = Boolean(profile?.oemSequenceVerified);
+    const vault = deviceCalibrationSecretVault.getVaultReadiness();
     return {
         deviceId: String(dev.id),
         deviceIdentifier: String(dev.device_identifier),
         organizationId,
         centerId: String(dev.center_id),
-        firmwareVersion: row?.firmware_version ? String(row.firmware_version) : null,
-        passcodes: [
-            buildSlotMetadata(1, row),
-            buildSlotMetadata(2, row),
-            buildSlotMetadata(3, row),
-        ],
+        firmwareVersion: fw,
+        passcodes,
         developerModeState: (row?.developer_mode_state || 'UNCONFIRMED'),
         developerModeConfirmedAt: row?.developer_mode_confirmed_at
             ? new Date(row.developer_mode_confirmed_at).toISOString()
@@ -74,9 +136,9 @@ function mapConfigSummary(dev, row, organizationId) {
         developerModeConfirmationNote: row?.developer_mode_confirmation_note
             ? String(row.developer_mode_confirmation_note)
             : null,
-        automationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-        oemSequenceVerified: false,
-        affectedChannelStatus: 'UNVERIFIED_OEM_CHANNEL',
+        automationStatus: oemSequenceVerified ? 'VERIFIED' : HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+        oemSequenceVerified,
+        affectedChannelStatus: oemSequenceVerified ? 'PROFILE_VERIFIED' : 'UNVERIFIED_OEM_CHANNEL',
         lastAdjustmentChannel: row?.last_adjustment_channel ? String(row.last_adjustment_channel) : null,
         lastAdjustmentHundredths: lastDelta,
         lastAdjustmentFormatted: lastDelta !== null && Number.isSafeInteger(lastDelta)
@@ -84,6 +146,28 @@ function mapConfigSummary(dev, row, organizationId) {
             : null,
         lastAdjustmentStatus: row?.last_adjustment_status ? String(row.last_adjustment_status) : null,
         updatedAt: row?.updated_at ? new Date(row.updated_at).toISOString() : null,
+        profileId: profile?.profileId ?? null,
+        machineProfile: profile,
+        allPasscodesConfigured,
+        ticketKeyProvisioned,
+        ticketKeyId: ticketKeyProvisioned && row?.device_ticket_key_id ? String(row.device_ticket_key_id) : null,
+        vaultConfigured: vault.configured,
+        vaultKeySource: vault.keySource,
+        schemaReady: true,
+        ticketSchemaReady: options?.ticketSchemaReady ?? true,
+        calibrationReadiness: evaluateCalibrationReadiness({
+            isAuthorizedOwnerOrAdmin: true,
+            hasRegisteredActiveMachine: true,
+            deviceRevokedOrBlocked: false,
+            machineProfile: profile,
+            bleConnected: true,
+            bleMatchesSelectedDevice: true,
+            allPasscodesConfigured,
+            ticketKeyProvisioned,
+            selectedParameterId: null,
+            direction: null,
+            points: null,
+        }),
     };
 }
 function mapAuditRow(row, deviceIdentifier) {
@@ -117,6 +201,13 @@ function mapAuditRow(row, deviceIdentifier) {
     };
 }
 export class DeviceCalibrationService {
+    profiles;
+    constructor(options) {
+        this.profiles = options?.profiles ?? EKOMILK_MACHINE_CALIBRATION_PROFILES;
+    }
+    resolveProfile(firmwareVersion) {
+        return resolveEkomilkMachineProfile(firmwareVersion, this.profiles);
+    }
     async resolveDevice(tenantDb, deviceIdOrIdentifier, organizationId) {
         const cleanId = String(deviceIdOrIdentifier || '').trim();
         if (!cleanId) {
@@ -138,6 +229,14 @@ export class DeviceCalibrationService {
         }
         if (dev.status === 'BLOCKED' || dev.is_blocked === true) {
             throw new ForbiddenError(`Device '${dev.device_identifier}' is blocked.`, 'DEVICE_BLOCKED');
+        }
+        if (!dev.id ||
+            !UUID_REGEX.test(String(dev.id)) ||
+            !dev.organization_id ||
+            !UUID_REGEX.test(String(dev.organization_id)) ||
+            !dev.center_id ||
+            !UUID_REGEX.test(String(dev.center_id))) {
+            throw new AppError('Selected machine is missing valid organization, center, or device identifiers.', 400, CALIBRATION_ERROR_CODES.DEVICE_CONTEXT_INVALID);
         }
         return dev;
     }
@@ -194,21 +293,35 @@ export class DeviceCalibrationService {
         const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
-        const cfgRes = await tenantDb.query(`SELECT * FROM device_calibration_configs
-       WHERE organization_id = $1 AND device_id = $2
-       LIMIT 1;`, [organizationId, dev.id]);
-        const row = cfgRes.rows[0] || null;
-        await this.appendAudit(tenantDb, {
-            organizationId,
-            centerId: dev.center_id,
-            deviceId: dev.id,
-            actor: params.actor,
-            eventType: 'PASSCODE_CONFIG_READ',
-            verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-            developerModeState: (row?.developer_mode_state || 'UNCONFIRMED'),
-            notes: 'Calibration configuration metadata viewed (no secret values exposed).',
-        });
-        return mapConfigSummary(dev, row, organizationId);
+        try {
+            const cfgRes = await tenantDb.query(`SELECT * FROM device_calibration_configs
+         WHERE organization_id = $1 AND device_id = $2
+         LIMIT 1;`, [organizationId, dev.id]);
+            const row = cfgRes.rows[0] || null;
+            const ticketSchemaReady = Boolean(row ? 'device_ticket_key_enc' in row && 'last_cal_seq' in row : true);
+            await this.appendAudit(tenantDb, {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+                actor: params.actor,
+                eventType: 'PASSCODE_CONFIG_READ',
+                verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+                developerModeState: (row?.developer_mode_state || 'UNCONFIRMED'),
+                notes: 'Calibration configuration metadata viewed (no secret values exposed).',
+            });
+            const fw = row?.firmware_version ? String(row.firmware_version) : null;
+            return mapConfigSummary(dev, row, organizationId, {
+                profile: this.resolveProfile(fw),
+                ticketSchemaReady,
+            });
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'getCalibrationConfig', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
     }
     async updatePasscodes(params) {
         assertAuthorizedActor(params.actor);
@@ -236,124 +349,137 @@ export class DeviceCalibrationService {
         }
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
-        return tenantDb.withTransaction(async (tx) => {
-            const existingRes = await tx.query(`SELECT * FROM device_calibration_configs
-         WHERE organization_id = $1 AND device_id = $2
-         LIMIT 1;`, [organizationId, dev.id]);
-            const existing = existingRes.rows[0] || null;
-            const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
-            const updates = {
-                1: {
-                    enc: existing?.passcode_1_enc ?? null,
-                    ref: existing?.passcode_1_key_ref ?? null,
-                    updatedAt: existing?.passcode_1_updated_at ?? null,
-                },
-                2: {
-                    enc: existing?.passcode_2_enc ?? null,
-                    ref: existing?.passcode_2_key_ref ?? null,
-                    updatedAt: existing?.passcode_2_updated_at ?? null,
-                },
-                3: {
-                    enc: existing?.passcode_3_enc ?? null,
-                    ref: existing?.passcode_3_key_ref ?? null,
-                    updatedAt: existing?.passcode_3_updated_at ?? null,
-                },
-            };
-            const changedSlots = [];
-            const clearedSlots = [];
-            const nowIso = new Date().toISOString();
-            for (const item of params.slots) {
-                const slot = item.slot;
-                if (item.clear) {
-                    updates[slot] = { enc: null, ref: null, updatedAt: null };
-                    clearedSlots.push(slot);
+        try {
+            return await tenantDb.withTransaction(async (tx) => {
+                const existingRes = await tx.query(`SELECT * FROM device_calibration_configs
+           WHERE organization_id = $1 AND device_id = $2
+           LIMIT 1;`, [organizationId, dev.id]);
+                const existing = existingRes.rows[0] || null;
+                const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+                const updates = {
+                    1: {
+                        enc: existing?.passcode_1_enc ?? null,
+                        ref: existing?.passcode_1_key_ref ?? null,
+                        updatedAt: existing?.passcode_1_updated_at ?? null,
+                    },
+                    2: {
+                        enc: existing?.passcode_2_enc ?? null,
+                        ref: existing?.passcode_2_key_ref ?? null,
+                        updatedAt: existing?.passcode_2_updated_at ?? null,
+                    },
+                    3: {
+                        enc: existing?.passcode_3_enc ?? null,
+                        ref: existing?.passcode_3_key_ref ?? null,
+                        updatedAt: existing?.passcode_3_updated_at ?? null,
+                    },
+                };
+                const changedSlots = [];
+                const clearedSlots = [];
+                const nowIso = new Date().toISOString();
+                for (const item of params.slots) {
+                    const slot = item.slot;
+                    if (item.clear) {
+                        updates[slot] = { enc: null, ref: null, updatedAt: null };
+                        clearedSlots.push(slot);
+                    }
+                    else {
+                        const encrypted = deviceCalibrationSecretVault.encryptPasscode(item.value, {
+                            organizationId,
+                            centerId: dev.center_id,
+                            deviceId: dev.id,
+                            slot,
+                        });
+                        updates[slot] = { enc: encrypted.envelope, ref: encrypted.keyReference, updatedAt: nowIso };
+                        changedSlots.push(slot);
+                    }
+                }
+                const fw = typeof params.firmwareVersion === 'string' && params.firmwareVersion.trim()
+                    ? params.firmwareVersion.trim().slice(0, 64)
+                    : existing?.firmware_version ?? null;
+                let savedRow;
+                if (existing) {
+                    const uRes = await tx.query(`UPDATE device_calibration_configs
+             SET passcode_1_enc = $1, passcode_1_key_ref = $2, passcode_1_updated_at = $3,
+                 passcode_2_enc = $4, passcode_2_key_ref = $5, passcode_2_updated_at = $6,
+                 passcode_3_enc = $7, passcode_3_key_ref = $8, passcode_3_updated_at = $9,
+                 firmware_version = $10,
+                 updated_by = $11,
+                 updated_at = NOW()
+             WHERE organization_id = $12 AND device_id = $13
+             RETURNING *;`, [
+                        updates[1].enc, updates[1].ref, updates[1].updatedAt,
+                        updates[2].enc, updates[2].ref, updates[2].updatedAt,
+                        updates[3].enc, updates[3].ref, updates[3].updatedAt,
+                        fw,
+                        safeActorId,
+                        organizationId,
+                        dev.id,
+                    ]);
+                    savedRow = uRes.rows[0];
                 }
                 else {
-                    const encrypted = deviceCalibrationSecretVault.encryptPasscode(item.value, {
+                    const iRes = await tx.query(`INSERT INTO device_calibration_configs (
+               organization_id, center_id, device_id,
+               passcode_1_enc, passcode_1_key_ref, passcode_1_updated_at,
+               passcode_2_enc, passcode_2_key_ref, passcode_2_updated_at,
+               passcode_3_enc, passcode_3_key_ref, passcode_3_updated_at,
+               developer_mode_state, automation_status, firmware_version, updated_by
+             ) VALUES (
+               $1, $2, $3,
+               $4, $5, $6,
+               $7, $8, $9,
+               $10, $11, $12,
+               'UNCONFIRMED', 'HARDWARE_SEQUENCE_NOT_VERIFIED', $13, $14
+             ) RETURNING *;`, [
+                        organizationId,
+                        dev.center_id,
+                        dev.id,
+                        updates[1].enc, updates[1].ref, updates[1].updatedAt,
+                        updates[2].enc, updates[2].ref, updates[2].updatedAt,
+                        updates[3].enc, updates[3].ref, updates[3].updatedAt,
+                        fw,
+                        safeActorId,
+                    ]);
+                    savedRow = iRes.rows[0];
+                }
+                if (changedSlots.length > 0) {
+                    await this.appendAudit(tx, {
                         organizationId,
                         centerId: dev.center_id,
                         deviceId: dev.id,
-                        slot,
+                        actor: params.actor,
+                        eventType: 'PASSCODE_UPDATED',
+                        verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+                        notes: `Encrypted passcode slot(s) [${changedSlots.join(', ')}] updated in vault (values redacted).`,
+                        metadata: { slotsUpdated: changedSlots },
                     });
-                    updates[slot] = { enc: encrypted.envelope, ref: encrypted.keyReference, updatedAt: nowIso };
-                    changedSlots.push(slot);
                 }
-            }
-            const fw = typeof params.firmwareVersion === 'string' && params.firmwareVersion.trim()
-                ? params.firmwareVersion.trim().slice(0, 64)
-                : existing?.firmware_version ?? null;
-            let savedRow;
-            if (existing) {
-                const uRes = await tx.query(`UPDATE device_calibration_configs
-           SET passcode_1_enc = $1, passcode_1_key_ref = $2, passcode_1_updated_at = $3,
-               passcode_2_enc = $4, passcode_2_key_ref = $5, passcode_2_updated_at = $6,
-               passcode_3_enc = $7, passcode_3_key_ref = $8, passcode_3_updated_at = $9,
-               firmware_version = $10,
-               updated_by = $11,
-               updated_at = NOW()
-           WHERE organization_id = $12 AND device_id = $13
-           RETURNING *;`, [
-                    updates[1].enc, updates[1].ref, updates[1].updatedAt,
-                    updates[2].enc, updates[2].ref, updates[2].updatedAt,
-                    updates[3].enc, updates[3].ref, updates[3].updatedAt,
-                    fw,
-                    safeActorId,
-                    organizationId,
-                    dev.id,
-                ]);
-                savedRow = uRes.rows[0];
-            }
-            else {
-                const iRes = await tx.query(`INSERT INTO device_calibration_configs (
-             organization_id, center_id, device_id,
-             passcode_1_enc, passcode_1_key_ref, passcode_1_updated_at,
-             passcode_2_enc, passcode_2_key_ref, passcode_2_updated_at,
-             passcode_3_enc, passcode_3_key_ref, passcode_3_updated_at,
-             developer_mode_state, automation_status, firmware_version, updated_by
-           ) VALUES (
-             $1, $2, $3,
-             $4, $5, $6,
-             $7, $8, $9,
-             $10, $11, $12,
-             'UNCONFIRMED', 'HARDWARE_SEQUENCE_NOT_VERIFIED', $13, $14
-           ) RETURNING *;`, [
-                    organizationId,
-                    dev.center_id,
-                    dev.id,
-                    updates[1].enc, updates[1].ref, updates[1].updatedAt,
-                    updates[2].enc, updates[2].ref, updates[2].updatedAt,
-                    updates[3].enc, updates[3].ref, updates[3].updatedAt,
-                    fw,
-                    safeActorId,
-                ]);
-                savedRow = iRes.rows[0];
-            }
-            if (changedSlots.length > 0) {
-                await this.appendAudit(tx, {
-                    organizationId,
-                    centerId: dev.center_id,
-                    deviceId: dev.id,
-                    actor: params.actor,
-                    eventType: 'PASSCODE_UPDATED',
-                    verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-                    notes: `Encrypted passcode slot(s) [${changedSlots.join(', ')}] updated in vault (values redacted).`,
-                    metadata: { slotsUpdated: changedSlots },
+                if (clearedSlots.length > 0) {
+                    await this.appendAudit(tx, {
+                        organizationId,
+                        centerId: dev.center_id,
+                        deviceId: dev.id,
+                        actor: params.actor,
+                        eventType: 'PASSCODE_CLEARED',
+                        verificationStatus: 'OPERATOR_CONFIRMED',
+                        notes: `Passcode slot(s) [${clearedSlots.join(', ')}] cleared from vault.`,
+                        metadata: { slotsCleared: clearedSlots },
+                    });
+                }
+                const savedFw = savedRow?.firmware_version ? String(savedRow.firmware_version) : null;
+                return mapConfigSummary(dev, savedRow, organizationId, {
+                    profile: this.resolveProfile(savedFw),
+                    ticketSchemaReady: Boolean(savedRow && 'device_ticket_key_enc' in savedRow),
                 });
-            }
-            if (clearedSlots.length > 0) {
-                await this.appendAudit(tx, {
-                    organizationId,
-                    centerId: dev.center_id,
-                    deviceId: dev.id,
-                    actor: params.actor,
-                    eventType: 'PASSCODE_CLEARED',
-                    verificationStatus: 'OPERATOR_CONFIRMED',
-                    notes: `Passcode slot(s) [${clearedSlots.join(', ')}] cleared from vault.`,
-                    metadata: { slotsCleared: clearedSlots },
-                });
-            }
-            return mapConfigSummary(dev, savedRow, organizationId);
-        });
+            });
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'updatePasscodes', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
     }
     async updateDeveloperModeState(params) {
         assertAuthorizedActor(params.actor);
@@ -592,13 +718,435 @@ export class DeviceCalibrationService {
         const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
         const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
         const safeLimit = Math.max(1, Math.min(100, Number(params.limit ?? 50)));
-        const res = await tenantDb.query(`SELECT l.*, u.full_name AS actor_name
-       FROM device_calibration_audit_logs l
-       LEFT JOIN users u ON u.id = l.actor_user_id
-       WHERE l.organization_id = $1 AND l.device_id = $2
-       ORDER BY l.created_at DESC
-       LIMIT $3;`, [organizationId, dev.id, safeLimit]);
-        return res.rows.map((r) => mapAuditRow(r, dev.device_identifier));
+        try {
+            const res = await tenantDb.query(`SELECT l.*, u.full_name AS actor_name
+         FROM device_calibration_audit_logs l
+         LEFT JOIN users u ON u.id = l.actor_user_id
+         WHERE l.organization_id = $1 AND l.device_id = $2
+         ORDER BY l.created_at DESC
+         LIMIT $3;`, [organizationId, dev.id, safeLimit]);
+            return res.rows.map((r) => mapAuditRow(r, dev.device_identifier));
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'listAuditHistory', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
+    }
+    /**
+     * Provisions a unique CSPRNG 256-bit execution-ticket key for a single registered ESP32 bridge.
+     * Stored encrypted at rest (AES-256-GCM bound to org+center+device+TICKET_KEY).
+     * The raw hex key is returned ONE TIME ONLY for offline ESP32 NVS (`dfarm-sec`) provisioning.
+     */
+    async provisionDeviceTicketKey(params) {
+        assertAuthorizedActor(params.actor);
+        const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
+        const generated = DeviceCalibrationSecretVault.generateDeviceTicketKey();
+        let encryptedEnvelope;
+        try {
+            encryptedEnvelope = deviceCalibrationSecretVault.encryptDeviceSecret(generated.deviceKeyHex, {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+                purpose: 'TICKET_KEY',
+            }).envelope;
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'provisionDeviceTicketKey.encrypt', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
+        try {
+            const provisionedAt = new Date().toISOString();
+            await tenantDb.withTransaction(async (tx) => {
+                const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+                const existing = await tx.query(`SELECT id FROM device_calibration_configs WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`, [organizationId, dev.id]);
+                if (existing.rows.length > 0) {
+                    await tx.query(`UPDATE device_calibration_configs
+             SET device_ticket_key_enc = $1,
+                 device_ticket_key_id = $2,
+                 device_ticket_key_provisioned_at = $3,
+                 device_ticket_key_revoked_at = NULL,
+                 updated_by = $4,
+                 updated_at = NOW()
+             WHERE organization_id = $5 AND device_id = $6;`, [encryptedEnvelope, generated.keyId, provisionedAt, safeActorId, organizationId, dev.id]);
+                }
+                else {
+                    await tx.query(`INSERT INTO device_calibration_configs (
+               organization_id, center_id, device_id,
+               device_ticket_key_enc, device_ticket_key_id, device_ticket_key_provisioned_at,
+               developer_mode_state, automation_status, updated_by
+             ) VALUES (
+               $1, $2, $3,
+               $4, $5, $6,
+               'UNCONFIRMED', 'HARDWARE_SEQUENCE_NOT_VERIFIED', $7
+             );`, [organizationId, dev.center_id, dev.id, encryptedEnvelope, generated.keyId, provisionedAt, safeActorId]);
+                }
+                await this.appendAudit(tx, {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    actor: params.actor,
+                    eventType: 'TICKET_KEY_PROVISIONED',
+                    verificationStatus: 'OPERATOR_CONFIRMED',
+                    notes: `Unique per-device execution ticket key provisioned (keyId=${generated.keyId}; secret never logged).`,
+                    metadata: { keyId: generated.keyId, nvsNamespace: 'dfarm-sec' },
+                });
+            });
+            return {
+                deviceId: String(dev.id),
+                deviceIdentifier: String(dev.device_identifier),
+                keyId: generated.keyId,
+                deviceKeyHex: generated.deviceKeyHex,
+                nvsNamespace: 'dfarm-sec',
+                provisionedAt,
+            };
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'provisionDeviceTicketKey.save', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
+    }
+    /**
+     * Issues a one-time, device-bound, AES-256-GCM encrypted calibration execution ticket.
+     * NEVER returns plaintext passcodes to the browser.
+     * Strictly blocked with 409 HARDWARE_SEQUENCE_NOT_VERIFIED until a physically verified
+     * OEM machine/firmware calibration profile exists.
+     */
+    async issueExecutionTicket(params) {
+        assertAuthorizedActor(params.actor);
+        const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
+        const cleanNonce = typeof params.nonceHex === 'string' ? params.nonceHex.trim().toUpperCase() : '';
+        if (!isValidCalNonceHex(cleanNonce)) {
+            throw new AppError('A valid 32-hex-character single-use BLE nonce from the ESP32 bridge is required.', 400, CALIBRATION_ERROR_CODES.TICKET_INVALID);
+        }
+        const deviceLastSeq = typeof params.lastCalSeq === 'number' && Number.isInteger(params.lastCalSeq) && params.lastCalSeq >= 0
+            ? params.lastCalSeq
+            : 0;
+        try {
+            return await tenantDb.withTransaction(async (tx) => {
+                const cfgRes = await tx.query(`SELECT * FROM device_calibration_configs
+           WHERE organization_id = $1 AND device_id = $2
+           LIMIT 1;`, [organizationId, dev.id]);
+                const cfg = cfgRes.rows[0] || null;
+                const effectiveFw = typeof params.firmwareVersion === 'string' && params.firmwareVersion.trim()
+                    ? params.firmwareVersion.trim().slice(0, 64)
+                    : cfg?.firmware_version
+                        ? String(cfg.firmware_version)
+                        : null;
+                const profile = this.resolveProfile(effectiveFw);
+                if (!profile) {
+                    await this.appendAudit(tx, {
+                        organizationId,
+                        centerId: dev.center_id,
+                        deviceId: dev.id,
+                        actor: params.actor,
+                        eventType: 'CALIBRATION_TICKET_BLOCKED',
+                        verificationStatus: CALIBRATION_ERROR_CODES.PROFILE_UNSUPPORTED,
+                        notes: `Rejected execution ticket: unsupported machine/firmware profile (${effectiveFw || 'unknown'}).`,
+                    });
+                    throw new AppError('Connected machine firmware does not match a supported calibration profile.', 409, CALIBRATION_ERROR_CODES.PROFILE_UNSUPPORTED);
+                }
+                if (!profile.oemSequenceVerified) {
+                    await this.appendAudit(tx, {
+                        organizationId,
+                        centerId: dev.center_id,
+                        deviceId: dev.id,
+                        actor: params.actor,
+                        eventType: 'CALIBRATION_TICKET_BLOCKED',
+                        verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+                        notes: 'Rejected execution ticket: OEM calibration menu sequence is not physically verified.',
+                    });
+                    throw new AppError('Automatic calibration is disabled until the exact EKOMILK menu and 3-passcode sequence is physically bench-verified.', 409, HARDWARE_SEQUENCE_NOT_VERIFIED_CODE);
+                }
+                const paramId = typeof params.parameterId === 'string' ? params.parameterId.trim() : '';
+                const paramProfile = profile.parameters.find((p) => p.id === paramId && p.oemVerified);
+                if (!paramProfile) {
+                    throw new ValidationError('Selected calibration parameter is not supported by the verified machine profile.');
+                }
+                if (!isValidCalibrationDirection(params.direction)) {
+                    throw new ValidationError('Calibration direction must be "+" or "-".');
+                }
+                const direction = params.direction;
+                if (!isValidCalibrationPointCount(params.points, paramProfile)) {
+                    throw new ValidationError(`Calibration points must be an integer between ${paramProfile.minPoints} and ${paramProfile.maxPoints}.`);
+                }
+                const points = params.points;
+                let currentValueInt = null;
+                let targetValueInt = null;
+                if (params.currentValueInt !== undefined && params.currentValueInt !== null) {
+                    if (typeof params.currentValueInt !== 'number' || !Number.isSafeInteger(params.currentValueInt)) {
+                        throw new ValidationError('currentValueInt must be a safe fixed-point integer.');
+                    }
+                    currentValueInt = params.currentValueInt;
+                    targetValueInt = calculateFixedPointTargetInt(currentValueInt, direction, points, paramProfile.stepValueInt);
+                }
+                const deltaValueInt = calculateFixedPointDeltaInt(direction, points, paramProfile.stepValueInt);
+                if (!cfg ||
+                    !cfg.passcode_1_enc ||
+                    !cfg.passcode_2_enc ||
+                    !cfg.passcode_3_enc) {
+                    throw new AppError('All three encrypted passcode slots must be configured before running automatic calibration.', 409, CALIBRATION_ERROR_CODES.PASSCODES_INCOMPLETE);
+                }
+                if (!cfg.device_ticket_key_enc || !cfg.device_ticket_key_id || cfg.device_ticket_key_revoked_at) {
+                    throw new AppError('Unique per-device execution ticket key is not provisioned for this ESP32 bridge.', 409, CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED);
+                }
+                const p1 = deviceCalibrationSecretVault.decryptPasscodeInternal(String(cfg.passcode_1_enc), {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    slot: 1,
+                });
+                const p2 = deviceCalibrationSecretVault.decryptPasscodeInternal(String(cfg.passcode_2_enc), {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    slot: 2,
+                });
+                const p3 = deviceCalibrationSecretVault.decryptPasscodeInternal(String(cfg.passcode_3_enc), {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    slot: 3,
+                });
+                const deviceKeyHex = deviceCalibrationSecretVault.decryptDeviceSecretInternal(String(cfg.device_ticket_key_enc), {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    purpose: 'TICKET_KEY',
+                });
+                const prevServerSeq = Number(cfg.last_cal_seq || 0);
+                const ticketSeq = Math.max(prevServerSeq, deviceLastSeq) + 1;
+                const issuedAtSec = Math.floor(Date.now() / 1000);
+                const expiresAtSec = issuedAtSec + EKOMILK_CAL_TICKET_TTL_SECONDS;
+                const ticketId = crypto.randomUUID();
+                const wireCommand = deviceCalibrationSecretVault.encryptExecutionTicket({
+                    ticketId,
+                    ticketSeq,
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceIdentifier: dev.device_identifier,
+                    profileId: profile.profileId,
+                    parameterId: paramProfile.id,
+                    direction,
+                    points,
+                    stepValueInt: paramProfile.stepValueInt,
+                    scaleDivisor: paramProfile.scaleDivisor,
+                    issuedAtEpochSec: issuedAtSec,
+                    expiresAtEpochSec: expiresAtSec,
+                    nonceHex: cleanNonce,
+                    keyId: String(cfg.device_ticket_key_id),
+                    deviceKeyHex,
+                    passcodes: [p1, p2, p3],
+                });
+                await tx.query(`UPDATE device_calibration_configs
+           SET last_cal_seq = $1, machine_profile_id = $2, updated_at = NOW()
+           WHERE organization_id = $3 AND device_id = $4;`, [ticketSeq, profile.profileId, organizationId, dev.id]);
+                const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+                await tx.query(`INSERT INTO device_calibration_execution_tickets (
+             id, organization_id, center_id, device_id, actor_user_id, actor_role,
+             ticket_seq, nonce_hex, key_id, profile_id, firmware_version,
+             parameter_id, direction, points, step_value_int, scale_divisor,
+             delta_value_int, current_value_int, target_value_int, status,
+             issued_at, expires_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, $9, $10, $11,
+             $12, $13, $14, $15, $16,
+             $17, $18, $19, 'ISSUED',
+             $20, $21
+           );`, [
+                    ticketId,
+                    organizationId,
+                    dev.center_id,
+                    dev.id,
+                    safeActorId,
+                    normalizeRole(params.actor.role),
+                    ticketSeq,
+                    cleanNonce,
+                    String(cfg.device_ticket_key_id),
+                    profile.profileId,
+                    effectiveFw,
+                    paramProfile.id,
+                    direction,
+                    points,
+                    paramProfile.stepValueInt,
+                    paramProfile.scaleDivisor,
+                    deltaValueInt,
+                    currentValueInt,
+                    targetValueInt,
+                    new Date(issuedAtSec * 1000).toISOString(),
+                    new Date(expiresAtSec * 1000).toISOString(),
+                ]);
+                const deltaFormatted = formatFixedPointScaled(deltaValueInt, paramProfile.scaleDivisor, { signed: true });
+                const targetValueFormatted = targetValueInt !== null ? formatFixedPointScaled(targetValueInt, paramProfile.scaleDivisor) : null;
+                await this.appendAudit(tx, {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    actor: params.actor,
+                    eventType: 'CALIBRATION_TICKET_ISSUED',
+                    channel: paramProfile.id,
+                    verificationStatus: 'TICKET_ISSUED',
+                    notes: `Encrypted execution ticket #${ticketSeq} issued for ${paramProfile.id} ${direction}${points}pt (${deltaFormatted}).`,
+                    metadata: {
+                        ticketId,
+                        ticketSeq,
+                        keyId: String(cfg.device_ticket_key_id),
+                        profileId: profile.profileId,
+                        firmwareVersion: effectiveFw,
+                        direction,
+                        points,
+                        deltaFormatted,
+                        targetValueFormatted,
+                    },
+                });
+                return {
+                    ticketId,
+                    ticketSeq,
+                    keyId: String(cfg.device_ticket_key_id),
+                    nonceHex: cleanNonce,
+                    expiresAt: new Date(expiresAtSec * 1000).toISOString(),
+                    profileId: profile.profileId,
+                    parameterId: paramProfile.id,
+                    direction,
+                    points,
+                    stepValueInt: paramProfile.stepValueInt,
+                    scaleDivisor: paramProfile.scaleDivisor,
+                    deltaValueInt,
+                    deltaFormatted,
+                    targetValueInt,
+                    targetValueFormatted,
+                    wireCommand,
+                };
+            });
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'issueExecutionTicket', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
+    }
+    /**
+     * Records the final verified/failed/aborted outcome of an issued calibration ticket.
+     * Never marks COMPLETED without confirmed physical final-value evidence.
+     * Never writes passcodes, encryption keys, or ciphertext.
+     */
+    async recordExecutionResult(params) {
+        assertAuthorizedActor(params.actor);
+        const organizationId = resolveAuthoritativeOrgId(params.actor, params.requestedOrgId);
+        const allowedStatuses = new Set(['COMPLETED', 'FAILED', 'ABORTED', 'EXPIRED', 'REJECTED']);
+        const cleanStatus = String(params.status || '').trim().toUpperCase();
+        if (!allowedStatuses.has(cleanStatus)) {
+            throw new ValidationError('Invalid execution ticket completion status.');
+        }
+        if (cleanStatus === 'COMPLETED' &&
+            (!params.confirmedValueRaw || String(params.confirmedValueRaw).trim() === '' || String(params.confirmedValueRaw).trim().toUpperCase() === 'UNVERIFIED')) {
+            throw new ValidationError('A calibration ticket cannot be recorded as COMPLETED without confirmed final display value evidence.');
+        }
+        const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
+        const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
+        try {
+            return await tenantDb.withTransaction(async (tx) => {
+                const ticketRes = await tx.query(`SELECT * FROM device_calibration_execution_tickets
+           WHERE id = $1 AND organization_id = $2 AND device_id = $3
+           LIMIT 1;`, [params.ticketId, organizationId, dev.id]);
+                if (ticketRes.rows.length === 0) {
+                    throw new NotFoundError('Calibration execution ticket not found for this device.');
+                }
+                const ticket = ticketRes.rows[0];
+                const safeCmdCount = typeof params.keyCommandCount === 'number' && Number.isInteger(params.keyCommandCount) && params.keyCommandCount >= 0
+                    ? params.keyCommandCount
+                    : 0;
+                const safeCmdIds = Array.isArray(params.keyCommandIds)
+                    ? params.keyCommandIds.filter((x) => typeof x === 'number' && Number.isInteger(x)).slice(0, 128)
+                    : [];
+                const safeHistory = Array.isArray(params.stageHistory)
+                    ? params.stageHistory
+                        .slice(0, 64)
+                        .map((entry) => DeviceCalibrationSecretVault.stripSecretsFromObject(entry && typeof entry === 'object' ? entry : {}))
+                    : [];
+                const safeConfirmed = params.confirmedValueRaw
+                    ? String(params.confirmedValueRaw).trim().slice(0, 32)
+                    : null;
+                const safeFailureStage = params.failureStage ? String(params.failureStage).trim().slice(0, 48) : null;
+                const safeFailureCode = params.failureCode ? String(params.failureCode).trim().slice(0, 64) : null;
+                const safeFailureReason = params.failureReason ? String(params.failureReason).trim().slice(0, 300) : null;
+                await tx.query(`UPDATE device_calibration_execution_tickets
+           SET status = $1,
+               confirmed_value_raw = $2,
+               failure_stage = $3,
+               failure_code = $4,
+               failure_reason = $5,
+               key_command_count = $6,
+               key_command_ids = $7::jsonb,
+               stage_history = $8::jsonb,
+               completed_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $9 AND organization_id = $10 AND device_id = $11;`, [
+                    cleanStatus,
+                    safeConfirmed,
+                    safeFailureStage,
+                    safeFailureCode,
+                    safeFailureReason,
+                    safeCmdCount,
+                    JSON.stringify(safeCmdIds),
+                    JSON.stringify(safeHistory),
+                    params.ticketId,
+                    organizationId,
+                    dev.id,
+                ]);
+                const verificationStatus = cleanStatus === 'COMPLETED' ? 'MACHINE_VERIFIED' : cleanStatus;
+                await this.appendAudit(tx, {
+                    organizationId,
+                    centerId: dev.center_id,
+                    deviceId: dev.id,
+                    actor: params.actor,
+                    eventType: `CALIBRATION_EXECUTION_${cleanStatus}`,
+                    channel: String(ticket.parameter_id),
+                    verificationStatus,
+                    notes: cleanStatus === 'COMPLETED'
+                        ? `Ticket #${ticket.ticket_seq} completed and confirmed at ${safeConfirmed} (${safeCmdCount} key commands).`
+                        : `Ticket #${ticket.ticket_seq} ended with ${cleanStatus} at ${safeFailureStage || 'UNKNOWN'} (${safeFailureCode || 'UNSPECIFIED'}).`,
+                    metadata: {
+                        ticketId: params.ticketId,
+                        ticketSeq: Number(ticket.ticket_seq),
+                        parameterId: ticket.parameter_id,
+                        direction: ticket.direction,
+                        points: Number(ticket.points),
+                        confirmedValueRaw: safeConfirmed,
+                        failureStage: safeFailureStage,
+                        failureCode: safeFailureCode,
+                        keyCommandCount: safeCmdCount,
+                    },
+                });
+                return {
+                    ticketId: params.ticketId,
+                    status: cleanStatus,
+                    verificationStatus,
+                };
+            });
+        }
+        catch (err) {
+            mapCalibrationFailure(err, 'recordExecutionResult', {
+                organizationId,
+                centerId: dev.center_id,
+                deviceId: dev.id,
+            });
+        }
     }
 }
 export const deviceCalibrationService = new DeviceCalibrationService();

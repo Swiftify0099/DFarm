@@ -1,7 +1,7 @@
 # DFarm EKOMILK KAM98-2A — ESP32 BLE NUS Bridge Firmware
 
-- **Firmware Version:** `dfarm-ekomilk-kam98-ble-1.1.0`
-- **Capabilities:** `KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32` (`keypad-v1-250ms-nonblocking`)
+- **Firmware Version:** `dfarm-ekomilk-kam98-ble-1.2.0`
+- **Capabilities:** `KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32,CAL_TICKET_V1_MBEDTLS_GCM` (`keypad-v2-250ms-ticket-gated`)
 - **Target Board:** Original `ESP32-WROOM-32 DevKit` (Bluedroid BLE capable)
 - **Analyzer:** EKOMILK Ultra / MILKANA KAM98-2A (`2400 8N1`, read-only)
 - **Level Shifter:** HW-044 MAX3232 (RS232 DB9 to 3.3V TTL)
@@ -40,6 +40,18 @@
 - Rejection on TX (`msgType: "DIAGNOSTICS"`): `KEY_ERR|<commandId|0>|<keyName|NONE>|<REASON>` (`MALFORMED`, `INVALID_ID`, `INVALID_KEY`, `BUSY`, `DUPLICATE_OR_REPLAY`, `OVERFLOW`).
 - Only one pulse may execute at a time using a non-blocking `millis()` state machine in `loop()` (`keypad_protocol.h`). All keypad pins are forced `LOW` on boot and disconnect.
 - No OEM passcodes or automatic calibration menu sequences are embedded in firmware.
+
+### Authenticated Execution-Ticket Protocol (`CAL_TICKET_V1_MBEDTLS_GCM`)
+- No shared default key exists anywhere in firmware or backend.
+- Each ESP32 bridge requires offline one-time provisioning into NVS namespace `dfarm-sec`:
+  - `key`: 32-byte unique CSPRNG key (`deviceKeyHex` from `POST /devices/:id/calibration/ticket-key/provision`)
+  - `keyId`: 8 uppercase hex chars (SHA-256 fingerprint prefix)
+  - `org`: bound organization UUID
+  - `ctr`: bound collection center UUID
+- Commands on RX: `CAL_NONCE`, `CAL_BEGIN|<seq>|<len>|<crc16>`, `CAL_DATA|<seq>|<offset>|<chunk>`, `CAL_COMMIT|<seq>`, `CAL_ABORT|<seq>`.
+- Nonces are 128-bit hardware CSPRNG (`esp_fill_random`), single-use, with 60s monotonic `millis()` expiry (no RTC/NTP needed).
+- Tickets decrypt via mbedTLS AES-256-GCM with AAD `DFARM_CAL_V1|<bridgeDeviceId>|<org>|<ctr>|<seq>|<keyId>|<nonceHex>`, check monotonic `calSeq` persisted in `dfarm-ekm`, zero all plaintext buffers with `mbedtls_platform_zeroize`, and stay blocked with `HARDWARE_SEQUENCE_NOT_VERIFIED` until the exact OEM menu sequence is bench-verified.
+- Pulse duration stays `250 ms`; reconcile against `550 ms` on the actual isolated keypad driver hardware before changing.
 
 - Advertised device name: `DDFarm-EKOMILK`
 - Notifications are automatically chunked to `clamp(peerMTU - 3, 20, 180)` bytes with 15 ms pacing so long JSON envelopes survive default 23-byte ATT MTUs cleanly.

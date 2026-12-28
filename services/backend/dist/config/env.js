@@ -87,6 +87,9 @@ const envSchema = z.object({
     // Dedicated AES-256-GCM Data & Biometric Encryption Key (64-hex = 32 bytes)
     DATA_ENCRYPTION_KEY_HEX: z.string().optional(),
     DATA_ENCRYPTION_PREVIOUS_KEYS_HEX: z.string().optional(),
+    // Optional Dedicated EKOMILK Calibration Vault Encryption Key (64-hex = 32 bytes; falls back to DATA_ENCRYPTION_KEY_HEX)
+    CALIBRATION_VAULT_KEY_HEX: z.string().optional(),
+    CALIBRATION_VAULT_PREVIOUS_KEYS_HEX: z.string().optional(),
     // Dedicated Offline Session Authorization Lease Key (Cryptographically Isolated from JWT_SECRET)
     OFFLINE_LEASE_SIGNING_KEY: z.string().optional(),
     OFFLINE_LEASE_ACTIVE_KEY_ID: z.string().default('k1'),
@@ -262,6 +265,16 @@ export function loadEnv(customEnv) {
         validateKeyEntropyAndByteLength(rawDataEncKey.trim(), 'DATA_ENCRYPTION_KEY_HEX');
         if (rawDataEncKey.trim() === rawJwtSecret) {
             throw new Error('CRITICAL: Production startup failed: DATA_ENCRYPTION_KEY_HEX must be cryptographically isolated from JWT_SECRET.');
+        }
+        const rawCalibKey = source['CALIBRATION_VAULT_KEY_HEX'];
+        if (rawCalibKey && rawCalibKey.trim().length > 0) {
+            if (!/^[0-9a-fA-F]{64}$/.test(rawCalibKey.trim())) {
+                throw new Error('CRITICAL: Production startup failed: CALIBRATION_VAULT_KEY_HEX must be exactly 64 valid hexadecimal characters (32 bytes / 256 bits).');
+            }
+            validateKeyEntropyAndByteLength(rawCalibKey.trim(), 'CALIBRATION_VAULT_KEY_HEX');
+            if (rawCalibKey.trim() === rawJwtSecret) {
+                throw new Error('CRITICAL: Production startup failed: CALIBRATION_VAULT_KEY_HEX must be cryptographically isolated from JWT_SECRET.');
+            }
         }
         const rawDoveKey = source['DOVE_SMS_AUTHKEY'];
         if (!rawDoveKey ||

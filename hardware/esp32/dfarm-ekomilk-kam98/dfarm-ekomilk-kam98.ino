@@ -16,6 +16,8 @@
     UP   -> ESP32 GPIO26
     DOWN -> ESP32 GPIO27
     OK   -> ESP32 GPIO32
+    NOTE: Pulse duration remains 250ms pending physical bench reconciliation
+          against the isolated keypad driver interface.
 
   READ-ONLY ANALYZER UART SAFETY GUARANTEE:
     This firmware NEVER transmits any bytes to the physical EKOMILK analyzer
@@ -52,6 +54,17 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_system.h>
+#if __has_include(<mbedtls/gcm.h>)
+#define DFARM_USE_PSA_CRYPTO 0
+#include <mbedtls/gcm.h>
+#include <mbedtls/platform_util.h>
+#elif __has_include(<psa/crypto.h>)
+#define DFARM_USE_PSA_CRYPTO 1
+#include <psa/crypto.h>
+#include <mbedtls/platform_util.h>
+#else
+#error "Missing AES-256-GCM implementation (<mbedtls/gcm.h> or <psa/crypto.h>)."
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -80,9 +93,9 @@
 #endif
 
 // ---------------- Firmware & Bridge Identity ----------------
-static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.1.0";
-static constexpr char FIRMWARE_CAPABILITIES[] = "KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32";
-static constexpr char FIRMWARE_KEYPAD_BUILD[] = "keypad-v1-250ms-nonblocking";
+static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.2.0";
+static constexpr char FIRMWARE_CAPABILITIES[] = "KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32,CAL_TICKET_V1_MBEDTLS_GCM";
+static constexpr char FIRMWARE_KEYPAD_BUILD[] = "keypad-v2-250ms-ticket-gated";
 static constexpr char BLE_DEVICE_NAME[] = "DDFarm-EKOMILK";
 static constexpr char SOURCE_HARDWARE[] = "EKOMILK_RS232_MAX3232";
 static constexpr char ENCODING_ASCII[] = "UTF8_ASCII";
@@ -160,10 +173,10 @@ static uint32_t validFramesReceived = 0;
 static uint32_t rejectedFramesCount = 0;
 static uint32_t envelopesSentCount = 0;
 
-// ---------------- Isolated Keypad GPIO Runtime State ----------------
+// ---------------- Isolated Keypad GPIO & Authenticated Ticket Runtime State ----------------
 static portMUX_TYPE keypadMux = portMUX_INITIALIZER_UNLOCKED;
 static dfarm_keypad::KeypadControllerState keypadController;
-static char keypadRxStaging[dfarm_keypad::MAX_COMMAND_BYTES + 2] = {0};
+static char keypadRxStaging[dfarm_keypad::MAX_CAL_FRAME_BYTES + 4] = {0};
 static size_t keypadRxStagingLen = 0;
 static bool keypadRxPending = false;
 static bool keypadRxOverflowed = false;
@@ -172,6 +185,17 @@ static uint32_t keypadAckSentCount = 0;
 static uint32_t keypadRejectedCount = 0;
 static uint32_t lastKeypadErrEmitAtMs = 0;
 static constexpr uint32_t KEYPAD_ERR_THROTTLE_MS = 200;
+
+// Device-specific execution-ticket security material loaded from NVS `dfarm-sec`.
+// ZERO hardcoded default keys. Automatic execution stays rejected unless explicitly provisioned.
+static bool hasDeviceTicketKey = false;
+static uint8_t deviceTicketKey[32] = {0};
+static char deviceTicketKeyId[dfarm_keypad::TICKET_KEY_ID_LEN + 1] = {0};
+static char boundOrganizationId[dfarm_keypad::MAX_ID_FIELD_LEN + 1] = {0};
+static char boundCenterId[dfarm_keypad::MAX_ID_FIELD_LEN + 1] = {0};
+static uint32_t lastAcceptedCalSeq = 0;
+static dfarm_keypad::CalibNonceState activeCalNonce;
+static dfarm_keypad::TicketReassembler calReassembler;
 
 static void forceAllKeypadPinsLow() {
   digitalWrite(dfarm_keypad::GPIO_MODE, LOW);
@@ -196,10 +220,302 @@ static void safeResetKeypadState() {
   keypadRxOverflowed = false;
   keypadRxBusyDrop = false;
   keypadRxStagingLen = 0;
-  keypadRxStaging[0] = '\0';
+  dfarm_keypad::secureZeroize(keypadRxStaging, sizeof(keypadRxStaging));
   portEXIT_CRITICAL(&keypadMux);
+  activeCalNonce.clear();
+  calReassembler.reset();
   keypadController.abortPulse();
   forceAllKeypadPinsLow();
+}
+
+static void loadDeviceTicketSecurityFromNvs() {
+  hasDeviceTicketKey = false;
+  mbedtls_platform_zeroize(deviceTicketKey, sizeof(deviceTicketKey));
+  deviceTicketKeyId[0] = '\0';
+  boundOrganizationId[0] = '\0';
+  boundCenterId[0] = '\0';
+
+  if (seqPrefs.begin("dfarm-ekm", true)) {
+    lastAcceptedCalSeq = seqPrefs.getULong("calSeq", 0);
+    seqPrefs.end();
+  }
+
+  Preferences secPrefs;
+  if (!secPrefs.begin("dfarm-sec", true)) {
+    return;
+  }
+  const size_t keyLen = secPrefs.getBytesLength("key");
+  String keyIdStr = secPrefs.getString("keyId", "");
+  String orgStr = secPrefs.getString("org", "");
+  String ctrStr = secPrefs.getString("ctr", "");
+  if (
+    keyLen == sizeof(deviceTicketKey) &&
+    keyIdStr.length() == dfarm_keypad::TICKET_KEY_ID_LEN &&
+    orgStr.length() > 0 && orgStr.length() <= dfarm_keypad::MAX_ID_FIELD_LEN &&
+    ctrStr.length() > 0 && ctrStr.length() <= dfarm_keypad::MAX_ID_FIELD_LEN
+  ) {
+    secPrefs.getBytes("key", deviceTicketKey, sizeof(deviceTicketKey));
+    strncpy(deviceTicketKeyId, keyIdStr.c_str(), dfarm_keypad::TICKET_KEY_ID_LEN);
+    deviceTicketKeyId[dfarm_keypad::TICKET_KEY_ID_LEN] = '\0';
+    strncpy(boundOrganizationId, orgStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
+    boundOrganizationId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
+    strncpy(boundCenterId, ctrStr.c_str(), dfarm_keypad::MAX_ID_FIELD_LEN);
+    boundCenterId[dfarm_keypad::MAX_ID_FIELD_LEN] = '\0';
+    hasDeviceTicketKey = true;
+  }
+  secPrefs.end();
+}
+
+static void persistLastCalSeq(uint32_t seq) {
+  lastAcceptedCalSeq = seq;
+  if (seqPrefs.begin("dfarm-ekm", false)) {
+    seqPrefs.putULong("calSeq", seq);
+    seqPrefs.end();
+  }
+}
+
+static void emitCalError(uint32_t ticketSeq, const char* stage, const char* reason) {
+  char payload[128];
+  const int n = dfarm_keypad::formatCalErrPayload(payload, sizeof(payload), ticketSeq, stage, reason);
+  if (n > 0 && static_cast<size_t>(n) < sizeof(payload)) {
+    Serial.printf("CAL ERR: %s\n", payload);
+    publishEnvelope("DIAGNOSTICS", payload);
+  }
+}
+
+static void processCalCommit(uint32_t commitSeq) {
+  forceAllKeypadPinsLow();
+  char nonceHex[dfarm_keypad::TICKET_NONCE_HEX_LEN + 1] = {0};
+  const bool nonceValid = activeCalNonce.consume(millis(), nonceHex);
+
+  if (!nonceValid) {
+    calReassembler.reset();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "NONCE_EXPIRED_OR_MISSING");
+    return;
+  }
+  if (!hasDeviceTicketKey) {
+    calReassembler.reset();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_KEY_NOT_PROVISIONED");
+    return;
+  }
+  if (commitSeq <= lastAcceptedCalSeq) {
+    calReassembler.reset();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "DUPLICATE_OR_REPLAY");
+    return;
+  }
+  if (!calReassembler.verifyComplete(commitSeq)) {
+    calReassembler.reset();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "TRANSFERRING_TICKET", "TICKET_CRC_OR_LENGTH_INVALID");
+    return;
+  }
+
+  dfarm_keypad::ParsedCalEnvelope env = dfarm_keypad::parseCalTicketEnvelope(
+    calReassembler.buffer,
+    calReassembler.receivedLen
+  );
+  calReassembler.reset();
+
+  if (!env.valid || env.ticketSeq != commitSeq) {
+    env.wipe();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_FORMAT_INVALID");
+    return;
+  }
+  if (strcmp(env.keyId, deviceTicketKeyId) != 0) {
+    env.wipe();
+    mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_KEY_ID_MISMATCH");
+    return;
+  }
+
+  char aad[256] = {0};
+  const int aadLen = dfarm_keypad::buildCalibAad(
+    aad,
+    sizeof(aad),
+    bridgeDeviceId,
+    boundOrganizationId,
+    boundCenterId,
+    commitSeq,
+    deviceTicketKeyId,
+    nonceHex
+  );
+  mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+  if (aadLen <= 0 || static_cast<size_t>(aadLen) >= sizeof(aad)) {
+    env.wipe();
+    mbedtls_platform_zeroize(aad, sizeof(aad));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_AAD_OVERFLOW");
+    return;
+  }
+
+  uint8_t plainBuf[dfarm_keypad::MAX_TICKET_CIPHER_BYTES + 1] = {0};
+  int gcmRes = -1;
+#if DFARM_USE_PSA_CRYPTO
+  // ESP32 Arduino 4.x uses TF-PSA-Crypto (PSA AEAD expects ciphertext || 16-byte tag concatenated).
+  if (psa_crypto_init() == PSA_SUCCESS) {
+    psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_usage_flags(&attrs, PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attrs, PSA_ALG_GCM);
+    psa_set_key_type(&attrs, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attrs, 256);
+    mbedtls_svc_key_id_t keyHandle = MBEDTLS_SVC_KEY_ID_INIT;
+    if (psa_import_key(&attrs, deviceTicketKey, sizeof(deviceTicketKey), &keyHandle) == PSA_SUCCESS) {
+      uint8_t ctAndTag[dfarm_keypad::MAX_TICKET_CIPHER_BYTES + dfarm_keypad::TICKET_TAG_BYTES] = {0};
+      memcpy(ctAndTag, env.ciphertext, env.cipherLen);
+      memcpy(ctAndTag + env.cipherLen, env.tag, dfarm_keypad::TICKET_TAG_BYTES);
+      size_t outPlainLen = 0;
+      const psa_status_t st = psa_aead_decrypt(
+        keyHandle,
+        PSA_ALG_GCM,
+        env.iv,
+        dfarm_keypad::TICKET_IV_BYTES,
+        reinterpret_cast<const uint8_t*>(aad),
+        static_cast<size_t>(aadLen),
+        ctAndTag,
+        env.cipherLen + dfarm_keypad::TICKET_TAG_BYTES,
+        plainBuf,
+        dfarm_keypad::MAX_TICKET_CIPHER_BYTES,
+        &outPlainLen
+      );
+      mbedtls_platform_zeroize(ctAndTag, sizeof(ctAndTag));
+      psa_destroy_key(keyHandle);
+      if (st == PSA_SUCCESS && outPlainLen == env.cipherLen) {
+        gcmRes = 0;
+      }
+    }
+    psa_reset_key_attributes(&attrs);
+  }
+#else
+  mbedtls_gcm_context gcm;
+  mbedtls_gcm_init(&gcm);
+  gcmRes = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, deviceTicketKey, 256);
+  if (gcmRes == 0) {
+    gcmRes = mbedtls_gcm_auth_decrypt(
+      &gcm,
+      env.cipherLen,
+      env.iv,
+      dfarm_keypad::TICKET_IV_BYTES,
+      reinterpret_cast<const uint8_t*>(aad),
+      static_cast<size_t>(aadLen),
+      env.tag,
+      dfarm_keypad::TICKET_TAG_BYTES,
+      env.ciphertext,
+      plainBuf
+    );
+  }
+  mbedtls_gcm_free(&gcm);
+#endif
+  mbedtls_platform_zeroize(aad, sizeof(aad));
+  env.wipe();
+
+  if (gcmRes != 0) {
+    mbedtls_platform_zeroize(plainBuf, sizeof(plainBuf));
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_AUTH_DECRYPT_FAILED");
+    return;
+  }
+  plainBuf[env.cipherLen < sizeof(plainBuf) ? env.cipherLen : (sizeof(plainBuf) - 1)] = '\0';
+
+  dfarm_keypad::DecryptedCalTicket ticket = dfarm_keypad::parseDecryptedTicketJson(
+    reinterpret_cast<const char*>(plainBuf)
+  );
+  // Plaintext JSON buffer zeroed immediately after parsing.
+  mbedtls_platform_zeroize(plainBuf, sizeof(plainBuf));
+
+  if (
+    !ticket.valid ||
+    ticket.ticketSeq != commitSeq ||
+    strcmp(ticket.orgId, boundOrganizationId) != 0 ||
+    strcmp(ticket.centerId, boundCenterId) != 0 ||
+    strcmp(ticket.deviceId, bridgeDeviceId) != 0
+  ) {
+    ticket.wipe();
+    emitCalError(commitSeq, "AWAITING_DEVICE_AUTH", "TICKET_SCOPE_MISMATCH");
+    return;
+  }
+
+  // Persist monotonic sequence to prevent replay across reboots.
+  persistLastCalSeq(commitSeq);
+
+  // HARDWARE_SEQUENCE_NOT_VERIFIED gate:
+  // Refuse automatic keypad execution until physical bench verification populates
+  // the verified OEM sequence table in firmware.
+  const dfarm_keypad::VerifiedOemSequence* seqDef = dfarm_keypad::findVerifiedOemSequence(
+    ticket.profileId,
+    ticket.parameterId
+  );
+  if (seqDef == nullptr || !seqDef->physicallyVerified) {
+    ticket.wipe();
+    forceAllKeypadPinsLow();
+    emitCalError(commitSeq, "NAVIGATING_PARAMETER", "HARDWARE_SEQUENCE_NOT_VERIFIED");
+    return;
+  }
+
+  // Wipe passcodes immediately on any exit path.
+  ticket.wipe();
+  forceAllKeypadPinsLow();
+  emitCalError(commitSeq, "NAVIGATING_PARAMETER", "HARDWARE_SEQUENCE_NOT_VERIFIED");
+}
+
+static void handleCalWireCommand(const char* cmd, size_t len) {
+  const dfarm_keypad::ParsedCalWire parsed = dfarm_keypad::parseCalWireCommand(cmd, len);
+  if (!parsed.valid) {
+    emitCalError(0U, "TRANSFERRING_TICKET", "MALFORMED_CAL_FRAME");
+    return;
+  }
+
+  switch (parsed.type) {
+    case dfarm_keypad::CalWireType::CAL_NONCE: {
+      uint8_t rnd[16] = {0};
+      esp_fill_random(rnd, sizeof(rnd));
+      char nonceHex[dfarm_keypad::TICKET_NONCE_HEX_LEN + 1] = {0};
+      for (size_t i = 0; i < sizeof(rnd); ++i) {
+        snprintf(nonceHex + i * 2U, 3U, "%02X", static_cast<unsigned>(rnd[i]));
+      }
+      mbedtls_platform_zeroize(rnd, sizeof(rnd));
+      activeCalNonce.set(nonceHex, millis());
+      char payload[160];
+      const int n = dfarm_keypad::formatCalNoncePayload(
+        payload,
+        sizeof(payload),
+        nonceHex,
+        lastAcceptedCalSeq,
+        hasDeviceTicketKey ? deviceTicketKeyId : "NONE",
+        "CAL_TICKET_V1"
+      );
+      mbedtls_platform_zeroize(nonceHex, sizeof(nonceHex));
+      if (n > 0 && static_cast<size_t>(n) < sizeof(payload)) {
+        publishEnvelope("DIAGNOSTICS", payload);
+      }
+      break;
+    }
+    case dfarm_keypad::CalWireType::CAL_ABORT: {
+      safeResetKeypadState();
+      emitCalError(parsed.ticketSeq, "ABORTED", "ABORTED_BY_OPERATOR");
+      break;
+    }
+    case dfarm_keypad::CalWireType::CAL_BEGIN: {
+      if (!calReassembler.begin(parsed.ticketSeq, parsed.totalLen, parsed.expectedCrc)) {
+        emitCalError(parsed.ticketSeq, "TRANSFERRING_TICKET", "TICKET_BEGIN_INVALID");
+      }
+      break;
+    }
+    case dfarm_keypad::CalWireType::CAL_DATA: {
+      if (!calReassembler.append(parsed.ticketSeq, parsed.offset, parsed.chunk, parsed.chunkLen)) {
+        emitCalError(parsed.ticketSeq, "TRANSFERRING_TICKET", "TICKET_DATA_INVALID");
+      }
+      break;
+    }
+    case dfarm_keypad::CalWireType::CAL_COMMIT: {
+      processCalCommit(parsed.ticketSeq);
+      break;
+    }
+    default:
+      emitCalError(0U, "TRANSFERRING_TICKET", "UNSUPPORTED_CAL_FRAME");
+      break;
+  }
 }
 
 // Called from BLE RX callback context: NO delay(), NO GPIO writes, NO AnalyzerSerial access.
@@ -211,7 +527,7 @@ static void enqueueKeypadRxBytes(const uint8_t* data, size_t len) {
     portEXIT_CRITICAL(&keypadMux);
     return;
   }
-  if (len > dfarm_keypad::MAX_COMMAND_BYTES + 2) {
+  if (len > dfarm_keypad::MAX_CAL_FRAME_BYTES + 2) {
     keypadRxOverflowed = true;
     keypadRxPending = true;
     keypadRxStagingLen = 0;
@@ -552,7 +868,7 @@ static void pollKeypadController() {
   // 3. Dequeue one staged RX command (if any) without blocking BLE callbacks.
   bool hasPending = false;
   bool overflowed = false;
-  char localCmd[dfarm_keypad::MAX_COMMAND_BYTES + 3] = {0};
+  char localCmd[dfarm_keypad::MAX_CAL_FRAME_BYTES + 4] = {0};
   size_t localLen = 0;
 
   portENTER_CRITICAL(&keypadMux);
@@ -567,7 +883,7 @@ static void pollKeypadController() {
     keypadRxPending = false;
     keypadRxOverflowed = false;
     keypadRxStagingLen = 0;
-    keypadRxStaging[0] = '\0';
+    dfarm_keypad::secureZeroize(keypadRxStaging, sizeof(keypadRxStaging));
   }
   portEXIT_CRITICAL(&keypadMux);
 
@@ -575,10 +891,18 @@ static void pollKeypadController() {
 
   if (overflowed) {
     emitKeypadErrorThrottled(0U, dfarm_keypad::KeypadKey::NONE, dfarm_keypad::ParseError::OVERFLOW_CMD);
+    dfarm_keypad::secureZeroize(localCmd, sizeof(localCmd));
+    return;
+  }
+
+  if (dfarm_keypad::isCalWirePrefix(localCmd, localLen)) {
+    handleCalWireCommand(localCmd, localLen);
+    dfarm_keypad::secureZeroize(localCmd, sizeof(localCmd));
     return;
   }
 
   const dfarm_keypad::ParsedCommand parsed = dfarm_keypad::parseCommand(localCmd, localLen);
+  dfarm_keypad::secureZeroize(localCmd, sizeof(localCmd));
   if (parsed.error != dfarm_keypad::ParseError::NONE) {
     emitKeypadErrorThrottled(parsed.commandId, parsed.key, parsed.error);
     return;
@@ -783,6 +1107,7 @@ void setup() {
 
   initBridgeDeviceId();
   initMonotonicSequenceCounter();
+  loadDeviceTicketSecurityFromNvs();
 
   Serial.println();
   Serial.println(F("================================================="));
@@ -790,6 +1115,9 @@ void setup() {
   Serial.printf("Firmware Version : %s\n", FIRMWARE_VERSION);
   Serial.printf("Capabilities     : %s\n", FIRMWARE_CAPABILITIES);
   Serial.printf("Keypad Build     : %s\n", FIRMWARE_KEYPAD_BUILD);
+  Serial.printf("Ticket Key       : %s%s\n",
+                hasDeviceTicketKey ? "PROVISIONED keyId=" : "NOT_PROVISIONED",
+                hasDeviceTicketKey ? deviceTicketKeyId : "");
   Serial.printf("Bridge Device ID : %s\n", bridgeDeviceId);
   Serial.printf("Source Hardware  : %s\n", SOURCE_HARDWARE);
   Serial.printf("Analyzer UART2   : 2400 8N1 (RX=GPIO%d, TX=GPIO%d READ-ONLY)\n",
@@ -836,7 +1164,7 @@ void loop() {
     identicalForwardCount = 0;
     lastHeartbeatAtMs = millis();
     publishEnvelope("HEARTBEAT", "OK");
-    publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32|keypad-v1-250ms-nonblocking");
+    publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32,CAL_TICKET_V1_MBEDTLS_GCM|keypad-v2-250ms-ticket-gated");
 #else
     // Wait until the BLE central finishes subscribing to TX CCCD before sending heartbeat.
     if (txCharacteristic && txCharacteristic.getSubscribedCount() > 0) {
@@ -844,7 +1172,7 @@ void loop() {
       identicalForwardCount = 0;
       lastHeartbeatAtMs = millis();
       publishEnvelope("HEARTBEAT", "OK");
-      publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32|keypad-v1-250ms-nonblocking");
+      publishEnvelope("DIAGNOSTICS", "CAP|KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32,CAL_TICKET_V1_MBEDTLS_GCM|keypad-v2-250ms-ticket-gated");
     }
 #endif
   }

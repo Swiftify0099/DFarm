@@ -2857,6 +2857,57 @@ export const api = {
         { method: 'POST', body: JSON.stringify({}) }
       )
     },
+    provisionCalibrationTicketKey: async (deviceId: string) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/ticket-key/provision`,
+        { method: 'POST', body: JSON.stringify({}) }
+      )
+      return res.data
+    },
+    issueCalibrationTicket: async (
+      deviceId: string,
+      payload: {
+        nonceHex: string
+        lastCalSeq?: number
+        firmwareVersion?: string | null
+        parameterId: string
+        direction: '+' | '-'
+        points: number
+        currentValueInt?: number | null
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/tickets`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
+    recordCalibrationExecutionResult: async (
+      deviceId: string,
+      ticketId: string,
+      payload: {
+        status: 'COMPLETED' | 'FAILED' | 'ABORTED' | 'EXPIRED' | 'REJECTED'
+        failureStage?: string | null
+        failureCode?: string | null
+        failureReason?: string | null
+        confirmedValueRaw?: string | null
+        keyCommandCount?: number
+        keyCommandIds?: number[]
+        stageHistory?: Array<{ stage: string; atMs: number; note: string | null }>
+      }
+    ) => {
+      const res = await apiRequest<{ success: boolean; data: any }>(
+        `/devices/${encodeURIComponent(deviceId)}/calibration/tickets/${encodeURIComponent(ticketId)}/result`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }
+      )
+      return res.data
+    },
     recordKeypadAudit: async (
       deviceId: string,
       payload: {

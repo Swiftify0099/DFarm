@@ -1,14 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  CALIBRATION_ERROR_CODES,
   EKOMILK_KEYPAD_GPIO_MAP,
   EKOMILK_KEYPAD_KEYS,
+  EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS,
+  EkomilkCalibrationStateMachine,
   HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+  calculateFixedPointDeltaInt,
+  calculateFixedPointTargetInt,
+  createInitialCalibrationState,
+  evaluateCalibrationReadiness,
+  formatFixedPointScaled,
   formatHundredths,
   parseFixedPointHundredths,
+  resolveEkomilkMachineProfile,
   type EkomilkCalibrationAuditEntry,
   type EkomilkCalibrationConfigSummary,
+  type EkomilkCalibrationDirection,
+  type EkomilkCalibrationStateSnapshot,
   type EkomilkKeypadKey,
+  type EkomilkTicketKeyProvisionResponse,
 } from '@dfarm/shared-types'
 import { api } from '@/api'
 import { useAuth } from '@/context/AuthContext'
@@ -30,17 +42,24 @@ import {
   type Column,
 } from '@/components/ui'
 import {
+  AlertTriangle,
   Bluetooth,
   BluetoothOff,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   KeyRound,
   Lock,
   Minus,
+  Play,
   Plus,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
+  Square,
+  Wrench,
+  XCircle,
 } from 'lucide-react'
 
 const OWNER_ADMIN_ROLES = new Set([
@@ -49,6 +68,32 @@ const OWNER_ADMIN_ROLES = new Set([
   'DAIRY_OWNER',
   'DAIRY_ADMIN',
 ])
+
+function formatStructuredCalibrationError(err: any, fallback: string): string {
+  const code = String(err?.code || err?.errorCode || '').trim()
+  switch (code) {
+    case CALIBRATION_ERROR_CODES.VAULT_NOT_CONFIGURED:
+      return `${code}: Calibration vault encryption key is not configured on the backend (set CALIBRATION_VAULT_KEY_HEX or DATA_ENCRYPTION_KEY_HEX). Passcodes were NOT saved.`
+    case CALIBRATION_ERROR_CODES.VAULT_KEY_INVALID:
+      return `${code}: Server calibration vault key must be 64 valid hex characters (32 bytes) passing production entropy checks. Passcodes were NOT saved.`
+    case CALIBRATION_ERROR_CODES.SCHEMA_NOT_READY:
+      return `${code}: Calibration database tables are missing for this dairy tenant. Apply tenant migration 078 (and 080 for automatic execution tickets) before saving.`
+    case CALIBRATION_ERROR_CODES.DEVICE_CONTEXT_INVALID:
+      return `${code}: Selected machine is missing valid organization, center, or device context.`
+    case CALIBRATION_ERROR_CODES.SAVE_FAILED:
+      return `${code}: Backend could not complete the encrypted vault transaction. Contact support with server logs (no secrets are logged).`
+    case CALIBRATION_ERROR_CODES.HARDWARE_SEQUENCE_NOT_VERIFIED:
+      return `${code}: Automatic calibration is blocked until the exact OEM menu and 3-passcode sequence is physically bench-verified.`
+    case CALIBRATION_ERROR_CODES.TICKET_KEY_NOT_PROVISIONED:
+      return `${code}: Provision a unique per-device execution ticket key for this ESP32 bridge inside Diagnostics / Expert Tools first.`
+    case CALIBRATION_ERROR_CODES.PASSCODES_INCOMPLETE:
+      return `${code}: Save all three encrypted passcode slots (Passcode 1, 2, and 3) before running automatic calibration.`
+    case CALIBRATION_ERROR_CODES.PROFILE_UNSUPPORTED:
+      return `${code}: Connected machine/firmware does not match a supported calibration profile.`
+    default:
+      return err?.message || fallback
+  }
+}
 
 export interface EkomilkCalibrationPanelProps {
   stations: StationMonitoringItem[]
@@ -69,17 +114,16 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     user?.actorType !== 'CUSTOMER' &&
     OWNER_ADMIN_ROLES.has(normalizedRole)
 
-  // Stable list of registered machines (prioritizing ESP32 bridges first)
+  // Stable list of registered non-revoked machines (prioritizing ESP32 bridges first)
   const machineOptions = useMemo(() => {
     const active = stations.filter(
       (s) => s.statusClassification !== 'BLOCKED' && !s.isBlocked
     )
-    const sorted = [...active].sort((a, b) => {
+    return [...active].sort((a, b) => {
       const aEsp = a.deviceId.toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
       const bEsp = b.deviceId.toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
       return bEsp - aEsp
     })
-    return sorted
   }, [stations])
 
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
@@ -100,7 +144,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     [machineOptions, selectedDeviceId]
   )
 
-  // Web Bluetooth client for manual keypad GPIO pulses only
+  // Web Bluetooth client
   const bleClientRef = useRef<AdminEkomilkBleClient | null>(null)
   if (!bleClientRef.current) {
     bleClientRef.current = new AdminEkomilkBleClient()
@@ -134,16 +178,36 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     })
   }, [user?.dairyId, selectedStation?.centerId, stations])
 
-  // Three distinct masked passcode draft fields — NEVER persisted to localStorage/IndexedDB or logged
+  // Observable automatic calibration state machine
+  const stateMachineRef = useRef<EkomilkCalibrationStateMachine | null>(null)
+  if (!stateMachineRef.current) {
+    stateMachineRef.current = new EkomilkCalibrationStateMachine((snap) => setCalibState(snap))
+  }
+  const [calibState, setCalibState] = useState<EkomilkCalibrationStateSnapshot>(() =>
+    createInitialCalibrationState()
+  )
+
+  // Primary setup controls
+  const [selectedParameterId, setSelectedParameterId] = useState<string>('')
+  const [direction, setDirection] = useState<EkomilkCalibrationDirection>('+')
+  const [points, setPoints] = useState<number>(1)
+
+  // Masked passcode draft inputs — NEVER persisted in browser storage or logged
   const [passcode1, setPasscode1] = useState('')
   const [passcode2, setPasscode2] = useState('')
   const [passcode3, setPasscode3] = useState('')
+
+  // Diagnostics / Expert collapsible panel (default closed!)
+  const [showDiagnostics, setShowDiagnostics] = useState(false)
   const [devModeDisplayChecked, setDevModeDisplayChecked] = useState(false)
   const [devModeNote, setDevModeNote] = useState('')
   const [adjustmentChannel, setAdjustmentChannel] = useState('UNVERIFIED_OEM_CHANNEL')
   const [beforeInput, setBeforeInput] = useState('')
   const [adjustmentNote, setAdjustmentNote] = useState('')
   const [confirmAfterInputs, setConfirmAfterInputs] = useState<Record<string, string>>({})
+  // One-time ticket key provisioning result kept strictly in React memory until dismissed
+  const [provisionedKeyBundle, setProvisionedKeyBundle] = useState<EkomilkTicketKeyProvisionResponse | null>(null)
+
   const [panelNotice, setPanelNotice] = useState<{
     type: 'success' | 'warning' | 'danger'
     message: string
@@ -154,6 +218,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     queryFn: () => api.devices.getCalibrationConfig(selectedDeviceId),
     enabled: isAuthorizedOwnerOrAdmin && Boolean(selectedDeviceId) && isOnline !== false,
     staleTime: 10_000,
+    retry: false,
   })
 
   const auditQuery = useQuery<EkomilkCalibrationAuditEntry[]>({
@@ -161,7 +226,116 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     queryFn: () => api.devices.getCalibrationAudit(selectedDeviceId, 50),
     enabled: isAuthorizedOwnerOrAdmin && Boolean(selectedDeviceId) && isOnline !== false,
     staleTime: 10_000,
+    retry: false,
   })
+
+  const cfg = configQuery.data
+  const effectiveFirmwareVersion =
+    bleSnap.firmwareVersion || cfg?.firmwareVersion || selectedStation?.appVersion || null
+  const machineProfile = useMemo(() => {
+    if (cfg?.machineProfile) return cfg.machineProfile
+    return resolveEkomilkMachineProfile(effectiveFirmwareVersion)
+  }, [cfg?.machineProfile, effectiveFirmwareVersion])
+
+  const verifiedParameters = useMemo(
+    () => (machineProfile?.parameters ?? []).filter((p) => p.oemVerified),
+    [machineProfile]
+  )
+
+  useEffect(() => {
+    if (verifiedParameters.length === 0) {
+      if (selectedParameterId !== '') setSelectedParameterId('')
+      return
+    }
+    if (!verifiedParameters.some((p) => p.id === selectedParameterId)) {
+      const first = verifiedParameters[0]!
+      setSelectedParameterId(first.id)
+      setPoints(first.defaultPoints)
+    }
+  }, [verifiedParameters, selectedParameterId])
+
+  const selectedParam = useMemo(
+    () => verifiedParameters.find((p) => p.id === selectedParameterId) ?? null,
+    [verifiedParameters, selectedParameterId]
+  )
+
+  const calculatedDeltaFormatted = useMemo(() => {
+    if (!selectedParam) return null
+    try {
+      const deltaInt = calculateFixedPointDeltaInt(direction, points, selectedParam.stepValueInt)
+      return `${formatFixedPointScaled(deltaInt, selectedParam.scaleDivisor, { signed: true })} ${selectedParam.unit}`
+    } catch {
+      return null
+    }
+  }, [selectedParam, direction, points])
+
+  // No unverified source supplies current analyzer calibration value; target is only calculated when both exist.
+  const currentValueInt: number | null = null
+  const targetValueFormatted = useMemo(() => {
+    if (!selectedParam || currentValueInt === null) return null
+    try {
+      const targetInt = calculateFixedPointTargetInt(
+        currentValueInt,
+        direction,
+        points,
+        selectedParam.stepValueInt
+      )
+      return `${formatFixedPointScaled(targetInt, selectedParam.scaleDivisor)} ${selectedParam.unit}`
+    } catch {
+      return null
+    }
+  }, [selectedParam, currentValueInt, direction, points])
+
+  const allPasscodesConfigured = useMemo(
+    () =>
+      Boolean(
+        cfg?.allPasscodesConfigured ??
+          (cfg?.passcodes?.length === 3 && cfg.passcodes.every((p) => p.configured))
+      ),
+    [cfg]
+  )
+  const configuredSlotCount = useMemo(
+    () => (cfg?.passcodes ?? []).filter((p) => p.configured).length,
+    [cfg]
+  )
+
+  const bleMatchesSelectedDevice = Boolean(
+    bleSnap.connectionState === 'CONNECTED' &&
+      bleSnap.rxReady &&
+      (!bleSnap.bridgeDeviceId || bleSnap.bridgeDeviceId === selectedDeviceId)
+  )
+
+  const readiness = useMemo(
+    () =>
+      evaluateCalibrationReadiness({
+        isAuthorizedOwnerOrAdmin,
+        hasRegisteredActiveMachine: Boolean(selectedStation),
+        deviceRevokedOrBlocked: Boolean(
+          selectedStation?.isBlocked || selectedStation?.statusClassification === 'BLOCKED'
+        ),
+        machineProfile,
+        bleConnected: bleSnap.connectionState === 'CONNECTED' && bleSnap.rxReady,
+        bleMatchesSelectedDevice,
+        allPasscodesConfigured,
+        ticketKeyProvisioned: Boolean(cfg?.ticketKeyProvisioned),
+        selectedParameterId: selectedParam?.id ?? null,
+        direction,
+        points,
+      }),
+    [
+      isAuthorizedOwnerOrAdmin,
+      selectedStation,
+      machineProfile,
+      bleSnap.connectionState,
+      bleSnap.rxReady,
+      bleMatchesSelectedDevice,
+      allPasscodesConfigured,
+      cfg?.ticketKeyProvisioned,
+      selectedParam?.id,
+      direction,
+      points,
+    ]
+  )
 
   const refreshCalibration = () => {
     void queryClient.invalidateQueries({
@@ -176,23 +350,47 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     mutationFn: (slots: Array<{ slot: 1 | 2 | 3; value?: string; clear?: boolean }>) =>
       api.devices.updateCalibrationPasscodes(selectedDeviceId, {
         slots,
-        firmwareVersion: bleSnap.firmwareVersion || undefined,
+        firmwareVersion: effectiveFirmwareVersion || undefined,
       }),
-    onSuccess: () => {
-      // Wipe plaintext inputs from memory immediately after server vault encryption
+    onSuccess: (updated) => {
+      // Wipe plaintext inputs immediately after encrypted vault save
       setPasscode1('')
       setPasscode2('')
       setPasscode3('')
+      const count = Array.isArray(updated?.passcodes)
+        ? updated.passcodes.filter((p: any) => p.configured).length
+        : null
       setPanelNotice({
         type: 'success',
-        message: 'Encrypted passcode slot(s) updated in server vault. Values are never echoed back or logged.',
+        message:
+          count === 3
+            ? 'All three passcode slots saved in encrypted server vault (masked metadata only).'
+            : 'Encrypted passcode slot(s) updated in server vault. Values are never echoed back or logged.',
       })
       refreshCalibration()
     },
     onError: (err: any) => {
       setPanelNotice({
         type: 'danger',
-        message: err?.message || 'Failed to update passcode vault.',
+        message: formatStructuredCalibrationError(err, 'Failed to update passcode vault.'),
+      })
+    },
+  })
+
+  const provisionTicketKeyMutation = useMutation({
+    mutationFn: () => api.devices.provisionCalibrationTicketKey(selectedDeviceId),
+    onSuccess: (data: EkomilkTicketKeyProvisionResponse) => {
+      setProvisionedKeyBundle(data)
+      setPanelNotice({
+        type: 'warning',
+        message: `Per-device ticket key provisioned (keyId=${data.keyId}). Flash it once into ESP32 NVS namespace 'dfarm-sec', then dismiss.`,
+      })
+      refreshCalibration()
+    },
+    onError: (err: any) => {
+      setPanelNotice({
+        type: 'danger',
+        message: formatStructuredCalibrationError(err, 'Failed to provision device ticket key.'),
       })
     },
   })
@@ -215,7 +413,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     onError: (err: any) => {
       setPanelNotice({
         type: 'danger',
-        message: err?.message || 'Failed to update Developer Mode attestation.',
+        message: formatStructuredCalibrationError(err, 'Failed to update Developer Mode attestation.'),
       })
     },
   })
@@ -245,7 +443,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     onError: (err: any) => {
       setPanelNotice({
         type: 'danger',
-        message: err?.message || 'Failed to record calibration adjustment request.',
+        message: formatStructuredCalibrationError(err, 'Failed to record calibration adjustment request.'),
       })
     },
   })
@@ -267,21 +465,8 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     onError: (err: any) => {
       setPanelNotice({
         type: 'danger',
-        message: err?.message || 'Failed to confirm calibration adjustment.',
+        message: formatStructuredCalibrationError(err, 'Failed to confirm calibration adjustment.'),
       })
-    },
-  })
-
-  const autoSequenceMutation = useMutation({
-    mutationFn: () => api.devices.attemptAutoSequence(selectedDeviceId),
-    onError: (err: any) => {
-      setPanelNotice({
-        type: 'warning',
-        message:
-          err?.message ||
-          `Automatic passcode/Developer Mode sequence blocked: ${HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}.`,
-      })
-      refreshCalibration()
     },
   })
 
@@ -309,6 +494,116 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     savePasscodesMutation.mutate([{ slot, clear: true }])
   }
 
+  const handleRunCalibration = async () => {
+    if (!readiness.ready || !selectedParam || !selectedDeviceId) {
+      const reason = readiness.blockers.map((b) => b.label).join(', ')
+      setPanelNotice({
+        type: 'warning',
+        message: `Run Calibration blocked: ${reason || 'Prerequisites are not satisfied.'}`,
+      })
+      return
+    }
+
+    const sm = stateMachineRef.current!
+    const deltaInt = calculateFixedPointDeltaInt(direction, points, selectedParam.stepValueInt)
+    const deltaFormatted = formatFixedPointScaled(deltaInt, selectedParam.scaleDivisor, { signed: true })
+
+    let issuedTicketId: string | null = null
+    try {
+      sm.start({
+        parameterId: selectedParam.id,
+        direction,
+        points,
+        deltaFormatted,
+        currentValueFormatted: null,
+        targetValueFormatted,
+      })
+
+      sm.transition('REQUESTING_NONCE', 'Requesting single-use hardware nonce from ESP32...')
+      const nonceResp = await bleClientRef.current!.requestCalibrationNonce()
+
+      sm.transition('REQUESTING_TICKET', 'Requesting device-bound encrypted execution ticket from server vault...')
+      const ticket = await api.devices.issueCalibrationTicket(selectedDeviceId, {
+        nonceHex: nonceResp.nonceHex,
+        lastCalSeq: nonceResp.lastCalSeq,
+        firmwareVersion: effectiveFirmwareVersion,
+        parameterId: selectedParam.id,
+        direction,
+        points,
+        currentValueInt,
+      })
+      issuedTicketId = ticket.ticketId
+      sm.bindTicket(ticket.ticketId, ticket.ticketSeq)
+
+      sm.transition('TRANSFERRING_TICKET', `Transferring encrypted ticket #${ticket.ticketSeq} over BLE...`)
+      const done = await bleClientRef.current!.transferAndRunCalibrationTicket(
+        ticket.wireCommand,
+        ticket.ticketSeq,
+        {
+          onStage: (ev) => sm.transition(ev.stage, ev.detail || ev.stage),
+        }
+      )
+
+      if (!done.confirmedValueRaw) {
+        sm.fail(
+          'FAILED',
+          'FINAL_VALUE_NOT_CONFIRMED',
+          'Analyzer did not report a verified final LCD value; NOT marked applied.'
+        )
+        await api.devices.recordCalibrationExecutionResult(selectedDeviceId, ticket.ticketId, {
+          status: 'FAILED',
+          failureStage: 'CONFIRMING_FINAL_VALUE',
+          failureCode: 'FINAL_VALUE_NOT_CONFIRMED',
+          failureReason: 'Missing confirmed LCD value.',
+          keyCommandCount: done.keyCommandCount,
+          stageHistory: sm.getState().history,
+        })
+        refreshCalibration()
+        return
+      }
+
+      sm.transition('REPORTING_RESULT', 'Recording verified calibration audit trail...')
+      await api.devices.recordCalibrationExecutionResult(selectedDeviceId, ticket.ticketId, {
+        status: 'COMPLETED',
+        confirmedValueRaw: done.confirmedValueRaw,
+        keyCommandCount: done.keyCommandCount,
+        stageHistory: sm.getState().history,
+      })
+      sm.complete({
+        confirmedValueFormatted: done.confirmedValueRaw,
+        keyCommandCount: done.keyCommandCount,
+      })
+      setPanelNotice({
+        type: 'success',
+        message: `Calibration completed and verified at ${done.confirmedValueRaw}.`,
+      })
+      refreshCalibration()
+    } catch (err: any) {
+      const code = String(err?.code || 'CALIBRATION_FAILED')
+      const msg = formatStructuredCalibrationError(err, 'Calibration execution failed.')
+      sm.fail(code === 'ABORTED_BY_OPERATOR' ? 'ABORTED' : 'FAILED', code, msg)
+      if (issuedTicketId) {
+        void api.devices
+          .recordCalibrationExecutionResult(selectedDeviceId, issuedTicketId, {
+            status: code === 'ABORTED_BY_OPERATOR' ? 'ABORTED' : 'FAILED',
+            failureStage: sm.getState().failureStage,
+            failureCode: code,
+            failureReason: msg.slice(0, 300),
+            stageHistory: sm.getState().history,
+          })
+          .catch(() => {})
+      }
+      setPanelNotice({ type: 'danger', message: msg })
+      refreshCalibration()
+    }
+  }
+
+  const handleAbortCalibration = async () => {
+    const activeSeq = calibState.ticketSeq ?? 0
+    await bleClientRef.current!.sendCalibrationAbort(activeSeq)
+    stateMachineRef.current!.fail('ABORTED', 'ABORTED_BY_OPERATOR', 'Calibration aborted by operator; outputs reset LOW.')
+  }
+
   const handleKeypadPress = async (key: EkomilkKeypadKey) => {
     const result = await bleClientRef.current!.sendKeypadCommand(key)
     if (selectedDeviceId && isOnline !== false) {
@@ -326,7 +621,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     if (result.ok) {
       setPanelNotice({
         type: 'success',
-        message: `KEY_ACK verified: ${key} (GPIO${EKOMILK_KEYPAD_GPIO_MAP[key]}) pulsed 250ms and returned LOW (#${result.commandId}).`,
+        message: `KEY_ACK verified: ${key} (GPIO${EKOMILK_KEYPAD_GPIO_MAP[key]}) pulsed 250ms and returned LOW (#${result.commandId}). Note: pulse ACK does not verify analyzer menu acceptance.`,
       })
     } else {
       setPanelNotice({
@@ -367,14 +662,14 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             </p>
           )}
           {r.channel && (
-            <p className="text-[10px] font-mono text-[#817A75]">Channel: {r.channel}</p>
+            <p className="text-[10px] font-mono text-[#817A75]">Parameter/Channel: {r.channel}</p>
           )}
         </div>
       ),
     },
     {
       key: 'values',
-      header: 'Before / Delta / Target / After',
+      header: 'Delta / Target / Verified',
       render: (r) => (
         <div className="text-[11px] font-mono text-[#211B18] space-y-0.5">
           {r.deltaFormatted ? (
@@ -384,7 +679,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               {r.afterFormatted ? ` | Verified: ${r.afterFormatted}` : ''}
             </p>
           ) : (
-            <span className="text-[#817A75]">—</span>
+            <span className="text-[#817A75]">{r.notes || '—'}</span>
           )}
         </div>
       ),
@@ -406,7 +701,9 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
         <div className="space-y-1">
           <ClayBadge
             variant={
-              r.verificationStatus === 'ACK_SUCCESS' || r.verificationStatus === 'OPERATOR_CONFIRMED'
+              r.verificationStatus === 'ACK_SUCCESS' ||
+              r.verificationStatus === 'OPERATOR_CONFIRMED' ||
+              r.verificationStatus === 'MACHINE_VERIFIED'
                 ? 'online'
                 : r.verificationStatus === HARDWARE_SEQUENCE_NOT_VERIFIED_CODE
                   ? 'warning'
@@ -452,29 +749,32 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     },
   ]
 
-  const cfg = configQuery.data
+  const configLoadError = configQuery.error
+    ? formatStructuredCalibrationError(configQuery.error, 'Unable to load machine calibration configuration.')
+    : null
 
   return (
     <ClayCard className="space-y-5 border border-[#F1E7E0]">
+      {/* Header & Machine Selector */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1E7E0] pb-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <SlidersHorizontal size={20} className="text-[#FF6A00]" />
-            <h2 className="text-lg font-black text-[#211B18]">
-              {t('calib.title')}
-            </h2>
-            <ClayBadge variant="warning" className="text-[10px]">
-              {HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}
+            <h2 className="text-lg font-black text-[#211B18]">{t('calib.title')}</h2>
+            <ClayBadge
+              variant={machineProfile?.oemSequenceVerified ? 'online' : 'warning'}
+              className="text-[10px]"
+            >
+              {machineProfile?.oemSequenceVerified ? 'OEM_SEQUENCE_VERIFIED' : HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}
             </ClayBadge>
           </div>
-          <p className="text-xs text-[#817A75] mt-1">
-            {t('calib.subtitle')}
-          </p>
+          <p className="text-xs text-[#817A75] mt-1">{t('calib.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="w-64">
             <ClaySelect
+              aria-label="EKOMILK Machine"
               value={selectedDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
               options={
@@ -487,6 +787,26 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               }
             />
           </div>
+          {bleSnap.connectionState === 'CONNECTED' ? (
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              onClick={() => void bleClientRef.current!.disconnect()}
+              leftIcon={<BluetoothOff size={13} />}
+            >
+              Disconnect BLE
+            </ClayButton>
+          ) : (
+            <ClayButton
+              variant="secondary"
+              size="sm"
+              disabled={!bleSnap.isSupported || !bleSnap.isSecureContext}
+              onClick={() => void bleClientRef.current!.connect()}
+              leftIcon={<Bluetooth size={13} />}
+            >
+              Connect BLE
+            </ClayButton>
+          )}
           <ClayButton
             variant="secondary"
             size="sm"
@@ -498,10 +818,14 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
         </div>
       </div>
 
-      <ClayAlert
-        type="warning"
-        message={`${HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}: No OEM passcodes or automatic calibration key sequences are assumed or transmitted over BLE. RS232 UART (GPIO17) remains strictly read-only. Manual keypad pulses drive isolated ESP32 GPIOs (MODE=25, UP=26, DOWN=27, OK=32) for 250ms only.`}
-      />
+      {configLoadError && <ClayAlert type="danger" message={configLoadError} />}
+
+      {!machineProfile?.oemSequenceVerified && (
+        <ClayAlert
+          type="warning"
+          message={`${HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}: Automatic menu entry and 3-passcode entry are intentionally blocked until the exact EKOMILK Ultra / MILKANA KAM98-2A sequence is physically bench-verified. RS232 UART (GPIO17) remains strictly read-only.`}
+        />
+      )}
 
       {panelNotice && (
         <ClayAlert
@@ -519,186 +843,203 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
         />
       )}
 
-      {/* BLE Connection & Manual Keypad Controls */}
+      {/* Primary Workflow: Automatic Calibration Setup & Passcode Vault */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="p-4 rounded-xl bg-[#FFFBF8] border border-[#F1E7E0] space-y-3">
+        {/* One-Click Automatic Calibration Setup */}
+        <div className="p-4 rounded-xl bg-[#FFFBF8] border border-[#F1E7E0] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-[#211B18] flex items-center gap-1.5">
-                <Cpu size={16} className="text-[#FF6A00]" /> {t('calib.keypadHeading')}
+                <Cpu size={16} className="text-[#FF6A00]" /> {t('calib.autoHeading')}
               </h3>
               <p className="text-[11px] font-mono text-[#817A75] mt-0.5">
-                Machine: {selectedDeviceId || 'None'} • FW:{' '}
-                {bleSnap.firmwareVersion || cfg?.firmwareVersion || selectedStation?.appVersion || 'Unknown'}
+                Machine: {selectedDeviceId || 'None'} • FW: {effectiveFirmwareVersion || 'Unknown'} • BLE:{' '}
+                {bleSnap.connectionState}
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
-              <ClayBadge
-                variant={bleSnap.connectionState === 'CONNECTED' ? 'online' : 'neutral'}
-                className="text-[10px]"
-              >
-                BLE: {bleSnap.connectionState}
-              </ClayBadge>
-              {bleSnap.connectionState === 'CONNECTED' ? (
-                <ClayButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void bleClientRef.current!.disconnect()}
-                  leftIcon={<BluetoothOff size={12} />}
-                >
-                  Disconnect
-                </ClayButton>
-              ) : (
-                <ClayButton
-                  variant="primary"
-                  size="sm"
-                  disabled={!bleSnap.isSupported || !bleSnap.isSecureContext}
-                  onClick={() => void bleClientRef.current!.connect()}
-                  leftIcon={<Bluetooth size={12} />}
-                >
-                  Connect BLE
-                </ClayButton>
-              )}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[11px] bg-white border border-[#F1E7E0] rounded-lg px-3 py-2">
-            <span className="text-[#817A75]">
-              Keypad ACK Status (RX Ready: {bleSnap.rxReady ? 'Yes' : 'No'}):
-            </span>
             <ClayBadge
-              variant={keypadStatusVariant(bleSnap.keypadState.status)}
+              variant={readiness.ready ? 'online' : 'warning'}
               className="text-[10px]"
             >
-              {bleSnap.keypadState.status}
-              {bleSnap.keypadState.activeKey ? ` (${bleSnap.keypadState.activeKey})` : ''}
+              {readiness.ready ? 'READY' : `${readiness.blockers.length} BLOCKER(S)`}
             </ClayBadge>
           </div>
 
-          {bleSnap.lastError && (
-            <p className="text-[11px] text-red-700 font-medium">{bleSnap.lastError}</p>
-          )}
-          {bleSnap.keypadState.lastError && (
-            <p className="text-[11px] text-amber-800 font-medium">{bleSnap.keypadState.lastError}</p>
-          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <ClaySelect
+                label="Calibration Parameter / Type"
+                aria-label="Calibration Parameter"
+                value={selectedParameterId}
+                disabled={verifiedParameters.length === 0}
+                onChange={(e) => {
+                  const nextId = e.target.value
+                  setSelectedParameterId(nextId)
+                  const p = verifiedParameters.find((x) => x.id === nextId)
+                  if (p) setPoints(p.defaultPoints)
+                }}
+                options={
+                  verifiedParameters.length > 0
+                    ? verifiedParameters.map((p) => ({
+                        label: `${p.label} (1 pt = ${formatFixedPointScaled(p.stepValueInt, p.scaleDivisor)} ${p.unit})`,
+                        value: p.id,
+                      }))
+                    : [{ label: 'No verified OEM parameters for this profile yet', value: '' }]
+                }
+              />
+            </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-            {EKOMILK_KEYPAD_KEYS.map((key) => (
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-[#524B47] block">
+                Adjustment Direction
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-label="Direction +"
+                  onClick={() => setDirection('+')}
+                  className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
+                    direction === '+'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-white text-[#211B18] border-[#E4D8CF] hover:bg-emerald-50'
+                  }`}
+                >
+                  <Plus size={14} /> +
+                </button>
+                <button
+                  type="button"
+                  aria-label="Direction -"
+                  onClick={() => setDirection('-')}
+                  className={`flex items-center justify-center gap-1 py-2 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
+                    direction === '-'
+                      ? 'bg-red-600 text-white border-red-600'
+                      : 'bg-white text-[#211B18] border-[#E4D8CF] hover:bg-red-50'
+                  }`}
+                >
+                  <Minus size={14} /> -
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <ClaySelect
+                label="Calibration Points"
+                aria-label="Calibration Points"
+                value={selectedParam ? String(points) : ''}
+                disabled={!selectedParam}
+                onChange={(e) => setPoints(Number.parseInt(e.target.value, 10))}
+                options={
+                  selectedParam
+                    ? Array.from(
+                        { length: selectedParam.maxPoints - selectedParam.minPoints + 1 },
+                        (_, idx) => selectedParam.minPoints + idx
+                      ).map((pt) => ({
+                        label: `${pt} pt (${formatFixedPointScaled(calculateFixedPointDeltaInt(direction, pt, selectedParam.stepValueInt), selectedParam.scaleDivisor, { signed: true })} ${selectedParam.unit})`,
+                        value: String(pt),
+                      }))
+                    : [{ label: 'Locked until verified profile available', value: '' }]
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-[11px] bg-white border border-[#F1E7E0] rounded-lg p-2.5">
+            <div>
+              <span className="text-[#817A75] block text-[10px]">Current Value</span>
+              <span className="font-mono font-semibold text-[#211B18]">
+                {currentValueInt !== null ? `${currentValueInt}` : 'Unavailable'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#817A75] block text-[10px]">Requested Delta</span>
+              <span className="font-mono font-semibold text-[#211B18]">
+                {calculatedDeltaFormatted || 'Profile Required'}
+              </span>
+            </div>
+            <div>
+              <span className="text-[#817A75] block text-[10px]">Target Value</span>
+              <span className="font-mono font-semibold text-[#211B18]">
+                {targetValueFormatted || 'Not Calculable'}
+              </span>
+            </div>
+          </div>
+
+          {/* Primary Action */}
+          <div className="flex flex-wrap items-center gap-2">
+            <ClayButton
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={!readiness.ready || calibState.running}
+              onClick={() => void handleRunCalibration()}
+              leftIcon={<Play size={14} />}
+            >
+              Run Calibration
+            </ClayButton>
+            {calibState.running && (
               <ClayButton
-                key={key}
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={bleSnap.keypadState.pending || bleSnap.connectionState !== 'CONNECTED' || !bleSnap.rxReady}
-                onClick={() => void handleKeypadPress(key)}
+                onClick={() => void handleAbortCalibration()}
+                leftIcon={<Square size={12} className="text-red-600" />}
               >
-                <span className="font-black">{key}</span>
-                <span className="block text-[9px] font-mono text-[#817A75]">
-                  GPIO{EKOMILK_KEYPAD_GPIO_MAP[key]}
-                </span>
+                Abort
               </ClayButton>
-            ))}
+            )}
+            <span className="text-[11px] font-mono text-[#817A75]">
+              Stage: <strong className="text-[#211B18]">{calibState.stage}</strong>
+            </span>
           </div>
-          <p className="text-[10px] text-[#817A75]">
-            Only one keypad pulse executes at a time (250ms active HIGH, auto-LOW). Success is shown only after matching CRC-verified <code className="font-mono">KEY_ACK</code>.
-          </p>
+
+          {calibState.message && (
+            <div className="text-[11px] bg-white border border-[#F1E7E0] rounded-lg px-3 py-2 text-[#524B47]">
+              <strong>Execution Status:</strong> {calibState.message}
+              {calibState.failureStage && (
+                <span className="block font-mono text-red-700 mt-0.5">
+                  Failed at {calibState.failureStage} ({calibState.failureCode || 'ERROR'})
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Explicit Preconditions / Blockers Checklist */}
+          {!readiness.ready && (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 space-y-1.5">
+              <p className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+                <AlertTriangle size={13} /> Run Calibration blocked until all prerequisites pass:
+              </p>
+              <ul className="space-y-1 text-[11px] text-amber-900">
+                {readiness.blockers.map((b) => (
+                  <li key={b.code} className="flex items-start gap-1.5">
+                    <XCircle size={12} className="text-amber-700 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{b.label}</strong> (<code className="font-mono text-[10px]">{b.code}</code>):{' '}
+                      {b.detail}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
-        {/* Developer Mode Attestation */}
-        <div className="p-4 rounded-xl bg-[#FFFBF8] border border-[#F1E7E0] space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-[#211B18] flex items-center gap-1.5">
-              <ShieldAlert size={16} className="text-[#FF6A00]" /> {t('calib.devModeHeading')}
-            </h3>
-            <ClayBadge
-              variant={
-                cfg?.developerModeState === 'MACHINE_VERIFIED_ON' ||
-                cfg?.developerModeState === 'OPERATOR_CONFIRMED_ON'
-                  ? 'online'
-                  : 'neutral'
-              }
-              className="text-[10px]"
-            >
-              {cfg?.developerModeState || 'UNCONFIRMED'}
-            </ClayBadge>
-          </div>
-          <p className="text-[11px] text-[#817A75]">
-            Developer Mode is never assumed ON from a UI toggle. Confirm only after verifying the analyzer display directly.
-          </p>
-
-          <label className="flex items-start gap-2 text-xs text-[#211B18] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={devModeDisplayChecked}
-              onChange={(e) => setDevModeDisplayChecked(e.target.checked)}
-              className="mt-0.5 accent-[#FF6A00]"
-            />
-            <span>I visually confirmed the analyzer LCD display status for Developer Mode.</span>
-          </label>
-
-          <ClayInput
-            label="Confirmation Note (Optional)"
-            value={devModeNote}
-            onChange={(e) => setDevModeNote(e.target.value)}
-            placeholder="e.g. Verified LCD prompt after manual keypad entry"
-          />
-
-          <div className="flex flex-wrap items-center gap-2">
-            <ClayButton
-              size="sm"
-              variant="primary"
-              disabled={!selectedDeviceId || !devModeDisplayChecked || devModeMutation.isPending}
-              onClick={() =>
-                devModeMutation.mutate({
-                  action: 'CONFIRM_ON',
-                  displayConfirmation: true,
-                  note: devModeNote,
-                })
-              }
-              leftIcon={<CheckCircle2 size={12} />}
-            >
-              Confirm ON
-            </ClayButton>
-            <ClayButton
-              size="sm"
-              variant="secondary"
-              disabled={!selectedDeviceId || devModeMutation.isPending}
-              onClick={() =>
-                devModeMutation.mutate({ action: 'CONFIRM_OFF', note: devModeNote })
-              }
-            >
-              Mark OFF
-            </ClayButton>
-            <ClayButton
-              size="sm"
-              variant="secondary"
-              disabled={!selectedDeviceId || autoSequenceMutation.isPending}
-              onClick={() => autoSequenceMutation.mutate()}
-              leftIcon={<Lock size={12} />}
-            >
-              Run Auto Sequence (Gated)
-            </ClayButton>
-          </div>
-        </div>
-      </div>
-
-      {/* Three Masked Passcode Vault Fields & Fixed-Point Adjustments */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Three-Passcode Encrypted Server Vault */}
         <form
           onSubmit={handleSavePasscodes}
           className="p-4 rounded-xl bg-white border border-[#F1E7E0] space-y-3"
           autoComplete="off"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[#211B18] flex items-center gap-1.5">
               <KeyRound size={16} className="text-[#FF6A00]" /> {t('calib.passcodesHeading')}
             </h3>
-            <ClayBadge variant="neutral" className="text-[10px]">
-              AES-256-GCM Vault
+            <ClayBadge variant={configuredSlotCount === 3 ? 'online' : 'neutral'} className="text-[10px]">
+              {configuredSlotCount}/3 Configured • AES-256-GCM
             </ClayBadge>
           </div>
           <p className="text-[11px] text-[#817A75]">
-            Three masked credential fields scoped to this dairy, center, and machine. Plaintext is never stored in browser storage, logs, or API responses.
+            Saved once and reused securely via device-bound encrypted execution tickets. Plaintext passcodes are never returned to the browser, stored in localStorage/IndexedDB, or logged.
           </p>
 
           {([1, 2, 3] as const).map((slot) => {
@@ -737,7 +1078,10 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             )
           })}
 
-          <div className="flex justify-end pt-1">
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-[10px] font-mono text-[#817A75]">
+              Ticket Key: {cfg?.ticketKeyProvisioned ? `Provisioned (${cfg.ticketKeyId})` : 'Not Provisioned'}
+            </span>
             <ClayButton
               type="submit"
               variant="primary"
@@ -748,80 +1092,245 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
             </ClayButton>
           </div>
         </form>
+      </div>
 
-        {/* Fixed-Point +0.10 / -0.10 Adjustment Controls */}
-        <div className="p-4 rounded-xl bg-white border border-[#F1E7E0] space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-[#211B18]">
-              {t('calib.adjustHeading')}
-            </h3>
-            <ClayBadge variant="warning" className="text-[10px]">
-              Fixed-Point (1/100)
-            </ClayBadge>
+      {/* Collapsible Diagnostics / Expert Tools (Manual Keypad lives ONLY here) */}
+      <div className="rounded-xl border border-[#F1E7E0] bg-white overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowDiagnostics((v) => !v)}
+          className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-[#FFFBF8] cursor-pointer"
+        >
+          <span className="text-sm font-bold text-[#211B18] flex items-center gap-2">
+            <Wrench size={15} className="text-[#FF6A00]" />
+            {t('calib.diagnosticsHeading')}
+          </span>
+          <span className="text-xs text-[#817A75] flex items-center gap-1">
+            Manual keypad, ticket key provisioning &amp; bench verification
+            {showDiagnostics ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+          </span>
+        </button>
+
+        {showDiagnostics && (
+          <div className="p-4 pt-2 border-t border-[#F1E7E0] space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Manual Keypad Diagnostics */}
+              <div className="p-4 rounded-xl bg-[#FFFBF8] border border-[#F1E7E0] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-[#211B18]">{t('calib.keypadHeading')}</h4>
+                  <ClayBadge
+                    variant={keypadStatusVariant(bleSnap.keypadState.status)}
+                    className="text-[10px]"
+                  >
+                    {bleSnap.keypadState.status}
+                    {bleSnap.keypadState.activeKey ? ` (${bleSnap.keypadState.activeKey})` : ''}
+                  </ClayBadge>
+                </div>
+                <p className="text-[11px] text-[#817A75]">
+                  Diagnostics only — NOT required for normal calibration. One 250ms active-HIGH GPIO pulse executes at a time; ACK proves only pulse emission, not analyzer acceptance.
+                </p>
+                {bleSnap.lastError && <p className="text-[11px] text-red-700">{bleSnap.lastError}</p>}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {EKOMILK_KEYPAD_KEYS.map((key) => (
+                    <ClayButton
+                      key={key}
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={
+                        bleSnap.keypadState.pending ||
+                        calibState.running ||
+                        bleSnap.connectionState !== 'CONNECTED' ||
+                        !bleSnap.rxReady
+                      }
+                      onClick={() => void handleKeypadPress(key)}
+                    >
+                      <span className="font-black">{key}</span>
+                      <span className="block text-[9px] font-mono text-[#817A75]">
+                        GPIO{EKOMILK_KEYPAD_GPIO_MAP[key]}
+                      </span>
+                    </ClayButton>
+                  ))}
+                </div>
+              </div>
+
+              {/* Developer Mode Attestation & Ticket Key Provisioning */}
+              <div className="p-4 rounded-xl bg-[#FFFBF8] border border-[#F1E7E0] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-[#211B18] flex items-center gap-1.5">
+                    <ShieldAlert size={15} className="text-[#FF6A00]" /> {t('calib.devModeHeading')}
+                  </h4>
+                  <ClayBadge
+                    variant={
+                      cfg?.developerModeState === 'MACHINE_VERIFIED_ON' ||
+                      cfg?.developerModeState === 'OPERATOR_CONFIRMED_ON'
+                        ? 'online'
+                        : 'neutral'
+                    }
+                    className="text-[10px]"
+                  >
+                    {cfg?.developerModeState || 'UNCONFIRMED'}
+                  </ClayBadge>
+                </div>
+
+                <label className="flex items-start gap-2 text-xs text-[#211B18] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={devModeDisplayChecked}
+                    onChange={(e) => setDevModeDisplayChecked(e.target.checked)}
+                    className="mt-0.5 accent-[#FF6A00]"
+                  />
+                  <span>I visually confirmed the analyzer LCD display status for Developer Mode.</span>
+                </label>
+
+                <ClayInput
+                  label="Confirmation Note (Optional)"
+                  value={devModeNote}
+                  onChange={(e) => setDevModeNote(e.target.value)}
+                  placeholder="e.g. Verified LCD prompt after manual keypad entry"
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <ClayButton
+                    size="sm"
+                    variant="primary"
+                    disabled={!selectedDeviceId || !devModeDisplayChecked || devModeMutation.isPending}
+                    onClick={() =>
+                      devModeMutation.mutate({
+                        action: 'CONFIRM_ON',
+                        displayConfirmation: true,
+                        note: devModeNote,
+                      })
+                    }
+                    leftIcon={<CheckCircle2 size={12} />}
+                  >
+                    Confirm ON
+                  </ClayButton>
+                  <ClayButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={!selectedDeviceId || devModeMutation.isPending}
+                    onClick={() => devModeMutation.mutate({ action: 'CONFIRM_OFF', note: devModeNote })}
+                  >
+                    Mark OFF
+                  </ClayButton>
+                  <ClayButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={!selectedDeviceId || provisionTicketKeyMutation.isPending}
+                    onClick={() => provisionTicketKeyMutation.mutate()}
+                    leftIcon={<Lock size={12} />}
+                  >
+                    {cfg?.ticketKeyProvisioned ? 'Rotate Ticket Key' : 'Provision Ticket Key'}
+                  </ClayButton>
+                </div>
+
+                {provisionedKeyBundle && (
+                  <div className="rounded-lg bg-amber-50 border border-amber-300 p-2.5 text-[11px] space-y-1">
+                    <p className="font-bold text-amber-950">
+                      One-Time ESP32 NVS Key (keyId: <span className="font-mono">{provisionedKeyBundle.keyId}</span>)
+                    </p>
+                    <p className="text-amber-900">
+                      Provision into NVS namespace <code className="font-mono">{provisionedKeyBundle.nvsNamespace}</code> once via offline USB tool (<code className="font-mono">key</code>, <code className="font-mono">keyId={provisionedKeyBundle.keyId}</code>, <code className="font-mono">org={user?.dairyId}</code>, <code className="font-mono">ctr={selectedStation?.centerId}</code>), then dismiss. Never commit or log this key.
+                    </p>
+                    <input
+                      type="password"
+                      readOnly
+                      value={provisionedKeyBundle.deviceKeyHex}
+                      aria-label="One-time device ticket key"
+                      className="clay-input w-full text-[10px] font-mono bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setProvisionedKeyBundle(null)}
+                      className="text-xs font-bold underline text-amber-950 cursor-pointer"
+                    >
+                      Dismiss &amp; Clear from Memory
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Manual Pending Adjustment Logger & Missing Physical Verification Items */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-white border border-[#F1E7E0] space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-bold text-[#211B18]">{t('calib.adjustHeading')}</h4>
+                  <ClayBadge variant="warning" className="text-[10px]">
+                    Fixed-Point (1/100)
+                  </ClayBadge>
+                </div>
+                <p className="text-[11px] text-[#817A75]">
+                  Logs a pending hardware adjustment audit record only — never modifies raw milk readings, rate charts, collections, or ledgers.
+                </p>
+                <ClaySelect
+                  label="Calibration Channel"
+                  value={adjustmentChannel}
+                  onChange={(e) => setAdjustmentChannel(e.target.value)}
+                  options={[
+                    { label: 'Unverified OEM Channel (Pending Hardware Spec)', value: 'UNVERIFIED_OEM_CHANNEL' },
+                  ]}
+                />
+                <ClayInput
+                  label="Observed Before Value (Optional, max 2 decimals)"
+                  value={beforeInput}
+                  onChange={(e) => setBeforeInput(e.target.value)}
+                  placeholder="e.g. 4.50"
+                />
+                <ClayInput
+                  label="Audit Note (Optional)"
+                  value={adjustmentNote}
+                  onChange={(e) => setAdjustmentNote(e.target.value)}
+                  placeholder="e.g. Bench standard comparison"
+                />
+                <div className="flex items-center gap-3">
+                  <ClayButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!selectedDeviceId || adjustmentMutation.isPending}
+                    onClick={() => adjustmentMutation.mutate(10)}
+                    leftIcon={<Plus size={14} className="text-emerald-700" />}
+                  >
+                    Request {formatHundredths(10, { signed: true })}
+                  </ClayButton>
+                  <ClayButton
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!selectedDeviceId || adjustmentMutation.isPending}
+                    onClick={() => adjustmentMutation.mutate(-10)}
+                    leftIcon={<Minus size={14} className="text-red-700" />}
+                  >
+                    Request {formatHundredths(-10, { signed: true })}
+                  </ClayButton>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white border border-[#F1E7E0] space-y-2">
+                <h4 className="text-sm font-bold text-[#211B18]">
+                  Missing Physical Verification Requirements
+                </h4>
+                <p className="text-[11px] text-[#817A75]">
+                  Required before <code className="font-mono">oemSequenceVerified</code> may be enabled:
+                </p>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-[#524B47]">
+                  {(machineProfile?.missingVerificationItems ?? EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS).map(
+                    (item) => (
+                      <li key={item}>{item}</li>
+                    )
+                  )}
+                </ol>
+              </div>
+            </div>
           </div>
-          <p className="text-[11px] text-[#817A75]">
-            Hardware analyzer adjustment only — never modifies decoded raw milk readings, historical collections, rate charts, billing, or ledgers. Target channel is not assumed because the OEM menu sequence is pending physical verification.
-          </p>
-
-          <ClaySelect
-            label="Calibration Channel"
-            value={adjustmentChannel}
-            onChange={(e) => setAdjustmentChannel(e.target.value)}
-            options={[
-              { label: 'Unverified OEM Channel (Pending Hardware Spec)', value: 'UNVERIFIED_OEM_CHANNEL' },
-            ]}
-          />
-
-          <ClayInput
-            label="Observed Before Value (Optional, max 2 decimals)"
-            value={beforeInput}
-            onChange={(e) => setBeforeInput(e.target.value)}
-            placeholder="e.g. 4.50"
-          />
-
-          <ClayInput
-            label="Audit Note (Optional)"
-            value={adjustmentNote}
-            onChange={(e) => setAdjustmentNote(e.target.value)}
-            placeholder="e.g. Bench standard comparison"
-          />
-
-          <div className="flex items-center gap-3 pt-1">
-            <ClayButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!selectedDeviceId || adjustmentMutation.isPending}
-              onClick={() => adjustmentMutation.mutate(10)}
-              leftIcon={<Plus size={14} className="text-emerald-700" />}
-            >
-              Request {formatHundredths(10, { signed: true })}
-            </ClayButton>
-            <ClayButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!selectedDeviceId || adjustmentMutation.isPending}
-              onClick={() => adjustmentMutation.mutate(-10)}
-              leftIcon={<Minus size={14} className="text-red-700" />}
-            >
-              Request {formatHundredths(-10, { signed: true })}
-            </ClayButton>
-          </div>
-
-          {cfg?.lastAdjustmentFormatted && (
-            <p className="text-[11px] font-mono text-[#524B47] bg-[#FFFBF8] border border-[#F1E7E0] rounded-lg px-3 py-2">
-              Last Request: {cfg.lastAdjustmentFormatted} ({cfg.lastAdjustmentChannel || 'UNVERIFIED_OEM_CHANNEL'}) — {cfg.lastAdjustmentStatus}
-            </p>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Audit History */}
       <div className="space-y-2">
-        <h3 className="text-sm font-bold text-[#211B18]">
-          {t('calib.auditHeading')}
-        </h3>
+        <h3 className="text-sm font-bold text-[#211B18]">{t('calib.auditHeading')}</h3>
         <ClayTable
           columns={auditColumns}
           data={auditQuery.data || []}

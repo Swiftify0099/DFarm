@@ -19,8 +19,153 @@ export declare const EKOMILK_KEYPAD_COMMAND_TIMEOUT_MS: 3000;
 export declare const EKOMILK_KEYPAD_MAX_COMMAND_ID = 4294967295;
 export declare const EKOMILK_KEYPAD_MAX_COMMAND_BYTES: 32;
 export declare const EKOMILK_CALIBRATION_FIRMWARE_VERSION: "dfarm-ekomilk-kam98-ble-1.1.0";
+export declare const EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION: "dfarm-ekomilk-kam98-ble-1.2.0";
 export declare const EKOMILK_KEYPAD_CAPABILITY_ID: "KEYPAD_GPIO_25_26_27_32";
+export declare const EKOMILK_CAL_TICKET_CAPABILITY_ID: "CAL_TICKET_V1_MBEDTLS_GCM";
 export declare const HARDWARE_SEQUENCE_NOT_VERIFIED_CODE: "HARDWARE_SEQUENCE_NOT_VERIFIED";
+/**
+ * Structured, secret-free error codes for the EKOMILK vault & automatic calibration workflow.
+ */
+export declare const CALIBRATION_ERROR_CODES: Readonly<{
+    readonly VAULT_NOT_CONFIGURED: "CALIBRATION_VAULT_NOT_CONFIGURED";
+    readonly VAULT_KEY_INVALID: "CALIBRATION_VAULT_KEY_INVALID";
+    readonly SCHEMA_NOT_READY: "CALIBRATION_SCHEMA_NOT_READY";
+    readonly DEVICE_CONTEXT_INVALID: "CALIBRATION_DEVICE_CONTEXT_INVALID";
+    readonly SAVE_FAILED: "CALIBRATION_SAVE_FAILED";
+    readonly PASSCODES_INCOMPLETE: "CALIBRATION_PASSCODES_INCOMPLETE";
+    readonly PROFILE_UNSUPPORTED: "CALIBRATION_PROFILE_UNSUPPORTED";
+    readonly TICKET_KEY_NOT_PROVISIONED: "DEVICE_TICKET_KEY_NOT_PROVISIONED";
+    readonly TICKET_INVALID: "CALIBRATION_TICKET_INVALID";
+    readonly TICKET_EXPIRED: "CALIBRATION_TICKET_EXPIRED";
+    readonly TICKET_REPLAYED: "CALIBRATION_TICKET_REPLAYED";
+    readonly HARDWARE_SEQUENCE_NOT_VERIFIED: "HARDWARE_SEQUENCE_NOT_VERIFIED";
+}>;
+export type EkomilkCalibrationErrorCode = (typeof CALIBRATION_ERROR_CODES)[keyof typeof CALIBRATION_ERROR_CODES];
+export type EkomilkCalibrationDirection = '+' | '-';
+export declare const EKOMILK_CAL_TICKET_TTL_SECONDS: 60;
+export declare const EKOMILK_CAL_TICKET_MAX_WIRE_BYTES: 1024;
+export declare const EKOMILK_CAL_TICKET_NONCE_HEX_LEN: 32;
+export declare const EKOMILK_CAL_TICKET_KEY_ID_LEN: 8;
+export interface EkomilkCalibrationParameterProfile {
+    /** Machine-profile parameter identifier (never invented without physical OEM verification). */
+    id: string;
+    label: string;
+    unit: string;
+    /** Exact integer numerator representing one calibration point (e.g. 10 for 0.10 when scaleDivisor=100). */
+    stepValueInt: number;
+    /** Exact integer denominator (e.g. 100 for hundredths, 1000 for thousandths). */
+    scaleDivisor: number;
+    minPoints: number;
+    maxPoints: number;
+    defaultPoints: number;
+    oemVerified: boolean;
+    verificationRef: string | null;
+}
+export interface EkomilkMachineCalibrationProfile {
+    profileId: string;
+    model: string;
+    hardwareRevision: string | null;
+    supportedFirmwareVersions: readonly string[];
+    keypadPulseMs: number;
+    oemSequenceVerified: boolean;
+    verificationEvidence: string | null;
+    /** Empty until physically verified against the exact EKOMILK model/firmware menu. */
+    parameters: readonly EkomilkCalibrationParameterProfile[];
+    missingVerificationItems: readonly string[];
+}
+export declare const EKOMILK_MISSING_PHYSICAL_VERIFICATION_ITEMS: readonly string[];
+/**
+ * Registry of machine calibration profiles.
+ * SECURITY & HARDWARE SAFETY:
+ * No unverified OEM menu options, key counts, delays, passcode orders, or universal 0.10 step
+ * assumptions may be added here. `oemSequenceVerified` may only be set to `true` after
+ * documented physical bench verification on the exact hardware/firmware revision.
+ */
+export declare const EKOMILK_MACHINE_CALIBRATION_PROFILES: readonly EkomilkMachineCalibrationProfile[];
+export declare function resolveEkomilkMachineProfile(firmwareVersion?: string | null, profiles?: readonly EkomilkMachineCalibrationProfile[]): EkomilkMachineCalibrationProfile | null;
+export interface EkomilkCalibrationBlocker {
+    code: string;
+    label: string;
+    detail: string;
+}
+export interface EkomilkCalibrationReadiness {
+    ready: boolean;
+    blockers: EkomilkCalibrationBlocker[];
+}
+export type EkomilkCalibrationStage = 'IDLE' | 'VALIDATING_PRECONDITIONS' | 'REQUESTING_NONCE' | 'REQUESTING_TICKET' | 'TRANSFERRING_TICKET' | 'AWAITING_DEVICE_AUTH' | 'ENTERING_PASSCODE_1' | 'ENTERING_PASSCODE_2' | 'ENTERING_PASSCODE_3' | 'NAVIGATING_PARAMETER' | 'APPLYING_ADJUSTMENT' | 'WAITING_MACHINE_ACCEPTANCE' | 'CONFIRMING_FINAL_VALUE' | 'REPORTING_RESULT' | 'COMPLETED' | 'FAILED' | 'ABORTED';
+export declare const EKOMILK_CALIBRATION_ORDERED_STAGES: readonly EkomilkCalibrationStage[];
+export interface EkomilkCalibrationStateSnapshot {
+    stage: EkomilkCalibrationStage;
+    running: boolean;
+    ticketId: string | null;
+    ticketSeq: number | null;
+    parameterId: string | null;
+    direction: EkomilkCalibrationDirection | null;
+    points: number | null;
+    deltaFormatted: string | null;
+    currentValueFormatted: string | null;
+    targetValueFormatted: string | null;
+    confirmedValueFormatted: string | null;
+    keyCommandCount: number;
+    failureStage: EkomilkCalibrationStage | null;
+    failureCode: string | null;
+    message: string | null;
+    updatedAtMs: number;
+    history: Array<{
+        stage: EkomilkCalibrationStage;
+        atMs: number;
+        note: string | null;
+    }>;
+}
+export interface EkomilkCalNonceResponse {
+    nonceHex: string;
+    lastCalSeq: number;
+    keyId: string | null;
+    capabilities: string;
+}
+export interface EkomilkCalStageEvent {
+    ticketSeq: number;
+    stage: EkomilkCalibrationStage;
+    detail: string;
+}
+export interface EkomilkCalDoneEvent {
+    ticketSeq: number;
+    confirmedValueRaw: string | null;
+    keyCommandCount: number;
+}
+export interface EkomilkCalErrEvent {
+    ticketSeq: number;
+    stage: string;
+    reason: string;
+}
+export interface EkomilkExecutionTicketResponse {
+    ticketId: string;
+    ticketSeq: number;
+    keyId: string;
+    nonceHex: string;
+    expiresAt: string;
+    profileId: string;
+    parameterId: string;
+    direction: EkomilkCalibrationDirection;
+    points: number;
+    stepValueInt: number;
+    scaleDivisor: number;
+    deltaValueInt: number;
+    deltaFormatted: string;
+    targetValueInt: number | null;
+    targetValueFormatted: string | null;
+    /** Opaque AES-256-GCM encrypted ticket command (`CAL|<seq>|<keyId>|<iv>|<tag>|<ct>`). Never contains plaintext passcodes. */
+    wireCommand: string;
+}
+export interface EkomilkTicketKeyProvisionResponse {
+    deviceId: string;
+    deviceIdentifier: string;
+    keyId: string;
+    /** One-time 64-hex CSPRNG per-device key shown only for offline ESP32 NVS provisioning. Never stored in browser storage. */
+    deviceKeyHex: string;
+    nvsNamespace: 'dfarm-sec';
+    provisionedAt: string;
+}
 export declare const EKOMILK_ALLOWED_ADJUSTMENT_HUNDREDTHS: readonly [10, -10];
 export type EkomilkAdjustmentHundredths = (typeof EKOMILK_ALLOWED_ADJUSTMENT_HUNDREDTHS)[number];
 export type EkomilkDeveloperModeState = 'UNCONFIRMED' | 'OFF' | 'OPERATOR_CONFIRMED_ON' | 'MACHINE_VERIFIED_ON';
@@ -75,14 +220,25 @@ export interface EkomilkCalibrationConfigSummary {
     developerModeConfirmedAt: string | null;
     developerModeConfirmedBy: string | null;
     developerModeConfirmationNote: string | null;
-    automationStatus: typeof HARDWARE_SEQUENCE_NOT_VERIFIED_CODE;
-    oemSequenceVerified: false;
-    affectedChannelStatus: 'UNVERIFIED_OEM_CHANNEL';
+    automationStatus: typeof HARDWARE_SEQUENCE_NOT_VERIFIED_CODE | 'VERIFIED';
+    oemSequenceVerified: boolean;
+    affectedChannelStatus: 'UNVERIFIED_OEM_CHANNEL' | 'PROFILE_VERIFIED';
     lastAdjustmentChannel: string | null;
     lastAdjustmentHundredths: number | null;
     lastAdjustmentFormatted: string | null;
     lastAdjustmentStatus: string | null;
     updatedAt: string | null;
+    /** Optional additive fields for automated calibration readiness (zero secrets). */
+    profileId?: string | null;
+    machineProfile?: EkomilkMachineCalibrationProfile | null;
+    allPasscodesConfigured?: boolean;
+    ticketKeyProvisioned?: boolean;
+    ticketKeyId?: string | null;
+    vaultConfigured?: boolean;
+    vaultKeySource?: 'DEDICATED' | 'SHARED_FALLBACK' | 'NONE';
+    schemaReady?: boolean;
+    ticketSchemaReady?: boolean;
+    calibrationReadiness?: EkomilkCalibrationReadiness;
 }
 export interface EkomilkCalibrationAuditEntry {
     id: string;
@@ -178,5 +334,92 @@ export declare class EkomilkKeypadCommandTracker {
     reset(): void;
     private settlePending;
     private updateState;
+}
+export declare function isValidCalibrationDirection(value: unknown): value is EkomilkCalibrationDirection;
+export declare function isValidCalibrationPointCount(points: unknown, param: Pick<EkomilkCalibrationParameterProfile, 'minPoints' | 'maxPoints'>): points is number;
+/**
+ * Computes signed integer delta for a verified calibration parameter strictly using integer math.
+ */
+export declare function calculateFixedPointDeltaInt(direction: EkomilkCalibrationDirection, points: number, stepValueInt: number): number;
+/**
+ * Computes target integer value using pure integer addition (no floats).
+ */
+export declare function calculateFixedPointTargetInt(currentValueInt: number, direction: EkomilkCalibrationDirection, points: number, stepValueInt: number): number;
+/**
+ * Formats an integer scaled by a power-of-10 divisor (e.g. 10, 100, 1000) without floating point.
+ */
+export declare function formatFixedPointScaled(valueInt: number, scaleDivisor: number, options?: {
+    signed?: boolean;
+}): string;
+/**
+ * Parses a decimal string into exact integer units scaled by a power-of-10 divisor.
+ */
+export declare function parseFixedPointScaled(input: string, scaleDivisor: number): number | null;
+export declare function isValidCalNonceHex(value: unknown): value is string;
+export declare function isValidCalKeyId(value: unknown): value is string;
+export declare function isValidCalibrationWireCommand(wireCommand: string): boolean;
+export declare function isAllowedCalibrationBleCommand(cmd: string): boolean;
+export declare function buildCalibrationTicketAad(params: {
+    bridgeDeviceId: string;
+    organizationId: string;
+    centerId: string;
+    ticketSeq: number;
+    keyId: string;
+    nonceHex: string;
+}): string;
+export declare function parseCalNoncePayload(payload: string): EkomilkCalNonceResponse | null;
+export declare function parseCalStagePayload(payload: string): EkomilkCalStageEvent | null;
+export declare function parseCalDonePayload(payload: string): EkomilkCalDoneEvent | null;
+export declare function parseCalErrPayload(payload: string): EkomilkCalErrEvent | null;
+export declare function isCalibrationDiagnosticEnvelope(env: Pick<Esp32BridgeEnvelopeV1, 'msgType' | 'payload'>): boolean;
+/**
+ * Splits an opaque encrypted `CAL|...` wire command into BLE-MTU-safe framed commands:
+ *   CAL_BEGIN|<seq>|<totalLen>|<crc16Hex4>
+ *   CAL_DATA|<seq>|<offset>|<chunk>
+ *   CAL_COMMIT|<seq>
+ */
+export declare function chunkCalibrationTicketCommand(wireCommand: string, ticketSeq: number, computeCrc16Hex: (input: string) => string, maxDataChunkBytes?: number): string[];
+export declare function evaluateCalibrationReadiness(input: {
+    isAuthorizedOwnerOrAdmin: boolean;
+    hasRegisteredActiveMachine: boolean;
+    deviceRevokedOrBlocked: boolean;
+    machineProfile: EkomilkMachineCalibrationProfile | null;
+    bleConnected: boolean;
+    bleMatchesSelectedDevice: boolean;
+    allPasscodesConfigured: boolean;
+    ticketKeyProvisioned: boolean;
+    selectedParameterId: string | null;
+    direction: EkomilkCalibrationDirection | null;
+    points: number | null;
+}): EkomilkCalibrationReadiness;
+export declare function createInitialCalibrationState(nowMs?: number): EkomilkCalibrationStateSnapshot;
+/**
+ * Observable automatic calibration state machine.
+ * Enforces single execution, ordered stage transitions, strict failure/abort semantics,
+ * and never claims COMPLETED without explicit verified final-value confirmation.
+ */
+export declare class EkomilkCalibrationStateMachine {
+    private state;
+    private onChange?;
+    constructor(onChange?: (snap: EkomilkCalibrationStateSnapshot) => void);
+    getState(): EkomilkCalibrationStateSnapshot;
+    start(params: {
+        parameterId: string;
+        direction: EkomilkCalibrationDirection;
+        points: number;
+        deltaFormatted: string;
+        currentValueFormatted?: string | null;
+        targetValueFormatted?: string | null;
+    }, nowMs?: number): void;
+    bindTicket(ticketId: string, ticketSeq: number, nowMs?: number): void;
+    transition(stage: EkomilkCalibrationStage, message?: string | null, nowMs?: number): void;
+    complete(params: {
+        confirmedValueFormatted: string;
+        keyCommandCount: number;
+        message?: string;
+    }, nowMs?: number): void;
+    fail(terminalStage: 'FAILED' | 'ABORTED', failureCode: string, message: string, nowMs?: number): void;
+    reset(nowMs?: number): void;
+    private emit;
 }
 //# sourceMappingURL=ekomilkKeypad.d.ts.map

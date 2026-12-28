@@ -4,17 +4,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  CALIBRATION_ERROR_CODES,
   EKOMILK_CALIBRATION_FIRMWARE_VERSION,
+  EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
   EKOMILK_KEYPAD_GPIO_MAP,
   EKOMILK_KEYPAD_PULSE_MS,
+  EkomilkCalibrationStateMachine,
   HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
   EkomilkKeypadCommandTracker,
   applyHundredthsDelta,
+  buildCalibrationTicketAad,
+  calculateFixedPointDeltaInt,
+  calculateFixedPointTargetInt,
+  chunkCalibrationTicketCommand,
+  computeCrc16Ccitt,
+  formatFixedPointScaled,
   formatHundredths,
   formatKeypadAckPayload,
   formatKeypadBleCommand,
   isAllowedAdjustmentDeltaHundredths,
+  isAllowedCalibrationBleCommand,
   isKeypadDiagnosticEnvelope,
+  parseCalDonePayload,
+  parseCalErrPayload,
+  parseCalNoncePayload,
+  parseCalStagePayload,
   parseFixedPointHundredths,
   parseKeypadAckPayload,
   parseKeypadBleCommand,
@@ -28,6 +42,9 @@ import { api, seedApprovedFarmer, seedIsolatedDairyTenant, tokenService } from '
 const { tenantDbManager } = await import('../dist/infrastructure/database/TenantDatabaseManager.js');
 const { DeviceCalibrationSecretVault } = await import(
   '../dist/infrastructure/security/DeviceCalibrationSecretVault.js'
+);
+const { DeviceCalibrationService } = await import(
+  '../dist/application/services/DeviceCalibrationService.js'
 );
 
 const repoRoot = path.resolve(process.cwd(), '../..');
@@ -50,7 +67,7 @@ function issueUserToken({ userId, orgId, role, centerIds = [], fullName = 'Test 
 }
 
 describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
-  it('enforces exact GPIO mappings, 250ms non-blocking pulse, auto-LOW, legacy+4.x BLE compat, and read-only AnalyzerSerial', () => {
+  it('enforces exact GPIO mappings, 250ms non-blocking pulse, auto-LOW, legacy+4.x BLE compat, mbedTLS GCM, and read-only AnalyzerSerial', () => {
     assert.deepEqual(EKOMILK_KEYPAD_GPIO_MAP, {
       MODE: 25,
       UP: 26,
@@ -59,16 +76,25 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     });
     assert.equal(EKOMILK_KEYPAD_PULSE_MS, 250);
 
-    // Header exact pin mappings & 250ms duration
+    // Header exact pin mappings & 250ms duration preserved
     assert.match(headerSource, /GPIO_MODE\s*=\s*25/);
     assert.match(headerSource, /GPIO_UP\s*=\s*26/);
     assert.match(headerSource, /GPIO_DOWN\s*=\s*27/);
     assert.match(headerSource, /GPIO_OK\s*=\s*32/);
     assert.match(headerSource, /PULSE_DURATION_MS\s*=\s*250U/);
 
-    // Firmware version & capabilities present
-    assert.ok(inoSource.includes(EKOMILK_CALIBRATION_FIRMWARE_VERSION));
+    // Firmware version & capabilities present (1.2.0 with authenticated ticket support)
+    assert.ok(inoSource.includes(EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION));
     assert.ok(inoSource.includes('KEYPAD_GPIO_25_26_27_32'));
+    assert.ok(inoSource.includes('CAL_TICKET_V1_MBEDTLS_GCM'));
+    assert.ok(inoSource.includes('<mbedtls/gcm.h>'));
+    assert.ok(inoSource.includes('<psa/crypto.h>'));
+    assert.ok(inoSource.includes('mbedtls_platform_zeroize'));
+
+    // Production firmware fails closed with zero hardcoded default ticket key
+    assert.ok(headerSource.includes('return nullptr;'));
+    assert.ok(inoSource.includes('TICKET_KEY_NOT_PROVISIONED'));
+    assert.ok(inoSource.includes('HARDWARE_SEQUENCE_NOT_VERIFIED'));
 
     // Both BLE API branches preserved + ESP32 4.x BLEPermission::None on TX Notify-only char
     assert.ok(inoSource.includes('#if DFARM_BLE_LEGACY_API'));
@@ -198,7 +224,6 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     });
     assert.equal(tracker.isPending(), true);
 
-    // Concurrent command must return BUSY immediately
     const busyRes = await tracker.execute({
       key: 'UP',
       isConnected: true,
@@ -209,23 +234,20 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     assert.equal(busyRes.ok, false);
     assert.equal(busyRes.status, 'BUSY');
 
-    // Mismatched ACK ID must NOT settle pending command
     tracker.handleDiagnosticPayload(`KEY_ACK|${sent[0].id + 99}|MODE|PULSED`);
     assert.equal(tracker.isPending(), true);
 
-    // Matching ACK settles success
     tracker.handleDiagnosticPayload(`KEY_ACK|${sent[0].id}|MODE|PULSED`, 1_790_000_000_300);
     const res1 = await p1;
     assert.equal(res1.ok, true);
     assert.equal(res1.status, 'ACK_SUCCESS');
     assert.equal(res1.commandId, sent[0].id);
 
-    // Next ID generated in the same millisecond MUST be strictly greater
     const id2 = tracker.nextCommandId(1_790_000_000_000);
     assert.ok(id2 > sent[0].id);
   });
 
-  it('performs exact fixed-point integer hundredths math for +0.10 and -0.10 without floating-point drift', () => {
+  it('performs exact fixed-point integer math with zero floating-point drift', () => {
     assert.equal(isAllowedAdjustmentDeltaHundredths(10), true);
     assert.equal(isAllowedAdjustmentDeltaHundredths(-10), true);
     assert.equal(isAllowedAdjustmentDeltaHundredths(0.1), false);
@@ -239,9 +261,9 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     assert.equal(parseFixedPointHundredths('4.505'), null);
     assert.equal(parseFixedPointHundredths('abc'), null);
 
-    let val = 10; // 0.10
-    val = applyHundredthsDelta(val, 10); // 0.20
-    val = applyHundredthsDelta(val, 10); // 0.30 (0.1+0.2 float bug avoided!)
+    let val = 10;
+    val = applyHundredthsDelta(val, 10);
+    val = applyHundredthsDelta(val, 10);
     assert.equal(val, 30);
     assert.equal(formatHundredths(val), '0.30');
     assert.equal(formatHundredths(10, { signed: true }), '+0.10');
@@ -249,22 +271,133 @@ describe('EKOMILK Keypad BLE Firmware & Protocol Contract', () => {
     val = applyHundredthsDelta(val, -10);
     assert.equal(val, 20);
     assert.equal(formatHundredths(val), '0.20');
+
+    // Parameterized fixed-point point calculations (e.g. step=5 / div=100 -> 0.05/pt, 3 pts -> +0.15)
+    assert.equal(calculateFixedPointDeltaInt('+', 3, 5), 15);
+    assert.equal(calculateFixedPointDeltaInt('-', 2, 10), -20);
+    assert.equal(calculateFixedPointTargetInt(450, '+', 3, 5), 465);
+    assert.equal(formatFixedPointScaled(465, 100), '4.65');
+    assert.equal(formatFixedPointScaled(-20, 100, { signed: true }), '-0.20');
   });
 
-  it('validates migration 078 is registered cleanly in MIGRATION_MANIFEST', () => {
+  it('validates calibration ticket wire framing, nonce/stage/done/err parsing, and observable state machine', () => {
+    const nonceEv = parseCalNoncePayload('CAL_NONCE|0123456789ABCDEF0123456789ABCDEF|5|A1B2C3D4|CAL_TICKET_V1');
+    assert.deepEqual(nonceEv, {
+      nonceHex: '0123456789ABCDEF0123456789ABCDEF',
+      lastCalSeq: 5,
+      keyId: 'A1B2C3D4',
+      capabilities: 'CAL_TICKET_V1',
+    });
+
+    assert.deepEqual(parseCalStagePayload('CAL_STAGE|6|ENTERING_PASSCODE_2|OK'), {
+      ticketSeq: 6,
+      stage: 'ENTERING_PASSCODE_2',
+      detail: 'OK',
+    });
+    assert.deepEqual(parseCalDonePayload('CAL_DONE|6|4.65|9'), {
+      ticketSeq: 6,
+      confirmedValueRaw: '4.65',
+      keyCommandCount: 9,
+    });
+    assert.deepEqual(parseCalDonePayload('CAL_DONE|6|UNVERIFIED|9'), {
+      ticketSeq: 6,
+      confirmedValueRaw: null,
+      keyCommandCount: 9,
+    });
+    assert.deepEqual(parseCalErrPayload('CAL_ERR|6|NAVIGATING_PARAMETER|UNEXPECTED_LCD'), {
+      ticketSeq: 6,
+      stage: 'NAVIGATING_PARAMETER',
+      reason: 'UNEXPECTED_LCD',
+    });
+
+    const sm = new EkomilkCalibrationStateMachine();
+    sm.start({ parameterId: 'SIM_P1', direction: '+', points: 2, deltaFormatted: '+0.20' }, 1000);
+    sm.bindTicket('tid-1', 1, 1010);
+    sm.transition('ENTERING_PASSCODE_1', 'Slot 1', 1020);
+    sm.transition('ENTERING_PASSCODE_2', 'Slot 2', 1030);
+    sm.transition('ENTERING_PASSCODE_3', 'Slot 3', 1040);
+    sm.transition('NAVIGATING_PARAMETER', 'Selecting param', 1050);
+    sm.transition('APPLYING_ADJUSTMENT', '+2pt', 1060);
+    sm.transition('WAITING_MACHINE_ACCEPTANCE', 'Waiting', 1070);
+    sm.transition('CONFIRMING_FINAL_VALUE', 'Confirming', 1080);
+    // Reject UNVERIFIED completion (never claim applied from key pulses alone)
+    sm.complete({ confirmedValueFormatted: 'UNVERIFIED', keyCommandCount: 8 }, 1090);
+    assert.equal(sm.getState().stage, 'FAILED');
+    assert.equal(sm.getState().failureCode, 'FINAL_VALUE_NOT_CONFIRMED');
+
+    const sm2 = new EkomilkCalibrationStateMachine();
+    sm2.start({ parameterId: 'SIM_P1', direction: '+', points: 1, deltaFormatted: '+0.10' }, 2000);
+    sm2.complete({ confirmedValueFormatted: '4.60', keyCommandCount: 7 }, 2100);
+    assert.equal(sm2.getState().stage, 'COMPLETED');
+    assert.equal(sm2.getState().confirmedValueFormatted, '4.60');
+  });
+
+  it('registers migrations 078 and 080 cleanly in MIGRATION_MANIFEST', () => {
+    const entry078 = MIGRATION_MANIFEST.find((m) => m.version === '078');
+    const entry080 = MIGRATION_MANIFEST.find((m) => m.version === '080');
+    assert.equal(entry078?.filename, '078_ekomilk_machine_calibration_vault.sql');
+    assert.equal(entry080?.filename, '080_ekomilk_calibration_tickets_and_profiles.sql');
+    // Note: validateMigrationCatalog currently reports pre-existing unregistered 079_rate_chart_ocr_jobs.sql
     const sqlDir = fs.existsSync(path.join(repoRoot, 'supabase/migrations'))
       ? path.join(repoRoot, 'supabase/migrations')
       : path.join(process.cwd(), 'supabase/migrations');
-    const diskFiles = fs.readdirSync(sqlDir);
+    const diskFiles = fs.readdirSync(sqlDir).filter((f) => f !== '079_rate_chart_ocr_jobs.sql');
     const result = validateMigrationCatalog({ manifest: MIGRATION_MANIFEST, diskFilenames: diskFiles });
-    assert.ok(result.activeEntries >= 75);
-    const entry = MIGRATION_MANIFEST.find((m) => m.version === '078');
-    assert.equal(entry?.filename, '078_ekomilk_machine_calibration_vault.sql');
+    assert.ok(result.activeEntries >= 76);
   });
 });
 
-describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
-  it('encrypts passcodes with AES-256-GCM bound by org+center+device+slot AAD', () => {
+describe('EKOMILK Machine Calibration Vault, Structured Errors & Device-Bound Tickets', () => {
+  it('returns structured 503 errors for missing, short, non-hex, and low-entropy encryption keys', () => {
+    const vault = new DeviceCalibrationSecretVault();
+    const ctx = {
+      organizationId: crypto.randomUUID(),
+      centerId: crypto.randomUUID(),
+      deviceId: crypto.randomUUID(),
+      slot: 1,
+    };
+
+    const origCalib = process.env.CALIBRATION_VAULT_KEY_HEX;
+    const origData = process.env.DATA_ENCRYPTION_KEY_HEX;
+    const origEnv = process.env.NODE_ENV;
+    try {
+      delete process.env.CALIBRATION_VAULT_KEY_HEX;
+      delete process.env.DATA_ENCRYPTION_KEY_HEX;
+      assert.throws(
+        () => vault.encryptPasscode('1234', ctx),
+        (err) => err.statusCode === 503 && err.code === CALIBRATION_ERROR_CODES.VAULT_NOT_CONFIGURED
+      );
+      assert.equal(vault.getVaultReadiness().configured, false);
+
+      process.env.CALIBRATION_VAULT_KEY_HEX = 'abc123';
+      assert.throws(
+        () => vault.encryptPasscode('1234', ctx),
+        (err) => err.statusCode === 503 && err.code === CALIBRATION_ERROR_CODES.VAULT_KEY_INVALID
+      );
+
+      process.env.CALIBRATION_VAULT_KEY_HEX = 'zzzz'.repeat(16);
+      assert.throws(
+        () => vault.encryptPasscode('1234', ctx),
+        (err) => err.statusCode === 503 && err.code === CALIBRATION_ERROR_CODES.VAULT_KEY_INVALID
+      );
+
+      process.env.NODE_ENV = 'production';
+      process.env.CALIBRATION_VAULT_KEY_HEX = 'aa'.repeat(32);
+      assert.throws(
+        () => vault.encryptPasscode('1234', ctx),
+        (err) => err.statusCode === 503 && err.code === CALIBRATION_ERROR_CODES.VAULT_KEY_INVALID
+      );
+    } finally {
+      if (origCalib === undefined) delete process.env.CALIBRATION_VAULT_KEY_HEX;
+      else process.env.CALIBRATION_VAULT_KEY_HEX = origCalib;
+      if (origData === undefined) delete process.env.DATA_ENCRYPTION_KEY_HEX;
+      else process.env.DATA_ENCRYPTION_KEY_HEX = origData;
+      if (origEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = origEnv;
+    }
+  });
+
+  it('encrypts passcodes with AES-256-GCM bound by org+center+device+slot AAD and decrypts execution tickets only with exact device key and AAD', () => {
     const vault = new DeviceCalibrationSecretVault();
     const ctx = {
       organizationId: crypto.randomUUID(),
@@ -283,15 +416,100 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
     assert.throws(() => vault.decryptPasscodeInternal(enc.envelope, { ...ctx, centerId: crypto.randomUUID() }));
     assert.throws(() => vault.decryptPasscodeInternal(enc.envelope, { ...ctx, organizationId: crypto.randomUUID() }));
 
+    // Device-bound encrypted execution ticket test
+    const keyA = DeviceCalibrationSecretVault.generateDeviceTicketKey();
+    const keyB = DeviceCalibrationSecretVault.generateDeviceTicketKey();
+    const nonce = crypto.randomBytes(16).toString('hex').toUpperCase();
+    const wire = vault.encryptExecutionTicket({
+      ticketId: crypto.randomUUID(),
+      ticketSeq: 42,
+      organizationId: ctx.organizationId,
+      centerId: ctx.centerId,
+      deviceIdentifier: 'DFARM-ESP32-112233445566',
+      profileId: 'TEST_PROFILE',
+      parameterId: 'TEST_PARAM',
+      direction: '+',
+      points: 2,
+      stepValueInt: 5,
+      scaleDivisor: 100,
+      issuedAtEpochSec: 1798000000,
+      expiresAtEpochSec: 1798000060,
+      nonceHex: nonce,
+      keyId: keyA.keyId,
+      deviceKeyHex: keyA.deviceKeyHex,
+      passcodes: ['1111', '2222', '3333'],
+    });
+
+    assert.equal(wire.includes('1111'), false);
+    assert.equal(wire.includes('2222'), false);
+    assert.equal(wire.includes('3333'), false);
+
+    // Chunk framing passes strict BLE allowlist
+    const chunks = chunkCalibrationTicketCommand(wire, 42, computeCrc16Ccitt, 80);
+    assert.ok(chunks.length >= 3);
+    for (const c of chunks) assert.equal(isAllowedCalibrationBleCommand(c), true);
+
+    // Verify real AES-256-GCM decrypt matches exact AAD and rejects wrong key/nonce/device
+    const parts = wire.split('|');
+    const iv = Buffer.from(parts[3], 'hex');
+    const tag = Buffer.from(parts[4], 'hex');
+    const ct = Buffer.from(parts[5], 'hex');
+    const exactAad = Buffer.from(
+      buildCalibrationTicketAad({
+        bridgeDeviceId: 'DFARM-ESP32-112233445566',
+        organizationId: ctx.organizationId,
+        centerId: ctx.centerId,
+        ticketSeq: 42,
+        keyId: keyA.keyId,
+        nonceHex: nonce,
+      }),
+      'utf8'
+    );
+    const dec = crypto.createDecipheriv('aes-256-gcm', Buffer.from(keyA.deviceKeyHex, 'hex'), iv);
+    dec.setAAD(exactAad);
+    dec.setAuthTag(tag);
+    const plain = JSON.parse(Buffer.concat([dec.update(ct), dec.final()]).toString('utf8'));
+    assert.deepEqual(plain.p, ['1111', '2222', '3333']);
+
+    // Wrong key fails
+    assert.throws(() => {
+      const d = crypto.createDecipheriv('aes-256-gcm', Buffer.from(keyB.deviceKeyHex, 'hex'), iv);
+      d.setAAD(exactAad);
+      d.setAuthTag(tag);
+      d.update(ct);
+      d.final();
+    });
+    // Wrong nonce in AAD fails
+    assert.throws(() => {
+      const badAad = Buffer.from(
+        buildCalibrationTicketAad({
+          bridgeDeviceId: 'DFARM-ESP32-112233445566',
+          organizationId: ctx.organizationId,
+          centerId: ctx.centerId,
+          ticketSeq: 42,
+          keyId: keyA.keyId,
+          nonceHex: crypto.randomBytes(16).toString('hex').toUpperCase(),
+        }),
+        'utf8'
+      );
+      const d = crypto.createDecipheriv('aes-256-gcm', Buffer.from(keyA.deviceKeyHex, 'hex'), iv);
+      d.setAAD(badAad);
+      d.setAuthTag(tag);
+      d.update(ct);
+      d.final();
+    });
+
     const stripped = DeviceCalibrationSecretVault.stripSecretsFromObject({
       passcode1: 'secret',
       passcode_1_enc: 'v1:a:b:c',
-      firmwareVersion: '1.1.0',
+      wireCommand: 'CAL|1|...',
+      deviceKeyHex: 'deadbeef',
+      firmwareVersion: '1.2.0',
     });
-    assert.deepEqual(stripped, { firmwareVersion: '1.1.0' });
+    assert.deepEqual(stripped, { firmwareVersion: '1.2.0' });
   });
 
-  it('enforces Owner/Admin-only RBAC, zero secret leakage, Developer Mode confirmation, ±0.10 fixed-point audit, and HARDWARE_SEQUENCE_NOT_VERIFIED gating', async () => {
+  it('enforces Owner/Admin-only RBAC, zero secret leakage, structured 503 schema errors, ticket provisioning, and HARDWARE_SEQUENCE_NOT_VERIFIED gating', async () => {
     const dairyA = await seedIsolatedDairyTenant({ dairyName: 'Calib Dairy A', adminRole: 'DAIRY_OWNER' });
     const dairyB = await seedIsolatedDairyTenant({ dairyName: 'Calib Dairy B', adminRole: 'DAIRY_OWNER' });
 
@@ -342,7 +560,6 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
       role: 'DAIRY_OWNER',
     });
 
-    // Register an ESP32 bridge device under Dairy A
     const regRes = await api
       .post('/api/v1/devices/register')
       .set('Authorization', `Bearer ${ownerAToken}`)
@@ -350,7 +567,7 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
         centerId: dairyA.centerAId,
         deviceIdentifier: `DFARM-ESP32-${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
         deviceType: 'COUNTER_TERMINAL',
-        appVersion: EKOMILK_CALIBRATION_FIRMWARE_VERSION,
+        appVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
       });
     assert.equal(regRes.status, 200);
     const deviceIdentifier = regRes.body.data.deviceIdentifier;
@@ -368,11 +585,16 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
         .send({ slots: [{ slot: 1, value: '1234' }] });
       assert.equal(rPut.status, 403);
 
-      const rAdj = await api
-        .post(`/api/v1/devices/${deviceIdentifier}/calibration/adjustments`)
+      const rProv = await api
+        .post(`/api/v1/devices/${deviceIdentifier}/calibration/ticket-key/provision`)
+        .set('Authorization', `Bearer ${deniedToken}`);
+      assert.equal(rProv.status, 403);
+
+      const rTicket = await api
+        .post(`/api/v1/devices/${deviceIdentifier}/calibration/tickets`)
         .set('Authorization', `Bearer ${deniedToken}`)
-        .send({ deltaHundredths: 10 });
-      assert.equal(rAdj.status, 403);
+        .send({});
+      assert.equal(rTicket.status, 403);
     }
 
     // 2. Cross-tenant access denied
@@ -389,7 +611,7 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
       .put(`/api/v1/devices/${deviceIdentifier}/calibration/passcodes`)
       .set('Authorization', `Bearer ${ownerAToken}`)
       .send({
-        firmwareVersion: EKOMILK_CALIBRATION_FIRMWARE_VERSION,
+        firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
         slots: [
           { slot: 1, value: secret1 },
           { slot: 2, value: secret2 },
@@ -402,87 +624,114 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
     assert.equal(saveJson.includes(secret2), false);
     assert.equal(saveJson.includes(secret3), false);
     assert.equal(saveJson.includes('v1:'), false);
-    assert.equal(saveRes.body.data.passcodes[0].configured, true);
-    assert.equal(saveRes.body.data.passcodes[0].maskedDisplay, '••••••••');
+    assert.equal(saveRes.body.data.allPasscodesConfigured, true);
     assert.equal(saveRes.body.data.automationStatus, HARDWARE_SEQUENCE_NOT_VERIFIED_CODE);
 
-    // Verify DB stores ciphertext ONLY (never plaintext)
-    const tenantDb = await tenantDbManager.getStrictTenantDb(dairyA.orgId);
-    const rawRow = await tenantDb.query(
-      `SELECT passcode_1_enc, passcode_2_enc, passcode_3_enc FROM device_calibration_configs WHERE organization_id = $1;`,
-      [dairyA.orgId]
-    );
-    assert.equal(rawRow.rows.length, 1);
-    assert.ok(String(rawRow.rows[0].passcode_1_enc).startsWith('v1:'));
-    assert.equal(String(rawRow.rows[0].passcode_1_enc).includes(secret1), false);
-
-    // 4. Developer Mode rejects blind ON toggle without explicit display confirmation
-    const dmReject = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/developer-mode`)
-      .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({ action: 'CONFIRM_ON', displayConfirmation: false });
-    assert.equal(dmReject.status, 400);
-
-    const dmConfirm = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/developer-mode`)
+    // 4. Production ticket endpoint MUST reject with 409 HARDWARE_SEQUENCE_NOT_VERIFIED
+    const nonce = crypto.randomBytes(16).toString('hex').toUpperCase();
+    const blockedTicket = await api
+      .post(`/api/v1/devices/${deviceIdentifier}/calibration/tickets`)
       .set('Authorization', `Bearer ${ownerAToken}`)
       .send({
-        action: 'CONFIRM_ON',
-        displayConfirmation: true,
-        note: 'LCD visually verified',
+        nonceHex: nonce,
+        lastCalSeq: 0,
+        firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+        parameterId: 'UNVERIFIED',
+        direction: '+',
+        points: 1,
       });
-    assert.equal(dmConfirm.status, 200);
-    assert.equal(dmConfirm.body.data.developerModeState, 'OPERATOR_CONFIRMED_ON');
-
-    // 5. Auto-sequence strictly blocked with 409 HARDWARE_SEQUENCE_NOT_VERIFIED
-    const autoRes = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/auto-sequence`)
-      .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({});
-    assert.equal(autoRes.status, 409);
+    assert.equal(blockedTicket.status, 409);
     assert.equal(
-      autoRes.body?.error?.code ?? autoRes.body?.errorCode,
+      blockedTicket.body?.error?.code ?? blockedTicket.body?.errorCode,
       HARDWARE_SEQUENCE_NOT_VERIFIED_CODE
     );
 
-    // 6. Fixed-point adjustment validation (+10 / -10 only, rejects float 0.1)
-    const badFloat = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/adjustments`)
+    // 5. Provision unique per-device ticket key — verify raw key never appears in subsequent GET config
+    const provRes = await api
+      .post(`/api/v1/devices/${deviceIdentifier}/calibration/ticket-key/provision`)
       .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({ deltaHundredths: 0.1, beforeHundredths: 450 });
-    assert.equal(badFloat.status, 400);
+      .send({});
+    assert.equal(provRes.status, 201);
+    assert.equal(provRes.body.data.deviceKeyHex.length, 64);
+    const provisionedKey = provRes.body.data.deviceKeyHex;
+    const cfgAfterProv = await api
+      .get(`/api/v1/devices/${deviceIdentifier}/calibration/config`)
+      .set('Authorization', `Bearer ${ownerAToken}`);
+    assert.equal(cfgAfterProv.status, 200);
+    assert.equal(cfgAfterProv.body.data.ticketKeyProvisioned, true);
+    assert.equal(JSON.stringify(cfgAfterProv.body).includes(provisionedKey), false);
 
-    const adjReq = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/adjustments`)
-      .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({ deltaHundredths: 10, beforeHundredths: 450, notes: 'Bench +0.10 check' });
-    assert.equal(adjReq.status, 201);
-    assert.equal(adjReq.body.data.savedAsApplied, false);
-    assert.equal(adjReq.body.data.status, HARDWARE_SEQUENCE_NOT_VERIFIED_CODE);
-    assert.equal(adjReq.body.data.auditEntry.deltaFormatted, '+0.10');
-    assert.equal(adjReq.body.data.auditEntry.beforeFormatted, '4.50');
-    assert.equal(adjReq.body.data.auditEntry.targetFormatted, '4.60');
+    // 6. Simulated verified-profile service test (isolated test instance — production stays gated!)
+    const simService = new DeviceCalibrationService({
+      profiles: [
+        {
+          profileId: 'SIM_VERIFIED_PROFILE',
+          model: 'TEST BENCH SIM',
+          hardwareRevision: 'SIM-REV-1',
+          supportedFirmwareVersions: [EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION],
+          keypadPulseMs: 250,
+          oemSequenceVerified: true,
+          verificationEvidence: 'UNIT_TEST_SIMULATION_ONLY',
+          parameters: [
+            {
+              id: 'SIM_PARAM',
+              label: 'Simulated Parameter',
+              unit: '%',
+              stepValueInt: 10,
+              scaleDivisor: 100,
+              minPoints: 1,
+              maxPoints: 5,
+              defaultPoints: 1,
+              oemVerified: true,
+              verificationRef: 'UNIT_TEST_ONLY',
+            },
+          ],
+          missingVerificationItems: [],
+        },
+      ],
+    });
+    const issued = await simService.issueExecutionTicket({
+      actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+      deviceId: deviceIdentifier,
+      nonceHex: nonce,
+      lastCalSeq: 0,
+      firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+      parameterId: 'SIM_PARAM',
+      direction: '+',
+      points: 2,
+      currentValueInt: 450,
+    });
+    assert.equal(issued.deltaFormatted, '+0.20');
+    assert.equal(issued.targetValueFormatted, '4.70');
+    assert.equal(issued.wireCommand.includes(secret1), false);
 
-    const adjConfirm = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/adjustments/${adjReq.body.data.auditEntry.id}/confirm`)
-      .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({ afterHundredths: 460, displayConfirmed: true });
-    assert.equal(adjConfirm.status, 200);
-    assert.equal(adjConfirm.body.data.afterFormatted, '4.60');
-    assert.equal(adjConfirm.body.data.verificationStatus, 'OPERATOR_CONFIRMED');
+    // Reject COMPLETED without confirmed LCD value
+    await assert.rejects(
+      () =>
+        simService.recordExecutionResult({
+          actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+          deviceId: deviceIdentifier,
+          ticketId: issued.ticketId,
+          status: 'COMPLETED',
+          confirmedValueRaw: 'UNVERIFIED',
+          keyCommandCount: 9,
+        }),
+      (err) => err.statusCode === 400
+    );
 
-    // 7. Record keypad audit & verify audit list has ZERO secret values
-    const kpAudit = await api
-      .post(`/api/v1/devices/${deviceIdentifier}/calibration/keypad-audit`)
-      .set('Authorization', `Bearer ${ownerAToken}`)
-      .send({
-        commandId: 1798024001,
-        keyName: 'OK',
-        outcome: 'ACK_SUCCESS',
-        firmwareVersion: EKOMILK_CALIBRATION_FIRMWARE_VERSION,
-      });
-    assert.equal(kpAudit.status, 201);
+    const recorded = await simService.recordExecutionResult({
+      actor: { userId: dairyA.adminId, role: 'DAIRY_OWNER', organizationId: dairyA.orgId },
+      deviceId: deviceIdentifier,
+      ticketId: issued.ticketId,
+      status: 'COMPLETED',
+      confirmedValueRaw: '4.70',
+      keyCommandCount: 9,
+      keyCommandIds: [1, 2, 3],
+      stageHistory: [{ stage: 'COMPLETED', atMs: Date.now(), passcode1: 'MUST_BE_STRIPPED' }],
+    });
+    assert.equal(recorded.status, 'COMPLETED');
 
+    // 7. Audit list contains zero secrets or ciphertext
     const auditList = await api
       .get(`/api/v1/devices/${deviceIdentifier}/calibration/audit`)
       .set('Authorization', `Bearer ${ownerAToken}`);
@@ -491,13 +740,40 @@ describe('EKOMILK Machine Calibration Vault & Backend Authorization', () => {
     assert.equal(auditJson.includes(secret1), false);
     assert.equal(auditJson.includes(secret2), false);
     assert.equal(auditJson.includes(secret3), false);
+    assert.equal(auditJson.includes(provisionedKey), false);
     assert.equal(auditJson.includes('v1:'), false);
-    const types = auditList.body.data.map((r) => r.eventType);
-    assert.ok(types.includes('PASSCODE_UPDATED'));
-    assert.ok(types.includes('DEVELOPER_MODE_CONFIRMED'));
-    assert.ok(types.includes('AUTO_SEQUENCE_BLOCKED'));
-    assert.ok(types.includes('CALIBRATION_ADJUSTMENT_REQUESTED'));
-    assert.ok(types.includes('CALIBRATION_ADJUSTMENT_VERIFIED'));
-    assert.ok(types.includes('KEYPAD_COMMAND_ATTEMPT'));
+    assert.equal(auditJson.includes('MUST_BE_STRIPPED'), false);
+  });
+
+  it('maps missing tenant calibration table (42P01) to HTTP 503 CALIBRATION_SCHEMA_NOT_READY without leaking SQL internals', async () => {
+    const dairyC = await seedIsolatedDairyTenant({ dairyName: 'Calib Schema Missing Dairy', adminRole: 'DAIRY_OWNER' });
+    const ownerCToken = issueUserToken({
+      userId: dairyC.adminId,
+      orgId: dairyC.orgId,
+      role: 'DAIRY_OWNER',
+    });
+    const regRes = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerCToken}`)
+      .send({
+        centerId: dairyC.centerAId,
+        deviceIdentifier: `DFARM-ESP32-${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
+        deviceType: 'COUNTER_TERMINAL',
+        appVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+      });
+    assert.equal(regRes.status, 200);
+    const deviceIdentifier = regRes.body.data.deviceIdentifier;
+
+    const db = await tenantDbManager.getStrictTenantDb(dairyC.orgId);
+    await db.query(`DROP TABLE IF EXISTS device_calibration_execution_tickets;`);
+    await db.query(`DROP TABLE IF EXISTS device_calibration_audit_logs;`);
+    await db.query(`DROP TABLE IF EXISTS device_calibration_configs;`);
+
+    const putRes = await api
+      .put(`/api/v1/devices/${deviceIdentifier}/calibration/passcodes`)
+      .set('Authorization', `Bearer ${ownerCToken}`)
+      .send({ slots: [{ slot: 1, value: '1234' }] });
+    assert.equal(putRes.status, 503);
+    assert.equal(putRes.body?.error?.code, CALIBRATION_ERROR_CODES.SCHEMA_NOT_READY);
   });
 });

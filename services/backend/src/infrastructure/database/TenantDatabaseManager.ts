@@ -1880,6 +1880,7 @@ export class TenantDatabaseManager {
       '077_milk_tank_batch_inventory.sql',
       '078_ekomilk_machine_calibration_vault.sql',
       '079_rate_chart_ocr_jobs.sql',
+      '080_ekomilk_calibration_tickets_and_profiles.sql',
     ];
 
     const possibleDirs = [
