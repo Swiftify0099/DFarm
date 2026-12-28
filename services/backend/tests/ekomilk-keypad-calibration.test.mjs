@@ -775,5 +775,53 @@ describe('EKOMILK Machine Calibration Vault, Structured Errors & Device-Bound Ti
       .send({ slots: [{ slot: 1, value: '1234' }] });
     assert.equal(putRes.status, 503);
     assert.equal(putRes.body?.error?.code, CALIBRATION_ERROR_CODES.SCHEMA_NOT_READY);
+
+    const keypadRes = await api
+      .post(`/api/v1/devices/${deviceIdentifier}/calibration/keypad-audit`)
+      .set('Authorization', `Bearer ${ownerCToken}`)
+      .send({ commandId: 1, keyName: 'MODE', outcome: 'TIMEOUT', firmwareVersion: 123 });
+    assert.equal(keypadRes.status, 503);
+    assert.equal(keypadRes.body?.error?.code, CALIBRATION_ERROR_CODES.SCHEMA_NOT_READY);
+  });
+
+  it('records keypad audit cleanly including non-string firmwareVersion and exact UUID precedence', async () => {
+    const dairyD = await seedIsolatedDairyTenant({ dairyName: 'Calib Keypad Audit Dairy', adminRole: 'DAIRY_OWNER' });
+    const ownerDToken = issueUserToken({
+      userId: dairyD.adminId,
+      orgId: dairyD.orgId,
+      role: 'DAIRY_OWNER',
+    });
+    const regRes = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerDToken}`)
+      .send({
+        centerId: dairyD.centerAId,
+        deviceIdentifier: `DFARM-ESP32-${crypto.randomBytes(6).toString('hex').toUpperCase()}`,
+        deviceType: 'COUNTER_TERMINAL',
+        appVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+      });
+    assert.equal(regRes.status, 200);
+    const deviceId = regRes.body.data.deviceId;
+
+    const keypadRes = await api
+      .post(`/api/v1/devices/${deviceId}/calibration/keypad-audit`)
+      .set('Authorization', `Bearer ${ownerDToken}`)
+      .send({ commandId: 42, keyName: 'OK', outcome: 'ACK_SUCCESS', firmwareVersion: 12345, note: 'Test pulse' });
+    assert.equal(keypadRes.status, 201);
+    assert.equal(keypadRes.body?.data?.keypadKey, 'OK');
+    assert.equal(keypadRes.body?.data?.verificationStatus, 'ACK_SUCCESS');
+    assert.equal(keypadRes.body?.data?.deviceId, deviceId);
+
+    const keypadWithFw = await api
+      .post(`/api/v1/devices/${deviceId}/calibration/keypad-audit`)
+      .set('Authorization', `Bearer ${ownerDToken}`)
+      .send({
+        commandId: 43,
+        keyName: 'MODE',
+        outcome: 'TIMEOUT',
+        firmwareVersion: EKOMILK_CALIBRATION_TICKET_FIRMWARE_VERSION,
+      });
+    assert.equal(keypadWithFw.status, 201);
+    assert.equal(keypadWithFw.body?.data?.keypadKey, 'MODE');
   });
 });

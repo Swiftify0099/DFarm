@@ -353,6 +353,7 @@ export class DeviceCalibrationService {
        FROM devices
        WHERE (id::text = $1 OR device_identifier = $1)
          AND organization_id = $2
+       ORDER BY CASE WHEN id::text = $1 THEN 0 ELSE 1 END
        LIMIT 1;`,
       [cleanId, organizationId]
     );
@@ -719,63 +720,71 @@ export class DeviceCalibrationService {
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
 
-    return tenantDb.withTransaction(async (tx) => {
-      const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
-      const cleanNote = params.note ? String(params.note).trim().slice(0, 400) : null;
-      const confirmedAt = params.action === 'CLEAR_CONFIRMATION' ? null : new Date().toISOString();
+    try {
+      return await tenantDb.withTransaction(async (tx) => {
+        const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+        const cleanNote = params.note ? String(params.note).trim().slice(0, 400) : null;
+        const confirmedAt = params.action === 'CLEAR_CONFIRMATION' ? null : new Date().toISOString();
 
-      const existingRes = await tx.query(
-        `SELECT id FROM device_calibration_configs WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
-        [organizationId, dev.id]
-      );
-      let savedRow: any;
-      if (existingRes.rows.length > 0) {
-        const uRes = await tx.query(
-          `UPDATE device_calibration_configs
-           SET developer_mode_state = $1,
-               developer_mode_confirmed_at = $2,
-               developer_mode_confirmed_by = $3,
-               developer_mode_confirmation_note = $4,
-               updated_by = $3,
-               updated_at = NOW()
-           WHERE organization_id = $5 AND device_id = $6
-           RETURNING *;`,
-          [nextState, confirmedAt, safeActorId, cleanNote, organizationId, dev.id]
+        const existingRes = await tx.query(
+          `SELECT id FROM device_calibration_configs WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
+          [organizationId, dev.id]
         );
-        savedRow = uRes.rows[0];
-      } else {
-        const iRes = await tx.query(
-          `INSERT INTO device_calibration_configs (
-             organization_id, center_id, device_id,
-             developer_mode_state, developer_mode_confirmed_at, developer_mode_confirmed_by,
-             developer_mode_confirmation_note, automation_status, updated_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'HARDWARE_SEQUENCE_NOT_VERIFIED', $6)
-           RETURNING *;`,
-          [organizationId, dev.center_id, dev.id, nextState, confirmedAt, safeActorId, cleanNote]
-        );
-        savedRow = iRes.rows[0];
-      }
+        let savedRow: any;
+        if (existingRes.rows.length > 0) {
+          const uRes = await tx.query(
+            `UPDATE device_calibration_configs
+             SET developer_mode_state = $1,
+                 developer_mode_confirmed_at = $2,
+                 developer_mode_confirmed_by = $3,
+                 developer_mode_confirmation_note = $4,
+                 updated_by = $3,
+                 updated_at = NOW()
+             WHERE organization_id = $5 AND device_id = $6
+             RETURNING *;`,
+            [nextState, confirmedAt, safeActorId, cleanNote, organizationId, dev.id]
+          );
+          savedRow = uRes.rows[0];
+        } else {
+          const iRes = await tx.query(
+            `INSERT INTO device_calibration_configs (
+               organization_id, center_id, device_id,
+               developer_mode_state, developer_mode_confirmed_at, developer_mode_confirmed_by,
+               developer_mode_confirmation_note, automation_status, updated_by
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'HARDWARE_SEQUENCE_NOT_VERIFIED', $6)
+             RETURNING *;`,
+            [organizationId, dev.center_id, dev.id, nextState, confirmedAt, safeActorId, cleanNote]
+          );
+          savedRow = iRes.rows[0];
+        }
 
-      await this.appendAudit(tx, {
+        await this.appendAudit(tx, {
+          organizationId,
+          centerId: dev.center_id,
+          deviceId: dev.id,
+          actor: params.actor,
+          eventType:
+            params.action === 'CLEAR_CONFIRMATION' ? 'DEVELOPER_MODE_CLEARED' : 'DEVELOPER_MODE_CONFIRMED',
+          verificationStatus: 'OPERATOR_CONFIRMED',
+          developerModeState: nextState,
+          notes:
+            cleanNote ||
+            (nextState === 'OPERATOR_CONFIRMED_ON'
+              ? 'Operator attested Developer Mode ON via analyzer display.'
+              : nextState === 'OFF'
+                ? 'Operator attested Developer Mode OFF via analyzer display.'
+                : 'Developer Mode confirmation cleared.'),
+        });
+
+        return mapConfigSummary(dev, savedRow, organizationId);
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'updateDeveloperModeState', {
         organizationId,
         centerId: dev.center_id,
         deviceId: dev.id,
-        actor: params.actor,
-        eventType:
-          params.action === 'CLEAR_CONFIRMATION' ? 'DEVELOPER_MODE_CLEARED' : 'DEVELOPER_MODE_CONFIRMED',
-        verificationStatus: 'OPERATOR_CONFIRMED',
-        developerModeState: nextState,
-        notes:
-          cleanNote ||
-          (nextState === 'OPERATOR_CONFIRMED_ON'
-            ? 'Operator attested Developer Mode ON via analyzer display.'
-            : nextState === 'OFF'
-              ? 'Operator attested Developer Mode OFF via analyzer display.'
-              : 'Developer Mode confirmation cleared.'),
       });
-
-      return mapConfigSummary(dev, savedRow, organizationId);
-    });
+    }
   }
 
   public async requestCalibrationAdjustment(params: {
@@ -819,66 +828,74 @@ export class DeviceCalibrationService {
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
 
-    return tenantDb.withTransaction(async (tx) => {
-      const cfgRes = await tx.query(
-        `SELECT developer_mode_state FROM device_calibration_configs
-         WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
-        [organizationId, dev.id]
-      );
-      const devModeState = (cfgRes.rows[0]?.developer_mode_state || 'UNCONFIRMED') as EkomilkDeveloperModeState;
+    try {
+      return await tenantDb.withTransaction(async (tx) => {
+        const cfgRes = await tx.query(
+          `SELECT developer_mode_state FROM device_calibration_configs
+           WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
+          [organizationId, dev.id]
+        );
+        const devModeState = (cfgRes.rows[0]?.developer_mode_state || 'UNCONFIRMED') as EkomilkDeveloperModeState;
 
-      // Never save adjustment as applied until machine-side verification is recorded!
-      const auditRow = await this.appendAudit(tx, {
+        // Never save adjustment as applied until machine-side verification is recorded!
+        const auditRow = await this.appendAudit(tx, {
+          organizationId,
+          centerId: dev.center_id,
+          deviceId: dev.id,
+          actor: params.actor,
+          eventType: 'CALIBRATION_ADJUSTMENT_REQUESTED',
+          channel: safeChannel,
+          deltaHundredths,
+          beforeHundredths,
+          targetHundredths,
+          afterHundredths: null,
+          verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+          developerModeState: devModeState,
+          notes:
+            params.notes?.trim() ||
+            `Manual adjustment ${formatHundredths(deltaHundredths, { signed: true })} requested; automatic OEM sequence gated (${HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}).`,
+        });
+
+        const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+        const existing = await tx.query(
+          `SELECT id FROM device_calibration_configs WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
+          [organizationId, dev.id]
+        );
+        if (existing.rows.length > 0) {
+          await tx.query(
+            `UPDATE device_calibration_configs
+             SET last_adjustment_channel = $1,
+                 last_adjustment_hundredths = $2,
+                 last_adjustment_status = $3,
+                 updated_by = $4,
+                 updated_at = NOW()
+             WHERE organization_id = $5 AND device_id = $6;`,
+            [safeChannel, deltaHundredths, 'PENDING_HARDWARE_VERIFICATION', safeActorId, organizationId, dev.id]
+          );
+        } else {
+          await tx.query(
+            `INSERT INTO device_calibration_configs (
+               organization_id, center_id, device_id,
+               last_adjustment_channel, last_adjustment_hundredths, last_adjustment_status,
+               developer_mode_state, automation_status, updated_by
+             ) VALUES ($1, $2, $3, $4, $5, 'PENDING_HARDWARE_VERIFICATION', 'UNCONFIRMED', 'HARDWARE_SEQUENCE_NOT_VERIFIED', $6);`,
+            [organizationId, dev.center_id, dev.id, safeChannel, deltaHundredths, safeActorId]
+          );
+        }
+
+        return {
+          auditEntry: mapAuditRow(auditRow, dev.device_identifier),
+          status: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+          savedAsApplied: false,
+        };
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'requestCalibrationAdjustment', {
         organizationId,
         centerId: dev.center_id,
         deviceId: dev.id,
-        actor: params.actor,
-        eventType: 'CALIBRATION_ADJUSTMENT_REQUESTED',
-        channel: safeChannel,
-        deltaHundredths,
-        beforeHundredths,
-        targetHundredths,
-        afterHundredths: null,
-        verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-        developerModeState: devModeState,
-        notes:
-          params.notes?.trim() ||
-          `Manual adjustment ${formatHundredths(deltaHundredths, { signed: true })} requested; automatic OEM sequence gated (${HARDWARE_SEQUENCE_NOT_VERIFIED_CODE}).`,
       });
-
-      const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
-      const existing = await tx.query(
-        `SELECT id FROM device_calibration_configs WHERE organization_id = $1 AND device_id = $2 LIMIT 1;`,
-        [organizationId, dev.id]
-      );
-      if (existing.rows.length > 0) {
-        await tx.query(
-          `UPDATE device_calibration_configs
-           SET last_adjustment_channel = $1,
-               last_adjustment_hundredths = $2,
-               last_adjustment_status = $3,
-               updated_by = $4,
-               updated_at = NOW()
-           WHERE organization_id = $5 AND device_id = $6;`,
-          [safeChannel, deltaHundredths, 'PENDING_HARDWARE_VERIFICATION', safeActorId, organizationId, dev.id]
-        );
-      } else {
-        await tx.query(
-          `INSERT INTO device_calibration_configs (
-             organization_id, center_id, device_id,
-             last_adjustment_channel, last_adjustment_hundredths, last_adjustment_status,
-             developer_mode_state, automation_status, updated_by
-           ) VALUES ($1, $2, $3, $4, $5, 'PENDING_HARDWARE_VERIFICATION', 'UNCONFIRMED', 'HARDWARE_SEQUENCE_NOT_VERIFIED', $6);`,
-          [organizationId, dev.center_id, dev.id, safeChannel, deltaHundredths, safeActorId]
-        );
-      }
-
-      return {
-        auditEntry: mapAuditRow(auditRow, dev.device_identifier),
-        status: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-        savedAsApplied: false,
-      };
-    });
+    }
   }
 
   public async confirmCalibrationAdjustment(params: {
@@ -903,47 +920,55 @@ export class DeviceCalibrationService {
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
 
-    return tenantDb.withTransaction(async (tx) => {
-      const origRes = await tx.query(
-        `SELECT * FROM device_calibration_audit_logs
-         WHERE id = $1 AND organization_id = $2 AND device_id = $3
-           AND event_type = 'CALIBRATION_ADJUSTMENT_REQUESTED'
-         LIMIT 1;`,
-        [params.auditId, organizationId, dev.id]
-      );
-      if (origRes.rows.length === 0) {
-        throw new NotFoundError('Pending calibration adjustment audit record not found for this device.');
-      }
-      const orig = origRes.rows[0];
-      const auditRow = await this.appendAudit(tx, {
+    try {
+      return await tenantDb.withTransaction(async (tx) => {
+        const origRes = await tx.query(
+          `SELECT * FROM device_calibration_audit_logs
+           WHERE id = $1 AND organization_id = $2 AND device_id = $3
+             AND event_type = 'CALIBRATION_ADJUSTMENT_REQUESTED'
+           LIMIT 1;`,
+          [params.auditId, organizationId, dev.id]
+        );
+        if (origRes.rows.length === 0) {
+          throw new NotFoundError('Pending calibration adjustment audit record not found for this device.');
+        }
+        const orig = origRes.rows[0];
+        const auditRow = await this.appendAudit(tx, {
+          organizationId,
+          centerId: dev.center_id,
+          deviceId: dev.id,
+          actor: params.actor,
+          eventType: 'CALIBRATION_ADJUSTMENT_VERIFIED',
+          channel: orig.channel,
+          deltaHundredths: orig.delta_hundredths !== null ? Number(orig.delta_hundredths) : null,
+          beforeHundredths: orig.before_hundredths !== null ? Number(orig.before_hundredths) : null,
+          targetHundredths: orig.target_hundredths !== null ? Number(orig.target_hundredths) : null,
+          afterHundredths: params.afterHundredths as number,
+          verificationStatus: 'OPERATOR_CONFIRMED',
+          developerModeState: orig.developer_mode_state,
+          notes: params.notes?.trim() || 'Operator confirmed resulting analyzer display value.',
+          metadata: { requestAuditId: params.auditId },
+        });
+
+        const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+        await tx.query(
+          `UPDATE device_calibration_configs
+           SET last_adjustment_status = 'OPERATOR_CONFIRMED',
+               updated_by = $1,
+               updated_at = NOW()
+           WHERE organization_id = $2 AND device_id = $3;`,
+          [safeActorId, organizationId, dev.id]
+        );
+
+        return mapAuditRow(auditRow, dev.device_identifier);
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'confirmCalibrationAdjustment', {
         organizationId,
         centerId: dev.center_id,
         deviceId: dev.id,
-        actor: params.actor,
-        eventType: 'CALIBRATION_ADJUSTMENT_VERIFIED',
-        channel: orig.channel,
-        deltaHundredths: orig.delta_hundredths !== null ? Number(orig.delta_hundredths) : null,
-        beforeHundredths: orig.before_hundredths !== null ? Number(orig.before_hundredths) : null,
-        targetHundredths: orig.target_hundredths !== null ? Number(orig.target_hundredths) : null,
-        afterHundredths: params.afterHundredths as number,
-        verificationStatus: 'OPERATOR_CONFIRMED',
-        developerModeState: orig.developer_mode_state,
-        notes: params.notes?.trim() || 'Operator confirmed resulting analyzer display value.',
-        metadata: { requestAuditId: params.auditId },
       });
-
-      const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
-      await tx.query(
-        `UPDATE device_calibration_configs
-         SET last_adjustment_status = 'OPERATOR_CONFIRMED',
-             updated_by = $1,
-             updated_at = NOW()
-         WHERE organization_id = $2 AND device_id = $3;`,
-        [safeActorId, organizationId, dev.id]
-      );
-
-      return mapAuditRow(auditRow, dev.device_identifier);
-    });
+    }
   }
 
   public async rejectAutoSequence(params: {
@@ -956,15 +981,23 @@ export class DeviceCalibrationService {
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
 
-    await this.appendAudit(tenantDb, {
-      organizationId,
-      centerId: dev.center_id,
-      deviceId: dev.id,
-      actor: params.actor,
-      eventType: 'AUTO_SEQUENCE_BLOCKED',
-      verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
-      notes: 'Automatic passcode / Developer Mode BLE sequence rejected because OEM key sequence is not physically verified.',
-    });
+    try {
+      await this.appendAudit(tenantDb, {
+        organizationId,
+        centerId: dev.center_id,
+        deviceId: dev.id,
+        actor: params.actor,
+        eventType: 'AUTO_SEQUENCE_BLOCKED',
+        verificationStatus: HARDWARE_SEQUENCE_NOT_VERIFIED_CODE,
+        notes: 'Automatic passcode / Developer Mode BLE sequence rejected because OEM key sequence is not physically verified.',
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'rejectAutoSequence', {
+        organizationId,
+        centerId: dev.center_id,
+        deviceId: dev.id,
+      });
+    }
 
     throw new AppError(
       'Automatic passcode and Developer Mode sequence execution is disabled until the OEM analyzer key sequence is physically verified.',
@@ -989,49 +1022,64 @@ export class DeviceCalibrationService {
     if (!isValidKeypadKey(params.keyName)) {
       throw new ValidationError('keyName must be one of MODE, UP, DOWN, OK.');
     }
+    const cleanKeyName = params.keyName;
     const allowedOutcomes = new Set(['PENDING', 'ACK_SUCCESS', 'TIMEOUT', 'DISCONNECTED', 'BUSY', 'REJECTED', 'ERROR']);
     const cleanOutcome = String(params.outcome || '').toUpperCase();
     if (!allowedOutcomes.has(cleanOutcome)) {
       throw new ValidationError('Invalid keypad command outcome.');
     }
     const cmdId =
-      typeof params.commandId === 'number' && Number.isInteger(params.commandId) && params.commandId >= 0
+      typeof params.commandId === 'number' && Number.isSafeInteger(params.commandId) && params.commandId >= 0
         ? params.commandId
+        : null;
+    const cleanFirmwareVersion =
+      typeof params.firmwareVersion === 'string' && params.firmwareVersion.trim()
+        ? params.firmwareVersion.trim().slice(0, 64)
         : null;
 
     const tenantDb = await tenantDbManager.getStrictTenantDb(organizationId);
     const dev = await this.resolveDevice(tenantDb, params.deviceId, organizationId);
 
-    const auditRow = await this.appendAudit(tenantDb, {
-      organizationId,
-      centerId: dev.center_id,
-      deviceId: dev.id,
-      actor: params.actor,
-      eventType: 'KEYPAD_COMMAND_ATTEMPT',
-      keypadCommandId: cmdId,
-      keypadKey: params.keyName,
-      verificationStatus: cleanOutcome,
-      notes: params.note ? String(params.note).slice(0, 300) : null,
-      metadata: {
-        firmwareVersion: params.firmwareVersion ? String(params.firmwareVersion).slice(0, 64) : null,
-      },
-    });
+    try {
+      return await tenantDb.withTransaction(async (tx) => {
+        const auditRow = await this.appendAudit(tx, {
+          organizationId,
+          centerId: dev.center_id,
+          deviceId: dev.id,
+          actor: params.actor,
+          eventType: 'KEYPAD_COMMAND_ATTEMPT',
+          keypadCommandId: cmdId,
+          keypadKey: cleanKeyName,
+          verificationStatus: cleanOutcome,
+          notes: params.note ? String(params.note).slice(0, 300) : null,
+          metadata: {
+            firmwareVersion: cleanFirmwareVersion,
+          },
+        });
 
-    if (params.firmwareVersion && params.firmwareVersion.trim()) {
-      const safeActorId = await this.resolveAuditUserId(tenantDb, params.actor.userId);
-      await tenantDb.query(
-        `INSERT INTO device_calibration_configs (
-           organization_id, center_id, device_id, firmware_version, updated_by
-         ) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (organization_id, device_id) DO UPDATE SET
-           firmware_version = EXCLUDED.firmware_version,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = NOW();`,
-        [organizationId, dev.center_id, dev.id, params.firmwareVersion.trim().slice(0, 64), safeActorId]
-      );
+        if (cleanFirmwareVersion) {
+          const safeActorId = await this.resolveAuditUserId(tx, params.actor.userId);
+          await tx.query(
+            `INSERT INTO device_calibration_configs (
+               organization_id, center_id, device_id, firmware_version, updated_by
+             ) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (organization_id, device_id) DO UPDATE SET
+               firmware_version = EXCLUDED.firmware_version,
+               updated_by = EXCLUDED.updated_by,
+               updated_at = NOW();`,
+            [organizationId, dev.center_id, dev.id, cleanFirmwareVersion, safeActorId]
+          );
+        }
+
+        return mapAuditRow(auditRow, dev.device_identifier);
+      });
+    } catch (err) {
+      mapCalibrationFailure(err, 'recordKeypadAudit', {
+        organizationId,
+        centerId: dev.center_id,
+        deviceId: dev.id,
+      });
     }
-
-    return mapAuditRow(auditRow, dev.device_identifier);
   }
 
   public async listAuditHistory(params: {
