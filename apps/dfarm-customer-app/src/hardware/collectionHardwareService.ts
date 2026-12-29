@@ -89,6 +89,7 @@ export interface CollectionHardwareSnapshot {
   esp32: Esp32BridgeDiagnosticsSnapshot;
   keypad: EkomilkKeypadStateSnapshot;
   activeBleDeviceName: string | null;
+  canReconnectBle: boolean;
   discoveredBridges: Esp32BleDiscoveredDevice[];
   isScanningBle: boolean;
   isConnectingBle: boolean;
@@ -138,6 +139,11 @@ export class ExpoHardwareSessionOrchestrator {
   private activeOrganizationId: string | null = null;
   private activeCenterId: string | null = null;
   private activeBleDeviceName: string | null = null;
+  private lastBleDeviceTarget: { deviceId: string; deviceName: string | null } | null = null;
+  private manualBleDisconnect = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoReconnectAttemptCount = 0;
+  private readonly maxAutoReconnectAttempts = 3;
   private discoveredBridges: Esp32BleDiscoveredDevice[] = [];
   private isScanningBle = false;
   private isConnectingBle = false;
@@ -225,11 +231,34 @@ export class ExpoHardwareSessionOrchestrator {
     this.activeOrganizationId = params.organizationId;
     this.activeCenterId = params.centerId;
 
+    const prevTrustStatus = this.esp32Bridge.getDiagnostics().trustStatus;
     this.esp32Bridge.updateTrustContext({
       activeOrganizationId: params.organizationId,
       activeCenterId: params.centerId,
       ...(params.registeredBridges ? { registeredDevices: params.registeredBridges } : {}),
     });
+    const nextTrustStatus = this.esp32Bridge.getDiagnostics().trustStatus;
+
+    if (prevTrustStatus !== nextTrustStatus) {
+      if (nextTrustStatus === 'VERIFIED_REGISTERED') {
+        // Clear stale unregistered preview without promoting it to a trusted reading.
+        this.latestDiagnosticPreview = null;
+        this.bleError = null;
+      } else if (
+        nextTrustStatus === 'REVOKED_DEVICE' ||
+        nextTrustStatus === 'UNREGISTERED_DEVICE' ||
+        nextTrustStatus === 'ORGANIZATION_MISMATCH' ||
+        nextTrustStatus === 'CENTER_MISMATCH'
+      ) {
+        this.latestAnalyzerFrame = null;
+        this.latestDiagnosticPreview = null;
+        this.kam98Decoder.reset();
+        this.keypadTracker.cancelPending(
+          'REJECTED',
+          this.esp32Bridge.getDiagnostics().lastErrorDetail ?? 'Bridge trust state changed.'
+        );
+      }
+    }
 
     if (scopeChanged) {
       this.clearAttemptReadings();
@@ -238,11 +267,57 @@ export class ExpoHardwareSessionOrchestrator {
     }
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleBoundedReconnect(): void {
+    if (
+      this.manualBleDisconnect ||
+      !this.lastBleDeviceTarget ||
+      this.autoReconnectAttemptCount >= this.maxAutoReconnectAttempts
+    ) {
+      return;
+    }
+    const snap = this.esp32Bridge.getDiagnostics();
+    if (snap.connectionState === 'REVOKED' || snap.trustStatus === 'REVOKED_DEVICE') {
+      return;
+    }
+    this.clearReconnectTimer();
+    this.autoReconnectAttemptCount += 1;
+    const delayMs = snap.nextReconnectDelayMs ?? 1000 * Math.pow(2, this.autoReconnectAttemptCount - 1);
+    const target = this.lastBleDeviceTarget;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.manualBleDisconnect || this.isConnectingBle) return;
+      const cur = this.esp32Bridge.getDiagnostics();
+      if (cur.connectionState === 'CONNECTED' || cur.connectionState === 'REVOKED') return;
+      void this.connectEkomilkBridge(target.deviceId, target.deviceName, {
+        isAutoReconnect: true,
+      }).catch(() => {
+        if (this.autoReconnectAttemptCount < this.maxAutoReconnectAttempts) {
+          this.scheduleBoundedReconnect();
+        }
+      });
+    }, Math.max(250, Math.min(30000, delayMs)));
+  }
+
   public async scanForEkomilkBridges(timeoutMs = 6000): Promise<Esp32BleDiscoveredDevice[]> {
     this.isScanningBle = true;
     this.bleError = null;
     this.emitChange();
     try {
+      if (typeof this.nativeTransport.requestBlePermissions === 'function') {
+        const perm = await this.nativeTransport.requestBlePermissions();
+        if (!perm.granted) {
+          throw new Error(
+            perm.error || 'PERMISSION_DENIED: Bluetooth scan permission is required.'
+          );
+        }
+      }
       const found = await this.esp32Bridge.scanForBridges(timeoutMs);
       this.discoveredBridges = found;
       return found;
@@ -255,7 +330,20 @@ export class ExpoHardwareSessionOrchestrator {
     }
   }
 
-  public async connectEkomilkBridge(deviceId: string, deviceName?: string | null): Promise<void> {
+  public async connectEkomilkBridge(
+    deviceId: string,
+    deviceName?: string | null,
+    options?: { isAutoReconnect?: boolean }
+  ): Promise<void> {
+    if (this.isConnectingBle) {
+      throw new Error('BLE_CONNECT_IN_PROGRESS: A Bluetooth connection attempt is already active.');
+    }
+    this.clearReconnectTimer();
+    this.manualBleDisconnect = false;
+    if (!options?.isAutoReconnect) {
+      this.autoReconnectAttemptCount = 0;
+    }
+    this.lastBleDeviceTarget = { deviceId, deviceName: deviceName ?? deviceId };
     this.isConnectingBle = true;
     this.bleError = null;
     this.activeBleDeviceName = deviceName ?? deviceId;
@@ -266,15 +354,29 @@ export class ExpoHardwareSessionOrchestrator {
     this.emitChange();
 
     try {
+      if (typeof this.nativeTransport.requestBlePermissions === 'function') {
+        const perm = await this.nativeTransport.requestBlePermissions();
+        if (!perm.granted) {
+          throw new Error(
+            perm.error || 'PERMISSION_DENIED: Bluetooth connect permission is required.'
+          );
+        }
+      }
       await this.esp32Bridge.connectToBridge(
         deviceId,
         (verified) => this.handleVerifiedBridgeEnvelope(verified),
         (rejected) => this.handleRejectedBridgeEnvelope(rejected),
         (reason) => {
           this.keypadTracker.cancelPending('DISCONNECTED', reason);
+          this.kam98Decoder.reset();
+          this.latestAnalyzerFrame = null;
+          this.latestDiagnosticPreview = null;
+          this.bleError = reason;
           this.emitChange();
+          this.scheduleBoundedReconnect();
         }
       );
+      this.autoReconnectAttemptCount = 0;
       this.bleError = null;
     } catch (err: any) {
       this.keypadTracker.cancelPending('DISCONNECTED', err?.message || 'BLE connection failed.');
@@ -286,7 +388,20 @@ export class ExpoHardwareSessionOrchestrator {
     }
   }
 
+  public async reconnectEkomilkBridge(): Promise<void> {
+    if (!this.lastBleDeviceTarget) {
+      throw new Error('NO_PREVIOUS_BLE_DEVICE: Scan and select an ESP32 bridge first.');
+    }
+    await this.connectEkomilkBridge(
+      this.lastBleDeviceTarget.deviceId,
+      this.lastBleDeviceTarget.deviceName
+    );
+  }
+
   public async disconnectEkomilkBridge(): Promise<void> {
+    this.manualBleDisconnect = true;
+    this.clearReconnectTimer();
+    this.autoReconnectAttemptCount = 0;
     this.keypadTracker.cancelPending('DISCONNECTED', 'BLE bridge disconnected.');
     try {
       await this.esp32Bridge.disconnect();
@@ -305,7 +420,6 @@ export class ExpoHardwareSessionOrchestrator {
     options?: { timeoutMs?: number; nowMs?: number }
   ): Promise<EkomilkKeypadCommandResult> {
     const snap = this.esp32Bridge.getDiagnostics();
-    const isConnected = snap.connectionState === 'CONNECTED' && Boolean(snap.bridgeDeviceId);
     if (snap.connectionState === 'REVOKED' || snap.trustStatus === 'REVOKED_DEVICE') {
       return {
         ok: false,
@@ -316,7 +430,8 @@ export class ExpoHardwareSessionOrchestrator {
         error: 'Bridge device is revoked; keypad control blocked.',
       };
     }
-    const targetDeviceId = snap.bridgeDeviceId ?? '';
+    const targetDeviceId = snap.bridgeDeviceId ?? this.lastBleDeviceTarget?.deviceId ?? '';
+    const isConnected = snap.connectionState === 'CONNECTED' && Boolean(targetDeviceId);
     return this.keypadTracker.execute({
       key,
       isConnected,
@@ -327,6 +442,7 @@ export class ExpoHardwareSessionOrchestrator {
   }
 
   public handleAppBackground(): void {
+    this.clearReconnectTimer();
     this.keypadTracker.cancelPending(
       'DISCONNECTED',
       'Pending keypad command cleared because app moved to background.'
@@ -620,6 +736,7 @@ export class ExpoHardwareSessionOrchestrator {
       esp32: this.esp32Bridge.getDiagnostics(),
       keypad: this.keypadTracker.getState(),
       activeBleDeviceName: this.activeBleDeviceName,
+      canReconnectBle: Boolean(this.lastBleDeviceTarget),
       discoveredBridges: [...this.discoveredBridges],
       isScanningBle: this.isScanningBle,
       isConnectingBle: this.isConnectingBle,

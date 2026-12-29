@@ -15,6 +15,7 @@ import android.bluetooth.BluetoothSocket
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -58,11 +59,18 @@ class DfarmHardwareTransportModule(
   private val pendingWrites = ArrayDeque<PendingGattWrite>()
   private var writeInFlight = false
   private var activeWritePromise: Promise? = null
+  private var activeConnectPromise: Promise? = null
+  private var connectTimeoutRunnable: Runnable? = null
   private var activeGatt: BluetoothGatt? = null
   private var activeTxChar: BluetoothGattCharacteristic? = null
+  private var activeTxCharUuid: UUID? = null
   private var activeRxChar: BluetoothGattCharacteristic? = null
   private var isGattConnected = false
+  private var areNotificationsSubscribed = false
   private var activeScanCallback: ScanCallback? = null
+  private var activeScanPromise: Promise? = null
+  private var scanTimeoutRunnable: Runnable? = null
+  private val foundScanDevices = linkedMapOf<String, WritableMap>()
   private var activePrinterSocket: BluetoothSocket? = null
   private var activeBleAddress: String? = null
   private var isScanning = false
@@ -71,6 +79,7 @@ class DfarmHardwareTransportModule(
     const val NAME = "DfarmHardwareTransport"
     private const val ACTION_USB_PERMISSION = "com.dfarm.customer.USB_PERMISSION"
     private const val MAX_KEYPAD_CMD_BYTES = 32
+    private const val GATT_CONNECT_TIMEOUT_MS = 15000L
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     private val NUS_SERVICE_UUID: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
@@ -95,12 +104,17 @@ class DfarmHardwareTransportModule(
     return ContextCompat.checkSelfPermission(reactCtx, permission) == PackageManager.PERMISSION_GRANTED
   }
 
+  private fun hasLocationPermission(): Boolean {
+    return hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+      (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+        hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION))
+  }
+
   private fun hasBleScanPermission(): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       hasPermission(Manifest.permission.BLUETOOTH_SCAN)
     } else {
-      hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
-        hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+      hasLocationPermission()
     }
   }
 
@@ -133,9 +147,11 @@ class DfarmHardwareTransportModule(
         putBoolean("bluetoothEnabled", btEnabled)
         putBoolean("hasBleScanPermission", hasBleScanPermission())
         putBoolean("hasBleConnectPermission", hasBleConnectPermission())
+        putBoolean("hasLocationPermission", hasLocationPermission())
         putBoolean("verifiedOnPhysicalHardware", false)
         putString("activeBleAddress", activeBleAddress)
-        putBoolean("bleRxWriteAvailable", isGattConnected && activeRxChar != null)
+        putBoolean("bleNotificationsSubscribed", isGattConnected && areNotificationsSubscribed)
+        putBoolean("bleRxWriteAvailable", isGattConnected && areNotificationsSubscribed && activeRxChar != null)
       }
       promise.resolve(map)
     } catch (e: Exception) {
@@ -186,6 +202,72 @@ class DfarmHardwareTransportModule(
     }
   }
 
+  private fun cancelConnectTimeout() {
+    connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    connectTimeoutRunnable = null
+  }
+
+  private fun settleConnectPromiseSuccess(address: String, rxAvailable: Boolean) {
+    val promise = activeConnectPromise ?: return
+    activeConnectPromise = null
+    cancelConnectTimeout()
+    val res = Arguments.createMap().apply {
+      putBoolean("connected", true)
+      putString("address", address)
+      putBoolean("notificationsSubscribed", true)
+      putBoolean("rxCharacteristicAvailable", rxAvailable)
+    }
+    try {
+      promise.resolve(res)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun settleConnectPromiseError(code: String, message: String) {
+    val promise = activeConnectPromise ?: return
+    activeConnectPromise = null
+    cancelConnectTimeout()
+    try {
+      promise.reject(code, message)
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun recordScanResult(result: ScanResult) {
+    val dev = result.device ?: return
+    val addr = dev.address ?: return
+    val serviceUuids = Arguments.createArray()
+    result.scanRecord?.serviceUuids?.forEach { parcelUuid ->
+      serviceUuids.pushString(parcelUuid.uuid.toString().lowercase())
+    }
+    val advertisedName = result.scanRecord?.deviceName
+    val deviceName = if (hasBleConnectPermission()) {
+      try {
+        dev.name
+      } catch (_: SecurityException) {
+        null
+      }
+    } else {
+      null
+    }
+    synchronized(foundScanDevices) {
+      val prevName = foundScanDevices[addr]?.getString("name")
+      val resolvedName = when {
+        !deviceName.isNullOrBlank() -> deviceName
+        !advertisedName.isNullOrBlank() -> advertisedName
+        !prevName.isNullOrBlank() -> prevName
+        else -> "Unnamed BLE"
+      }
+      val entry = Arguments.createMap().apply {
+        putString("address", addr)
+        putString("name", resolvedName)
+        putInt("rssi", result.rssi)
+        putArray("serviceUuids", serviceUuids)
+      }
+      foundScanDevices[addr] = entry
+    }
+  }
+
   @SuppressLint("MissingPermission")
   @ReactMethod
   fun scanBleGattDevices(timeoutMs: Int, promise: Promise) {
@@ -204,71 +286,94 @@ class DfarmHardwareTransportModule(
       return
     }
 
-    stopBleScanInternal()
-    val found = linkedMapOf<String, WritableMap>()
+    stopBleScanInternal(rejectCode = "BLE_SCAN_CANCELLED", rejectMessage = "Previous BLE scan replaced by a new scan.")
+    synchronized(foundScanDevices) {
+      foundScanDevices.clear()
+    }
     val boundedTimeout = timeoutMs.coerceIn(1000, 15000).toLong()
 
-    val callback = object : ScanCallback() {
+    lateinit var callback: ScanCallback
+    callback = object : ScanCallback() {
       override fun onScanResult(callbackType: Int, result: ScanResult) {
-        val dev = result.device ?: return
-        val addr = dev.address ?: return
-        val serviceUuids = Arguments.createArray()
-        result.scanRecord?.serviceUuids?.forEach { parcelUuid ->
-          serviceUuids.pushString(parcelUuid.uuid.toString().lowercase())
-        }
-        val resolvedName = if (hasBleConnectPermission()) {
-          dev.name ?: result.scanRecord?.deviceName ?: "Unnamed BLE"
-        } else {
-          result.scanRecord?.deviceName ?: "Unnamed BLE"
-        }
-        val entry = Arguments.createMap().apply {
-          putString("address", addr)
-          putString("name", resolvedName)
-          putInt("rssi", result.rssi)
-          putArray("serviceUuids", serviceUuids)
-        }
-        found[addr] = entry
+        if (callback !== activeScanCallback) return
+        recordScanResult(result)
+      }
+
+      override fun onBatchScanResults(results: MutableList<ScanResult>) {
+        if (callback !== activeScanCallback) return
+        results.forEach { recordScanResult(it) }
       }
 
       override fun onScanFailed(errorCode: Int) {
-        stopBleScanInternal()
-        promise.reject("BLE_SCAN_FAILED", "Android BLE scan failed with errorCode=$errorCode")
+        if (callback !== activeScanCallback) return
+        stopBleScanInternal(
+          rejectCode = "BLE_SCAN_FAILED",
+          rejectMessage = "Android BLE scan failed with errorCode=$errorCode"
+        )
+      }
+    }
+
+    val timeoutRunnable = Runnable {
+      if (callback !== activeScanCallback || !isScanning) return@Runnable
+      val resultsSnapshot: List<WritableMap>
+      synchronized(foundScanDevices) {
+        resultsSnapshot = foundScanDevices.values.toList()
+        foundScanDevices.clear()
+      }
+      val resolvedPromise = activeScanPromise
+      activeScanPromise = null
+      stopBleScanInternal()
+      if (resolvedPromise != null) {
+        val arr = Arguments.createArray()
+        resultsSnapshot.forEach { arr.pushMap(it) }
+        try {
+          resolvedPromise.resolve(arr)
+        } catch (_: Exception) {
+        }
       }
     }
 
     try {
       activeScanCallback = callback
+      activeScanPromise = promise
+      scanTimeoutRunnable = timeoutRunnable
       isScanning = true
-      scanner.startScan(callback)
-      mainHandler.postDelayed({
-        if (isScanning) {
-          stopBleScanInternal()
-          val arr = Arguments.createArray()
-          found.values.forEach { arr.pushMap(it) }
-          promise.resolve(arr)
-        }
-      }, boundedTimeout)
+      val settings = ScanSettings.Builder()
+        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        .build()
+      scanner.startScan(null, settings, callback)
+      mainHandler.postDelayed(timeoutRunnable, boundedTimeout)
     } catch (e: SecurityException) {
-      stopBleScanInternal()
-      promise.reject("PERMISSION_DENIED", e.message ?: "BLE scan security exception", e)
+      stopBleScanInternal(rejectCode = "PERMISSION_DENIED", rejectMessage = e.message ?: "BLE scan security exception")
     } catch (e: Exception) {
-      stopBleScanInternal()
-      promise.reject("BLE_SCAN_ERROR", e.message ?: "BLE scan error", e)
+      stopBleScanInternal(rejectCode = "BLE_SCAN_ERROR", rejectMessage = e.message ?: "BLE scan error")
     }
   }
 
   @SuppressLint("MissingPermission")
-  private fun stopBleScanInternal() {
-    val cb = activeScanCallback ?: return
-    val adapter = getBluetoothAdapter()
-    try {
-      if (isScanning && hasBleScanPermission()) {
-        adapter?.bluetoothLeScanner?.stopScan(cb)
+  private fun stopBleScanInternal(rejectCode: String? = null, rejectMessage: String? = null) {
+    scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    scanTimeoutRunnable = null
+    val cb = activeScanCallback
+    val pendingPromise = activeScanPromise
+    activeScanCallback = null
+    activeScanPromise = null
+    val wasScanning = isScanning
+    isScanning = false
+    if (cb != null && wasScanning) {
+      val adapter = getBluetoothAdapter()
+      try {
+        if (hasBleScanPermission()) {
+          adapter?.bluetoothLeScanner?.stopScan(cb)
+        }
+      } catch (_: Exception) {
       }
-    } catch (_: Exception) {
-    } finally {
-      isScanning = false
-      activeScanCallback = null
+    }
+    if (pendingPromise != null && rejectCode != null) {
+      try {
+        pendingPromise.reject(rejectCode, rejectMessage ?: "BLE scan cancelled.")
+      } catch (_: Exception) {
+      }
     }
   }
 
@@ -321,71 +426,182 @@ class DfarmHardwareTransportModule(
       return
     }
 
-    disconnectBleInternal()
-    val serviceUuid = UUID.fromString(serviceUuidStr)
-    val txCharUuid = UUID.fromString(txCharUuidStr)
-    val rxCharUuid = if (!rxCharUuidStr.isNullOrBlank()) UUID.fromString(rxCharUuidStr.trim()) else null
-    var settled = false
+    val serviceUuid: UUID
+    val txCharUuid: UUID
+    val rxCharUuid: UUID?
+    try {
+      serviceUuid = UUID.fromString(serviceUuidStr.trim())
+      txCharUuid = UUID.fromString(txCharUuidStr.trim())
+      rxCharUuid = if (!rxCharUuidStr.isNullOrBlank()) UUID.fromString(rxCharUuidStr.trim()) else null
+    } catch (e: IllegalArgumentException) {
+      promise.reject("INVALID_GATT_UUID", "Invalid GATT service or characteristic UUID.", e)
+      return
+    }
+
+    // Stop any active LE scan before connecting GATT to avoid Android radio contention.
+    stopBleScanInternal(
+      rejectCode = "BLE_SCAN_CANCELLED",
+      rejectMessage = "BLE scan stopped to connect to $cleanAddress."
+    )
+    disconnectBleInternal(rejectPendingConnect = true, cancelReason = "Superseded by a new BLE connection request.")
+
+    activeTxCharUuid = txCharUuid
+    activeConnectPromise = promise
 
     val gattCallback = object : BluetoothGattCallback() {
       override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        if (gatt !== activeGatt) return
+
         if (status != BluetoothGatt.GATT_SUCCESS) {
-          disconnectBleInternal()
+          disconnectBleInternal(rejectPendingConnect = false)
           val evt = Arguments.createMap().apply {
             putString("state", "ERROR")
             putString("address", cleanAddress)
             putInt("status", status)
           }
           emitEvent("dfarmHardwareState", evt)
-          if (!settled) {
-            settled = true
-            promise.reject("BLE_CONNECT_FAILED", "GATT connection failed with status=$status")
-          }
+          settleConnectPromiseError("BLE_CONNECT_FAILED", "GATT connection failed with status=$status")
           return
         }
 
         if (newState == BluetoothProfile.STATE_CONNECTED) {
           activeBleAddress = cleanAddress
           isGattConnected = true
+          areNotificationsSubscribed = false
           val evt = Arguments.createMap().apply {
-            putString("state", "CONNECTED")
+            putString("state", "DISCOVERING_SERVICES")
             putString("address", cleanAddress)
           }
           emitEvent("dfarmHardwareState", evt)
-          gatt.discoverServices()
+          val discoveryStarted = try {
+            gatt.discoverServices()
+          } catch (e: SecurityException) {
+            disconnectBleInternal(rejectPendingConnect = false)
+            emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+              putString("state", "ERROR")
+              putString("address", cleanAddress)
+            })
+            settleConnectPromiseError("PERMISSION_DENIED", e.message ?: "Missing permission for service discovery.")
+            return
+          }
+          if (!discoveryStarted) {
+            disconnectBleInternal(rejectPendingConnect = false)
+            emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+              putString("state", "ERROR")
+              putString("address", cleanAddress)
+            })
+            settleConnectPromiseError("GATT_DISCOVERY_FAILED", "Failed to start GATT service discovery.")
+          }
         } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-          disconnectBleInternal()
+          val wasPending = activeConnectPromise != null
+          disconnectBleInternal(rejectPendingConnect = false)
           val evt = Arguments.createMap().apply {
             putString("state", "DISCONNECTED")
             putString("address", cleanAddress)
           }
           emitEvent("dfarmHardwareState", evt)
+          if (wasPending) {
+            settleConnectPromiseError(
+              "BLE_CONNECT_FAILED",
+              "GATT disconnected before notification subscription completed."
+            )
+          }
         }
       }
 
       override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+        if (gatt !== activeGatt) return
+
         if (status != BluetoothGatt.GATT_SUCCESS) {
-          if (!settled) {
-            settled = true
-            promise.reject("GATT_DISCOVERY_FAILED", "Service discovery failed with status=$status")
-          }
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+            putInt("status", status)
+          })
+          settleConnectPromiseError("GATT_DISCOVERY_FAILED", "Service discovery failed with status=$status")
           return
         }
+
         val service = gatt.getService(serviceUuid)
-        val txChar = service?.getCharacteristic(txCharUuid)
-        if (txChar == null) {
-          if (!settled) {
-            settled = true
-            promise.reject("GATT_CHARACTERISTIC_MISSING", "Nordic UART TX characteristic not found on device.")
-          }
+        if (service == null) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_SERVICE_MISSING", "Nordic UART service ($serviceUuid) not found on device.")
           return
         }
-        activeTxChar = txChar
-        activeRxChar = if (rxCharUuid != null) service.getCharacteristic(rxCharUuid) else null
-        gatt.setCharacteristicNotification(txChar, true)
+
+        val txChar = service.getCharacteristic(txCharUuid)
+        if (txChar == null) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_CHARACTERISTIC_MISSING", "Nordic UART TX characteristic ($txCharUuid) not found on device.")
+          return
+        }
+
+        val supportsNotify = (txChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+        if (!supportsNotify) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_NOTIFY_UNSUPPORTED", "Nordic UART TX characteristic does not advertise NOTIFY capability.")
+          return
+        }
+
         val descriptor = txChar.getDescriptor(CCCD_UUID)
-        if (descriptor != null) {
-          val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (descriptor == null) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_CCCD_MISSING", "CCCD descriptor (0x2902) not found on Nordic UART TX characteristic.")
+          return
+        }
+
+        activeTxChar = txChar
+        val candidateRx = if (rxCharUuid != null) service.getCharacteristic(rxCharUuid) else null
+        activeRxChar = if (
+          candidateRx != null &&
+          ((candidateRx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+            (candidateRx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0)
+        ) {
+          candidateRx
+        } else {
+          null
+        }
+
+        val localNotifyOk = try {
+          gatt.setCharacteristicNotification(txChar, true)
+        } catch (e: SecurityException) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("PERMISSION_DENIED", e.message ?: "Missing permission enabling TX notifications.")
+          return
+        }
+        if (!localNotifyOk) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_NOTIFICATION_ENABLE_FAILED", "Android BluetoothGatt failed to enable local TX notifications.")
+          return
+        }
+
+        val started = try {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
           } else {
             @Suppress("DEPRECATION")
@@ -393,25 +609,25 @@ class DfarmHardwareTransportModule(
             @Suppress("DEPRECATION")
             gatt.writeDescriptor(descriptor)
           }
-          if (!started && !settled) {
-            settled = true
-            disconnectBleInternal()
-            promise.reject("GATT_CCCD_WRITE_FAILED", "Failed to enable BLE TX notifications on device.")
-          }
-          return
-        }
-        try {
-          gatt.requestMtu(247)
-        } catch (_: Exception) {
-        }
-        if (!settled) {
-          settled = true
-          val res = Arguments.createMap().apply {
-            putBoolean("connected", true)
+        } catch (e: SecurityException) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
             putString("address", cleanAddress)
-            putBoolean("rxCharacteristicAvailable", activeRxChar != null)
-          }
-          promise.resolve(res)
+          })
+          settleConnectPromiseError("PERMISSION_DENIED", e.message ?: "Missing permission writing CCCD descriptor.")
+          return
+        } catch (_: Exception) {
+          false
+        }
+
+        if (!started) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError("GATT_CCCD_WRITE_FAILED", "Failed to start CCCD (0x2902) notification write on device.")
         }
       }
 
@@ -420,27 +636,41 @@ class DfarmHardwareTransportModule(
         descriptor: BluetoothGattDescriptor,
         status: Int
       ) {
+        if (gatt !== activeGatt) return
         if (descriptor.uuid != CCCD_UUID) return
+        if (descriptor.characteristic != null && descriptor.characteristic.uuid != txCharUuid) return
+
         if (status != BluetoothGatt.GATT_SUCCESS) {
-          if (!settled) {
-            settled = true
-            disconnectBleInternal()
-            promise.reject("GATT_CCCD_WRITE_FAILED", "CCCD notification enable failed with status=$status")
-          }
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+            putInt("status", status)
+          })
+          settleConnectPromiseError("GATT_CCCD_WRITE_FAILED", "CCCD notification enable failed with status=$status")
           return
         }
+
+        areNotificationsSubscribed = true
+        val rxAvailable = activeRxChar != null
+
+        emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+          putString("state", "NOTIFICATIONS_READY")
+          putString("address", cleanAddress)
+          putBoolean("notificationsSubscribed", true)
+          putBoolean("rxCharacteristicAvailable", rxAvailable)
+        })
+        emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+          putString("state", "CONNECTED")
+          putString("address", cleanAddress)
+          putBoolean("notificationsSubscribed", true)
+          putBoolean("rxCharacteristicAvailable", rxAvailable)
+        })
+        settleConnectPromiseSuccess(cleanAddress, rxAvailable)
+
         try {
           gatt.requestMtu(247)
         } catch (_: Exception) {
-        }
-        if (!settled) {
-          settled = true
-          val res = Arguments.createMap().apply {
-            putBoolean("connected", true)
-            putString("address", cleanAddress)
-            putBoolean("rxCharacteristicAvailable", activeRxChar != null)
-          }
-          promise.resolve(res)
         }
       }
 
@@ -449,6 +679,7 @@ class DfarmHardwareTransportModule(
         characteristic: BluetoothGattCharacteristic,
         status: Int
       ) {
+        if (gatt !== activeGatt) return
         val currentPromise: Promise?
         synchronized(gattWriteLock) {
           currentPromise = activeWritePromise
@@ -470,6 +701,7 @@ class DfarmHardwareTransportModule(
       }
 
       override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+        if (gatt !== activeGatt) return
         val evt = Arguments.createMap().apply {
           putString("state", "MTU_CHANGED")
           putString("address", cleanAddress)
@@ -484,6 +716,8 @@ class DfarmHardwareTransportModule(
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray
       ) {
+        if (gatt !== activeGatt) return
+        if (characteristic.uuid != txCharUuid) return
         val evt = Arguments.createMap().apply {
           putString("address", cleanAddress)
           putString("base64Payload", Base64.encodeToString(value, Base64.NO_WRAP))
@@ -494,6 +728,9 @@ class DfarmHardwareTransportModule(
       @Deprecated("Deprecated in API 33")
       override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+          if (gatt !== activeGatt) return
+          if (characteristic.uuid != txCharUuid) return
+          @Suppress("DEPRECATION")
           val bytes = characteristic.value ?: return
           val evt = Arguments.createMap().apply {
             putString("address", cleanAddress)
@@ -510,15 +747,39 @@ class DfarmHardwareTransportModule(
         putString("address", cleanAddress)
       }
       emitEvent("dfarmHardwareState", connectingEvt)
-      activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         device.connectGatt(reactCtx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
       } else {
         device.connectGatt(reactCtx, false, gattCallback)
       }
+      if (gatt == null) {
+        activeConnectPromise = null
+        activeTxCharUuid = null
+        promise.reject("BLE_CONNECT_FAILED", "Android BluetoothDevice.connectGatt returned null.")
+        return
+      }
+      activeGatt = gatt
+      val timeout = Runnable {
+        if (activeGatt === gatt && activeConnectPromise != null) {
+          disconnectBleInternal(rejectPendingConnect = false)
+          emitEvent("dfarmHardwareState", Arguments.createMap().apply {
+            putString("state", "ERROR")
+            putString("address", cleanAddress)
+          })
+          settleConnectPromiseError(
+            "BLE_CONNECT_TIMEOUT",
+            "Timed out waiting for GATT connection, service discovery, and CCCD (0x2902) notification confirmation."
+          )
+        }
+      }
+      connectTimeoutRunnable = timeout
+      mainHandler.postDelayed(timeout, GATT_CONNECT_TIMEOUT_MS)
     } catch (e: SecurityException) {
-      promise.reject("PERMISSION_DENIED", e.message ?: "Missing BLE permission", e)
+      disconnectBleInternal(rejectPendingConnect = false)
+      settleConnectPromiseError("PERMISSION_DENIED", e.message ?: "Missing BLE permission")
     } catch (e: Exception) {
-      promise.reject("BLE_CONNECT_ERROR", e.message ?: "Failed connecting GATT", e)
+      disconnectBleInternal(rejectPendingConnect = false)
+      settleConnectPromiseError("BLE_CONNECT_ERROR", e.message ?: "Failed connecting GATT")
     }
   }
 
@@ -529,8 +790,8 @@ class DfarmHardwareTransportModule(
       promise.reject("PERMISSION_DENIED", "BLUETOOTH_CONNECT permission is required for BLE RX writes.")
       return
     }
-    if (!isGattConnected || activeGatt == null || activeRxChar == null) {
-      promise.reject("BLE_DISCONNECTED", "No active BLE NUS RX characteristic connection.")
+    if (!isGattConnected || !areNotificationsSubscribed || activeGatt == null || activeRxChar == null) {
+      promise.reject("BLE_DISCONNECTED", "No active BLE NUS RX characteristic connection with confirmed notifications.")
       return
     }
     val payloadBytes = try {
@@ -655,14 +916,24 @@ class DfarmHardwareTransportModule(
   }
 
   @SuppressLint("MissingPermission")
-  private fun disconnectBleInternal() {
+  private fun disconnectBleInternal(
+    rejectPendingConnect: Boolean = true,
+    cancelReason: String = "BLE GATT disconnected."
+  ) {
+    cancelConnectTimeout()
     isGattConnected = false
+    areNotificationsSubscribed = false
     activeBleAddress = null
     activeTxChar = null
+    activeTxCharUuid = null
     activeRxChar = null
-    failAllPendingWrites("BLE_DISCONNECTED", "BLE GATT disconnected before write completed.")
-    val gatt = activeGatt ?: return
+    val gatt = activeGatt
     activeGatt = null
+    failAllPendingWrites("BLE_DISCONNECTED", "BLE GATT disconnected before write completed.")
+    if (rejectPendingConnect) {
+      settleConnectPromiseError("BLE_CONNECT_CANCELLED", cancelReason)
+    }
+    if (gatt == null) return
     try {
       if (hasBleConnectPermission()) {
         gatt.disconnect()
@@ -677,7 +948,7 @@ class DfarmHardwareTransportModule(
 
   @ReactMethod
   fun disconnectBleDevice(promise: Promise) {
-    disconnectBleInternal()
+    disconnectBleInternal(rejectPendingConnect = true, cancelReason = "Disconnected by caller.")
     promise.resolve(true)
   }
 
@@ -748,12 +1019,21 @@ class DfarmHardwareTransportModule(
   }
 
   override fun onHostPause() {
-    stopBleScanInternal()
+    stopBleScanInternal(
+      rejectCode = "BLE_SCAN_CANCELLED",
+      rejectMessage = "BLE scan stopped because app moved to background."
+    )
   }
 
   override fun onHostDestroy() {
-    stopBleScanInternal()
-    disconnectBleInternal()
+    stopBleScanInternal(
+      rejectCode = "BLE_SCAN_CANCELLED",
+      rejectMessage = "BLE scan stopped because activity was destroyed."
+    )
+    disconnectBleInternal(
+      rejectPendingConnect = true,
+      cancelReason = "BLE connection closed because activity was destroyed."
+    )
     try {
       activePrinterSocket?.close()
     } catch (_: Exception) {

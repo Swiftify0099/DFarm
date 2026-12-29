@@ -23,6 +23,7 @@ import {
   resolveCategoryMeasurementRequirements,
   selectActiveRateChartForCategory,
 } from '@dfarm/shared-types'
+import { classifyEsp32PipelineStage } from '@/drivers/Esp32BleGatewayDriver'
 
 export const MeasurementPanel: React.FC = () => {
   const {
@@ -65,8 +66,7 @@ export const MeasurementPanel: React.FC = () => {
     : null
   const activeCategoryChart = categoryChartSelection?.chart || null
 
-  const fatMinBound =
-    measurementConfig.fatMin ?? (activeCategory === 'BUFFALO' ? 4.5 : 2.5)
+  const fatMinBound = measurementConfig.fatMin ?? 0.1
   const fatMaxBound =
     measurementConfig.fatMax ?? (activeCategory === 'BUFFALO' ? 15.0 : 8.0)
   const snfMinBound =
@@ -401,7 +401,9 @@ export const MeasurementPanel: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {esp32GatewayState.trustStatus === 'UNREGISTERED_DEVICE' && (
+                {['UNREGISTERED_DEVICE', 'CENTER_MISMATCH', 'ORGANIZATION_MISMATCH', 'UNVERIFIED'].includes(
+                  esp32GatewayState.trustStatus
+                ) && (
                   <ClayButton
                     variant="outline"
                     size="sm"
@@ -469,6 +471,180 @@ export const MeasurementPanel: React.FC = () => {
                   <span>{esp32GatewayState.lastError}</span>
                 </div>
               )}
+
+            {(bleConnected ||
+              esp32GatewayState.bridgeDeviceId ||
+              (esp32GatewayState.notificationEventCount ?? 0) > 0 ||
+              (esp32GatewayState.receivedByteCount ?? 0) > 0 ||
+              esp32GatewayState.rejectedPackets > 0 ||
+              esp32GatewayState.lastRejectedFrameReason ||
+              esp32GatewayState.lastRawFramePayload) && (() => {
+              const appliedToMeasurements = Boolean(
+                isLiveAutoApplied &&
+                  displayFrame &&
+                  displayFrame.channels.fat.value !== null &&
+                  Math.abs(measurements.fat - displayFrame.channels.fat.value) < 0.01
+              )
+              const diagnosis = classifyEsp32PipelineStage(esp32GatewayState, {
+                appliedToMeasurements,
+              })
+              const diagClass =
+                diagnosis.severity === 'ok'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : diagnosis.severity === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : diagnosis.severity === 'warning'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
+
+              return (
+                <div className="space-y-2">
+                  <div className="text-[10px] font-mono text-dfarm-text-secondary bg-white/80 border border-dfarm-border rounded-xl px-2.5 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      Transport: <strong>ESP32 BLE Bridge (NUS)</strong>
+                    </span>
+                    <span>
+                      Bridge: <strong>{esp32GatewayState.bridgeDeviceId || 'Waiting...'}</strong>
+                    </span>
+                    {typeof esp32GatewayState.notificationsSubscribed === 'boolean' && (
+                      <span>
+                        Notify:{' '}
+                        <strong>{esp32GatewayState.notificationsSubscribed ? 'ON' : 'OFF'}</strong>
+                      </span>
+                    )}
+                    <span>
+                      Events: <strong>{esp32GatewayState.notificationEventCount ?? 0}</strong>
+                    </span>
+                    <span>
+                      Bytes: <strong>{esp32GatewayState.receivedByteCount ?? 0}</strong>
+                    </span>
+                    <span>
+                      HB: <strong>{esp32GatewayState.heartbeatCount ?? 0}</strong>
+                    </span>
+                    <span>
+                      RAW Envelopes: <strong>{esp32GatewayState.rawSerialFrameCount ?? 0}</strong>
+                    </span>
+                    <span>
+                      RX OK: <strong>{esp32GatewayState.acceptedPackets}</strong>
+                    </span>
+                    <span>
+                      Frames: <strong>{esp32GatewayState.analyzerFramesReceived ?? 0}</strong>
+                    </span>
+                    <span>
+                      Rej: <strong>{esp32GatewayState.rejectedPackets}</strong>
+                    </span>
+                    <span>
+                      Bad JSON: <strong>{esp32GatewayState.invalidJsonCount ?? 0}</strong>
+                    </span>
+                    <span>
+                      CRC Err: <strong>{esp32GatewayState.crcFailureCount}</strong>
+                    </span>
+                    {typeof esp32GatewayState.lastSequence === 'number' &&
+                      esp32GatewayState.lastSequence >= 0 && (
+                        <span>
+                          Seq: <strong>{esp32GatewayState.lastSequence}</strong>
+                        </span>
+                      )}
+                    {esp32GatewayState.lastReceivedAtMs && (
+                      <span>
+                        Last RX:{' '}
+                        <strong>
+                          {new Date(esp32GatewayState.lastReceivedAtMs).toLocaleTimeString()}
+                        </strong>
+                      </span>
+                    )}
+                    {esp32GatewayState.lastHeartbeatAtMs && (
+                      <span>
+                        HB Time:{' '}
+                        <strong>
+                          {new Date(esp32GatewayState.lastHeartbeatAtMs).toLocaleTimeString()}
+                        </strong>
+                      </span>
+                    )}
+                    {esp32GatewayState.lastAnalyzerFrameAtMs && (
+                      <span>
+                        Last Frame:{' '}
+                        <strong>
+                          {new Date(esp32GatewayState.lastAnalyzerFrameAtMs).toLocaleTimeString()}
+                        </strong>
+                      </span>
+                    )}
+                    {esp32GatewayState.lastRawFrameStatus && (
+                      <span>
+                        Last: <strong>{esp32GatewayState.lastRawFrameStatus}</strong>
+                      </span>
+                    )}
+                    {esp32GatewayState.lastRawFramePayload && (
+                      <span className="w-full text-dfarm-text break-all">
+                        Exact Raw Payload:{' '}
+                        <strong className="select-all">
+                          {esp32GatewayState.lastRawFramePayload}
+                        </strong>
+                      </span>
+                    )}
+                    {esp32GatewayState.lastEnvelopeJson && (
+                      <details className="w-full pt-0.5">
+                        <summary className="cursor-pointer font-bold text-dfarm-text-secondary select-none">
+                          Last Envelope ({esp32GatewayState.lastEnvelopeMsgType || 'UNKNOWN'} • CRC{' '}
+                          {esp32GatewayState.lastEnvelopeCrcValid === true
+                            ? 'OK'
+                            : esp32GatewayState.lastEnvelopeCrcValid === false
+                              ? 'FAIL'
+                              : 'N/A'}
+                          )
+                        </summary>
+                        <pre className="mt-1 p-2 rounded-lg bg-dfarm-surface-alt border border-dfarm-border text-[10px] whitespace-pre-wrap break-all select-all">
+                          {esp32GatewayState.lastEnvelopeJson}
+                        </pre>
+                      </details>
+                    )}
+                    {esp32GatewayState.lastRejectedFrameReason && (
+                      <span className="text-rose-700 w-full">
+                        Frame Rejected: {esp32GatewayState.lastRejectedFrameReason}
+                      </span>
+                    )}
+                  </div>
+
+                  {esp32GatewayState.lastDecoderStatus === 'RAW_CAPTURE_UNDECODED' && (
+                    <div className="text-[11px] text-rose-900 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>RAW_CAPTURE_UNDECODED:</strong> Exact payload preserved above, not decoded into FAT/SNF/CLR. No fabricated measurement values applied.
+                      </span>
+                    </div>
+                  )}
+
+                  {!(bleConnected && esp32GatewayState.trustStatus === 'VERIFIED_REGISTERED' && !displayFrame) && (
+                    <div className={`text-[11px] border rounded-xl px-2.5 py-1.5 flex items-start gap-1.5 ${diagClass}`}>
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>{diagnosis.caseLabel}:</strong> {diagnosis.summary} {diagnosis.action}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
+
+            {bleConnected &&
+              esp32GatewayState.trustStatus === 'VERIFIED_REGISTERED' &&
+              !displayFrame && (
+                <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    Bluetooth is connected (RX OK includes BLE heartbeats/diagnostics; 0 analyzer frames received yet). Waiting for EKOMILK RS232 data. Check DB9 cable pins 2/3/5, MAX3232 power (3V3 &amp; GND), and MAX3232 RXD → ESP32 GPIO16. If Serial Monitor shows <code className="font-mono">bytes=0</code>, verify or swap DB9 Pin 2 &amp; Pin 3.
+                  </span>
+                </div>
+              )}
+
+            {esp32GatewayState.trustStatus === 'REPLAY_SEQUENCE_REJECTED' && (
+              <div className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 flex items-start gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  ESP32 sequence counter reset (common after reflashing or erasing flash). Refresh this browser page and reconnect BLE to accept the new sequence.
+                </span>
+              </div>
+            )}
 
             {displayFrame && (
               <div className="rounded-xl border border-dfarm-border bg-white p-2.5 space-y-1">
@@ -599,7 +775,7 @@ export const MeasurementPanel: React.FC = () => {
           editable={isManualOverride || !measurements.analyzerConnected}
           onChangeValue={handleFatChange}
           step={0.1}
-          min={1.0}
+          min={0}
           max={16.0}
         />
 

@@ -15,6 +15,8 @@ import { PwaDiagnosticsCard } from '@/components/diagnostics/PwaDiagnosticsCard'
 import { CameraConfigModal } from './CameraConfigModal'
 import { ReconnectWizard } from './ReconnectWizard'
 import {
+  Bluetooth,
+  BluetoothOff,
   Cpu,
   Camera,
   Radio,
@@ -27,14 +29,22 @@ import {
   Sliders,
   SlidersHorizontal,
 } from 'lucide-react'
+import {
+  NUS_RX_CHAR_UUID,
+  NUS_SERVICE_UUID,
+  NUS_TX_CHAR_UUID,
+  classifyEsp32PipelineStage,
+} from '@/drivers/Esp32BleGatewayDriver'
 
 export const DeviceDiagnostics: React.FC = () => {
   const {
     devices,
+    measurements,
     refreshDevices,
     esp32GatewayState,
     connectEsp32Analyzer,
     disconnectEsp32Analyzer,
+    refreshEsp32TrustRegistry,
     sendEsp32KeypadCommand,
   } = useHardware()
   const auth = useOptionalAuth()
@@ -177,7 +187,10 @@ export const DeviceDiagnostics: React.FC = () => {
 
               <div className="mt-5 pt-3 border-t border-border-subtle flex items-center justify-between">
                 <span className="text-[10px] text-text-muted font-mono">
-                  Ping: {new Date(device.lastPing).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  Ping:{' '}
+                  {device.lastPing && !Number.isNaN(Date.parse(device.lastPing))
+                    ? new Date(device.lastPing).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                    : 'Never'}
                 </span>
 
                 <ClayButton
@@ -194,6 +207,247 @@ export const DeviceDiagnostics: React.FC = () => {
           )
         })}
       </div>
+
+      {/* Live ESP32 BLE Bridge Diagnostics (Separate from Direct Analyzer Web Serial) */}
+      {esp32GatewayState && (() => {
+        const displayFrame =
+          esp32GatewayState.latestFrame || esp32GatewayState.diagnosticPreview?.frame || null
+        const appliedToMeasurements = Boolean(
+          esp32GatewayState.latestFrame &&
+            esp32GatewayState.trustStatus === 'VERIFIED_REGISTERED' &&
+            esp32GatewayState.latestFrame.channels.fat.value !== null &&
+            measurements &&
+            Math.abs(measurements.fat - esp32GatewayState.latestFrame.channels.fat.value) < 0.01
+        )
+        const diagnosis = classifyEsp32PipelineStage(esp32GatewayState, {
+          appliedToMeasurements,
+        })
+        const diagBoxClass =
+          diagnosis.severity === 'ok'
+            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            : diagnosis.severity === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : diagnosis.severity === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-peach/25 border-border-subtle text-text-primary'
+
+        return (
+          <ClayCard className="p-5 bg-cream space-y-4 border border-border-subtle">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Bluetooth className="w-4 h-4 text-primary-orange" />
+                  <h3 className="text-sm font-bold text-text-primary">
+                    ESP32 BLE Bridge Diagnostics — DDFarm-EKOMILK (Web Bluetooth NUS)
+                  </h3>
+                  <ClayBadge
+                    variant={
+                      esp32GatewayState.status === 'CONNECTED'
+                        ? 'success'
+                        : esp32GatewayState.status === 'REVOKED' || esp32GatewayState.status === 'ERROR'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                    size="sm"
+                  >
+                    {esp32GatewayState.status}
+                  </ClayBadge>
+                  <ClayBadge
+                    variant={esp32GatewayState.notificationsSubscribed ? 'success' : 'neutral'}
+                    size="sm"
+                  >
+                    TX Notify: {esp32GatewayState.notificationsSubscribed ? 'SUBSCRIBED' : 'OFF'}
+                  </ClayBadge>
+                  <ClayBadge
+                    variant={esp32GatewayState.trustStatus === 'VERIFIED_REGISTERED' ? 'success' : 'warning'}
+                    size="sm"
+                  >
+                    {esp32GatewayState.trustStatus}
+                  </ClayBadge>
+                </div>
+                <p className="text-[11px] text-text-muted">
+                  Separate transport from Direct Analyzer Web Serial (<code className="font-mono">WEB_SERIAL</code>). Uses Chrome Web Bluetooth GATT Nordic UART Service only.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {refreshEsp32TrustRegistry && (
+                  <ClayButton
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void refreshEsp32TrustRegistry()}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mr-1" />
+                    Check Registry
+                  </ClayButton>
+                )}
+                {esp32GatewayState.status === 'CONNECTED' ? (
+                  <ClayButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void disconnectEsp32Analyzer()}
+                  >
+                    <BluetoothOff className="w-3.5 h-3.5 mr-1" />
+                    Disconnect ESP32 BLE
+                  </ClayButton>
+                ) : (
+                  <ClayButton
+                    variant="primary"
+                    size="sm"
+                    disabled={!esp32GatewayState.isSupported || !esp32GatewayState.isSecureContext}
+                    onClick={() => void connectEsp32Analyzer()}
+                  >
+                    <Bluetooth className="w-3.5 h-3.5 mr-1" />
+                    {esp32GatewayState.status === 'CONNECTING'
+                      ? 'Selecting DDFarm-EKOMILK...'
+                      : 'Connect ESP32 BLE'}
+                  </ClayButton>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-mono bg-white border border-border-subtle rounded-xl p-3">
+              <div className="break-all">
+                <span className="text-text-muted block">NUS Service UUID</span>
+                <strong>{NUS_SERVICE_UUID}</strong>
+              </div>
+              <div className="break-all">
+                <span className="text-text-muted block">TX Notify UUID</span>
+                <strong>{NUS_TX_CHAR_UUID}</strong>
+              </div>
+              <div className="break-all">
+                <span className="text-text-muted block">RX Write UUID</span>
+                <strong>{NUS_RX_CHAR_UUID}</strong>
+              </div>
+            </div>
+
+            {esp32GatewayState.unsupportedReason && (
+              <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>{esp32GatewayState.unsupportedReason}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs font-mono">
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Notifications</span>
+                <strong className="text-sm">{esp32GatewayState.notificationEventCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">RX Bytes</span>
+                <strong className="text-sm">{esp32GatewayState.receivedByteCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">HEARTBEAT</span>
+                <strong className="text-sm">{esp32GatewayState.heartbeatCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">RAW_SERIAL</span>
+                <strong className="text-sm">{esp32GatewayState.rawSerialFrameCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Decoded OK</span>
+                <strong className="text-sm">{esp32GatewayState.analyzerFramesReceived ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Invalid JSON</span>
+                <strong className="text-sm text-rose-700">{esp32GatewayState.invalidJsonCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">CRC Errors</span>
+                <strong className="text-sm text-rose-700">{esp32GatewayState.crcFailureCount ?? 0}</strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-border-subtle">
+                <span className="text-[10px] text-text-muted block">Last Seq</span>
+                <strong className="text-sm">
+                  {esp32GatewayState.lastSequence >= 0 ? esp32GatewayState.lastSequence : '—'}
+                </strong>
+              </div>
+            </div>
+
+            <div className={`p-3 rounded-xl border text-xs space-y-1 ${diagBoxClass}`}>
+              <div className="font-bold flex items-center gap-1.5">
+                {diagnosis.severity === 'ok' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>{diagnosis.caseLabel}</span>
+              </div>
+              <p>{diagnosis.summary}</p>
+              <p className="text-[11px] opacity-90">{diagnosis.action}</p>
+              <p className="text-[10px] font-mono opacity-80 pt-1">
+                USB Serial Monitor (115200) comparison counters: totalBytesReceived • validFramesReceived • rejectedFramesCount • envelopesSentCount • sequenceCounter
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs font-mono">
+              <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase text-text-muted">
+                    Exact Raw 29-Digit Payload
+                  </span>
+                  <span className="text-[10px] text-text-muted">
+                    {esp32GatewayState.lastDecoderStatus || 'NONE'}
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-text-primary break-all select-all">
+                  {esp32GatewayState.lastRawFramePayload || 'No RAW_SERIAL_FRAME payload received yet.'}
+                </p>
+                <div className="text-[10px] text-text-muted flex flex-wrap gap-x-3 gap-y-0.5 pt-1">
+                  <span>
+                    Last RX:{' '}
+                    {esp32GatewayState.lastReceivedAtMs
+                      ? new Date(esp32GatewayState.lastReceivedAtMs).toLocaleTimeString()
+                      : 'Never'}
+                  </span>
+                  <span>
+                    Last Frame:{' '}
+                    {esp32GatewayState.lastAnalyzerFrameAtMs
+                      ? new Date(esp32GatewayState.lastAnalyzerFrameAtMs).toLocaleTimeString()
+                      : 'Never'}
+                  </span>
+                  <span>Bridge: {esp32GatewayState.bridgeDeviceId || '—'}</span>
+                  <span>FW: {esp32GatewayState.firmwareVersion || '—'}</span>
+                </div>
+                {displayFrame && (
+                  <p className="text-[11px] text-text-primary pt-1">
+                    FAT {displayFrame.channels.fat.rawToken ?? 'N/A'}% • SNF{' '}
+                    {displayFrame.channels.snf.rawToken ?? 'N/A'}% • CLR{' '}
+                    {displayFrame.channels.clr.rawToken ?? 'N/A'} • Water (RO){' '}
+                    {displayFrame.channels.addedWater.rawToken ?? 'N/A'}% • Protein (RO){' '}
+                    {displayFrame.channels.protein.rawToken ?? 'N/A'}%
+                  </p>
+                )}
+              </div>
+
+              <div className="p-3 rounded-xl bg-white border border-border-subtle space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase text-text-muted">
+                    Last Received Envelope
+                  </span>
+                  <span className="text-[10px] text-text-muted">
+                    {esp32GatewayState.lastEnvelopeMsgType || 'NONE'} • CRC{' '}
+                    {esp32GatewayState.lastEnvelopeCrcValid === true
+                      ? 'OK'
+                      : esp32GatewayState.lastEnvelopeCrcValid === false
+                        ? 'FAIL'
+                        : 'N/A'}
+                  </span>
+                </div>
+                <pre className="text-[10px] text-text-primary whitespace-pre-wrap break-all max-h-28 overflow-y-auto select-all">
+                  {esp32GatewayState.lastEnvelopeJson || 'No BLE envelope received yet.'}
+                </pre>
+                {esp32GatewayState.lastError && (
+                  <p className="text-[10px] text-rose-700 pt-1">
+                    Last Error: {esp32GatewayState.lastError}
+                  </p>
+                )}
+              </div>
+            </div>
+          </ClayCard>
+        )
+      })()}
 
       {/* EKOMILK BLE Keypad Control (Owner / Admin only; strictly separate from RS232 UART) */}
       {canUseKeypad && esp32GatewayState && (

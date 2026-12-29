@@ -253,11 +253,8 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
         !isOffline
     ),
     staleTime: 30_000,
-    retry: false,
-    queryFn: () =>
-      dairyBusinessService
-        .listRegisteredKioskDevices(requestCenterId)
-        .catch(() => []),
+    retry: 1,
+    queryFn: () => dairyBusinessService.listRegisteredKioskDevices(requestCenterId),
   });
 
   useEffect(() => {
@@ -954,6 +951,15 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     setAppliedRawProvenance(null);
   };
 
+  const handleReconnectEkomilkBle = async () => {
+    setErrorMsg(null);
+    try {
+      await sharedCollectionHardwareOrchestrator.reconnectEkomilkBridge();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to reconnect to EKOMILK Bluetooth bridge.');
+    }
+  };
+
   const registerBridgeMutation = useMutation({
     mutationFn: (params: { bridgeDeviceId: string; firmwareVersion?: string | null }) => {
       if (!operationalCenterId) {
@@ -969,6 +975,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
       });
     },
     onSuccess: async (res) => {
+      lastAutoAppliedFrameKeyRef.current = null;
       setErrorMsg(null);
       setSuccessMsg(
         `ESP32 bridge ${res.deviceIdentifier} registered. Wait for the next fresh reading to apply it.`
@@ -1365,8 +1372,10 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
 
   // Automatically populate live verified, fresh, biologically suitable analyzer readings
   // without requiring a manual "Use Analyzer Reading" button click.
+  // Wait until measurement configuration (`cfg`) is loaded before locking the frame key,
+  // otherwise SNF/CLR would be cleared and never filled once config arrives.
   useEffect(() => {
-    if (intakeMutation.isPending) return;
+    if (intakeMutation.isPending || !cfg) return;
     const liveAnalyzer = sharedCollectionHardwareOrchestrator.getFreshAnalyzerFrame(
       HARDWARE_READING_MAX_AGE_MS
     );
@@ -1422,6 +1431,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
     setErrorMsg(null);
     invalidatePreviewAndKey();
   }, [
+    cfg,
     cfg?.degreeEnabled,
     cfg?.snfEnabled,
     hwSnapshot.esp32.bridgeDeviceId,
@@ -1748,6 +1758,7 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
             </View>
             <Text style={s.rowMeta}>
               Trust: {hwSnapshot.esp32.trustStatus}
+              {' · '}Notify: {hwSnapshot.esp32.notificationsSubscribed ? 'Subscribed' : 'Off'}
               {hwSnapshot.esp32.firmwareVersion
                 ? ` · FW: ${hwSnapshot.esp32.firmwareVersion}`
                 : ''}
@@ -1755,6 +1766,27 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                 ? ` · Signal: ${hwSnapshot.esp32.rssiDbm} dBm`
                 : ''}
             </Text>
+            <Text style={s.rowMeta}>
+              RX OK: {hwSnapshot.esp32.acceptedPackets} · Frames:{' '}
+              {hwSnapshot.esp32.analyzerFramesReceived} · Seq:{' '}
+              {hwSnapshot.esp32.lastAcceptedSequence >= 0
+                ? hwSnapshot.esp32.lastAcceptedSequence
+                : '—'}{' '}
+              · Rej: {hwSnapshot.esp32.rejectedPackets} · CRC Err:{' '}
+              {hwSnapshot.esp32.crcFailureCount}
+            </Text>
+            {hwSnapshot.esp32.lastHeartbeatAtMs || hwSnapshot.esp32.lastAnalyzerFrameAtMs ? (
+              <Text style={s.rowMeta}>
+                Last HB:{' '}
+                {hwSnapshot.esp32.lastHeartbeatAtMs
+                  ? formatShortTime(new Date(hwSnapshot.esp32.lastHeartbeatAtMs).toISOString())
+                  : '—'}
+                {' · '}Last Frame:{' '}
+                {hwSnapshot.esp32.lastAnalyzerFrameAtMs
+                  ? formatShortTime(new Date(hwSnapshot.esp32.lastAnalyzerFrameAtMs).toISOString())
+                  : '—'}
+              </Text>
+            ) : null}
             {hwSnapshot.activeBleDeviceName ? (
               <Text style={s.rowMeta}>
                 Device: {hwSnapshot.activeBleDeviceName}
@@ -1823,23 +1855,38 @@ export const MilkCollectionModuleView: React.FC<MilkCollectionModuleViewProps> =
                   onPress={() => void handleDisconnectEkomilkBle()}
                 />
               ) : (
-                <ClayButton
-                  title={
-                    hwSnapshot.isScanningBle
-                      ? 'Scanning BLE...'
-                      : hwSnapshot.isConnectingBle
-                        ? 'Connecting...'
-                        : 'Connect Milk Analyzer'
-                  }
-                  variant="secondary"
-                  size="sm"
-                  disabled={
-                    !hwSnapshot.capabilities.nativeTransportLinked ||
-                    hwSnapshot.isScanningBle ||
-                    hwSnapshot.isConnectingBle
-                  }
-                  onPress={() => void handleScanEkomilkBle()}
-                />
+                <>
+                  <ClayButton
+                    title={
+                      hwSnapshot.isScanningBle
+                        ? 'Scanning BLE...'
+                        : hwSnapshot.isConnectingBle
+                          ? 'Connecting...'
+                          : 'Connect Milk Analyzer'
+                    }
+                    variant="secondary"
+                    size="sm"
+                    disabled={
+                      !hwSnapshot.capabilities.nativeTransportLinked ||
+                      hwSnapshot.isScanningBle ||
+                      hwSnapshot.isConnectingBle
+                    }
+                    onPress={() => void handleScanEkomilkBle()}
+                  />
+                  {hwSnapshot.canReconnectBle ? (
+                    <ClayButton
+                      title="Reconnect"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        !hwSnapshot.capabilities.nativeTransportLinked ||
+                        hwSnapshot.isScanningBle ||
+                        hwSnapshot.isConnectingBle
+                      }
+                      onPress={() => void handleReconnectEkomilkBle()}
+                    />
+                  ) : null}
+                </>
               )}
               {hwSnapshot.lastRejectedAnalyzerFrame ? (
                 <Text style={s.rowMeta}>

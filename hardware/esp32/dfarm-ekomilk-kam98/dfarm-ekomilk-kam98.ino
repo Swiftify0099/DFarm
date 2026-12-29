@@ -97,6 +97,7 @@ static constexpr char FIRMWARE_VERSION[] = "dfarm-ekomilk-kam98-ble-1.2.0";
 static constexpr char FIRMWARE_CAPABILITIES[] = "KAM98_RX_RO,KEYPAD_GPIO_25_26_27_32,CAL_TICKET_V1_MBEDTLS_GCM";
 static constexpr char FIRMWARE_KEYPAD_BUILD[] = "keypad-v2-250ms-ticket-gated";
 static constexpr char BLE_DEVICE_NAME[] = "DDFarm-EKOMILK";
+static constexpr char CLASSIC_SPP_DEVICE_NAME[] = "DDFarm-EKOMILK-SPP";
 static constexpr char SOURCE_HARDWARE[] = "EKOMILK_RS232_MAX3232";
 static constexpr char ENCODING_ASCII[] = "UTF8_ASCII";
 
@@ -1138,7 +1139,8 @@ void setup() {
 
 #if DFARM_ENABLE_CLASSIC_SPP_DEBUG
   Serial.println(F("WARNING: Classic SPP debug enabled (dual-mode memory intensive)."));
-  SerialBT.begin(BLE_DEVICE_NAME);
+  Serial.printf("Classic SPP Name : %s\n", CLASSIC_SPP_DEVICE_NAME);
+  SerialBT.begin(CLASSIC_SPP_DEVICE_NAME);
 #endif
 
   initBleNus();

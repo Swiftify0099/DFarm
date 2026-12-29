@@ -154,8 +154,8 @@ export class CollectionStateMachine {
       return false
     }
 
-    // Biological validity check
-    if (fat < 2.0 || fat > 15.0 || snf < 6.0 || snf > 12.0) {
+    // Biological validity check (accept all non-negative FAT values, including below 3.0%)
+    if (fat < 0 || fat > 15.0 || snf < 6.0 || snf > 12.0) {
       this.currentAttempt.errorReason = 'Analyzer readings outside biological bounds'
       this.notify()
       return false

@@ -65,6 +65,7 @@ export class AdminEkomilkBleClient {
   private txChar: any = null
   private rxChar: any = null
   private rxLineBuffer = ''
+  private utf8Decoder = new TextDecoder('utf-8', { fatal: false })
   private connectionState: AdminBleConnectionState = 'DISCONNECTED'
   private trustStatus = 'UNVERIFIED'
   private bridgeDeviceId: string | null = null
@@ -225,11 +226,20 @@ export class AdminEkomilkBleClient {
       } catch {
         this.rxChar = null
       }
+      // Register listener BEFORE startNotifications() so initial HEARTBEAT/DIAGNOSTICS are not dropped.
       this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
-      await this.txChar.startNotifications()
-      this.txChar.addEventListener('characteristicvaluechanged', this.handleNotification)
+      this.txChar.addEventListener?.('characteristicvaluechanged', this.handleNotification)
+      try {
+        await this.txChar.startNotifications()
+      } catch (notifyErr) {
+        this.txChar.removeEventListener?.('characteristicvaluechanged', this.handleNotification)
+        this.txChar = null
+        this.rxChar = null
+        throw notifyErr
+      }
       this.connectionState = 'CONNECTED'
       this.rxLineBuffer = ''
+      this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
       this.emit()
       return true
     } catch (err: any) {
@@ -315,12 +325,14 @@ export class AdminEkomilkBleClient {
   }
 
   private handleNotification = (event: any): void => {
+    if (this.txChar && event?.target && event.target !== this.txChar) return
     const view: DataView | undefined = event?.target?.value
     if (!view) return
     const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
-    this.rxLineBuffer += new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+    this.rxLineBuffer += this.utf8Decoder.decode(bytes, { stream: true })
     if (this.rxLineBuffer.length > 16384) {
       this.rxLineBuffer = ''
+      this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
       return
     }
     const lines = this.rxLineBuffer.split(/\r?\n/)
@@ -507,6 +519,7 @@ export class AdminEkomilkBleClient {
     this.rxChar = null
     this.device = null
     this.rxLineBuffer = ''
+    this.utf8Decoder = new TextDecoder('utf-8', { fatal: false })
     this.connectionState = 'DISCONNECTED'
     this.emit()
   }

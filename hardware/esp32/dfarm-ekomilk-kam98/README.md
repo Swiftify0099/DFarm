@@ -74,9 +74,14 @@ Each line terminated by `\n` contains one JSON envelope:
 - Zero-SNF frames (e.g., water diagnostics) are forwarded verbatim; biological suitability checks happen in DFarm's shared decoder and collection validation layers.
 - Identical consecutive frames are throttled to at most **2 confirmation sends** (1500 ms apart) so the shared DFarm decoder achieves `CONSECUTIVE_MATCH` stability without flooding BLE.
 
-## 4. Optional Classic SPP Debug Mode
+## 4. Optional Classic SPP Debug Mode & Client Testing
 
-`DFARM_ENABLE_CLASSIC_SPP_DEBUG` defaults to `0` (disabled). BLE NUS is the canonical production transport for both DFarm Android and DFarm Collection Web. Dual-mode Classic SPP + BLE increases heap/IRAM consumption and may destabilize Bluedroid. Only define `#define DFARM_ENABLE_CLASSIC_SPP_DEBUG 1` temporarily for bench testing with Android Serial Bluetooth Terminal (and never treat Classic SPP as a BLE connection).
+`DFARM_ENABLE_CLASSIC_SPP_DEBUG` defaults to `0` (disabled). BLE NUS (`DDFarm-EKOMILK`) is the canonical production transport for DFarm Android, DFarm Collection Web, and nRF Connect. Dual-mode Classic SPP + BLE increases heap/IRAM consumption and may destabilize Bluedroid. Only define `#define DFARM_ENABLE_CLASSIC_SPP_DEBUG 1` temporarily for bench testing with Android Serial Bluetooth Terminal:
+
+- **Serial Bluetooth Terminal (Classic SPP):** Pair in Android Bluetooth settings with `DDFarm-EKOMILK-SPP` (Classic SPP RFCOMM, NOT BLE GATT), then connect inside Serial Bluetooth Terminal → **Bluetooth Classic**. Expect newline-terminated `Esp32BridgeEnvelopeV1` JSON lines (`HEARTBEAT` every 15s, `RAW_SERIAL_FRAME` on valid 29-digit frames). Classic SPP is read-only telemetry output.
+- **Serial Bluetooth Terminal (BLE NUS mode):** Inside Serial Bluetooth Terminal → **Bluetooth LE**, scan for `DDFarm-EKOMILK` (Nordic UART Service `6e400001-b5a3-f393-e0a9-e50e24dcca9e`, TX notify `6e400003-...`, RX write `6e400002-...`).
+- **nRF Connect (BLE GATT Diagnostics):** Connect to `DDFarm-EKOMILK`, discover services, expand `6e400001-b5a3-f393-e0a9-e50e24dcca9e`, and enable **Notifications** on TX (`6e400003-b5a3-f393-e0a9-e50e24dcca9e`). **TX is Notify-only (not Read)** — do not attempt a characteristic Read to verify BLE health. Observe `HEARTBEAT` and `RAW_SERIAL_FRAME` notifications. Only send approved `KEY|<commandId>|<MODE|UP|DOWN|OK>` commands to RX (`6e400002-...`).
+- **Sequential Multi-Client Handoff:** This firmware tracks a single active BLE central connection state (`bleClientConnected`, `activePeerMtu`). Always disconnect the current BLE central (Android / nRF Connect / Chrome) and wait for re-advertising before connecting the next client.
 
 ## 5. Arduino IDE 2.x Build & Flash Instructions
 

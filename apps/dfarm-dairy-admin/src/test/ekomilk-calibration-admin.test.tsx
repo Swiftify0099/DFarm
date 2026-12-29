@@ -243,4 +243,74 @@ describe('Dairy Admin — EKOMILK Calibration & Keypad Control Panel', () => {
       )
     })
   })
+
+  it('uses deviceIdentifier (not UUID) for display and BLE trust matching with /dairy-admin/stations payloads', async () => {
+    const { AdminEkomilkBleClient } = await import('@/utils/ekomilkBleClient')
+    const { signEsp32BridgeEnvelope } = await import('@dfarm/shared-types')
+    const uuidStations = [
+      {
+        deviceId: '11111111-2222-3333-4444-555555555555',
+        deviceIdentifier: 'DFARM-ESP32-3076F592AE50',
+        hardwareSerial: 'DFARM-ESP32-3076F592AE50',
+        deviceName: 'Station (DFARM-ESP32-3076F592AE50)',
+        deviceType: 'COUNTER_TERMINAL',
+        centerId: 'ctr-1',
+        centerName: 'Main Center',
+        centerCode: 'CTR-1',
+        statusClassification: 'ONLINE',
+        isBlocked: false,
+        pendingQueueCount: 0,
+        appVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+      },
+    ] as any[]
+
+    const updateSpy = vi.spyOn(AdminEkomilkBleClient.prototype, 'updateTrustContext')
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <I18nProvider>
+        <QueryClientProvider client={qc}>
+          <EkomilkCalibrationPanel stations={uuidStations} isOnline={true} />
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+
+    expect(await screen.findByText(/Machine: DFARM-ESP32-3076F592AE50/i)).toBeTruthy()
+    expect(screen.queryByText(/Machine: 11111111-2222-3333-4444-555555555555/i)).toBeNull()
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        registeredDevices: [
+          expect.objectContaining({
+            deviceId: 'DFARM-ESP32-3076F592AE50',
+            organizationId: 'org-1',
+            centerId: 'ctr-1',
+          }),
+        ],
+      })
+    )
+
+    // Verify AdminEkomilkBleClient accepts an envelope from the registered ESP32 identifier
+    const client = new AdminEkomilkBleClient()
+    client.updateTrustContext({
+      activeOrganizationId: 'org-1',
+      activeCenterId: 'ctr-1',
+      registeredDevices: updateSpy.mock.calls[0]![0].registeredDevices!,
+    })
+    const env = signEsp32BridgeEnvelope({
+      v: 1,
+      msgType: 'HEARTBEAT',
+      bridgeDeviceId: 'DFARM-ESP32-3076F592AE50',
+      sourceHardware: 'EKOMILK_RS232_MAX3232',
+      sequence: 1,
+      sentAtMs: 1000,
+      encoding: 'UTF8_ASCII',
+      payload: 'OK',
+      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+    })
+    const raw = new TextEncoder().encode(`${JSON.stringify(env)}\n`)
+    ;(client as any).handleNotification({ target: { value: new DataView(raw.buffer) } })
+    expect(client.getSnapshot().trustStatus).toBe('VERIFIED_REGISTERED')
+  })
 })

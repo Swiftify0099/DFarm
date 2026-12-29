@@ -46,7 +46,7 @@ export function getRateMatrixAxisBounds(
   category: RateChartMilkCategory,
   override?: MeasurementBoundsOverride | null
 ): RateAxisBounds {
-  const defaultFat = category === 'COW' ? { min: 1.5, max: 15.0 } : { min: 3.5, max: 15.0 };
+  const defaultFat = { min: 0.1, max: 15.0 };
   const defaultSnf = category === 'COW' ? { min: 5.0, max: 13.0 } : { min: 5.0, max: 13.0 };
   const defaultDegree = { min: 15.0, max: 45.0 };
   const isPos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;

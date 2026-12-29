@@ -733,6 +733,97 @@ describe('Phase 9.4, 9.7, 9.8 — Backend Device Lifecycle, RFID Center Isolatio
     assert.ok(deviceToken.length > 10);
   });
 
+  it('normalizes DFARM-ESP32 bridge registration case, avoids duplicates on re-register, and returns accurate centerCode and appVersion in /dairy-admin/stations', async () => {
+    const ownerToken = tokenService.signToken({
+      userId: tenant.adminId,
+      organizationId: tenant.orgId,
+      role: 'DAIRY_OWNER',
+      actorType: 'STAFF',
+      fullName: 'Owner Test',
+    });
+
+    // Register with lowercase & whitespace (simulating manual copy/paste)
+    const reg1 = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        centerId: centerAId,
+        deviceIdentifier: '  dfarm-esp32-3076f592ae50  ',
+        deviceType: 'COUNTER_TERMINAL',
+      });
+    assert.equal(reg1.status, 200, JSON.stringify(reg1.body));
+    assert.equal(reg1.body.data.deviceIdentifier, 'DFARM-ESP32-3076F592AE50');
+    assert.equal(reg1.body.data.status, 'ACTIVE');
+    assert.ok(reg1.body.data.token);
+    const firstUuid = reg1.body.data.deviceId;
+
+    // Re-register with canonical uppercase + firmware version (no duplicate row)
+    const reg2 = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        centerId: centerAId,
+        deviceIdentifier: 'DFARM-ESP32-3076F592AE50',
+        deviceType: 'COUNTER_TERMINAL',
+        appVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+      });
+    assert.equal(reg2.status, 200, JSON.stringify(reg2.body));
+    assert.equal(reg2.body.data.deviceId, firstUuid);
+    assert.equal(reg2.body.data.deviceIdentifier, 'DFARM-ESP32-3076F592AE50');
+
+    // /api/v1/devices returns deviceId = DFARM-ESP32-3076F592AE50
+    const listDev = await api
+      .get(`/api/v1/devices?centerId=${centerAId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    assert.equal(listDev.status, 200, JSON.stringify(listDev.body));
+    const matches = listDev.body.data.filter((d) => d.deviceId === 'DFARM-ESP32-3076F592AE50');
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].firmwareVersion, 'dfarm-ekomilk-kam98-ble-1.2.0');
+
+    // /api/v1/dairy-admin/stations returns deviceIdentifier + centerCode + truthful appVersion
+    const stationsRes = await api
+      .get(`/api/v1/dairy-admin/stations?centerId=${centerAId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    assert.equal(stationsRes.status, 200, JSON.stringify(stationsRes.body));
+    const st = stationsRes.body.data.find((s) => s.deviceIdentifier === 'DFARM-ESP32-3076F592AE50');
+    assert.ok(st, `Expected DFARM-ESP32-3076F592AE50 in ${JSON.stringify(stationsRes.body.data)}`);
+    assert.equal(st.deviceId, firstUuid);
+    assert.equal(st.appVersion, 'dfarm-ekomilk-kam98-ble-1.2.0');
+    assert.ok(st.centerCode, 'Expected non-null centerCode from dairy_centers');
+
+    // Also verify omitting appVersion on re-register preserves existing firmwareVersion
+    const reg3 = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        centerId: centerAId,
+        deviceIdentifier: 'DFARM-ESP32-3076F592AE50',
+        deviceType: 'COUNTER_TERMINAL',
+      });
+    assert.equal(reg3.status, 200);
+    const stationsAfter = await api
+      .get(`/api/v1/dairy-admin/stations?centerId=${centerAId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const stAfter = stationsAfter.body.data.find((s) => s.deviceIdentifier === 'DFARM-ESP32-3076F592AE50');
+    assert.equal(stAfter.appVersion, 'dfarm-ekomilk-kam98-ble-1.2.0');
+
+    // Verify a brand-new ESP32 without appVersion does NOT get a fabricated 'v2.4.1'
+    const reg4 = await api
+      .post('/api/v1/devices/register')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        centerId: centerAId,
+        deviceIdentifier: 'DFARM-ESP32-001122334455',
+        deviceType: 'COUNTER_TERMINAL',
+      });
+    assert.equal(reg4.status, 200);
+    const stationsAfter4 = await api
+      .get(`/api/v1/dairy-admin/stations?centerId=${centerAId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const st4 = stationsAfter4.body.data.find((s) => s.deviceIdentifier === 'DFARM-ESP32-001122334455');
+    assert.equal(st4.appVersion, null);
+  });
+
   it('prevents cross-center RFID lookup and cross-center RFID assignment', async () => {
     const uidB = 'CA11FE22';
     const crossAssign = await api

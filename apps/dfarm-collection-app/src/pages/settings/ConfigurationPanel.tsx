@@ -230,7 +230,7 @@ export const ConfigurationPanel: React.FC = () => {
               <span className="font-mono font-semibold text-text-primary">
                 {effectiveConfig.fatEnabled ? 'Enabled' : 'Disabled'} •{' '}
                 {effectiveConfig.fatRequired ? 'Globally Required' : 'Chart-Dependent'} • Range{' '}
-                {effectiveConfig.fatMin ?? 2.0}%–{effectiveConfig.fatMax ?? 15.0}%
+                {effectiveConfig.fatMin ?? 0.1}%–{effectiveConfig.fatMax ?? 15.0}%
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-border-subtle/50">
@@ -357,7 +357,7 @@ export const ConfigurationPanel: React.FC = () => {
             <div className="p-3 rounded-xl bg-white border border-border-subtle">
               <span className="text-[11px] text-text-muted block">Fat % Range</span>
               <span className="font-mono font-bold text-text-primary mt-1 block">
-                {effectiveConfig.fatMin ?? 2.0}% – {effectiveConfig.fatMax ?? 15.0}%
+                {effectiveConfig.fatMin ?? 0.1}% – {effectiveConfig.fatMax ?? 15.0}%
               </span>
             </div>
             <div className="p-3 rounded-xl bg-white border border-border-subtle">

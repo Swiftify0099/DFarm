@@ -1507,6 +1507,8 @@ export type StationStatusClassification = 'ONLINE' | 'DEGRADED' | 'OFFLINE' | 'B
 
 export interface StationMonitoringItem {
   deviceId: string
+  stationId?: string
+  deviceIdentifier?: string | null
   deviceName: string
   deviceType: string
   centerId: string | null

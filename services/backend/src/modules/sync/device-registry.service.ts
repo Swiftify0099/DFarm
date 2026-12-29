@@ -65,7 +65,14 @@ export class DeviceRegistryService {
     }
 
     const { centerId, deviceIdentifier, deviceType, publicKey, appVersion, organizationId: bodyOrgId } = parseResult.data;
-    const cleanDeviceIdentifier = deviceIdentifier.trim();
+    const rawTrimmedIdentifier = deviceIdentifier.trim();
+    const isEsp32Bridge = /^dfarm-esp32-/i.test(rawTrimmedIdentifier);
+    const cleanDeviceIdentifier = isEsp32Bridge
+      ? rawTrimmedIdentifier.toUpperCase()
+      : rawTrimmedIdentifier;
+    const cleanAppVersion = typeof appVersion === 'string' && appVersion.trim().length > 0
+      ? appVersion.trim()
+      : (isEsp32Bridge ? null : '1.0.0');
     const requestedOrgId = bodyOrgId || params.headerOrgId;
 
     const organizationId = this.resolveAuthoritativeOrganizationId(params.actor, requestedOrgId);
@@ -141,11 +148,18 @@ export class DeviceRegistryService {
       }
 
       // 4. Check existing device by device_identifier inside tenant DB
+      // ESP32 bridge IDs emitted by firmware are always uppercase (DFARM-ESP32-<MAC>);
+      // match case-insensitively so previously lowercase registrations reconcile cleanly.
       const existingDev = await client.query(
-        `SELECT id, organization_id, center_id, status, is_blocked, revoked_at, max_offline_hours
-         FROM devices
-         WHERE device_identifier = $1
-         LIMIT 1;`,
+        isEsp32Bridge
+          ? `SELECT id, organization_id, center_id, device_identifier, status, is_blocked, revoked_at, max_offline_hours
+             FROM devices
+             WHERE UPPER(device_identifier) = UPPER($1)
+             LIMIT 1;`
+          : `SELECT id, organization_id, center_id, device_identifier, status, is_blocked, revoked_at, max_offline_hours
+             FROM devices
+             WHERE device_identifier = $1
+             LIMIT 1;`,
         [cleanDeviceIdentifier]
       );
 
@@ -182,9 +196,10 @@ export class DeviceRegistryService {
            SET center_id = $1,
                device_type = $2,
                public_key = COALESCE($3, public_key),
+               device_identifier = $6,
                last_seen_at = NOW()
            WHERE id = $4 AND organization_id = $5;`,
-          [centerId, deviceType, publicKey || null, deviceId, organizationId]
+          [centerId, deviceType, publicKey || null, deviceId, organizationId, cleanDeviceIdentifier]
         );
       } else {
         const insertRes = await client.query(
@@ -207,7 +222,7 @@ export class DeviceRegistryService {
          ON CONFLICT (device_id) DO UPDATE SET
            client_app_version = COALESCE(EXCLUDED.client_app_version, device_sync_state.client_app_version),
            updated_at = NOW();`,
-        [deviceId, appVersion || '1.0.0']
+        [deviceId, cleanAppVersion]
       );
 
       // 6. Generate signed device token bound to device + organization + center + identifier

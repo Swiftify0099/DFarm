@@ -122,13 +122,17 @@ export interface Esp32BridgeDiagnosticsSnapshot {
   connectionState: Esp32BridgeConnectionState;
   trustStatus: Esp32DeviceTrustStatus;
   verifiedOnPhysicalHardware: false;
+  notificationsSubscribed: boolean;
   bridgeDeviceId: string | null;
   firmwareVersion: string | null;
   rssiDbm: number | null;
   batteryPct: number | null;
   lastHeartbeatAtMs: number | null;
+  lastAnalyzerFrameAtMs: number | null;
   lastMessageAtMs: number | null;
   lastAcceptedSequence: number;
+  lastRawFramePayload: string | null;
+  analyzerFramesReceived: number;
   reconnectAttempts: number;
   nextReconnectDelayMs: number | null;
   acceptedPackets: number;
@@ -263,6 +267,27 @@ export function computeReconnectDelayMs(
   const seed = options.randomSeed ?? 0.5;
   const jitter = Math.round(exp * jitterRatio * (seed * 2 - 1));
   return Math.max(250, Math.min(maxMs, exp + jitter));
+}
+
+/**
+ * Matches an ESP32 bridge identifier against a registered registry record.
+ * Firmware-derived `DFARM-ESP32-<MAC>` IDs are matched case-insensitively so
+ * legacy lowercase registrations reconcile cleanly with uppercase firmware IDs;
+ * all other device identifiers remain exact-match.
+ */
+export function matchesBridgeDeviceId(registeredId: string, candidateId: string): boolean {
+  const reg = registeredId.trim();
+  const cand = candidateId.trim();
+  if (!reg || !cand) return false;
+  if (/^dfarm-esp32-/i.test(reg) && /^dfarm-esp32-/i.test(cand)) {
+    return reg.toUpperCase() === cand.toUpperCase();
+  }
+  return reg === cand;
+}
+
+export function normalizeEsp32BridgeId(deviceId: string): string {
+  const trimmed = deviceId.trim();
+  return /^dfarm-esp32-/i.test(trimmed) ? trimmed.toUpperCase() : trimmed;
 }
 
 export function verifyEsp32BridgeEnvelope(
@@ -419,8 +444,8 @@ export function verifyEsp32BridgeEnvelope(
   }
 
   const requirePaired = trustContext.requirePairedRegistration ?? true;
-  const reg = trustContext.registeredDevices.find(
-    (d) => d.deviceId === envelope.bridgeDeviceId
+  const reg = trustContext.registeredDevices.find((d) =>
+    matchesBridgeDeviceId(d.deviceId, envelope.bridgeDeviceId)
   );
 
   if (requirePaired && !reg) {
@@ -502,7 +527,10 @@ export function verifyEsp32BridgeEnvelope(
     };
   }
 
-  const prevSeq = trustContext.lastAcceptedSequenceByDevice?.[envelope.bridgeDeviceId] ?? -1;
+  const normalizedSeqKey = normalizeEsp32BridgeId(envelope.bridgeDeviceId);
+  const seqMap = trustContext.lastAcceptedSequenceByDevice;
+  const prevSeq =
+    seqMap?.[normalizedSeqKey] ?? seqMap?.[envelope.bridgeDeviceId] ?? -1;
   if (envelope.sequence <= prevSeq) {
     return {
       trusted: false,
@@ -527,12 +555,17 @@ export function verifyEsp32BridgeEnvelope(
 export class Esp32BridgeClientCoordinator {
   private connectionState: Esp32BridgeConnectionState = 'DISCONNECTED';
   private trustStatus: Esp32DeviceTrustStatus = 'UNVERIFIED';
+  private notificationsSubscribed = false;
   private bridgeDeviceId: string | null = null;
+  private transportDeviceId: string | null = null;
   private firmwareVersion: string | null = null;
   private rssiDbm: number | null = null;
   private batteryPct: number | null = null;
   private lastHeartbeatAtMs: number | null = null;
+  private lastAnalyzerFrameAtMs: number | null = null;
   private lastMessageAtMs: number | null = null;
+  private lastRawFramePayload: string | null = null;
+  private analyzerFramesReceived = 0;
   private reconnectAttempts = 0;
   private nextReconnectDelayMs: number | null = null;
   private acceptedPackets = 0;
@@ -542,10 +575,32 @@ export class Esp32BridgeClientCoordinator {
   private lastErrorDetail: string | null = null;
 
   private rxLineBuffer = '';
+  private utf8Decoder: TextDecoder | null =
+    typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
   private lastSequenceByDevice: Record<string, number> = {};
   private trustContext: Esp32BridgeTrustContext;
   private transport: Esp32BleTransport | null;
   private unsubscribeFn: (() => void) | null = null;
+
+  private resetRxBuffer(): void {
+    this.rxLineBuffer = '';
+    this.utf8Decoder =
+      typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8', { fatal: false }) : null;
+  }
+
+  private decodeChunkToText(chunk: string | Uint8Array): string {
+    if (typeof chunk === 'string') {
+      return chunk;
+    }
+    if (this.utf8Decoder) {
+      return this.utf8Decoder.decode(chunk, { stream: true });
+    }
+    let out = '';
+    for (let i = 0; i < chunk.length; i++) {
+      out += String.fromCharCode(chunk[i] ?? 0);
+    }
+    return out;
+  }
 
   constructor(
     trustContext: Esp32BridgeTrustContext,
@@ -591,28 +646,75 @@ export class Esp32BridgeClientCoordinator {
   public updateTrustContext(next: Partial<Esp32BridgeTrustContext>): void {
     this.trustContext = { ...this.trustContext, ...next };
     if (this.bridgeDeviceId) {
-      const reg = this.trustContext.registeredDevices.find(
-        (d) => d.deviceId === this.bridgeDeviceId
+      const reg = this.trustContext.registeredDevices.find((d) =>
+        matchesBridgeDeviceId(d.deviceId, this.bridgeDeviceId!)
       );
       if (reg?.revoked) {
         this.handleRevoked('Bridge device revoked by backend registry.');
+      } else if (
+        reg &&
+        reg.paired &&
+        (!this.trustContext.activeOrganizationId ||
+          reg.organizationId === this.trustContext.activeOrganizationId) &&
+        (!this.trustContext.activeCenterId ||
+          !reg.centerId ||
+          reg.centerId === this.trustContext.activeCenterId)
+      ) {
+        if (
+          this.trustStatus === 'UNREGISTERED_DEVICE' ||
+          this.trustStatus === 'CENTER_MISMATCH' ||
+          this.trustStatus === 'ORGANIZATION_MISMATCH' ||
+          (this.trustStatus === 'UNVERIFIED' && (this.acceptedPackets > 0 || this.rejectedPackets > 0))
+        ) {
+          this.trustStatus = 'VERIFIED_REGISTERED';
+          this.lastErrorCode = null;
+          this.lastErrorDetail = null;
+        }
+      } else if (this.trustStatus === 'VERIFIED_REGISTERED' && !reg) {
+        this.trustStatus = 'UNREGISTERED_DEVICE';
+        this.lastErrorCode = 'UNREGISTERED_DEVICE';
+        this.lastErrorDetail = `Bridge device ${this.bridgeDeviceId} is not registered for this dairy.`;
+      } else if (
+        this.trustStatus === 'VERIFIED_REGISTERED' &&
+        reg &&
+        this.trustContext.activeOrganizationId &&
+        reg.organizationId !== this.trustContext.activeOrganizationId
+      ) {
+        this.trustStatus = 'ORGANIZATION_MISMATCH';
+        this.lastErrorCode = 'ORGANIZATION_MISMATCH';
+        this.lastErrorDetail = 'Bridge device belongs to a different dairy organization.';
+      } else if (
+        this.trustStatus === 'VERIFIED_REGISTERED' &&
+        reg &&
+        this.trustContext.activeCenterId &&
+        reg.centerId &&
+        reg.centerId !== this.trustContext.activeCenterId
+      ) {
+        this.trustStatus = 'CENTER_MISMATCH';
+        this.lastErrorCode = 'CENTER_MISMATCH';
+        this.lastErrorDetail = 'Bridge device is assigned to another collection center.';
       }
     }
   }
 
   public getDiagnostics(): Esp32BridgeDiagnosticsSnapshot {
-    const seq = this.bridgeDeviceId ? (this.lastSequenceByDevice[this.bridgeDeviceId] ?? -1) : -1;
+    const seqKey = this.bridgeDeviceId ? normalizeEsp32BridgeId(this.bridgeDeviceId) : null;
+    const seq = seqKey ? (this.lastSequenceByDevice[seqKey] ?? -1) : -1;
     return {
       connectionState: this.connectionState,
       trustStatus: this.trustStatus,
       verifiedOnPhysicalHardware: false,
+      notificationsSubscribed: this.notificationsSubscribed,
       bridgeDeviceId: this.bridgeDeviceId,
       firmwareVersion: this.firmwareVersion,
       rssiDbm: this.rssiDbm,
       batteryPct: this.batteryPct,
       lastHeartbeatAtMs: this.lastHeartbeatAtMs,
+      lastAnalyzerFrameAtMs: this.lastAnalyzerFrameAtMs,
       lastMessageAtMs: this.lastMessageAtMs,
       lastAcceptedSequence: seq,
+      lastRawFramePayload: this.lastRawFramePayload,
+      analyzerFramesReceived: this.analyzerFramesReceived,
       reconnectAttempts: this.reconnectAttempts,
       nextReconnectDelayMs: this.nextReconnectDelayMs,
       acceptedPackets: this.acceptedPackets,
@@ -637,27 +739,30 @@ export class Esp32BridgeClientCoordinator {
       throw new Error(this.lastErrorDetail);
     }
 
-    const reg = this.trustContext.registeredDevices.find((d) => d.deviceId === deviceId);
+    const reg = this.trustContext.registeredDevices.find((d) =>
+      matchesBridgeDeviceId(d.deviceId, deviceId)
+    );
     if (reg?.revoked) {
       this.handleRevoked('Cannot connect to a revoked ESP32 bridge.');
       throw new Error(this.lastErrorDetail ?? 'Bridge device revoked.');
     }
-
-    this.bridgeDeviceId = deviceId;
-    this.connectionState = 'CONNECTING';
-    this.lastErrorCode = null;
-    this.lastErrorDetail = null;
-
-    await this.transport.connect(deviceId);
-    this.connectionState = 'CONNECTED';
-    this.reconnectAttempts = 0;
-    this.nextReconnectDelayMs = null;
 
     if (this.unsubscribeFn) {
       this.unsubscribeFn();
       this.unsubscribeFn = null;
     }
 
+    this.resetRxBuffer();
+    this.notificationsSubscribed = false;
+    this.transportDeviceId = deviceId;
+    this.bridgeDeviceId = null;
+    this.trustStatus = 'UNVERIFIED';
+    this.connectionState = 'CONNECTING';
+    this.lastErrorCode = null;
+    this.lastErrorDetail = null;
+
+    // Subscribe BEFORE initiating connect() so initial HEARTBEAT/DIAGNOSTICS sent
+    // immediately after CCCD (0x2902) confirmation are never dropped.
     this.unsubscribeFn = this.transport.subscribeNotifications(
       deviceId,
       (chunk) => {
@@ -671,11 +776,36 @@ export class Esp32BridgeClientCoordinator {
         }
       },
       (reason) => {
+        if (this.connectionState === 'CONNECTING') {
+          return;
+        }
         const msg = reason ?? 'BLE link dropped';
         this.markConnectionLost(msg);
         onConnectionLost?.(msg);
       }
     );
+
+    try {
+      await this.transport.connect(deviceId);
+      this.connectionState = 'CONNECTED';
+      this.notificationsSubscribed = true;
+      this.reconnectAttempts = 0;
+      this.nextReconnectDelayMs = null;
+    } catch (err: any) {
+      if (this.unsubscribeFn) {
+        this.unsubscribeFn();
+        this.unsubscribeFn = null;
+      }
+      this.resetRxBuffer();
+      this.notificationsSubscribed = false;
+      this.transportDeviceId = null;
+      if ((this.connectionState as Esp32BridgeConnectionState) !== 'REVOKED') {
+        this.connectionState = 'ERROR';
+      }
+      this.lastErrorCode = 'BLE_CONNECT_FAILED';
+      this.lastErrorDetail = err?.message || 'BLE connection failed.';
+      throw err;
+    }
   }
 
   public async disconnect(): Promise<void> {
@@ -683,10 +813,17 @@ export class Esp32BridgeClientCoordinator {
       this.unsubscribeFn();
       this.unsubscribeFn = null;
     }
-    if (this.transport && this.bridgeDeviceId) {
-      await this.transport.disconnect(this.bridgeDeviceId);
+    const activeTargetId = this.transportDeviceId ?? this.bridgeDeviceId;
+    if (this.transport && activeTargetId) {
+      await this.transport.disconnect(activeTargetId);
     }
-    this.rxLineBuffer = '';
+    this.resetRxBuffer();
+    this.notificationsSubscribed = false;
+    this.analyzerFramesReceived = 0;
+    this.lastAnalyzerFrameAtMs = null;
+    this.lastRawFramePayload = null;
+    this.transportDeviceId = null;
+    this.bridgeDeviceId = null;
     if (this.connectionState !== 'REVOKED') {
       this.connectionState = 'DISCONNECTED';
     }
@@ -696,6 +833,8 @@ export class Esp32BridgeClientCoordinator {
     if (this.connectionState === 'REVOKED') {
       return 0;
     }
+    this.resetRxBuffer();
+    this.notificationsSubscribed = false;
     this.reconnectAttempts += 1;
     const delayMs = computeReconnectDelayMs(this.reconnectAttempts);
     this.nextReconnectDelayMs = delayMs;
@@ -706,6 +845,8 @@ export class Esp32BridgeClientCoordinator {
   }
 
   public handleRevoked(reason: string): void {
+    this.resetRxBuffer();
+    this.notificationsSubscribed = false;
     this.connectionState = 'REVOKED';
     this.trustStatus = 'REVOKED_DEVICE';
     this.lastErrorCode = 'DEVICE_REVOKED';
@@ -720,20 +861,31 @@ export class Esp32BridgeClientCoordinator {
     chunk: string | Uint8Array,
     nowMs: number = Date.now()
   ): Esp32BridgeVerificationResult[] {
-    const textChunk =
-      typeof chunk === 'string'
-        ? chunk
-        : typeof TextDecoder !== 'undefined'
-          ? new TextDecoder('utf-8', { fatal: false }).decode(chunk)
-          : String.fromCharCode(...Array.from(chunk));
+    const textChunk = this.decodeChunkToText(chunk);
 
     this.rxLineBuffer += textChunk;
     if (this.rxLineBuffer.length > 16384) {
-      this.rxLineBuffer = '';
+      this.resetRxBuffer();
       this.rejectedPackets += 1;
       this.lastErrorCode = 'RX_BUFFER_OVERFLOW';
       this.lastErrorDetail = 'BLE bridge buffer overflowed before newline delimiter.';
-      return [];
+      return [
+        {
+          trusted: false,
+          trustStatus: 'MALFORMED_ENVELOPE',
+          verifiedOnPhysicalHardware: false,
+          envelope: null,
+          rejectionReason: this.lastErrorDetail,
+          sanitizedDiagnostics: {
+            bridgeDeviceId: this.bridgeDeviceId,
+            sourceHardware: 'UNKNOWN',
+            sequence: null,
+            rssiDbm: this.rssiDbm,
+            batteryPct: this.batteryPct,
+            firmwareVersion: this.firmwareVersion,
+          },
+        },
+      ];
     }
 
     const results: Esp32BridgeVerificationResult[] = [];
@@ -749,8 +901,10 @@ export class Esp32BridgeClientCoordinator {
         lastAcceptedSequenceByDevice: this.lastSequenceByDevice,
       });
 
-      if (verification.sanitizedDiagnostics.bridgeDeviceId && !this.bridgeDeviceId) {
-        this.bridgeDeviceId = verification.sanitizedDiagnostics.bridgeDeviceId;
+      if (verification.sanitizedDiagnostics.bridgeDeviceId) {
+        this.bridgeDeviceId = normalizeEsp32BridgeId(
+          verification.sanitizedDiagnostics.bridgeDeviceId
+        );
       }
       if (verification.sanitizedDiagnostics.rssiDbm !== null) {
         this.rssiDbm = verification.sanitizedDiagnostics.rssiDbm;
@@ -763,13 +917,17 @@ export class Esp32BridgeClientCoordinator {
       }
 
       if (verification.trusted && verification.envelope) {
+        const seqKey = normalizeEsp32BridgeId(verification.envelope.bridgeDeviceId);
         this.acceptedPackets += 1;
         this.lastMessageAtMs = nowMs;
         this.trustStatus = verification.trustStatus;
-        this.lastSequenceByDevice[verification.envelope.bridgeDeviceId] =
-          verification.envelope.sequence;
+        this.lastSequenceByDevice[seqKey] = verification.envelope.sequence;
         if (verification.envelope.msgType === 'HEARTBEAT') {
           this.lastHeartbeatAtMs = nowMs;
+        } else if (verification.envelope.msgType === 'RAW_SERIAL_FRAME') {
+          this.analyzerFramesReceived += 1;
+          this.lastAnalyzerFrameAtMs = nowMs;
+          this.lastRawFramePayload = verification.envelope.payload;
         }
         if (this.connectionState !== 'REVOKED') {
           this.connectionState = 'CONNECTED';

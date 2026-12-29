@@ -39,6 +39,9 @@ import {
   Copy,
 } from 'lucide-react'
 
+const getStationIdentifier = (s: Pick<StationMonitoringItem, 'deviceId' | 'deviceIdentifier' | 'hardwareSerial'>): string =>
+  s.deviceIdentifier || s.hardwareSerial || s.deviceId
+
 export const DeviceManagement: React.FC = () => {
   const queryClient = useQueryClient()
   const { user, dataScope, isOnline = true } = useAuth()
@@ -81,7 +84,11 @@ export const DeviceManagement: React.FC = () => {
   })
 
   // Center list for scoping
-  const { data: centers = [] } = useQuery({
+  const {
+    data: centers = [],
+    isLoading: isCentersLoading,
+    error: centersError,
+  } = useQuery({
     queryKey: ['dairyCenters', user?.dairyId],
     queryFn: () => api.staff.getCenters(),
     enabled: Boolean(user?.dairyId) && isOnline !== false,
@@ -103,7 +110,7 @@ export const DeviceManagement: React.FC = () => {
 
   // Block Station Mutation
   const blockMutation = useMutation({
-    mutationFn: ({ deviceId, reason }: { deviceId: string; reason?: string }) =>
+    mutationFn: ({ deviceId, reason }: { deviceId: string; deviceLabel: string; reason?: string }) =>
       api.dairyAdmin.blockStation(deviceId, reason),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['dairyAdminStations'] })
@@ -111,7 +118,7 @@ export const DeviceManagement: React.FC = () => {
       setBlockingStation(null)
       setNotice({
         type: 'success',
-        message: `Station ${variables.deviceId} has been blocked and revoked from collection operations.`,
+        message: `Station ${variables.deviceLabel} has been blocked and revoked from collection operations.`,
       })
     },
     onError: (err: any) => {
@@ -121,14 +128,15 @@ export const DeviceManagement: React.FC = () => {
 
   // Unblock Station Mutation
   const unblockMutation = useMutation({
-    mutationFn: (deviceId: string) => api.dairyAdmin.unblockStation(deviceId),
-    onSuccess: (_, deviceId) => {
+    mutationFn: ({ deviceId }: { deviceId: string; deviceLabel: string }) =>
+      api.dairyAdmin.unblockStation(deviceId),
+    onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['dairyAdminStations'] })
       queryClient.invalidateQueries({ queryKey: ['dairyAdminMetrics'] })
       setUnblockingStation(null)
       setNotice({
         type: 'success',
-        message: `Station ${deviceId} has been successfully restored and unblocked.`,
+        message: `Station ${variables.deviceLabel} has been successfully restored and unblocked.`,
       })
     },
     onError: (err: any) => {
@@ -182,7 +190,7 @@ export const DeviceManagement: React.FC = () => {
       : (scope.effectiveCenterId || scope.assignedCenterIds[0] || '')
     setProvisionCenterId(prefill?.centerId || fallbackCenter)
     setProvisionDeviceType('COUNTER_TERMINAL')
-    setProvisionAppVersion(prefill?.appVersion || '1.0.0')
+    setProvisionAppVersion(prefill?.appVersion || '')
     setIsProvisionModalOpen(true)
   }
 
@@ -204,6 +212,26 @@ export const DeviceManagement: React.FC = () => {
   const authorizedCenters = scope.isOrganizationWide
     ? centers
     : centers.filter((c) => scope.assignedCenterIds.includes(c.id))
+
+  // Avoid leaving the modal stuck with an empty centerId when opened before centers finish loading
+  React.useEffect(() => {
+    if (!isProvisionModalOpen || provisionCenterId || authorizedCenters.length === 0) return
+    const fallbackCenter = scope.isOrganizationWide
+      ? (selectedCenterId !== 'ALL' && authorizedCenters.some((c) => c.id === selectedCenterId)
+          ? selectedCenterId
+          : authorizedCenters[0]!.id)
+      : (scope.effectiveCenterId && authorizedCenters.some((c) => c.id === scope.effectiveCenterId)
+          ? scope.effectiveCenterId
+          : authorizedCenters[0]!.id)
+    setProvisionCenterId(fallbackCenter)
+  }, [
+    isProvisionModalOpen,
+    provisionCenterId,
+    authorizedCenters,
+    scope.isOrganizationWide,
+    scope.effectiveCenterId,
+    selectedCenterId,
+  ])
 
   const centerOptions = scope.isOrganizationWide
     ? [{ label: 'All Centers', value: 'ALL' }, ...authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))]
@@ -242,7 +270,7 @@ export const DeviceManagement: React.FC = () => {
           <div>
             <span className="font-bold text-sm text-[#211B18]">{r.deviceName}</span>
             <p className="text-[10px] text-[#817A75] font-mono mt-0.5">
-              ID: {r.deviceId} • {r.deviceType}
+              ID: {getStationIdentifier(r)} • {r.deviceType}
             </p>
             {r.appVersion && (
               <span className="text-[9px] px-1.5 py-0.2 bg-stone-100 text-stone-600 rounded font-mono">
@@ -388,8 +416,9 @@ export const DeviceManagement: React.FC = () => {
               size="sm"
               onClick={() =>
                 openProvisionModal({
-                  deviceIdentifier: r.deviceId,
+                  deviceIdentifier: getStationIdentifier(r),
                   centerId: r.centerId || undefined,
+                  appVersion: r.appVersion || undefined,
                 })
               }
               leftIcon={<KeyRound size={12} className="text-[#FF6A00]" />}
@@ -663,7 +692,10 @@ export const DeviceManagement: React.FC = () => {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              const cleanId = provisionDeviceIdentifier.trim()
+              const rawTrimmed = provisionDeviceIdentifier.trim()
+              const cleanId = /^dfarm-esp32-/i.test(rawTrimmed)
+                ? rawTrimmed.toUpperCase()
+                : rawTrimmed
               if (cleanId.length < 3 || cleanId.length > 100) {
                 setProvisionError('Device Identifier must be between 3 and 100 characters.')
                 return
@@ -673,11 +705,10 @@ export const DeviceManagement: React.FC = () => {
                 return
               }
               setProvisionError(null)
+              const trimmedVersion = provisionAppVersion.trim()
               const resolvedVersion =
-                provisionAppVersion.trim() ||
-                (cleanId.toUpperCase().startsWith('DFARM-ESP32-')
-                  ? 'dfarm-ekomilk-kam98-ble-1.0.0'
-                  : '1.0.0')
+                trimmedVersion ||
+                (cleanId.startsWith('DFARM-ESP32-') ? undefined : '1.0.0')
               registerMutation.mutate({
                 centerId: provisionCenterId,
                 deviceIdentifier: cleanId,
@@ -688,12 +719,18 @@ export const DeviceManagement: React.FC = () => {
             className="space-y-4 text-left"
           >
             {provisionError && <ClayAlert type="danger" message={provisionError} />}
+            {centersError && (
+              <ClayAlert
+                type="danger"
+                message={`Unable to load active collection centers: ${(centersError as any)?.message || 'Request failed'}.`}
+              />
+            )}
 
             <ClayInput
               label="Device Identifier / ESP32 Bridge ID"
               value={provisionDeviceIdentifier}
               onChange={(e) => setProvisionDeviceIdentifier(e.target.value)}
-              placeholder="e.g. DFARM-ESP32-704BCA8F2580 or KIOSK_MAIN"
+              placeholder="e.g. DFARM-ESP32-3076F592AE50 or KIOSK_MAIN"
               hint="Enter the exact Bridge Device ID shown in the ESP32 Serial Monitor / BLE warning, or a kiosk ID like KIOSK_MAIN."
               required
             />
@@ -705,7 +742,7 @@ export const DeviceManagement: React.FC = () => {
               options={
                 authorizedCenters.length > 0
                   ? authorizedCenters.map((c) => ({ label: `${c.name} (${c.code})`, value: c.id }))
-                  : [{ label: 'No active centers available', value: '' }]
+                  : [{ label: isCentersLoading ? 'Loading active centers...' : 'No active centers available', value: '' }]
               }
             />
 
@@ -724,7 +761,7 @@ export const DeviceManagement: React.FC = () => {
               label="Firmware / App Version (Optional)"
               value={provisionAppVersion}
               onChange={(e) => setProvisionAppVersion(e.target.value)}
-              placeholder="e.g. dfarm-ekomilk-kam98-ble-1.0.0"
+              placeholder="e.g. dfarm-ekomilk-kam98-ble-1.2.0"
               hint="Recorded in device diagnostics metadata."
             />
 
@@ -751,10 +788,14 @@ export const DeviceManagement: React.FC = () => {
           isOpen={Boolean(blockingStation)}
           onClose={() => setBlockingStation(null)}
           onConfirm={(reason) =>
-            blockMutation.mutate({ deviceId: blockingStation.deviceId, reason })
+            blockMutation.mutate({
+              deviceId: blockingStation.deviceId,
+              deviceLabel: getStationIdentifier(blockingStation),
+              reason,
+            })
           }
           title={`Block Station: ${blockingStation.deviceName}`}
-          message={`Are you sure you want to block station '${blockingStation.deviceName}' (${blockingStation.deviceId})? The hardware will be immediately revoked from recording collections and syncing transactions.`}
+          message={`Are you sure you want to block station '${blockingStation.deviceName}' (${getStationIdentifier(blockingStation)})? The hardware will be immediately revoked from recording collections and syncing transactions.`}
           confirmText="Block Hardware"
           variant="danger"
           requireReason={true}
@@ -769,9 +810,14 @@ export const DeviceManagement: React.FC = () => {
         <ConfirmationModal
           isOpen={Boolean(unblockingStation)}
           onClose={() => setUnblockingStation(null)}
-          onConfirm={() => unblockMutation.mutate(unblockingStation.deviceId)}
+          onConfirm={() =>
+            unblockMutation.mutate({
+              deviceId: unblockingStation.deviceId,
+              deviceLabel: getStationIdentifier(unblockingStation),
+            })
+          }
           title={`Unblock Station: ${unblockingStation.deviceName}`}
-          message={`Are you sure you want to restore and unblock station '${unblockingStation.deviceName}' (${unblockingStation.deviceId})? The station will be re-authorized to record collections.`}
+          message={`Are you sure you want to restore and unblock station '${unblockingStation.deviceName}' (${getStationIdentifier(unblockingStation)})? The station will be re-authorized to record collections.`}
           confirmText="Restore Station"
           variant="primary"
           isLoading={unblockMutation.isPending}

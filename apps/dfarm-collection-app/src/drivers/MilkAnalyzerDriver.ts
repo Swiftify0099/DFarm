@@ -345,8 +345,8 @@ export class MilkAnalyzerDriver {
     }
 
     const validationErrors: string[] = []
-    if (fatVal !== null && (fatVal < 2.0 || fatVal > 15.0)) {
-      validationErrors.push(`FAT percentage (${fatVal}%) is out of biological bounds [2.0% - 15.0%]`)
+    if (fatVal !== null && (fatVal < 0 || fatVal > 15.0)) {
+      validationErrors.push(`FAT percentage (${fatVal}%) is out of biological bounds [0.0% - 15.0%]`)
     }
     if (snfVal !== null && (snfVal < 6.0 || snfVal > 12.0)) {
       validationErrors.push(`SNF percentage (${snfVal}%) is out of biological bounds [6.0% - 12.0%]`)

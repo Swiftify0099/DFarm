@@ -2,8 +2,13 @@ import React, { useState, useEffect } from 'react'
 import type { HardwareDevice } from '@/types'
 import type { AnalyzerModelTarget } from '@dfarm/shared-types'
 import { ClayModal, ClayButton, ClayBadge } from '@/components/ui'
-import { RefreshCw, CheckCircle2, AlertCircle, Cpu, Cable } from 'lucide-react'
+import { RefreshCw, CheckCircle2, AlertCircle, Cpu, Cable, Bluetooth, BluetoothOff } from 'lucide-react'
 import { useHardware } from '@/context/HardwareContext'
+import {
+  NUS_RX_CHAR_UUID,
+  NUS_SERVICE_UUID,
+  NUS_TX_CHAR_UUID,
+} from '@/drivers/Esp32BleGatewayDriver'
 
 interface ReconnectWizardProps {
   device: HardwareDevice | null
@@ -18,10 +23,18 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
   onClose,
   onDeviceRefreshed,
 }) => {
-  const { connectScale, connectAnalyzer, connectRfidSerial } = useHardware()
+  const {
+    connectScale,
+    connectAnalyzer,
+    connectRfidSerial,
+    esp32GatewayState,
+    connectEsp32Analyzer,
+    disconnectEsp32Analyzer,
+  } = useHardware()
   const [isPinging, setIsPinging] = useState(false)
   const [pingResult, setPingResult] = useState<{ ok: boolean; message: string } | null>(null)
   const [isConnectingSerial, setIsConnectingSerial] = useState(false)
+  const [isConnectingBle, setIsConnectingBle] = useState(false)
   const [selectedBaudRate, setSelectedBaudRate] = useState<string>('')
   const [selectedAnalyzerModel, setSelectedAnalyzerModel] = useState<AnalyzerModelTarget>('EKOMILK_ULTRA')
 
@@ -106,6 +119,33 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
     }
   }
 
+  const handleConnectBle = async () => {
+    setIsConnectingBle(true)
+    setPingResult(null)
+    try {
+      const ok = await connectEsp32Analyzer()
+      if (ok) {
+        setPingResult({
+          ok: true,
+          message: 'ESP32 BLE Bridge (DDFarm-EKOMILK) connected via Web Bluetooth NUS. Check live notification counters in Hardware Diagnostics.',
+        })
+        onDeviceRefreshed()
+      } else {
+        setPingResult({
+          ok: false,
+          message: esp32GatewayState?.lastError || 'Web Bluetooth selection cancelled or connection failed.',
+        })
+      }
+    } catch (err: any) {
+      setPingResult({
+        ok: false,
+        message: `BLE connection error: ${err.message}`,
+      })
+    } finally {
+      setIsConnectingBle(false)
+    }
+  }
+
   return (
     <ClayModal
       isOpen={isOpen}
@@ -126,7 +166,9 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
           <div className="flex justify-between items-center">
             <span className="text-text-muted">Baud Rate / Protocol:</span>
             <span className="font-mono font-semibold text-text-primary">
-              {selectedBaudRate
+              {device.connectionType === 'WEB_BLUETOOTH'
+                ? 'BLE NUS (UART 2400 8N1 read-only)'
+                : selectedBaudRate
                 ? `${selectedBaudRate} Baud`
                 : device.baudRate
                 ? `${device.baudRate} Baud`
@@ -135,6 +177,24 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
                 : 'Native USB / WASM'}
             </span>
           </div>
+
+          {device.connectionType === 'WEB_BLUETOOTH' && (
+            <div className="pt-2 border-t border-border-subtle space-y-1.5 text-[11px] font-mono">
+              <p className="font-sans text-text-secondary">
+                <strong>ESP32 BLE Bridge</strong> — separate from Direct Analyzer Web Serial. Do not select a COM port here.
+              </p>
+              <div className="break-all">Service: <strong>{NUS_SERVICE_UUID}</strong></div>
+              <div className="break-all">TX Notify: <strong>{NUS_TX_CHAR_UUID}</strong></div>
+              <div className="break-all">RX Write: <strong>{NUS_RX_CHAR_UUID}</strong></div>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 pt-1">
+                <span>Notify: <strong>{esp32GatewayState?.notificationsSubscribed ? 'ON' : 'OFF'}</strong></span>
+                <span>Events: <strong>{esp32GatewayState?.notificationEventCount ?? 0}</strong></span>
+                <span>Bytes: <strong>{esp32GatewayState?.receivedByteCount ?? 0}</strong></span>
+                <span>HB: <strong>{esp32GatewayState?.heartbeatCount ?? 0}</strong></span>
+                <span>RAW: <strong>{esp32GatewayState?.rawSerialFrameCount ?? 0}</strong></span>
+              </div>
+            </div>
+          )}
 
           {device.connectionType === 'WEB_SERIAL' && (
             <div className="pt-2 border-t border-border-subtle space-y-2">
@@ -206,6 +266,30 @@ export const ReconnectWizard: React.FC<ReconnectWizardProps> = ({
           <ClayButton variant="outline" size="sm" onClick={onClose}>
             Done
           </ClayButton>
+          {device.connectionType === 'WEB_BLUETOOTH' && (
+            esp32GatewayState?.status === 'CONNECTED' ? (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => void disconnectEsp32Analyzer()}
+                className="flex items-center space-x-1.5"
+              >
+                <BluetoothOff className="w-3.5 h-3.5" />
+                <span>Disconnect ESP32 BLE</span>
+              </ClayButton>
+            ) : (
+              <ClayButton
+                variant="secondary"
+                size="sm"
+                onClick={() => void handleConnectBle()}
+                disabled={isConnectingBle || !esp32GatewayState?.isSupported || !esp32GatewayState?.isSecureContext}
+                className="flex items-center space-x-1.5"
+              >
+                <Bluetooth className="w-3.5 h-3.5" />
+                <span>{isConnectingBle ? 'Selecting BLE...' : 'Connect ESP32 BLE'}</span>
+              </ClayButton>
+            )
+          )}
           {device.connectionType === 'WEB_SERIAL' && (
             <ClayButton
               variant="secondary"

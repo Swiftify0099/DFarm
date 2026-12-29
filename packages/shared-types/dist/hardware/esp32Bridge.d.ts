@@ -82,13 +82,17 @@ export interface Esp32BridgeDiagnosticsSnapshot {
     connectionState: Esp32BridgeConnectionState;
     trustStatus: Esp32DeviceTrustStatus;
     verifiedOnPhysicalHardware: false;
+    notificationsSubscribed: boolean;
     bridgeDeviceId: string | null;
     firmwareVersion: string | null;
     rssiDbm: number | null;
     batteryPct: number | null;
     lastHeartbeatAtMs: number | null;
+    lastAnalyzerFrameAtMs: number | null;
     lastMessageAtMs: number | null;
     lastAcceptedSequence: number;
+    lastRawFramePayload: string | null;
+    analyzerFramesReceived: number;
     reconnectAttempts: number;
     nextReconnectDelayMs: number | null;
     acceptedPackets: number;
@@ -123,16 +127,29 @@ export declare function computeReconnectDelayMs(attempt: number, options?: {
     jitterRatio?: number;
     randomSeed?: number;
 }): number;
+/**
+ * Matches an ESP32 bridge identifier against a registered registry record.
+ * Firmware-derived `DFARM-ESP32-<MAC>` IDs are matched case-insensitively so
+ * legacy lowercase registrations reconcile cleanly with uppercase firmware IDs;
+ * all other device identifiers remain exact-match.
+ */
+export declare function matchesBridgeDeviceId(registeredId: string, candidateId: string): boolean;
+export declare function normalizeEsp32BridgeId(deviceId: string): string;
 export declare function verifyEsp32BridgeEnvelope(rawInput: unknown, trustContext: Esp32BridgeTrustContext): Esp32BridgeVerificationResult;
 export declare class Esp32BridgeClientCoordinator {
     private connectionState;
     private trustStatus;
+    private notificationsSubscribed;
     private bridgeDeviceId;
+    private transportDeviceId;
     private firmwareVersion;
     private rssiDbm;
     private batteryPct;
     private lastHeartbeatAtMs;
+    private lastAnalyzerFrameAtMs;
     private lastMessageAtMs;
+    private lastRawFramePayload;
+    private analyzerFramesReceived;
     private reconnectAttempts;
     private nextReconnectDelayMs;
     private acceptedPackets;
@@ -141,10 +158,13 @@ export declare class Esp32BridgeClientCoordinator {
     private lastErrorCode;
     private lastErrorDetail;
     private rxLineBuffer;
+    private utf8Decoder;
     private lastSequenceByDevice;
     private trustContext;
     private transport;
     private unsubscribeFn;
+    private resetRxBuffer;
+    private decodeChunkToText;
     constructor(trustContext: Esp32BridgeTrustContext, transport?: Esp32BleTransport | null);
     isTransportAttached(): boolean;
     setTransport(transport: Esp32BleTransport | null): void;

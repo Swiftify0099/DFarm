@@ -95,6 +95,9 @@ function formatStructuredCalibrationError(err: any, fallback: string): string {
   }
 }
 
+const getStationIdentifier = (s: Pick<StationMonitoringItem, 'deviceId' | 'deviceIdentifier' | 'hardwareSerial'>): string =>
+  s.deviceIdentifier || s.hardwareSerial || s.deviceId
+
 export interface EkomilkCalibrationPanelProps {
   stations: StationMonitoringItem[]
   isOnline?: boolean
@@ -120,8 +123,8 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
       (s) => s.statusClassification !== 'BLOCKED' && !s.isBlocked
     )
     return [...active].sort((a, b) => {
-      const aEsp = a.deviceId.toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
-      const bEsp = b.deviceId.toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
+      const aEsp = getStationIdentifier(a).toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
+      const bEsp = getStationIdentifier(b).toUpperCase().startsWith('DFARM-ESP32-') ? 1 : 0
       return bEsp - aEsp
     })
   }, [stations])
@@ -168,7 +171,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
       activeOrganizationId: user.dairyId,
       activeCenterId: selectedStation?.centerId ?? null,
       registeredDevices: stations.map((s) => ({
-        deviceId: s.deviceId,
+        deviceId: getStationIdentifier(s),
         organizationId: user.dairyId,
         centerId: s.centerId || null,
         revoked: Boolean(s.isBlocked || s.statusClassification === 'BLOCKED'),
@@ -299,10 +302,16 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
     [cfg]
   )
 
+  const selectedStationIdentifier = selectedStation
+    ? getStationIdentifier(selectedStation)
+    : selectedDeviceId
+
   const bleMatchesSelectedDevice = Boolean(
     bleSnap.connectionState === 'CONNECTED' &&
       bleSnap.rxReady &&
-      (!bleSnap.bridgeDeviceId || bleSnap.bridgeDeviceId === selectedDeviceId)
+      (!bleSnap.bridgeDeviceId ||
+        bleSnap.bridgeDeviceId === selectedStationIdentifier ||
+        bleSnap.bridgeDeviceId === selectedDeviceId)
   )
 
   const readiness = useMemo(
@@ -780,7 +789,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
               options={
                 machineOptions.length > 0
                   ? machineOptions.map((m) => ({
-                      label: `${m.deviceId} (${m.centerName || 'Center'})`,
+                      label: `${getStationIdentifier(m)} (${m.centerName || 'Center'})`,
                       value: m.deviceId,
                     }))
                   : [{ label: 'No active registered machines', value: '' }]
@@ -853,7 +862,7 @@ export const EkomilkCalibrationPanel: React.FC<EkomilkCalibrationPanelProps> = (
                 <Cpu size={16} className="text-[#FF6A00]" /> {t('calib.autoHeading')}
               </h3>
               <p className="text-[11px] font-mono text-[#817A75] mt-0.5">
-                Machine: {selectedDeviceId || 'None'} • FW: {effectiveFirmwareVersion || 'Unknown'} • BLE:{' '}
+                Machine: {selectedStationIdentifier || 'None'} • FW: {effectiveFirmwareVersion || 'Unknown'} • BLE:{' '}
                 {bleSnap.connectionState}
               </p>
             </div>

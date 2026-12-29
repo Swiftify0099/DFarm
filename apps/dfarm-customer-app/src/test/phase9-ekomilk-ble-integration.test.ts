@@ -295,4 +295,474 @@ describe('Phase 9 — Android Native BLE NUS Transport & KAM98-2A Orchestrator I
     await expect(orchestrator.scanForEkomilkBridges()).rejects.toThrow('PERMISSION_DENIED');
     expect(orchestrator.getDiagnosticsSnapshot().bleError).toContain('PERMISSION_DENIED');
   });
+
+  it('tracks firmware bridgeDeviceId separately from BLE MAC, matches legacy lowercase ESP32 registrations, and transitions trust on syncTenantContext', async () => {
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    const mockEmitter = {
+      addListener(eventName: string, cb: (payload: any) => void) {
+        if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+        listeners.get(eventName)!.add(cb);
+        return { remove: () => listeners.get(eventName)?.delete(cb) };
+      },
+    };
+    const emit = (eventName: string, payload: any) => {
+      for (const cb of listeners.get(eventName) ?? []) cb(payload);
+    };
+    let disconnectedAddr: string | null = null;
+    const mockNative = {
+      async getTransportCapabilities() {
+        return {
+          bleNativeModuleAvailable: true,
+          usbSerialNativeModuleAvailable: false,
+          bluetoothPrinterNativeModuleAvailable: false,
+          bluetoothEnabled: true,
+          hasBleScanPermission: true,
+          hasBleConnectPermission: true,
+          verifiedOnPhysicalHardware: false,
+          activeBleAddress: null,
+        };
+      },
+      async listUsbSerialDevices() {
+        return [];
+      },
+      async scanBleGattDevices() {
+        return [];
+      },
+      async connectBleGattDevice(address: string) {
+        return { connected: true, address };
+      },
+      async disconnectBleDevice() {
+        disconnectedAddr = 'AA:BB:CC:11:22:33';
+        return true;
+      },
+      async printEscPosBluetooth() {
+        return { printed: false, bytesWritten: 0, verifiedOnPhysicalHardware: false };
+      },
+    };
+    const driver = new AndroidNativeHardwareTransport(mockNative, mockEmitter);
+    const orchestrator = new ExpoHardwareSessionOrchestrator({
+      organizationId: 'org-dairy-1',
+      centerId: 'center-a',
+      nativeTransport: driver,
+      registeredBridges: [],
+    });
+
+    await orchestrator.connectEkomilkBridge('AA:BB:CC:11:22:33', 'DDFarm-EKOMILK');
+    const unregEnv = signEsp32BridgeEnvelope({
+      v: 1,
+      msgType: 'RAW_SERIAL_FRAME',
+      bridgeDeviceId: 'DFARM-ESP32-AABBCC112233',
+      sourceHardware: 'EKOMILK_RS232_MAX3232',
+      sequence: 10,
+      sentAtMs: 1000,
+      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+      encoding: 'UTF8_ASCII',
+      payload: KAM98_2A_CAPTURED_FIXTURE_29_DIGIT,
+    });
+    emit('dfarmBleDataFrame', {
+      address: 'AA:BB:CC:11:22:33',
+      base64Payload: encodeAsciiToBase64(`${JSON.stringify(unregEnv)}\n`),
+    });
+
+    const diagBefore = orchestrator.getDiagnosticsSnapshot();
+    expect(diagBefore.esp32.bridgeDeviceId).toBe('DFARM-ESP32-AABBCC112233');
+    expect(diagBefore.esp32.trustStatus).toBe('UNREGISTERED_DEVICE');
+    expect(diagBefore.latestDiagnosticPreview).not.toBeNull();
+    expect(orchestrator.getFreshAnalyzerFrame()).toBeNull();
+
+    // Syncing a legacy lowercase registration must match case-insensitively and clear preview without promoting it.
+    orchestrator.syncTenantContext({
+      organizationId: 'org-dairy-1',
+      centerId: 'center-a',
+      registeredBridges: [
+        {
+          deviceId: 'dfarm-esp32-aabbcc112233',
+          organizationId: 'org-dairy-1',
+          centerId: 'center-a',
+          revoked: false,
+          paired: true,
+        },
+      ],
+    });
+    const diagAfter = orchestrator.getDiagnosticsSnapshot();
+    expect(diagAfter.esp32.trustStatus).toBe('VERIFIED_REGISTERED');
+    expect(diagAfter.latestDiagnosticPreview).toBeNull();
+    expect(orchestrator.getFreshAnalyzerFrame()).toBeNull();
+
+    // Fresh frame after registry sync must be trusted and decoded immediately.
+    const verifiedEnv = signEsp32BridgeEnvelope({
+      ...unregEnv,
+      sequence: 11,
+      sentAtMs: 2500,
+    });
+    emit('dfarmBleDataFrame', {
+      address: 'AA:BB:CC:11:22:33',
+      base64Payload: encodeAsciiToBase64(`${JSON.stringify(verifiedEnv)}\n`),
+    });
+    const fresh = orchestrator.getFreshAnalyzerFrame();
+    expect(fresh).not.toBeNull();
+    expect(fresh?.channels.fat.value).toBe(4.5);
+    expect(fresh?.channels.snf.value).toBe(9.6);
+
+    await orchestrator.disconnectEkomilkBridge();
+    expect(disconnectedAddr).toBe('AA:BB:CC:11:22:33');
+  });
+
+  it('requests runtime permissions, fails closed when CCCD notifications are not confirmed, and captures immediate HEARTBEAT without losing frames', async () => {
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    let permissionCalls = 0;
+    let allowPermissions = false;
+    let cccdConfirmed = false;
+    let disconnectCalled = 0;
+
+    const mockEmitter = {
+      addListener(eventName: string, cb: (payload: any) => void) {
+        if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+        listeners.get(eventName)!.add(cb);
+        return { remove: () => listeners.get(eventName)?.delete(cb) };
+      },
+    };
+    const emit = (eventName: string, payload: any) => {
+      for (const cb of [...(listeners.get(eventName) ?? [])]) cb(payload);
+    };
+
+    const hbEnv = signEsp32BridgeEnvelope({
+      v: 1,
+      msgType: 'HEARTBEAT',
+      bridgeDeviceId: 'DFARM-ESP32-AABBCC112233',
+      sourceHardware: 'EKOMILK_RS232_MAX3232',
+      sequence: 50,
+      sentAtMs: 1000,
+      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+      encoding: 'UTF8_ASCII',
+      payload: 'OK',
+    });
+
+    const mockNative = {
+      async getTransportCapabilities() {
+        return {
+          bleNativeModuleAvailable: true,
+          usbSerialNativeModuleAvailable: false,
+          bluetoothPrinterNativeModuleAvailable: false,
+          bluetoothEnabled: true,
+          hasBleScanPermission: false,
+          hasBleConnectPermission: false,
+          bleNotificationsSubscribed: cccdConfirmed,
+          verifiedOnPhysicalHardware: false,
+          activeBleAddress: null,
+        };
+      },
+      async listUsbSerialDevices() {
+        return [];
+      },
+      async scanBleGattDevices() {
+        return [];
+      },
+      async connectBleGattDeviceWithRx(address: string) {
+        if (!cccdConfirmed) {
+          return {
+            connected: true,
+            address,
+            notificationsSubscribed: false,
+            rxCharacteristicAvailable: true,
+          };
+        }
+        // Emit immediate HEARTBEAT right as CCCD confirmation finishes (before connect promise resolves)
+        emit('dfarmBleDataFrame', {
+          address,
+          base64Payload: encodeAsciiToBase64(`${JSON.stringify(hbEnv)}\n`),
+        });
+        return {
+          connected: true,
+          address,
+          notificationsSubscribed: true,
+          rxCharacteristicAvailable: true,
+        };
+      },
+      async connectBleGattDevice(address: string) {
+        return { connected: true, address, notificationsSubscribed: cccdConfirmed };
+      },
+      async disconnectBleDevice() {
+        disconnectCalled += 1;
+        return true;
+      },
+      async printEscPosBluetooth() {
+        return { printed: false, bytesWritten: 0, verifiedOnPhysicalHardware: false };
+      },
+    };
+
+    const driver = new AndroidNativeHardwareTransport(
+      mockNative,
+      mockEmitter,
+      async () => {
+        permissionCalls += 1;
+        return allowPermissions
+          ? { granted: true, scanGranted: true, connectGranted: true }
+          : {
+              granted: false,
+              scanGranted: false,
+              connectGranted: false,
+              error: 'PERMISSION_DENIED: Nearby Devices denied',
+            };
+      }
+    );
+
+    const orch = new ExpoHardwareSessionOrchestrator({
+      organizationId: 'org-1',
+      centerId: 'ctr-1',
+      nativeTransport: driver,
+      registeredBridges: [
+        {
+          deviceId: 'DFARM-ESP32-AABBCC112233',
+          organizationId: 'org-1',
+          centerId: 'ctr-1',
+          revoked: false,
+          paired: true,
+        },
+      ],
+    });
+
+    // Denied runtime permission blocks scan and connect cleanly
+    await expect(orch.scanForEkomilkBridges()).rejects.toThrow('PERMISSION_DENIED');
+    await expect(orch.connectEkomilkBridge('AA:BB:CC:11:22:33')).rejects.toThrow(
+      'PERMISSION_DENIED'
+    );
+    expect(permissionCalls).toBe(2);
+
+    // Granted permissions, but CCCD notification confirmation failed -> must fail closed and disconnect
+    allowPermissions = true;
+    await expect(orch.connectEkomilkBridge('AA:BB:CC:11:22:33')).rejects.toThrow(
+      'GATT_CCCD_WRITE_FAILED'
+    );
+    expect(disconnectCalled).toBe(1);
+    expect(orch.getDiagnosticsSnapshot().esp32.notificationsSubscribed).toBe(false);
+
+    // Granted permissions + CCCD confirmed -> immediate HEARTBEAT is captured without race drop
+    cccdConfirmed = true;
+    await orch.connectEkomilkBridge('AA:BB:CC:11:22:33', 'DDFarm-EKOMILK');
+    const snap = orch.getDiagnosticsSnapshot();
+    expect(snap.esp32.connectionState).toBe('CONNECTED');
+    expect(snap.esp32.notificationsSubscribed).toBe(true);
+    expect(snap.esp32.acceptedPackets).toBe(1);
+    expect(snap.esp32.lastHeartbeatAtMs).not.toBeNull();
+    // HEARTBEAT must NEVER be counted as an analyzer reading
+    expect(snap.esp32.analyzerFramesReceived).toBe(0);
+    expect(snap.esp32.lastAnalyzerFrameAtMs).toBeNull();
+    expect(orch.getFreshAnalyzerFrame()).toBeNull();
+
+    // Mixed-case bridgeDeviceId replay must still be blocked
+    const replayLower = {
+      ...hbEnv,
+      bridgeDeviceId: 'dfarm-esp32-aabbcc112233',
+    };
+    const replayRes = orch.esp32Bridge.pushBleChunk(`${JSON.stringify(replayLower)}\n`);
+    expect(replayRes[0]?.trusted).toBe(false);
+    expect(replayRes[0]?.trustStatus).toBe('CRC_FAILED');
+    const signedReplayLower = signEsp32BridgeEnvelope({
+      v: 1,
+      msgType: 'HEARTBEAT',
+      bridgeDeviceId: 'dfarm-esp32-aabbcc112233',
+      sourceHardware: 'EKOMILK_RS232_MAX3232',
+      sequence: 50,
+      sentAtMs: 1000,
+      firmwareVersion: 'dfarm-ekomilk-kam98-ble-1.2.0',
+      encoding: 'UTF8_ASCII',
+      payload: 'OK',
+    });
+    const signedReplayRes = orch.esp32Bridge.pushBleChunk(`${JSON.stringify(signedReplayLower)}\n`);
+    expect(signedReplayRes[0]?.trusted).toBe(false);
+    expect(signedReplayRes[0]?.trustStatus).toBe('REPLAY_SEQUENCE_REJECTED');
+
+    // Duplicate concurrent connect rejected cleanly
+    await orch.disconnectEkomilkBridge();
+  });
+
+  it('clears partial fragment across unexpected disconnect, reports malformed JSON and overflow, and blocks organization mismatch', async () => {
+    const listeners = new Map<string, Set<(payload: any) => void>>();
+    const mockEmitter = {
+      addListener(eventName: string, cb: (payload: any) => void) {
+        if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+        listeners.get(eventName)!.add(cb);
+        return { remove: () => listeners.get(eventName)?.delete(cb) };
+      },
+    };
+    const emit = (eventName: string, payload: any) => {
+      for (const cb of [...(listeners.get(eventName) ?? [])]) cb(payload);
+    };
+    const mockNative = {
+      async getTransportCapabilities() {
+        return {
+          bleNativeModuleAvailable: true,
+          usbSerialNativeModuleAvailable: false,
+          bluetoothPrinterNativeModuleAvailable: false,
+          bluetoothEnabled: true,
+          hasBleScanPermission: true,
+          hasBleConnectPermission: true,
+          bleNotificationsSubscribed: true,
+          verifiedOnPhysicalHardware: false,
+          activeBleAddress: null,
+        };
+      },
+      async listUsbSerialDevices() {
+        return [];
+      },
+      async scanBleGattDevices() {
+        return [];
+      },
+      async connectBleGattDeviceWithRx(address: string) {
+        return { connected: true, address, notificationsSubscribed: true, rxCharacteristicAvailable: true };
+      },
+      async connectBleGattDevice(address: string) {
+        return { connected: true, address, notificationsSubscribed: true };
+      },
+      async disconnectBleDevice() {
+        return true;
+      },
+      async printEscPosBluetooth() {
+        return { printed: false, bytesWritten: 0, verifiedOnPhysicalHardware: false };
+      },
+    };
+
+    const driver = new AndroidNativeHardwareTransport(mockNative, mockEmitter);
+    const orch = new ExpoHardwareSessionOrchestrator({
+      organizationId: 'org-A',
+      centerId: 'ctr-1',
+      nativeTransport: driver,
+      registeredBridges: [
+        {
+          deviceId: 'DFARM-ESP32-AABBCC112233',
+          organizationId: 'org-A',
+          centerId: 'ctr-1',
+          revoked: false,
+          paired: true,
+        },
+        {
+          deviceId: 'DFARM-ESP32-OTHERORG',
+          organizationId: 'org-B',
+          centerId: 'ctr-1',
+          revoked: false,
+          paired: true,
+        },
+      ],
+    });
+
+    await orch.connectEkomilkBridge('AA:BB:CC:11:22:33', 'DDFarm-EKOMILK');
+    // Partial JSON fragment before drop
+    emit('dfarmBleDataFrame', {
+      address: 'AA:BB:CC:11:22:33',
+      base64Payload: encodeAsciiToBase64('{"v":1,"msgType":"HEARTBEAT","partial":'),
+    });
+    // Unexpected disconnect clears fragment and stops notifications
+    emit('dfarmHardwareState', {
+      state: 'DISCONNECTED',
+      address: 'AA:BB:CC:11:22:33',
+    });
+    expect(orch.getDiagnosticsSnapshot().esp32.notificationsSubscribed).toBe(false);
+    expect(orch.getDiagnosticsSnapshot().esp32.connectionState).toBe('RECONNECTING');
+
+    // Reconnect and send valid frame -> must NOT concatenate old fragment
+    const validEnv = signEsp32BridgeEnvelope({
+      v: 1,
+      msgType: 'RAW_SERIAL_FRAME',
+      bridgeDeviceId: 'DFARM-ESP32-AABBCC112233',
+      sourceHardware: 'EKOMILK_RS232_MAX3232',
+      sequence: 201,
+      sentAtMs: 5000,
+      encoding: 'UTF8_ASCII',
+      payload: KAM98_2A_CAPTURED_FIXTURE_29_DIGIT,
+    });
+    await orch.connectEkomilkBridge('AA:BB:CC:11:22:33', 'DDFarm-EKOMILK');
+    emit('dfarmBleDataFrame', {
+      address: 'AA:BB:CC:11:22:33',
+      base64Payload: encodeAsciiToBase64(`${JSON.stringify(validEnv)}\n`),
+    });
+    expect(orch.getFreshAnalyzerFrame()?.channels.fat.value).toBe(4.5);
+
+    // Organization mismatch blocked
+    const wrongOrgEnv = signEsp32BridgeEnvelope({
+      ...validEnv,
+      bridgeDeviceId: 'DFARM-ESP32-OTHERORG',
+      sequence: 202,
+    });
+    const wrongOrgRes = orch.esp32Bridge.pushBleChunk(`${JSON.stringify(wrongOrgEnv)}\n`);
+    expect(wrongOrgRes[0]?.trusted).toBe(false);
+    expect(wrongOrgRes[0]?.trustStatus).toBe('ORGANIZATION_MISMATCH');
+
+    // Malformed JSON and overflow reported cleanly without breaking subsequent valid frame
+    const badJson = orch.esp32Bridge.pushBleChunk('{bad json\n');
+    expect(badJson[0]?.trustStatus).toBe('MALFORMED_ENVELOPE');
+
+    const overflow = orch.esp32Bridge.pushBleChunk('X'.repeat(17000));
+    expect(overflow[0]?.trustStatus).toBe('MALFORMED_ENVELOPE');
+    expect(orch.getDiagnosticsSnapshot().esp32.lastErrorCode).toBe('RX_BUFFER_OVERFLOW');
+
+    const afterOverflow = signEsp32BridgeEnvelope({
+      ...validEnv,
+      sequence: 203,
+      sentAtMs: 7000,
+    });
+    const recovered = orch.esp32Bridge.pushBleChunk(`${JSON.stringify(afterOverflow)}\n`);
+    expect(recovered[0]?.trusted).toBe(true);
+
+    await orch.disconnectEkomilkBridge();
+  });
+
+  it('rejects duplicate concurrent connectEkomilkBridge calls cleanly', async () => {
+    let releaseConnect!: () => void;
+    let markConnectStarted!: () => void;
+    const connectStarted = new Promise<void>((resolve) => {
+      markConnectStarted = resolve;
+    });
+    const mockNative = {
+      async getTransportCapabilities() {
+        return {
+          bleNativeModuleAvailable: true,
+          usbSerialNativeModuleAvailable: false,
+          bluetoothPrinterNativeModuleAvailable: false,
+          bluetoothEnabled: true,
+          hasBleScanPermission: true,
+          hasBleConnectPermission: true,
+          bleNotificationsSubscribed: true,
+          verifiedOnPhysicalHardware: false,
+          activeBleAddress: null,
+        };
+      },
+      async listUsbSerialDevices() {
+        return [];
+      },
+      async scanBleGattDevices() {
+        return [];
+      },
+      async connectBleGattDeviceWithRx(address: string) {
+        markConnectStarted();
+        await new Promise<void>((resolve) => {
+          releaseConnect = resolve;
+        });
+        return { connected: true, address, notificationsSubscribed: true };
+      },
+      async connectBleGattDevice(address: string) {
+        return { connected: true, address, notificationsSubscribed: true };
+      },
+      async disconnectBleDevice() {
+        return true;
+      },
+      async printEscPosBluetooth() {
+        return { printed: false, bytesWritten: 0, verifiedOnPhysicalHardware: false };
+      },
+    };
+    const mockEmitter = {
+      addListener: () => ({ remove: () => {} }),
+    };
+    const driver = new AndroidNativeHardwareTransport(mockNative, mockEmitter);
+    const orch = new ExpoHardwareSessionOrchestrator({ nativeTransport: driver });
+
+    const first = orch.connectEkomilkBridge('AA:BB:CC:11:22:33');
+    await expect(orch.connectEkomilkBridge('AA:BB:CC:11:22:33')).rejects.toThrow(
+      'BLE_CONNECT_IN_PROGRESS'
+    );
+    await connectStarted;
+    releaseConnect();
+    await first;
+    await orch.disconnectEkomilkBridge();
+  });
 });

@@ -519,7 +519,7 @@ export function validateMeasurementCaptureAgainstConfig(
   }
 
   // Biological / configured range checks
-  const fatMin = config.fatMin ?? (milkCategory === 'COW' ? 2.5 : 4.5);
+  const fatMin = config.fatMin ?? 0.1;
   const fatMax = config.fatMax ?? (milkCategory === 'COW' ? 8.0 : 15.0);
   if (fatRaw !== null && (fatRaw < fatMin || fatRaw > fatMax)) {
     errorCode = errorCode || 'MEASUREMENT_OUT_OF_BOUNDS';

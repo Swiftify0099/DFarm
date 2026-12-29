@@ -360,7 +360,7 @@ export interface HardwareDevice {
   id: string
   name: string
   category: HardwareDeviceCategory
-  connectionType: 'BROWSER_MEDIA' | 'WASM_ONNX' | 'WEB_SERIAL' | 'WEB_HID' | 'NETWORK_HTTPS'
+  connectionType: 'BROWSER_MEDIA' | 'WASM_ONNX' | 'WEB_SERIAL' | 'WEB_BLUETOOTH' | 'WEB_HID' | 'NETWORK_HTTPS'
   status: 'CONNECTED' | 'DISCONNECTED' | 'MEASURING' | 'ERROR'
   portOrEndpoint: string
   baudRate?: number

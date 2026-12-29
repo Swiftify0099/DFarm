@@ -268,7 +268,7 @@ function validateMeasurementFields(
   }
 
   if (fatEnabled && (fatReq || merged.fat > 0)) {
-    const fMin = mc?.fatMin ?? (milkCat === 'BUFFALO' ? 4.5 : 2.5)
+    const fMin = mc?.fatMin ?? 0.1
     const fMax = mc?.fatMax ?? (milkCat === 'BUFFALO' ? 15.0 : 8.0)
     if (merged.fat < fMin || merged.fat > fMax) errors.push(`Fat out of bounds (${fMin}% - ${fMax}%)`)
   }
@@ -357,25 +357,91 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     centerId: getStoredOperatorAuth().centerId || null,
   })
   const measurementConfigRef = useRef(measurementConfig)
+  const measurementProvenanceRef = useRef(measurementProvenance)
+  const lastAutoAppliedEsp32FlagsRef = useRef<{
+    frameKey: string
+    snfEnabled: boolean
+    degreeEnabled: boolean
+  } | null>(null)
   const rateChartsRef = useRef(rateCharts)
+  useEffect(() => {
+    measurementProvenanceRef.current = measurementProvenance
+  }, [measurementProvenance])
   useEffect(() => {
     rateChartsRef.current = rateCharts
     measurementConfigRef.current = measurementConfig
+
+    // Backfill newly enabled SNF/CLR channels if a fresh verified BLE frame arrived
+    // before backend measurementConfig finished loading (without overwriting manual overrides).
+    let backfilledMeasurements: Partial<MilkMeasurements> | null = null
+    let backfilledProvenance: Partial<MeasurementProvenanceDTO> | null = null
+    const activeKey = lastAutoAppliedEsp32KeyRef.current
+    const prevFlags = lastAutoAppliedEsp32FlagsRef.current
+    const snap = esp32BleGatewayDriver.getSnapshot?.()
+    const freshFrame = esp32BleGatewayDriver.getFreshFrame?.(60_000)
+    if (
+      activeKey &&
+      prevFlags &&
+      prevFlags.frameKey === activeKey &&
+      snap?.status === 'CONNECTED' &&
+      snap.trustStatus === 'VERIFIED_REGISTERED' &&
+      freshFrame &&
+      !measurementProvenanceRef.current.manualOverride
+    ) {
+      const expectedKey = `${snap.bridgeDeviceId || 'ESP32_BLE'}:${freshFrame.receivedAtMs}:${freshFrame.readingSignature}`
+      if (expectedKey === activeKey && evaluateEkomilkMilkCollectionSuitability(freshFrame).suitableForCollection) {
+        const patch: Partial<MilkMeasurements> = {}
+        const provPatch: Partial<MeasurementProvenanceDTO> = {}
+        if (
+          measurementConfig.snfEnabled &&
+          !prevFlags.snfEnabled &&
+          freshFrame.channels.snf.status === 'MEASURED' &&
+          freshFrame.channels.snf.value !== null
+        ) {
+          patch.snf = freshFrame.channels.snf.value
+          provPatch.snfSource = 'MACHINE'
+        }
+        if (
+          measurementConfig.degreeEnabled &&
+          !prevFlags.degreeEnabled &&
+          freshFrame.channels.clr.status === 'MEASURED' &&
+          freshFrame.channels.clr.value !== null
+        ) {
+          patch.clrDensity = freshFrame.channels.clr.value
+          provPatch.clrSource = 'MACHINE'
+        }
+        if (Object.keys(patch).length > 0) {
+          backfilledMeasurements = patch
+          backfilledProvenance = provPatch
+          lastAutoAppliedEsp32FlagsRef.current = {
+            frameKey: activeKey,
+            snfEnabled: Boolean(measurementConfig.snfEnabled),
+            degreeEnabled: Boolean(measurementConfig.degreeEnabled),
+          }
+        }
+      }
+    }
+
     setMeasurements((prev) => {
-      const cat = (prev.milkCategory || 'COW') as MilkCategory
-      const { valid, errors } = validateMeasurementFields(prev, measurementConfig, rateCharts?.[cat] || null)
+      const next = backfilledMeasurements ? { ...prev, ...backfilledMeasurements } : prev
+      const cat = (next.milkCategory || 'COW') as MilkCategory
+      const { valid, errors } = validateMeasurementFields(next, measurementConfig, rateCharts?.[cat] || null)
       if (
+        !backfilledMeasurements &&
         prev.readingsValid === valid &&
         prev.validationErrors.join('|') === errors.join('|')
       ) {
         return prev
       }
       return {
-        ...prev,
+        ...next,
         readingsValid: valid,
         validationErrors: errors,
       }
     })
+    if (backfilledProvenance) {
+      setMeasurementProvenance((pp) => ({ ...pp, ...backfilledProvenance }))
+    }
   }, [measurementConfig, rateCharts])
   const [dairySalesRates, setDairySalesRates] = useState<Record<MilkCategory, DairySalesRateConfigDTO | null>>({
     COW: null,
@@ -566,18 +632,26 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         id: 'DF-ESP32-BLE-001',
         name: 'EKOMILK KAM98-2A (ESP32 BLE)',
         category: 'MILK_ANALYZER',
-        connectionType: 'WEB_SERIAL',
+        connectionType: 'WEB_BLUETOOTH',
         status: esp32Connected ? 'CONNECTED' : esp32Snap?.status === 'ERROR' || esp32Snap?.status === 'REVOKED' ? 'ERROR' : 'DISCONNECTED',
         portOrEndpoint: esp32Connected
           ? `BLE NUS (${esp32Snap?.deviceName || esp32Snap?.bridgeDeviceId || 'Connected'})`
           : esp32Snap?.isSupported
-            ? 'Web Bluetooth Ready (2400 8N1)'
+            ? 'Web Bluetooth Ready (DDFarm-EKOMILK)'
             : 'Web Bluetooth Unavailable',
         baudRate: 2400,
-        lastPing: esp32Connected ? nowIso : '',
-        lastReading: esp32Snap?.latestFrame?.rawFrameText
-          ? `RAW ${esp32Snap.latestFrame.rawFrameText}`
-          : undefined,
+        lastPing: esp32Snap?.lastReceivedAtMs
+          ? new Date(esp32Snap.lastReceivedAtMs).toISOString()
+          : esp32Snap?.lastHeartbeatAtMs
+            ? new Date(esp32Snap.lastHeartbeatAtMs).toISOString()
+            : esp32Connected
+              ? nowIso
+              : '',
+        lastReading: esp32Snap?.lastRawFramePayload
+          ? `RAW ${esp32Snap.lastRawFramePayload}`
+          : esp32Connected
+            ? `HB ${esp32Snap?.heartbeatCount ?? 0} • Frames ${esp32Snap?.analyzerFramesReceived ?? 0}`
+            : undefined,
         errorMessage: esp32Snap?.lastError || null,
       },
       {
@@ -1629,6 +1703,11 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               if (suitability.suitableForCollection && lastAutoAppliedEsp32KeyRef.current !== frameKey) {
                 lastAutoAppliedEsp32KeyRef.current = frameKey
                 const mc = measurementConfigRef.current
+                lastAutoAppliedEsp32FlagsRef.current = {
+                  frameKey,
+                  snfEnabled: Boolean(mc.snfEnabled),
+                  degreeEnabled: Boolean(mc.degreeEnabled),
+                }
                 const updates: Partial<MilkMeasurements> = { analyzerConnected: true }
                 const provUpdates: Partial<MeasurementProvenanceDTO> = {
                   rawAnalyzerFrame: liveFrame.rawFrameText,
@@ -1649,34 +1728,26 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   provUpdates.snfSource = 'MACHINE'
                 }
                 if (
+                  liveFrame.channels.temperature.status === 'MEASURED' &&
+                  liveFrame.channels.temperature.value !== null
+                ) {
+                  updates.temperatureCelsius = liveFrame.channels.temperature.value
+                }
+                let shouldClearMachineClr = false
+                if (
                   mc.degreeEnabled &&
                   liveFrame.channels.clr.status === 'MEASURED' &&
                   liveFrame.channels.clr.value !== null
                 ) {
                   updates.clrDensity = liveFrame.channels.clr.value
                   provUpdates.clrSource = 'MACHINE'
-                } else {
-                  setMeasurementProvenance((prevProv) => {
-                    if (prevProv.clrSource === 'MACHINE') {
-                      setMeasurements((p) => {
-                        const cleared = { ...p, clrDensity: null }
-                        const { valid, errors } = validateMeasurementFields(
-                          cleared,
-                          mc,
-                          rateChartsRef.current?.[cleared.milkCategory] || null
-                        )
-                        return { ...cleared, readingsValid: valid, validationErrors: errors }
-                      })
-                    }
-                    return prevProv
-                  })
+                } else if (measurementProvenanceRef.current.clrSource === 'MACHINE') {
+                  shouldClearMachineClr = true
+                  provUpdates.clrSource = 'MANUAL'
                 }
                 setMeasurements((prev) => {
                   const merged = { ...prev, ...updates }
-                  if (
-                    liveFrame.channels.clr.status !== 'MEASURED' &&
-                    measurementProvenance.clrSource === 'MACHINE'
-                  ) {
+                  if (shouldClearMachineClr) {
                     merged.clrDensity = null
                   }
                   const { valid, errors } = validateMeasurementFields(
@@ -1686,16 +1757,16 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   )
                   merged.readingsValid = valid
                   merged.validationErrors = errors
-                  if (updates.fat !== undefined || updates.snf !== undefined) {
-                    collectionStateMachine.handleAnalyzerReading(
-                      updates.fat ?? merged.fat,
-                      updates.snf ?? merged.snf,
-                      updates.clrDensity ?? merged.clrDensity
-                    )
-                  }
                   return merged
                 })
                 setMeasurementProvenance((prev) => ({ ...prev, ...provUpdates }))
+                if (updates.fat !== undefined || updates.snf !== undefined) {
+                  void collectionStateMachine.handleAnalyzerReading(
+                    updates.fat ?? 0,
+                    updates.snf ?? 0,
+                    updates.clrDensity ?? null
+                  )
+                }
               }
             }
           })
@@ -2109,10 +2180,35 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         } else {
           setManualCustomer(customer)
         }
-        setMeasurements((prev) => ({
+        // Clear previous customer's analyzer readings so stale values never leak into this attempt.
+        setMeasurementProvenance((prev) => ({
           ...prev,
-          milkCategory: customer.preferredCategory,
+          fatSource: 'MANUAL',
+          snfSource: 'MANUAL',
+          clrSource: 'MANUAL',
+          manualOverride: false,
+          overrideReason: null,
+          rawAnalyzerFrame: null,
+          analyzerDeviceId: null,
         }))
+        setMeasurements((prev) => {
+          const cleared: MilkMeasurements = {
+            ...prev,
+            milkCategory: customer.preferredCategory,
+            fat: 0,
+            snf: 0,
+            clrDensity: null,
+            temperatureCelsius: null,
+          }
+          const { valid, errors } = validateMeasurementFields(
+            cleared,
+            measurementConfigRef.current,
+            rateChartsRef.current?.[cleared.milkCategory] || null
+          )
+          cleared.readingsValid = valid
+          cleared.validationErrors = errors
+          return cleared
+        })
       }
       return res
     },
@@ -2403,6 +2499,12 @@ export const HardwareProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ) {
       updates.clrDensity = freshFrame.channels.clr.value
       provUpdates.clrSource = 'MACHINE'
+    }
+    if (
+      freshFrame.channels.temperature.status === 'MEASURED' &&
+      freshFrame.channels.temperature.value !== null
+    ) {
+      updates.temperatureCelsius = freshFrame.channels.temperature.value
     }
     updateMeasurements(updates, provUpdates)
     return { applied: true }

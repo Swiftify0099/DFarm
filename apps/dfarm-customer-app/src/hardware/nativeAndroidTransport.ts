@@ -23,9 +23,19 @@ export interface NativeTransportCapabilityReport {
   bluetoothEnabled: boolean;
   hasBleScanPermission: boolean;
   hasBleConnectPermission: boolean;
+  hasLocationPermission?: boolean;
+  bleNotificationsSubscribed?: boolean;
   verifiedOnPhysicalHardware: boolean;
   activeBleAddress: string | null;
   bleRxWriteAvailable?: boolean;
+}
+
+export interface BlePermissionRequestResult {
+  granted: boolean;
+  scanGranted: boolean;
+  connectGranted: boolean;
+  locationGranted?: boolean;
+  error?: string;
 }
 
 export interface UsbSerialDeviceDescriptor {
@@ -51,10 +61,20 @@ export interface BleDataFrameEvent {
 }
 
 export interface BleHardwareStateEvent {
-  state: 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR' | 'MTU_CHANGED' | string;
+  state:
+    | 'CONNECTING'
+    | 'DISCOVERING_SERVICES'
+    | 'NOTIFICATIONS_READY'
+    | 'CONNECTED'
+    | 'DISCONNECTED'
+    | 'ERROR'
+    | 'MTU_CHANGED'
+    | string;
   address: string;
   status?: number;
   mtu?: number;
+  notificationsSubscribed?: boolean;
+  rxCharacteristicAvailable?: boolean;
 }
 
 export interface BleEventEmitterLike {
@@ -67,6 +87,7 @@ export interface BleEventEmitterLike {
 export interface NativeHardwareTransportDriver {
   isLinked(): boolean;
   getCapabilities(): Promise<NativeTransportCapabilityReport>;
+  requestBlePermissions?(): Promise<BlePermissionRequestResult>;
   listUsbSerialDevices(requestPermissionForDeviceId?: number): Promise<UsbSerialDeviceDescriptor[]>;
   scanBleGattDevices(timeoutMs?: number): Promise<BleScanDeviceDescriptor[]>;
   connectBleGattDevice(
@@ -74,7 +95,12 @@ export interface NativeHardwareTransportDriver {
     serviceUuid: string,
     txCharUuid: string,
     rxCharUuid?: string
-  ): Promise<{ connected: boolean; address: string; rxCharacteristicAvailable?: boolean }>;
+  ): Promise<{
+    connected: boolean;
+    address: string;
+    notificationsSubscribed?: boolean;
+    rxCharacteristicAvailable?: boolean;
+  }>;
   writeBleGattRx?(
     base64Payload: string
   ): Promise<{ written: boolean; status?: number; bytesWritten?: number }>;
@@ -169,7 +195,12 @@ export function decodeBase64ToBytes(base64Input: string): Uint8Array {
   return out;
 }
 
-function resolveReactNativeRuntime(): { module: any | null; NativeEventEmitter: any | null } {
+function resolveReactNativeRuntime(): {
+  module: any | null;
+  NativeEventEmitter: any | null;
+  PermissionsAndroid: any | null;
+  Platform: { OS?: string; Version?: number | string } | null;
+} {
   try {
     // Only resolve in React Native runtime when NativeModules exists; never fail in Node/Web Jest.
     if (typeof navigator !== 'undefined' && navigator.product === 'ReactNative') {
@@ -178,12 +209,14 @@ function resolveReactNativeRuntime(): { module: any | null; NativeEventEmitter: 
       return {
         module: rn?.NativeModules?.DfarmHardwareTransport ?? null,
         NativeEventEmitter: rn?.NativeEventEmitter ?? null,
+        PermissionsAndroid: rn?.PermissionsAndroid ?? null,
+        Platform: rn?.Platform ?? null,
       };
     }
   } catch {
     // Fall through cleanly when react-native is not loaded (Web/Jest)
   }
-  return { module: null, NativeEventEmitter: null };
+  return { module: null, NativeEventEmitter: null, PermissionsAndroid: null, Platform: null };
 }
 
 export class AndroidNativeHardwareTransport implements NativeHardwareTransportDriver {
@@ -192,7 +225,8 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
 
   constructor(
     private readonly nativeModuleOverride?: any,
-    private readonly eventEmitterOverride?: BleEventEmitterLike | null
+    private readonly eventEmitterOverride?: BleEventEmitterLike | null,
+    private readonly permissionRequesterOverride?: () => Promise<BlePermissionRequestResult>
   ) {}
 
   private getModule(): any | null {
@@ -260,12 +294,95 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
     return mod.scanBleGattDevices(timeoutMs);
   }
 
+  public async requestBlePermissions(): Promise<BlePermissionRequestResult> {
+    if (this.permissionRequesterOverride) {
+      return this.permissionRequesterOverride();
+    }
+
+    const caps = await this.getCapabilities().catch(() => null);
+    if (caps && caps.hasBleScanPermission && caps.hasBleConnectPermission) {
+      return {
+        granted: true,
+        scanGranted: true,
+        connectGranted: true,
+        locationGranted: caps.hasLocationPermission,
+      };
+    }
+
+    const runtime = resolveReactNativeRuntime();
+    const PermissionsAndroid = runtime.PermissionsAndroid;
+    const os = runtime.Platform?.OS;
+    const apiLevel = Number(runtime.Platform?.Version ?? 0);
+
+    if (os !== 'android' || !PermissionsAndroid?.requestMultiple) {
+      if (caps) {
+        return {
+          granted: caps.hasBleScanPermission && caps.hasBleConnectPermission,
+          scanGranted: caps.hasBleScanPermission,
+          connectGranted: caps.hasBleConnectPermission,
+          locationGranted: caps.hasLocationPermission,
+          error:
+            caps.hasBleScanPermission && caps.hasBleConnectPermission
+              ? undefined
+              : 'PERMISSION_DENIED: Bluetooth runtime permissions are not granted.',
+        };
+      }
+      return {
+        granted: false,
+        scanGranted: false,
+        connectGranted: false,
+        error: 'PERMISSION_API_UNAVAILABLE: Android PermissionsAndroid API is unavailable.',
+      };
+    }
+
+    const GRANTED = PermissionsAndroid.RESULTS?.GRANTED ?? 'granted';
+    if (apiLevel >= 31) {
+      const scanPerm =
+        PermissionsAndroid.PERMISSIONS?.BLUETOOTH_SCAN ?? 'android.permission.BLUETOOTH_SCAN';
+      const connectPerm =
+        PermissionsAndroid.PERMISSIONS?.BLUETOOTH_CONNECT ??
+        'android.permission.BLUETOOTH_CONNECT';
+      const statuses = await PermissionsAndroid.requestMultiple([scanPerm, connectPerm]);
+      const scanGranted = statuses?.[scanPerm] === GRANTED;
+      const connectGranted = statuses?.[connectPerm] === GRANTED;
+      const granted = scanGranted && connectGranted;
+      return {
+        granted,
+        scanGranted,
+        connectGranted,
+        error: granted
+          ? undefined
+          : 'PERMISSION_DENIED: Android 12+ Nearby Devices (BLUETOOTH_SCAN & BLUETOOTH_CONNECT) permissions are required.',
+      };
+    }
+
+    const fineLocPerm =
+      PermissionsAndroid.PERMISSIONS?.ACCESS_FINE_LOCATION ??
+      'android.permission.ACCESS_FINE_LOCATION';
+    const statuses = await PermissionsAndroid.requestMultiple([fineLocPerm]);
+    const locationGranted = statuses?.[fineLocPerm] === GRANTED;
+    return {
+      granted: locationGranted,
+      scanGranted: locationGranted,
+      connectGranted: true,
+      locationGranted,
+      error: locationGranted
+        ? undefined
+        : 'PERMISSION_DENIED: Location permission (ACCESS_FINE_LOCATION) is required for BLE scanning on Android 11 and below.',
+    };
+  }
+
   public async connectBleGattDevice(
     address: string,
     serviceUuid: string,
     txCharUuid: string,
     rxCharUuid?: string
-  ): Promise<{ connected: boolean; address: string; rxCharacteristicAvailable?: boolean }> {
+  ): Promise<{
+    connected: boolean;
+    address: string;
+    notificationsSubscribed?: boolean;
+    rxCharacteristicAvailable?: boolean;
+  }> {
     const mod = this.getModule();
     if (!mod) {
       throw new Error('NATIVE_TRANSPORT_UNAVAILABLE: DfarmHardwareTransport native module is not linked.');
@@ -337,6 +454,14 @@ export class AndroidNativeHardwareTransport implements NativeHardwareTransportDr
         address,
         status: typeof rawEvt?.status === 'number' ? rawEvt.status : undefined,
         mtu: typeof rawEvt?.mtu === 'number' ? rawEvt.mtu : undefined,
+        notificationsSubscribed:
+          typeof rawEvt?.notificationsSubscribed === 'boolean'
+            ? rawEvt.notificationsSubscribed
+            : undefined,
+        rxCharacteristicAvailable:
+          typeof rawEvt?.rxCharacteristicAvailable === 'boolean'
+            ? rawEvt.rxCharacteristicAvailable
+            : undefined,
       });
     });
 
@@ -396,11 +521,14 @@ export function createAndroidEsp32BleTransport(
           ? dev.serviceUuids.map((u) => String(u).toLowerCase())
           : [],
       }));
-      // Sort Nordic UART advertisers first while keeping unnamed ESP32 devices selectable.
+      // Sort Nordic UART advertisers and DDFarm-EKOMILK devices first.
       return mapped.sort((a, b) => {
         const aNus = a.serviceUuids.includes(nusServiceLower) ? 1 : 0;
         const bNus = b.serviceUuids.includes(nusServiceLower) ? 1 : 0;
         if (aNus !== bNus) return bNus - aNus;
+        const aName = (a.name ?? '').toUpperCase().includes('EKOMILK') ? 1 : 0;
+        const bName = (b.name ?? '').toUpperCase().includes('EKOMILK') ? 1 : 0;
+        if (aName !== bName) return bName - aName;
         return (b.rssiDbm ?? -999) - (a.rssiDbm ?? -999);
       });
     },
@@ -415,9 +543,15 @@ export function createAndroidEsp32BleTransport(
       if (!res?.connected) {
         throw new Error(`BLE_CONNECT_FAILED: Failed connecting to BLE device ${deviceId}.`);
       }
+      if (res.notificationsSubscribed === false) {
+        await driver.disconnectBleDevice().catch(() => {});
+        throw new Error(
+          `GATT_CCCD_WRITE_FAILED: BLE connected to ${deviceId}, but TX notification subscription was not confirmed.`
+        );
+      }
     },
 
-    async disconnect(): Promise<void> {
+    async disconnect(_deviceId: string): Promise<void> {
       if (activeUnsubscribe) {
         activeUnsubscribe();
         activeUnsubscribe = null;
@@ -455,21 +589,26 @@ export function createAndroidEsp32BleTransport(
       }
       const targetAddrLower = deviceId.trim().toLowerCase();
 
+      let released = false;
       const unsub = driver.subscribeBleEvents({
         onDataFrame: (evt) => {
+          if (released) return;
           if (evt.address && evt.address.toLowerCase() !== targetAddrLower) {
             return;
           }
           onChunk(evt.bytes);
         },
         onStateChange: (evt) => {
+          if (released) return;
           if (evt.address && evt.address.toLowerCase() !== targetAddrLower) {
             return;
           }
           if (evt.state === 'DISCONNECTED') {
+            released = true;
             unsub();
             onDisconnect?.('BLE GATT disconnected');
           } else if (evt.state === 'ERROR') {
+            released = true;
             unsub();
             onDisconnect?.(
               evt.status !== undefined
@@ -480,7 +619,6 @@ export function createAndroidEsp32BleTransport(
         },
       });
 
-      let released = false;
       const wrapped = () => {
         if (released) return;
         released = true;

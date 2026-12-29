@@ -1057,7 +1057,7 @@ dairyAdminRoutes.get('/stations', authenticate, authenticatedTelemetryRateLimite
     const stationsRes = await tenantDb.query(
       `SELECT 
         d.id, d.device_identifier, d.name AS station_name, d.device_type,
-        d.organization_id, d.center_id, dc.name AS center_name,
+        d.organization_id, d.center_id, dc.code AS center_code, dc.name AS center_name,
         d.status AS registration_status, d.is_blocked, d.last_seen_at,
         d.created_at, d.revoked_at, d.revocation_reason,
         dss.last_upstream_sync_at, dss.last_downstream_sync_at,
@@ -1124,8 +1124,8 @@ dairyAdminRoutes.get('/stations', authenticate, authenticatedTelemetryRateLimite
         pendingQueueCount: Number(row.pending_queue_count || 0),
         lastSyncError: row.last_sync_error || null,
         syncFailureCategory: row.sync_failure_category || null,
-        appVersion: row.client_app_version || 'v2.4.1',
-        clientAppVersion: row.client_app_version || 'v2.4.1',
+        appVersion: row.client_app_version || null,
+        clientAppVersion: row.client_app_version || null,
         batteryLevel: row.battery_level !== null && row.battery_level !== undefined ? Number(row.battery_level) : null,
         networkMode: row.network_mode || 'ETHERNET',
         hardwareSerial: row.device_identifier,

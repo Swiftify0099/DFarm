@@ -199,7 +199,7 @@ export const MilkCollectionInputSchema = z.object({
   sessionType: z.nativeEnum(SessionType),
   milkCategory: z.nativeEnum(MilkCategory),
   weightKg: z.number().positive().max(250.0),
-  fatPercentage: z.number().min(1.5).max(15.0),
+  fatPercentage: z.number().min(0.1).max(15.0),
   snfPercentage: z.number().min(5.0).max(13.0),
   identificationMethod: z.nativeEnum(IdentificationMethod),
   clientIntakeUuid: z.string().uuid(),
@@ -244,7 +244,7 @@ export const CreateCollectionSessionSchema = z.object({
 
 export const RecordQualityMeasurementSchema = z.object({
   sessionId: z.string().uuid(),
-  fatPercentage: z.number().min(1.0).max(18.0),
+  fatPercentage: z.number().min(0.1).max(18.0),
   snfPercentage: z.number().min(4.0).max(15.0),
   densityClr: z.number().optional(),
   readingSource: z.enum(['MANUAL_ENTRY', 'SOFTWARE_SIMULATOR', 'HARDWARE_INTERFACE']).default('MANUAL_ENTRY'),
@@ -264,7 +264,7 @@ export const RecordWeightMeasurementSchema = z.object({
 export const ValidateSessionSchema = z.object({
   sessionId: z.string().uuid(),
   netWeight: z.number().positive().max(500.0),
-  fatPercentage: z.number().min(1.0).max(18.0),
+  fatPercentage: z.number().min(0.1).max(18.0),
   snfPercentage: z.number().min(4.0).max(15.0),
   measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
 });
@@ -272,7 +272,7 @@ export const ValidateSessionSchema = z.object({
 export const CompleteCollectionSessionSchema = z.object({
   sessionId: z.string().uuid(),
   netWeight: z.number().positive().max(500.0),
-  fatPercentage: z.number().min(1.0).max(18.0),
+  fatPercentage: z.number().min(0.1).max(18.0),
   snfPercentage: z.number().min(4.0).max(15.0),
   measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
   readingSource: z.enum(['MANUAL_ENTRY', 'SOFTWARE_SIMULATOR', 'HARDWARE_INTERFACE']).default('MANUAL_ENTRY'),
@@ -290,7 +290,7 @@ export const SupervisorAdjustmentSchema = z.object({
   reason: z.string().min(5).max(500),
   adjustmentType: z.enum(['CORRECTION', 'FULL_REVERSAL']),
   adjustedNetWeight: z.number().positive().max(500.0).optional(),
-  adjustedFatPercentage: z.number().min(1.0).max(18.0).optional(),
+  adjustedFatPercentage: z.number().min(0.1).max(18.0).optional(),
   adjustedSnfPercentage: z.number().min(4.0).max(15.0).optional(),
 });
 
@@ -676,8 +676,8 @@ export const CreateRateVersionSchema = z.object({
   measurementUnit: z.enum(['KG', 'LITERS']).default('KG'),
   axesMode: z.enum(['FAT_ONLY', 'FAT_SNF', 'FAT_SNF_DEGREE']).optional(),
   notes: z.string().max(500).optional().nullable(),
-  fatMin: z.number().min(1.5).max(15.0).optional().nullable(),
-  fatMax: z.number().min(1.5).max(15.0).optional().nullable(),
+  fatMin: z.number().min(0.1).max(15.0).optional().nullable(),
+  fatMax: z.number().min(0.1).max(15.0).optional().nullable(),
   snfMin: z.number().min(5.0).max(13.0).optional().nullable(),
   snfMax: z.number().min(5.0).max(13.0).optional().nullable(),
 });
@@ -706,7 +706,7 @@ export const RateMatrixSubmissionSchema = z.object({
 export const RateCalculationRequestSchema = z.object({
   centerId: z.string().uuid('Valid Center UUID required'),
   milkCategory: z.nativeEnum(MilkCategory),
-  fat: z.number().min(1.5).max(15.0),
+  fat: z.number().min(0.1).max(15.0),
   snf: z.number().min(5.0).max(13.0).nullable().optional(),
   degree: z.number().min(15.0).max(45.0).nullable().optional(),
   netWeight: z.number().positive('Net weight must be positive').optional(),
@@ -723,7 +723,7 @@ export const RateCalculationRequestSchema = z.object({
 }));
 
 export const RatePreviewCalculationSchema = z.object({
-  fat: z.number().min(1.5).max(15.0),
+  fat: z.number().min(0.1).max(15.0),
   snf: z.number().min(5.0).max(13.0).nullable().optional(),
   degree: z.number().min(15.0).max(45.0).nullable().optional(),
   netWeight: z.number().positive('Net weight must be positive'),
@@ -758,7 +758,7 @@ export function validateRateMatrix(
 
   const isPos = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
   const fatBounds = {
-    min: isPos(boundsOverride?.fatMin) ? boundsOverride.fatMin : (category === MilkCategory.COW ? 1.5 : 3.5),
+    min: isPos(boundsOverride?.fatMin) ? boundsOverride.fatMin : 0.1,
     max: isPos(boundsOverride?.fatMax) ? boundsOverride.fatMax : 15.0,
   };
   const snfBounds = {
@@ -843,8 +843,8 @@ const DairyMeasurementConfigBaseObject = z.object({
   morningShiftEndHour: z.number().int().min(1).max(24).default(12),
   eveningShiftStartHour: z.number().int().min(0).max(23).default(16),
   eveningShiftEndHour: z.number().int().min(1).max(24).default(23),
-  fatMin: z.number().min(1.0).max(15.0).nullable().optional(),
-  fatMax: z.number().min(1.0).max(15.0).nullable().optional(),
+  fatMin: z.number().min(0.1).max(15.0).nullable().optional(),
+  fatMax: z.number().min(0.1).max(15.0).nullable().optional(),
   snfMin: z.number().min(4.0).max(15.0).nullable().optional(),
   snfMax: z.number().min(4.0).max(15.0).nullable().optional(),
   degreeMin: z.number().min(10.0).max(50.0).nullable().optional(),
@@ -904,8 +904,8 @@ export const DairyMeasurementConfigUpdateSchema = z
     morningShiftEndHour: z.number().int().min(1).max(24).optional(),
     eveningShiftStartHour: z.number().int().min(0).max(23).optional(),
     eveningShiftEndHour: z.number().int().min(1).max(24).optional(),
-    fatMin: z.number().min(1.0).max(15.0).nullable().optional(),
-    fatMax: z.number().min(1.0).max(15.0).nullable().optional(),
+    fatMin: z.number().min(0.1).max(15.0).nullable().optional(),
+    fatMax: z.number().min(0.1).max(15.0).nullable().optional(),
     snfMin: z.number().min(4.0).max(15.0).nullable().optional(),
     snfMax: z.number().min(4.0).max(15.0).nullable().optional(),
     degreeMin: z.number().min(10.0).max(50.0).nullable().optional(),

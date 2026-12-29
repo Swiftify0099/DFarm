@@ -2762,13 +2762,16 @@ export const api = {
       token: string
       registeredAt: string
     }> => {
+      const cleanId = params.deviceIdentifier.trim()
+      const normalizedId = /^dfarm-esp32-/i.test(cleanId) ? cleanId.toUpperCase() : cleanId
+      const cleanAppVersion = params.appVersion?.trim()
       const res = await apiRequest<{ success: boolean; data: any }>('/devices/register', {
         method: 'POST',
         body: JSON.stringify({
           centerId: params.centerId,
-          deviceIdentifier: params.deviceIdentifier.trim(),
+          deviceIdentifier: normalizedId,
           deviceType: params.deviceType || 'COUNTER_TERMINAL',
-          appVersion: params.appVersion || '1.0.0',
+          ...(cleanAppVersion ? { appVersion: cleanAppVersion } : {}),
         }),
       })
       if (!res?.data?.token) {

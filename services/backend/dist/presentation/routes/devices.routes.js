@@ -485,10 +485,13 @@ router.get('/', authenticate, authorizePermission('devices:read', 'devices:manag
                             : (td.status === 'ACTIVE' ? 'OFFLINE' : td.status)));
                 const hwDiag = latestHardwareDiagByDevice.get(td.id) || {};
                 const peripherals = hwDiag.peripherals && typeof hwDiag.peripherals === 'object' ? hwDiag.peripherals : {};
+                const normalizedDeviceId = /^dfarm-esp32-/i.test(String(td.device_identifier || '').trim())
+                    ? String(td.device_identifier).trim().toUpperCase()
+                    : td.device_identifier;
                 devices.push({
                     id: td.id,
-                    deviceId: td.device_identifier,
-                    deviceName: td.name || `Counter Station (${td.device_identifier})`,
+                    deviceId: normalizedDeviceId,
+                    deviceName: td.name || `Counter Station (${normalizedDeviceId})`,
                     deviceType: td.device_type,
                     dairyId: organizationId,
                     centerId: td.center_id || null,

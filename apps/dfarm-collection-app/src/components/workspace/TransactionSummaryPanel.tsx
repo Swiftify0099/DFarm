@@ -239,8 +239,7 @@ export const TransactionSummaryPanel: React.FC<TransactionSummaryPanelProps> = (
       lockReason = 'Weighing scale is stabilizing.'
     }
   } else {
-    const fatMinBound =
-      measurementConfig.fatMin ?? (measurements.milkCategory === 'BUFFALO' ? 4.5 : 2.5)
+    const fatMinBound = measurementConfig.fatMin ?? 0.1
     const fatMaxBound =
       measurementConfig.fatMax ?? (measurements.milkCategory === 'BUFFALO' ? 15.0 : 8.0)
     const snfMinBound =
